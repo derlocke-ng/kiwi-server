@@ -1021,13 +1021,39 @@ class PlacesTest(unittest.TestCase):
             r["chip"], r["line"] = unlock.by(r)             # (as unlock.picture and madeup.nbde give them)
         paused = ui.nbde(paused, said)["parts"]
         self.assertEqual((paused[0]["rows"][-1]["switch"]["on"], paused[0]["rows"][-1]["switch"]["do"], paused[0]["rows"][-1]["sub"]),
-                         (True, "unlock-pause:off", "Only planned restarts unlock by themselves"))
+                         (True, "unlock-pause:off", "Automatic machines unlock after planned restarts"))
         self.assertEqual({r["pills"][0][0] for p in paused if p.get("title") == "Each machine" for r in p["rows"]}, {"Tang", "Boot SSH"})
         lines = {r["title"]: r["sub"] for p in paused if p.get("title") == "Each machine" for r in p["rows"]}
         self.assertEqual((lines["papaya"], lines["medlar"], lines["quince"]),          # (what acts while paused, not what is set)
                          ("Tang on lychee or lime, after planned restarts", "LUKS password from papaya, after planned restarts",
                           "Tang on lychee or lime, when you allow"))
         self.assertLessEqual(max(len(x) for x in lines.values()), 50, lines)
+        # the same words for the same thing in the three places: the pause's row, a machine's line, its At boot
+        auto = [r["name"] for r in rows if r["at_boot"] == "automatic" and r["chip"] == "Tang"]
+        self.assertTrue(auto and all(lines[n].endswith("after planned restarts") for n in auto), lines)
+        self.assertEqual(ui.at_boot_row({"name": "papaya", "at_boot": "automatic", "paused": True})["sub"], "Paused: after planned restarts")
+
+    def test_a_waiting_machines_page_says_it_once(self):
+        """Its banner with Unlock disk says it waits, not a Problems row beside it; yellow, as on Overview and in Machines."""
+        said = {"host": "quince", "ok": False, "state": "down", "locked": True,
+                "problems": [{"level": "bad", "text": "waiting for unlock: its boot system asks its Tang servers", "key": "locked"}]}
+        m = ui.machine("quince", {"name": "quince", "role": "node"}, said, last_seen=1)
+        parts = ui.machine_overview(m)
+        self.assertEqual((parts[0]["kind"], parts[0]["level"], parts[0]["button"]["label"]), ("banner", "warn", "Unlock disk"))
+        self.assertNotIn("Problems", [p.get("title") for p in parts])
+        other = dict(said, problems=said["problems"] + [{"level": "bad", "text": "disk nearly full", "key": "disk-full"}])
+        rows = [r for p in ui.machine_overview(ui.machine("quince", {"name": "quince", "role": "node"}, other, last_seen=1))
+                if p.get("title") == "Problems" for r in p["rows"]]
+        self.assertEqual(len(rows), 1, rows)                # (another problem stays)
+        net = made_up_net()
+        net["machines"] = [m if x["name"] == "quince" else x for x in net["machines"]]
+        hero = ui.machine_place(net, "quince")["hero"]
+        self.assertEqual((hero["dot"], hero["pill"]), ("warn", ("Waiting for unlock", "warn")))
+
+    def test_no_tpm_is_a_line_without_a_period(self):
+        from kiwiserver import selfunlock, unlock
+        got = ui.self_unlock_rows({"name": "quince", "way": "tang", "self_unlock": {"can": False, "why": selfunlock.WHY_NOT["tpm"]}})
+        self.assertEqual((got[0]["title"], got[0]["sub"]), (unlock.SELF, "It has no TPM 2.0"))
 
     def test_waiting_machines_on_the_overview(self):
         net = made_up_net()

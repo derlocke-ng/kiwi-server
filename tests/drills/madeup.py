@@ -406,7 +406,7 @@ def answers():
         w["details"] = w["details"] + [{"title": n.title, "line": n.line, "info": n.info} for n in said_of[2] if n.title == "Self-unlock"]
     if os.environ.get("KIWI_PREVIEW_WAIT"):     # it waits for unlock at boot: no report, its boot system asks its Tang servers
         w = next(w for w in said if w["host"] == os.environ["KIWI_PREVIEW_WAIT"])
-        w.update(ok=False, state="bad", locked=True, answered=int(time.time()) - 8 * 60,       # (its last report: "Restarted 04:12")
+        w.update(ok=False, state="down", locked=True, answered=int(time.time()) - 8 * 60,       # (its last report: "Restarted 04:12")
                  output="waiting for unlock: its boot system asks its Tang servers",
                  problems=[{"level": "bad", "text": "waiting for unlock: its boot system asks its Tang servers", "key": "locked"}],
                  notes=[], details=[])
@@ -435,7 +435,7 @@ def answers():
                    "quince": ("kn-vault", "docker.io/vaultwarden/server:1.35", "kept", "unhealthy"),
                    "lime": ("kn-tang", "docker.io/padhihomelab/tang:15", "moved", "podman put the name back for kn-tang-work")}
     for w in said:
-        if w["host"] in from_update:
+        if w["host"] in from_update and not w.get("locked"):       # (one that waits for unlock reports nothing)
             name, ref, kind, why = from_update[w["host"]]
             f = w["facts"] = dict(w["facts"], went_back=[{"name": name, "ref": ref, "new": "7c1e0a9b54d2" + "e" * 52,
                                                           "old": "3f86d21c0b7a" + "d" * 52, "when": "2026-11-29T03:41:12Z",

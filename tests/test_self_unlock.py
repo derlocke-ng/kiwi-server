@@ -781,11 +781,11 @@ class TestItsButtons(unittest.TestCase):
 
     def test_without_a_tpm_it_says_why(self):
         row, = self.rows(tpm2=False)
-        self.assertEqual((row["sub"], row.get("switch"), row.get("expand")), ("It has no TPM 2.0.", None, None))
+        self.assertEqual((row["sub"], row.get("switch"), row.get("expand")), ("It has no TPM 2.0", None, None))
 
     def test_after_new_secure_boot_keys_it_says_why_and_can_still_be_turned_off(self):
         row, (for_updates,) = self.two(updates=True, firmware_waits=True)
-        self.assertEqual((row["sub"], row.get("switch"), for_updates["value"]), (selfunlock.WHY_NOT["firmware"], None, "On"))
+        self.assertEqual((row["sub"], row.get("switch"), for_updates["value"]), (selfunlock.WHY_NOT["firmware"].rstrip("."), None, "On"))
         for was in ({"until": 1800000000, "why": "restart"}, {"stuck": True}):
             self.assertEqual(self.two(firmware_waits=True, self_unlock=was)[1][0]["switch"]["do"], "run:self-unlock-off:quince")
 

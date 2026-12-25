@@ -847,8 +847,10 @@ def machine_place(net, name, tab="overview"):
     m = next(x for x in net["machines"] if x["name"] == name)
     locked = net.get("locked")
     first = next((x["name"] for x in net["machines"] if x["role"] == "master" and x["new"] and x is not m), "")
-    hero = {"dot": m["state"], "title": name,
-            "pill": ("secret store closed", "dim") if locked else
+    # one that waits for unlock: yellow, as in Machines and on Overview (machtable's "unlock"), not as its last report says
+    waits = m["locked"] and not locked
+    hero = {"dot": "warn" if waits else m["state"], "title": name,
+            "pill": ("secret store closed", "dim") if locked else (machtable.WORDS["unlock"].capitalize(), "warn") if waits else
                     (word(m["state"]), m["state"] if m["state"] in ("ok", "warn", "bad", "down", "new") else "dim"),
             "line": as_line([machtable.kind(m["role"], m["standby_of"])] + tags(m["modules"]) + [m["hostname"], checked_line(net)]),
             "story": "" if locked else story(m), "pending": "" if locked else m["pending"],
@@ -1208,13 +1210,16 @@ def machine_overview(m, first=""):
     banner = machine_banner(m)
     if banner:
         parts.append(banner)
+    # the banner says it, with Unlock disk: not a second time under Problems (docs/design/look.md, one fact once)
+    shown = {"locked"} if banner and m["locked"] else set()
+    problems = [p for p in m["problems"] if p.get("key") not in shown]
     banner = netboot_banner(m)
     if banner:
         parts.append(banner)
     if m["state"] == "new":
         parts += [first_step(m, first), {"kind": "slot", "name": "next-step", "title": "Next step"}]
-    if m["problems"]:
-        parts.append(group("Problems", problem_rows([(name, p) for p in m["problems"]], False)))
+    if problems:
+        parts.append(group("Problems", problem_rows([(name, p) for p in problems], False)))
     if standby_app_rows(m):
         parts.append(group("Warm standby", standby_app_rows(m), desc="Its apps another machine keeps ready", key="standby"))
     if m.get("engine") and m["engine"]["state"] != "current":
@@ -2429,7 +2434,8 @@ def self_unlock_rows(m):
                       go="/hosts/%s?tab=settings&section=%s" % (name, urllib.parse.quote("base:Disk unlock")))
     if not s.get("can") and not on:     # (what is on can be turned off, whatever changed meanwhile)
         why = s.get("why") or ""
-        return [row(unlock.SELF, why, lines=0, off=True,
+        # (a line under a title ends without a period: docs/design/look.md; the sentence stays for the command line)
+        return [row(unlock.SELF, why.rstrip("."), lines=0, off=True,
                     **({"expand": [for_updates]} if why == selfunlock.WHY_NOT["firmware"] else {}))]
     sub = "Still on: its key slot was not removed" if s.get("stuck") else \
         "On for %s, until %s" % ("its update" if s.get("for") == selfunlock.UPDATE else "the next reboot", clock_at(s["until"])) if on else \
@@ -2448,7 +2454,7 @@ def at_boot_row(m):
     label = next(lab for v, lab, _l in unlock.AT_BOOT if v == now)
     sub = next(ln for v, _lab, ln in unlock.AT_BOOT if v == now)
     if now == "automatic" and m.get("paused"):
-        sub = "Paused: after planned restarts only"
+        sub = "Paused: after planned restarts"     # (the same words as the pause's row and the machine's line)
     return row("At boot", sub, lines=0, choice={"value": now, "options": [(v, lab) for v, lab, _l in unlock.AT_BOOT],
                                                "do": "at-boot:%%s:%s" % name})
 
@@ -2520,7 +2526,7 @@ def nbde(machines, said, error="", waiting=()):
         top.append(row("After a restart", words, lines=0, info=info_of(then),
                        icon=["dialog-warning-symbolic", "warn", ""] if state in ("bad", "warn") else None))
     paused = any(m.get("paused") for m in machines)
-    top.append(row("Pause automatic unlock", "Only planned restarts unlock by themselves" if paused
+    top.append(row("Pause automatic unlock", "Automatic machines unlock after planned restarts" if paused
                    else "Automatic machines unlock after every restart", lines=0,
                    info="For when you are away: no machine's setting changes. Unlock disk still works.",
                    switch={"on": paused, "do": "unlock-pause:%s" % ("off" if paused else "on"), "tip": "Pause automatic unlock"}))

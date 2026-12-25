@@ -2774,7 +2774,7 @@ def by(r):
         if r.get("tunnel") and not when:
             text += ", by tunnel"
         text += ", " + when if when else ""
-        text = text if len(text) <= 50 else text.replace("after planned restarts", "planned restarts")      # (50 characters)
+        # (50 characters; then "Tang, after planned restarts": the same words as the pause's row and At boot, never shortened)
         return TANG, text if len(text) <= 50 else ("Tang, " + when)[:50]
     if r.get("by_control"):
         if when:            # (50 characters)

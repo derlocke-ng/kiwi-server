@@ -80,6 +80,7 @@ class Drill:
         self.folder, self.urls = os.path.dirname(os.path.abspath(path)), places["urls"]
         self.ca = os.path.join(self.folder, controlsync.CA)
         self.places, self.machines, self.also = places, machines or {}, also
+        self.unread = ""            # why a machine's records could not be read (jobs)
         self.ask = lambda name: charge.ask(places["urls"], places[name], self.ca, timeout=4)
 
     def check(self, ok, what):
@@ -162,7 +163,8 @@ class Drill:
             'for f in %s/control/jobs/*.json /dev/shm/kn-control/jobs/*.json; do [ -f "$f" ] && { cat "$f"; echo; }; done; echo end'
             % shlex.quote(controlsync.remote_dir(self.machines[name].host)), 60)
         lines = [x for x in out.splitlines() if x.strip()]
-        if rc or lines[-1:] != ["end"]:
+        if rc or "end" not in lines:        # (what ssh says of itself comes after it)
+            self.unread = "%s: ssh ended with %s: %s" % (name, rc, " | ".join(lines[-3:])[-300:])
             return None
         got = {}
         for line in lines:
@@ -178,6 +180,8 @@ class Drill:
         """jobs(), asked again for a while: an apply of the master's restarts the VPN server, and SSH to the machine is away."""
         got = []
         wait(lambda: got.append(self.jobs(name)) or got[-1] is not None, 120)
+        if got[-1] is None:
+            say("  " + self.unread)
         return got[-1]
 
     def once(self, since, ahead):
@@ -223,7 +227,9 @@ class Drill:
                 raw = util.read_bytes(path)
                 rel = os.path.relpath(path, top)
                 try:
-                    parts = {str(k): json.dumps(v, sort_keys=True) for k, v in json.loads(raw).items()} if n.endswith(".json") else \
+                    # (macs.json: `seen` is the time of the machine's last apply)
+                    parts = {str(k): json.dumps({x: y for x, y in v.items() if x != "seen"} if n == "macs.json" else v, sort_keys=True)
+                             for k, v in json.loads(raw).items()} if n.endswith(".json") else \
                         {line: "" for line in raw.decode().splitlines() if line.strip()} if n == "known_hosts" else {}
                 except (ValueError, AttributeError):
                     parts = {}
@@ -247,7 +253,8 @@ class Drill:
     def kept(self, before):
         """Nothing of `before` (data) is gone or another. The audit log's page has its last lines only: the newest five count."""
         after = self.data()
-        log = [k for k in before if k[0] == "audit log"][:5]
+        # (an SSH login's line is one with the later ones of that hour, and has the last one's time)
+        log = [k for k in before if k[0] == "audit log" and '"ssh login"' not in k[1]][:5]
         gone = [k for k in before if (k in log or k[0] != "audit log") and after.get(k) != before[k]]
         self.check(bool(before) and not gone, "nothing of the network's data is gone: %d things compared%s" % (
             len(before), "".join("\n    %s: %s" % (k[0], str(k[1])[:100]) for k in gone[:10])))

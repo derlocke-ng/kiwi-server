@@ -2617,7 +2617,7 @@ def disk_rows(q):
         sub = ("Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
                "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else words[d["what"]])
         out.append((", ".join(x for x in (d["dev"], d["at"] if d["what"] != "system" else "", d["size"] if d["size"] != "-" else "") if x), sub))
-    for x in q.get("provider") or [] if not q["can"] else []:
+    for x in q.get("provider") or [] if not q.get("can") else []:
         out.append(("Disk " + ", ".join(w for w in (x["name"], x["size"]) if w), "At its hosting provider: formatted") if x["what"] == "disk" else
                    ("Server snapshot " + x["name"], "At its hosting provider: deleted" + (", of " + x["at"] if x["at"] else "")))
     return out

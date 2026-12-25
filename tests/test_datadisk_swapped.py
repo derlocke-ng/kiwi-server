@@ -564,6 +564,87 @@ class TestNewTangKeys(Machine):
         self.assertTrue(self.opens("a", PW))
 
 
+def adv(x):
+    """A Tang advertisement whose exchange key is `x`: the machine's own key on that Tang server (tangkeys.py)."""
+    import base64
+    payload = {"keys": [{"alg": "ES512", "key_ops": ["verify"], "x": "s"}, {"alg": "ECMR", "crv": "P-521", "key_ops": ["deriveKey"], "x": x, "y": "y"}]}
+    return {"payload": base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("="), "protected": "p", "signature": "s"}
+
+
+def keyed(x):
+    return {"t": 1, "pins": {"tang": [{"url": URL, "adv": adv(x)}]}}
+
+
+class TestSilentForTheMachine(Machine):
+    """The Tang server answers, but not for this machine: its own key is out while its At boot says so (On demand, Planned
+    restarts, the pause; tangkeys.py). Its data disks are bound to its own keys as its system disk is. Whether a disk is bound
+    to the keys wanted is what its Clevis token says; a binding made anew is proven while its keys answer for minutes
+    (tangkeys.let, as unlock._rebind does), and only then."""
+
+    def setUp(self):
+        super().setUp()
+        self.put(a={"slots": [PW]})
+        self.table((self.at, "uuid-a", "tang"))
+        self.assertEqual(self.run_slots([(self.at, "tang", "-")], tree=keyed("before"))[self.at], ["bound now", "bound"])
+        self.set(silent=True)
+        self.h = mock.Mock()
+        self.h.name, self.h.cfg = "x", {"unlock": {"rings": ["home"]}}
+        self.let_for = []
+
+    def apply(self, tree, servers=None, anew=False):
+        def let(fleet, servers, names, minutes, person=True):
+            self.let_for.append((names, minutes, person))
+            self.set(silent=False)
+            return {}
+
+        def shut(fleet, servers, names):
+            self.set(silent=True)
+            return {}
+
+        def run(_t, script, data=None, **kw):
+            r = subprocess.run(["sh", "-c", self.here(script)], input=data.decode(), env=self.env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.encode()
+        with mock.patch.object(unlock, "data_rows", lambda _h: [(self.at, "tang")]), mock.patch.object(luks, "current_key", lambda _h: PW), \
+                mock.patch.object(luks, "earlier_keys", lambda _h: []), mock.patch.object(luks, "note_data", lambda *_a: None), \
+                mock.patch.object(remote, "run", run), mock.patch.object(tangkeys, "let", let), mock.patch.object(tangkeys, "shut", shut), \
+                mock.patch.object(util, "say", lambda *_a: None), mock.patch.object(util, "warn", lambda *_a: None):
+            return unlock.data_disks(self.h, "core@x", tree, servers=servers, anew=anew)
+
+    def bound_to(self):
+        return [unlock._exchange(p["adv"]) for c in self.disk("a")["clevis"].values() for p in c["tree"]["pins"]["tang"]]
+
+    def binds(self):
+        return [c for c in self.calls("clevis") if "luks bind" in c]
+
+    def test_an_apply_leaves_a_disk_bound_to_its_keys_alone(self):
+        """Its key gave nothing, the Tang server answered: taken for a binding to keys that are gone, it was bound anew and
+        unbound again at every apply."""
+        had = len(self.binds())
+        self.assertEqual(self.apply(keyed("before"), servers={}), {self.at: "bound"})
+        self.assertEqual((len(self.binds()), self.let_for), (had, []))
+        self.assertEqual(self.bound_to(), [unlock._exchange(adv("before"))])
+
+    def test_a_rotation_binds_the_data_disk_to_the_new_keys(self):
+        self.assertEqual(self.apply(keyed("after"), servers={}, anew=True), {self.at: "bound"})
+        self.assertEqual(self.bound_to(), [unlock._exchange(adv("after"))])
+        self.assertTrue(self.opens("a", PW))
+        self.assertEqual(self.let_for, [(["x"], 2, False)])                              # (not its emergency key)
+        self.assertTrue(json.loads(util.read_text(self.state))["silent"])               # silent again after it
+
+    def test_a_disk_that_missed_a_rotation_is_bound_to_the_keys_of_now(self):
+        """It was not plugged in while the keys were rotated: its binding is to keys that are gone."""
+        self.assertEqual(self.apply(keyed("after"), servers={}), {self.at: "bound"})
+        self.assertEqual(self.bound_to(), [unlock._exchange(adv("after"))])
+
+    def test_where_nothing_can_open_its_keys_the_binding_it_has_stays(self):
+        """No Tang server to ask (a controller's own, one through a tunnel): the new binding is not proven, so the one it had
+        stays, and the rotation keeps the machine."""
+        said = self.apply(keyed("after"), servers=None, anew=True)
+        self.assertEqual(said[self.at], "waits its new Tang servers do not give its key from this machine now")
+        self.assertEqual(self.bound_to(), [unlock._exchange(adv("before"))])
+        self.assertTrue(self.opens("a", PW))
+
 
 class TestTheMedia(keys.TestTheInstallMedia):
     def test_the_disk_to_install_on_is_none_of_the_data_disks(self):

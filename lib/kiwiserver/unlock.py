@@ -1676,7 +1676,9 @@ while read -r at way key <&3; do
         have_t=$(printf '%%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
         have_u=$(printf '%%s\n' "$listing" | grep -o '"url":"[^"]*"' | cut -d'"' -f4 | LC_ALL=C sort -u | tr '\n' ' ')
         stale=
-        if [ "$(printf '%%s' "$slots" | wc -w)" != 1 ] || [ "$have_t" != "$want_t" ] || [ "$have_u" != "$want_u" ]; then stale=1
+        if [ "$key" = stale ] || [ "$(printf '%%s' "$slots" | wc -w)" != 1 ] || [ "$have_t" != "$want_t" ] || [ "$have_u" != "$want_u" ]; then stale=1
+        elif [ "$key" = right ]; then
+            :   # (bound to the keys wanted, as its token says: a Tang server may be silent for this machine now, by its At boot)
         elif ! by_tang; then
             # the same Tang servers and no key: away, or its binding is to Tang keys that are gone (the disk was not
             # plugged in while they were rotated). When one answers, it is bound anew to the keys they have now
@@ -1742,6 +1744,42 @@ true
 
 DATA_FINE = ("bound", "file", "password", "plain", "absent")     # DATA_SCRIPT's last word of a disk that needs nothing more
 
+# The Clevis tokens of its data disks: public, the advertisements each binding was made with (_bound_keys). stdin: a place a
+# line. stdout: "data PLACE token JSON" for each binding of a disk that is there
+DATA_TOKENS = r"""
+table=%s
+while read -r at; do
+    [ -n "$at" ] || continue
+    real=$(realpath -m "$at"); name=kiwi-data$(printf %%s "$real" | tr / -)
+    uuid=$(awk -v n="$name" '$1 == n {print $2; exit}' "$table" 2>/dev/null)
+    case $uuid in ''|-) continue ;; esac
+    dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null </dev/null) || continue
+    [ -b "$dev" ] || continue
+    cryptsetup luksDump "$dev" 2>/dev/null </dev/null | sed -n '/^Tokens:/,/^Digests:/s/^  \([0-9][0-9]*\): clevis$/\1/p' | while read -r t; do
+        printf 'data %%s token %%s\n' "$at" "$(cryptsetup token export --token-id "$t" "$dev" 2>/dev/null </dev/null | tr -d '\n')"
+    done
+done
+true
+""" % luks.DATA_TABLE
+
+
+def _data_marks(host, tgt, rows, wanted_tree):
+    """{place: "right" or "stale"}: is each data disk bound to the keys of `wanted_tree`, by its Clevis tokens, without asking
+    a Tang server. A machine's own key is silent while its At boot says so (tangkeys.py): a binding that gave no key counted
+    as one to keys that are gone, and was made anew at every apply. A disk whose tokens say nothing is left out: DATA_SCRIPT
+    asks its Tang servers then."""
+    said = remote.run(tgt, DATA_TOKENS, ("\n".join(at for at, _w in rows) + "\n").encode()).decode(errors="replace")
+    lines = {}
+    for ln in said.splitlines():
+        parts = ln.split(" ", 3)
+        if len(parts) == 4 and parts[0] == "data" and parts[2] == "token":
+            lines.setdefault(parts[1], []).append("token " + parts[3])
+    want, out = _sig(wanted_tree, keys=True), {}
+    for at, got in lines.items():
+        keys = _bound_keys("\n".join(got))
+        if keys:
+            out[at] = "right" if len(got) == 1 and set(keys.values()) == {want} else "stale"
+    return out
 
 
 def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, anew=False):
@@ -1770,9 +1808,23 @@ def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, a
             want_t, want_u = str(int(wanted_tree.get("t", 1))), "".join(u + " " for u in sorted(set(tang_urls(wanted_tree))))
             if anew:                    # (no binding it has is the one that is wanted)
                 want_t = "anew"
+    marks, prove = {}, False
+    if tree_line:
+        marks = _data_marks(host, tgt, rows, wanted_tree)
+        # a binding made anew is proven before the ones it had go: where Tang servers can be asked, they answer for it these
+        # minutes (without its emergency key), as for the system disk (_rebind), and no longer
+        prove = (want_t == "anew" or any(marks.get(at) != "right" for at, _w in rows)) and servers is not None \
+            and not _forwarded_rings(host) and OPERATOR not in [str(r) for r in host.cfg["unlock"]["rings"]]
     head = [pw, str(len(before))] + before + [tree_line, want_t, want_u]
-    lines = ["%s %s %s" % (at, w, util.b64(data_key(host, at)) if w == "file" else "-") for at, w in rows]
-    said = remote.run(tgt, DATA_SCRIPT, ("\n".join(head + lines) + "\n").encode()).decode(errors="replace")
+    lines = ["%s %s %s" % (at, w, util.b64(data_key(host, at)) if w == "file" else marks.get(at, "-")) for at, w in rows]
+    from . import tangkeys
+    if prove:
+        tangkeys.let(host.fleet, servers, [host.name], 2, person=False)
+    try:
+        said = remote.run(tgt, DATA_SCRIPT, ("\n".join(head + lines) + "\n").encode()).decode(errors="replace")
+    finally:
+        if prove:
+            tangkeys.shut(host.fleet, servers, [host.name])
     out, has_it = {}, []
     for ln in said.splitlines():
         if not ln.startswith("data "):

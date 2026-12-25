@@ -5,9 +5,9 @@ It works on what the network is now: this copy is synced with the control node (
 compared with the control node's; without that nothing is erased. Then everything is looked at, and nothing is touched while a machine
 would be left with its data: one that does not answer, whose disk is not encrypted, or whose server at the provider is not
 surely it, stops it, unless the person names it (--leave). What was shown of each machine, and what of it is nowhere outside the
-network, is written down with the typed name. Each run asks what stays of the network: a network backup, which is written and read
-back before the first machine goes, and opened with the recovery key where the person gives it, or none. Then, one after the other, each as `remove --erase` does it: cut off anywhere, what is
-left is a smaller network that works, and the same command goes on. Before its turn each machine is compared with what was shown: one
+network, is written down with the typed name. Each run asks what stays of the network: a network backup, which is written, read
+back and opened with the recovery key (unless the person skips that) before the first machine goes, or none. Then, one after the
+other, each as `remove --erase` does it: cut off anywhere, what is left is a smaller network that works, and the same command goes on. Before its turn each machine is compared with what was shown: one
 that is another one by then is left alone and named, and the others go on. The last master and the control node are erased at the end,
 in that order, and stay in the fleet file as erased; while a machine nobody gave up is still there, they stay with it."""
 import argparse
@@ -273,10 +273,6 @@ KEPT_NOT = "not opened with the recovery key: this computer does not have it"
 KEPT_OPENED = "opened with the recovery key"
 NOT_THE_KEY = "that is not this network's recovery key"
 NOT_THE_KEY_APP = "Not this network's recovery key. Nothing was erased."
-
-
-def _not_the_key():
-    return util.NamedError("not-the-recovery-key", "%s: nothing was erased. Give it again, or --skip-key" % NOT_THE_KEY, NOT_THE_KEY_APP)
 _NET_FS = ("nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "sshfs", "davfs", "fuse.davfs2", "fuse.rclone", "9p", "ceph", "glusterfs",
            "fuse.glusterfs")
 
@@ -379,6 +375,10 @@ def keep_backup(fleet, folder):
         raise KiwiError("%s does not hold what was written: nothing was erased" % path)
     _for_recovery(fleet, path, *backup.read_copy(kept), key)
     return path
+
+
+def _not_the_key():
+    return util.NamedError("not-the-recovery-key", "%s: nothing was erased. Give it again, or --skip-key" % NOT_THE_KEY, NOT_THE_KEY_APP)
 
 
 def recovery_key(args):

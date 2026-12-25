@@ -224,6 +224,9 @@ def script(win):
     yield from settled()
     print("sent:", open(ARGS).read(), flush=True)
     yield from shot("30-app-delete-key-done", win)
+    log = win.logbuf.get_text(win.logbuf.get_start_iter(), win.logbuf.get_end_iter(), False)
+    seen = log + open(ARGS).read() + str(getattr(win, "_said_last", "")) + json.dumps(__import__("kiwiserver.fleetstate").fleetstate.read(os.path.dirname(FLEET)))
+    print("a typed key in the log, the arguments, the last error or the state:", any(k in seen for k in ("MADEUPRECOVERYKEY", "NOTTHEONE")), flush=True)
     dlg.force_close()
 
 

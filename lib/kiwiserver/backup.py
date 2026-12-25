@@ -425,7 +425,7 @@ def create_copy(fleet, when=None):
 OLD_COPY_KEY = ("this network backup is not signed: the secret store's signing key is still the one of the recovery key before. "
                 "Run kiwi-server secrets copy-key NETWORK --identity RECOVERY-KEY-FILE once")
 NO_SECOND = ("this network backup has no second signature for the emergency key: the secret store does not have its copy "
-             "key. Make new parts (Recovery plan, Emergency recovery)")
+             "key. Make new parts")
 
 
 def _second_key(fleet, recipients):

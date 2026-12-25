@@ -3658,7 +3658,7 @@ def offboard_place(v):
     access = [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
     if v.get("last_admin"):
         access.insert(0, row("Last admin", OFFBOARD_LAST, lines=0, dot="bad", go="/controllers"))
-    access.append(row("Apps", "Sessions, tokens and SSH keys end. Files stay", info=LOSES + " Public links of Immich and Paperless stay open."))
+    access.append(row("Apps", "Sessions, tokens and SSH keys end. Files stay", info=LOSES))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
     if not v["controllers"]:
@@ -3834,7 +3834,7 @@ def role_menu(p, last=""):
     return out
 
 
-LOSES = "What they shared in Nextcloud stops for colleagues too."
+LOSES = "Their public links close, and what they shared in Nextcloud stops for colleagues too."
 OPEN_INFO = ("The account is off. What an app keeps apart from it stays until you end it there. Looked at once a day.")
 
 

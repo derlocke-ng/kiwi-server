@@ -43,9 +43,9 @@ def write(name, text):
     with open(os.path.join(dst, name + ".html"), "w") as fh:
         fh.write(text)
 def opened(text, name, inner=""):
-    """The row of this machine opened: the last <details of a row before its title; `inner`: its row of that title too."""
-    at = text.index(">%s<" % name, text.index("Each machine"))
-    i = text.rindex("<details", 0, at)
+    """The row of this machine opened (its <details by its id: a Tang server's row inside another machine has its name too);
+    `inner`: its row of that title too."""
+    i = text.index('<details class="adw-exp" id="machine-%s"' % name)
     text = text[:i] + "<details open" + text[i + len("<details"):]
     if inner:
         j = text.rindex("<details", 0, text.index('<span class="title">%s</span>' % inner, i))

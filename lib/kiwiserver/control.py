@@ -124,7 +124,7 @@ AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", 
          "mtu", "mtu-write", "prune", "doctor", "firmware", "firmware-now", "service", "build", "tell-test", "vps-snapshot"}
 AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "unlock", "wake", "reboot", "mtu", "prune", "doctor",
               "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
-CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
+CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock",
            "ring-off", "ring-on", "at-boot", "unlock-pause", "nbde-bind", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "switch-gone", "erase",
            "old-data",

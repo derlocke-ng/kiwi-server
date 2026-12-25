@@ -61,6 +61,9 @@ Each of the two machines keeps `control/charge`: its role, a number, and whose n
   number. When the one before handed over, there is no wait.
 - **The masters keep only the number.** They are rented machines: a number more than 1000 above the known one is not believed.
   A master that lies below that can stop automatic jobs, but only while the spare is silent too.
+- **A higher number once heard stays.** A master in RAM forgets the number at its reboot, and the one that held it may not
+  answer: the replaced control node still does not act again. The number goes when this one's own is higher, when a person says
+  the other is off, or when the spare itself answers "spare", over the network's CA: a master that lies stops nobody for good.
 - **The machines get no lock of their own.** One that refuses orders because it missed a number would be cut off from both. They
   ask the control node first, then the spare; the one that is not in charge answers 421 and they go on to the next.
 - **With only two machines and no master** a cut between them cannot be told from a machine that is off. Then a person's word is

@@ -255,6 +255,12 @@ What keeps a reboot from taking a machine away:
   each other's apps' warm standbys: the one named first in the fleet file keeps
   its time, the other starts after it. Where that meets a Tang server's order,
   the Tang server's order wins.
+  Before such a machine reboots in its window, it asks whether its warm
+  standby's machine or the control node was heard in the last three minutes,
+  and waits for that until the window's last minute. When neither answers, it
+  leaves the window out. Its page then says "Reboot postponed"; from the second
+  window in a row it also says how many windows and for how long. The line goes
+  away with its next reboot, and Reboot under its ⋮ does it now.
 - **Not in the middle of a backup.** While the machine's nightly backup, its
   restore test or a backup server's offsite copy runs, the reboot waits, until
   the window's end at the latest. Then the machine's page says which job held

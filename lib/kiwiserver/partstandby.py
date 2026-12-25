@@ -70,6 +70,7 @@ GATE = r'''#!/bin/bash
 # started there while this one was away, and it must never run twice.
 #   kiwi-standby                         each app, and whether it may run here
 #   kiwi-standby start APP [--anyway]    a person starts it although nobody could be asked
+#   kiwi-standby heard                   did each app hear its standby, or this machine the control node, in the last 3 minutes
 # (open: the control node says that it may run here. may: its standby says so. close APP WHO [WHEN] [WHERE]: it runs on WHERE since
 # WHEN, on its standby when nothing is said. gate.conf: runtime R, then APP STANDBY UNIT... a line)
 # state/APP.went, "WHERE WHEN UNIT...": it went there, on the disk: this machine's own record, which an apply from an older copy of the
@@ -140,7 +141,21 @@ open)
 may)
     known; to=$(went)
     [[ -z $to || $to == "$standby" ]] || { echo "kiwi-standby: $app went to $to: the word of $standby does not start it here" >&2; exit 1; }
-    rm -f "$d/state/$app.went"; allow "${3:-$standby}" ;;
+    rm -f "$d/state/$app.went"
+    mkdir -p "$run/heard-standby" && : > "$run/heard-standby/$app"      # (heard: its standby's word, every minute)
+    allow "${3:-$standby}" ;;
+heard)          # the window's restart asks (targets.WINDOW_RESTART): may the apps here start again after a boot? Yes while the
+    # control node's answer came in the last three minutes (partstandby.QUIET; the machine agent's /run/kiwi-server/heard),
+    # or each app's warm standby said "may". Else the apps that heard nobody, as APP:STANDBY
+    now=$(date +%s)
+    fresh() { local t; t=$(stat -c %Y "$1" 2>/dev/null) && (( now - t < 180 )); }
+    fresh "$run/heard" && exit 0
+    bad=''
+    while read -r app standby units; do
+        [[ -n $units && $app != runtime ]] || continue
+        fresh "$run/heard-standby/$app" || bad+="$app:$standby "
+    done < <(rows)
+    [[ -z $bad ]] || { echo "${bad% }"; exit 1; } ;;
 close)          # it runs elsewhere now: never here, until its standby says otherwise. Ends well only when nothing of it runs here
     known; bad=''
     # (that first: a word of the control node's that comes in between is not taken any more)
@@ -179,7 +194,7 @@ start)
     rm -f "$d/state/$app.went"
     allow "a person, without a word from $standby or the control node" && echo "$app starts" ;;
 *)
-    sed -n '5,6s/^# *//p' "$0"; exit 2 ;;
+    sed -n '5,7s/^# *//p' "$0"; exit 2 ;;
 esac
 '''
 

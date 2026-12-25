@@ -34,7 +34,7 @@ ROLE_MARKER = ROLE_DIR + "/role.done"
 # copy: BACKUP_JOBS): how long they take nobody knows beforehand, so the window cannot be placed around them, and a
 # window moved after its Tang servers' machines' (windows.py) may land on them; at the window's end the restart
 # waits for the next one, says who held it (HELD_FILE), and that one does not wait for them (SKIPPED_FILE). Its rings are asked again right before the restart: they may have gone while it waited.
-WINDOW_MARK = "kiwi-window-restart 4"       # what an older machine's copy lacks (firmware.prepare_script)
+WINDOW_MARK = "kiwi-window-restart 5"       # what an older machine's copy lacks (firmware.prepare_script)
 WINDOW_SCRIPT = ROLE_DIR + "/window-restart.sh"
 HELD_FILE = "/run/kiwi-server/restart-held"
 # a window whose restart a backup job held back to its end: "BEGIN JOB". The next window does not wait for backup
@@ -44,6 +44,7 @@ SKIPPED_FILE = ROLE_DIR + "/window-skipped"
 RINGS_ANSWER = "/usr/local/sbin/kiwi-rings-answer"     # unlock.RINGS_ANSWER_PATH (a test keeps them the same)
 AGENT = "/usr/local/sbin/kiwi-agent"                  # machineagent.SCRIPT_PATH
 KEY_ONLY = "/usr/local/sbin/kiwi-key-only"             # unlock.KEY_ONLY_PATH (as RINGS_ANSWER)
+GATE = "/usr/local/sbin/kiwi-standby"                  # partstandby.GATE_PATH (as RINGS_ANSWER)
 # the backup jobs a restart waits for (modules backup and backup-server): running, not waiting to try again
 BACKUP_JOBS = "kn-backup.service kn-backup-test.service '*-backup-offsite.service'"
 # logind's locks (busctl's answer: a(ssssuu) N "what" "who" "why" "mode" uid pid ...) read token by token:
@@ -130,6 +131,21 @@ stay() { [ ! -x %(unlock)s ] || %(unlock)s off update; exit 0; }
     sleep 30
 done
 if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
+# an app here with a warm standby waits after the boot for the word of its standby or the control node (partstandby.py): the
+# restart only while one of them answers, waited for until the window's last minute. Else the window is left out, and said
+# (HELD_FILE "FIRST standby N APP:STANDBY...": since when, how many windows in a row; gone with the next boot)
+silent=''
+if [ -x %(gate)s ]; then
+    while silent=$(%(gate)s heard 2>/dev/null); [ -n "$silent" ] && [ "$(left)" -gt 0 ]; do sleep 30; done
+fi
+if [ -n "$silent" ]; then
+    first=$(date +%%s) n=1 t='' k='' c=''
+    [ ! -f %(held)s ] || read -r t k c _ < %(held)s
+    if [ "$k" = standby ]; then case "$t$c" in ''|*[!0-9]*) ;; *) first=$t n=$((c + 1)) ;; esac; fi
+    mkdir -p /run/kiwi-server && echo "$first standby $n $silent" > %(held)s
+    echo "$why, but neither the warm standby ($silent) nor the control node answers: the next window"
+    stay
+fi
 # its rings, asked again now (0: none needed, or enough answer); a disk with its LUKS password only
 if [ -x %(rings)s ] && ! %(rings)s; then echo "$why, but the rings that open its disk do not answer: a later window"; stay; fi
 if [ -x %(key)s ] && ! %(key)s; then echo "$why, but nobody would unlock its disk: a later window"; stay; fi
@@ -173,7 +189,7 @@ def window_restart_sh(host):
                              "self": "updates" if itself else "", "unlock": selfunlock.PATH,
                              "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY, "agent": AGENT,
                              "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "jobs": BACKUP_JOBS,
-                             "skipped": SKIPPED_FILE,
+                             "skipped": SKIPPED_FILE, "gate": GATE,
                              "turn": WINDOW_TURN % {"path": turns.PATH, "held": HELD_FILE} if two else "",
                              "free": free, "go": "trap - EXIT\n" if two else "",
                              "back": "/bin/bash %s done\n" % turns.PATH if two else ""}

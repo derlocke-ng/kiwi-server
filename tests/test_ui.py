@@ -1387,9 +1387,10 @@ class PlacesTest(unittest.TestCase):
         from kiwiserver import cli
         h = lambda apps, **a: types.SimpleNamespace(modules=apps, module_settings={"backup-server": a})     # noqa: E731
         self.assertIsNone(cli.offsite_listed(h(["cloud"], offsite_url="https://dav.example/kiwi")))
-        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30"})
+        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30", "until": ""})
         self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="sftp://u1:pw@box.example:23/kiwi", offsite_time="06:00",
-                                              offsite_user="u1", offsite_password="pw")), {"place": "box.example", "time": "06:00"})
+                                              offsite_until="07:30", offsite_user="u1", offsite_password="pw")),
+                         {"place": "box.example", "time": "06:00", "until": "07:30"})
         self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="https://[broken/"))["place"], "")
 
     def test_no_text_says_snapshot_for_a_backup(self):

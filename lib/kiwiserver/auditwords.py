@@ -108,6 +108,8 @@ WORDS = (
     (r"a network backup was not restored: the backup passphrase .*", "Network not restored", "Wrong backup passphrase"),
     (r"a network backup was not restored: the recovery key .*", "Network not restored", "Wrong recovery key"),
     (r"a network backup was not fetched from (.+): refused there", "Network not restored", "{0} refused it"),
+    (r"a network backup was not restored from the offsite host: the recovery key .*", "Network not restored", "Wrong recovery key"),
+    (r"the network backup came from the offsite host", "Network restored", "From the offsite host"),
     (r"wrote an incident report", "Incident report written", ""), (r"wrote the documents for audits", "Audit documents written", ""),
     # machines
     (r"(?:a bare machine|machine) added", "{host} added", ""), (r"master added", "Master {host} added", ""),

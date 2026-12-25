@@ -477,6 +477,22 @@ takes a network backup you have, and a new password:
 | Setup code | from `podman logs kn-control`, as for a new network |
 | A new password, twice | 12 characters at least |
 
+When every machine is gone, **From offsite copy…** fetches the newest network backup from a
+backup server's offsite copy ([An offsite copy](backups-reference.md#an-offsite-copy)):
+
+| Field | What to give |
+|---|---|
+| Offsite URL | as in the backup server's settings: `https://…` (WebDAV) or `sftp://HOST:PORT/FOLDER` |
+| Offsite user name, Offsite password | the account at the offsite host |
+| Recovery key | the one shown when the network was made |
+| Setup code | from `podman logs kn-control` |
+| A new password, twice | 12 characters at least |
+
+For an `sftp://` address the page first shows the SFTP server's host key fingerprint. Compare it with
+what the provider shows, then send the form again: the password goes to that server only, and the
+restored network keeps that host key. The login and the recovery key are two separate things: one
+alone opens nothing.
+
 The page then opens on Overview, logged in, with the machines of the network. Nothing of the
 restored network reaches the machines yet: they keep running what they run. A network backup can
 be older than they are, and an app moved since would start again on its old machine, on the data

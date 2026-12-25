@@ -347,7 +347,9 @@ iptables -I INPUT 1 -i {{ i }} -p tcp --dport 5353 -j DROP
 {% endfor %}
 {% endif %}
 {% for pname, p in federation.items() %}
-{% set ep = p.endpoint ~ ('' if ':' in (p.endpoint | string) else ':' ~ federation_port) %}
+{# an IPv6 address stands in brackets, and only a colon behind them is a port's #}
+{% set ep = '[' ~ p.endpoint ~ ']' if (p.endpoint | string).count(':') > 1 and '[' not in p.endpoint | string else p.endpoint | string %}
+{% set ep = ep ~ ('' if ':' in ep.split(']')[-1] else ':' ~ federation_port) %}
 {% set seen = (p.seen_as or {}).get('mesh') %}
 {% set mark = 300 + loop.index %}
 {# a partner's values come from its card: quoted wherever they stand in a command, and never a line of their own #}

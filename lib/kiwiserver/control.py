@@ -984,6 +984,51 @@ class Control:
             raise
         return self.restore_run(code, password, archive, key, address)
 
+    def offsite_host_keys(self, code, url, address="?"):
+        """The fingerprints of an SFTP offsite host's host key, as it shows them now, for a person to compare with its provider's
+        before its password goes there (restore_offsite). The setup code first: this page asks nobody's server for whoever comes."""
+        from . import offsite
+        if not self.fresh():
+            raise KiwiError("this machine has a network already")
+        if not self.setup_code_ok(code, address):
+            raise KiwiError("that is not the setup code")
+        return [fp for _line, fp in offsite.host_keys(url)]
+
+    def restore_offsite(self, code, password, url, user, offsite_password, key, address="?", fingerprint=""):
+        """restore_run with the newest network backup at a backup server's offsite host (offsite.py): its address, its login and
+        the recovery key, nothing else of the network (backlog 473). `password`: the new one of this page. `fingerprint`: an
+        SFTP host's key as the person confirmed it (offsite_host_keys); the restored network keeps that key."""
+        from . import offsite
+        if not self.fresh():
+            raise KiwiError("this machine has a network already")
+        if not self.setup_code_ok(code, address):
+            raise KiwiError("that is not the setup code")
+        line = None
+        if offsite.where(url)[0] == "sftp":
+            line = next((ln for ln, fp in offsite.host_keys(url) if fingerprint and fp.split()[0] == fingerprint.split()[0]), None)
+            if not line:
+                raise util.NamedError("offsite-host-key", "the SFTP server's host key is not the one confirmed: nothing was sent there")
+        recovery = "".join((key or "").split()).upper()
+        if not recovery.startswith("AGE-SECRET-KEY-"):
+            raise KiwiError("this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
+        try:
+            _name, archive = offsite.network_backup(url, user, offsite_password, recovery, host_key=line)
+        except KiwiError as e:
+            if util.named(e, "copy-key-wrong", "does not open"):       # guessed keys wait as guessed passwords do
+                self.failures.setdefault(address, []).append(self.clock())
+                self.audit("admin", "a network backup was not restored from the offsite host: the recovery key does not open it", address=address)
+            raise
+        recovery_new, session = self.restore_run(code, password, archive, recovery, address)
+        if line:
+            with self.lock:
+                path = os.path.realpath(self.fleet_path)
+                text, names = offsite.keep_host_key(util.read_text(path), url, line)
+                if text and names:
+                    util.write_text(path, text, 0o600)
+                    self.save_fleet()
+        self.audit("admin", "the network backup came from the offsite host", address=address)
+        return recovery_new, session
+
     def _restore_copy(self, archive, recovery, password, address, unsigned, controller=None):
         """restore_run for a copy with its secret store, opened with the recovery key. The names left out."""
         from . import backup as backupmod

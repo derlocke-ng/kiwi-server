@@ -132,10 +132,14 @@ def _asked(fleet, roles, ms, h, end, say=None):
     return q
 
 
+# what these keep is this network's alone: the keys that open its machines' disks, and its own settings (the network backup has them)
+ITS_OWN = ("tang", "control")
+
+
 def nowhere(h, q, offsite):
     """[{"what", "why"}]: what of this machine is nowhere outside the network. That its copies on the network's own machines go is said
     once, for all (ui.DELETE_OWN). `offsite`: {host name: the backup server whose offsite copy has its backups}."""
-    apps = [] if h.standby_of else [m for m in q["apps"] if m not in q["outside"]]          # (a standby holds copies)
+    apps = [] if h.standby_of else [m for m in q["apps"] if m not in q["outside"] and m not in ITS_OWN]      # (a standby holds copies)
     why = "In the offsite copy of %s, age not known" % offsite[h.hostname] if h.hostname in offsite else "No backup outside the network"
     return [{"what": m, "why": why} for m in apps] + [x for x in q["lost"] if x["what"] == "server" or x["what"].startswith("disk-")]
 
@@ -252,7 +256,7 @@ def run(args):
         print(json.dumps(seen))
         return
     for r in rows:
-        say("%s: %s" % (r["host"], "erased already" if r["erased"] else "left as it is, with its data" if r["host"] in leave else r["why"] or "is erased"))
+        say("%s: %s" % (r["host"], "erased already" if r["erased"] else "left as it is, with its data" if r["host"] in leave else r["why"] or "to be erased"))
         if r["host"] not in leave and not r["erased"]:
             for title, sub in ui.disk_rows(r):
                 say("   %s: %s" % (title, sub))
@@ -283,7 +287,7 @@ def run(args):
     if kept:
         say("the network backup is in %s: only the recovery key opens it" % kept)
     cli.change_state(fleet, lambda state: state.__setitem__("delete", {"at": int(time.time()), "shown": shown, "leave": leave, "backup": kept}))
-    own = ["backups-of-" + x for x in fleet.hosts] + ["backups-before-move", "network-backup"]          # (ui.DELETE_OWN)
+    own = ["backups-of-" + x for x in fleet.hosts] + ["backups-before-move", "network-backup", *ITS_OWN]          # (ui.DELETE_OWN)
     alone = {}
     for r in [r for r in rows if not r["end"] and r["host"] not in leave]:
         n = r["host"]

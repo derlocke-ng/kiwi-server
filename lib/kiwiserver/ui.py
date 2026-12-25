@@ -2743,7 +2743,7 @@ def delete_progress(q, states, leave=(), ended="", kept="", said=""):
         parts.append({"kind": "note", "text": "This window can be closed. Delete network goes on where it stopped.", "links": []})
         return place
     if ended == "stopped":
-        parts.insert(0, {"kind": "note", "text": "Stopped: %s" % said, "links": []})
+        parts.insert(0, {"kind": "note", "text": "Stopped: %s" % said if said else "Stopped.", "links": []})
         parts.append({"kind": "note", "text": "The machines that are left still work. Delete network goes on from here.", "links": []})
         return place
     parts.insert(0, {"kind": "note", "text": "%s is deleted." % q["name"], "links": []})

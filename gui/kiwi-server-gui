@@ -13684,6 +13684,7 @@ class Window(Adw.ApplicationWindow):
         """Delete network… (the last entry of the menu; docs: Delete a network): the shared place (uimod.delete_place), then what each
         machine says (uimod.delete_progress). It is `kiwi-server delete-network` that does it: closed, or the computer started again, the
         same window goes on with the machines that are left."""
+        from kiwiserver import federation as fedmod
         path = self.doc.path
         if not path or not self.ensure_saved():
             return None

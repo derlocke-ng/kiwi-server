@@ -192,9 +192,9 @@ below on its next apply.
   exactly: another time, or empty for never.
 - Two masters in use do not start their image updates at the same time. When
   their times meet, the first master has the first half and the second master the
-  second half: 00:00 and 01:00 on Sunday where nobody set a window. Each has 30
-  minutes at least before the other one starts; an update that takes longer than
-  its half can still meet the other one's.
+  second half: 00:00 and 01:00 on Sunday where nobody set a window. A master also
+  asks the other one before it starts, as it does before a reboot (below), and
+  tries again six hours later when it is not its turn.
 - A machine whose time changes does not catch up on a run it "missed" under the
   new time: its next image update is the next time in the window.
 
@@ -245,6 +245,24 @@ What keeps a reboot from taking a machine away:
   the window's end at the latest. Then the machine's page says which job held
   it, and the next window reboots it without waiting for backups: an offsite
   copy goes on where it stopped, a backup and a restore test try again later.
+- **Two masters in use never reboot at the same time.** Before a master reboots in
+  its maintenance window, it asks the other one over the link between the two:
+  whether it is up, whether its Pi-hole answers, whether the machines and devices
+  have reached it, and whether it is about to reboot or update itself. The
+  control node is not needed for this. While the answer is no, the master waits.
+  - Both want to at the same moment: the network's first master goes, and the
+    second one when the first is back.
+  - The other one is away, or its VPN server or Pi-hole does not answer: the
+    master waits until its window ends and then for the next window. Its page
+    says so (*Reboot postponed*).
+  - The other one has been away for two days or longer: the master reboots at the
+    end of its window all the same, and the network is without a master for that
+    reboot.
+  - The link between the two is broken and both run: neither can ask. After two
+    days each reboots at the end of its window, the second master 20 minutes
+    before the first.
+  - A standby master carries nobody. It is not asked, and reboots in its own
+    window without asking.
 - **A power cut.** When the power comes back every machine starts at once, and a
   machine whose disk is unlocked by a Tang server may start before the machine that
   runs the Tang server. It waits and asks again every few seconds, for as long as it
@@ -485,9 +503,10 @@ back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server
 
 With two masters in use, a careful apply never takes both away at once. The second master's turn
 comes only when the first is back: its VPN server is up, its Pi-hole answers and no longer says
-that it stops, the peers connected before have shaken hands with it again (they get 150 seconds;
+that it stops, the peers connected before have shaken hands with it again (they get two minutes;
 one that has left by then is not waited for), and it has reported to the control node. If it is
-not back, the apply stops there. A master is skipped while the other master is unreachable or
+not back, the apply stops there. An apply of both masters without `--careful` waits for the first
+one's peers as well. A master is skipped while the other master is unreachable or
 not back: it carries the network alone. The control node updates it once both answer again and
 the other one has nothing wrong. A master that you name alone in an apply is applied in any case.
 
@@ -1194,9 +1213,15 @@ control page's "Remove this machine" do the same.
 
 The command first names who still counts on the machine: a backup server that lists
 it, a machine that sends its backups to it, a disk it helps unlock. Those settings are
-yours to change. It refuses the last master in use while there are other machines, and the last
-machine of a network. A standby master does not count as a master in use: make it a second master
-first. Removing a standby master leaves its master as it is.
+yours to change. Its own line in `backup.hosts` goes with it, and its Tang servers go out of the
+`unlock` blocks of the others. It refuses the last master in use while there are other machines, and
+the last machine of a network. A standby master does not count as a master in use: make it a second
+master first. Removing a standby master leaves its master as it is; a master with a standby master of
+its own waits until that one is removed. The fleet file without the machine is made and checked
+before anything changes.
+
+It is taken off the VPN server of every master in use. For a master that does not answer the command
+says that the key is accepted there until the master's next update, which takes it out.
 
 ### Remove and erase
 
@@ -1211,30 +1236,32 @@ the name of the machine. `--erase lime` gives the name on the command line; `--y
 Kiwi Server it is "Remove and erase", under "Remove…" in the machine's menu. `--erase --dry-run` lists it and changes
 nothing.
 
-- **Every disk and what becomes of it.** The LUKS disks under `/` lose all their key slots, also under LVM, RAID or
-  btrfs, then the data disks from the machine's settings, each by the LUKS id that Kiwi wrote for it. Then the machine
-  powers off. Another LUKS disk is named and stays. A disk that is not encrypted is named and stays readable. When the
-  system disk is not encrypted, nothing is erased: the command says what is possible instead. When two disks have the LUKS id
-  of a data disk (one is a copy), the mounted one is erased; when none of them is mounted, both stay and are named.
+- **Every disk and what becomes of it.** The LUKS disks under `/` lose all their key slots, also under LVM, RAID or btrfs,
+  then the data disks from the machine's settings, each by the LUKS id that Kiwi wrote for it. Then the machine is told to
+  power off; until it is off, its open disks stay open, so look whether it is. Another LUKS disk is named and stays. A disk
+  that is not encrypted is named and stays readable. When the system disk is not encrypted, nothing is erased: the command
+  says what is possible instead. When two disks have the LUKS id of a data disk (one is a copy), the mounted one is erased;
+  when none of them is mounted, both stay and are named.
 - **What no other place has:** apps without a fresh copy on another machine, files on data disks and on other volumes of the
-  system's LUKS disk, the backups of other machines, backups that stayed when the backup server moved to another machine,
-  the network backup. Each place that is supposed to hold a copy is asked at that moment. One that does not answer counts
-  as none. Which apps a backup server has a copy of only the machine itself can list: when it does not answer, they count
-  as not backed up. A network backup counts when it is whole and not older than 14 days. Without a terminal, name what may
-  go: `--lose cloud,photos`.
-- **Who counts on it:** the machines and desktops whose disks its Tang servers open, a site whose only gateway or DNS
-  server it is, everybody when it is the last master in use.
+  system's LUKS disk (also LVM volumes that are not active), the backups of other machines, backups that stayed when the
+  backup server moved to another machine, the network backup. Each place that is supposed to hold a copy is asked at that
+  moment. One that does not answer counts as none. Which apps a backup server has a copy of only the machine itself can
+  list: when it does not answer, they count as not backed up. A network backup counts when it is whole and not older than 14
+  days. Without a terminal, name what may go: `--lose cloud,photos`.
+- **Who counts on it:** the machines and desktops whose disks its Tang servers open, a site whose only gateway or DNS server
+  it is, everybody when it is the last master in use.
 - **Which machine it is:** the machine has to say itself that it is this one, of this network, and its SSH host key has to
   be on record. Every apply writes that mark (`/var/lib/kiwi-server/whose`). A machine without it has to be applied once
   first. When it is another machine, or has other disks, than the ones that were shown when the name was typed, nothing is
   erased and it is asked again.
-- **A rented server** whose provider Kiwi is logged in to is also powered off there, its server snapshots are deleted
-  and its disks are formatted. This works for a server that does not answer, too: what is on it then is not known, so that
-  is one more thing to give up (`--lose server`), with the time of its last report. It is done only when `vps.server` in its
-  settings is the id of the server at the provider, and its public address there is the one in its settings. A name in
-  the settings is resolved first.
-- **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and
-  the next steps.
+- **A rented server** whose provider Kiwi is logged in to is also powered off there, its server snapshots are deleted and
+  its disks are formatted. This works for a server that does not answer, too: what is on it then is not known, so that is
+  one more thing to give up (`--lose server`), with the time of its last report. The disks and server snapshots that the
+  provider has are listed before the name is typed. When it has others by the time it is their turn, none is touched. It is
+  done only when `vps.server` in its settings is the id of the server at the provider, and its public address there is the
+  one in its settings. A name in the settings is resolved first.
+- **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and the
+  next steps.
 - **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not say afterwards that its LUKS
   keys are gone, "Erase not finished" when only the hosting provider's part is missing, "Erased" when only the removal is
   left. The same command goes on from there.

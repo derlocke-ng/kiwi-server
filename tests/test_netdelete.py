@@ -307,7 +307,7 @@ class TestDeleteNetwork(Base):
 
     def test_the_losses_are_named_and_its_own_backups_once(self):
         path = self.net()
-        q = {"can": "", "disks": [], "rented": False, "server": "", "answers": True, "seen": "0" * 16, "offsite": [], "outside": ["photos"], "apps": ["cloud", "photos"],
+        q = {"can": "", "disks": [], "provider": [], "rented": False, "server": "", "answers": True, "seen": "0" * 16, "offsite": [], "outside": ["photos"], "apps": ["cloud", "photos"],
              "lost": [{"what": "backups-of-plum", "why": "Kept only here"}, {"what": "network-backup", "why": "x"}, {"what": "disk-mnt-films", "why": "/mnt/films: x"}]}
         host = mock.Mock(standby_of="", hostname="fig.example")
         self.assertEqual(netdelete.nowhere(host, q, {}), [{"what": "cloud", "why": "No backup outside the network"}, q["lost"][2]])
@@ -374,10 +374,12 @@ class TestDeleteNetwork(Base):
             h = mock.Mock(role=role, modules=list(modules), role_settings_raw={}, standby_of="")
             h.name = name
             return h
-        hosts = [host("home", "node", ["control"]), host("gate-a", "master"), host("store", "node", ["backup-server"]), host("fig", "node"), host("gate-b", "master")]
+        hosts = [host("home", "node", ["control"]), host("gate-a", "master"), host("store", "node", ["backup-server"]), host("fig", "node"), host("gate-b", "master"),
+                 host("spare", "master")]
+        hosts[-1].standby_of = "gate-b"         # (it is in the block of that one, which waits for it)
         roles = {"master": mock.Mock(node_type="master"), "node": mock.Mock(node_type="node")}
         first, end = netdelete.order(mock.Mock(hosts={h.name: h for h in hosts}), roles)
-        self.assertEqual(([h.name for h in first], [h.name for h in end]), (["fig", "store", "gate-b"], ["gate-a", "home"]))
+        self.assertEqual(([h.name for h in first], [h.name for h in end]), (["fig", "store", "spare", "gate-b"], ["gate-a", "home"]))
 
     def ending(self, way):
         """fig goes first, then plum as the last master, then quince as the control node, reached without the VPN by `way`."""

@@ -864,6 +864,7 @@ HINTS = {
                      "BIOS update, or append the certificate to db from a USB stick.",
     "restart-held": "It reboots in its next maintenance window, or sooner with Reboot once the firmware update is written.",
     "restart-held-backup": "Its next maintenance window reboots it without waiting for the backup jobs; Reboot does it now.",
+    "restart-held-master": "One of two masters stays up. It reboots in its next window, also without the other one once that is away for two days.",
     "os-held": "Apps that ran before the update did not run in the new OS image: its runbook went back by itself (its Log says which). "
                "It takes OS updates again on that day.",
     "reboot-waits": "Its maintenance window did not reboot it. Reboot it when it suits; its Details say what held it.",
@@ -954,6 +955,7 @@ ACTIONS = {
     "image-moved": [{"label": "Restart", "do": "container:restart:{target}:{host}"}],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
+    "restart-held-master": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "image-failed": [{"label": "Update…", "do": "machine:update:{host}"}],     # (image-waits too, where Update can: renew.told)
     "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
@@ -1034,6 +1036,7 @@ WORDS = {
     "clock-back": ("Clock set back", ""),
     "restart-held": ("Reboot postponed", "It waits for the next maintenance window"),
     "restart-held-backup": ("Reboot postponed", ""),
+    "restart-held-master": ("Reboot postponed", ""),
     "os-held": ("OS update failed", ""),
     "reboot-waits": ("Reboot overdue", ""),
     "image-waits": ("Update overdue", ""),
@@ -1258,6 +1261,10 @@ def assess(f, quiet=(), now=None):
     if held and f.get("reboot") and job:    # its own backup job ran through the window: the next one does not wait for it
         problems.append(warn("its reboot in the maintenance window was held back: %s ran through the window" % job,
                              "restart-held-backup", "%s ran through the window" % (job[:1].upper() + job[1:])))
+    elif held and f.get("reboot") and str(held.get("who") or "").startswith("master: "):       # two masters: never both down (turns.py)
+        why = held["who"][len("master: "):]
+        problems.append(warn("its reboot in the maintenance window was held back: %s, and it carries the network alone" % why,
+                             "restart-held-master", why[:1].upper() + why[1:] if why.split(" ")[0] in ("the", "not", "its") else why))
     elif held and f.get("reboot"):      # never silent: who held its window's restart back, while the update still waits
         problems.append(warn("its reboot in the maintenance window was held back until the window's end by %s: the update "
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))

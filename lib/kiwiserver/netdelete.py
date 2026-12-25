@@ -27,7 +27,8 @@ OWN = "The backups on this network's own machines go with it."      # (said once
 
 def order(fleet, roles):
     """([the machines that are removed one by one], [the ones the network stands on, erased last]): the nodes first, those that keep
-    the others' backups after them, then the masters but one; at the end the last master, then the control node."""
+    the others' backups after them, then the masters but one, a standby master before the one that has it in its block; at the end the last
+    master, then the control node."""
     def is_master(h):
         return h.role in roles and roles[h.role].node_type == "master"
 
@@ -40,7 +41,7 @@ def order(fleet, roles):
     rest = [h for h in hosts if h not in end]
     if not end:                 # (`remove` takes no last machine out: it is erased in its place)
         end = [rest.pop()]
-    return sorted([h for h in rest if not is_master(h)], key=keeps_backups) + [h for h in rest if is_master(h)], end
+    return sorted([h for h in rest if not is_master(h)], key=keeps_backups) + sorted([h for h in rest if is_master(h)], key=lambda h: not h.standby_of), end
 
 
 # ---- the network as it is now -----------------------------------------------------------------------------------
@@ -142,7 +143,7 @@ def nowhere(h, q, offsite):
 
 
 def _row(h, q, end, offsite):
-    return {"host": h.name, "why": q["can"], "disks": q["disks"], "lost": nowhere(h, q, offsite), "end": h in end, "erased": False,
+    return {"host": h.name, "why": q["can"], "disks": q["disks"], "provider": q["provider"] if not q["can"] else [], "lost": nowhere(h, q, offsite), "end": h in end, "erased": False,
             "rented": q["rented"], "server": q["server"], "answers": q["answers"], "seen": q["seen"]}
 
 
@@ -153,7 +154,7 @@ def look(fleet, roles, ms, say=None):
     first, end = order(fleet, roles)
     state, asked = wipe.fleet_state(fleet), {}
     for h in first + end:
-        if wipe.record(state, h.name).get("step") != wipe.ERASED or remote.answering(h):
+        if wipe.record(state, h).get("step") != wipe.ERASED or remote.answering(h):
             asked[h.name] = _asked(fleet, roles, ms, h, end, say)
     offsite = {x: n for n, q in asked.items() for x in q["offsite"]}
     rows = [_row(h, asked[h.name], end, offsite) if h.name in asked else
@@ -225,7 +226,7 @@ def run(args):
     fleet, roles, ms = cli.load(args)
     say = None if args.porcelain else util.say
     state = wipe.fleet_state(fleet)
-    if not any(wipe.never(h) and wipe.record(state, h.name).get("step") == wipe.ERASED for h in fleet.hosts.values()):
+    if not any(wipe.never(h) and wipe.record(state, h).get("step") == wipe.ERASED for h in fleet.hosts.values()):
         if say:
             say("syncing this copy of the network")
         sync(args.fleet)
@@ -279,7 +280,7 @@ def run(args):
         why = differs(r, shown.get(n))          # (Kiwi Server's: between what it showed and this look)
         if not why and cli.main(["remove", args.fleet, n, "--erase", n, "--seen", shown[n]["seen"], "--lose", ",".join(shown[n]["lost"] + own)]):
             fleet, roles, ms = cli.load(args)
-            if n in fleet.hosts and wipe.record(wipe.fleet_state(fleet), n).get("step") not in (wipe.SENT, wipe.PART, wipe.ERASED):
+            if n in fleet.hosts and wipe.record(wipe.fleet_state(fleet), fleet.hosts[n]).get("step") not in (wipe.SENT, wipe.PART, wipe.ERASED):
                 first, end = order(fleet, roles)
                 why = differs(_row(fleet.hosts[n], _asked(fleet, roles, ms, fleet.hosts[n], end), end, seen["offsite"]), shown[n])
             if not why:

@@ -6351,7 +6351,8 @@ class TestSshCa(Base):
         then removes the old one; no LUKS password travels. What it cannot do it says ("waits WHY")."""
         from kiwiserver import machineagent
         s = machineagent.SCRIPT
-        body = re.search(r"^apply_lock\(\) \{.*?^\}$", s, re.S | re.M).group(0) + "\n" \
+        body = re.search(r"^own_disks\(\) \{.*?^\}$", s, re.S | re.M).group(0) + "\n" \
+            + re.search(r"^apply_lock\(\) \{.*?^\}$", s, re.S | re.M).group(0) + "\n" \
             + re.search(r"^rings\(\) \{.*?^\}$", s, re.S | re.M).group(0)
         self.assertIn("(rings) || true", s)
         m = tempfile.mkdtemp(dir=self.tmp)
@@ -6372,9 +6373,10 @@ case "$1 $2" in
 "luks unbind") echo "unbind ${@: -1}" >> "$S/log"; grep -v "^${@: -1}:" "$S/listing" > "$S/l.new"; mv "$S/l.new" "$S/listing" ;;
 esac
 """ % st)
-        write(os.path.join(bin_, "blkid"), "#!/bin/sh\necho /dev/vda4\n")
+        write(os.path.join(bin_, "findmnt"), "#!/bin/sh\necho /dev/mapper/root\n")
+        write(os.path.join(bin_, "lsblk"), "#!/bin/sh\necho '/dev/mapper/root crypt'; echo '/dev/vda4 part'\n")
         write(os.path.join(bin_, "logger"), "#!/bin/sh\nexit 0\n")
-        for x in ("clevis", "blkid", "logger"):
+        for x in ("clevis", "findmnt", "lsblk", "logger"):
             os.chmod(os.path.join(bin_, x), 0o755)
 
         def tree(t, *urls):
@@ -7973,7 +7975,8 @@ class TestNoLockout(Base):
         if os.path.isdir(d):
             shutil.rmtree(d)
         os.makedirs(d, exist_ok=True)
-        write(os.path.join(d, "lsblk"), "#!/bin/sh\n%s\n" % ("echo 'sda1 ext4'; echo 'sda2 crypto_LUKS'" if luks else "echo 'sda1 ext4'"))
+        write(os.path.join(d, "findmnt"), "#!/bin/sh\necho %s\n" % ("/dev/mapper/root" if luks else "/dev/sda1"))
+        write(os.path.join(d, "lsblk"), "#!/bin/sh\n%s\n" % ("echo '/dev/mapper/root crypt'; echo '/dev/sda2 part'" if luks else "echo '/dev/sda1 part'"))
         write(os.path.join(d, "clevis"), "#!/bin/sh\nif [ \"$1 $2\" = 'luks pass' ]; then\n"
                                           "  for a; do s=$a; done; case ' %s ' in *\" $s \"*) echo thekey; exit 0 ;; esac; exit 1\nfi\n"
                                           "cat <<'X'\n%s\nX\n" % (" ".join(opens or []), "\n".join(slots)))
@@ -7982,7 +7985,7 @@ class TestNoLockout(Base):
             os.chmod(os.path.join(d, "clevis-luks-pass"), 0o755)
         write(os.path.join(d, "curl"), "#!/bin/sh\nfor a; do u=$a; done\ncase \" %s \" in *\" $u \"*) exit 0 ;; esac\nexit 7\n"
               % " ".join(x + "/adv" for x in up))
-        for f in ("lsblk", "clevis", "curl"):
+        for f in ("findmnt", "lsblk", "clevis", "curl"):
             os.chmod(os.path.join(d, f), 0o755)
         script = os.path.join(self.tmp, "rings-answer")
         write(script, unlock.RINGS_ANSWER)
@@ -8025,7 +8028,8 @@ class TestNoLockout(Base):
                 f.write(text)
             os.chmod(path, 0o755)
         count = os.path.join(self.tmp, "asked")
-        write(os.path.join(d, "lsblk"), "#!/bin/sh\necho 'sda2 crypto_LUKS'\n")
+        write(os.path.join(d, "findmnt"), "#!/bin/sh\necho /dev/mapper/root\n")
+        write(os.path.join(d, "lsblk"), "#!/bin/sh\necho '/dev/mapper/root crypt'; echo '/dev/sda2 part'\n")
         write(os.path.join(d, "clevis"), "#!/bin/sh\ncat <<'X'\n1: tang '{\"url\":\"http://192.168.2.30:7500\"}'\nX\n")
         # silent twice (its machine restarts), then it answers
         write(os.path.join(d, "curl"), "#!/bin/sh\necho x >> %s\n[ $(wc -l < %s) -ge 3 ]\n" % (count, count))
@@ -14499,6 +14503,7 @@ class FakeNetcup:
         self.bootorder = ["CDROM", "HDD", "NETWORK"]
         self.snaps, self.snap_problems, self.reverted = [], [], None
         self.rescue = False
+        self.disks, self.formatted = ["sda"], 0
         fake = self
         AUTH, API = "/realms/scp/protocol/openid-connect", "/scp-core/api/v1"
         task = {"uuid": "t1", "state": "RUNNING"}
@@ -14564,10 +14569,10 @@ class FakeNetcup:
                     fake.snaps.append({"name": body["name"], "description": body.get("description"), "online": body["onlineSnapshot"],
                                        "creationTime": "2026-11-20T13:%02d:00Z" % len(fake.snaps)})
                     return self._send(202, task)
-                if path == API + "/servers/7/disks/sda:format":     # as netcup: only while it is off and without snapshots
+                if path in [API + "/servers/7/disks/%s:format" % d for d in fake.disks]:      # as netcup: only while it is off and without snapshots
                     if fake.state != "SHUTOFF" or fake.snaps:
                         return self._send(400, {"message": "Disk format is not possible"})
-                    fake.formatted = getattr(fake, "formatted", 0) + 1
+                    fake.formatted += 1
                     return self._send(202, task)
                 if path.startswith(API + "/servers/7/snapshots/") and path.endswith("/revert"):
                     fake.reverted = urllib.parse.unquote(path.split("/")[-2])
@@ -14624,7 +14629,7 @@ class FakeNetcup:
                 if path == API + "/servers/7/rescuesystem":
                     return self._send(200, {"active": fake.rescue, "password": "rescue-pw-of-the-test" if fake.rescue else None})
                 if path == API + "/servers/7/disks":
-                    return self._send(200, [{"name": "sda", "capacityInMiB": 40960, "storageDriver": fake.driver}])
+                    return self._send(200, [{"name": d, "capacityInMiB": 40960, "storageDriver": fake.driver} for d in fake.disks])
                 if path == API + "/servers/7/iso":
                     return self._send(200, {"isoAttached": bool(fake.attached), "iso": fake.attached})
                 if path == API + "/tasks/t1":

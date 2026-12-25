@@ -36,6 +36,8 @@ def where(url):
     u = urllib.parse.urlsplit(str(url or "").strip())
     if u.scheme not in ("https", "sftp") or not u.hostname or u.query or u.fragment:
         raise util.NamedError("offsite-address", "that is no offsite address: it begins with https:// (WebDAV) or sftp://")
+    if u.password is not None:
+        raise util.NamedError("offsite-address", "no password in the offsite address: it goes in its own field")
     return u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 22), u.path.rstrip("/")
 
 
@@ -108,7 +110,8 @@ def host_keys(url, runner=subprocess.run):
             out.append((line, "%s (%s)" % (got.group(1), got.group(2))))
     if not out:
         raise util.NamedError("offsite-unreachable", "no host key from %s:%d: is it an SFTP server?" % (host, port))
-    return out
+    order = ("(ED25519)", "(ECDSA)", "(RSA)")             # (the one a provider shows first, as a rule)
+    return sorted(out, key=lambda x: next((i for i, t in enumerate(order) if x[1].endswith(t)), len(order)))
 
 
 def _sftp(url, user, password, host_key, commands, into, runner=subprocess.run):

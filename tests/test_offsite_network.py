@@ -122,7 +122,7 @@ class TestOffsiteNetwork(StoreBase):
         with mock.patch.object(offsite, "_open", Dav({})), self.assertRaises(KiwiError) as e:
             offsite.fetch(URL.replace("/kiwi", "/other"), "me", "pw")
         self.assertTrue(util.named(e.exception, "offsite-none"))
-        for bad in ("http://dav.example.org/kiwi", "ftp://x/y", "https:///kiwi", "dav.example.org/kiwi"):
+        for bad in ("http://dav.example.org/kiwi", "ftp://x/y", "https:///kiwi", "dav.example.org/kiwi", "sftp://u1:pw@box.example:23/kiwi"):
             with self.assertRaises(KiwiError):
                 offsite.where(bad)
 
@@ -140,7 +140,8 @@ class Sftp:
             return subprocess.CompletedProcess(argv, 0, self.key + "\n", "")
         if argv[0] == "ssh-keygen":
             fp = "SHA256:right" if kw["input"].split()[-1] == self.KEY.split()[-1] else "SHA256:other"
-            return subprocess.CompletedProcess(argv, 0, "256 %s [sftp.example.org]:23 (ED25519)\n" % fp, "")
+            kind = "RSA" if " ssh-rsa " in kw["input"] else "ED25519"
+            return subprocess.CompletedProcess(argv, 0, "256 %s [sftp.example.org]:23 (%s)\n" % (fp, kind), "")
         known = next(a.split("=", 1)[1] for a in argv if a.startswith("UserKnownHostsFile="))
         if open(known).read().split()[-1] != self.key.split()[-1]:
             return subprocess.CompletedProcess(argv, 255, "", "Host key verification failed.\n")
@@ -162,6 +163,8 @@ class TestOffsiteSftp(unittest.TestCase):
     def test_its_host_key_is_shown_and_only_the_confirmed_one_is_taken(self):
         place = Sftp({"20261225T030000Z.age": b"wrapped"})
         self.assertEqual(offsite.host_keys(self.URL, place), [(Sftp.KEY, "SHA256:right (ED25519)")])
+        both = Sftp({}, key="[sftp.example.org]:23 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ\n" + Sftp.KEY)
+        self.assertEqual([fp for _l, fp in offsite.host_keys(self.URL, both)][0], "SHA256:right (ED25519)")    # (ED25519 first)
         self.assertEqual(cli.offsite_host_key(self.URL, "SHA256:right", place), Sftp.KEY)
         with self.assertRaises(KiwiError) as e:
             cli.offsite_host_key(self.URL, "SHA256:wrong", place)

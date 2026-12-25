@@ -6099,6 +6099,9 @@ class RecoveryKeyDialog(Adw.Dialog):
 
 class CopyDialog(Adw.Dialog):
     """Save a copy of the network (its settings and keys) as one encrypted file, or bring one back."""
+    INTRO = ("For a network whose control node is gone. Its other machines keep the network backup, encrypted.",
+             "For a network whose every machine is gone. The offsite host keeps the network backup. "
+             "Its login plus the recovery key open it; one alone opens nothing.")
 
     def __init__(self, win, restore=False):
         super().__init__(title="Restore network" if restore else "Back up the network to a file",
@@ -6109,13 +6112,13 @@ class CopyDialog(Adw.Dialog):
         self.keyed = not restore and bool(win.store and win.store.get("store"))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
-        box.append(Gtk.Label(label=(
-            "For a network whose control node is gone. Its other machines keep the network backup, encrypted."
-            if restore else
+        self.intro = Gtk.Label(label=(
+            self.INTRO[0] if restore else
             "One encrypted file with the network's settings and keys: for a USB stick in a drawer, or to move to "
             "another controller. It is not a backup of your files and photos; the machines back those up themselves."
             + (" Your recovery key opens it." if self.keyed else "")),
-            wrap=True, xalign=0))
+            wrap=True, xalign=0)
+        box.append(self.intro)
         g = Adw.PreferencesGroup()
         self.source = self.machine = self.page_pw = self.url = self.user = self.offsite_pw = None
         self.host_key = None                # an SFTP server's host key fingerprint, once a person saw it (restore --offsite)
@@ -6187,6 +6190,7 @@ class CopyDialog(Adw.Dialog):
         for w in (self.url, self.user, self.offsite_pw):
             w.set_visible(away)
         self.where.set_visible(not there and not away)
+        self.intro.set_label(self.INTRO[1] if away else self.INTRO[0])
         self.pw1.set_title("Recovery key" if there or away else "Key or passphrase")
         self.check()
 

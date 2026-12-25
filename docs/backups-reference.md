@@ -256,10 +256,15 @@ another place. `offsite_url` says where:
 | A Hetzner Storage Box (SFTP) | `sftp://uNNNNN.your-storagebox.de:23/kiwi` | `uNNNNN` |
 | Any SFTP account (an external server) | `sftp://HOST:PORT/FOLDER` | the account there |
 
-An SFTP folder is in the account's home. The offsite server's SSH host key is
+An SFTP folder is in the account's home; without a folder the copy and its
+network backups are in the home itself. The offsite server's SSH host key is
 taken at the first offsite copy and kept in `offsite-known_hosts` beside the
 repositories, as ssh does: a different host key later stops the offsite copy.
 Delete that file only when the offsite server really changed its host key.
+Set `offsite_host_key` (a `known_hosts` line, as the provider shows it) and
+that key is the only one: nothing is taken at the first copy, and the copy
+stops where the file is lost. A restore from the offsite host sets it.
+No password in the address: it goes in `offsite_password`.
 
 ```yaml
 hosts:
@@ -286,11 +291,17 @@ takes the CA certificate of a server with a certificate of its own.
 **A window each night.** At `offsite_until` no new file starts, and the one under
 way is finished: nothing at the offsite host is left half-written. What is left goes
 on the next night, so a first offsite copy larger than one night is staged over
-several. The new data goes first and the backups that need it after, so a copy that
-ended by the clock holds every backup that was whole before that night. A run that
+several. Each night takes the store as it was when the run began, in three steps, each
+only after the one before ended whole: the data (restic's packs), then the indexes, then
+the backups (snapshots). A copy that stopped anywhere holds only backups whose data is
+there: the offsite host alone restores each. A backup that ends while the copy runs
+waits for the next night; a prune meanwhile keeps that machine's last whole state there
+until the next night. A run that
 ended by the clock is no failure: the backup server's row on **Backups** says
-*Copied 34.0 of 61.2 GiB · rest next night*. An empty `offsite_until` copies until
-it is done. With the line at 40 Mbit/s, 50 GB take about three hours; with
+*Copied 34.0 of 61.2 GiB · rest next night*. Where the last complete copy is older
+than last night, the row says when (*Last complete: 3 days ago*); after 7 days without
+one (a store that grows faster than its window) it turns to a warning and sends one
+notification. An empty `offsite_until` copies until it is done. With the line at 40 Mbit/s, 50 GB take about three hours; with
 `offsite_bwlimit` 2M a night of 90 minutes moves about 10 GB.
 
 **How full the offsite host is.** A WebDAV server tells its quota, and the copy
@@ -313,8 +324,11 @@ controllers' keys, and named by its time only (`20261225T030000Z.age`): its list
 of files names the network, its controllers and its version, and the offsite host
 sees none of it. The backup server needs no secret for that. Each night the newest
 three go to the folder `network` in the offsite folder first, before the store's
-copy, outside its encryption, whose key is in them. An older one there is deleted
-only once the newest one is there. So the offsite host's address, its login and the
+copy, outside its encryption, whose key is in them. After the copy each is compared
+with the offsite host byte by byte: one cut off there is put there again, and an older
+one there is deleted only once the newest one is equal there. Where the newest one did
+not get there, the row says *Up to date but for the network backup* and sends one
+notification: the offsite host alone does not bring the network back then. So the offsite host's address, its login and the
 recovery key alone bring the network back: two separate things, and one alone opens
 nothing ([Restore a network backup](#restore-a-network-backup)). By hand:
 

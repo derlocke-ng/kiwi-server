@@ -623,7 +623,8 @@ proves that this is your machine.</p><input id="h-code" autocomplete="off">
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endmacro %}
 <p class="muted">First-run setup: nothing is set up on this machine yet. The suggestions are fine for most networks.</p>
 <details class="card"{% if back_error or back_offsite %} open{% endif %}><summary>Restore network…</summary>
-<p>For a network whose control node is gone. Its other machines keep the network backup.</p>
+<p>{% if back_offsite %}For a network whose every machine is gone. Its offsite host keeps the network backup.{% else %}For a network whose
+control node is gone. Its other machines keep the network backup.{% endif %}</p>
 {% if back_error and not back_file and not back_offsite %}<p class="banner bad">{{ back_error }}</p>{% endif %}
 <form method="post" action="/setup/fetch" autocomplete="off">
 <label for="f-at">Address of one of its machines</label><p class="muted" style="margin:0 0 4px">The rented server's, for example: 203.0.113.40.

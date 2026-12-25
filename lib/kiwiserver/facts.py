@@ -376,17 +376,21 @@ def human(kib):
 
 OFFSITE_ENDS = ("done", "clock", "full", "failed")
 OFFSITE_FULL = .9           # the offsite host this full: a word on the page and one notification
+OFFSITE_BEHIND = 7 * 86400  # no complete copy for this long (a store that grows faster than its window): a warning
 
 
 def offsite_run(line):
     """The last offsite copy's run, from its offsite-state line (backup-offsite.sh's tell): {result, at, copied, total, used,
-    size, networks}, a number or None each; None without a line it wrote."""
+    size, networks, complete, begun}, a number or None each (complete: when a run last brought everything there; begun: the
+    first run), and network: ok, missing (the newest network backup is not there), none (none here yet); None without a
+    line it wrote."""
     pairs = dict(x.split("=", 1) for x in str(line or "").split() if "=" in x)
     if pairs.get("result") not in OFFSITE_ENDS:
         return None
     num = lambda k: int(pairs[k]) if pairs.get(k, "").isdigit() else None       # noqa: E731
     return {"result": pairs["result"], "at": num("at"), "copied": num("copied"), "total": num("total"), "used": num("used"),
-            "size": num("size"), "networks": num("networks")}
+            "size": num("size"), "networks": num("networks"), "complete": num("complete"), "begun": num("begun"),
+            "network": pairs.get("network") if pairs.get("network") in ("ok", "missing", "none") else None}
 
 
 def lasts(days):
@@ -912,6 +916,8 @@ HINTS = {
     "backup-store-full": "Prune removes old backups; or give the backup server more space.",
     "offsite-full": "More space at the offsite host, or a larger Offsite space: the next night goes on.",
     "offsite-nearly-full": "More space at the offsite host, or a larger Offsite space, before the copy stops.",
+    "offsite-behind": "A later Copy until or a higher Bandwidth limit, so that a night brings it all there.",
+    "offsite-network": "It is tried again at the next copy. Its log says why it did not get there.",
     "memory": "Fewer apps on it, or more memory.",
     "clock": "Apply the machine: its time service is set up again.",
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
@@ -1009,7 +1015,7 @@ ACTIONS = {
     "certificate": [{"label": "Apply", "run": "apply"}],
     "backups-held": [_ITS_BACKUPS, _BACKUPS], "backup-none": [_BACK_UP, _BACKUPS], "backup-old": [_BACK_UP, _BACKUPS],
     "backup-store-full": [{"label": "Prune now…", "do": "prune:{host}"}, _BACKUPS], "copy-old": [_BACK_UP],
-    "offsite-full": [_OFFSITE_SET], "offsite-nearly-full": [_OFFSITE_SET],
+    "offsite-full": [_OFFSITE_SET], "offsite-nearly-full": [_OFFSITE_SET], "offsite-behind": [_OFFSITE_SET], "offsite-network": [_OFFSITE_SET],
     "restore-test": [_BREAKS, _BACKUPS],
 }
 
@@ -1067,6 +1073,8 @@ WORDS = {
     "backup-store-full": ("Backup space low", ""),
     "offsite-full": ("Offsite host full", ""),
     "offsite-nearly-full": ("Offsite host almost full", ""),
+    "offsite-behind": ("Offsite copy behind", ""),
+    "offsite-network": ("Network backup not offsite", ""),
     "memory": ("Memory low", ""),
     "clock": ("Clock not synchronised", "Its time service gets no answer"),
     "clock-back": ("Clock set back", ""),
@@ -1279,6 +1287,14 @@ def assess(f, quiet=(), now=None):
     elif run.get("used") and run.get("size") and run["used"] >= OFFSITE_FULL * run["size"]:
         problems.append(warn("its offsite host is %d%% full: the offsite copy stops before it is full" % (100 * run["used"] // run["size"]),
                              "offsite-nearly-full", "Offsite host %d %% full" % (100 * run["used"] // run["size"])))
+    if run.get("network") == "missing":     # the offsite host alone does not bring the network back then
+        problems.append(warn("the newest network backup is not at its offsite host: the offsite host alone does not bring the network back",
+                             "offsite-network", "Network backup not there"))
+    since = run.get("complete") or run.get("begun")
+    late = int(now if now is not None else time.time()) - since if since and run.get("result") != "full" else 0
+    if late > OFFSITE_BEHIND:               # every night "rest next night": what is new never gets there
+        problems.append(warn("its offsite copy was not complete for %d days: what is new is not at the offsite host" % (late // 86400),
+                             "offsite-behind", "Not complete for %d days" % (late // 86400)))
     m = f.get("memory") or {}
     if m.get("total") and m["available"] / m["total"] < .05:
         problems.append(warn("only %d MiB of memory free" % (m["available"] / 1024), "memory", "%d MiB free" % (m["available"] / 1024)))

@@ -1683,10 +1683,11 @@ def size_of(part, whole):
     return ("%.0f of %.0f %s" if n == 0 else "%.1f of %.1f %s") % (part / k, whole / k, units[n])
 
 
+OFFSITE_LATE = 36 * 3600     # a complete copy older than this is said in the row (not last night's)
 OFFSITE_HOLDS = "All backups and the newest network backups. Login plus recovery key open them; one alone opens nothing."
 
 
-def offsite_row(m, title="Offsite copy"):
+def offsite_row(m, title="Offsite copy", now=None):
     """A backup server's copy of all its repositories at another place, and the way to its settings (the owner, 19 Dec
     2026: "where can I set the remote URL?"). Its line: how the last run ended, apart from how full the offsite host is
     (backlog 472): "Copied 34.0 of 61.2 GiB · rest next night", "Up to date · Offsite host: 41.0 of 50.0 GiB used"."""
@@ -1700,16 +1701,26 @@ def offsite_row(m, title="Offsite copy"):
     host = ("Offsite host: %s used" % size_of(used, size) if used is not None and size else
             "Offsite host: %s used" % size_kib(used // 1024) if used is not None else "")
     full = bool(used and size and used >= facts.OFFSITE_FULL * size)
-    said, dot = {"done": ("Up to date", "warn" if full else "ok"),
-                 "clock": ("Copied %s · rest next night" % size_of(run.get("copied") or 0, run.get("total") or 0)
-                           if run.get("total") else "Rest next night", "warn" if full else ""),
+    since = run.get("complete") or run.get("begun")
+    late = int(now if now is not None else time.time()) - since if since and run.get("result") != "done" else 0
+    days = "%d day%s ago" % (late // 86400, "" if late // 86400 == 1 else "s")
+    last = ("Last complete: " + days if run.get("complete") else "Not complete yet") if late > OFFSITE_LATE else ""
+    behind = late > facts.OFFSITE_BEHIND and run.get("result") != "full"
+    copied = "Copied %s" % size_of(run.get("copied") or 0, run.get("total") or 0) if run.get("total") else ""
+    ended = " · ".join(x for x in (copied, last or "rest next night") if x)
+    said, dot = {"done": ("Up to date but for the network backup", "warn") if run.get("network") == "missing" else
+                         ("Up to date", "warn" if full else "ok"),
+                 "clock": (ended[:1].upper() + ended[1:], "warn" if full else "ok"),
                  "full": ("Offsite host full: copy stopped", "bad"),
                  "failed": ("Last copy failed", "bad")}.get(run.get("result"), ("Nightly %s to %s" % (when, o["place"]), ""))
-    sub = " · ".join(x for x in (said, host if run.get("result") in ("done", "failed") else "") if x)
+    shown = run.get("result") in ("done", "failed") and run.get("network") != "missing"      # (else too long: in the ⓘ)
+    sub = " · ".join(x for x in (said, host if shown else "") if x)
     nets = run.get("networks")
     info = info_of(OFFSITE_HOLDS if nets != 0 else "All backups. The newest network backups go there at its next copy.",
-                   host + "." if host and run.get("result") not in ("done", "failed") else "",
+                   host + "." if host and not shown else "",
+                   last + "." if last and run.get("result") in ("full", "failed") else "",
                    "Nightly %s." % when)
+    dot = "warn" if behind and dot == "ok" else dot
     return row(title, sub, info=info, mark=("offsite", m["name"]), **({"dot": dot} if dot else {}),
                buttons=[button("Change…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])])
 

@@ -12,12 +12,20 @@ from a checkout of kiwi-server whose modules/backup-server is the one to try. No
   its folders moved under the drill's (dir=, data=, nets= in the script).
 - Staged: a bandwidth limit of 1 MB/s and a window of one or two minutes. Each night ends by the clock, is no failure and
   says what is there; the snapshots go last; at the end every file at the offsite host is whole and the copy is done.
-- Full, twice: Offsite space set just above what is there (the copy stops before, the new backup's snapshot is not there,
-  every file there whole); and an offsite host that is smaller than the store and says nothing of its size: Apache's
+- A backup that ends while the copy runs (after its first step, the packs), and the window ends right after: its snapshot
+  waits for the next night, and the place's copy alone passes `restic check --read-data` and restores its newest snapshot,
+  that night and the next.
+- Full, twice: Offsite space 60 MiB above what is there (rclone stops at that byte count, the new backup's snapshot is not
+  there, every file there whole); and an offsite host that is smaller than the store and says nothing of its size: Apache's
   WebDAV, which answers 507 when its disk is full (rclone's own WebDAV server answers 405 then, and nothing tells that
   from another refusal).
 - The network backup, wrapped once more for the store's keys (backup.for_offsite, as kiwi-server puts it on the backup
   server), goes there first; the offsite host holds no readable name and no readable list.
+- An SFTP server's host key set in the settings (rclone's SFTP server): a wrong one sends nothing and adds nothing, nor
+  does a lost key file (nothing scanned); the right one copies.
+- The account's password holds $, quotes and spaces: its file is data, not shell.
+- The same offsite host as an SFTP account (rclone's SFTP server): another host key than the confirmed one, and none
+  confirmed, send nothing; with the confirmed one the same network comes back.
 - Everything else gone: the network, the backup server's folders and its store. Left: the offsite host, its login, the
   recovery key. `kiwi-server restore --offsite` brings the network back; the backup server rendered from it brings its store
   back from the offsite copy (`backup-offsite.sh first`); restic restores the app's data with the password from the
@@ -58,6 +66,8 @@ def sh(cmd, check_rc=True, env=None, inp=None):
     r = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, env=dict(os.environ, **(env or {})), input=inp)
     if check_rc and r.returncode != 0:
         say("command failed (%d): %s\n%s%s" % (r.returncode, cmd if isinstance(cmd, str) else " ".join(cmd), r.stdout[-2000:], r.stderr[-2000:]))
+        if "--keep" not in sys.argv:
+            cleanup()               # (the servers, the mounts and the folder go also when it stops half way)
         raise SystemExit(1)
     return r
 
@@ -125,12 +135,14 @@ def apache(name, size_mb, port):
     return "%s/data/kiwi" % mnt
 
 
-def fleet_text(until, url=URL, size=""):
+def fleet_text(until, url=URL, size="", host_key=""):
     ca = open(W + "/dav.pem").read()
     bs = {"clients": ["app.drill"], "offsite_url": url, "offsite_user": "drill", "offsite_password": PW, "offsite_ca": ca,
           "offsite_bwlimit": "1M", "offsite_time": time.strftime("%H:%M", time.localtime(time.time() - 3600)), "offsite_until": until}
     if size:
         bs["offsite_size"] = size
+    if host_key:
+        bs["offsite_host_key"] = host_key
     return json.dumps({
         "defaults": {"target": "ucore", "domain": "drill", "timezone": "Europe/Berlin",
                      "admin": {"user": "core", "password": "drillpw", "ssh_keys": [
@@ -156,16 +168,26 @@ def render(net, stack, nets):
     sh([KS, "render", net + "/fleet.yaml", "store", "-o", out])
     b = out + "/store/store.stack"
     os.makedirs(stack + "/kn-backup-server", exist_ok=True)
-    for n in ("offsite.env", "offsite-ca.pem"):
-        shutil.copy(b + "/kn-backup-server/" + n, stack + "/kn-backup-server/" + n)
+    for n in ("offsite.env", "offsite-ca.pem", "offsite-known_hosts"):
+        if os.path.exists(b + "/kn-backup-server/" + n):
+            shutil.copy(b + "/kn-backup-server/" + n, stack + "/kn-backup-server/" + n)
     text = open(b + "/kiwi/backup-offsite.sh").read()
     text = re.sub(r"^dir=.*$", "dir=%s/kn-backup-server" % stack, text, flags=re.M)
     text = re.sub(r"^data=.*$", "data=%s/store" % W, text, flags=re.M)
     text = re.sub(r"^nets=.*$", "nets=%s" % nets, text, flags=re.M)
+    text = re.sub(r"^rt=.*$", "rt=%s/rt" % W, text, flags=re.M)
     script = stack + "/backup-offsite.sh"
     with open(script, "w") as f:
         f.write(text)
     return script
+
+
+RT = """#!/bin/bash
+# podman, and W/hook once after the copy's first step (the packs): what happens here while the copy runs
+podman "$@"; rc=$?
+if [[ -e %(w)s/hook && " $* " == *' --exclude /*/snapshots/** '* ]]; then mv %(w)s/hook %(w)s/hook.run; bash %(w)s/hook.run; fi
+exit $rc
+"""
 
 
 def window(script, minutes, size=""):
@@ -220,6 +242,7 @@ def restic(repo, password, *argv, check_rc=True):
 
 
 def cleanup():
+    sh("podman rm -f off472-sftp off472-pin >/dev/null 2>&1", check_rc=False)
     for n in ("big", "small"):
         sh("podman rm -f off472-%s >/dev/null 2>&1; umount %s/%s 2>/dev/null" % (n, W, n), check_rc=False)
     shutil.rmtree(W, ignore_errors=True)
@@ -229,9 +252,12 @@ if os.geteuid() != 0:
     sys.exit("as root, on a lab VM")
 cleanup()
 os.makedirs(W, mode=0o700)
-PW = secrets.token_urlsafe(18)
+PW = secrets.token_urlsafe(18) + " $HOME 'q\" ;x"           # (with $, quotes and spaces: the account's file is data, not shell)
 sh("openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 "
    "-days 2 -keyout %s/dav.key -out %s/dav.pem 2>/dev/null" % (W, W))
+with open(W + "/rt", "w") as f:
+    f.write(RT % {"w": W})
+os.chmod(W + "/rt", 0o700)
 there = place("big", 700, PORT)
 check(sh("curl -s -o /dev/null -w '%%{http_code}' --cacert %s/dav.pem https://127.0.0.1:%d/" % (W, PORT), check_rc=False).stdout == "401",
       "a stand-in WebDAV server on 700 MB answers at %s (it wants a login)" % URL)
@@ -296,13 +322,52 @@ check(not [n for n in names if re.search(r"drill|^(store|app|snapshots|index|dat
 blob = open(there + "/network/" + os.listdir(nets)[0], "rb").read()
 check(b"MANIFEST" not in blob and b"secrets.recipients" not in blob and b"drill" not in blob, "and no readable list in the network backup")
 
+# ---- a backup that ends while the copy runs, and the window ends right after ---------------------------------------------
+# (a review of #467: the second pass sent its snapshot beside packs still on the way). The place restores alone, whatever stopped
+def fetched_check(label):
+    """The place's copy of app.drill, fetched into a folder of its own: restic check, and its newest snapshot restored."""
+    got, out = W + "/fetched", W + "/fetched-out"
+    shutil.rmtree(got, ignore_errors=True)
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(got)
+    sh(["podman", "run", "--rm", "--network", "host", "--env-file", "%s/env" % W, "-v", "%s/kn-backup-server/offsite-ca.pem:/ca.pem:ro,z" % stack,
+        "-v", "%s:/back:z" % got, IMAGE, "copy", "kiwi:app.drill", "/back", "--ca-cert", "/ca.pem"])
+    ok = restic(got, password, "check", "--read-data", check_rc=False).returncode == 0
+    snaps = json.loads(restic(got, password, "snapshots", "--json").stdout)
+    restored = restic(got, password, "restore", "latest", "--target", out, check_rc=False).returncode == 0
+    check(ok and restored, "%s: the place's copy alone passes restic check --read-data, and its newest snapshot restores" % label)
+    return {x["id"] for x in snaps}
+
+
+before = {x["id"] for x in json.loads(restic(repo, password, "snapshots", "--json").stdout)}
+until = time.time() + 120
+with open(W + "/hook", "w") as f:
+    f.write("head -c 30M /dev/urandom > %s/appdata/during.bin\nRESTIC_PASSWORD_FILE=%s/repo.pw restic -r %s --no-cache backup %s/appdata --host app.drill -q\n"
+            "sleep $(( %d - $(date +%%s) - 2 )) 2>/dev/null || true\n" % (W, W, repo, W, int(until) // 60 * 60))
+with open(W + "/repo.pw", "w") as f:
+    f.write(password)
+os.chmod(W + "/repo.pw", 0o600)
+window(script, 2)
+rc, said, state = night(script)
+new = {x["id"] for x in json.loads(restic(repo, password, "snapshots", "--json").stdout)} - before
+check(len(new) == 1 and state.get("result") in ("clock", "done") and not os.path.exists(W + "/hook"),
+      "a backup ended between the copy's steps, and the window ended after (%s, %s)" % (state.get("result"), rc))
+at_place = fetched_check("that night")
+check(not (new & at_place) and before <= at_place, "its snapshot waits for the next night; the ones before are there")
+window(script, 30)
+rc, said, state = night(script)
+check(rc == 0 and state.get("result") == "done" and new <= fetched_check("the next night"), "the next night brings it, whole")
+
 # ---- full: Offsite space just above what is there, and a new backup of 100 MB ----------------------------------------
 sh("head -c 100M /dev/urandom > %s/appdata/more.bin" % W)
 restic(repo, password, "backup", W + "/appdata", "--host", "app.drill")
 used = sum(files_of(there).values())
-window(script, 30, "%dM" % ((used >> 20) + 512 + 40))         # (room for about 40 MB: a 50th, half a GB at least, is kept free)
+window(script, 30, "%dM" % ((used >> 20) + 512 + 60))         # (room for 60 MiB: a 50th, half a GB at least, is kept free)
 rc, said, state = night(script)
 check(rc != 0 and state.get("result") == "full" and "the other place is full" in said, "Offsite space: the copy stopped before it was full, and says so")
+grew = sum(files_of(there).values()) - used
+check((60 - 17) << 20 <= grew <= (60 + 4 * 17) << 20, "rclone stopped it at the byte count: %d MiB more there of 100 MB (room 60 MiB, four "
+      "packs of 16 MiB under way at most)" % (grew >> 20))
 ok, at = whole_at_place(stack)
 new_snaps = [n for n in files_of(W + "/store") if "/snapshots/" in n and n not in at]
 check(ok and new_snaps, "every file there whole, and the new backup's snapshot not there (%s)" % ", ".join(new_snaps)[:80])
@@ -324,6 +389,33 @@ window(small_script, 30)
 rc, said, state = night(small_script)
 check(rc != 0 and state.get("result") == "full" and "the other place is full" in said,
       "a smaller offsite host that says nothing of its size: full, and said (%s)" % (re.findall(r"ERROR : [^\n]{0,120}", said) or ["no error line"])[-1])
+
+# ---- an SFTP server's host key set in the settings is the only one: nothing scanned, also when its file is lost -----------
+sh(["podman", "run", "-d", "--name", "off472-pin", "--network", "host", "-e", "RCLONE_PASS", "-v", "%s/big/data:/data:z" % W, IMAGE,
+    "serve", "sftp", "/data", "--addr", "127.0.0.1:18023", "--user", "drill"], env={"RCLONE_PASS": PW})
+time.sleep(3)
+right = sh("ssh-keyscan -p 18023 -t ed25519 127.0.0.1 2>/dev/null").stdout.strip()
+sh("rm -f %s/wrong %s/wrong.pub; ssh-keygen -q -t ed25519 -N '' -f %s/wrong" % (W, W, W))
+wrong = "[127.0.0.1]:18023 " + " ".join(open(W + "/wrong.pub").read().split()[:2])
+pin_stack, held = W + "/stack-pin", files_of(there)
+with open(net + "/fleet.yaml", "w") as f:
+    f.write(fleet_text("", "sftp://127.0.0.1:18023/kiwi", host_key=wrong))
+pin_script = render(net, pin_stack, nets)
+known = pin_stack + "/kn-backup-server/offsite-known_hosts"
+rc, said, state = night(pin_script)
+check(rc != 0 and open(known).read().strip() == wrong and files_of(there) == held,
+      "SFTP, another host key set than the server's: nothing sent, nothing added to the key's file (%s)" % said.strip().splitlines()[-1][:90])
+os.remove(known)
+rc, said, state = night(pin_script)
+check(rc != 0 and "is not here" in said and not os.path.exists(known) and files_of(there) == held, "SFTP, the set key's file lost: nothing scanned, nothing sent")
+with open(net + "/fleet.yaml", "w") as f:
+    f.write(fleet_text("", "sftp://127.0.0.1:18023/kiwi", host_key=right))
+pin_script = render(net, pin_stack, nets)
+rc, said, state = night(pin_script)
+check(state.get("result") in ("done", "full") and state.get("used") and "host key" not in said,
+      "SFTP, the server's own key set: rclone connects and the run goes on (%s: the 700 MB stand-in has less free than the half GB "
+      "kept)" % state.get("result"))
+sh("podman rm -f off472-pin >/dev/null 2>&1", check_rc=False)
 with open(net + "/fleet.yaml", "w") as f:
     f.write(text)
 
@@ -343,6 +435,20 @@ other = [ln for ln in sh("age-keygen -pq 2>/dev/null").stdout.splitlines() if ln
 r = sh([KS, "restore", "--offsite", URL, "--offsite-user", "drill", "--offsite-ca", W + "/dav.pem", "--into", W + "/back-3"], check_rc=False,
        env={"KIWI_RECOVERY_KEY": other, "KIWI_OFFSITE_PASSWORD": PW}, inp="")
 check(r.returncode != 0 and not os.path.exists(W + "/back-3/fleet.yaml"), "the login without the recovery key: nothing")
+# the same offsite host as an SFTP account: its host key is confirmed before the password goes there
+sh(["podman", "run", "-d", "--name", "off472-sftp", "--network", "host", "-e", "RCLONE_PASS", "-v", "%s/big/data:/data:z" % W, IMAGE,
+    "serve", "sftp", "/data", "--addr", "127.0.0.1:18022", "--user", "drill"], env={"RCLONE_PASS": PW})
+time.sleep(3)
+fp = sh("ssh-keyscan -p 18022 -t ed25519 127.0.0.1 2>/dev/null | ssh-keygen -lf - | awk '{print $2}'").stdout.strip()
+sftp = [KS, "restore", "--offsite", "sftp://127.0.0.1:18022/kiwi", "--offsite-user", "drill", "--into", W + "/back-sftp"]
+r = sh(sftp + ["--offsite-host-key", "SHA256:not-this-one"], check_rc=False, env={"KIWI_RECOVERY_KEY": recovery, "KIWI_OFFSITE_PASSWORD": PW}, inp="")
+check(r.returncode != 0 and "nothing was sent there" in r.stdout + r.stderr, "SFTP: another host key than the confirmed one: nothing sent there")
+r = sh(sftp, check_rc=False, env={"KIWI_RECOVERY_KEY": recovery, "KIWI_OFFSITE_PASSWORD": PW}, inp="")
+check(r.returncode != 0 and fp in r.stdout + r.stderr, "SFTP: unconfirmed, its fingerprint is shown and nothing is sent (%s)" % fp)
+r = sh(sftp + ["--offsite-host-key", fp], check_rc=False, env={"KIWI_RECOVERY_KEY": recovery, "KIWI_OFFSITE_PASSWORD": PW}, inp="")
+check(r.returncode == 0 and open(W + "/back-sftp/fleet.yaml").read() == open(back + "/fleet.yaml").read(),
+      "SFTP: with the confirmed host key the same network comes back")
+sh("podman rm -f off472-sftp >/dev/null 2>&1", check_rc=False)
 sh([KS, "secrets", "open", back + "/fleet.yaml", "--identity", W + "/recovery.key"])      # (no keyring on this VM)
 script = render(back, stack, nets)
 rc, said, _state = night(script, "first")

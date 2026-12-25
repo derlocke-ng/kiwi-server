@@ -961,7 +961,7 @@ class PlacesTest(unittest.TestCase):
         waits = ui.nbde(*made_up_nbde(), "", {"quince": 1766636000})
         first = waits["parts"][0]["rows"][0]
         self.assertEqual((first["title"], [b["do"] for b in first["buttons"]]), ("quince waits for unlock", ["run:unlock:quince"]))
-        self.assertRegex(first["sub"], r"^Restarted .*\d\d:\d\d\. On demand\.$")
+        self.assertRegex(first["sub"], r"^Restarted (yesterday |\d+ \w+ )?\d\d:\d\d\. On demand\.$")     # (gone by: never "tomorrow")
         quince = next(r for p in waits["parts"] if p.get("title") == "Each machine" for r in p["rows"] if r["title"] == "quince")
         self.assertEqual(quince["pills"], [("Tang", "acc"), ("Waiting for unlock", "warn")])
         several = ui.nbde(*made_up_nbde(), "", ["quince", "lychee"])["parts"][0]["rows"][0]
@@ -987,13 +987,22 @@ class PlacesTest(unittest.TestCase):
     def test_waiting_machines_on_the_overview(self):
         net = made_up_net()
         quince = next(m for m in net["machines"] if m["name"] == "quince")
-        quince.update(locked=True, at_boot="on-demand")
+        quince.update(locked=True, at_boot="on-demand", last_seen=0)
         got = ui.waiting_part(net)
         self.assertEqual([(r["title"], r["sub"], [b["do"] for b in r["buttons"]]) for r in got[0]["rows"]],
-                         [("quince", "At boot: On demand", ["run:unlock:quince"])])
+                         [("quince", "On demand.", ["run:unlock:quince"])])
+        # with its last report: about when it went down, the same line as on Disk unlock (docs/design/unlock.md)
+        now = time.mktime((2026, 12, 25, 9, 0, 0, 0, 0, -1))
+        for t, said in ((now - 3600, "Restarted %s. On demand." % util.at(now - 3600)),
+                        (now - 86400, "Restarted yesterday %s. On demand." % util.at(now - 86400))):
+            self.assertEqual(ui.waiting_line(dict(quince, last_seen=t), now=now), said)
+        self.assertEqual(ui.nbde(*made_up_nbde(), "", {"quince": now - 3600})["parts"][0]["rows"][0]["sub"],
+                         ui.waiting_line({"at_boot": "on-demand"}, now - 3600))
         problems = [r["title"] for p in ui.home(net)["parts"] if p.get("key") == "problems" for r in p["rows"]]
         self.assertNotIn("quince", problems)                    # (listed once, with its button)
         self.assertEqual(ui.machine_banner(quince)["title"], "Waiting for unlock")
+        self.assertEqual(ui.machine_banner(dict(quince, last_seen=now - 3600), now=now)["title"],
+                         "Waiting for unlock · restarted %s" % util.at(now - 3600))
 
     def test_the_page_hands_on_what_a_machine_reads_of_its_listing(self):
         # the app hands ui.machine all of `list`'s fields, the page only those of web.LISTED: one missing there and the page

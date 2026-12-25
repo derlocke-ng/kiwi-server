@@ -460,9 +460,7 @@ def waiting_part(net):
     waits = [m for m in net.get("machines") or [] if machtable.state(m) == "unlock"]
     if not waits:
         return []
-    from . import unlock
-    labels = {v: lab for v, lab, _l in unlock.AT_BOOT}
-    rows = [row(m["name"], "At boot: %s" % labels.get(m.get("at_boot") or "automatic", "Automatic"), dot="warn", lines=0,
+    rows = [row(m["name"], waiting_line(m), dot="warn", lines=0,
                 go="/hosts/%s" % m["name"], machine=m["name"],
                 buttons=[button("Unlock disk", "run:unlock:%s" % m["name"], "suggested")]) for m in waits]
     return [group("Waiting for unlock", rows, key="unlock-waits",
@@ -946,7 +944,8 @@ def machine_banner(m, now=None):
     Check now), with its last report."""
     now, name = now or time.time(), m["name"]
     if m["locked"]:
-        return {"kind": "banner", "title": "Waiting for unlock",
+        was = " · restarted %s" % clock_was(m["last_seen"], now) if m.get("last_seen") else ""
+        return {"kind": "banner", "title": "Waiting for unlock%s" % was,
                 "level": "warn", "button": button("Unlock disk", "run:unlock:%s" % name, "suggested")}
     dials = next((p["key"] for p in m.get("problems") or [] if p.get("key") in NEW_ADDRESS), "")
     if dials:                   # (no master lets its tunnel in until then)
@@ -1000,6 +999,25 @@ def clock_at(t, now=None):
     """HH:MM of a time ahead, "tomorrow HH:MM" when it is not today."""
     now = now or time.time()
     return util.at(t) if util.local(now).date() == util.local(t).date() else "tomorrow " + util.at(t)
+
+
+def clock_was(t, now=None):
+    """HH:MM of a time gone by; "yesterday HH:MM", or its date before that (clock_at is for times ahead)."""
+    now = now or time.time()
+    day, then = util.local(now).date(), util.local(t).date()
+    if then == day:
+        return util.at(t)
+    return ("yesterday " if (day - then).days == 1 else util.at(t, "%-d %b ")) + util.at(t)
+
+
+def waiting_line(m, at=None, now=None):
+    """A waiting machine's line, the same wherever it is listed (docs/design/unlock.md): "Restarted 04:12. On demand.". `at`: about
+    when it went down, its last report (`last_seen`) unless given; none known: its At boot alone."""
+    from . import unlock
+    labels = {v: label for v, label, _l in unlock.AT_BOOT}
+    at = m.get("last_seen") if at is None else at
+    how = labels.get(m.get("at_boot") or "automatic", "Automatic")
+    return "Restarted %s. %s." % (clock_was(at, now), how) if at else "%s." % how
 
 
 def local_time(iso, now=None):
@@ -2339,8 +2357,7 @@ def nbde(machines, said, error="", waiting=()):
     waits = [n for n in sorted(waiting) if n in byname]
     top = []
     for n in waits:
-        at, chip = waiting.get(n) or 0, unlock.CHIPS.get(byname[n].get("at_boot") or "automatic", unlock.TANG)
-        top.append(row("%s waits for unlock" % n, "Restarted %s. %s." % (clock_at(at), chip) if at else "%s." % chip, lines=0,
+        top.append(row("%s waits for unlock" % n, waiting_line(byname[n], waiting.get(n) or 0), lines=0,
                        mark=("machine", n), buttons=[button("Unlock disk", "run:unlock:%s" % n, "suggested")]))
     if len(waits) > 1:
         top.insert(0, row("%d machines wait for unlock" % len(waits), "In the order they need each other", lines=0,

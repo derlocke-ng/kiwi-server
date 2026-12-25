@@ -13991,9 +13991,9 @@ class Window(Adw.ApplicationWindow):
             q, states = dlg.ks_answer, {}
             leave = [k[len("leave:"):] for k in typed if k.startswith("leave:") and typed[k]]
 
-            def on_name(what):              # erase-begins:NAME, erase-done:NAME, erase-left:NAME (netdelete.run)
+            def on_name(what):              # erase-begins:NAME, erase-done:NAME, erase-kept:NAME, erase-left:NAME (netdelete.run)
                 step, _c, machine = what.partition(":")
-                if step in ("erase-begins", "erase-done", "erase-left") and machine:
+                if step in ("erase-begins", "erase-done", "erase-kept", "erase-left") and machine:
                     states[machine] = step[len("erase-"):]
                     draw(uimod.delete_progress(q, states, leave))
                 return False
@@ -14002,7 +14002,7 @@ class Window(Adw.ApplicationWindow):
                 rec = began() or {}
                 again.set_sensitive(True)
                 draw(uimod.delete_progress(q, states, leave, "done" if rec.get("done") else "stopped", rec.get("backup") or "", self._said_last,
-                                           bool(rec.get("opened"))))
+                                           bool(rec.get("opened")), rec.get("kept") or {}))
                 self.open_path(path, sync=False)
             # (the recovery key on its stdin, never among the arguments: `spawn` logs those)
             secret = held[0] if held else None

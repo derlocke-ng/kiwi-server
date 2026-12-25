@@ -1453,7 +1453,11 @@ nothing.
   next steps.
 - **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not say afterwards that its LUKS
   keys are gone, "Erase not finished" when only the hosting provider's part is missing, "Erased" when only the removal is
-  left. The same command goes on from there.
+  left, "Disk not erased" when a data disk kept its LUKS keys. The same command goes on from there.
+- **A data disk that was not erased**, because it kept its LUKS keys, its header did not read afterwards, or it was not
+  attached: the machine still leaves the network, and the command names that disk ("Not erased: data disk /mnt/data") instead
+  of calling the machine erased. Erase that disk yourself. Delete network names it at its end, also after a cut.
+- **A list that could not be read:** when the machine cannot list its mounts or its block devices, nothing is erased.
 
 The boot partition stays readable: it has the kernel, and with *Disk unlock* the boot system's SSH host key and the key of
 its unlock tunnel. That key opens no disk. When a machine is removed, erased or not, the masters stop accepting it.

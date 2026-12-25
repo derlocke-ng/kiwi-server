@@ -2000,6 +2000,8 @@ def cmd_remove(args):
     part = erase is None and was.get("step") == wipe.PART and not remote.answering(h)       # (its server at the provider was not)
     if (erased or part) and erase is None:
         rest = list(was.get("rest") or []) + ([wipe.PART_STAYS] if part else [])
+    # (its data disks that the erase did not take: it is not called erased then, and a Delete network that goes on names them)
+    stayed = list((wipe.record(fleet_state(fleet), h) if erase is not None else was).get("kept") or []) if erased else []
     # who still counts on it: said, not changed (their settings are the owner's)
     # (a standby master has its master's host name: what is kept under that is the master's, and stays)
     for x in others if not h.standby_of else []:
@@ -2061,6 +2063,12 @@ def cmd_remove(args):
             (state.get(key) or {}).pop(name, None)
         partmove.forget_moves(state, name)
         partstandby.forget_machine(state, name)
+        if stayed:
+            state.setdefault(wipe.KEPT, {})[name] = {"at": int(time.time()), "disks": stayed}
+        elif name in (state.get(wipe.KEPT) or {}):
+            state[wipe.KEPT].pop(name)
+            if not state[wipe.KEPT]:
+                state.pop(wipe.KEPT)
     try:
         change_state(fleet, forget)
     except OSError:
@@ -2080,7 +2088,9 @@ def cmd_remove(args):
         util.warn("%s does not answer: it takes the key of %s's unlock tunnel until its next Apply" % (m, name))
     for x in rest:
         util.warn("%s: %s" % (name, x))
-    if erased:
+    if erased and stayed:
+        util.say("%s is out of %s. %s" % (name, shown_path(fleet.path), wipe.not_erased(stayed)))
+    elif erased:
         util.say("%s is erased and out of %s" % (name, shown_path(fleet.path)))
     elif part:
         util.say("%s is out of %s. Delete or reinstall its server at its hosting provider" % (name, shown_path(fleet.path)))

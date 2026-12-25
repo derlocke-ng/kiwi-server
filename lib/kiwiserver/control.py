@@ -415,6 +415,26 @@ def linked_apply(info, partners):
 
 
 
+def unlock_lists(fleet_dir):
+    """The Tang servers' lists as this control node numbered them (tangkeys.LISTS)."""
+    from . import tangkeys
+    try:
+        got = json.loads(util.read_text(os.path.join(fleet_dir, tangkeys.LISTS)))
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def heard_of(lists, machine, serve, facts):
+    """{"heard": bool} for one Tang server of Disk unlock's picture: its machine's last report names a list number at least
+    as high as the newest this control node gave it; {} where either is not known."""
+    want = (lists.get("%s/%s" % (machine, serve.get("ring"))) or [None])[0]
+    got = ((facts or {}).get("tang_said") or {}).get(serve.get("ring"))
+    if want is None or not isinstance(got, dict):
+        return {}
+    return {"heard": int(got.get("n") or 0) >= int(want)}
+
+
 class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
         self.fleet_path = os.path.abspath(fleet_path)
@@ -6598,7 +6618,14 @@ class Control:
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         said = {h.get("host"): h.get("facts") for h in (self.status() or {}).get("hosts") or []}
-        return [dict(r, self_unlock=selfunlock.shown(r, said.get(r.get("name")))) for r in self._read_once("unlock", self._unlock_picture)]
+        lists = unlock_lists(self.fleet_dir)
+        out = []
+        for r in self._read_once("unlock", self._unlock_picture):
+            r = dict(r, self_unlock=selfunlock.shown(r, said.get(r.get("name"))))
+            if r.get("serves"):         # a Tang server that has not heard the newest list (its report's number is lower): said
+                r["serves"] = [dict(x, **heard_of(lists, r.get("name"), x, said.get(r.get("name")))) for x in r["serves"]]
+            out.append(r)
+        return out
 
     def _unlock_picture(self):
         try:

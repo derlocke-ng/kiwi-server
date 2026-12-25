@@ -647,3 +647,20 @@ class TestTheKeyIsNeverOnACommandLine(unittest.TestCase):
                 argv = [sh] + (["sh"] if sh == "busybox" else []) + ["-c", unitsh.HMAC + '\nkiwi_hmac "$1"', "x", path]
                 got = subprocess.run(argv, input=text, capture_output=True, timeout=30).stdout.decode().strip()
                 self.assertEqual(got, hmac.new(k.rstrip("\n").encode(), text, hashlib.sha256).hexdigest(), (sh, k))
+
+
+class TestHasNotHeardIt(unittest.TestCase):
+    """The outside review of 25 Dec 2026 (7.1): "has not heard it" was never shown: nothing set `heard`. Now the number in the
+    Tang host's report against the newest one the control node gave it."""
+
+    def test_by_the_number_of_its_list(self):
+        from kiwiserver import control, ui
+        lists = {"lime/infra": [1700, ["quince"]]}
+        serve = {"ring": "infra", "on": True, "unlocks": ["quince"], "alone": []}
+        facts = lambda n: {"tang_said": {"infra": {"silent": False, "always": [], "now": [], "n": n}}}      # noqa: E731
+        self.assertEqual(control.heard_of(lists, "lime", serve, facts(1699)), {"heard": False})
+        self.assertEqual(control.heard_of(lists, "lime", serve, facts(1700)), {"heard": True})
+        self.assertEqual(control.heard_of(lists, "lime", serve, None), {})            # no report: not known
+        self.assertEqual(control.heard_of({}, "lime", serve, facts(5)), {})           # no list given yet
+        rows = ui.tang_rows([{"name": "lime", "serves": [dict(serve, heard=False)], "way": "LUKS"}])
+        self.assertEqual(rows[0]["sub"], "Not heard yet: a restart goes by its old list")

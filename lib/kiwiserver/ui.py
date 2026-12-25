@@ -2268,7 +2268,7 @@ def tang_rows(machines):
             elif s.get("rented"):
                 r["info"] = "Rented server: its provider reads its disk, and with it these Tang keys."
             if s.get("heard") is False:
-                r["sub"] = "%s has not heard it: after a restart it still goes by its list" % m["name"]
+                r["sub"] = "Not heard yet: a restart goes by its old list"       # (50 characters; the row is its machine's)
             rows.append(r)
     return rows
 

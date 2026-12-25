@@ -83,8 +83,8 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
 - **A Tang server that was off when a setting changed** does not answer by an old list: after its start it is silent until it
   has the newest one, from the control node's answer or from another Tang host of its site. Only when it reaches none of
   them for 90 seconds (a power cut took them all) does it go by its own list, and only if that was confirmed within a day.
-  Until a Tang server has heard a change, the page names it: *lime has not heard it: after a restart it still unlocks
-  quince*.
+  Until a Tang server has heard a change, its row in Disk unlock says so: *Not heard yet: a restart goes by its old list*
+  (the number in its machine's report is below the newest one the control node gave it: `control.heard_of`).
 - **Another Tang host** serves the signed lists it has, read-only: it takes nothing in but the request, only the site's
   Tang hosts reach it, and its answer has a size limit. The reader checks the signature and the number before it uses
   anything, so the way there needs no trust. Built so: the control node's answer to a Tang host's report carries the lists of

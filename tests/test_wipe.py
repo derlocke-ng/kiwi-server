@@ -127,7 +127,6 @@ class Machine:
             for d in group:
                 os.makedirs(os.path.join(self.tmp, "sys/fs/btrfs", str(i), "devices", d))
         write(os.path.join(self.tmp, "crypttab"), state["crypttab"])
-        write(os.path.join(self.tmp, "table"), state.get("table", ""))
 
     def run(self, tgt, script, data=None, strict=False, **_k):
         if script not in (wipe.LOOK, wipe.ERASE):
@@ -137,8 +136,10 @@ class Machine:
         if kind == "erase" and self.between:
             self.between()
         write(os.path.join(self.tmp, "whose"), self.whose + "\n" if self.whose else "")
-        for a, b in (("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"), ("/etc/kiwi-server/disks/table", "table"),
-                     ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose")):
+        write(os.path.join(self.tmp, "table"), self.state.get("table", ""))
+        for a, b in (("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
+                     ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose"),
+                     ("/etc/kiwi-server/disks/table", "table")):
             script = script.replace(a, os.path.join(self.tmp, b))
         r = subprocess.run(["sh", "-c", script], input=data, capture_output=True,
                            env={"PATH": os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"], "FAKE_DISKS": self.path})

@@ -4,7 +4,7 @@ has its data disk bound to the same ones, with the machine's LUKS password in a 
 encrypted system disk and no such Tang servers keeps a key file there; else the data disk is not encrypted.
 
 The scripts run for real here (sh, bash), against stand-ins of the disk tools that keep each disk's key slots as LUKS
-does (tests/fake_luks.py): what opens a disk after a script ran is what the tests look at. On real disks:
+does (tests/fake_data_disks.py): what opens a disk after a script ran is what the tests look at. On real disks:
 tests/drills/data-disk-vm.py."""
 import hashlib
 import json
@@ -112,7 +112,7 @@ class TestTheWay(test_kiwiserver.Base):
 
 @unittest.skipUnless(all(shutil.which(t) for t in ("sh", "bash", "awk", "base64", "realpath", "timeout")), "sh, bash or coreutils missing")
 class OnTheMachine(unittest.TestCase):
-    """A folder as a machine: its disks (fake_luks.py), its key files, the role's table."""
+    """A folder as a machine: its disks (fake_data_disks.py), its key files, the role's table."""
 
     def setUp(self):
         self.t = tempfile.mkdtemp(prefix="kiwi-keys-")
@@ -120,7 +120,7 @@ class OnTheMachine(unittest.TestCase):
         for d in ("bin", "keys", "dev", "mapper", "mnt", "run", "etc", "sbin", "units"):
             os.makedirs(os.path.join(self.t, d))
         for tool in TOOLS:
-            write(os.path.join(self.t, "bin", tool), "#!/bin/sh\nexec %s %s %s \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_luks.py"), tool))
+            write(os.path.join(self.t, "bin", tool), "#!/bin/sh\nexec %s %s %s \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_data_disks.py"), tool))
             os.chmod(os.path.join(self.t, "bin", tool), 0o755)
         self.state = os.path.join(self.t, "state.json")
         self.disks = {}

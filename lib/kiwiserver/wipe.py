@@ -596,6 +596,13 @@ def stays(host, ms):
                 ", and by itself where it reaches its Tang servers" if way == "by itself" else "")]
 
 
+def data_stays(host, rest):
+    """Whether a data disk of it stays as it was, by the sentences about what an erase left (`rest`): not attached, or its keys not gone.
+    It opens with the machine's LUKS passwords, so those are set aside then and not deleted."""
+    at = {x for _d, w, _f, _e in config.mounts_of(host.cfg) for x in (w, "/var" + w, config.same_place(w))}
+    return any(re.search(r" at %s(?![\w/-])" % re.escape(x), line) for line in rest for x in at)
+
+
 def when_silent(host):
     """What a person can do with a machine that does not answer: [sentences]."""
     if opens(host) == "in RAM":
@@ -671,13 +678,6 @@ def remains(found, rented=False, why_not=""):
         out += ["Not encrypted, so still readable: %s%s. Erase it yourself." % (d["dev"], " (%s)" % d["at"] if d["at"] else "") for d in found["plain"]]
         out += [BOOT_STAYS % ", ".join(found["boot"])] if found["boot"] else []
     return out
-
-
-def data_stays(host, rest):
-    """Whether a data disk of it stays as it was, by the sentences about what an erase left (`rest`): not attached, or its keys not gone.
-    It opens with the machine's LUKS passwords, so those are set aside then and not deleted."""
-    at = {x for _d, w, _f, _e in config.mounts_of(host.cfg) for x in (w, "/var" + w, config.same_place(w))}
-    return any(re.search(r" at %s(?![\w/-])" % re.escape(x), line) for line in rest for x in at)
 
 
 def run(fleet, ms, host, ssh=None, say=util.say):

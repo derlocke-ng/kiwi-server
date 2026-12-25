@@ -23,6 +23,7 @@ keep working, and the docs write them as the code has them:
 | `unlock.switch`, `kiwi-server ring` | Dedicated Tang server |
 | `unlock.ssh`, `unlock.ssh_from` | Boot SSH, Allowed networks |
 | `unlock.leash` | Reboot on Tang loss |
+| `unlock.self: updates`, `unlock.self_hours` | Self-unlock for updates, Self-unlock limit |
 | `unlock.control` | Secret store: Tang servers |
 | `recovery:` in the fleet file | Runbook; `recovery.unlock` is Control node unlock |
 
@@ -227,6 +228,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | encryption | full-disk encryption with LUKS | [cryptsetup](https://man7.org/linux/man-pages/man8/cryptsetup.8.html) |
 | LUKS password | the secret typed at a LUKS prompt | [clevis-luks-bind(1)](https://github.com/latchset/clevis/blob/master/src/luks/clevis-luks-bind.1.adoc) |
 | Unlock disk | unlocking a disk that waits at boot | |
+| Self-unlock | a machine's TPM unlocking its own disk at its next reboot, once; *for updates*: at the reboot an update needs | [clevis-encrypt-tpm2(1)](https://github.com/latchset/clevis/blob/master/src/pins/tpm2/clevis-encrypt-tpm2.1.adoc) |
 | Control node unlock | the control node unlocking a waiting machine after a restart: it forwards a Tang server or types the LUKS password | [dropbear-initramfs](https://packages.debian.org/stable/dropbear-initramfs) |
 | Boot SSH | SSH into a machine that waits at boot (Dropbear in the initramfs); *Allowed networks* says where from | (same source) |
 | initramfs | the early-boot system | [kernel docs](https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html) |

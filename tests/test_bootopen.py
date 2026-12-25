@@ -369,7 +369,7 @@ class TestWhoItWas(unittest.TestCase):
         # said whoever opened the disk: a Tang server, a TPM, a person, and with logins missing
         clevis, seen = dict(b, clevis=True, opened=1030), [("crumble", "infra", 1029)]
         for got, title, sub in ((bootopen.resolve(clevis, KNOWN, bound=("infra",), answers=seen), "Unlocked by crumble", "Tang server · SSH key not on record"),
-                                (bootopen.resolve(clevis, KNOWN, tpm=True), "Unlocked by its TPM", "SSH key not on record"),
+                                (bootopen.resolve(clevis, KNOWN, tpm=True), "Unlocked itself (TPM)", "SSH key not on record"),
                                 (bootopen.resolve(b, KNOWN, told=(1055, "alex")), "Unlocked by alex", "LUKS password · SSH key not on record"),
                                 (bootopen.resolve(dict(b, full=True), KNOWN, told=(1055, "alex")), "Unlocked by alex",
                                  "LUKS password · SSH key not on record · SSH log was full"),

@@ -1286,17 +1286,15 @@ class TestWhatIsShown(unittest.TestCase):
         b = rows[0]["buttons"][0]
         self.assertEqual((rows[0]["title"], b["label"], b["do"], b["ask"][0], b["ask"][2]),
                          ("vault", "Start on medlar", "switch-gone:vault:quince", "Start vault on medlar?", "Start"))
-        self.assertEqual(b["ask"][1], "Its replica there is from %s, 60 s before quince was last heard. Lost: what was written on quince after "
-                         "that (kept there for 14 days). Its newest backup is from %s. quince must not run vault again: when it answers, it "
-                         "becomes the warm standby. vault may still run on quince: nobody can see that from here. What is written there meanwhile "
-                     "is lost: switch quince off first if you can."
-                         % (ps.clock_words(self.NOW - 660), ps.clock_words(self.NOW - 40000)))
+        self.assertEqual(b["ask"][1], "Its replica is from %s: what quince wrote after that is lost (kept there for 14 days). If vault still runs on "
+                         "quince, switch quince off first: nobody can see that from here, and what it writes is lost. When quince answers, it "
+                         "becomes the warm standby." % ps.clock_words(self.NOW - 660))
         self.assertEqual((rows[1]["title"], rows[1]["buttons"][0]["do"]), ("Newest backup", "move-gone:quince"))
         # a standby without the backup app: quince does not become its standby (as Kiwi Server has the machines too: by name, a report)
         bare = {"medlar": {"ok": True, "facts": {"standby": _m["facts"]["standby"]}}}
         said = ui.start_there(ps.offers(q, bare, now=self.NOW)[0])["ask"][1]
         self.assertIn("(it stays there)", said)
-        self.assertNotIn("becomes the warm standby", said)
+        self.assertIn("When quince answers, it no longer runs vault.", said)
         # the copy is no good: why, and the backup with its age beside it
         q, _m = self.pair(half=True)
         for parts, move in ((ui.machine_overview(q), 1), (ui.machine_backups(q, {"move_to": {"quince": ["medlar"]}}), 0)):   # (Move app is there)
@@ -1326,7 +1324,8 @@ class TestWhatIsShown(unittest.TestCase):
         # an ordinary switchover waits for quince, which has to stop the app first; a person can start it all the same
         r = ui.standby_app_rows(self.pair(started=[dict(rec, done=None, gone=False)])[0])[0]
         self.assertEqual((r["title"], r["sub"], r["buttons"][0]["do"]), ("vault: switchover cut off", "Goes on when quince answers", "switch-gone:vault:quince"))
-        self.assertIn("vault may still run there", r["buttons"][0]["ask"][1])
+        self.assertEqual(r["buttons"][0]["ask"][1], "Its switchover was cut off, and what quince wrote after the last copy is lost. If vault still runs on "
+                         "quince, switch quince off first: nobody can see that from here, and what it writes is lost.")
         m = self.pair(started=[dict(rec, done=None, gone=False)])[0]
         r = ui.standby_app_rows(dict(m, ok=True))[0]
         self.assertEqual((r["sub"], r["buttons"][0]["label"], r["buttons"][0]["do"]), ("Nothing runs it now", "Switch over", "switch:vault:quince"))

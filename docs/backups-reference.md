@@ -579,9 +579,9 @@ No switchover is automatic. When quince is Unreachable, a person decides.
 
 *Start on medlar*, on quince's page, in Problems on Overview and in Kiwi Server, or
 `kiwi-server switchover ~/kiwi/fleet.yaml vault --gone --yes`, starts the app on medlar with the
-replica that is there. It says first how old the replica is, compares it with quince's newest
-backup, and says what is lost: everything written on quince after the replica was made. A
-replica counts from the moment its copying began.
+replica that is there. It says first how old the replica is and what is lost: everything written
+on quince after the replica was made. The command also names quince's newest backup, to compare;
+quince's page has it in the row below. A replica counts from the moment its copying began.
 
 It is refused, with the reason and the way out, while
 

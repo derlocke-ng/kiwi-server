@@ -394,20 +394,18 @@ def problem_menu(host, p):
     return out
 
 
+def still_runs(part, on):
+    return "If %s still runs on %s, switch %s off first: nobody can see that from here, and what it writes is lost." % (part, on, on)
+
+
 def start_there(x, label=""):
-    """Start on NAME: an app of a machine that does not answer, on its warm standby (partstandby.offers). Asked first: how old
-    the copy is, what is lost, and that the machine must not run it again."""
-    on, part, behind = x["on"], x["part"], max(0, x["heard"] - x["copied"]) if x.get("heard") else None
-    said = ["Its replica there is from %s%s." % (partstandby.clock_words(x["copied"]), "" if behind is None else ", %s before %s was last heard" % (
-        "less than a minute" if behind < 60 else short(behind), on)),
-            "Lost: what was written on %s after that (%s)." % (on, "kept there for 14 days" if x.get("pair") else "it stays there")]
-    if x.get("backup"):
-        said.append("Its newest backup is from %s." % partstandby.clock_words(x["backup"]))
-    said += ["%s must not run %s again: when it answers, it %s." % (on, part, "becomes the warm standby" if x.get("pair") else "no longer has it"),
-             "%s may still run on %s: nobody can see that from here. What is written there meanwhile is lost: switch %s off first if you can."
-             % (part, on, on)]
+    """Start on NAME: an app of a machine that does not answer, on its warm standby (partstandby.offers). Asked first, in three
+    sentences: how old the replica is and what is lost, the app that may still run, what becomes of the machine."""
+    on, part, pair = x["on"], x["part"], x.get("pair")
     return button(label or "Start on %s" % x["to"], "switch-gone:%s:%s" % (part, on), "suggested",
-                  ["Start %s on %s?" % (part, x["to"]), " ".join(said), "Start"])
+                  ["Start %s on %s?" % (part, x["to"]), "Its replica is from %s: what %s wrote after that is lost (%s). %s When %s answers, it %s." % (
+                      partstandby.clock_words(x["copied"]), on, "kept there for 14 days" if pair else "it stays there", still_runs(part, on), on,
+                      "becomes the warm standby" if pair else "no longer runs %s" % part), "Start"])
 
 
 def standby_app_rows(m, move=True):
@@ -419,8 +417,8 @@ def standby_app_rows(m, move=True):
             if not x.get("gone") and not m["ok"]:       # (an ordinary switchover: it goes on once this machine can stop the app)
                 rows.append(row("%s: switchover cut off" % x["part"], "Goes on when %s answers" % name, dot="warn", buttons=[button(
                     "Start on %s" % x["to"], "switch-gone:%s:%s" % (x["part"], name), "suggested",
-                    ["Start %s on %s?" % (x["part"], x["to"]), "Its switchover was cut off, and %s does not answer. %s may still run there: nobody can see "
-                     "that from here. What is written there meanwhile is lost: switch %s off first if you can." % (name, x["part"], name), "Start"])]))
+                    ["Start %s on %s?" % (x["part"], x["to"]), "Its switchover was cut off, and what %s wrote after the last copy is lost. %s" % (
+                        name, still_runs(x["part"], name)), "Start"])]))
                 continue
             # (with its button from the start: a network without a control node has nobody that tries it again)
             what, label, do = ("start", "Start on %s" % x["to"], "switch-gone") if x.get("gone") else ("switchover", "Switch over", "switch")

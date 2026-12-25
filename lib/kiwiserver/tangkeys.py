@@ -29,6 +29,7 @@ PATH = "/usr/local/sbin/kiwi-tang-keys"
 CONF = "/etc/kiwi-server/tang-keys.conf"   # its runtime and its Tang servers' containers (INSTALL)
 PEER_PORT = 7591                        # a Tang host serves the lists it holds for the other Tang hosts of its site here (read only)
 PEER_FILE = "/var/lib/kiwi-tang-lists/lists"   # ...those lists, as the control node's last answer had them
+SANE = 10 ** 15                                # a list's number is milliseconds since 1970 at most: a Tang server saying more is not believed
 LISTS = "secrets/tang_lists.json"              # {"MACHINE/TANG SERVER": [number, [names]]}: the lists as the control node numbered them
 GONE = "secrets/tang_gone.json"                # {"MACHINE/TANG SERVER": [names]}: keys of removed machines it still has (it was away)
 
@@ -480,6 +481,7 @@ def numbered(fleet, server, ring, names, had=0):
     """The number of this list for that Tang server: the same while the list stays, a higher one when it changes, and always
     above `had`, the number that Tang server says it has (a control node restored from a backup counts on from there)."""
     where, names = "%s/%s" % (server.name, ring), sorted(names)
+    had = int(had) if 0 <= int(had) < SANE else 0       # (a Tang server that says more keeps its list: it refuses every one)
     with _LOCK:
         known = unlock_json(fleet, LISTS)
         n, was = (known.get(where) or [0, None])[:2]

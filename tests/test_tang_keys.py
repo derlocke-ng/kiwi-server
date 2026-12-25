@@ -475,6 +475,8 @@ class TestWhoMay(unittest.TestCase):
             b = tangkeys.numbered(f, lime, "infra", ["papaya"])
             self.assertGreater(b, a)
             self.assertEqual(tangkeys.numbered(f, lime, "infra", ["papaya"], had=10 ** 13), 10 ** 13 + 1)   # it had more
+            # a number no control node gives (the outside review, 2.2): not believed, so the lists stay readable everywhere
+            self.assertLess(tangkeys.numbered(f, lime, "infra", ["quince"], had=10 ** 16), tangkeys.SANE)
         self.assertGreater(tangkeys.numbered(f, lime, "home", []), 0)
 
     def test_the_line_is_signed_with_the_machines_key(self):

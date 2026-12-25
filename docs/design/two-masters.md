@@ -443,8 +443,8 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
 - **Update network** (`apply --careful`, 22 December 2026, `careful.py`). Before a master's turn the other one is asked:
   unreachable or not well, and this one is skipped as the only master left. After a master's apply and its restart, the
   next machine waits until it is back: its VPN server's interface is up, its Pi-hole answers, `_kiwi-leaving.DOMAIN` is no
-  longer answered, the peers that shook hands with it before do so again when its VPN server was started anew (150
-  seconds; who has not by then has left, and when nobody has the update stops), and its machine agent reported to the
+  longer answered, the peers that shook hands with it before do so again when its VPN server was started anew (two
+  minutes; who has not by then has left, and when nobody has after 150 seconds the update stops), and its machine agent reported to the
   control node. A master skipped waits in the control node's book of applies (`waiting.json`, on its disk); the control
   node starts its update when the other master answers with nothing wrong in its look, as one job that takes them in
   turn. "Asked for by itself" is a person's word: the control node's own job (`KIWI_CONTROL_OWN`) looks at the other
@@ -465,6 +465,38 @@ fails is noticed after 15 seconds of silence; one that stops for an update need 
   word, a container's names took 3.5 seconds each for 20 seconds, then 0.2 seconds.
 - What still breaks: a connection that is open through the master that stops (a download, a call). Ending that needs one
   address per machine ([one-address.md](one-address.md), step 3).
+
+### Their own maintenance windows (25 December 2026)
+
+An update of the network took the masters in turn, their own windows did not: both reboot into an OS update on Sunday at
+03:30 unless somebody chose another time, within five minutes of each other, and nothing asked the other one. The weekly
+image update only started at different times. Now each master asks the other one itself (`turns.py`, `master-turn.sh`), before
+the reboot of its window and before its image update. No control node is needed.
+
+- **The question** goes over the link between the masters: the list of whom the other one hears (`masters.sh`), and its
+  Pi-hole, for `pi.hole`, `_kiwi-leaving.DOMAIN` and `_kiwi-turn.DOMAIN`. It is this master's turn when the other one answers,
+  its Pi-hole answers, neither of the two names does, and whoever this master hears is heard there too. After 75 looks
+  (150 seconds) one is enough: the others have left.
+- **Never both.** A master that wants its turn writes `_kiwi-turn.DOMAIN` into the folder its Pi-hole reads names from, waits until
+  its own Pi-hole answers it, and only then looks at the other one. So of two that want it at once at least one sees the
+  other's word, whatever the timing. The network's first master keeps its word, the second takes it back and asks again after 15
+  seconds. The word ends with the image update, or with the next start of the machine (its boot id is in the file).
+- **The other one is away or not well.** The master waits until its window ends, then for the next one. When the other one has been
+  like that for two days, it goes at the end of the window. `masters.sh` notes since when the link is down. For
+  a trouble other than that, the same trouble must have been there at every look since an earlier window, and the link not
+  down in between. So a master never follows the other one into an update that broke it in the same night.
+- **Blind.** With the link broken for two days, both go without asking. The first master goes 2 minutes before its window ends, the second
+  22, or at another moment that is 20 minutes away from the first one's when their windows differ.
+- **The control node's jobs.** Update network and *Reboot* for several machines say the same word for the master they work on
+  (`master-turn.sh claim`, for 90 minutes at most), and count the other one's word as "not well". A restart of one master by a
+  person does not say it. Its `kiwi-leave.service` does, 35 seconds before it stops.
+- **A standby master** has no link and carries nobody: it neither asks nor is asked. While it stands in for a master that is gone,
+  the other master finds that one away and waits as above. The standby reboots at the beginning of its window.
+- **Fedora CoreOS.** Zincati reboots a machine without asking anybody, so one of two masters takes the way of a machine with Tang
+  servers: rpm-ostree stages the update, and the window's own timer reboots it.
+- **Not covered:** a retry of a postponed image update (kiwi-stack, six hours later) does not ask. It says
+  `_kiwi-leaving` before it restarts the VPN server.
+- **Tried** in network namespaces with the rendered scripts and a real link (`tests/drills/master-windows-netns.py`).
 
 ### A LAN gateway (14 December 2026)
 

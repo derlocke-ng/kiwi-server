@@ -107,6 +107,15 @@ ACTIONS = {
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
 MANY = ("apply", "update", "status", "plan", "reboot")      # what several machines may be asked for in one job
 HOSTS_MOST = 1000                                   # ...so many at most: more is refused, never cut
+# What an action may be asked with (POST /run, POST /api/jobs) besides its machines: `at`, `module`; and those that are the whole
+# network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
+# else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
+WITH_AT = {"setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
+           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase"}
+WITH_MODULE = {"remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
+               "ring-on", "ring-off", "ring-window", "netboot"}
+WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "ring-window",
+         "erase", "export"}
 # What a job's Retry may run again, as it was asked (Control.retry). Not: what needs a password once more (adopt-debian, router,
 # export), a step of something longer (a move, a switchover, a rotation), and what is gone after it ran once
 AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", "check", "backup", "save", "restore", "unlock", "wake", "reboot",
@@ -122,6 +131,18 @@ CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snaps
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
 
+
+
+def not_taken(action, hosts, at="", module="", only=False):
+    """Why a job is not started as it was asked for, or "": more machines, or more besides them, than its action takes."""
+    if len(hosts) > HOSTS_MOST:
+        return "more than %d machines in one job" % HOSTS_MOST
+    if hosts and action in WHOLE:
+        return "%s is not for single machines: name none" % action
+    for what, given in (("at", at and action not in WITH_AT), ("module", module and action not in WITH_MODULE), ("only", only and action != "setup")):
+        if given:
+            return "%s takes no \"%s\"" % (action, what)
+    return ""
 
 
 def starter_handshake(fleet_path, fleet_dir, address, code, preset, name, domain, ask=None):
@@ -4409,6 +4430,8 @@ class Control:
         if action == "boot-keys":
             return list(self.kiwi) + ["unlock", self.fleet_path, "--boot-keys"]
         if action == "self-update":         # this node's machine alone, to the newest release: the network's update follows
+            if len(hosts) != 1:             # (none would be every machine)
+                raise KiwiError("which machine?")
             return list(self.kiwi) + ["apply", self.fleet_path, "--update"] + list(hosts)
         if action == "backup":              # the network's own copy: where the fleet file says, else every machine that is set up
             argv = list(self.kiwi) + ["backup", self.fleet_path]
@@ -4455,11 +4478,13 @@ class Control:
             if len(pair) != 2 or pair[0] == pair[1] or not all(HOST.match(x or "") for x in pair):
                 raise KiwiError("which machine backs up, and to which?")
             return list(self.kiwi) + ["backups", self.fleet_path, pair[0], "--to", pair[1]]
-        if action in ("start-new", "prune"):
+        if action == "prune":               # (two backup servers due at once: the control node's own prune asks for both)
+            if not hosts:
+                raise KiwiError("which machine?")
+            return list(self.kiwi) + ["prune", self.fleet_path] + list(hosts)
+        if action == "start-new":
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            if action == "prune":
-                return list(self.kiwi) + ["prune", self.fleet_path, hosts[0]]
             return list(self.kiwi) + ["backups", self.fleet_path, hosts[0], "--new"]
         # new SSH keys, or a new seed, on every machine that still has the old ones
         if action in ("move", "move-gone"):     # module: the part; hosts: the machine it is on, the machine it goes to
@@ -4569,10 +4594,12 @@ class Control:
                 raise KiwiError("which machine?")
             if module and not MODULE.match(module):
                 raise KiwiError("not an app's name: %r" % module)
-            if at and not WHEN.match(at):
+            before = at.startswith("before:")   # Retry: the newest there was when it was asked first (Control.asked_again)
+            at = at[len("before:"):] if before else at
+            if (at or before) and not WHEN.match(at):
                 raise KiwiError("not a backup's time: %r" % at)
             return (list(self.kiwi) + ["backups", self.fleet_path, hosts[0]] + ([module] if module else [])
-                    + ["--restore"] + (["--at", at] if at else []))
+                    + ["--restore"] + (["--before" if before else "--at", at] if at else []))
         if action == "start-anyway":
             if len(hosts) != 1 or not MODULE.match(module or ""):
                 raise KiwiError("which app, on which machine?")
@@ -7822,6 +7849,15 @@ class Control:
                 self.stop(meta["id"], user="control", why="it said nothing for %d minute%s" % (m, "" if m == 1 else "s"))
 
     @staticmethod
+    def asked_again(job):
+        """What else a job was asked for, for its Retry: {at, module, only}. A restore to the newest backup means the newest
+        there was then: a backup made since holds what the person wanted replaced."""
+        ask, asked = dict(job.get("ask") or {}), job.get("asked") or job.get("started")
+        if job.get("action") == "restore" and not ask.get("at") and asked:
+            ask["at"] = "before:" + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(asked))
+        return ask
+
+    @staticmethod
     def retry(job):
         """What Retry runs again of a job that did not end well: {hosts, skip, ask}, or None. `hosts`: the machines that failed or
         were not reached (of one that was cut off, those it was at too); `skip`: those not reached only, where one failed
@@ -7840,11 +7876,14 @@ class Control:
                 return None
         if len(hosts) > 1 and action not in MANY:
             return None
-        ask, said = job.get("ask") or {}, ""
+        ask, said = Control.asked_again(job), ""
         if action == "restore":
             from . import timeline
+            if not ask.get("at"):           # (when it was asked is not known: nor which backup was the newest then)
+                return None
+            before, at = ask["at"].startswith("before:"), timeline.said_at(ask["at"].replace("before:", "", 1))
             said = "Restore %s on %s to %s? What it has now is replaced." % (
-                ask.get("module") or "everything", hosts[0] if hosts else "?", timeline.said_at(ask["at"]) if ask.get("at") else "the newest backup")
+                ask.get("module") or "everything", hosts[0] if hosts else "?", "its newest backup from before %s" % at if before else at)
         elif action == "remove":
             said = "Remove %s from the network for good?" % (hosts[0] if hosts else "?")
         elif action == "reboot" and len(hosts) == 1 and steps:      # (one alone is restarted without a look at the others)
@@ -7864,7 +7903,7 @@ class Control:
                             else "it went through" if job["state"] == "ok" else "it still runs")
         if skip and not what["skip"]:
             raise KiwiError("no machine is left to go on with")
-        ask = job.get("ask") or {}
+        ask = self.asked_again(job)
         return self.start(job["action"], what["skip"] if skip else what["hosts"], user=user, at=ask.get("at") or "",
                           module=ask.get("module") or "", only=bool(ask.get("only")))
 
@@ -8012,10 +8051,14 @@ class Control:
     def _log_gone(self, job):
         clock = self._clock
         lines = ["The log was kept in memory only and is gone."]
+        def story(name, went, by, back):
+            return "%s: restarted %s%s%s." % (name, clock(went), ", unlocked %s by %s" % (clock(by["at"]), by["by"]) if by else "",
+                                              ", back %s" % clock(back) if back else "")
         if job.get("back") and job.get("action") in ("reboot", "firmware-now"):
-            by = job.get("unlocked") or {}
-            lines.append("%s: restarted %s, %sback %s." % (", ".join(job.get("hosts") or []), clock(job["ended"]),
-                                                           "unlocked %s by %s, " % (clock(by["at"]), by["by"]) if by else "", clock(job["back"])))
+            lines.append(story(", ".join(job.get("hosts") or []), job["ended"], job.get("unlocked"), job["back"]))
+        elif job.get("went"):               # (several, one after the other: _told_down)
+            lines += [story(n, job["went"][n], (job.get("unlocks") or {}).get(n), (job.get("came") or {}).get(n))
+                      for n in job["hosts"] if n in job["went"]]
         else:
             lines.append("Began %s, ended %s: %s." % (clock(job.get("started") or job["ended"]), clock(job["ended"]), job.get("state") or "?"))
         return "\n".join(lines) + "\n"

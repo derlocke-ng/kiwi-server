@@ -1,0 +1,260 @@
+"""Two masters in use, one after the other in their own maintenance windows (turns.py; backlog 211). The scripts run as bash with
+stand-ins for podman and the clock; in network namespaces, with a real link: tests/drills/master-windows-netns.py."""
+import os
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+from kiwiserver import careful, facts, roles as rolesmod, targets, turns, util, windows  # noqa: E402
+from kiwiserver.targets import coreos  # noqa: E402
+from test_firmware import BASE  # noqa: E402
+from test_kiwiserver import Base, write  # noqa: E402
+
+LIST = "at %d\\n10.8.0.5 1\\n10.8.0.6 20\\nend\\n"
+PODMAN = r'''#!/bin/bash
+# this master's containers; what the other one says lies in files: list, dns, leaving, turn
+d=%s
+echo "podman $*" >> $d/calls
+case "$*" in
+"inspect -f x km-pihole") exit $(cat $d/nodns 2>/dev/null || echo 0) ;;
+"exec km-vpn-server timeout"*) printf "$(cat $d/list 2>/dev/null)" ;;
+"exec km-vpn-server cat /dev/shm/kiwi-masters/heard") printf "$(cat $d/mine)" ;;
+"exec km-vpn-server cat /etc/wireguard/masters.state") cat $d/state 2>/dev/null ;;
+*"dig "*" _kiwi-turn.kiwi @127.0.0.1") [ ! -e $d/mute ] && grep -h '^192' $d/docker/km-pihole/names/turn.hosts | cut -d' ' -f1 ;;
+*"dig "*" _kiwi-turn.kiwi @"*) [ ! -x $d/onturn ] || $d/onturn; cat $d/turn 2>/dev/null ;;
+*"dig "*" pi.hole @"*) cat $d/dns 2>/dev/null ;;
+*"dig "*" _kiwi-leaving.kiwi @"*) cat $d/leaving 2>/dev/null ;;
+esac
+'''
+
+
+class TestTurns(Base):
+    def net(self, masters=2, updates=None, gateb=None, target="debian", standby=False):
+        gate = {"role": "master", "target": target, "master": self.master()}
+        if standby:
+            gate["standby"] = {"gate-c": {"endpoint": "203.0.113.9"}}
+        hosts = {"gate": gate, "sh3": {"role": "bare", "target": target}}
+        if masters == 2:
+            hosts["gate-b"] = dict({"role": "master", "target": target, "master": self.master(mesh_subnet="10.9.0.0/16")}, **(gateb or {}))
+        return self.fleet({"defaults": self.base_defaults(**({"updates": updates} if updates else {})), "hosts": hosts})
+
+    def test_only_the_two_masters_in_use_wait_for_each_other(self):
+        f = self.net(standby=True)
+        self.assertEqual({n: getattr(turns.other(h), "name", None) for n, h in f.hosts.items()},
+                         {"gate": "gate-b", "gate-b": "gate", "sh3": None, "gate-c": None})
+        self.assertIsNone(turns.other(self.net(masters=1).hosts["gate"]))
+        for name, two in (("gate", True), ("gate-b", True), ("sh3", False), ("gate-c", False)):
+            text = targets.window_restart_sh(f.hosts[name])
+            self.assertEqual("master-turn.sh restart" in text, two, name)
+            self.assertEqual(subprocess.run(["sh", "-n"], input=text, text=True).returncode, 0)
+        # any other machine's script is the one it had: nothing of it waits for an apply
+        self.assertEqual(targets.window_restart_sh(f.hosts["sh3"]), targets.window_restart_sh(self.net(masters=1).hosts["gate"]))
+        self.assertIn('    [ -n "$who$job" ] || break\n', targets.window_restart_sh(f.hosts["sh3"]))
+        self.assertIn("other=gate-b first=1 domain=kiwi last=2\n", turns.script(f.hosts["gate"]))
+        self.assertIn("other=gate first=0 domain=kiwi last=22\n", turns.script(f.hosts["gate-b"]))
+
+    def test_fedora_coreos_reboots_by_its_own_timer_there(self):
+        """Zincati asks nobody whether the other master is up."""
+        f = self.net(target="coreos")
+        self.assertEqual({n: coreos.stages(h) for n, h in f.hosts.items()}, {"gate": True, "gate-b": True, "sh3": False})
+        self.assertFalse(coreos.stages(self.net(masters=1, target="coreos").hosts["gate"]))
+
+    def test_without_a_word_from_each_other_they_go_at_different_times(self):
+        """The link between them is broken and both run: each takes the other one for gone."""
+        def moments(f):
+            return [windows.parse(h.updates())[1] + windows.parse(h.updates())[2] - turns.last(h) for h in (f.hosts["gate"], f.hosts["gate-b"])]
+        a, b = moments(self.net())
+        self.assertEqual((a - b), turns.APART)
+        for time in ("03:30", "03:50", "03:52", "04:10", "03:10"):
+            a, b = moments(self.net(gateb={"updates": {"time": time}}))
+            self.assertGreaterEqual(abs(a - b), turns.APART, time)
+
+    # ---- on the machine ------------------------------------------------------------------------------------------------
+    def machine(self, name="gate", now=1_800_000_000, fast=1):
+        """`fast`: each sleep of the script counts so many times (a whole window is 350 looks)."""
+        d = self.d = os.path.join(self.tmp, name)
+        for x in ("docker/km-pihole/names", "docker/km-vpn-server", "lib", "bin"):
+            os.makedirs(os.path.join(d, x), exist_ok=True)
+        write(d + "/stack.env", "STACK_DIR=%s/docker\nSTACK_PREFIX=km\nSTACK_RUNTIME=podman\n" % d)
+        write(d + "/docker/km-vpn-server/masters.conf", "# x\nname gate-b\naddress 10.8.0.2\nendpoint b.example.org:51823\n")
+        self.other_is(list=LIST % 500, dns="10.8.0.2\n", mine="at 9\n10.8.0.5 1\nend\n")
+        write(d + "/now", str(now))
+        for x, text in (("podman", PODMAN % d), ("date", "#!/bin/bash\ncat %s/now\n" % d),
+                        ("sleep", "#!/bin/bash\necho $(( $(cat %s/now) + $1 * %d )) > %s/now\n[ ! -x %s/onsleep ] || %s/onsleep\n" % (d, fast, d, d, d)),
+                        ("systemctl", "#!/bin/bash\necho \"systemctl $*\" >> %s/calls\n" % d),
+                        ("systemd-run", "#!/bin/bash\necho \"systemd-run $*\" >> %s/calls\n" % d)):
+            write(os.path.join(d, "bin", x), text)
+            os.chmod(os.path.join(d, "bin", x), 0o755)
+        write(d + "/script.sh", turns.script(self.net().hosts[name]).replace("/var/lib/kiwi-server", d + "/lib"))
+        self.now = now
+
+    def other_is(self, **files):
+        for k, v in files.items():
+            if v is None:
+                if os.path.exists(os.path.join(self.d, k)):
+                    os.remove(os.path.join(self.d, k))
+            else:
+                write(os.path.join(self.d, k), v)
+
+    def then(self, hook, text):
+        """`text` runs when the master sleeps (onsleep), or when it asks whether the other one has its turn (onturn)."""
+        write(os.path.join(self.d, hook), "#!/bin/bash\ncd %s\n%s\n" % (self.d, text))
+        os.chmod(os.path.join(self.d, hook), 0o755)
+
+    def run_it(self, *words):
+        r = subprocess.run(["bash", self.d + "/script.sh"] + [str(w) for w in words], capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, PATH=self.d + "/bin:" + os.environ["PATH"], KIWI_STACK_ENV=self.d + "/stack.env"))
+        waits = r.stderr.strip().splitlines()
+        self.assertEqual([x for x in waits if not x.startswith("waiting: ")], [])       # (nothing else goes wrong)
+        return r.returncode, "\n".join(waits + r.stdout.strip().splitlines())
+
+    def word(self):
+        try:
+            return "192.0.2.1 _kiwi-turn.kiwi" in util.read_text(self.d + "/docker/km-pihole/names/turn.hosts")
+        except OSError:
+            return False
+
+    def waited(self):
+        return int(util.read_text(self.d + "/now")) - self.now
+
+    def test_it_goes_at_once_while_the_other_one_carries_the_network(self):
+        self.machine()
+        self.assertEqual(self.run_it("restart", self.now + 5400), (0, ""))
+        self.assertEqual((self.word(), self.waited()), (True, 0))           # (its word stays: the other one waits from here on)
+        self.assertEqual(self.run_it("done")[0], 0)
+        self.assertFalse(self.word())
+
+    def test_the_other_one_away_or_not_well_it_waits_and_stays_up(self):
+        for files, why in (({"list": ""}, "gate-b does not answer"), ({"list": "at 500\\n10.8.0.5 1\\n"}, "gate-b does not answer"),
+                           ({"dns": ""}, "the Pi-hole of gate-b does not answer"), ({"leaving": "192.0.2.1\n"}, "gate-b reboots or updates"),
+                           ({"turn": "192.0.2.1\n"}, "gate-b reboots or updates"),
+                           ({"list": "at 20\\n10.8.0.6 1\\nend\\n"}, "not every machine has reached gate-b again"),
+                           ({"list": "at 900\\nend\\n"}, "not every machine has reached gate-b again")):
+            self.machine(fast=8)
+            self.other_is(state="up %d 51823 gate-b\n" % (self.now - 100), leaving=None, turn=None, **files) if not set(files) & {"leaving", "turn"} \
+                else self.other_is(**files)
+            rc, said = self.run_it("restart", self.now + 5400)
+            self.assertEqual((rc, said.splitlines()[-1]), (1, why), files)
+            self.assertFalse(self.word(), files)
+            self.assertTrue(5400 - 120 <= self.waited() < 5400 - 60, self.waited())         # until shortly before its window ends
+            self.other_is(leaving=None, turn=None)
+
+    def test_it_goes_when_the_other_one_is_back(self):
+        self.machine()
+        self.other_is(list="")
+        self.then("onsleep", "[ $(cat now) -lt %d ] || printf '%s' > list" % (self.now + 300, LIST % 10))
+        rc, said = self.run_it("restart", self.now + 5400)
+        self.assertEqual((rc, said), (0, "waiting: gate-b does not answer"))
+        self.assertEqual(self.waited(), 300)
+        self.assertFalse(os.path.exists(self.d + "/lib/other-master-since"))
+        # one it hears itself is not there yet: until WireGuard has renewed every session, two and a half minutes after its start
+        self.machine()
+        self.other_is(list="at 10\\n10.8.0.6 1\\nend\\n")
+        self.then("onsleep", "printf \"at $(( ($(cat now) - %d) / 2 ))\\\\n10.8.0.6 1\\\\nend\\\\n\" > list" % self.now)
+        self.assertEqual(self.run_it("restart", self.now + 5400), (0, "waiting: not every machine has reached gate-b again"))
+        self.assertEqual(self.waited(), 150)
+
+    def test_away_for_good_it_goes_at_the_end_of_its_window(self):
+        for ago, rc in ((3600, 1), (turns.AWAY - 7000, 1), (turns.AWAY, 0), (30 * 86400, 0)):
+            self.machine(fast=8)
+            self.other_is(list="", state="down %d 51823 gate-b\n" % (self.now - ago))
+            got = self.run_it("restart", self.now + 5400)
+            self.assertEqual(got[0], rc, (ago, got))
+            self.assertGreaterEqual(self.waited(), 5400 - 120)
+            if rc == 0:
+                self.assertIn("gate-b does not answer, for two days or longer: it goes without it", got[1])
+
+    def test_its_own_update_broke_the_other_one_and_it_does_not_follow(self):
+        """The other master went down in this very window. What was wrong a week ago does not count for it."""
+        self.machine(fast=8)
+        write(self.d + "/lib/other-master-since", "%d away\n" % (self.now - 7 * 86400))
+        self.other_is(list="", state="down %d 51823 gate-b\n" % (self.now - 60))
+        self.assertEqual(self.run_it("restart", self.now + 5400)[0], 1)
+        # it answers over the link again and its Pi-hole does not: it rebooted in this window, so this may be the update's doing
+        self.machine(fast=8)
+        write(self.d + "/lib/other-master-since", "%d dns\n" % (self.now - 7 * 86400))
+        self.other_is(dns="", state="up %d 51823 gate-b\n" % (self.now - 60))
+        self.assertEqual(self.run_it("restart", self.now + 5400)[0], 1)
+        # ...and one that has been like that since before the last window, without a reboot, holds up no update
+        self.machine(fast=8)
+        write(self.d + "/lib/other-master-since", "%d dns\n" % (self.now - 7 * 86400))
+        self.other_is(dns="", state="up %d 51823 gate-b\n" % (self.now - 9 * 86400))
+        self.assertEqual(self.run_it("restart", self.now + 5400)[0], 0)
+
+    def test_both_at_once_the_first_one_goes(self):
+        # each says that it wants its turn before it looks: here the other one said so in between
+        self.machine()                                                      # the network's first master keeps its word
+        self.then("onturn", "[ -e once ] || { grep -q '^192' docker/km-pihole/names/turn.hosts 2>/dev/null && echo 192.0.2.1 > turn && : > once; }")
+        self.then("onsleep", "grep -q '^192' docker/km-pihole/names/turn.hosts && echo kept >> kept; [ $(cat now) -lt %d ] || rm -f turn" % (self.now + 45))
+        self.assertEqual(self.run_it("restart", self.now + 5400), (0, "waiting: gate-b reboots or updates"))
+        self.assertEqual(len(util.read_text(self.d + "/kept").split()), 3)
+        self.machine("gate-b")                                              # the second one takes it back, and waits
+        self.then("onturn", "[ -e once ] || { grep -q '^192' docker/km-pihole/names/turn.hosts 2>/dev/null && echo 192.0.2.1 > turn && : > once; }")
+        self.then("onsleep", "grep -q '^192' docker/km-pihole/names/turn.hosts && echo kept >> kept; [ $(cat now) -lt %d ] || rm -f turn" % (self.now + 45))
+        self.assertEqual(self.run_it("restart", self.now + 5400), (0, "waiting: gate reboots or updates"))
+        self.assertFalse(os.path.exists(self.d + "/kept"))
+
+    def test_a_word_nobody_can_hear_is_none(self):
+        """Its own Pi-hole does not answer: it could not say that it goes, so it goes at its own moment at the end."""
+        self.machine(fast=8)
+        self.other_is(mute="")
+        rc, said = self.run_it("restart", self.now + 5400)
+        self.assertEqual((rc, said.splitlines()[-1]), (0, "its own Pi-hole does not answer: it goes without its word"))
+        self.assertGreaterEqual(self.waited(), 5400 - 120)
+
+    def test_the_weekly_image_update_asks_again_in_some_hours(self):
+        self.machine()
+        self.other_is(turn="192.0.2.1\n", state="up 5 51823 gate-b\n")
+        self.assertEqual(self.run_it("images")[0], 1)
+        self.assertTrue(1800 <= self.waited() < 1860 + 200, self.waited())
+        self.assertIn("systemctl start --no-block kiwi-stack-update.service", util.read_text(self.d + "/calls"))
+
+    def test_a_turn_from_before_the_machines_start_is_over(self):
+        self.machine()
+        self.run_it("claim", 90)
+        self.assertTrue(self.word())
+        self.assertIn("--on-active=90m --unit=kiwi-master-turn-over", util.read_text(self.d + "/calls"))      # (its job broke off)
+        self.run_it("done", "boot")
+        self.assertTrue(self.word())                                        # (of this start: it stays)
+        path = self.d + "/docker/km-pihole/names/turn.hosts"
+        text = util.read_text(path)
+        with open("/proc/sys/kernel/random/boot_id") as fh:
+            write(path, text.replace(fh.read().strip(), "another-boot"))
+        self.run_it("done", "boot")
+        self.assertFalse(self.word())
+
+    # ---- how it gets there, and who else asks ------------------------------------------------------------------------------
+    def test_the_role_brings_it_and_takes_it_back(self):
+        f = self.net()
+        lines = "\n".join(rolesmod.window_file_lines(f.hosts["gate"]))
+        for path in (turns.PATH, turns.IMAGES_DROPIN, turns.BOOT_DROPIN):
+            self.assertIn("KS_WINDOW_FILES[%s]=" % path, lines)
+        self.assertIn("ExecCondition=/bin/bash %s images" % turns.PATH, lines)
+        # one master alone: written only where they are there already, and they wait for nothing
+        rows = {x[0]: x for x in turns.files(self.net(masters=1).hosts["gate"])}
+        self.assertEqual({x[4] for x in rows.values()}, {""})
+        self.assertEqual(rows[turns.PATH][1], turns.NONE)
+        self.assertNotIn("Exec", rows[turns.IMAGES_DROPIN][1] + rows[turns.BOOT_DROPIN][1])
+        self.assertNotIn("master-turn", "\n".join(rolesmod.window_file_lines(f.hosts["sh3"])))      # (no other machine's role changes)
+
+    def test_a_job_sees_that_the_other_master_goes_in_its_window(self):
+        h, said = self.net().hosts["gate"], []
+
+        def run(tgt, script, data=None):
+            said.append(script)
+            return b"turn\n" if "_kiwi-turn" in script else b"bad\nstarted x\nshook 0\n"
+        self.assertEqual(careful.look(h, run, lambda x: "t"), "reboots or updates in its maintenance window")
+        self.assertEqual(careful.look(h, lambda t, s, data=None: b"bad\nstarted x\nshook 0\n", lambda x: "t"), "")
+
+    def test_the_machine_says_why_its_reboot_waits(self):
+        f = facts.parse(BASE + "reboot=yes\nrestart_held=900 master: gate-b does not answer\n", local_now=1000)
+        p = next(x for x in facts.assess(f, now=1000)[1] if x["key"].startswith("restart-held"))
+        self.assertEqual((p["key"], p["text"]), ("restart-held-master", "its reboot in the maintenance window was held back: gate-b does "
+                                                                        "not answer, and it carries the network alone"))
+        self.assertEqual(p["hint"], facts.HINTS["restart-held-master"])
+
+
+if __name__ == "__main__":
+    unittest.main()

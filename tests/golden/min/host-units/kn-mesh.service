@@ -15,7 +15,8 @@ ExecStop=-/bin/sh -c 'systemctl list-jobs --no-legend 2>/dev/null | grep -q "kn-
 [Install]
 WantedBy=multi-user.target
 
-# when the machine leaves the mesh app (kiwi-stack): its interfaces are systemd-networkd's and would stay, with the WireGuard
-# key the VPN client has then
+# an apply in which this unit does not start ends with an error (kiwi-stack). When the machine leaves the mesh app: its
+# interfaces are systemd-networkd's and would stay, with the WireGuard key the VPN client has then
 [X-Kiwi]
+Needed=yes
 Gone=rm -f /etc/systemd/network/50-kiwi-mesh-[ab].* /etc/systemd/network/kiwi-mesh-[ab].*; networkctl reload; for i in a b; do ip link delete kiwi-mesh-$i; done; nft delete table inet kiwi_vpn_ports; rm -f /var/lib/kiwi-mesh/vpn-ports.nft

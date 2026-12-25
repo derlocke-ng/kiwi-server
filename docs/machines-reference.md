@@ -100,7 +100,11 @@ to be tested on real hardware.
 
 ## A second disk for the data
 
-The install media take one disk, the system disk (`disk`), and erase it. A
+The install media take one disk, the system disk (`disk`), and erase it. On
+CoreOS and uCore the install stops, with nothing written, when another disk in
+the machine has a partition named `boot` or `root` or a file system with that
+label: CoreOS finds its own partitions by these names. Take such a disk out for
+the install, or erase it if nothing on it is needed. A
 machine with a second disk for the data says so in its settings ("Data disks"
 in Kiwi Server, the desktop app for controllers, and on the control page), or in
 the fleet file. *Disks it has*, next to Data disks, lists
@@ -186,6 +190,13 @@ that runs on a machine, such as Nextcloud or Pi-hole), and at every boot. A mach
 installed anew finds its data disk again this way, with nobody mounting it by
 hand. When the disk is not there, the apply stops and says so: apps writing into
 an empty folder on the system disk would look like lost data later.
+
+When the disk is missing at a boot, the apps with data on it stay down, and
+nothing of them is backed up or restored. The other apps run, and `kiwi-stack
+status` on the machine names the disk. A disk that comes later is mounted then,
+and the apps start. A disk that you unmounted stays unmounted until you mount it
+again. After a power cut, Docker can start such an app for some seconds before it
+is stopped; Podman does not.
 
 A new, empty disk needs a filesystem once: `"LABEL=…"` cannot name it yet, so
 give its by-id path and a third word, `xfs` or `ext4`. That is only ever done on
@@ -332,9 +343,9 @@ below on its next apply.
   exactly: another time, or empty for never.
 - Two masters in use do not start their image updates at the same time. When
   their times meet, the first master has the first half and the second master the
-  second half: 00:00 and 01:00 on Sunday where nobody set a window. Each has 30
-  minutes at least before the other one starts; an update that takes longer than
-  its half can still meet the other one's.
+  second half: 00:00 and 01:00 on Sunday where nobody set a window. A master also
+  asks the other one before it starts, as it does before a reboot (below), and
+  tries again six hours later when it is not its turn.
 - A machine whose time changes does not catch up on a run it "missed" under the
   new time: its next image update is the next time in the window.
 
@@ -385,6 +396,24 @@ What keeps a reboot from taking a machine away:
   the window's end at the latest. Then the machine's page says which job held
   it, and the next window reboots it without waiting for backups: an offsite
   copy goes on where it stopped, a backup and a restore test try again later.
+- **Two masters in use never reboot at the same time.** Before a master reboots in
+  its maintenance window, it asks the other one over the link between the two:
+  whether it is up, whether its Pi-hole answers, whether the machines and devices
+  have reached it, and whether it is about to reboot or update itself. The
+  control node is not needed for this. While the answer is no, the master waits.
+  - Both want to at the same moment: the network's first master goes, and the
+    second one when the first is back.
+  - The other one is away, or its VPN server or Pi-hole does not answer: the
+    master waits until its window ends and then for the next window. Its page
+    says so (*Reboot postponed*).
+  - The other one has been away for two days or longer: the master reboots at the
+    end of its window all the same, and the network is without a master for that
+    reboot.
+  - The link between the two is broken and both run: neither can ask. After two
+    days each reboots at the end of its window, the second master 20 minutes
+    before the first.
+  - A standby master carries nobody. It is not asked, and reboots in its own
+    window without asking.
 - **A power cut.** When the power comes back every machine starts at once, and a
   machine whose disk is unlocked by a Tang server may start before the machine that
   runs the Tang server. It waits and asks again every few seconds, for as long as it
@@ -625,9 +654,10 @@ back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server
 
 With two masters in use, a careful apply never takes both away at once. The second master's turn
 comes only when the first is back: its VPN server is up, its Pi-hole answers and no longer says
-that it stops, the peers connected before have shaken hands with it again (they get 150 seconds;
+that it stops, the peers connected before have shaken hands with it again (they get two minutes;
 one that has left by then is not waited for), and it has reported to the control node. If it is
-not back, the apply stops there. A master is skipped while the other master is unreachable or
+not back, the apply stops there. An apply of both masters without `--careful` waits for the first
+one's peers as well. A master is skipped while the other master is unreachable or
 not back: it carries the network alone. The control node updates it once both answer again and
 the other one has nothing wrong. A master that you name alone in an apply is applied in any case.
 
@@ -955,7 +985,7 @@ kiwi-server client set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192
 ```
 
 The settings are `managed` (`yes` or `no`), `tunnel` (`full`, `split` or `off`) and
-`tunnel_choice` (`yes` or `no`), both on a managed desktop only (`--tunnel full|split` and
+`tunnel_choice` (`yes` or `no`: its person may change the tunnel and Auto-connect), both on a managed desktop only (`--tunnel full|split` and
 `--tunnel-choice on|off` are the same), `rings` (its Tang servers, separated by commas; empty for none), `apps`
 (a managed desktop's apps from Flathub by their ids, `org.mozilla.firefox,org.gimp.GIMP`) and
 `auto_connect` (`yes` or `no`, see [Auto-connect](#auto-connect) below). How
@@ -1102,10 +1132,10 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   The VPN carries IPv4 only: with a full tunnel and without kiwi-killswitch, the VPN connection
   has an unreachable route for all of IPv6 while it is up, so no IPv6 traffic leaves the desktop
   beside the tunnel (machine agent 42 or later).
-- With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.4.5
-  or later; 0.5.0 on a managed desktop), the kill switch decides what goes through the VPN:
-  full tunnel (`full`: everything; the Internet only through the VPN, or through one of the
-  network's gateway nodes on a LAN that the machine agent checked), split tunnel (`network`:
+- With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.7.0
+  or later), the kill switch decides what goes through the VPN:
+  full tunnel (`full`: everything, at home through the site's gateway node, inside the VPN
+  there too), split tunnel (`network`:
   only the network; the Internet the desktop's own way), or off (`off`). In both tunnel modes
   (`full` and `network`) every name is asked at the network's DNS server, with its blocklist;
   `off` is the desktop as it was. The machine agent writes `/etc/kiwi-killswitch/network.json`
@@ -1156,14 +1186,15 @@ clients:
   office-1:
     kind: managed
     tunnel: split          # full (the default), split or off
-    tunnel_choice: true    # its person may change it between full and split (default: false)
+    tunnel_choice: true    # its person may choose full or split, and Auto-connect (default: false)
 ```
 
 - **Full tunnel**: its Internet leaves through one of the network's masters, with that master's
-  address. On the LAN of one of the network's gateway nodes that the machine agent checked, the
-  gateway carries it instead, with that site's address. Where a partner lets one address in, allow the
-  masters' and the sites' addresses.
-- **Split tunnel**: only the network goes through the VPN.
+  address. At home it goes to the site's gateway node inside the VPN, and from there as the node
+  sends its LAN's Internet: through a master. The LAN itself is closed (`lan_allow`, below).
+- **Split tunnel**: only the network goes through the VPN. The Internet goes through the LAN's own router,
+  at home too: when DHCP names the gateway node, the machine agent puts that node's own gateway
+  (`network.gateway`) in its place. Every name is asked at the network's DNS servers through the VPN.
 - **Off**: no VPN and no kill switch. An admin can set it in *Settings* only, and nobody can choose
   it on the desktop.
 - **User choice**: the person picks full or split tunnel in the kill switch, and nothing else there.
@@ -1191,20 +1222,45 @@ down, and it decides which one is the default route, the connection that carries
 kiwi-killswitch changes none of them: it only blocks what must not leave the desktop.
 
 *Auto-connect* decides whether the VPN is moved: to the other master when the one in use does not
-answer, and to the network's gateway on a LAN that the agent checked. It is on unless you turn it
+answer, and at home to the site's gateway node. It is on unless you turn it
 off: `auto_connect: false` in the desktop's block, the *Auto-connect* switch in its *Settings*,
 or `kiwi-server client set fleet.yaml office-1 auto_connect=no`. When it is off, the desktop's
-first master carries the Internet and answers every name on every LAN, and no LAN is checked.
+first master carries the Internet and answers every name on every LAN: no node takes over at home,
+and there is no automatic change of master.
 Everything else below stays the same. Machine agent 39 or later does it with one master as with
 two.
 
+**At home** the site's gateway node is the other end of the desktop's VPN (machine agent 55 or later): the same VPN
+connection, the same address, encrypted on the LAN too, without the way over the Internet to a master and back. The agent
+tries the network's gateway nodes on every LAN with a site's addresses. Home is where such a node completes a WireGuard
+handshake, which only its key can. No LAN is trusted, and it does not matter which machine is the LAN's gateway. The other
+nodes there are reached directly, when the desktop's VPN group is given all of them. When the node does not answer, or the
+desktop leaves, the masters are the other end again within seconds, and open connections go on. The desktop needs
+`wireguard-tools`. See [A PC at home](design/pc-at-home.md).
+
+With full tunnel a managed desktop reaches nothing on the LAN beside the VPN. `lan_allow` in its block names the exceptions,
+a printer for example: an address or a network of a private range, at home only unless `anywhere: true` says so:
+
+```yaml
+clients:
+  office-1:
+    kind: managed
+    lan_allow:
+      - {name: Printer, address: 192.168.1.50}
+```
+
+The admin sets Auto-connect for each desktop. On a managed desktop its person's own choice counts only
+with `tunnel_choice`, the same permission as for full and split tunnel; it is off unless you turn it on. On any other
+desktop the person's own choice always counts. The choice is made in kiwi-killswitch, in a version that offers
+it (its status then has the key `network_auto_connect`); without one the admin's setting counts.
+
 The machine agent runs a second service, `kiwi-client-watch`, as root, with Auto-connect on or
 off. It looks at once when NetworkManager reports a change (another Wi-Fi, a cable, a resume from
-sleep) and when the kill switch reports one (another mode, a gateway it no longer trusts). Every
-15 seconds (every 20 seconds on a LAN it checked) it compares the kernel's routes and link
+sleep) and when the kill switch reports one (another mode). Every 15 seconds it compares the kernel's routes and link
 counters and its own files with the last look, and looks again when one of them changed. It also
 looks every 5 minutes, and every 15 seconds while it does not get these reports. With two masters
-and Auto-connect on it also sends, every 2 seconds, an ICMP echo to the master in use. While
+and Auto-connect on it also sends, every 2 seconds, an ICMP echo to the master in use, and at home
+one to the gateway node and one to a master through it. While
 nothing changes this takes less than 0.5 % of one CPU core (machine agent 51 or later). Before
 machine agent 44 this service did not run with Auto-connect off.
 
@@ -1223,17 +1279,17 @@ machine agent 44 this service did not run with Auto-connect off.
   these echoes count, not the age of WireGuard's last handshake: a session lasts up to 3 minutes
   after a master is gone. When neither master answers (the desktop has no link), nothing moves,
   and the count starts again.
-- **The DNS server for every name.** With split tunnel, and on the network's own LAN, no master
+- **The DNS server for every name.** With split tunnel no master
   carries the Internet, and every name is asked at one master's DNS server (`prefer` in the kill
   switch's file). With two masters, when that master does not answer, the agent moves the names
-  to the other one in the same way.
+  to the other one in the same way. At home the gateway node's own DNS server comes first, once it answers
+  there, then the master's; both through the node.
 - **The kill switch's file.** The agent writes `/etc/kiwi-killswitch/network.json` in version 2
   (kiwi-killswitch's
   [A network with several masters](https://github.com/derlocke-ng/kiwi-killswitch/blob/main/docs/network-masters.md)),
-  which names every master. Machine agent 41 or later needs kiwi-killswitch 0.4.5 or later (on a
-  managed desktop 0.5.0, from machine agent 45 on), and reads the version from the kill switch's status (`version`). With an older one the agent
+  which names every master. Machine agent 55 or later needs kiwi-killswitch 0.7.0 or later, and reads the version from the kill switch's status (`version`). With an older one the agent
   writes the same file, says so in its journal and on the desktop's page (*Kill switch*: too
-  old), and treats no LAN as the network's own. The kill switch keeps the mode a person picked
+  old). The kill switch keeps the mode a person picked
   for as long as the file exists, so the agent replaces the file and never removes it while the
   desktop has a place on the VPN. With every report and every look, the agent compares the file
   itself with what it should be, and writes it again when it differs, when others may write it,
@@ -1258,47 +1314,23 @@ machine agent 44 this service did not run with Auto-connect off.
   fleet.yaml NAME enforce`, applies the network's settings again (machine agent 47 or later). It also starts a kill switch that is stopped. When those settings
   are what locked the desktop out, change them first. The desktop gets the job only while it reaches the control node
   without its VPN, for example on the control node's LAN: after a panic its VPN connections are down.
-- **The LAN beside the kill switch.** In `full`, the desktop reaches the control node at its LAN
-  address while the kill switch trusts the network's gateway and the control node is on the
-  desktop's own LAN. While a master carries the Internet, only the gateways' check addresses are
-  open on the LAN, and only to root.
+- **The LAN beside the kill switch.** In `full`, only WireGuard's own packets leave on the LAN: to the masters and to the
+  network's nodes, known by the mark of the VPN connection, and what `lan_allow` names.
 - **What the desktop's page says.** The agent's report names what is wrong with the kill
   switch, and the Devices area and the desktop's page show it: *Kill switch missing* on a managed
   desktop without kiwi-killswitch, with the reason when the agent could not install it,
-  *Kill switch refused the network's file* with the kill switch's reason, *Kill switch too old*,
+  *Kill switch refused the network's file* with the kill switch's reason (the rules of the last good
+  file count then; *Kill switch off, it refused the network's file* when there never was one and
+  nothing is protected), *Kill switch too old*,
   *Kill switch not running* and *Kill switch set aside*. Machine agent 40 or later reports the
   first two, 44 or later the last two.
-- **The kill switch's limits.** kiwi-killswitch 0.4.5 takes 8 masters in the file, 64 ranges and
-  8 DNS servers for one master, 256 gateways, 16 MAC addresses and 4 check addresses at one
-  gateway, and a file of up to 256 KiB. It refuses a file with more. The file never has more: with more gateways than that, a desktop gets the gateway it
-  reports from behind first, then the others of that site, then the rest up to the limit.
-  *Overview* on the control page and in Kiwi Server (*Kill switch limits*) and `kiwi-server validate`
-  say when the network has more than that: gateways, machines that hold one moving address, or
-  subnets and DNS servers in a desktop's WireGuard config.
+- **The kill switch's limits.** kiwi-killswitch takes 8 masters in the file, 64 ranges and 8 DNS servers for one master, 256
+  nodes, 64 devices in `lan_allow`, and a file of up to 256 KiB. It refuses a file with more, and the file never has more.
+  *Overview* on the control page and in Kiwi Server (*Kill switch limits*) and `kiwi-server validate` say when the network
+  has more masters, or more subnets and DNS servers in a desktop's WireGuard config.
 - **The kill switch's status.** The agent reads it when the kill switch sends its D-Bus signal
   `Changed`, when the kill switch starts or stops, and every 5 minutes. It follows the signals
   with `busctl`; while that does not work, it reads the status with every look.
-- **The network's own LAN.** On a LAN whose router is one of the network's gateways, with one of
-  its MAC addresses, the agent asks a machine of the network there and checks its certificate
-  against the network's CA. It asks the control page at the control node's LAN address, where
-  the control node is on that LAN, and the gateway's own page: its reverse proxy at the
-  gateway's address, under the machine's own name, which needs the network's status page. Only
-  then does it record the LAN as checked (`verified` in the kill switch's file, with
-  NetworkManager's run, `nm_invocation`, and with `link_losses`: how often the network card, and
-  the cards directly under a bridge or a bond, had lost their link, counted before the check).
-  The Internet goes through the gateway once the kill switch's status says that it trusts the
-  gateway; until then a master carries it. An address and a MAC address can be copied by any
-  LAN; the certificate cannot. A new activation of the network card (a cable, another Wi-Fi, a
-  resume), a lost link, a restart of NetworkManager and a new boot all end the record, and the
-  agent checks again. NetworkManager keeps an activation when a cable is out for a few seconds,
-  which is time enough to plug the desktop into another LAN; the count of lost links ends the
-  record then. While the record stands, the agent repeats the check every 20 seconds: when the
-  LAN is swapped behind a switch, the network card keeps its link, and only the certificate
-  tells the two LANs apart. The record ends when nothing answers twice in a row, and at once
-  when something answers without a certificate of the network's CA for that name; a master
-  carries the Internet then. The record is kept in RAM only, and it leaves the kill switch's file when the watch starts and
-  when it stops. A gateway whose LAN has
-  neither is never treated as the network's own LAN: the VPN is used there too.
 
 `sudo kiwi-client-agent look` runs one look and prints what it found. The same state is in
 `/run/kiwi-client/connect`, readable by every user, for Kiwi Agent:
@@ -1312,12 +1344,12 @@ master a kiwi-home up crumble
 master b kiwi-home-b up crumble-b
 ```
 
-`auto` is `on` or `off`. `exit` is `master NAME`, `gateway NAME` or `none`, and `prefer` names the
-master whose DNS server gets every name while none carries the Internet. `home DEVICE GATEWAY`
-appears on a checked LAN, and `silent_since TIME` while the master in use does not answer. With
+`auto` is `on` or `off`. `exit` is `master NAME`, `node NAME` (at home) or `none`, and `prefer` names the
+master whose DNS server gets every name while none carries the Internet. `home NAME`
+names the gateway node that is the other end of the VPN now, and `silent_since TIME` while the master in use does not answer. With
 one master there is one `master` line. kiwi-killswitch also says in its own status, over D-Bus,
 how each master's connection is (`network_master_states`: down, with or without a WireGuard
-session) and whether a gateway is trusted now, or why not (`network_gateway`).
+session) and whether WireGuard's packets may go to the nodes on a LAN (`network_nodes`).
 
 ## Remove a machine
 
@@ -1335,7 +1367,47 @@ it, a machine that sends its backups to it, a disk it helps unlock. Those settin
 yours to change. It refuses the last master of other machines and the last machine of
 a network.
 
-The machine itself is not touched. It still has what it had: wipe it, or power it off.
+### Remove and erase
+
+`remove` alone leaves the disk of the machine as it is. With `--erase` the disk is made unreadable first:
+
+```bash
+kiwi-server remove fleet.yaml lime --erase
+```
+
+First it asks the machine for its disks, and the backup servers for their copies. Then it lists what follows, and asks for
+the name of the machine. `--erase lime` gives the name on the command line; `--yes` does not replace it. On the page and in
+Kiwi Server it is "Remove and erase", under "Remove…" in the machine's menu. `--erase --dry-run` lists it and changes
+nothing.
+
+- **Every disk and what becomes of it.** The LUKS disks under `/` lose all their key slots, also under LVM, RAID or
+  btrfs, then the data disks from the machine's settings, each by the LUKS id that Kiwi wrote for it. Then the machine
+  powers off. Another LUKS disk is named and stays. A disk that is not encrypted is named and stays readable. When the
+  system disk is not encrypted, nothing is erased: the command says what is possible instead.
+- **What no other place has:** apps without a fresh copy on another machine, files on data disks, the backups of other
+  machines, the network backup. Each place that is supposed to hold a copy is asked at that moment. One that does not
+  answer counts as none. Without a terminal, name what may go: `--lose cloud,photos`.
+- **Who counts on it:** the machines and desktops whose disks its Tang servers open, a site whose only gateway or DNS
+  server it is, everybody when it is the last master in use.
+- **Which machine it is:** the machine has to say itself that it is this one, of this network, and its SSH host key has to
+  be on record. Every apply writes that mark (`/var/lib/kiwi-server/whose`). A machine without it has to be applied once
+  first.
+- **A rented server** whose provider Kiwi is logged in to is also powered off there, its server snapshots are deleted
+  and its disks are formatted. This works for a server that does not answer, too. It is done only when `vps.server` in its
+  settings is the id of the server at the provider, and its public address there is the one in its settings. A name in
+  the settings is resolved first.
+- **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and
+  the next steps.
+- **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not answer after it was told,
+  "Erased" when only the removal is left. The same command goes on from there.
+
+The boot partition stays readable: it has the kernel, and with *Disk unlock* the boot system's SSH host key and the key of
+its unlock tunnel. That key opens no disk. When a machine is removed, erased or not, the masters stop accepting it.
+
+The control node is not erased this way. A copy of the disk made earlier, by you or by a provider Kiwi is not logged in
+to, still opens with the old LUKS password.
+
+`remove` alone does not touch the machine. It still has what it had: wipe it, or power it off.
 What the network kept for it is set aside in the secret store, not deleted: the passwords of its
 apps (`secrets/pins.json`, under `removed/<day>/`) and its disk's LUKS passwords
 (`secrets/luks/removed/<day>/`). The disk still unlocks with that LUKS password until it is

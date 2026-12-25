@@ -1053,8 +1053,9 @@ class TestInItsWindow(tk.Base):
                 return 0
         mock.patch.stopall()
         info = {"hosts": [{"name": "gate", "role": "master"}, {"name": "gate-b", "role": "master"}]}
-        with mock.patch.object(controlmod.Control, "locked", lambda _self: False), mock.patch.object(self.c, "fleet_info", lambda: info), \
-                mock.patch.object(controlmod.subprocess, "Popen", Ran), mock.patch.object(self.c, "_pushed", lambda: False):
+        with mock.patch.object(controlmod.Control, "locked", lambda _self: False), mock.patch.object(self.c, "fleet_info", lambda *a, **k: info), \
+                mock.patch.object(controlmod.subprocess, "Popen", Ran), mock.patch.object(self.c, "_pushed", lambda: False), \
+                mock.patch.object(self.c, "look", lambda: None):
             self.c.start("update", ["gate"], user="control", self_first=False, until=self.sunday + 5400)
             end = time.time() + 20
             while not seen and time.time() < end:

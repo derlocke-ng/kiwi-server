@@ -149,6 +149,8 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         more += ["    debian: { encrypt: true }", "    unlock: { ssh: true%s }" % (", rings: [%s]" % ring if ring else "")]
     elif ring and not (as_is and target == "debian"):      # (a Debian taken over as it is has no disk of ours to bind)
         more.append("    unlock: { rings: [%s] }" % ring)
+    elif net and (target or "ucore") in ("ucore", "coreos") and not accept_plain:
+        more.append("    unlock: { ssh: true }")        # alone on site: its LUKS password over the network, as below
     if arch and target == "debian" and as_is:      # a board's Debian or Armbian, taken over: arm64
         if arch not in ("amd64", "arm64"):
             raise KiwiError("its processor is amd64 or arm64")
@@ -390,13 +392,15 @@ def alone(data):
     return bool(hosts) and not any((h or {}).get("role") == "master" for h in hosts.values())
 
 
-def onto_the_vpn(path):
+def onto_the_vpn(path, said=None):
     """A network without a master gets one: each machine on site that is off the VPN (`vpn: false`)
     goes back on it. The mesh app comes back (`enroll` fetches its config once the master runs)
     and leads its own module list when it has one. Changed in the text, so comments stay; where
-    the text is laid out otherwise, the file is written from its data. The machines that changed."""
+    the text is laid out otherwise, the file is written from its data. The machines that changed.
+    `said`: a list that gets what became of a VPN provider, a short sentence each."""
     import yaml
     from . import fleettext
+    said = [] if said is None else said
     text = util.read_text(path)
     data = yaml.safe_load(text) or {}
     edits, changed = [], []
@@ -421,10 +425,12 @@ def onto_the_vpn(path):
                 if isinstance(mods, list) and "vpn-client" not in mods:
                     edits.append((["hosts", m, "master", "modules"], ["vpn-client"] + list(mods)))
                 exit_taken = True
-                util.say("%s's VPN provider (%s) is the exit of %s now, for the whole network" % (name, own["vpn_provider"], m))
+                said.append("%s's VPN provider (%s) is the exit of %s now, for the whole network" % (name, own["vpn_provider"], m))
+                util.say(said[-1])
             else:
-                util.warn("%s's VPN provider (%s) is not used any more: the network leaves through its master's exit; "
-                          "its WireGuard key may go back to the VPN provider" % (name, own["vpn_provider"]))
+                said.append("%s's VPN provider (%s) is not used any more: the network leaves through its master's exit; "
+                            "its WireGuard key may go back to the VPN provider" % (name, own["vpn_provider"]))
+                util.warn(said[-1])
         edits.append((["hosts", name, "node", "vpn"], True))
         if "vpn-client" in node:            # (left in, the machine would have that client in place of the mesh app)
             edits.append((["hosts", name, "node", "vpn-client"], None))
@@ -802,12 +808,14 @@ def questions(found=None):
              "help": "Log in at the hosting provider in your browser. Kiwi Server then lists your servers and takes the address "
                      "of the one you pick; nothing is changed there yet. Without it, type the address below."},
             {"id": "master_address", "label": "Public IP address", "required": True, "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
-             "help": "A rented server: the IPv4 address your hosting provider shows for it, like 203.0.113.7. At home: a name "
-                     "from a dynamic DNS service that points at your router, like myhome.example.org. Your phones and "
-                     "machines connect to it."},
-            {"id": "exit", "label": "How your devices reach the Internet on the VPN", "type": "choice", "default": "riseup", "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
-             "options": [{"value": "riseup", "label": "Through Riseup (free, no account; run by volunteers, slower)"},
-                         {"value": "direct", "label": "Through the master's own connection (simplest)"}] + [
+             "help": "A rented server: a DNS name of yours that points at it, or the IPv4 address your hosting provider shows, "
+                     "like 203.0.113.7. At home: a name from a dynamic DNS service that points at your router, like "
+                     "myhome.example.org. Your phones and machines connect to it: by a name they also find it at another IP "
+                     "address, by an IP address only there."},
+            {"id": "exit", "label": "How your devices reach the Internet on the VPN", "type": "choice", "default": "direct", "when": "master_where in %s" % ",".join(list(providers.PROVIDERS) + ["vps", "home"]),
+             # (a second VPN behind the master is a choice, not the default: the owner, 24 Dec 2026)
+             "options": [{"value": "direct", "label": "Through the master's own connection (simplest)"},
+                         {"value": "riseup", "label": "Through Riseup (free, no account; run by volunteers, slower)"}] + [
                 # (`group` and `short`: a list that can have headings puts the providers under one, after the two simple
                 # ways. Kiwi's session, 16 Dec 2026: eleven choices in a row for a first network)
                 {"value": k, "label": ("Through " + v[0] + " (more private; needs an account there)") if k != "custom" else
@@ -1276,6 +1284,11 @@ def make(answers, fleet_dir):
         # Tang server's own machine does it while the control node is away (the owner, 16 Dec 2026: "tang should be normal").
         # It is set up before that Tang server runs: the control node binds it as soon as it answers (Control.bind_tick)
         hosts[m]["unlock"].update(master_unlock([r for r in AT_HOME if r in served]))
+    alone_there = hosts.get(ring_host) or {}
+    if alone_there.get("target") in ("ucore", "coreos") and not (alone_there.get("unlock") or {}).get("rings"):
+        # no Tang server for it: after a power cut Kiwi sends its LUKS password to its boot system, so nobody has to stand
+        # at its screen (backlog 133). Debian has Boot SSH above
+        alone_there["unlock"] = dict(alone_there.get("unlock") or {}, ssh=True)
     if ring_host and master_ring:   # the ring `away` the first machine on site opens with (docs/design/encryption.md)
         master["modules"] = (master.get("modules") or ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban"]) + ["tang"]
         master["tang"] = {"rings": {"away": "7501"}}

@@ -288,7 +288,7 @@ def pill(text, kind, tip=None):
 # ---------------------------------------------------------------------------
 # the warnings a machine may leave out (kiwi-server's facts.QUIETABLE, its setting `quiet`)
 QUIETABLE = ("disk-plain", "data-disk-plain", "swap-plain", "clock", "memory", "failed-units", "unhealthy", "not-applied",
-             "reboot-waits", "image-waits", "image-failed", "master-away")
+             "reboot-waits", "image-waits", "image-failed", "master-away", "master-link")
 
 
 def messages_file():
@@ -4422,7 +4422,7 @@ class LockDialog(Adw.Dialog):
             lines.append("No other controller has to join again.")
         if plan.get("through") == "control node":
             lines.append("The control node does the rekey, and this controller keeps its access with a new controller key. The control "
-                         "page's password stays the same. The secret store as it is stays on the control node until you delete "
+                         "network password stays the same. The secret store as it is stays on the control node until you delete "
                          "it (here in Secret store, or on its page).")
         else:
             if plan.get("sync") == "folder":
@@ -4456,12 +4456,12 @@ class LockDialog(Adw.Dialog):
                                    "last 8 characters below and press Rekey.")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         shown = Gtk.Label(label=key, selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR, css_classes=["monospace"])
-        typed = Gtk.Entry(placeholder_text="its last 8 characters")
+        typed = Gtk.Entry(placeholder_text="Its last 8 characters")
         box.append(shown)
         box.append(typed)
         asked = []
         if plan.get("control_password"):
-            asked.append(Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="The control node's password"))
+            asked.append(Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Network password"))
         if plan.get("key_password"):
             asked.append(Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Key password"))
         for e in asked:
@@ -4529,7 +4529,7 @@ class LockDialog(Adw.Dialog):
                                    "you have typed its last 8 characters below.")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         shown = Gtk.Label(label=key, selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR, css_classes=["monospace"])
-        typed = Gtk.Entry(placeholder_text="its last 8 characters")
+        typed = Gtk.Entry(placeholder_text="Its last 8 characters")
         box.append(shown)
         box.append(typed)
         # joined to a control node: that puts it in place, with the network password
@@ -4868,7 +4868,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
-from kiwiserver import fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
+from kiwiserver import bootrelay as relaymod, fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402
@@ -5540,32 +5540,78 @@ def svg_picture(svg, size=300):
     return frame
 
 
-class AddMachineDialog(Adw.Dialog):
-    """Add a machine: what it is, how it gets its system, what it does (its parts) and its name. The same
-    choices, words and parts as the control page's (kiwiserver.addflow); every way is a form here, the
-    app runs kiwi-server for it, and a password asked for (a machine's or a router's login) is given
-    once, on the command's stdin, and kept nowhere."""
+class AddForm:
+    """A form of Add machine or Add device (a `sheet` of kiwiserver.ui) as this window's rows: `groups`, the rows by their
+    field's name (`rows`), what they hold (`values`). Another preset switches its apps on, as on the page."""
 
-    def __init__(self, win, kind=""):
+    def __init__(self, win, sheet, slots=None):
+        self.fields, self.groups, self.apps = {}, [], {}
+        self.asked = [(r["title"], r["field"]) for p in sheet["parts"] for r in p.get("rows") or [] if r.get("field")]
+        for p in uimod.for_side(sheet["parts"], "app"):
+            self.groups += [self.apps_group(p)] if p["kind"] == "apps" else win.ui_draw([p], slots, fields=self.fields)
+        if sheet.get("note"):
+            self.groups.append(Adw.PreferencesGroup(description=sheet["note"]))
+        self.rows = {w.ks_field: w for g in self.groups for w in below(g) if getattr(w, "ks_field", None)}
+        preset = next((f for _t, f in self.asked if f["name"] == "preset"), None)
+        if preset is not None:
+            self.rows["preset"].connect("notify::selected", lambda r, _p: self.tick(preset["options"][r.get_selected()]["apps"]))
+
+    def apps_group(self, p):
+        """The apps by what they are for, each category a row that opens; those with an app that is on stand open."""
+        g, self.folds = Adw.PreferencesGroup(), []
+        for c in p["categories"]:
+            ex = Adw.ExpanderRow(title=c["title"], use_markup=False)
+            for o in c["apps"]:
+                r = Adw.SwitchRow(use_markup=False)
+                r.set_title(o["label"])
+                r.set_subtitle(o["help"])
+                r.add_suffix(Gtk.Label(label=o["value"], css_classes=["dim-label", "caption", "ks-mono"], valign=Gtk.Align.CENTER))
+                self.apps[o["value"]] = r
+                ex.add_row(r)
+            self.folds.append((ex, [o["value"] for o in c["apps"]]))
+            g.add(ex)
+        self.fields[p["post"]] = lambda: [n for n, r in self.apps.items() if r.get_active()]
+        self.tick(p["on"])
+        return g
+
+    def tick(self, on):
+        for n, r in self.apps.items():
+            r.set_active(n in on)
+        for ex, names in self.folds:
+            ex.set_expanded(any(n in on for n in names))
+
+    def values(self):
+        return {k: get() for k, get in self.fields.items()}
+
+    def lacks(self):
+        """The first field that has to be filled in and is not, by its title, or ""."""
+        v = self.values()
+        return next((t for t, f in self.asked if f.get("required") and not str(v.get(f["name"]) or "").strip()), "")
+
+
+class AddMachineDialog(Adw.Dialog):
+    """Add machine: the steps of kiwiserver.ui.add_machine_place, as on the control page (their choices, fields and words are
+    addflow's). A form runs kiwi-server (addflow.command); a password asked for (a machine's or a router's login) is
+    given once, on the command's stdin, and kept nowhere. `given`: {field: value} known already."""
+
+    def __init__(self, win, kind="", way="", given=None):
         super().__init__(title="Add machine", content_width=620, content_height=680)
-        self.win = win
+        self.win, self.given = win, given or {}
         doc = win.doc
         self.master = next((h for h in doc.hosts() if doc.get(h, ("role",)) == "master"
                             and not doc.get(h, ("standby_of",))), "")
+        self.token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-netcup-%d.token" % os.getpid())
         self.nav = Adw.NavigationView()
         self.set_child(self.nav)
-        g = Adw.PreferencesGroup(title=addflow.ASK["kind"])
-        for key, title, text in addflow.KINDS:
-            g.add(self.row(title, text, lambda k=key, t=title: self.ways_page(k, t)))
-        self.nav.add(self.page("Add machine", g))
+        self.step()
         if kind:                    # (from the + menu: what it is was asked there)
-            title = next((t for k, t, _x in addflow.KINDS if k == kind), "")
-            if title:
-                self.ways_page(kind, title)
+            self.step(kind)
+        if way:
+            self.step(kind, way)
 
     @staticmethod
     def page(title, *groups):
-        """A step: its groups; a form's primary button (go_button) in the header bar's end, always in sight, and Enter in
+        """A step: its groups; a form's primary button in the header bar's end, always in sight, and Enter in
         any of its entry rows presses it (the UX review of 8 Dec 2026: the button stood below ~40 switches)."""
         tv = Adw.ToolbarView()
         hb = Adw.HeaderBar()
@@ -5573,7 +5619,7 @@ class AddMachineDialog(Adw.Dialog):
         pp = Adw.PreferencesPage()
         primary = None
         for g in groups:
-            if isinstance(g, tuple):            # (go_button's: the label and what it does)
+            if isinstance(g, tuple):            # (the form's button: its label and what it does)
                 primary = Gtk.Button(label=g[0], css_classes=["suggested-action"])
                 primary.connect("clicked", lambda *_a, on=g[1]: on())
                 primary.ks_primary = g[0]
@@ -5585,348 +5631,127 @@ class AddMachineDialog(Adw.Dialog):
             enter_does(pp, primary)
         return Adw.NavigationPage(title=title, child=tv)
 
-    @staticmethod
-    def row(title, subtitle, on):
-        r = Adw.ActionRow(title=title, subtitle=subtitle, activatable=True, use_markup=False, subtitle_lines=3)
-        r.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
-        r.connect("activated", lambda *_: on())
-        return r
-
-    def ways_page(self, kind, title):
-        if kind == "desktop":           # (a desktop: the one Add smartphone or PC, at its desktop step)
+    def step(self, kind="", way=""):
+        """The next step: a kind's ways, or a way's form."""
+        if kind == "desktop":           # (a desktop: Add device, at its desktop step)
             self.close()
             self.win.add_one_flow("desktop")
             return
-        self.kind = kind
-        g = Adw.PreferencesGroup(title=title)
-        for w in addflow.ways(kind, not self.master, self.master):
-            g.add(self.row(w["title"], w["text"], lambda w=w: self.go(w)))
-        self.nav.push(self.page(addflow.ASK["way"], g))
-
-    def go(self, w):
-        form = w.get("form")
-        if form == "desktop":
-            self.close()
-            self.win.add_desktop()
+        w = addflow.way(kind, way, not self.master, self.master) if way else None
+        fields, given = (), {}
+        if w:
+            from kiwiserver import providers as providersmod, setup as setupmod
+            presets = addflow.starts(getattr(self.win, "roles", None) or []) or [("minimal", "VPN only", [])]
+            at = providersmod.PROVIDERS.get(w["key"])
+            fields = addflow.fields(w["form"], setupmod.router_on_record(self.win.doc.data), presets, provider=(at.id, at.name) if at else None)
+            given = dict({} if w["form"] == "router" else {"name": self.free_name(w["form"])}, **self.given)
+        place = uimod.add_machine_place(kind, w, not self.master, self.master, fields,
+                                        [dict(v, name=k) for k, v in (self.win.module_schemas or {}).items()], given)
+        if not w:
+            here = {r["go"]: lambda _rest, r=r: self.step(*[x.partition("=")[2] for x in r["go"].partition("?")[2].split("&")])
+                    for r in place["parts"][0]["rows"]}
+            self.nav.push(self.page(place["sub"] or place["title"], *self.win.ui_draw(place["parts"], local=here)))
             return
-        build = {"stick": self.stick_form, "media": self.home_form, "debian": self.debian_form, "bare": self.bare_form,
-                 "master": self.master_form, "standby": self.standby_form, "board": self.board_form, "router": self.router_form}
-        self.nav.push(build[form](w))
+        sheet, self.server = place["parts"][0], ""
+        form = self.form = AddForm(self.win, sheet, {"hoster": self.hoster})
+        self.nav.push(self.page(w["title"], *form.groups, (sheet["buttons"][0]["label"], lambda: self.go(kind, w["form"], form))))
 
-    # ---- the pieces of the forms ----
-    def free_name(self, kind):
-        return self.win.free_name(kind)
+    def free_name(self, form):
+        if form == "standby":
+            return "%s-b" % self.master if self.master else ""
+        return self.win.free_name("master" if form == "master" else "node")
 
-    def router_known(self):
-        raw = self.win.doc.data.get("hosts") if isinstance(self.win.doc.data.get("hosts"), dict) else {}
-        return any(isinstance(h, dict) and isinstance(h.get("network"), dict) and h["network"].get("gateway") for h in raw.values())
-
-    def parts_group(self):
-        """What it does: where the ticks start (the role's presets), then a switch per part, grouped as
-        in Settings, by its module's name (addflow.parts, as the page's picker). Returns (group, the
-        start's key, the ticked parts)."""
-        catalogue = [dict(v, name=k) for k, v in (self.win.module_schemas or {}).items()]
-        starts = addflow.starts(getattr(self.win, "roles", None) or []) or [("minimal", "VPN only", [])]
-        g = Adw.PreferencesGroup(title="Apps", description="Start from a preset, then switch on what else it runs.")
-        start = Adw.ComboRow(title="Preset", model=Gtk.StringList.new([t for _k, t, _m in starts]))
-        start.set_selected(next((i for i, (k, _t, _m) in enumerate(starts) if k == "cloud"), 0))
-        g.add(start)
-        switches, folds = {}, []
-        for title, xs in addflow.parts(catalogue):
-            ex = Adw.ExpanderRow(title=title, expanded=False)
-            for x in xs:
-                r = Adw.SwitchRow(title=x["name"], subtitle=x["text"] or x["title"], use_markup=False)
-                switches[x["name"]] = r
-                ex.add_row(r)
-            folds.append((ex, [x["name"] for x in xs]))
-            g.add(ex)
-
-        def tick(*_):
-            on = starts[start.get_selected()][2]
-            for n, r in switches.items():
-                r.set_active(n in on)
-            for ex, names in folds:             # (only the categories with what the preset switches on stand open)
-                ex.set_expanded(any(n in on for n in names))
-        start.connect("notify::selected", tick)
-        tick()
-        return g, (lambda: starts[start.get_selected()][0]), (lambda: [n for n, r in switches.items() if r.get_active()])
-
-    @staticmethod
-    def go_button(label, on):
-        """The form's primary button: page() puts it in the header bar and makes Enter press it."""
-        return (label, on)
-
-    def run(self, args, msg, then=None, secret=None):
-        """The command, as a job of the app; the network's file read again afterwards."""
-        doc = self.win.doc
-        if doc.dirty and not self.win.save():
+    def go(self, kind, form, filled):
+        """The form's button: its command, as a job of the app; the network's file read again afterwards."""
+        win, doc, v = self.win, self.win.doc, filled.values()
+        lacks = filled.lacks() or ("" if form != "master" or v["address"].strip() else "Public IP address")
+        if lacks:
+            return win.toast("%s is needed" % lacks)
+        v["name"] = name = v["name"].strip().lower() or self.free_name(form)
+        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", name):
+            return win.toast("A name: lowercase letters, digits and hyphens")
+        if doc.dirty and not win.save():
             return
-        path = doc.path
+        path, server, token = doc.path, self.server, self.token
+        args, msg = addflow.command(form, v, kind)
 
         def after():
-            self.win.open_path(path, sync=False)
-            if then:
-                then()
-        self.win._after_spawn = after
-        self.close()
-        self.win.spawn([a if a != "{fleet}" else path for a in args], msg, secret=secret)
-
-    @staticmethod
-    def name_ok(win, n):
-        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", n):
-            win.toast("A name: lowercase letters, digits and hyphens")
-            return False
-        return True
-
-    def address_rows(self, g, title="Static IP (empty: DHCP)"):
-        addr = Adw.EntryRow(title=title)
-        router = Adw.EntryRow(title="Gateway", visible=not self.router_known())
-        g.add(addr)
-        g.add(router)
-
-        def more():
-            out = ["--address", addr.get_text().strip()] if addr.get_text().strip() else []
-            return out + (["--gateway", router.get_text().strip()] if router.get_visible() and router.get_text().strip() else [])
-        return more
-
-    # ---- the forms, one per way ----
-    def stick_form(self, w):
-        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
-        addr, code = Adw.EntryRow(title="IP address"), Adw.EntryRow(title="Setup code")
-        name = Adw.EntryRow(title="Name", text=self.free_name("node"))
-        router = Adw.EntryRow(title="Default gateway", visible=not self.router_known())
-        for r in (addr, code, name, router):
-            g.add(r)
-        parts, preset, ticked = self.parts_group()
-
-        def go():
-            n = name.get_text().strip().lower()
-            if not self.name_ok(self.win, n):
-                return
-            args = ["take-in", "{fleet}", addr.get_text().strip(), "--code", code.get_text().strip(), "--preset", preset(),
-                    "--name", n, "--modules", ",".join(ticked())]
-            if router.get_visible() and router.get_text().strip():
-                args += ["--gateway", router.get_text().strip()]
-            self.run(args, "Adopting the machine at %s…" % addr.get_text().strip(), then=lambda: self.win.select_scope(n))
-        return self.page(w["title"], g, parts, self.go_button("Adopt", go))
-
-    def home_form(self, w, board=False):
-        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
-        which = Adw.EntryRow(title="Board (e.g. odroidm1)") if board else None
-        if which:
-            g.add(which)
-        more = self.address_rows(g)
-        name = Adw.EntryRow(title="Name", text=self.free_name("node"))
-        g.add(name)
-        system = None
-        if not board:
-            system = Adw.ComboRow(title="Operating system", model=Gtk.StringList.new(["uCore (updates itself, rolls back)", "Debian 13"]))
-            g.add(system)
-        plain = None
-        if board:           # the image made here is not encrypted: no secret goes to it unless that is accepted
-            plain = Adw.SwitchRow(title="Accept unencrypted SD",
-                                  subtitle="Its passwords and keys rest on an SD card that whoever takes it can read. "
-                                           "Without this, the board gets none of them and is not set up.")
-            g.add(plain)
-        g.add(Gtk.Label(label="Then its page shows each next step: putting it on the VPN, its %s, and Set up once it runs."
-                        % ("disk image, written to its SD card" if board else "install media"),
-                        wrap=True, xalign=0, css_classes=["dim-label"], margin_top=8))
-        parts, preset, ticked = self.parts_group()
-
-        def go():
-            n = name.get_text().strip().lower()
-            if not self.name_ok(self.win, n):
-                return
-            target = ["--target", "armbian", "--board", which.get_text().strip().lower()] if board else \
-                ["--target", "debian" if system.get_selected() == 1 else "ucore"]
-            accept = ["--accept-plain-disk"] if plain is not None and plain.get_active() else []
-            self.run(["add", "{fleet}", "node", n, "--home", "--preset", preset(), "--modules", ",".join(ticked())] + target + accept
-                     + more(), "Adding %s…" % n, then=lambda: self.win.select_scope(n))
-        return self.page(w["title"], g, parts, self.go_button("Add machine", go))
-
-    def board_form(self, w):
-        return self.home_form(w, board=True)
-
-    def debian_form(self, w):
-        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
-        addr = Adw.EntryRow(title="Static IP")
-        login = Adw.EntryRow(title="User name", text="root")
-        pw = Adw.PasswordEntryRow(title="Password (once)")
-        name = Adw.EntryRow(title="Name", text=self.free_name("node"))
-        # its router: the one of the network it is in now (a machine elsewhere has another than the network's)
-        raw = self.win.doc.data.get("hosts") if isinstance(self.win.doc.data.get("hosts"), dict) else {}
-        known = next((str(h["network"]["gateway"]) for h in raw.values() if isinstance(h, dict)
-                      and isinstance(h.get("network"), dict) and h["network"].get("gateway")), "")
-        router = Adw.EntryRow(title="Gateway", text=known)
-        plain = Adw.SwitchRow(title="Accept unencrypted disk",
-                              subtitle="Its passwords and keys then rest on a disk that whoever takes it can read. Without "
-                                       "this, a machine whose disk is not encrypted gets none of them and is not adopted.")
-        for r in (addr, login, pw, name, router, plain):
-            g.add(r)
-        parts, preset, ticked = self.parts_group()
-        board = getattr(self, "kind", "") == "board"
-
-        def go():
-            n, a, user = name.get_text().strip().lower(), addr.get_text().strip(), login.get_text().strip() or "root"
-            if not self.name_ok(self.win, n):
-                return
-            if not pw.get_text():
-                self.win.toast("Used once to put the network's SSH key on it")
-                return
-            args = ["add", "{fleet}", "node", n, "--take-over", "%s@%s" % (user, a), "--password-stdin",
-                    "--preset", preset(), "--modules", ",".join(ticked())] + (["--arch", "arm64"] if board else [])
-            if plain.get_active():
-                args += ["--accept-plain-disk"]
-            if router.get_text().strip():
-                args += ["--gateway", router.get_text().strip()]
-            self.run(args, "Adopting %s at %s…" % (n, a), then=lambda: self.win.select_scope(n), secret=pw.get_text())
-        return self.page(w["title"], g, parts, self.go_button("Adopt", go))
-
-    def bare_form(self, w):
-        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
-        name = Adw.EntryRow(title="Name", text=self.free_name("node"))
-        system = Adw.ComboRow(title="Operating system", model=Gtk.StringList.new(["uCore (updates itself, rolls back)", "Debian 13"]))
-        g.add(name)
-        g.add(system)
-
-        def go():
-            n = name.get_text().strip().lower()
-            if self.name_ok(self.win, n):
-                self.run(["add", "{fleet}", "bare", n, "--target", "debian" if system.get_selected() == 1 else "ucore"],
-                         "Adding %s…" % n, then=lambda: self.win.select_scope(n))
-        return self.page(w["title"], g, self.go_button("Add machine", go))
-
-    def standby_form(self, w):
-        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
-        addr = Adw.EntryRow(title="Public IP")
-        name = Adw.EntryRow(title="Name", text="%s-b" % self.master if self.master else "")
-        g.add(addr)
-        g.add(name)
-
-        def go():
-            n = name.get_text().strip().lower()
-            if self.name_ok(self.win, n):
-                self.run(["add", "{fleet}", "standby", n, "--address", addr.get_text().strip()], "Adding %s…" % n)
-        return self.page(w["title"], g, self.go_button("Add machine", go))
-
-    def router_form(self, w):
-        g = Adw.PreferencesGroup(title=w["title"], description=w["text"])
-        name = Adw.EntryRow(title="Name", text="router")
-        addr = Adw.EntryRow(title="IP address, like 192.168.1.1")
-        pw = Adw.PasswordEntryRow(title="Root password")
-        full = Adw.SwitchRow(title="Full tunnel", subtitle="Off: split tunnel, only the network goes through the VPN")
-        for r in (name, addr, pw, full):
-            g.add(r)
-
-        def go():
-            n = name.get_text().strip().lower()
-            if not self.name_ok(self.win, n):
-                return
-            if not pw.get_text():
-                self.win.toast("Its root password: used once to run its script there")
-                return
-            self.run(["openwrt", "{fleet}", "--router", n, "--apply", "root@%s" % addr.get_text().strip(), "--password-stdin"]
-                     + (["--full"] if full.get_active() else []), "Putting the router %s on the VPN…" % n, secret=pw.get_text())
-        return self.page(w["title"], g, self.go_button("Put it on the VPN", go))
-
-    def master_form(self, w):
-        """The network's master: at netcup (sign in, pick the server, as the page does: `vps login`,
-        `vps list`) or elsewhere (its address); `kiwi-server add … master`, its machines onto its VPN."""
-        doc = self.win.doc
-        g = Adw.PreferencesGroup(title=addflow.ASK["what"], description=w["text"])
-        picked = {"id": ""}
-        addr = Adw.EntryRow(title="Public IP")
-        token = os.path.join(GLib.get_user_runtime_dir(), "kiwi-netcup-%d.token" % os.getpid())
-        if w["key"] == "netcup":            # as the first run and the page do: sign in, then the account's servers
-            pick = Adw.ActionRow(title="netcup server", subtitle="Not chosen yet", use_markup=False)
-            go = Gtk.Button(label="Log in, pick…", valign=Gtk.Align.CENTER)
-            pick.add_suffix(go)
-            g.add(pick)
-
-            def failed(why):
-                pick.set_subtitle("That did not work: %s. Type the address below." % why)
-                go.set_sensitive(True)
-
-            def listed(rows):
-                if not rows:
-                    return failed("netcup lists no server for this account")
-                names = Gtk.DropDown.new_from_strings([str(r.get("label") or r.get("id")) for r in rows])
-                names.set_valign(Gtk.Align.CENTER)
-
-                def take(*_):
-                    r = rows[names.get_selected()]
-                    picked["id"] = str(r.get("id") or "")
-                    addr.set_text(str(r.get("address") or ""))
-                    pick.set_subtitle("Installed for you later: everything on it is erased then")
-                names.connect("notify::selected", take)
-                pick.remove(go)
-                pick.add_suffix(names)
-                take()
-
-            def work():
+            win.open_path(path, sync=False)
+            if server:          # the install knows where and which, and keeps the login, as the page's add does
+                from kiwiserver import providers as providersmod
+                keep = os.path.join(os.path.dirname(path), providersmod.get("netcup").token_file())
                 try:
-                    proc = subprocess.Popen([self.win.cli, "init", "--provider", "netcup", "--provider-login", token],
-                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
-                    for line in proc.stdout:
-                        if line.startswith("http"):
-                            url = line.strip()
-                            GLib.idle_add(lambda u=url: (Gtk.UriLauncher.new(u).launch(self.win, None, None), False)[1])
-                    err = proc.stderr.read()
-                    if proc.wait() != 0:
-                        return GLib.idle_add(lambda: (failed((err.strip().splitlines() or ["no answer"])[-1][:140]), False)[1])
+                    os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
+                    with open(token, "rb") as src, open(os.open(keep, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as dst:
+                        dst.write(src.read())
+                    os.remove(token)
                 except OSError as e:
-                    return GLib.idle_add(lambda: (failed(str(e)), False)[1])
-                rc, out, err = run_cli(self.win.cli, ["init", "--provider", "netcup", "--provider-servers", token], timeout=120)
-                try:
-                    rows = json.loads(out) if rc == 0 else None
-                except ValueError:
-                    rows = None
-                if rows is None:
+                    win.toast("netcup's login was not kept: %s" % e)
+                win.doc.set(name, ("vps",), {"provider": "netcup", "server": server})
+                win.mark_dirty()
+            if form != "router":
+                win.select_scope(name)
+        win._after_spawn = after
+        self.close()
+        win.spawn([path if a == "{fleet}" else a for a in args], msg, secret=v.get("password") or None)
+
+    def hoster(self, part):
+        """The master at netcup, as the first run and the page do it: log in, then pick from the account's servers
+        (`init --provider-login`, `--provider-servers`)."""
+        g = Adw.PreferencesGroup(title=part["title"], description=part["desc"])
+        pick = Adw.ActionRow(title="netcup server", subtitle="Not chosen yet", use_markup=False)
+        go = Gtk.Button(label="Log in, pick…", valign=Gtk.Align.CENTER)
+        pick.add_suffix(go)
+        g.add(pick)
+
+        def failed(why):
+            pick.set_subtitle("That did not work: %s. Type the address below." % why)
+            go.set_sensitive(True)
+
+        def listed(rows):
+            if not rows:
+                return failed("netcup lists no server for this account")
+            names = Gtk.DropDown.new_from_strings([str(r.get("label") or r.get("id")) for r in rows])
+            names.set_valign(Gtk.Align.CENTER)
+
+            def take(*_):
+                r = rows[names.get_selected()]
+                self.server = str(r.get("id") or "")
+                self.form.rows["address"].set_text(str(r.get("address") or ""))
+                pick.set_subtitle("Installed for you later: everything on it is erased then")
+            names.connect("notify::selected", take)
+            pick.remove(go)
+            pick.add_suffix(names)
+            take()
+
+        def work():
+            try:
+                proc = subprocess.Popen([self.win.cli, "init", "--provider", "netcup", "--provider-login", self.token],
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
+                for line in proc.stdout:
+                    if line.startswith("http"):
+                        url = line.strip()
+                        GLib.idle_add(lambda u=url: (Gtk.UriLauncher.new(u).launch(self.win, None, None), False)[1])
+                err = proc.stderr.read()
+                if proc.wait() != 0:
                     return GLib.idle_add(lambda: (failed((err.strip().splitlines() or ["no answer"])[-1][:140]), False)[1])
-                GLib.idle_add(lambda: (listed(rows), False)[1])
+            except OSError as e:
+                return GLib.idle_add(lambda: (failed(str(e)), False)[1])
+            rc, out, err = run_cli(self.win.cli, ["init", "--provider", "netcup", "--provider-servers", self.token], timeout=120)
+            try:
+                rows = json.loads(out) if rc == 0 else None
+            except ValueError:
+                rows = None
+            if rows is None:
+                return GLib.idle_add(lambda: (failed((err.strip().splitlines() or ["no answer"])[-1][:140]), False)[1])
+            GLib.idle_add(lambda: (listed(rows), False)[1])
 
-            def sign_in(*_):
-                go.set_sensitive(False)
-                pick.set_subtitle("Log in at netcup on the page that opens in your browser")
-                threading.Thread(target=work, daemon=True).start()
-            go.connect("clicked", sign_in)
-        name = Adw.EntryRow(title="Name", text=self.free_name("master"))
-        g.add(addr)
-        g.add(name)
-        g.add(Gtk.Label(label="Then its page shows its next step: its install media, or the install at the hosting provider.",
-                        wrap=True, xalign=0, css_classes=["dim-label"], margin_top=8))
-        add = Gtk.Button(label="Add master", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER, margin_top=12)
-        g.add(add)
-
-        def clicked(*_):
-            n, a = name.get_text().strip().lower(), addr.get_text().strip()
-            if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", n) or not a:
-                self.win.toast("Its public IP address and a name: letters, digits and hyphens")
-                return
-            if doc.dirty and not self.win.save():
-                return
-            path, server = doc.path, picked["id"]
-
-            def then():
-                self.win.open_path(path, sync=False)
-                if server:          # the install knows where and which, and keeps the login, as the page's add does
-                    from kiwiserver import providers as providersmod
-                    keep = os.path.join(os.path.dirname(path), providersmod.get("netcup").token_file())
-                    try:
-                        os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
-                        with open(token, "rb") as src, open(os.open(keep, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as dst:
-                            dst.write(src.read())
-                        os.remove(token)
-                    except OSError as e:
-                        self.win.toast("netcup's login was not kept: %s" % e)
-                    self.win.doc.set(n, ("vps",), {"provider": "netcup", "server": server})
-                    self.win.mark_dirty()
-                self.win.select_scope(n)
-            self.win._after_spawn = then
-            self.close()
-            self.win.spawn(["add", path, "master", n, "--address", a], "Adding the master %s…" % n)
-        add.connect("clicked", clicked)
-        return self.page(w["title"], g)
+        def sign_in(*_):
+            go.set_sensitive(False)
+            pick.set_subtitle("Log in at netcup on the page that opens in your browser")
+            threading.Thread(target=work, daemon=True).start()
+        go.connect("clicked", sign_in)
+        return g
 
 
 class SetupWizard(Adw.Dialog):
@@ -6260,9 +6085,7 @@ class SetupWizard(Adw.Dialog):
                              css_classes=["title-2"]))
         key = re.search(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", out) if ok else None
         if key:
-            box.append(Gtk.Label(label="Write this recovery key down now, on paper or in a password manager. It is "
-                                       "shown only once. If this controller is lost, it is the only way back to the "
-                                       "secret store.", wrap=True, xalign=0, css_classes=["warning"]))
+            box.append(Gtk.Label(label=KEEP_KEY, wrap=True, xalign=0, css_classes=["warning"]))
             shown = Gtk.Label(label=key.group(0), selectable=True, wrap=True, wrap_mode=2, xalign=0,
                               css_classes=["monospace", "card"], margin_top=4, margin_bottom=4)
             shown.set_margin_start(2)
@@ -6283,11 +6106,8 @@ class SetupWizard(Adw.Dialog):
         b = Gtk.Button(label="First step" if ok else "Back", css_classes=["suggested-action", "pill"],
                        halign=Gtk.Align.CENTER)
         b.connect("clicked", lambda *_: (self.close(), ok and self.win.open_path(self.path)))
-        if key:     # the key is shown this once: the way on asks whether it was kept, as the terminal and Protect do
-            kept = Gtk.CheckButton(label="Key written down", halign=Gtk.Align.CENTER)
-            kept.connect("toggled", lambda c: b.set_sensitive(c.get_active()))
-            b.set_sensitive(False)
-            box.append(kept)
+        if key:     # the key is shown this once: the way on asks for its end, as the terminal and Protect do
+            box.append(typed_back(key.group(0), b))
         box.append(b)
         self.nav.push(Adw.NavigationPage(title="Done" if ok else "Not made", child=box, can_pop=not ok))
         return False
@@ -6307,6 +6127,23 @@ def with_passphrase(cli, args, passphrase, timeout=600):
     return rc, split_names(out + err, getattr(err, "names", ()))
 
 
+# what stands over a recovery key that is shown this once (backlog 224: his password manager runs on one of the machines)
+KEEP_KEY = ("Write this recovery key down now, on paper or in a password manager that runs on none of the network's machines. "
+            "It is shown only once. If this controller is lost, it is the only way back to the secret store.")
+
+
+def typed_back(key, button):
+    """The field that asks for the end of a recovery key just shown: `button`, the way on, works once it is right. So
+    nobody finds out on the day it is needed that it was never kept."""
+    entry = Gtk.Entry(placeholder_text="Its last 8 characters", max_length=8, halign=Gtk.Align.CENTER, width_chars=22,
+                      css_classes=["monospace"], input_hints=Gtk.InputHints.NO_SPELLCHECK)
+    entry.update_property([Gtk.AccessibleProperty.LABEL], ["Its last 8 characters"])
+    button.set_sensitive(False)
+    entry.connect("changed", lambda e: button.set_sensitive(e.get_text().strip().upper() == key[-8:].upper()))
+    entry.connect("activate", lambda _e: button.get_sensitive() and button.emit("clicked"))
+    return entry
+
+
 class RecoveryKeyDialog(Adw.Dialog):
     """The recovery key of a store that was just made: shown once, to be written down."""
 
@@ -6316,17 +6153,16 @@ class RecoveryKeyDialog(Adw.Dialog):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="Your recovery key", xalign=0, css_classes=["title-2"]))
-        box.append(Gtk.Label(label="The secret store is encrypted now. This controller opens it by itself when you "
+        box.append(Gtk.Label(label="The secret store is encrypted now. This controller opens it when you "
                                    "are logged in.", wrap=True, xalign=0))
-        box.append(Gtk.Label(label="Write this recovery key down now, on paper or in a password manager. It is shown "
-                                   "only once. If this controller is lost, it is the only way back to the secret store.",
-                             wrap=True, xalign=0, css_classes=["warning"]))
+        box.append(Gtk.Label(label=KEEP_KEY, wrap=True, xalign=0, css_classes=["warning"]))
         box.append(Gtk.Label(label=key, selectable=True, wrap=True, wrap_mode=2, xalign=0, css_classes=["monospace", "card"]))
         copy = Gtk.Button(label="Copy key", halign=Gtk.Align.START)
         copy.connect("clicked", lambda b: (Gdk.Display.get_default().get_clipboard().set(key), b.set_label("Copied")))
         box.append(copy)
-        done = Gtk.Button(label="Written down", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER)
+        done = Gtk.Button(label="Continue", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER)
         done.connect("clicked", lambda *_: (self.set_can_close(True), self.close()))
+        box.append(typed_back(key, done))
         box.append(done)
         self.set_child(box)
 
@@ -6368,7 +6204,7 @@ class CopyDialog(Adw.Dialog):
         if not self.keyed:
             g.add(self.pw1)
         if restore:
-            self.page_pw = Adw.PasswordEntryRow(title="Last page password")
+            self.page_pw = Adw.PasswordEntryRow(title="Last network password")
             self.page_pw.connect("changed", lambda *_: self.check())
             g.add(self.page_pw)
         self.pw2 = None
@@ -6523,7 +6359,7 @@ class ControlSetupDialog(Adw.Dialog):
             g.add(self.ring)
             self.host.connect("notify::selected", lambda *_: self.offer_rings())
             self.offer_rings()
-        self.pw1 = Adw.PasswordEntryRow(title="Page password (12+)")
+        self.pw1 = Adw.PasswordEntryRow(title="Network password (12+)")
         self.pw2 = Adw.PasswordEntryRow(title="The password again")
         for row in (self.pw1, self.pw2):
             row.connect("changed", lambda *_: self.check())
@@ -6579,7 +6415,7 @@ class ControlSetupDialog(Adw.Dialog):
         self.out = Gtk.Label(wrap=True, xalign=0, selectable=True, visible=False)
         box.append(self.out)
         self.close_b = Gtk.Button(label="Close", halign=Gtk.Align.CENTER, visible=False)
-        self.close_b.connect("clicked", lambda *_: self.close())
+        self.close_b.connect("clicked", lambda *_: (self.set_can_close(True), self.close()))
         box.append(self.close_b)
         self.nav.push(Adw.NavigationPage(title="Setting it up", child=box, can_pop=False))
         self.set_can_close(False)
@@ -6631,10 +6467,12 @@ class ControlSetupDialog(Adw.Dialog):
                 "After a reboot of %s its secret store opens by itself if you chose that; otherwise log in there once." % (page, host)) if ok else (
             "It stopped here: %s\nNothing is broken; fix that and start again: Controllers, Control node." % why)
         if recovery:
-            text += ("\n\nWrite this recovery key down now, on paper or in a password manager. It is shown only "
-                     "once, and it opens the secret store if this controller is lost:\n%s" % recovery)
+            text += "\n\n%s\n\n%s" % (KEEP_KEY, recovery)
         self.out.set_label(text)
         self.out.set_visible(True)
+        if recovery:
+            self.set_can_close(False)
+            self.close_b.get_parent().insert_child_after(typed_back(recovery, self.close_b), self.out)
         self.close_b.set_visible(True)
         self.win.poll()
         return False
@@ -6658,43 +6496,11 @@ class DeviceDialog(Area):
         box.append(top)
         self.have = Adw.PreferencesGroup(title="On your VPN")
         box.append(self.have)
-        # the form of a phone and of a computer with only its VPN (made here, shown by add_one's steps)
-        self.form_kind = "phone"
-        self.form = Adw.PreferencesGroup(title="Smartphone")
-        self.go = Gtk.Button(label="Make QR code", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
-                             sensitive=False)
-        self.go.connect("clicked", lambda *_: self.add())
-        self.name = Adw.EntryRow(title="Name, like annas-phone")
-        self.name.connect("changed", lambda *_: self.go.set_sensitive(bool(self.clean())))
-        self.name.connect("entry-activated", lambda *_: self.add())
-        self.form.add(self.name)
-        # (made also while the listing is not there yet: set_groups fills it when it comes)
-        self.groups, self.choices, self.touched = None, [], False
-        self.group = Adw.ComboRow(title="Group", visible=False)
-        self.group.add_suffix(info_button(addone.GROUP_INFO))
-        self.group.connect("notify::selected", lambda *_: self.group_picked())
-        self.form.add(self.group)
-        self.manage = Adw.SwitchRow(title=addone.MANAGE, subtitle="May manage the network, with the Kiwi app on it")
-        self.manage.add_suffix(info_button(addone.MANAGE_INFO_PHONE))
-        self.manage.connect("notify::active", lambda *_: self.manage_changed())
-        self.form.add(self.manage)
-        # what goes through its VPN: Everything, or Only the network (a laptop at home keeps its own Internet)
-        self.traffic = Adw.ComboRow(title=addone.TRAFFIC, model=Gtk.StringList.new([t for _k, t in addone.TRAFFIC_CHOICES]))
-        self.traffic_info = [info_button(addone.TRAFFIC_INFO), info_button(addone.TUNNEL_INFO_PHONE)]     # (a PC's, a phone's)
-        for b in self.traffic_info:
-            self.traffic.add_suffix(b)
-        self.form.add(self.traffic)
-        self.tunnel_choice = Adw.SwitchRow(title=addone.TUNNEL_CHOICE)        # a phone that manages the network: an admin says so
-        self.tunnel_choice.add_suffix(info_button(addone.TUNNEL_CHOICE_INFO))
-        self.form.add(self.tunnel_choice)
-        self.set_groups()
-        self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
-        form_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
-                           margin_start=18, margin_end=18)
-        form_box.append(self.form)
-        form_box.append(self.note)
-        form_box.append(self.go)
-        self.form_page = Adw.NavigationPage(title="Smartphone", child=Adw.Clamp(child=form_box, maximum_size=640))
+        # the form that is open (show_form), its rows by field; the groups a new device may go into
+        self.form, self.form_kind, self.touched = None, "", False
+        self.name = self.group = self.manage = self.traffic = self.tunnel_choice = None
+        self.groups, self.choices = None, []
+        self.set_groups()       # (made also while the listing is not there yet: filled when it comes)
         # people's computers (kiwi-server client): the page's "Computers that report"
         self.people = Adw.PreferencesGroup(
             title="Desktops",
@@ -6747,60 +6553,71 @@ class DeviceDialog(Area):
         self.col.show(self.win.ui_draw(uimod.devices(net, self.q.get_text())["parts"], entry=self.q))
 
     # ---- Add a phone or computer: what it is, then only what that kind needs ----
-    def steps_page(self, title, heading, rows):
-        """A page of choices, each a row that leads on: [(title, text, then)]."""
+    def add_one(self, kind=""):
+        """Add device: its steps (kiwiserver.ui.add_device_place, as on the page), or straight to a kind's or a way's."""
+        self.nav.pop_to_tag("devices")
+        self.step()
+        if kind in [k for k, _t, _x in addone.PC_WAYS]:
+            self.step("pc")
+            self.show_form(kind)
+        elif kind == "phone":
+            self.show_form(kind)
+        elif kind:
+            self.step(kind)
+
+    def step(self, kind="", way=""):
+        """What it is, or how a PC is managed; the last choice opens the form."""
+        if way or kind == "phone":
+            return self.show_form(way or kind)
+        place = uimod.add_device_place(kind)
+        here = {r["go"]: lambda _rest, r=r: self.step(*[x.partition("=")[2] for x in r["go"].partition("?")[2].split("&")])
+                for r in place["parts"][0]["rows"]}
+        self.nav.push(self.step_page(place["sub"] or place["title"], self.win.ui_draw(place["parts"], local=here)))
+
+    @staticmethod
+    def step_page(title, widgets):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
-        g = Adw.PreferencesGroup(title=heading)
-        for t, text, then in rows:
-            r = Adw.ActionRow(use_markup=False, title=t, subtitle=text, subtitle_lines=3, activatable=True)
-            r.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
-            r.connect("activated", lambda _r, then=then: then())
-            g.add(r)
-        box.append(g)
+        for w in widgets:
+            box.append(w)
         return Adw.NavigationPage(title=title, child=Adw.Clamp(child=box, maximum_size=640))
 
-    def add_one(self, kind=""):
-        """Add a phone or computer: its first step (what it is), or straight to a kind's step."""
-        self.nav.pop_to_tag("devices")
-        texts = {k: x for k, _t, x in addone.KINDS}
-        self.nav.push(self.steps_page(areasmod.add_label("device").rstrip("…"), addone.ASK["kind"], [
-            ("Smartphone", texts["phone"], lambda: self.show_form("phone")),
-            ("PC or laptop", texts["pc"], self.pc_ways)]))
-        if kind == "pc":
-            self.pc_ways()
-        elif kind == "desktop":         # (Add desktop…, Add machine's desktop: the one flow at its desktop step)
-            self.pc_ways()
-            self.add_computer_page()
-        elif kind == "phone":
-            self.show_form("phone")
-
-    def pc_ways(self):
-        then = {"desktop": lambda: self.add_computer_page(), "managed": lambda: self.add_computer_page(managed=True),
-                "vpn": lambda: self.show_form("vpn")}
-        self.nav.push(self.steps_page("PC or laptop", addone.ASK["way"], [(t, x, then[k]) for k, t, x in addone.PC_WAYS]))
-
     def show_form(self, kind):
-        """The form of a smartphone, or of a PC or laptop with only its VPN."""
-        self.form_kind = kind
+        self.nav.push(self.form_page(kind))
+
+    def form_page(self, kind, name=""):
+        """The form of a smartphone (`phone`) or of one of a PC's ways (addone.PC_WAYS): the page's fields."""
         phone = kind == "phone"
-        self.form.set_title("Smartphone" if phone else "PC or laptop, only its VPN")
-        self.form_page.set_title("Smartphone" if phone else "VPN only")
-        self.name.set_title("Name, like annas-phone" if phone else "Name, like work-laptop")
-        self.manage.set_subtitle("May manage the network, with the Kiwi app on it" if phone else
-                                 "May manage the network, with the Kiwi Server app on it")
-        self.touched = False
-        self.set_manage(phone and addone.opens_admin(self.choices, self.picked_group()))
-        self.go.set_label("Make QR code" if phone else "Add device")
-        self.go.set_sensitive(bool(self.clean()))
-        self.note.set_visible(False)
-        if self.form_page.get_parent() is None:
-            self.nav.push(self.form_page)
-        else:
-            self.nav.pop_to_page(self.form_page)
+        place = uimod.add_device_place("phone" if phone else "pc", "" if phone else kind, self.choices,
+                                       self.win.fleet_info.get("default_group") or "", name,
+                                       missing=addone.missing(kind, list(self.win.status.values()) or None), alone=self.no_master())
+        sheet = place["parts"][0]
+        self.form, self.form_kind, self.touched = AddForm(self.win, sheet), kind, False
+        rows = self.form.rows
+        self.name, self.group, self.manage, self.traffic, self.tunnel_choice = [
+            rows.get(k) for k in ("name", "group", "manage", "traffic", "tunnel_choice")]
+        self.note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
+        self.go = Gtk.Button(label=sheet["buttons"][0]["label"], css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER,
+                             sensitive=bool(name))
+        add = self.add if kind in ("phone", "vpn") else self.add_agent
+        self.go.connect("clicked", lambda *_: add())
+        self.name.connect("changed", lambda *_: self.go.set_sensitive(bool(self.clean()) and self.go.get_label() != "Adding…"))
+        self.name.connect("entry-activated", lambda *_: add())
+        if self.group is not None:
+            self.group.connect("notify::selected", lambda *_: self.group_picked())
+        if self.manage is not None:
+            self.manage.connect("notify::active", lambda *_: self.manage_changed())
+        if "vpn" in rows:
+            rows["vpn"].connect("notify::active", lambda sw, _p: [w.set_sensitive(sw.get_active()) for w in (self.group, self.traffic) if w is not None])
+        self.traffic_shown()
+        return self.step_page(place["sub"], self.form.groups + [self.note, self.go])
+
+    def no_master(self):
+        doc = self.win.doc
+        return bool(doc.hosts()) and not any(doc.get(h, ("role",)) == "master" for h in doc.hosts())
 
     def picked_group(self):
-        return self.groups[self.group.get_selected()] if self.groups and self.group.get_selected() < len(self.groups) else ""
+        return self.groups[self.group.get_selected()] if self.groups and self.group is not None and self.group.get_selected() < len(self.groups) else ""
 
     def group_picked(self):
         """Another group: may manage the network follows it (on for a group with the admin pages), until it was set by hand."""
@@ -6820,11 +6637,9 @@ class DeviceDialog(Area):
         self.traffic_shown()
 
     def traffic_shown(self):
-        """What belongs to the tunnel's choice: a phone's own words, and for one that is a controller who may change it."""
-        phone = self.form_kind == "phone"
-        self.traffic_info[0].set_visible(not phone)
-        self.traffic_info[1].set_visible(phone)
-        self.tunnel_choice.set_visible(phone and self.manage.get_active())
+        """Whether its person may change the tunnel: asked for a phone that is a controller, whose Kiwi app does it."""
+        if self.tunnel_choice is not None:
+            self.tunnel_choice.set_visible(self.manage.get_active())
 
     def set_groups(self):
         """The VPN's groups into Group, each with what it may reach (the Access rules page's words), with the one
@@ -6837,7 +6652,6 @@ class DeviceDialog(Area):
         pick = self.win.fleet_info.get("default_group")
         self.choices = addone.groups([], groups, pick or "")      # what each reaches is not known until the rules come
         self.show_groups(pick)
-        self.group.set_visible(bool(groups))
         if not groups or not self.win.doc.path:
             return
         path, cli = self.win.doc.path, self.win.cli
@@ -6859,6 +6673,11 @@ class DeviceDialog(Area):
         threading.Thread(target=work, daemon=True).start()
 
     def show_groups(self, pick):
+        if self.form is None or not self.name.get_mapped():
+            return
+        if self.group is None:          # (its form was opened before the groups were known: made again, with them)
+            self.nav.replace(list(self.nav.get_navigation_stack())[:-1] + [self.form_page(self.form_kind, self.name.get_text())])
+            return
         self.group.set_model(Gtk.StringList.new(["%s: %s" % (c["name"], c["says"]) if c["says"] else c["name"]
                                                  for c in self.choices]))
         if pick in self.groups:
@@ -6923,7 +6742,9 @@ class DeviceDialog(Area):
             return " · ".join(parts + [why or "asking the control node…"])
         f = report.get("facts") or {}
         parts.append({"on": "reporting", "away": "away", "never": "not enrolled"}.get(report.get("state"), report.get("state") or "?"))
-        clock = clientagent.clock_words(report)
+        enrol, clock = clientagent.enrol_words(report), clientagent.clock_words(report)
+        if enrol:                                       # (refused since the network was restored from an older backup)
+            parts.append(enrol[0][0].lower() + enrol[0][1:])
         if clock:
             parts.append(clock[0][0].lower() + clock[0][1:])
         ks = clientagent.killswitch_words(report)       # (missing on a managed desktop, a file it refused, too old)
@@ -7009,90 +6830,27 @@ class DeviceDialog(Area):
             GLib.idle_add(lambda: (self.fill_people(got, "" if got is not None else said), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
-    def add_computer_page(self, managed=False):
-        """A desktop or a managed desktop, from Add a phone or computer: its name, whether it gets a place on the VPN,
-        its group and its traffic (kiwi-server client add); a desktop may manage the network too (an invite)."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
-                      margin_start=18, margin_end=18)
-        title = "Managed desktop" if managed else "Desktop"
-        g = Adw.PreferencesGroup(title="Add desktop: %s" % title,
-                                 description="It is written into the fleet file. Then it is enrolled with Kiwi Agent and "
-                                             "a one-time enrolment code, which the next step shows.")
-        name = Adw.EntryRow(title="Name, like annas-laptop")
-        g.add(name)
-        vpn = Adw.SwitchRow(title="On the VPN", subtitle="Its VPN connection is set up on it, and kept", active=True)
-        g.add(vpn)
-        group = None
-        if self.groups:
-            group = Adw.ComboRow(title="Group", subtitle="A pentest system: a group of its own",
-                                 model=Gtk.StringList.new(["%s: %s" % (c["name"], c["says"]) if c["says"]
-                                                           else c["name"] for c in self.choices]))
-            group.add_suffix(info_button(addone.GROUP_INFO))
-            pick = self.win.fleet_info.get("default_group")
-            if pick in self.groups:
-                group.set_selected(self.groups.index(pick))
-            g.add(group)
-        traffic = Adw.ComboRow(title=addone.TRAFFIC, model=Gtk.StringList.new([t for _k, t in addone.TRAFFIC_CHOICES]))
-        traffic.set_selected([k for k, _t in addone.TRAFFIC_CHOICES].index(addone.traffic_default("managed" if managed else "desktop")))
-        traffic.add_suffix(info_button(addone.TRAFFIC_INFO))
-        g.add(traffic)
-        managed_row = Adw.SwitchRow(title="Managed desktop", active=managed,
-                                    subtitle="Its people log in with the network's accounts and are "
-                                             "no admins on it. Off: its person is its admin")
-        g.add(managed_row)
-        manage = Adw.SwitchRow(title=addone.MANAGE, subtitle="May manage the network, with the Kiwi Server app on it")
-        manage.add_suffix(info_button(addone.MANAGE_INFO_PC))
-        g.add(manage)
-        lacks = addone.missing("managed", list(self.win.status.values()) or None)
-        lack = Gtk.Label(label=lacks, wrap=True, xalign=0, css_classes=["warning"])
+    def add_agent(self):
+        """A desktop or a managed desktop from its form: `kiwi-server client add`; a desktop that manages the network too
+        is made by the control node, which says no to a group without the admin pages."""
+        name, v = self.clean(), self.form.values()
+        if not name or self.go.get_label() == "Adding…":        # (Enter a second time, or typing on while it is added)
+            return
+        go, note, label = self.go, self.note, self.go.get_label()
+        go.set_sensitive(False)
+        go.set_label("Adding…")
 
-        def kind_changed(*_a):
-            manage.set_visible(not managed_row.get_active())
-            lack.set_visible(bool(lacks) and managed_row.get_active())
-            traffic.set_selected([k for k, _t in addone.TRAFFIC_CHOICES].index(
-                addone.traffic_default("managed" if managed_row.get_active() else "desktop")))
-        managed_row.connect("notify::active", kind_changed)
-        kind_changed()
-        vpn.connect("notify::active", lambda *_: [w.set_sensitive(vpn.get_active()) for w in (group, traffic) if w is not None])
-        box.append(g)
-        box.append(lack)
-        note = Gtk.Label(wrap=True, xalign=0, visible=False, css_classes=["error"])
-        box.append(note)
-        go = Gtk.Button(label="Add desktop", css_classes=["suggested-action", "pill"], halign=Gtk.Align.CENTER, sensitive=False)
-
-        def clean():
-            n = name.get_text().strip().lower().replace(" ", "-")
-            return n if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", n) else ""
-        adding = []
-        name.connect("changed", lambda *_: go.set_sensitive(bool(clean()) and not adding))
-
-        def start(*_a):
-            if not clean() or adding:       # (Enter a second time, or typing on while it is added)
+        def failed(why):
+            go.set_label(label)
+            go.set_sensitive(True)
+            if not go.get_mapped():         # the page was made anew meanwhile: said where one sees it
+                self.win.toast(why)
                 return
-            adding.append(True)
-            go.set_sensitive(False)
-            go.set_label("Adding…")
-
-            def failed(why):
-                adding.clear()
-                if not go.get_mapped():     # the page was made anew meanwhile: said where one sees it
-                    self.win.toast(why)
-                    return
-                note.set_label(why)
-                note.set_visible(True)
-                go.set_label("Add desktop")
-                go.set_sensitive(bool(clean()))
-            picked = self.groups[group.get_selected()] if group is not None else None
-            may = manage.get_visible() and manage.get_active()
-            if may:         # a controller: made by the control node, which says no to a group without the admin pages
-                return self.by_control_node("desktop", clean(), picked, "everything" if traffic.get_selected() == 0 else "network",
-                                            failed)
-            self.add_computer(clean(), vpn.get_active(), traffic.get_selected() == 0, picked, failed,
-                              managed=managed_row.get_active())
-        go.connect("clicked", start)
-        name.connect("entry-activated", start)
-        box.append(go)
-        self.nav.push(Adw.NavigationPage(title="Add desktop", child=Adw.Clamp(child=box, maximum_size=640)))
+            note.set_label(why)
+            note.set_visible(True)
+        if v.get("manage"):
+            return self.by_control_node("desktop", name, v.get("group"), v["traffic"], failed)
+        self.add_computer(name, bool(v["vpn"]), v["traffic"] == "everything", v.get("group"), failed, managed=self.form_kind == "managed")
 
     def client_command(self, args, name, added, then):
         """`kiwi-server client add` or `remove`, beside the window. Both write the network's file, and with
@@ -7377,7 +7135,7 @@ class DeviceDialog(Area):
 
     def add(self):
         name = self.clean()
-        if not name:
+        if not name or self.go.get_label() == "Adding…":
             return
         group = self.picked_group()
         manage = self.manage.get_active()
@@ -7763,6 +7521,15 @@ class InviteDialog(Adw.Dialog):
         self.set_child(box)
 
 
+def join_asks(out):
+    """What `control join --porcelain` says of a computer that asks: {"name", "fingerprint"}; None when it is in, or failed."""
+    try:
+        got = [json.loads(line) for line in (out or "").splitlines() if line.startswith("{")]
+    except ValueError:
+        return None
+    return next((x for x in got if x.get("state") == "asks"), None)
+
+
 class JoinDialog(Adw.Dialog):
     """Join a fleet that exists: paste the invite link from its control page. One field."""
 
@@ -7848,16 +7615,16 @@ class JoinDialog(Adw.Dialog):
                     r = subprocess.run([self.win.cli, "control", "join", path], input=link + "\n",
                                        capture_output=True, text=True, timeout=180, env=cli_env())
                 else:
-                    r = subprocess.run([self.win.cli, "control", "join", path, "--dir", shared],
+                    r = subprocess.run([self.win.cli, "control", "join", path, "--dir", shared, "--porcelain"],
                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, env=cli_env())
                 err = split_names(r.stderr)
-                rc, out = r.returncode, split_names(err or r.stdout, getattr(err, "names", ()))
+                rc, out, asked = r.returncode, split_names(err or r.stdout, getattr(err, "names", ())), join_asks(r.stdout)
             except (OSError, subprocess.TimeoutExpired) as e:
-                rc, out = 1, str(e)
-            GLib.idle_add(self.done, rc, out, path)
+                rc, out, asked = 1, str(e), None
+            GLib.idle_add(self.done, rc, out, path, asked)
         threading.Thread(target=work, daemon=True).start()
 
-    def done(self, rc, out, path):
+    def done(self, rc, out, path, asked=None):
         text = out.replace("error: ", "").replace(":: ", "").strip()
         waits = told(out, text, ("join-not-accepted", "unknown-controller"), "not accepted yet")
         if rc == 0 and os.path.isfile(path):
@@ -7868,7 +7635,9 @@ class JoinDialog(Adw.Dialog):
         if rc == 0 or waits:      # asked through the folder: the other computer answers
             self.note.set_css_classes([])
             self.note.set_label("This computer asked to join as controller. On a controller, open the Kiwi Server app "
-                                "and accept it; wait until the folder has synced, then press Join again here.")
+                                "and accept it%s; wait until the folder has synced, then press Join again here."
+                                % (" when it shows the same fingerprint: %s" % asked["fingerprint"] if asked else ""))
+            self.note.set_selectable(True)
         else:
             self.note.set_css_classes(["error"])
             self.note.set_label(text)
@@ -7920,10 +7689,13 @@ class Window(Adw.ApplicationWindow):
         self.store = {}           # `secrets status --porcelain`
         self.checked = None       # when the machines last answered
         self.polling = False
+        self._last_live, self._drawing = None, False     # the look before the one under way; answers wait to be drawn
+        self._control_said = 0      # when the control node's own look came last
         self.generation = 0       # one per fleet opened: an answer about the previous one is dropped
         self.watching, self.watcher, self.watch_due, self.last_poll = None, None, False, 0     # control watch
         self.following = False    # a fetch after the control node said something changed (follow_there)
         self.writers = []         # the app's own commands that write the network's file right now (writing())
+        self.reset = None         # a credential reset as this controller sees it (credreset.py)
         self.emergencies = []     # the control node's emergencies: [{key, text, since, by}]
         self.silent = []          # the control node's services that do not answer: [{host, site, label, since}]
         self.busy = False
@@ -8404,7 +8176,7 @@ class Window(Adw.ApplicationWindow):
 
     def rotate_dialog(self):
         """What a lost computer knew is replaced: the keys that open the machines, here; the
-        control page's password, there."""
+        network password, there."""
         if not self.doc.path:
             return
         control = self.control_host()
@@ -8522,7 +8294,7 @@ class Window(Adw.ApplicationWindow):
             for step in steps:
                 rc, out, err = run_cli(self.cli, ["control", step, path], timeout=180)
                 text = split_names((err or out).strip().replace("error: ", "").replace(":: ", ""), getattr(err, "names", ()))
-                if told(text, text, "one-sided-kept"):
+                if told(text, text, ("one-sided-kept", "controllers-changed")):
                     GLib.idle_add(self.one_sided, text)
                 if rc != 0:
                     break
@@ -8554,6 +8326,10 @@ class Window(Adw.ApplicationWindow):
                 return False
             if rc != 0 and told(text, text, "changed-both-sides", "changed on both sides"):
                 self.both_changed(path, text)
+            elif rc != 0 and (told(text, text, ("folder-not-signed", "removed-here")) or say and told(text, text, "folder-not-complete")):
+                self.this_ones(path, text)
+            elif rc != 0 and told(text, text, "join-not-accepted"):
+                self.no_access(path, say)
             elif rc != 0 and told(text, text, "unknown-controller", "does not know a controller"):
                 self.control_lost_copy(path)
             elif rc != 0 and told(text, text, ("store-locked", "key-has-password"), "is locked", "has a password"):
@@ -8591,14 +8367,16 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def one_sided(self, text):
-        """No last sync to go by: what may have been removed on one side is there again; or an answer left something out."""
-        said = next((x for x in text.splitlines() if x.startswith("warning: ")), text)
-        self.toast("Both copies became one: look what is in it", "warn", said.replace("warning: ", ""))
+        """No last sync to go by: what may have been removed on one side is there again; or an answer left something out; or the
+        synced folder changed who can open the secret store."""
+        said = [x.replace("warning: ", "", 1) for x in text.splitlines() if x.startswith("warning: ")]
+        self.toast("Both copies became one: look what is in it" if told(text, text, "one-sided-kept") else "Controllers changed", "warn",
+                   ". ".join(said) or text)
         return False
 
     def merged(self, err, words):
         """After an answer to "Which side counts?": what came back or was left out is said, else `words`."""
-        if told(err, err, "one-sided-kept"):
+        if told(err, err, ("one-sided-kept", "controllers-changed")):
             self.one_sided(err)
         else:
             self.toast(words, "ok")
@@ -8634,16 +8412,78 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", answer)
         dlg.present(self)
 
+    def this_ones(self, path, text):
+        """What is in the synced folder is not taken: nobody of this network signed it, it leaves out this controller, or it never becomes
+        complete. A person may put this one's there."""
+        heading, body = next(w for n, w in (
+            ("folder-not-signed", ("Folder not signed", "No controller of this network saved the data in the synced folder, so nothing was taken. "
+                                                        "Sync the controller that saved it last, or put this controller's data there.")),
+            ("removed-here", ("Not taken", "The data in the synced folder leaves out this controller, so nothing was taken. If you did not "
+                                           "remove it, put this controller's data there.")),
+            ("folder-not-complete", ("Folder not complete", "The synced folder is still syncing: wait, then sync again. Where it stays so, put this "
+                                                            "controller's data there."))) if told(text, text, n))
+        dlg = Adw.AlertDialog(heading=heading, body=body)
+        dlg.add_response("later", "Decide later")
+        dlg.add_response("mine", "This controller's")
+        dlg.set_default_response("later")
+
+        def answer(_d, r):
+            if r == "mine":
+                self.put_there(path)
+        dlg.connect("response", answer)
+        dlg.present(self)
+
+    def put_there(self, path):
+        """This controller's network data goes into the synced folder, whatever that holds."""
+        def done(rc, out, err):
+            self.toast("In sync" if rc == 0 else "Out of sync: %s" % ((err or out).strip().splitlines() or ["?"])[-1][:160])
+        run_cli_then(self.cli, ["control", "push", path, "--force"], done, timeout=180)
+
+    def no_access(self, path, say=False):
+        """This controller has the network and its key does not open the synced folder's data: it was removed, or nobody accepted it yet."""
+        if not say and getattr(self, "_no_access", None) == path:       # (once, then on Sync now)
+            return
+        self._no_access = path
+        dlg = Adw.AlertDialog(heading="No access",
+                              body="This controller's key does not open the data in the synced folder: it was removed, or not accepted yet. "
+                                   "It can ask to join again. If nobody removed it, put this controller's data there.")
+        dlg.add_response("later", "Not now")
+        dlg.add_response("mine", "This controller's")
+        dlg.add_response("ask", "Ask to join")
+        dlg.set_default_response("later")
+
+        def answer(_d, r):
+            if r == "mine":
+                self.put_there(path)
+            if r != "ask":
+                return
+
+            def done(rc, out, err):
+                asked = join_asks(out)
+                if asked:
+                    self.alert("Asked to join", "Accept %s on another controller, when it shows the same fingerprint: %s" % (
+                        asked["name"], asked["fingerprint"]))
+                else:
+                    self.toast("In sync" if rc == 0 else ((err or out).strip().splitlines() or ["?"])[-1].replace("error: ", "")[:160])
+            try:
+                with open(os.path.join(os.path.dirname(path), "control", "folder"), encoding="utf-8") as fh:
+                    folder = fh.read().strip()
+            except OSError:
+                return
+            run_cli_then(self.cli, ["control", "join", path, "--dir", folder, "--porcelain"], done, timeout=180)
+        dlg.connect("response", answer)
+        dlg.present(self)
+
     def join_request(self, path, r):
         """A computer asks, through the synced folder, to manage this network: the owner answers."""
-        if path != self.doc.path or r["name"] in getattr(self, "_asked", set()):
+        asked = r["name"], r["fingerprint"]
+        if path != self.doc.path or asked in getattr(self, "_asked", set()):
             return False
-        self._asked = getattr(self, "_asked", set()) | {r["name"]}
+        self._asked = getattr(self, "_asked", set()) | {asked}
         dlg = Adw.AlertDialog(
             heading="%s wants to join as controller" % r["name"],
-            body="The computer “%s” asks to manage this network, through your synced folder. Accept only if you "
-                 "set that computer up yourself just now: it will be able to open every key of the network."
-                 % r["host"])
+            body="The computer “%s” asks to manage this network, through your synced folder. Accept only if that computer "
+                 "shows the same fingerprint: it will be able to open every key of the network.\n\n%s" % (r["host"], r["fingerprint"]))
         dlg.add_response("deny", "Deny")
         dlg.add_response("later", "Not now")
         dlg.add_response("accept", "Accept")
@@ -8652,12 +8492,13 @@ class Window(Adw.ApplicationWindow):
         dlg.set_close_response("later")
 
         def answer(_d, what):
-            self._asked.discard(r["name"])
+            self._asked.discard(asked)
             if what not in ("accept", "deny"):
                 return
 
             def work():
-                rc, out, err = run_cli(self.cli, ["control", what, path, r["name"]], timeout=180)
+                rc, out, err = run_cli(self.cli, ["control", what, path, r["name"]] + (
+                    ["--fingerprint", r["fingerprint"]] if what == "accept" else []), timeout=180)
                 text = (err or out).replace("error: ", "").replace(":: ", "").strip().splitlines()
                 GLib.idle_add(self.toast, (text or ["Done"])[-1][:160])
             threading.Thread(target=work, daemon=True).start()
@@ -8683,7 +8524,8 @@ class Window(Adw.ApplicationWindow):
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
             self.saved_at, self.settings_wrong = {}, {}
             self.computer_reports, self.computer_why, self.open_computer = None, "", None
-            self.checked = None
+            self.checked = self.reset = self._last_live = None
+            self._control_said = 0
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
             # before. A master's standby is no machine of the file and stays: the listing names it)
             hosts = set(self.doc.hosts())
@@ -9461,8 +9303,8 @@ class Window(Adw.ApplicationWindow):
             self.render_desktop(self.desk_of(self.current_scope))
         elif key in AREA_DRAWN:
             self.render_area(key)
-        elif key == "controllers" and getattr(self, "_controllers_locked", None) != self.locked():
-            self.render_area(key)           # the store opened or closed: its SSH certificates section says so
+        elif key == "controllers" and getattr(self, "_controllers_state", None) != (self.locked(), self.reset_shown()):
+            self.render_area(key)           # the store opened or closed: its SSH certificates section says so. Or a credential reset
         elif key == "devices" and isinstance(self.area_bins[key].get_child(), DeviceDialog) \
                 and self.area_bins[key].get_child().people_locked != self.locked():
             self.area_bins[key].get_child().fill_people()       # the same for the people's computers
@@ -9545,7 +9387,7 @@ class Window(Adw.ApplicationWindow):
             rows.append(("Add your phone", "Then your files, photos and passwords open from anywhere.",
                          "Add your phone…", lambda: self.add_one_flow("phone")))
         backed = any("backup" in ((self.status.get(h) or {}).get("modules") or []) for h in self.doc.hosts())
-        if not backed:
+        if not backed and CLASSIC_UI:       # (Overview's own row, ui.unbacked_part)
             rows.append(("Nothing is backed up yet", "Give the machines with your data the backup app, and one "
                          "machine the backup-server app: they then back up every night.",
                          "Open the settings", lambda: self.select_scope("defaults")))
@@ -9624,7 +9466,8 @@ class Window(Adw.ApplicationWindow):
             return
         self.doc.set(host, ("quiet",), now + [key])
         self.undo_discard = None
-        said = "%s: that warning is muted from now on (its settings bring it back)" % host
+        said = ("%s stays without a backup (its setting Muted warnings brings the row back)" if key == "no-backup"
+                else "%s: that warning is muted from now on (its settings bring it back)") % host
         where, done = self.save_on_node(said)       # (the network has a control node: there, as a change)
         if where == "node" and not done and done is not SAVED_THERE:
             return
@@ -9634,6 +9477,8 @@ class Window(Adw.ApplicationWindow):
             except OSError as e:
                 self.alert("Save failed", str(e))
                 return
+        if key == "no-backup":              # (Overview's row, from the listing: gone until the next one says the same)
+            (self.status.get(host) or {})["unbacked"] = []
         live = self.live.get(host)
         if live:
             gone = [p for p in live.get("problems") or [] if p.get("key") == key and p.get("level") == "warn"]
@@ -10865,7 +10710,7 @@ class Window(Adw.ApplicationWindow):
     def render_area(self, key):
         """An area drawn here: Services and Backups from what the last look knows, Controllers and Help as they are."""
         if key == "controllers":
-            self._controllers_locked = self.locked()
+            self._controllers_state = (self.locked(), self.reset_shown())
         self.area_columns[key].show({"services": self.services_parts, "backups": self.backups_parts,
                                      "controllers": self.controllers_parts, "help": self.help_parts}[key]())
 
@@ -11496,11 +11341,13 @@ class Window(Adw.ApplicationWindow):
             "made": ca[1] == 0, "fingerprint": (ca[2].splitlines()[0].split()[-1] if ca[2] else "") if ca[1] == 0 else ""}
         return {"side": "app", "invites": inv, "old_store": bool(s.get("old")), "rekey_pending": bool(s.get("move_pending")),
                 "keys": ("hybrid" if s.get("keys") == "post-quantum" else "classic") if s.get("store") else None,
+                "joined": bool(self.doc.path) and os.path.isfile(os.path.join(self.doc.dir, "control", "remote")),      # (to a control node)
                 "kept_on": self.kept_on() if self.doc.path else "", "synced": self.synced_when() if self.doc.path else "",
                 "machines": ms, "info": self.fleet_info or {}, "store": store, "locked": self.locked(), "checked": self.checked,
                 "asking": self.fleet_info.get("asking") or [], "restored": self.fleet_info.get("restored") if self.doc.path else None,
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
+                "reset": self.reset if self.doc.path else None,
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
                 **({"admins": self._admins[1]} if getattr(self, "_admins", None) and self._admins[0] == self.doc.path
                    and self._admins[1] else {}),
@@ -11536,6 +11383,11 @@ class Window(Adw.ApplicationWindow):
                 if q.get("section"):
                     return lambda: self.open_settings(bits[1], urllib.parse.unquote_plus(q["section"]))
                 return (lambda: self.open_tab(bits[1], q["tab"])) if q.get("tab") else (lambda: self.select_scope(bits[1]))
+            if bits == ["machines", "add"]:
+                return lambda: self.add_machine_flow(kind=q.get("kind", ""), way=q.get("way", ""), given={
+                    k: urllib.parse.unquote_plus(q[k]) for k in ("address", "name") if q.get(k)})
+            if bits == ["add"]:
+                return lambda: self.add_one_flow(q.get("way") or q.get("kind", ""))
             if bits[0] == "machines" and len(bits) == 1:
                 def machines():
                     self.m_filter.set_text(urllib.parse.unquote_plus(q.get("q", "")))
@@ -11579,6 +11431,8 @@ class Window(Adw.ApplicationWindow):
             key = rest.split(":")[0]
             if key == "boot-key":           # a boot key not on record: its fingerprint, Accept… (the banner's)
                 return lambda: self.boot_key_ask(host)
+            if key == "new-address":        # it dials from an address no master knows: Allow once
+                return lambda: self.new_address_ask(host)
             return dict((e[1], e[3]) for e in self.machine_menu() if e).get(
                 next((lb for k, lb, _l, _s in areasmod.MACHINE_MENU if k == key), ""))
         table = {
@@ -11589,7 +11443,8 @@ class Window(Adw.ApplicationWindow):
             "firmware": lambda: self.firmware_ask(host), "mute": lambda: self.leave_out(rest.split(":")[0], host),
             "take-site": lambda: self.take_site(host, rest.rpartition(":")[0]),
             "firmware-now": lambda: self.firmware_ask(host),        # (its question offers Install and reboot now)
-            "luks": lambda: self.show_luks(host),
+            "luks": lambda: self.show_luks(host), "master-use": lambda: self.master_use_ask(host),
+            "master-places": lambda: self.master_places(host), "standby-use": lambda: self.master_back_ask(host),
             "disks": lambda: DisksDialog(self, host, None).present(self),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Acknowledging the emergency…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
@@ -11602,6 +11457,9 @@ class Window(Adw.ApplicationWindow):
             "controller-person": lambda: self.controller_person(rest),
             "sshca-trust": lambda: sshca(["trust"], "Trusting the SSH certificate authority…"),
             "update-all": self.update_all, "settings-save": self.save,
+            # a machine that keeps itself current: what waits for its maintenance window now, what failed once more
+            "held-now": lambda: self.spawn(["control", "order", path, host, "held"], "Restarting what waits on %s…" % host),
+            "again": lambda: self.spawn(["control", "order", path, host, "again"], "Trying again on %s…" % host),
             "settings-apply": lambda: self.save_and_apply(host),
             "add": lambda: {"machine": self.add_machine_flow, "device": self.add_one_flow,
                                                            "desktop": lambda: self.add_one_flow("desktop")}[rest](),
@@ -11642,7 +11500,7 @@ class Window(Adw.ApplicationWindow):
             "controller-roles": lambda: self.controller_roles(rest),
             "spare-set": lambda typed: (self.spawn(["control", "spare", path, str((typed or {}).get("machine") or "") or "off"],
                                                    "Setting the spare control node…"), setattr(self, "_controllers_asked", False)),
-            "former-end": lambda: (self.spawn(["control", "former", path, "--remove", rest], "Ending the former address…"),
+            "former-end": lambda: (self.spawn(["control", "former", path, "--remove", rest, "--yes"], "Ending the former address…"),
                                    setattr(self, "_controllers_asked", False)),
             "restored-publish": lambda: self.spawn(["control", "publish", path, "--yes"], "Publishing the restored network…"),
             "spare-gone": lambda: (self.spawn(["control", "spare", path, "--gone"], "Starting automatic jobs…"),
@@ -11650,6 +11508,9 @@ class Window(Adw.ApplicationWindow):
             "spare-take": lambda typed: (self.spawn(["control", "take-over", path], "The spare control node takes over…",
                                                     secret=str((typed or {}).get("password") or "")),
                                          setattr(self, "_controllers_asked", False)),
+            "reset-ask": lambda: self.reset_do("ask"), "reset-confirm": lambda: self.reset_do("confirm", rest),
+            "reset-stop": lambda: self.reset_do("stop", rest), "reset-finish": lambda: self.reset_finish(),
+            "network-password": lambda: self.new_network_password(), "recovery-try": self.try_recovery_key,
             "admins-login": lambda: self.spawn(["accounts", path, "connect", (getattr(self, "_admins", None) or ("", {}))[1].get("control_host") or "",
                                                 "control-page"], "Turning on account login…"),
             "desk-luks-new": lambda: self.spawn(["rotate", path, "luks", host], "Giving a new LUKS password to %s…" % host),
@@ -11746,6 +11607,150 @@ class Window(Adw.ApplicationWindow):
             return then
         return lambda: self.ui_ask(ask, then)
 
+    def new_network_password(self):
+        """A forgotten network password (Controllers): the recovery key and a new one, for the control node (`control
+        new-password`); a wrong recovery key changes nothing there."""
+        dlg = Adw.AlertDialog(heading="New network password",
+                              body="For the control page and the store on the control node. 12 characters or more.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        recovery, new, again = [Gtk.PasswordEntry(show_peek_icon=True, placeholder_text=t)
+                                for t in ("Recovery key", "New password", "New password again")]
+        for e in (recovery, new, again):
+            e.connect("changed", lambda *_: dlg.set_response_enabled("go", bool(recovery.get_text().strip()) and len(
+                new.get_text().strip()) >= 12 and new.get_text() == again.get_text()))
+            box.append(e)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Set password")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_response_enabled("go", False)
+        dlg.set_close_response("cancel")
+        path = self.doc.path
+
+        def answer(_d, r):
+            given = "%s\n%s\n" % (recovery.get_text().strip(), new.get_text())      # on stdin, never among the arguments
+            for e in (recovery, new, again):
+                e.set_text("")
+            if r != "go":
+                return
+
+            def work():
+                rc, out, err = run_cli(self.cli, ["control", "new-password", path], input=given, timeout=300)
+                said = ((err or out).strip().replace("error: ", "").replace(":: ", "").splitlines() or [""])[-1]
+                GLib.idle_add(lambda: (self.toast("The new network password is set") if rc == 0 else self.alert(
+                    "Password not changed", said[:1].upper() + said[1:]), self.poll(), False)[-1])
+            threading.Thread(target=work, daemon=True).start()
+        dlg.connect("response", answer)
+        dlg.present(self)
+
+    def reset_do(self, what, which=""):
+        """The credential reset asked, confirmed or stopped with this controller's key (`control credential-reset`). `which`: the
+        request that was shown, NAME:TIME: another one that came in its place is neither confirmed nor stopped."""
+        path = self.doc.path
+
+        def done(rc, out, err):
+            if rc == 0:
+                self.reset = json.loads(out)
+                self.toast({"ask": "Asked: every controller and admin is told", "confirm": "Confirmed"}.get(what, "Credential reset stopped"))
+                self.render_current()
+            else:
+                self.alert("Credential reset", (err or out).strip().replace("error: ", ""))
+            self.poll()
+            return False
+
+        def work():
+            got = run_cli(self.cli, ["control", "credential-reset", path, what] + ([which.replace(":", "@")] if which else []) + ["--porcelain"],
+                          timeout=150)
+            GLib.idle_add(done, *got)
+        threading.Thread(target=work, daemon=True).start()
+
+    def reset_finish(self):
+        """The wait is over: the new recovery key made here, shown and typed back, with the new network password."""
+        path = self.doc.path
+
+        def made():
+            rc, out, err = run_cli(self.cli, ["secrets", "recovery", path, "--make"])
+            key = out.strip()
+            GLib.idle_add(lambda: (self.reset_show(key) if rc == 0 and re.fullmatch(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", key) else
+                                   self.alert("No new recovery key", (err or out).strip().replace("error: ", "")), False)[-1])
+        threading.Thread(target=made, daemon=True).start()
+
+    def reset_show(self, key):
+        dlg = Adw.AlertDialog(heading="Credential reset", body="Write the new recovery key down or put it in a password manager now. "
+                                                               "Then type its last 8 characters and a new network password.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        shown = Gtk.Label(label=key, selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR, css_classes=["monospace"])
+        typed = Gtk.Entry(placeholder_text="Its last 8 characters")
+        new, again = [Gtk.PasswordEntry(show_peek_icon=True, placeholder_text=t) for t in ("New password", "New password again")]
+        for w in (shown, typed, new, again):
+            box.append(w)
+        for e in (typed, new, again):
+            e.connect("changed", lambda *_: dlg.set_response_enabled("go", typed.get_text().strip().upper() == key[-8:].upper() and len(
+                new.get_text().strip()) >= 12 and new.get_text() == again.get_text()))
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Replace both")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_response_enabled("go", False)
+        dlg.set_close_response("cancel")
+        path = self.doc.path
+
+        def answer(_d, r):
+            given = "%s\n%s\n" % (key, new.get_text())       # on stdin, never among the arguments
+            shown.set_label("")
+            for e in (new, again):
+                e.set_text("")
+            if r != "go":
+                return
+
+            def work():
+                rc, out, err = run_cli(self.cli, ["control", "credential-reset", path, "finish"], input=given, timeout=300)
+                said = ((err or out).strip().replace("error: ", "").replace(":: ", "").splitlines() or [""])[-1]
+                # (a dialog that stays: a key written down that may be the one, or may open nothing)
+                GLib.idle_add(lambda: (self.toast("The new password and recovery key are in place") if rc == 0 else self.alert(
+                    "Keep the new key" if told(err, err, "recovery-not-sent", "keep the new recovery key") else "Nothing was replaced",
+                    said[:1].upper() + said[1:]), self.poll(), False)[-1])
+            threading.Thread(target=work, daemon=True).start()
+        dlg.connect("response", answer)
+        dlg.present(self)
+
+    def try_recovery_key(self):
+        """The Recovery plan's Try…: the recovery key typed in once, compared on this controller (`recovery --try`)."""
+        dlg = Adw.AlertDialog(heading="Try recovery key", body="It is only compared: nothing is opened or changed.")
+        entry = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Recovery key", activates_default=True)
+        entry.connect("changed", lambda *_: dlg.set_response_enabled("go", bool(entry.get_text().strip())))
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Try")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_response_enabled("go", False)
+        dlg.set_default_response("go")
+        dlg.set_close_response("cancel")
+        path = self.doc.path
+
+        def answer(_d, r):
+            given = entry.get_text().strip() + "\n"         # on stdin, never among the arguments
+            entry.set_text("")
+            if r != "go":
+                return
+
+            def work():
+                rc, _out, err = run_cli(self.cli, ["recovery", path, "--try"], input=given, timeout=60)
+                GLib.idle_add(done, rc, err)
+
+            def done(rc, err):
+                said = ((err or "").strip().replace("error: ", "").splitlines() or ["No answer"])[-1]
+                if rc:
+                    self.alert("Not your recovery key" if "not this network" in said else "Not tried", said[:1].upper() + said[1:])
+                else:
+                    self.toast("This is your recovery key")
+                    if isinstance(self.get_visible_dialog(), RecoveryDialog):       # (its row says the day)
+                        threading.Thread(target=self.get_visible_dialog().load, daemon=True).start()
+                return False
+            threading.Thread(target=work, daemon=True).start()
+        dlg.connect("response", answer)
+        dlg.present(self)
+
     def controller_roles(self, on):
         """The controllers' roles on or off (Controllers, Admins): asked first, the model's words; Cancel draws the switch as it is."""
         _state, admins = getattr(self, "_admins", None) or ("", {})
@@ -11799,7 +11804,7 @@ class Window(Adw.ApplicationWindow):
         elif kind == "choice":
             opts = f.get("options") or []
             w = Adw.ComboRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "",
-                             model=Gtk.StringList.new([o["label"] for o in opts]))
+                             model=Gtk.StringList.new([": ".join(x for x in (o["label"], o.get("sub")) if x) for o in opts]))
             values = [str(o["value"]) for o in opts]
             w.set_selected(values.index(str(f["value"])) if str(f["value"]) in values else 0)
             fields[name] = lambda w=w, values=values: values[w.get_selected()] if values else ""
@@ -12062,7 +12067,7 @@ class Window(Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(title=p.get("title") or "", description=p.get("desc") or None)
         if p.get("info"):
             g.set_header_suffix(info_button(p["info"], DOCS + p["link"] if p.get("link") else None))
-        typed, switches = {}, {}
+        typed, switches, watched = {}, {}, []
         for f in p["fields"]:
             if f.get("kind") == "choice":
                 values = [str(v) for v, _l in f.get("options") or []]
@@ -12077,12 +12082,14 @@ class Window(Adw.ApplicationWindow):
                 typed[f["name"]] = lambda r=r: "1" if r.get_active() else ""
                 r.ks_field = f["name"]
                 switches[f["name"]] = r
+                watched.append(r)
                 g.add(r)
                 continue
             r = Adw.EntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"], text=f.get("value") or "")
             if f.get("number"):
                 r.set_input_purpose(Gtk.InputPurpose.DIGITS)
             typed[f["name"]] = r.get_text
+            watched.append(r)
             g.add(r)
         for f in p["fields"]:               # a switch that goes with another one (`with`): on whenever that one is
             mine, other = switches.get(f["name"]), switches.get(f.get("with") or "")
@@ -12097,6 +12104,13 @@ class Window(Adw.ApplicationWindow):
         def send():
             if then is not None:
                 then({k: get() for k, get in typed.items()})
+        if p.get("complete") and then is not None:      # (the browser asks for a `required` field itself, and for its `pattern`)
+            def ready(*_a):
+                go.set_sensitive(all(re.fullmatch(f.get("pattern") or r"(?s).+", typed[f["name"]]().strip())
+                                     for f in p["fields"] if f.get("required")))
+            for r in watched:
+                r.connect("notify::active" if isinstance(r, Adw.SwitchRow) else "changed", ready)
+            ready()
         go.connect("clicked", lambda *_: self.ui_ask(b["ask"], send) if b.get("ask") else send())
         g.add(go)
         enter_does(g, go)                   # (Enter in a field sends it, as the page's form)
@@ -13269,12 +13283,13 @@ class Window(Adw.ApplicationWindow):
                         return False
                 self.on_network = any(opens(n) for n in sites[:3])
             GLib.idle_add(self.answer_fleet, gen, store, listing, err)
+            if os.path.isfile(os.path.join(os.path.dirname(path), "control", "remote")):       # (to a control node)
+                GLib.idle_add(self.answer_reset, gen, ask(["control", "credential-reset", path, "--porcelain"], 60)[0])
             if isinstance(self.doc.data.get("clients"), dict) and self.doc.data["clients"] and self.doc.path == path:
                 # the desktops, for the Machines table: what the control node last heard of each
                 got, cerr = ask(["client", "list", path, "--porcelain"], 60)
                 GLib.idle_add(self.answer_computers, gen, got, cerr)
-            live, _err = ask(["status", path, "--porcelain"], 90)
-            GLib.idle_add(self.answer_machines, gen, live)
+            GLib.idle_add(self.answer_machines, gen, self.look(gen, path))
         threading.Thread(target=worker, daemon=True).start()
 
     def answer_fleet(self, gen, store, listing, err):
@@ -13326,6 +13341,80 @@ class Window(Adw.ApplicationWindow):
             self.render_machines()
         return False
 
+    def reset_shown(self):
+        """What a page shows of the credential reset, by the hour: Controllers is drawn anew when it changes, not at each look."""
+        r = self.reset or {}
+        return [r.get(k) for k in ("state", "by", "at", "confirmed", "begun", "can")] + [(r.get("left") or 0) // 3600]
+
+    def answer_reset(self, gen, reset):
+        """The credential reset, asked by itself: also while the control node's store is closed and its look at the machines old.
+        No answer: what was known stays shown."""
+        if gen == self.generation and reset and reset != self.reset:
+            self.reset = reset
+            self.render_current()
+        return False
+
+    LOOK_TAKES = 120        # seconds a look gets; the machines that answered by then count
+    CONTROL_SAID = 900      # seconds the control node's emergencies stand while only the machines answer from here
+
+    def look(self, gen, path):
+        """The machines asked, each one's answer shown as it comes: a machine that waits for unlock is said within seconds,
+        whatever the ones that are off take (24 Dec 2026: the whole look took 94 s, the app gave up at 90 and showed no
+        machine's state, so no Unlock disk either). -> {"hosts": …} for answer_machines, or None when nothing answered."""
+        rows, whole, other = {}, None, []
+        try:
+            p = subprocess.Popen([self.cli, "status", path, "--porcelain", "--as-they-answer"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=cli_env())
+        except OSError:
+            return None
+        cut = []
+        late = threading.Timer(self.LOOK_TAKES, lambda: (cut.append(1), p.kill()))
+        late.daemon = True
+        late.start()
+        try:
+            for line in p.stdout:
+                try:
+                    got = json.loads(line)
+                except ValueError:
+                    other.append(line)
+                    continue
+                if isinstance(got, dict) and "hosts" in got:        # the control node's look, whole
+                    whole = got
+                elif isinstance(got, dict) and got.get("host"):
+                    rows[got["host"]] = got
+                    GLib.idle_add(self.answer_machine, gen, got)
+        finally:
+            late.cancel()
+            p.stdout.close()
+            p.wait()
+        if not whole and not rows:      # (one answer over several lines)
+            try:
+                whole = json.loads("".join(other))
+            except ValueError:
+                pass
+            whole = whole if isinstance(whole, dict) and "hosts" in whole else None
+        return whole or (dict({"hosts": list(rows.values())}, **({"cut": True} if cut else {})) if rows else None)
+
+    def answer_machine(self, gen, row):
+        """One machine's answer while the others are still asked. What is new since the last look is told at its end."""
+        if gen != self.generation or self.locked() or not self.polling:
+            return False
+        if self._last_live is None:
+            self._last_live = self.live
+        self.live = dict(self.live, **{row["host"]: row})
+        if not self._drawing:           # a large network: drawn at most twice a second
+            self._drawing = True
+            GLib.timeout_add(500, self.draw_answers, gen)
+        return False
+
+    def draw_answers(self, gen):
+        self._drawing = False
+        if gen == self.generation and self.polling:
+            self.update_rows()
+            self.render_current()
+            self.notify_waits()
+        return False
+
     def answer_machines(self, gen, live):
         if gen != self.generation:
             return False
@@ -13335,10 +13424,15 @@ class Window(Adw.ApplicationWindow):
             self.live = {}
         elif live:
             now = time.time()
-            before = {(h, p["text"]): p for h, a in self.live.items() for p in a.get("problems") or []}
-            self.live = {h["host"]: h for h in live["hosts"]}
-            self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
-            self.silent = live.get("silent") or []                 # its services that do not answer (Overview: Services down)
+            was = self.live if self._last_live is None else self._last_live
+            before = {(h, p["text"]): p for h, a in was.items() for p in a.get("problems") or []}
+            # (a look that ran out of time: what the other machines said last still stands)
+            self.live = dict(was if live.get("cut") else {}, **{h["host"]: h for h in live["hosts"]})
+            if live.get("from") == "control" or now - self._control_said > self.CONTROL_SAID:
+                self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
+                self.silent = live.get("silent") or []                 # its services that do not answer (Overview: Services down)
+            if live.get("from") == "control":
+                self._control_said = now
             if self.checked:        # not at the first look: then everything would be new
                 for h, a in self.live.items():
                     for p in a.get("problems") or []:
@@ -13350,6 +13444,7 @@ class Window(Adw.ApplicationWindow):
                         self.remember("%s: OK again: %s" % (h, uimod.problem_words(before[h, text], "app")[0]), "ok")
             self.last_seen.update({h: now for h, a in self.live.items() if a["ok"]})
             self.checked = now
+        self._last_live = None
         self.update_rows()
         self.render_current()
         self.notify_waits()
@@ -13424,8 +13519,9 @@ class Window(Adw.ApplicationWindow):
                 "update": lambda: self.update_ticked([name]),
                 "vps-restart": lambda: self.vps_restart_ask(name),
                 "vps-server": lambda: ServerDialog(self, name).present(self),
+                "in-use": lambda: self.master_use_ask(name), "standby": lambda: self.master_back_ask(name),
                 "luks": lambda: self.show_luks(name),
-                "luks-new": (lambda: self.luks_new_ask(name)) if answers else None,
+                "luks-new": (lambda: self.luks_new_ask(name)) if answers or m["new"] else None,
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
                 "remove": self.remove_host_dialog}
         reinstall = uimod.netboot_entry(m)
@@ -13438,6 +13534,10 @@ class Window(Adw.ApplicationWindow):
                 for _key, name, line, sec, entries in areasmod.MACHINE_SUBMENUS]
         made += [(sec, (None, label, line if then[key] is not None else why.get(key) or "It does not answer now", then[key]))
                  for key, label, line, sec in uimod.machine_menu(m)]
+        # its standby masters have no page of their own here: put in use from this one's menu
+        use = next(e for e in areasmod.MACHINE_MENU if e[0] == "in-use")
+        made[:0] = [(use[3], (None, use[1], "%s, beside %s" % (h, name), lambda h=h: self.master_use_ask(h)))
+                    for h, st in sorted(self.status.items()) if st.get("standby_of") == name]      # (Remove… stays last)
         out, last = [], None
         for sec, entry in sorted(made, key=lambda x: x[0]):
             if last is not None and sec != last:
@@ -13446,13 +13546,13 @@ class Window(Adw.ApplicationWindow):
             last = sec
         return out
 
-    def add_machine_flow(self, *_a, kind=""):
+    def add_machine_flow(self, *_a, kind="", way="", given=None):
         """Add a machine, as the control page has it: what it is, how it gets its system, what it does. `kind`: the +
-        menu's, its way step shown at once (Back goes to the kinds)."""
+        menu's, its way step shown at once (Back goes to the kinds); `way`, `given`: its form, with what is known already."""
         if not self.doc.path:
             self.toast("Open or start a network first")
             return
-        AddMachineDialog(self, kind).present(self)
+        AddMachineDialog(self, kind, way, given).present(self)
 
     def take_in_dialog(self):
         """A machine started from the starter stick waits at home with an address and a setup code on its
@@ -13557,15 +13657,28 @@ class Window(Adw.ApplicationWindow):
             if kind == "master":            # what `kiwi-server add` writes; wg_host is the user's to fill in
                 self.doc.set(name, ("target",), "debian")
                 self.doc.set(name, ("master", "modules"), ["vpn-server", "dns", "tor", "reverse-proxy"])
+                exit_of, unused = "", []        # (a VPN provider of theirs: the first one's is the master's exit now, setup.onto_the_vpn)
                 for h in self.doc.hosts() if alone else []:     # its machines on site go onto its VPN
                     if self.doc.get(h, ("node", "vpn")) is False:
                         self.doc.set(h, ("node", "vpn"), True)
-                        self.doc.set(h, ("node", "vpn-client"), None)       # (a VPN provider's: the master has the exit now)
+                        own = self.doc.get(h, ("node", "vpn-client"))
+                        if isinstance(own, dict) and own.get("vpn_provider") not in (None, "", "custom"):
+                            if exit_of:
+                                unused.append(h)
+                            else:
+                                exit_of = h
+                                self.doc.set(name, ("master", "vpn-client"), dict(own))
+                                self.doc.set(name, ("master", "modules"), ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy"])
+                        self.doc.set(h, ("node", "vpn-client"), None)
                         mods = self.doc.get(h, ("node", "modules"))
                         if isinstance(mods, list) and "mesh" not in mods:
                             self.doc.set(h, ("node", "modules"), ["mesh"] + [x for x in mods if x != "vpn-client"])
                 if alone:
                     self.toast("Your machines on site go onto %s's VPN: set it up first, then each of them" % name)
+                if exit_of:
+                    self.toast("%s's VPN provider is the exit of %s now" % (exit_of, name))
+                if unused:
+                    self.toast("Not used any more: the VPN provider of %s" % ", ".join(unused))
             elif kind == "node" and alone:
                 self.doc.set(name, ("node", "preset"), "minimal")
                 self.doc.set(name, ("node", "vpn"), False)
@@ -13580,31 +13693,52 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def remove_host_dialog(self):
-        name = self.current_scope
-        saved = bool(self.doc.path) and not self.doc.dirty
-        dlg = Adw.AlertDialog(heading="Remove %s?" % name,
-                              body=("Permanent: it is taken off the VPN, and its keys on this controller and "
-                                    "its entry in the fleet file go. The machine itself is not touched: wipe it, or "
-                                    "power it off.") if saved else
-                                   "Only from the fleet file, with your other changes that are not saved yet.")
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("remove", "Remove")
-        dlg.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.set_close_response("cancel")
-
-        def resp(_d, r):
-            if r != "remove":
-                return
-            if saved:           # `kiwi-server remove`: everything that knows the machine, not only the file
-                path = self.doc.path
-                self._after_spawn = lambda: self.open_path(path, sync=False)
-                self.spawn(["remove", path, name, "--yes"], "Removing %s…" % name)
-            else:
+        """Remove…: out of the network, or erased first: the same place as the control page's (uimod.remove_place). The machines
+        are asked beside the open dialog; Remove alone does not wait for them."""
+        name, path = self.current_scope, self.doc.path
+        if not path or self.doc.dirty:
+            def out():
                 self.doc.remove_host(name)
                 self.mark_dirty()
                 self.rebuild_sidebar(FLEET)
-        dlg.connect("response", resp)
+            return self.ui_ask(["Remove %s?" % name, "Only from the fleet file, with your other changes that are not saved yet.", "Remove"], out)
+        dlg = Adw.Dialog(title="Remove", content_width=600, content_height=720)
+        view, head = Adw.ToolbarView(), Adw.HeaderBar()
+        head.set_title_widget(Adw.WindowTitle(title="Remove", subtitle=name))
+        view.add_top_bar(head)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=12, margin_bottom=24, margin_start=18, margin_end=18)
+        view.set_content(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
+        dlg.set_child(view)
+
+        def start(argv, said):
+            dlg.close()
+            self._after_spawn = lambda: self.open_path(path, sync=False)
+            self.spawn(["remove", path, name] + argv, said)
+
+        def erase(_name, typed):
+            lose = [k[len("lose:"):] for k in typed if k.startswith("lose:") and typed[k]]
+            start(["--erase", typed["typed"].strip()] + (["--lose", ",".join(lose)] if lose else []), "Erasing and removing %s…" % name)
+
+        def draw(place):
+            while box.get_first_child() is not None:
+                box.remove(box.get_first_child())
+            for w in self.ui_draw(place["parts"], local={
+                    "run": lambda *_a: start(["--yes"], "Removing %s…" % name), "remove-erase": erase}):
+                box.append(w)
+
+        def asked(rc, out, err):
+            try:
+                place = uimod.remove_place(json.loads(out) if rc == 0 else {})
+            except (ValueError, KeyError, TypeError):
+                place = uimod.remove_place({"host": name, "asking": True})
+                place["parts"][-1]["text"] = "Remove and erase: not now. %s" % (err.strip().splitlines() or ["No answer"])[-1]
+            draw(place)
+            return False
+        draw(uimod.remove_place({"host": name, "asking": True}))
+        threading.Thread(target=lambda: GLib.idle_add(asked, *run_cli(
+            self.cli, ["remove", path, name, "--erase", "--dry-run", "--porcelain"], timeout=300)), daemon=True).start()
         dlg.present(self)
+        return dlg
 
     # ---- actions ----
     def set_actions_sensitive(self):
@@ -14222,6 +14356,142 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(got, rc, out, err)
         threading.Thread(target=ask, daemon=True).start()
 
+    def new_address_ask(self, name):
+        """A machine that waits at boot and dials from addresses its masters do not know: each beside what is known of it, and
+        Allow once (unlock --allow-address), as the control page's New address place."""
+        def got(rc, out, err):
+            try:
+                said = json.loads(out) if rc == 0 else {}
+            except ValueError:
+                said = {}
+            if not said.get("asks"):
+                self.toast((err.strip().splitlines() or ["It dials no master from an unknown address now"])[-1])
+                return False
+            place = uimod.new_address_place(name, said)
+            asks = {x["address"]: x for x in said["asks"]}
+            dlg = Adw.AlertDialog(heading="New address of %s" % name, body="\n".join(
+                [p["title"] + "." for p in place["parts"] if p["kind"] == "banner"]
+                + ["%s: %s" % (x["address"], " ".join(relaymod.dial_words(x))) for x in said["asks"]] + [relaymod.COMPARE]))
+            dlg.add_response("cancel", "Cancel")
+            for a in [a for a, x in asks.items() if not x["site"] and not x["wait"]]:
+                dlg.add_response(a, "Allow %s…" % a)
+            sites = {"site:" + y["machine"]: y["machine"] for x in said["asks"] for y in x["site"] if y["machine"] != name}
+            for r, m in sites.items():
+                dlg.add_response(r, "Site of %s…" % m)
+            dlg.add_response("other", "Another address…")
+            dlg.set_close_response("cancel")
+
+            def chosen(_d, r):
+                if r in asks:
+                    self.new_address_allow(name, asks[r])
+                elif r in sites:
+                    self.ui_action("/hosts/%s?tab=settings" % sites[r])()
+                elif r == "other":
+                    self.new_address_typed(name)
+            dlg.connect("response", chosen)
+            dlg.present(self)
+            return False
+
+        def ask():
+            rc, out, err = run_cli(self.cli, ["unlock", self.doc.path, name, "--addresses", "--porcelain"], timeout=90)
+            GLib.idle_add(got, rc, out, err)
+        threading.Thread(target=ask, daemon=True).start()
+
+    def new_address_allow(self, name, x):
+        """The one question before an address is allowed (ui.new_address_ask)."""
+        head, body, verb = uimod.new_address_ask(name, x)
+        dlg = Adw.AlertDialog(heading=head, body=body)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", verb)
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            ["unlock", self.doc.path, name, "--allow-address", x["address"]], "Allowing a new address for %s…" % name))
+        dlg.present(self)
+
+    def new_address_typed(self, name):
+        """One that is not listed (there is room for three): read at its site, typed here, allowed if it dials from there."""
+        import ipaddress
+        dlg = Adw.AlertDialog(heading="Another address for %s" % name, body="%s Its unlock tunnel only, 30 minutes at most."
+                              % (uimod.NEW_ADDRESS_OTHER % name))
+        entry = Gtk.Entry(placeholder_text="IP address, like 203.0.113.20", activates_default=True)
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Allow once")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def valid(*_):
+            try:
+                ipaddress.ip_address(entry.get_text().strip())
+                dlg.set_response_enabled("go", True)
+            except ValueError:
+                dlg.set_response_enabled("go", False)
+        entry.connect("changed", valid)
+        valid()
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            ["unlock", self.doc.path, name, "--allow-address", entry.get_text().strip()], "Allowing a new address for %s…" % name))
+        dlg.present(self)
+
+    def master_use_ask(self, name):
+        """A standby master's Use as master…: what changes and what comes after (masters --in-use --dry-run), then the one
+        question. Its settings change here and go to the control node as a save does; nothing is applied."""
+        away = uimod.first_away(self.ui_net(), name)
+        if away:
+            self.toast(uimod.away_words(away, name)[1], "warn")
+            return
+        if self.doc.dirty and not self.save():
+            return
+
+        def got(rc, out, err):
+            try:
+                rep = json.loads(out) if rc == 0 else None
+            except ValueError:
+                rep = None
+            if not rep:
+                self.toast((err.strip().splitlines() or ["No answer"])[-1], "bad")
+                return
+            ask = uimod.master_ask(rep)
+            self.ui_ask([ask[0], uimod.master_preview_text(rep) + "\n\n" + ask[1], ask[2]], go)
+
+        def go():
+            self._after_spawn = lambda: self.open_path(path)        # the fleet file has it: shown, and sent to the control node
+            self.spawn(["masters", path, name, "--in-use"], "Putting %s in use as a master…" % name)
+        path = self.doc.path
+        run_cli_then(self.cli, ["masters", path, name, "--in-use", "--dry-run", "--porcelain"], got, timeout=60)
+
+    def master_back_ask(self, name):
+        """The second master's Use as standby…: what changes and what comes after (masters --standby --dry-run, both masters
+        asked), then the one question, or why not now."""
+        if self.doc.dirty and not self.save():
+            return
+
+        def got(rc, out, err):
+            try:
+                rep = json.loads(out) if rc == 0 else None
+            except ValueError:
+                rep = None
+            if not rep:
+                self.toast((err.strip().splitlines() or ["No answer"])[-1], "bad")
+                return
+            ask = uimod.standby_ask(rep)
+            if rep.get("blocked"):
+                x = rep["blocked"][0]
+                self.toast("Not now: %s: %s" % (x["machine"], x["text"]), "warn")
+                return
+            self.ui_ask([ask[0], uimod.standby_preview_text(rep) + "\n\n" + ask[1], ask[2]], go)
+
+        def go():
+            self._after_spawn = lambda: self.open_path(path)        # as after Use as master: shown, and sent to the control node
+            self.spawn(["masters", path, name, "--standby"], "Making %s a standby master…" % name)
+        path = self.doc.path
+        run_cli_then(self.cli, ["masters", path, name, "--standby", "--dry-run", "--porcelain"], got, timeout=120)
+
+    def master_places(self, name):
+        """A second master in use: every machine, desktop and device without a VPN address on it gets it."""
+        self._after_spawn = lambda: self.sync(False, True)      # (their VPN configs: the control node gets them)
+        self.spawn(["masters", self.doc.path, name, "--places"], "Giving addresses on %s…" % name)
+
     def vps_restart_ask(self, name):
         """A rented server that hangs: off and on at its hosting provider, as the control page's ⋮ does."""
         dlg = Adw.AlertDialog(heading="Restart %s at its provider?" % name,
@@ -14235,12 +14505,41 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def luks_new_ask(self, name):
-        dlg = Adw.AlertDialog(heading="New LUKS password", body=uimod.luks_new_ask(name))
+        """New LUKS password: a person's own, typed twice, or a generated one where nothing is typed (uimod.luks_new_place)."""
+        from kiwiserver import luks as luksmod
+        place = uimod.luks_new_place(self.ui_machine(name))
+        form = next(p for p in place["parts"] if p["kind"] == "form")
+        dlg = Adw.AlertDialog(heading=place["title"], body="\n\n".join([form["info"]] + [p["text"] for p in place["parts"] if p["kind"] == "note"]))
+        rows, box, wrong = {}, Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE), Gtk.Label(
+            css_classes=["error"], wrap=True, visible=False)
+        for f in form["fields"]:
+            rows[f["name"]] = Adw.PasswordEntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"])
+            box.append(rows[f["name"]])
+        both = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        both.append(box)
+        both.append(wrong)
+        dlg.set_extra_child(both)
         dlg.add_response("cancel", "Cancel")
-        dlg.add_response("new", "New LUKS password")
+        dlg.add_response("new", form["submit"]["label"])
         dlg.set_response_appearance("new", Adw.ResponseAppearance.SUGGESTED)
         dlg.set_close_response("cancel")
-        dlg.connect("response", lambda _d, r: r == "new" and self.spawn(["rotate", self.doc.path, "luks", name], "Giving a new LUKS password to %s…" % name))
+
+        def looked(*_a):
+            new, again = (rows[k].get_text() for k in ("new", "again"))
+            why = (luksmod.own_problem(new) if new else "") or ("The two passwords are not the same." if again and new != again else "")
+            wrong.set_text(why[:1].upper() + why[1:])
+            wrong.set_visible(bool(why))
+            dlg.set_response_enabled("new", not why and new == again)
+
+        def go(_d, r):
+            if r != "new":
+                return
+            own = rows["new"].get_text()        # (empty is said too: one of their own that waits is dropped, a generated one follows)
+            self.spawn(["rotate", self.doc.path, "luks", name, "--own"], "Giving %s your LUKS password…" % name if own else
+                       "Giving a new LUKS password to %s…" % name, secret=own)
+        for r in rows.values():
+            r.connect("changed", looked)
+        dlg.connect("response", go)
         dlg.present(self)
 
     def show_luks(self, name):

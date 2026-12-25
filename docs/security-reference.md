@@ -100,7 +100,7 @@ others:
 
 - **Joined as controller to a control node** (with a controller invite): the
   control node does the rekey. Your controller sends its new public key, the
-  control password and the public half of the new recovery key. The recovery
+  network password and the public half of the new recovery key. The recovery
   key itself never leaves your controller. The secret store as it was stays on
   the control node. You delete it there with **Delete it** on Controllers, or
   from Kiwi Server: **Controllers**, **Idle timeout**, **Delete the store from
@@ -215,6 +215,11 @@ password in `secrets/luks/<host>.key`; losing that file locks the disk, so keep 
 backup. A master also gets a new volume key at that apply, which takes
 some minutes (`debian.reencrypt`).
 
+**Other encrypted disks in a machine**, like another system on a laptop's inner disk, are left alone. Kiwi Server looks only at
+the disk the machine's own system runs from. It tries no password on the others and changes nothing on them. A machine whose
+system is spread over more than one encrypted disk is refused with their names, and nothing is changed. Its data disks
+(`mounts`) open with a key of their own, as before.
+
 Encrypting a CoreOS root takes about 4 GiB of memory at the first boot: on
 less, use `target: debian`.
 
@@ -226,7 +231,8 @@ no Tang server yet) and removes the TPM: from then on the TPM unlocks nothing. A
 without a TPM is installed plain only after PLAIN at its console. A disk that unlocks only with
 its LUKS password (no Tang server) means the machine no longer reboots automatically for updates:
 they are fetched and take effect with the next reboot, which someone does, with the LUKS
-password at the console. A disk that is not encrypted is a Warning on the control page's Overview
+password at the console or sent by Kiwi over Boot SSH, which a machine alone on its site has
+from the start. A disk that is not encrypted is a Warning on the control page's Overview
 (under *Problems*), on the machine's page and in `status`.
 
 **kiwi-server's own install media** do the same for CoreOS and uCore machines: Tang servers
@@ -274,6 +280,10 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
 - Somebody was told a machine's LUKS password, or typed it on site: *New LUKS password* in the
   machine's ⋮ menu (`kiwi-server rotate <fleet> luks <host>`) replaces it while the machine runs. The new
   one is in the secret store before the disk changes, and a run that was cut off goes on with it.
+  It is generated, or your own: typed in the dialog, or with `--own` at a prompt or on the input. Your own
+  one has 12 to 512 characters: letters without accents, digits, spaces and the usual symbols, since a boot
+  screen cannot type others. Its keyboard may be a US one, where y, z and symbols are elsewhere. Until the
+  disk has it, it waits in `secrets/luks/<host>.own`, and the machine's next apply puts it in; the install media never hold it.
   A desktop's is the same in its ⋮ menu (`rotate <fleet> luks <desktop>`); its machine agent changes
   its disk with its next report.
 - A machine that cannot reach the Tang server at boot, such as a master on the
@@ -426,13 +436,22 @@ machine by its SSH host key, which an apply puts on record.
 A machine with a warm standby that was broken into can read the apps it keeps ready. It cannot
 change them on the machine that runs them.
 
+## The link between two masters
+
+Two masters in use pass each other's VPN traffic over a WireGuard link of their own, by the VPN groups of
+both. A master that was broken into can reach the other master's own ports with any VPN address as the
+source, also one of an admin group, and answer in the place of a machine or a phone that the other one
+does not hear at that moment: treat both masters as one level of trust. TLS and SSH host keys still show
+who answers. A device that is cut off at one master does not get in there through the other one.
+
 ## SSH
 
 - **The machines' SSH host keys** are kept in `secrets/known_hosts`. The first
   contact accepts a new machine's host key; a changed host key (a reinstall) is refused
   until you drop the old line (`ssh-keygen -R <host> -f secrets/known_hosts`).
 - **SSH off port 22**: `admin: { ssh_port: 41022 }` moves sshd at the next
-  apply without a lockout (both ports until the new one is proven).
+  apply without a lockout (both ports until the new one is proven). Back to 22 the same way: over the
+  VPN both ports stay open until SSH on 22 is reached without the redirect.
 - **A firewall on every machine** (uCore: firewalld; the others: nftables): only SSH and the ports of the
   machine's apps are open. Where it is ours, new SSH connections from one address are
   limited to 20 a minute ([Machines](machines-reference.md#firewall)).

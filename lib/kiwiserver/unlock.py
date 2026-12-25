@@ -22,7 +22,7 @@ import threading
 import time
 import urllib.parse
 
-from . import bootopen, luks, remote, unitsh, util
+from . import atrest, bootopen, luks, remote, unitsh, util
 from .util import KiwiError
 
 DEBIAN_PACKAGES = "clevis clevis-luks clevis-initramfs"
@@ -74,23 +74,17 @@ fi
 PREPARE_DEBIAN = PREPARE_DEBIAN.replace("CLEVIS_HOOK_HERE", bootopen.CLEVIS_HOOK)
 
 # stdin: the disk's key, what it opened the last time (luks.known_opens, may be empty). stdout:
-# `device DEV`, `header SUM` and what is bound to it, or none.
-LIST_SCRIPT = luks._PRELUDE + luks.SYSTEM_DISKS + r'''
+# `device DEV`, `header SUM` and what is bound to it, or none; several DEV...: its system is on more than one (atrest.OWN_DISKS).
+LIST_SCRIPT = luks._PRELUDE + atrest.OWN_DISKS + r'''
 IFS= read -r key; IFS= read -r known
 printf %s "$key" > "$d/key"
 ''' + luks.HEADSUM + r'''
-if still; then
-    echo "device $kdev"; echo "header $ksum"
-    clevis luks list -d "$kdev" 2>/dev/null
-    exit 0
-fi
-for dev in $(luks_devs); do
-    cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1 || continue
-    echo "device $dev"; echo "header $(headsum "$dev")"
-    clevis luks list -d "$dev" 2>/dev/null
-    exit 0
-done
-echo none
+own_disk
+if still; then echo "device $dev"; echo "header $ksum"
+elif cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1; then echo "device $dev"; echo "header $(headsum "$dev")"
+else echo none; exit 0; fi
+clevis luks list -d "$dev" 2>/dev/null
+exit 0
 '''
 
 # stdin: the disk's key, the device, the Clevis tree, the slots to free. The new binding
@@ -134,24 +128,22 @@ echo "grown $(( (room - have) / 1048576 ))"
 
 # On CoreOS Ignition binds the disk at the first boot and nobody ever had a key for it.
 # This adds one a person can type, opened with the ring's own share. stdin: the new key, what it
-# opened the last time (may be empty). stdout: already|added DEV, header SUM; or none.
-ADD_KEY_SCRIPT = luks._PRELUDE + luks.SYSTEM_DISKS + r'''
+# opened the last time (may be empty). stdout: already|added DEV, header SUM; or none, or several DEV... (as LIST_SCRIPT).
+ADD_KEY_SCRIPT = luks._PRELUDE + atrest.OWN_DISKS + r'''
 IFS= read -r key; IFS= read -r known
 printf %s "$key" > "$d/new"
 ''' + luks.HEADSUM + r'''
-if still; then echo "already $kdev"; echo "header $ksum"; exit 0; fi
-for dev in $(luks_devs); do
-    if cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1; then
-        echo "already $dev"; echo "header $(headsum "$dev")"; exit 0
-    fi
-    slot=$(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\):.*/\1/p' | head -1)
-    [ -n "$slot" ] || continue
-    clevis luks pass -d "$dev" -s "$slot" > "$d/old" || exit 1
-    cryptsetup luksAddKey --batch-mode --key-file="$d/old" "$dev" "$d/new" || exit 1
-    cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1 || exit 1
-    echo "added $dev"; echo "header $(headsum "$dev")"; exit 0
-done
-echo none
+own_disk
+if still; then echo "already $dev"; echo "header $ksum"; exit 0; fi
+if cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1; then
+    echo "already $dev"; echo "header $(headsum "$dev")"; exit 0
+fi
+slot=$(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\):.*/\1/p' | head -1)
+[ -n "$slot" ] || { echo none; exit 0; }
+clevis luks pass -d "$dev" -s "$slot" > "$d/old" || exit 1
+cryptsetup luksAddKey --batch-mode --key-file="$d/old" "$dev" "$d/new" || exit 1
+cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1 || exit 1
+echo "added $dev"; echo "header $(headsum "$dev")"
 '''
 
 
@@ -168,7 +160,13 @@ if ! dpkg -s dropbear-initramfs >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q dropbear-initramfs >/dev/null
 fi
 d=/etc/dropbear/initramfs
+# the files below first, then the boot system made with them: the mark stays until that worked. Without it a second run after a
+# failed update-initramfs (/boot full) or a cut found the files right and said all is well (the review of 24 Dec 2026)
+due=/var/lib/kiwi-server/boot-ssh.due
+mkdir -p /var/lib/kiwi-server
 changed=
+[ ! -e $due ] || changed=1
+: > $due
 if [ "$(cat $d/authorized_keys 2>/dev/null)" != "$keys" ]; then
     printf '%%s\n' "$keys" > $d/authorized_keys; chmod 0600 $d/authorized_keys; changed=1
 fi
@@ -183,6 +181,7 @@ if [ "$(cat $h 2>/dev/null)" != "$hook" ]; then
 fi
 %s
 [ -z "$changed" ] || { update-initramfs -u >/dev/null 2>&1; echo updated >&2; }
+rm -f $due
 dropbearkey -y -f $d/dropbear_ed25519_host_key | grep '^ssh-ed25519' | cut -d' ' -f1,2
 v=$(dropbear -V 2>&1 | grep -o 'v[0-9][0-9.]*' | head -1); echo "dropbear ${v#v}"
 '''
@@ -297,6 +296,7 @@ rpm-ostree initramfs | grep -q 'Initramfs regeneration: enabled' ||
         --arg=--include --arg=$d/kiwi-boot-unlock --arg=/usr/bin/kiwi-boot-unlock \
         --arg=--install --arg="$inst" $more
 if [ -n "${MARK:-}" ]; then mkdir -p /etc/kiwi-server; printf %s "$MARK" > $mf; fi
+# KIWI_RELAY_SAY
 cut -d' ' -f1,2 $k.pub
 '''
 
@@ -316,7 +316,7 @@ opener_there() {
 '''
 RINGS_ANSWER = r'''#!/bin/sh
 # kiwi-server: can the unlock rings of this machine's disks open them right now?
-# 0: yes, or no disk here opens through a ring. 1: one cannot; a restart would leave it waiting locked.
+# 0: yes, or no disk that opens at its boot does so through a ring (somebody's own LUKS disks here do not count). 1: one cannot; a restart would leave it waiting locked.
 # Proved where clevis can: its rings give the disk's key now (clevis luks pass, the key thrown away at once). A Tang
 # server that only answers proved nothing: one that made new keys after a power cut answers and opens nothing (the
 # research of 13 Dec 2026). Without clevis-luks-pass: as before, enough of them answer.
@@ -326,13 +326,14 @@ RINGS_ANSWER = r'''#!/bin/sh
 # An argument: for that many seconds it keeps asking, every 30 s, before it says no. The update window's restart asks
 # so: a Tang server whose own machine restarts in the same window is back in minutes, and the restart waited a week.
 KIWI_OPENER_THERE
+KIWI_OWN_DISKS
 check() {
-for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); do
-    list=$(clevis luks list -d "/dev/$name" 2>/dev/null | grep tang) || continue
+for disk in $(boot_disks); do
+    list=$(clevis luks list -d "$disk" 2>/dev/null | grep tang) || continue
     fine=0
     for slot in $(printf '%s\n' "$list" | cut -d: -f1); do
         if command -v clevis-luks-pass >/dev/null 2>&1; then
-            if timeout 40 clevis luks pass -d "/dev/$name" -s "$slot" >/dev/null 2>&1; then fine=1; break; fi
+            if timeout 40 clevis luks pass -d "$disk" -s "$slot" >/dev/null 2>&1; then fine=1; break; fi
         else
             line=$(printf '%s\n' "$list" | grep "^$slot:")
             need=$(printf '%s' "$line" | grep -o '"t":[0-9]*' | head -n 1 | cut -d: -f2)
@@ -345,7 +346,7 @@ for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); 
     done
     case $list in *'"url":"http://127.0.0.1:'*) if [ "$fine" = 0 ] && opener_there; then fine=1; fi ;; esac
     [ "$fine" = 1 ] && continue
-    said="kiwi-server: the unlock rings of /dev/$name cannot open it now: no restart now, it would wait locked"
+    said="kiwi-server: the unlock rings of $disk cannot open it now: no restart now, it would wait locked"
     return 1
 done
 return 0
@@ -357,7 +358,7 @@ until check; do
     sleep 30
 done
 exit 0
-'''.replace("KIWI_OPENER_THERE\n", OPENER)
+'''.replace("KIWI_OPENER_THERE\n", OPENER).replace("KIWI_OWN_DISKS\n", atrest.OWN_DISKS)
 INSTALL_RINGS_ANSWER = ("set -eu\n" + unitsh.PRELUDE + r'''
 install -d /usr/local/sbin
 cat > %(path)s.new
@@ -718,13 +719,13 @@ def _inner_port(server, ring):
     return 7500
 
 
-# stdin: nothing. Every Tang binding of the machine's LUKS disks made again in place with the rings'
+# stdin: nothing. Every Tang binding of the machine's own LUKS disk made again in place with the rings'
 # keys as they are now (a ring's keys were rotated): no extra room in the header needed. Then each is
 # checked: it opens with the new keys. Prints "regen DEV SLOT" per binding, "none" without any.
-REGEN_SCRIPT = r'''
+REGEN_SCRIPT = atrest.OWN_DISKS + r'''
 set -u
 n=0
-for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do
+for dev in $(own_disks); do
     for slot in $(clevis luks list -d "$dev" 2>/dev/null | grep tang | sed -n 's/^\([0-9]*\):.*/\1/p'); do
         clevis luks regen -q -d "$dev" -s "$slot" >/dev/null 2>&1 || { echo "regen failed: $dev slot $slot" >&2; exit 1; }
         clevis luks pass -d "$dev" -s "$slot" >/dev/null 2>&1 || { echo "the new binding of $dev slot $slot does not open" >&2; exit 1; }
@@ -859,8 +860,8 @@ def _bound(listing):
 
 # stdin: nothing. The slots the machine's TPM opens (the starter's stand-in) are removed; the
 # key for the console must be in another slot before (ADD_KEY_SCRIPT)
-DROP_TPM_SCRIPT = luks._PRELUDE + luks.SYSTEM_DISKS + r'''
-for dev in $(luks_devs); do
+DROP_TPM_SCRIPT = luks._PRELUDE + atrest.OWN_DISKS + r'''
+for dev in $(own_disks); do
     for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): \(sss\|tpm2\) .*tpm2.*/\1/p'); do
         clevis luks unbind -f -d "$dev" -s "$slot" </dev/null || exit 1
         echo "dropped $dev $slot"
@@ -923,8 +924,7 @@ def drop_standin(host, tgt, servers=None):
     the key for the console goes in (shown nowhere, kept in secrets/luks), then the TPM's slot
     goes. From then on the disk opens with that key only, so the machine no longer restarts by
     itself for updates. True when something changed."""
-    listing = remote.run(tgt, luks.SYSTEM_DISKS + "d=$(luks_devs | head -n1); "
-                              "[ -n \"$d\" ] && { echo \"dev $d\"; clevis luks list -d \"$d\" 2>/dev/null; }; true"
+    listing = remote.run(tgt, atrest.OWN_DISKS + "for d in $(own_disks); do echo \"dev $d\"; clevis luks list -d \"$d\" 2>/dev/null; done; true"
                          ).decode(errors="replace")
     if "dev /" not in listing:
         return False
@@ -947,11 +947,10 @@ def drop_standin(host, tgt, servers=None):
 # it does not open keeps what it has, so no disk is left without a way in. A machine whose rings
 # were taken out of the fleet opens with its key only, as the fleet file says (19 Nov 2026: damson
 # kept its binding to a ring on the master after the ring was taken out of its unlock.rings).
-UNBIND_SCRIPT = r'''
+UNBIND_SCRIPT = atrest.OWN_DISKS + r'''
 set -eu
-''' + luks.SYSTEM_DISKS + r'''
 key=$(cat)
-for d in $(luks_devs); do
+for d in $(own_disks); do
     printf '%s' "$key" | cryptsetup open --test-passphrase "$d" --key-file - 2>/dev/null || continue
     for s in $(clevis luks list -d "$d" 2>/dev/null | sed -n 's/^\([0-9]*\): \(sss\|tang\) .*/\1/p'); do
         clevis luks unbind -f -d "$d" -s "$s" >/dev/null 2>&1 && echo "unbound $d $s"
@@ -959,7 +958,7 @@ for d in $(luks_devs); do
 done
 true
 '''
-BOUND_SCRIPT = (luks.SYSTEM_DISKS + "for d in $(luks_devs); do "
+BOUND_SCRIPT = (atrest.OWN_DISKS + "for d in $(own_disks); do "
                 "clevis luks list -d \"$d\" 2>/dev/null | grep -qE '^[0-9]+: (sss|tang) ' && echo \"bound $d\"; done; true")
 
 
@@ -1203,6 +1202,7 @@ def _coreos_key(host, tgt, servers):
     said = remote.run(tgt, ADD_KEY_SCRIPT, ("%s\n%s\n" % (key, luks.known_opens(host, key))).encode(),
                       options=options).decode(errors="replace")
     luks.keep_opens(host, key, said)
+    luks.several(host, said)
     out = said.split()
     state = out[0] if out else "none"
     if state == "added":
@@ -1731,6 +1731,7 @@ def rings_bound(host, tgt):
 def _listing(host, tgt, key):
     """LIST_SCRIPT's answer, with what the key opened the last time, and kept for the next."""
     listing = remote.run(tgt, LIST_SCRIPT, ("%s\n%s\n" % (key, luks.known_opens(host, key))).encode()).decode(errors="replace")
+    luks.several(host, listing)
     luks.keep_opens(host, key, listing)
     return listing
 
@@ -1803,7 +1804,7 @@ def locked_advice(host, fleet_path, app=None):
     say which machines serve them, since the waiting machine opens by itself when one is back. `app`: the words of
     the apps' buttons, not commands (util.from_an_app() unless said)."""
     app = util.from_an_app() if app is None else app
-    ssh = bool(host.cfg["unlock"].get("ssh")) and debian_like(host)     # its boot system takes the password over SSH
+    ssh = takes_password(host)          # its boot system takes the password over SSH
     if _forwarded_rings(host):
         return "Unlock disk opens it" if app else "kiwi-server unlock %s %s" % (util.typed_path(fleet_path), host.name)
     if app:
@@ -1841,6 +1842,10 @@ def _forward(host, servers, ring=None):
     if not ring_at:
         raise KiwiError("the Tang server %s on %s does not answer from this controller" % (name, server.name))
     return name, "127.0.0.1:%d:%s:%d" % (inside, ring_at, port)
+
+
+class NotKnown(KiwiError):
+    """The connection to a waiting boot system ended, and whether its disk is open is not known."""
 
 
 class NotForwarded(KiwiError):
@@ -1933,15 +1938,19 @@ def _alias(host, address, port):
     its boot key is on record under its name, so ssh checks it there. Before, it was "not on record" (nashi, 17 Dec 2026)."""
     own = remote.addresses(host)
     if address in own:
-        return []
+        if str(port) != "22":       # (ssh looks for [address]:port itself then)
+            return []
+        own = [address]
     try:
         known = {line.split(" ", 1)[0] for line in util.read_text(_known_hosts(host)).splitlines() if line.strip()}
     except OSError:
         return []
     for name in own:
-        tag = name if str(port) == "22" else "[%s]:%s" % (name, port)
-        if any(tag in entry.split(",") for entry in known):
-            return ["-o", "HostKeyAlias=%s" % tag]
+        # (written with its port, 22 too, as _boot_key_of reads it: ssh itself would look for the bare address there, and no
+        # CoreOS machine, whose boot system has SSH on 22, could be sent its password: lemonaide, 24 Dec 2026)
+        for tag in ["[%s]:%s" % (name, port)] + ([name] if str(port) == "22" else []):
+            if any(tag in entry.split(",") for entry in known):
+                return ["-o", "HostKeyAlias=%s" % tag]
     return []
 
 
@@ -2057,14 +2066,91 @@ def _as_new_installation(host, address, port, runner):
         return runner(argv, input=once.encode(), capture_output=True)
 
 
-def _goes_away(address, port, clock=time.monotonic, sleep=time.sleep, within=60):
-    """The boot system's SSH stops answering within a minute: it has handed over to the system."""
-    end = clock() + within
-    while clock() < end:
-        if not remote._answers(address, port):
-            return True
-        sleep(3)
-    return False
+QUIET, QUIET_THROUGH = 10, 40       # seconds without an answer, on its LAN and through a master (bootrelay.RETRY: 20 s)
+LOOKS = 90          # seconds a boot system is looked at after its session ended, at least
+ANSWERS = "its boot system answers still"
+
+
+def _waits_at(host, address, port, via, used=False):
+    """Does its boot system answer there now? Through a master something has to speak: one takes a connection for a tunnel
+    that is dead already. Elsewhere its boot key says it, because on CoreOS the running system has the same port; where a
+    session went before (`used`), on Debian's own port, any answer does."""
+    if via:
+        return remote.speaks_ssh(address, port)
+    return remote._answers(address, port) and (
+        used and debian_like(host) or remote.shows_key_from(address, port, _known_hosts(host)))
+
+
+def _over(host, used, deadline, clock=time.monotonic, sleep=time.sleep, again=False):
+    """After a session with a boot system that was given what opens its disk: "" when the disk is open, else why that is not
+    known. The end of a session alone says nothing: the LAN, a master or the VPN can end it too. Looked at until `deadline`.
+    Open: its boot system answers nowhere any more, for QUIET seconds (QUIET_THROUGH through a master), and the masters hear
+    nothing of it; or the machine is on the VPN. `used`: where the session went, as ways_in() has it. `again`: it is said at
+    once when the boot system is back, for a caller that may bring its Tang server once more."""
+    from . import bootrelay
+    via, others = used[2], [w for w in ways_in(host) if w != used]
+    began, since, end = clock(), time.time(), max(deadline, clock() + LOOKS)
+    quiet, why, held = None, ANSWERS, False
+    while True:
+        there, wait = _waits_at(host, *used, used=True) or any(_waits_at(host, *w) for w in others), 3
+        now = clock()
+        if there:
+            if again and (quiet is not None or now - began > 60):
+                return ANSWERS
+            quiet, since, why, held = None, time.time(), ANSWERS, False
+        elif quiet is None:
+            quiet = now
+        if quiet is not None and now - quiet >= (QUIET_THROUGH if via else QUIET):
+            state, said = bootrelay.heard_since(host, since, within=bootrelay.ASKED if via else 20)
+            # (on its LAN a master that says nothing is no doubt: at home it works without the Internet)
+            if state == "runs" or not held and (not state or state == "silent" and not via):
+                return ""
+            # a tunnel that nobody closed: its line went, not its boot system. Only the VPN says then that the machine runs
+            held = held or state == "up" and clock() - quiet >= QUIET_THROUGH
+            why, wait = said or why, 15
+        if clock() >= end:
+            return why
+        sleep(wait)
+
+
+TYPED_TAKES = 150    # seconds a boot system gets to open the disk with the password it was sent (it gives up itself after 90)
+
+
+DOUBTED = 45        # seconds a tunnel through a master may stay unproven: the boot system dials again within 20 s
+
+
+def _not_sure(host, a, sshport, doubts, clock):
+    """Before anything goes through a master: do the masters say that the connection which holds this machine's tunnel comes
+    from an address that is let in (bootrelay.tunnel_doubt)? True: not now, nothing may be sent there; asked again after a
+    while. `doubts`: {(address, port): (since, asked, why)}."""
+    from . import bootrelay
+    since, asked, _why = doubts.get((a, sshport)) or (None, None, "")
+    if asked is not None and (asked - since > DOUBTED or clock() - asked < 10):
+        return True
+    why = bootrelay.tunnel_doubt(host, a, sshport)
+    if not why:
+        doubts.pop((a, sshport), None)
+        return False
+    if asked is None:
+        util.warn("%s: nothing sent through a master: %s" % (host.name, why))
+    now = clock()           # (since the first answer: a master may take a minute for it)
+    doubts[(a, sshport)] = (now if since is None else since, now, why)
+    return True
+
+
+LAN_STILL = 60      # seconds its LAN is tried on once no tunnel is left
+
+
+def _until(ways, wrong, doubts, deadline):
+    """Until when to go on: a tunnel that stayed unproven or shows another key is not tried again, the other ways are. With
+    no way left: no longer; with its LAN alone, after a tunnel that stayed unproven: LAN_STILL more at most."""
+    over = {k for k, (since, asked, _why) in doubts.items() if asked - since > DOUBTED}
+    left = [via for a, p, via in ways if (a, p) not in over and (a, p) not in wrong]
+    if (over or wrong) and not left:
+        return float("-inf")
+    if over and not any(left):
+        return min(deadline, max(doubts[k][1] for k in over) + LAN_STILL)
+    return deadline
 
 
 def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep,
@@ -2090,12 +2176,19 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
         deadline = min(deadline, clock() + 30)
     # tunnels where another key answered: nothing sent there, and not asked again; the others and the LAN are tried on,
     # one wrong tunnel does not stop the unlock (the review of 18 Dec 2026)
-    wrong = {}
-    while clock() < deadline:
+    wrong, doubts = {}, {}
+    while clock() < _until(ways, wrong, doubts, deadline):
         for a, sshport, via in ways:
             if (a, sshport) in wrong or not remote._answers(a, sshport):
                 continue
-            r = runner(_initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via), input=key.encode(), capture_output=True)
+            if via and _not_sure(host, a, sshport, doubts, clock):
+                continue
+            try:
+                r = runner(_initramfs_ssh_argv(host, a, ["-p", str(sshport)], ["unlock"], via), input=key.encode(),
+                           capture_output=True, timeout=TYPED_TAKES)
+            except subprocess.TimeoutExpired:
+                raise KiwiError("%s: its boot system took the connection and did not open the disk within %d s: type the LUKS "
+                                "password at its console, then update it" % (host.name, TYPED_TAKES))
             if _key_not_on_record(r) and via:
                 # through a tunnel only the boot key on record: a stranger there gets nothing, not even the one-time key
                 wrong[(a, sshport)] = via
@@ -2106,8 +2199,12 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             if r.returncode == 0:
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
-            if r.returncode == 255 and GIVEN.encode() in (r.stdout or b"") and _goes_away(a, sshport, clock, sleep):
-                # CoreOS: it handed over to the system, and took the session with it, before the last word came
+            if r.returncode == 255 and GIVEN.encode() in (r.stdout or b""):
+                # CoreOS: it handed over to the system, and took the session with it, before the last word came. Or the
+                # connection was lost: its boot system has the password and counts the tries, so it is never sent twice
+                why = _over(host, (a, sshport, via), deadline, clock, sleep)
+                if why:
+                    raise _not_known(host, why, "its boot system has the LUKS password")
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
             if r.returncode == 255:         # ssh's own failure: no session, so no try was counted
@@ -2117,13 +2214,13 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             # Debian 13's cryptroot-unlock can give up waiting for its own helper after the disk
             # opened (an Armbian board, 23 Nov 2026: "Timeout reached while waiting for PID"):
             # a boot system that goes away has opened the disk
-            if "Timeout reached" in said[0] and _goes_away(a, sshport, clock, sleep):
+            if "Timeout reached" in said[0] and not _over(host, (a, sshport, via), clock(), clock, sleep):
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
             raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again" % (host.name, said[0]))
-        if wrong and all((a, p) in wrong for a, p, _v in ways):
-            break
         sleep(3)
+    if doubts:
+        raise KiwiError("%s: nothing sent: %s" % (host.name, next(iter(doubts.values()))[2]))
     if wrong:
         raise KiwiError("%s: at %s an SSH host key that is not on record answered, and nowhere else did its boot system: "
                         "nothing sent" % (host.name, " and ".join(sorted(set(wrong.values())))))
@@ -2131,6 +2228,10 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
         raise util.NamedError("boot-unreachable", "%s: boot system unreachable from the control node (site %s). Unlock it from "
                               "its site, via a Tang server, or at its console." % (host.name, _site(host)))
     raise KiwiError("%s: no initramfs answered within %d s%s" % (host.name, timeout, " (ssh: %s)" % last if last else ""))
+
+
+def _not_known(host, why, before="the connection to its boot system ended"):
+    return NotKnown("%s: %s, and whether its disk is open is not known: %s. See the console before trying again" % (host.name, before, why))
 
 
 TANG_TAKES = 90     # seconds a Tang server that is there gets to open a disk: the boot system asks it every few seconds
@@ -2151,10 +2252,12 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
     # ends when the initramfs does, which can be seconds later: how long it lasted says nothing.
     command = ["wait"]
     deadline, last = clock() + timeout, ""
-    wrong = {}          # tunnels where another key answered: no Tang server forwarded there, the others tried on
-    while clock() < deadline:
+    wrong, doubts, unsure = {}, {}, ""      # tunnels where another key answered: no Tang server forwarded there, the others tried on
+    while clock() < _until(ways, wrong, doubts, deadline):
         for a, sshport, via in ways:
             if (a, sshport) in wrong or not remote._answers(a, sshport):
+                continue
+            if via and _not_sure(host, a, sshport, doubts, clock):
                 continue
             options = ["-p", str(sshport), "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
                        "-R", forward]
@@ -2179,12 +2282,17 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
                                   "to it. Installed anew by you: Boot key, on its page, puts its key on record" % (host.name, a))
             if r.returncode == 255:
                 last = _last_words(r)
-            if _CONNECTED.encode() in r.stdout:
-                util.say("%s: the disk is open; the machine goes on booting" % host.name)
-                return True
-        if wrong and all((a, p) in wrong for a, p, _v in ways):
-            break
+            if _CONNECTED.encode() in r.stdout:         # (it was forwarded: whether that opened the disk, its boot system shows)
+                unsure = _over(host, (a, sshport, via), deadline, clock, sleep, again=True)
+                if not unsure:
+                    util.say("%s: the disk is open; the machine goes on booting" % host.name)
+                    return True
+                util.warn("%s: the connection ended, and its disk may be locked still: %s" % (host.name, unsure))
         sleep(3)
+    if unsure:
+        raise _not_known(host, unsure)
+    if doubts:
+        raise KiwiError("%s: no Tang server forwarded: %s" % (host.name, next(iter(doubts.values()))[2]))
     if wrong:
         raise KiwiError("%s: through %s an SSH host key that is not on record answered, and nowhere else did its boot system: "
                         "no Tang server forwarded" % (host.name, " and ".join(sorted(set(wrong.values())))))

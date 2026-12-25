@@ -145,9 +145,10 @@ def stages(host):
     """Its OS updates go uCore's way: rpm-ostree stages them, and its own timer reboots into them in its window, with the
     guards every other machine has (the Tang servers that open its disk answer, no firmware update and no backup job
     runs). uCore; and Fedora CoreOS whose disk opens through Tang servers (backlog 70): Zincati asks nobody whether
-    they answer, and a reboot while they do not leaves the machine waiting for its LUKS password."""
-    from .. import unlock
-    return host.target == "ucore" or (host.target == "coreos" and unlock.wanted(host))
+    they answer, and a reboot while they do not leaves the machine waiting for its LUKS password. And one of two masters
+    in use: nor does it ask whether the other one is up (turns.py)."""
+    from .. import turns, unlock
+    return host.target == "ucore" or (host.target == "coreos" and (unlock.wanted(host) or turns.other(host) is not None))
 
 STAGED_REBOOT_SCRIPT = ROLE_DIR + "/staged-reboot.sh"
 def staged_reboot_sh(host):

@@ -2,10 +2,10 @@
 
 Everything, with the commands and settings. The short page for everyday use: [Backups](backups.md).
 
-In Kiwi Server: the **Backups** area, with **Back up the network now**,
-**Download network backup** and **Restore network…** (this one also in the
+In Kiwi Server: the **Backups** area, with **Back up now**,
+**Backup to file** and **Restore network…** (this one also in the
 menu). On the control page: **Backups**, with **Back up now** per machine and
-**Download network backup** for the network itself. The commands below do the
+**Backup to file** for the network itself. The commands below do the
 same.
 
 Two things need a backup: the network data on your controller (the computer
@@ -38,8 +38,8 @@ sends a network backup to those machines:
 backup: { hosts: [sorbet, papaya] }
 ```
 
-On the control page, **Download network backup** on Backups downloads the
-file, and **Back up the network now** puts one on every machine that is set
+On the control page, **Backup to file** on Backups downloads the
+file, and **Back up now** puts one on every machine that is set
 up, or on `backup.hosts` when the fleet file names them.
 
 ### What a network backup holds
@@ -55,7 +55,7 @@ network backup is a plain tar of these files:
 | `secrets.recipients` | the public keys the secret store is encrypted for |
 | `fleet.yaml.age` | the fleet file |
 | `federation.yaml.age` | the linked networks, when there are any |
-| `<path>.age` | each file that `backup.extra` names. One that does not exist is reported when the backup is made and under **Recovery plan**, and listed as `without` in the manifest |
+| `<path>.age` | each file that `backup.extra` names. One that does not exist is reported when the backup is made and under **Recovery plan**, and listed as `without` in the manifest. So is what is not a file: a link that leads nowhere or to a folder, a socket |
 
 Every `.age` file is encrypted with `age` for the secret store's keys. So the
 recovery key opens a network backup, as it opens the secret store. No backup
@@ -331,6 +331,17 @@ repositories, then the other machines.
 The repository passwords derive from the seed, so with the seed the backups
 can be restored.
 
+A backup can be older than the last rotation of the service secrets. After the restore the machine
+sets the database and admin passwords in force in the app, before it counts as restored. It knows the
+earlier ones from the last apply. The backups hold none of them, only a keyed sum that shows which one an app has.
+
+- **An app that does not take them yet** runs with its data. Its machine's row says *older secrets*, and
+  the next backup or start of the stack tries again.
+- **An admin password that the network never had** stays, and the row says *unknown password*. Set the one
+  shown in Kiwi Server in the app, then back it up: the backup checks it.
+- **Until they are set**, the app takes the admin password of its backup. That is seconds as a rule, and up
+  to 15 minutes for an app that starts slowly.
+
 From your controller, `kiwi-server backups <fleet> <host>` lists what the
 backup servers keep of a machine; `--now` backs it up, `--restore MODULE... [--at
 TIME]` restores apps, and `--new` backs up a rebuilt machine without
@@ -341,6 +352,11 @@ has it under Backups (*Restore*, *Back up without restoring*).
 the machine runs. It leaves out the backups of an app that moved to another
 machine, and those of `vpn-server`, which is not restored from a backup, and
 it names them.
+
+A restore that failed is run again with *Retry* on its job. It restores what was
+asked for: the same app, from the same backup. One to the newest backup takes the
+newest from before you asked, not one made since. On the command line that is
+`--before TIME`.
 
 ### Restore tests
 
@@ -506,13 +522,12 @@ kiwi-server move ~/kiwi/fleet.yaml git medlar lychee --gone          # the plan
 kiwi-server move ~/kiwi/fleet.yaml git medlar lychee --gone --yes    # do it
 ```
 
-On the control page: the lost machine's page, section *Warm standby*, tick *… is lost*; in
-Kiwi Server, the same switch in *Move an app*. Recovery's case "A machine is lost or was
-replaced" leads there.
+On the control page and in Kiwi Server: the lost machine's page, **Backups**, *Move app*. While the
+machine does not answer, *Use last backup* is on. The Recovery plan's case *Machine lost* leads there.
 
 What came after that backup is lost: a person decides that. Steps 1 and 5 leave the lost
-machine out. A move refuses `--gone` while the machine answers, and refuses a plain move
-while it does not. Should the machine answer again, it still runs the app as before until it
+machine out. A move refuses `--gone` while the machine answers, or when its backups were only on
+that machine, and refuses a plain move while it does not answer. Should the machine answer again, it still runs the app as before until it
 is applied: apply it (`kiwi-server apply ~/kiwi/fleet.yaml medlar`), or install it
 anew.
 

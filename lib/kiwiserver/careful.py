@@ -22,27 +22,34 @@ that is not: a new release, a setting nobody tried yet.
   its own report at the control node. While the other master is away or not well, a master is left alone: it carries
   everyone. Never both away at once.
 """
+import contextlib
 import shlex
 import time
 
-from . import remote, util
+from . import remote, turns, util
 from .util import KiwiError
 
 WAIT = 120          # seconds a machine's sites get to answer after its apply
 BUSY = 1800         # ...and as long as its own services say they are still starting, or a restore runs on it (the longest
                     # start an app may take: Nextcloud's and Immich's first one)
 
+# the runtime a machine's stack runs under, as kiwi-stack knows it. A machine can have both programs (uCore), so which one is
+# installed says nothing (a review, 22 Dec 2026)
+RUNTIME = r"""
+rt=$(sed -n 's/^STACK_RUNTIME=//p' "${KIWI_STACK_ENV:-/etc/kiwi-server/stack.env}" 2>/dev/null)
+[ "$rt" = docker ] || rt=podman
+"""
+
 # stdin: nothing. NAMES: the machine's own sites. Asked on the machine, where its names lead to its own
 # reverse proxy. A redirect, a login or a refusal is an answer; 5xx and no answer are not. The
 # certificate is not judged here (kiwi-server check does that from where people are).
-VERIFY_SCRIPT = r'''
+VERIFY_SCRIPT = RUNTIME + r'''
 bad=
 for n in $NAMES; do
     code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 8 "https://$n/" 2>/dev/null)
     case ${code:-000} in 2??|3??|4??) ;; *) bad="$bad $n:${code:-000}" ;; esac
 done
 # and its services that have a health check: one that says it is not well (one still starting is not)
-rt=podman; command -v podman >/dev/null 2>&1 || rt=docker
 for c in $($rt ps --filter health=unhealthy --format '{{.Names}}' 2>/dev/null); do bad="$bad $c:unhealthy"; done
 # a machine answers SSH before kiwi-stack.service has its turn at boot (its job waits, then it is activating): no container is
 # there that could be unwell, and a master was taken for up without its VPN server (a review, 22 Dec 2026)
@@ -60,13 +67,14 @@ echo "busy ${stack:+$stack }$busy"
 '''
 
 # stdin: nothing. NAMES: every site of the network. Asked on a master through its Pi-hole, which
-# sits in the VPN server's network (the master's own system is not on the mesh): as `check` does
-MESH_SCRIPT = r'''
-p=$(podman ps --format '{{.Names}}' | grep -E '^k[mn]-pihole$' | head -1)
-[ -n "$p" ] || { echo "bad"; exit 0; }
+# sits in the VPN server's network (the master's own system is not on the mesh): as `check` does. Without a Pi-hole that
+# runs nothing was asked, and it says so
+MESH_SCRIPT = RUNTIME + r'''
+p=$("$rt" ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-pihole$' | head -1)
+[ -n "$p" ] || { echo "bad dns:down"; exit 0; }
 bad=
 for n in $NAMES; do
-    code=$(podman exec "$p" curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "https://$n/" 2>/dev/null)
+    code=$("$rt" exec "$p" curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "https://$n/" 2>/dev/null)
     case ${code:-000} in 2??|3??|4??) ;; *) bad="$bad $n:${code:-000}" ;; esac
 done
 echo "bad$bad"
@@ -90,16 +98,8 @@ true
 
 
 # ---- two masters in use: one after the other, never both away (docs/design/two-masters.md) ------------------------------
-GRACE = 150         # seconds the peers of a master get to shake hands with it again (WireGuard renews a session after 120)
-# the runtime its stack runs under (its role's `runtime`: podman or docker): the one that lists its VPN server or its
-# Pi-hole. A machine can have both programs (uCore), so which one is installed says nothing (a review, 22 Dec 2026)
-RUNTIME = r"""
-rt=podman
-for r in podman docker; do
-    command -v "$r" >/dev/null 2>&1 || continue
-    if "$r" ps --format '{{.Names}}' 2>/dev/null | grep -qE '^k[mn]-(vpn-server|pihole)$'; then rt=$r; break; fi
-done
-"""
+GRACE = 150         # seconds until one peer of a master at least shook hands with it again (WireGuard renews a session after 120)
+HOLD = 120          # ...and until the rest of them did: two minutes at most for the ones that do not move
 # stdin: nothing. PORTS: the rings it serves. Each answers with its advertisement before the next machine goes:
 # the others' disks open by them at their own restart. A master's lie in its VPN server's container, behind a gate that lets in
 # the addresses of enrolled machines only, never the master's own: asked inside, where there is no gate (kiwi2, 23 Dec 2026: a
@@ -119,6 +119,21 @@ v=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-vpn-server$' | he
 [ -n "$v" ] || { echo "started -"; echo "heard"; exit 0; }
 echo "started $($rt inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
 echo "heard $($rt exec "$v" wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '$NF > now - 180 {print $(NF - 1)}' | tr '\n' ' ')"
+"""
+HEARD_FOR = 180     # seconds after a handshake in which a peer's session holds: it is connected
+# stdin: nothing. "up": the seconds since a master's VPN server began to listen (its container's start, or wg0's: masters.sh
+# notes that), "-" without one; "peer KEY SECONDS": since each peer's last handshake there, "-" for none since then
+SHOOK_SCRIPT = RUNTIME + r"""
+v=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-vpn-server$' | head -1)
+[ -n "$v" ] || { echo "up -"; exit 0; }
+$rt exec -i "$v" bash <<'IN'
+read -r now _ < /proc/uptime; now=${now%.*}
+read -r s < /proc/1/stat; set -- ${s##*) }; up=$(( now - ${20} / 100 ))
+if read -r _ at _ 2>/dev/null < /dev/shm/kiwi-masters/loop && [ "$(( now - ${at%.*} ))" -lt "$up" ]; then up=$(( now - ${at%.*} )); fi
+list=$(wg show wg0 latest-handshakes) || { echo "up -"; exit 0; }
+echo "up $up"
+printf '%s\n' "$list" | awk -v now="$(date +%s)" 'NF == 2 {print "peer", $1, ($2 ? now - $2 : "-")}'
+IN
 """
 # stdin: nothing. DOMAIN: the network's, HEARD: who shook hands before. Asked on the master: "bad …" what is not back (its
 # VPN server's interface, its Pi-hole's answer, asked as its health check asks, and that it no longer says that it stops:
@@ -144,7 +159,8 @@ echo "bad$bad"
 echo "started $([ -z "$v" ] || $rt inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
 echo "shook $n"
 """
-BACK_WORDS = {"vpn-server:down": "its VPN server is not up", "dns:down": "its Pi-hole does not run",
+NO_DNS = "dns:down"
+BACK_WORDS = {"vpn-server:down": "its VPN server is not up", NO_DNS: "its Pi-hole does not run",
               "dns:silent": "its Pi-hole does not answer", "dns:leaving": "it still says that it stops",
               "vpn-server:nobody": "nobody shook hands with its VPN server again"}
 
@@ -164,12 +180,26 @@ def heard(host, tgt, run=remote.run):
     return _said(out, "started"), [k for k in _said(out, "heard").split() if all(c.isalnum() or c in "+/=" for c in k)]
 
 
+def shook(host, tgt, run=remote.run):
+    """(the seconds since a master's VPN server began to listen, {public key: the seconds since its last handshake there, None
+    without one}). None when it does not say, or its VPN server does not run."""
+    try:
+        out = run(tgt, SHOOK_SCRIPT).decode(errors="replace")
+    except (KiwiError, OSError):
+        return None
+    up = _said(out, "up")
+    peers = [ln.split() for ln in out.splitlines() if ln.startswith("peer ")]
+    if not up.isdigit():
+        return None
+    return int(up), {p[1]: int(p[2]) if p[2].isdigit() else None for p in peers if len(p) == 3}
+
+
 def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep=time.sleep, clock=time.monotonic, say=util.say):
     """What is not back on a master after its apply or its restart, in words; [] when it is: its VPN server up, its Pi-hole
     answering and no longer saying that it stops, and, when its VPN server started anew since `before` (heard), the
-    peers it had then shaking hands with it again. Asked every few seconds: `wait` seconds for its services, `grace`
+    peers it had then shaking hands with it again. Asked every few seconds: `wait` seconds for its services, HOLD
     for the peers. One that has not shaken hands by then has left (a phone that sleeps) and holds nothing up; when none
-    of them has, the VPN server carries nobody and that is what is not back. `wait` 0: one look, as it is."""
+    of them has by `grace`, the VPN server carries nobody and that is what is not back. `wait` 0: one look, as it is."""
     started, keys = before
     script = "DOMAIN=%s\nHEARD=%s\n%s" % (shlex.quote(str(host.domain or "home")), shlex.quote(" ".join(keys)), BACK_SCRIPT)
     begun, told = clock(), False
@@ -189,25 +219,50 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
             return [] if shook or not need else [BACK_WORDS["vpn-server:nobody"]]
         if bad and (not wait or waited >= wait):
             return bad
-        if not bad and waited >= grace:         # its services are back, and the grace time is over
+        if not bad and waited >= (min(HOLD, grace) if shook else grace):        # its services are back, and the time is over
             if shook:
                 say("%s: %d of the %d peers it had shook hands with it again; the others have left" % (host.name, shook, need))
                 return []
             return [BACK_WORDS["vpn-server:nobody"]]
         if not bad and not told and waited >= 15:
             told = True
-            say("%s: waiting for its peers to shake hands with it again (%d of %d), %d seconds at most" % (host.name, shook, need, grace))
+            say("%s: waiting for its peers to shake hands with it again (%d of %d), %d seconds at most" % (host.name, shook, need, min(HOLD, grace)))
         sleep(5)
 
 
-def look(host, run=remote.run, reach=remote.reach):
-    """Why a master in use does not carry the network now, "" when it does: asked before the other one's turn."""
+# stdin: nothing. DOMAIN: the network's. Does this master say that it reboots or updates in its own maintenance window now (turns.py)?
+TURN_SCRIPT = RUNTIME + r"""
+p=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-pihole$' | head -1)
+[ -z "$p" ] || [ -z "$($rt exec "$p" dig +short +norecurse +time=2 +tries=1 "%s.$DOMAIN" @127.0.0.1 2>/dev/null)" ] || echo turn
+""" % turns.NAME
+# a job works on a master in use: the other one's own maintenance window waits until it is done, for so many minutes at most
+CLAIM, CLAIM_FOR = "[ ! -f %s ] || /bin/bash %s claim %%d || true" % (turns.PATH, turns.PATH), 90
+UNCLAIM = "[ ! -f %s ] || /bin/bash %s done || true" % (turns.PATH, turns.PATH)
+
+
+def claim(host, run=remote.run, reach=remote.reach):
+    """Before the other master is looked at (look): from here on that one's own window does not begin (turns.py)."""
+    with contextlib.suppress(KiwiError, OSError):
+        run(reach(host), CLAIM % CLAIM_FOR)
+
+
+def unclaim(host, run=remote.run, reach=remote.reach):
+    """The job is done with this master, or left it alone. One that does not answer lets go of it at its next start."""
+    with contextlib.suppress(KiwiError, OSError):
+        run(reach(host), UNCLAIM)
+
+
+def look(host, run=remote.run, reach=remote.reach, wait=0):
+    """Why a master in use does not carry the network now, "" when it does: asked before the other one's turn. `wait`: seconds its
+    services get, after its apply."""
     try:
         tgt = reach(host)
-        run(tgt, "true")
+        said = run(tgt, "DOMAIN=%s\n%s" % (shlex.quote(str(host.domain or "home")), TURN_SCRIPT)).decode(errors="replace").split()
     except KiwiError:
         return "is unreachable"
-    bad = master_back(host, tgt, ("", []), run=run, wait=0)
+    if said == ["turn"]:
+        return "reboots or updates in its maintenance window"
+    bad = master_back(host, tgt, ("", []), run=run, wait=wait)
     return "is not well (%s)" % ", ".join(bad) if bad else ""
 
 
@@ -355,13 +410,17 @@ def holds(host, address, run=remote.run, reach=remote.reach):
 def order(fleet, roles, hosts, renderer, holds=holds, me=None):
     """The machines one after the other, the least important first: leaves, then the ones that answer
     for names or open disks (of a pair with a moving address the one that waits first), then standby
-    masters, the masters, and the machine this runs on (`me`, the control node) last."""
+    masters, the masters, and the machine this runs on (`me`, the control node) last. A standby master that was a master in use until
+    lately comes after its first one: this apply takes its own keys from it (masters.changing)."""
+    from . import masters as mastersmod
+
     def master(h):
         return h.role in roles and roles[h.role].node_type == "master"
     mine = [h for h in hosts if h.name == me]
     rest = [h for h in hosts if h.name != me]
     masters = [h for h in rest if master(h) and not h.standby_of]
     standbys = [h for h in rest if h.standby_of]
+    late = mastersmod.changing(fleet) if standbys and fleet is not None else []
     nodes = [h for h in rest if h not in masters and h not in standbys]
     core = [h for h in nodes if {"dns", "tang", "vip", "gateway"} & set(h.modules or [])]
     leaves = [h for h in nodes if h not in core]
@@ -373,7 +432,7 @@ def order(fleet, roles, hosts, renderer, holds=holds, me=None):
             address = str(((h.role_settings_raw or {}).get("vip") or {}).get("address") or "").split("/")[0]
             holding[h.name] = bool(holds(h, address)) if address else False
     core.sort(key=lambda h: (1 if holding.get(h.name) else 0, h.name))
-    return sorted(leaves, key=lambda h: h.name) + core + standbys + masters + mine
+    return sorted(leaves, key=lambda h: h.name) + core + [h for h in standbys if h not in late] + masters + [h for h in standbys if h in late] + mine
 
 
 def network_names(renderer):
@@ -381,10 +440,27 @@ def network_names(renderer):
     return sorted({n for _ip, n in renderer.dns_records() if n.count(".") >= 2})
 
 
+def names_through(renderer, fleet, host):
+    """The network's sites that can be asked through this master (MESH_SCRIPT): with two masters in use, without the ones that
+    are at the other one's own address: those are asked there. Here they come over the link between the masters, which may be
+    down for a reason that is no fault of this apply (its port is closed; a new seed, until the other master has it too)."""
+    from . import cli
+    every, masters = network_names(renderer), fleet.masters()
+    away = {cli.master_address(fleet, m) for m in masters if m.name != host.name} - {""}
+    if len(masters) < 2 or not away:
+        return every
+    at = {}
+    for ip, n in renderer.dns_records():
+        at.setdefault(n, set()).add(ip)
+    return [n for n in every if not at.get(n) or not at[n] <= away]
+
+
 def silent(host, tgt, every, run=remote.run):
     """The network's sites that do not answer through a master now, asked once: before its apply,
-    so that a machine that is off (lemonaide, 28 Nov 2026) does not stop the apply after it."""
-    return [b.rsplit(":", 1)[0] for b in answers(host, tgt, every, run=run, wait=0, script=MESH_SCRIPT)]
+    so that a machine that is off (lemonaide, 28 Nov 2026) does not stop the apply after it. All of them while no
+    Pi-hole runs there: nothing answers through it."""
+    bad = answers(host, tgt, every, run=run, wait=0, script=MESH_SCRIPT)
+    return list(every) if NO_DNS in bad else [b.rsplit(":", 1)[0] for b in bad]
 
 
 def answers(host, tgt, names, run=remote.run, wait=WAIT, sleep=time.sleep, clock=time.monotonic, script=None):
@@ -425,11 +501,12 @@ def unwell(host, tgt, asked, every=(), peers=("", ()), wait=WAIT, **how):
     sites (`every`), its own among them, through its Pi-hole. [] when nothing. `how`: answers' run, sleep and clock."""
     ports = ring_ports(host)
     master = "vpn-server" in (host.modules or []) and not getattr(host, "standby_of", None)
+    every = [] if host.modules and "dns" not in host.modules else list(every)      # (no Pi-hole to ask through)
     return list(dict.fromkeys(
         answers(host, tgt, asked, wait=wait, **how)
         + (answers(host, tgt, [], wait=wait, script="PORTS=%s\n%s" % (shlex.quote(" ".join(ports)), RINGS_SCRIPT), **how) if ports else [])
         + (master_back(host, tgt, peers, wait=wait, **how) if master else [])
-        + (answers(host, tgt, list(every), wait=wait, script=MESH_SCRIPT, **how) if every else [])))
+        + ([BACK_WORDS.get(b, b) for b in answers(host, tgt, every, wait=wait, script=MESH_SCRIPT, **how)] if every else [])))
 
 
 # Several machines rebooted by hand (`power NETWORK MACHINES restart`; the owner, 20 Dec 2026: "would be nice to restart multiple
@@ -540,6 +617,9 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             away.append(h.name)
             util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
             continue
+        mine = len(masters) > 1 and h.name in [m.name for m in masters]
+        if mine:
+            claim(h, run, reach)
         others = other_masters_gone(h, masters, {}, other)
         if others:
             no = "%s, and %s carries the network alone" % (", ".join("%s %s" % x for x in sorted(others.items())), h.name)
@@ -551,6 +631,8 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
         if no:
             kept.append(h.name)
             util.warn("%s: not rebooted: %s" % (h.name, no))
+            if mine:
+                unclaim(h, run, reach)
             continue
         if why:
             util.say("%s: rebooting" % h.name)
@@ -562,7 +644,7 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             continue
         # what was not well before it does not stop the ones after it
         asked, master = to_ask(renderer, roles, h)
-        every = network_names(renderer) if master else []
+        every = names_through(renderer, fleet, h) if master else []
         before = {which(b) for b in unwell(h, tgt, asked, every, wait=0, **how)}
         asked, every = [n for n in asked if n not in before], [n for n in every if n not in before]
         boot, in_use = needs_restart(h, tgt, run=run)[1], h.name in [m.name for m in masters]
@@ -577,6 +659,8 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             bad = ["it has not reported to the control node since"]
         if bad:
             raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s" % (h.name, ", ".join(bad), left))
+        if mine:
+            unclaim(h, run, reach)
         util.say("%s: back from its reboot, its services and containers well%s"
                  % (h.name, " (not well before it either, not asked: %s)" % ", ".join(sorted(before)) if before else ""))
     if away or kept:

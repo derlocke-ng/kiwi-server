@@ -15,7 +15,7 @@ import re
 import secrets as pysecrets
 import time
 
-from . import facts, modules as modmod, names as namesmod, remote, spare, unitsh, util
+from . import atrest, facts, modules as modmod, names as namesmod, remote, spare, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/agent"
@@ -70,8 +70,7 @@ SCRIPT = r'''#!/bin/bash
 d=${KIWI_AGENT_DIR:-/etc/kiwi-server/agent}
 . "$d/conf" || exit 0
 st=${KIWI_AGENT_STATE:-/var/lib/kiwi-server/agent}; mkdir -p -m 0700 "$st" 2>/dev/null
-''' + WAYS.strip("\n") + r'''
-body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
+''' + WAYS.strip("\n") + "\n" + atrest.OWN_DISKS + r'''body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
 sig() { openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1; }
 # from install media: a key of the media's own (media-key, media-id), good for this once. The control node answers it
 # with the machine's own key, sealed and signed with the media's; the media's key goes, and a second use of the same
@@ -262,10 +261,8 @@ rings() {
     f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/unlock/tree.json"
     [ -s "$f" ] || { rm -f "$eng/rings"; return 0; }
     command -v clevis >/dev/null 2>&1 || { echo "waits Clevis is not on this machine" > "$eng/rings"; return 0; }
-    devs=""         # the disk the system is on: not its data disks (the role's table names those; they follow below)
-    for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device 2>/dev/null); do
-        uuid=$(blkid -c /dev/null -o value -s UUID "$dev" 2>/dev/null)
-        [ -n "$uuid" ] && grep -qs "^[^ ]* $uuid " "$table" && continue
+    devs=""         # (its data disks are not among these: they follow below)
+    for dev in $(own_disks); do
         clevis luks list -d "$dev" 2>/dev/null | grep -q '^[0-9]*: sss ' && devs="$devs $dev"
     done
     set -- $devs
@@ -286,8 +283,8 @@ rings() {
     [ -s "$table" ] || return 0
     while read -r name uuid at way; do
         [ "$way" = tang ] || continue
-        dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null) || continue
-        clevis luks list -d "$dev" 2>/dev/null | grep -q '^[0-9]*: sss ' || continue
+        dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null </dev/null) || continue
+        clevis luks list -d "$dev" 2>/dev/null </dev/null | grep -q '^[0-9]*: sss ' || continue
         ring_bind "$dev" "$f" </dev/null || { [ "$ring_why" = busy ] || logger -t kiwi-agent "its data disk at $at keeps its Tang binding: $ring_why"; }
     done < "$table"
 }
@@ -343,12 +340,12 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             echo "$plain $secret $tries $engine_said" > "$eng/failed"
             logger -t kiwi-agent "the pieces $plain $secret did not apply: $engine_said"
             # an apply that stopped halfway: back to the folder it ran before, which is still here (its whole
-            # role, when the ones that failed brought another)
+            # role, when the ones that failed brought another). What was held for the update window stays held on the way back
             if [ "$applied" = 1 ] && [ -n "$prev" ] && [ -f "$eng/$prev/stack.sh" ]; then
                 if whole "$new.new" "$prev" && [ -f "$eng/$prev/role.sh" ]; then
-                    ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    KS_HOLD_RESTARTS=$hold ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
                 elif [ -x "$stack" ]; then
-                    "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    KS_HOLD_RESTARTS=$hold "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
                 fi
             fi
             rm -rf "$new.new"
@@ -404,7 +401,11 @@ near_take() {
             if [ -e "$z/peers" ]; then rm -f "$z/peers"; logger -t kiwi-agent "no neighbour at its site any more"; fi
             return 0
         fi
-        [ -s "$z/peers" ] && [ "$(sha256sum < "$z/peers" | cut -d' ' -f1)" = "$sum" ] && return 0       # it has them
+        if [ -s "$z/peers" ] && [ "$(sha256sum < "$z/peers" | cut -d' ' -f1)" = "$sum" ]; then     # it has them. (the file's
+            # time says when they were last named: the mesh app drops the PCs in it after an hour without that)
+            [ -z "$(find "$z/peers" -mmin +10 2>/dev/null)" ] || touch "$z/peers"
+            return 0
+        fi
         mkdir -p "$eng" "$z" 2>/dev/null; chmod 0700 "$eng" "$z" 2>/dev/null
         if ! (umask 077; fetch near "$sum" "$z/peers.new"); then
             rm -f "$z"/peers.new*
@@ -787,12 +788,13 @@ if [ "$out" = 200 ] && [ "$URL" != "$before" ]; then printf '%s\n' "$URL" > "$st
 if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
     logins_taken
+    near_take "$resp"   # the machines and PCs at its site, for the mesh app's direct connections. First: one that lost its
+    #                     rights is out now, not after an order or an apply that takes minutes
     orders "$resp"
     engine_ran=""
     zone_take "$resp"   # a master or a site's gateway: the network's names
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     zone_view           # and its view of them, as its pieces say
-    near_take "$resp"   # the machines at its site, for the mesh app's direct connections
     opener_take "$resp" # a machine whose disk the control node opens at boot: it is there for it
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
     (ssh_cert) || true  # its SSH host certificate, as its pieces bring it

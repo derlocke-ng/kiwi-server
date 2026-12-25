@@ -45,7 +45,12 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(jobsummary.shown(KIWI2, "errors"), KIWI2[-1:])
         self.assertEqual(len(jobsummary.shown(KIWI2, "all")), 4)
         self.assertIn(KIWI2[1], jobsummary.shown(KIWI2, "changes"))
-
+        # what a machine that is well says is no error, whatever words it takes (22 Dec 2026)
+        well = [":: lime: its 2 services answer, no container reports unhealthy; the network's 9 services answer through it",
+                ":: annas-phone is unenrolled: its reports are refused from now on"]
+        bad = ["error: lime is applied, and 1 container reports unhealthy: kn-vault. Stopped here. Not touched: none",
+               ":: lime: its 2 services answer, no container reports unhealthy, and its backup failed"]
+        self.assertEqual(jobsummary.shown(well + bad, "errors"), bad)
 
     def test_a_machine_that_sleeps_is_skipped_and_says_so(self):
         """13 Dec 2026: off as it should be (its sleep window, on demand) is no failure of an update."""

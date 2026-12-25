@@ -454,7 +454,7 @@ class TestNetwork(Net):
             os.chmod(os.path.join(bin_, name), 0o755)
         node = os.path.join(self.tmp, "disk")
         _key, public = storemod.keygen(False)
-        write(os.path.join(node, "secrets.recipients"), "# store: 0123456789abcdef\n# control (the control page's password)\n%s\n" % public)
+        write(os.path.join(node, "secrets.recipients"), "# store: 0123456789abcdef\n# control (the network password)\n%s\n" % public)
         for name in ("secrets.age", "fleet.yaml.age", "control/salt"):
             write(os.path.join(node, name), "x")
         spare.stage(node, work)
@@ -562,7 +562,7 @@ class TestPage(unittest.TestCase):
 
     def received(self, at=4990, digest=None, mark=""):
         files = {n: b"x" for n in spare.NEEDED}
-        files["secrets.recipients"] = b"# control (the control page's password)\nage1x\n"
+        files["secrets.recipients"] = b"# control (the network password)\nage1x\n"
         files["SUMS"] = spare._sums(files)
         import hashlib
         d = hashlib.sha256(files["SUMS"]).hexdigest()

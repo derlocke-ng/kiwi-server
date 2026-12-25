@@ -11,6 +11,7 @@ today is in the [documentation](../README.md).
 | [Linked networks](federation.md) | two networks sharing services |
 | [Two masters, both in use](two-masters.md) | two masters, each with its own exit, one VPN address on both; the network stays up when one is down. Built (2.336.0), tried in the lab |
 | [One address per machine](one-address.md) | every machine and device has one VPN address, on both masters and directly at a site; `NAME-boot` while a machine waits for its LUKS password. Built, proven in network namespaces |
+| [A PC at home](pc-at-home.md) | the PC's VPN stays up; at home the site's node is its other end instead of the masters (proposal) |
 | [The phone's VPN in Kiwi](phone-vpn.md) | Kiwi, the Android app, switches the VPN by network, takes what goes through it from the page, moves the Internet to the other master |
 | [GDPR, GoBD and security rules](compliance.md) | what companies and public bodies need, what is there, what to build (proposal) |
 | [LAN groups and VLANs](lans.md) | a subnet or VLAN at a site given what it may reach |
@@ -30,6 +31,7 @@ today is in the [documentation](../README.md).
 | [A network without a master](no-master.md) | one machine at home first, a master later |
 | [Data disks](disks.md) | data disks picked from what a machine reports, no RAID, the apps' data on them. Decided; a machine shows its disks since 2.344.0, the rest not built |
 | [Controllers](controllers.md) | several controllers managing one network: join, sync, rotation |
+| [The synced folder is signed](signed-folder.md) | a network without a control node: what a controller takes from the synced folder, and who signed it. Built |
 | [Local first](local-first.md) | the LAN cache, network installs |
 | [A spare control node](control-twice.md) | a second machine with the control node's data, which a person makes the control node when the first one is lost. Built |
 | [A standby master](standby.md) | the same master on a second machine, which takes over when the first is gone |
@@ -38,12 +40,13 @@ today is in the [documentation](../README.md).
 | [Disk unlock](unlock.md) | network unlock (NBDE) and the other ways a disk unlocks at boot, Tang servers and openers, one picture for the page and the apps |
 | [A security key opens the secret store](security-key.md) | a FIDO2 security key beside the network password (proposal) |
 | [Unlock from Kiwi](unlock-kit.md) | the unlock kit: how a phone sends a waiting machine its LUKS password when the control node is the one that waits |
+| [Ways in](ways-in.md) | every key and password a person may need, what it opens, and trying the recovery key before the day it is needed |
 | [The control page, Kiwi Server and Kiwi as server management](ui.md) | the Machines table by site, a machine's story and states, one name per thing, speed, Kiwi Server on the shared kit |
 | [Many machines, and apps that move](scale.md) | why not Ansible or one cluster, what 2.259 built, machines that report in, names by service, moving an app, warm standby and failover, site controllers |
 | [Jobs on the control node: a queue](jobs.md) | jobs wait in an order with a priority and holds, what a restart of the control node does with them, Preview's own place. Decided, built in steps |
 | [One truth, permissions and policy](authority.md) | what was wrong with how kiwi-server decided things by itself, and the rebuild: one writer of the network data, permissions that run out (unused since 2.294.0), one policy table per app, a diagnosis before a decision; no app with data moves by itself |
 | [The basics twice](basics-twice.md) | DNS, DHCP and the default gateway on two machines of a site, with a virtual IP. Built (2.296.0, 2.301.0) |
-| [The network back from a copy a machine keeps](restore-from-a-machine.md) | the control node is lost: a new machine fetches the network backup itself, with an address, the recovery key and the control page's password |
+| [The network back from a copy a machine keeps](restore-from-a-machine.md) | the control node is lost: a new machine fetches the network backup itself, with an address, the recovery key and the network password |
 | [A runbook](runbook.md) | admins decide beforehand what happens in which case; each machine agent acts on its own cases. Built: the lines checked and shown, an app that is down acted on by the machine |
 | [Services for the public](public-services.md) | accounts, sign-up, landing page, status |
 | [Two accounts apps](two-accounts.md) | staff on the VPN only, strangers in a second app of their own. Decided, being built |

@@ -63,11 +63,19 @@ def names_lines(bundle):
     return [x for x in (names_view_line(bundle), names_ask_line(bundle)) if x]
 
 
+def seed_lines(host):
+    """KS_SEED_FROM for a machine that had a seed which only it knew of (seedline.take): the ones before this one, and that one.
+    After kiwi-modules' line, whose place it takes. None for every other machine."""
+    from . import seedline
+    had = seedline.had(host.secrets, host.hostname) if host.secrets.has_seed() else []
+    return [_bash_var("KS_SEED_FROM", " ".join(dict.fromkeys(host.secrets.seed_from().split() + had)))] if had else []
+
+
 def stack_manifest(host, profile, version, bundle):
-    """kiwi-modules' stack.sh (`kiwi-stack apply DIR`), with how its Pi-hole answers the network's names and whom its
-    machine asks for them (names_lines)."""
+    """kiwi-modules' stack.sh (`kiwi-stack apply DIR`), with how its Pi-hole answers the network's names, whom its
+    machine asks for them (names_lines), and a seed only this machine had (seed_lines)."""
     text = _manifest.stack_manifest(host, profile, version, bundle)
-    return text + "".join(x + "\n" for x in names_lines(bundle))
+    return text + "".join(x + "\n" for x in names_lines(bundle) + seed_lines(host))
 
 
 def resolve_settings(role, host, modset=None):
@@ -78,8 +86,10 @@ def resolve_settings(role, host, modset=None):
     try:
         out = _resolver.resolve_settings(role, host, modset)
     except KiwiError as e:
-        if re.search(r"(vpn-client\.wireguard_config|mesh\.config_a): file not found", str(e)):      # (its master issues it: the first set-up)
-            raise util.NamedError(util.NOT_INSTALLED, str(e), "%s is not installed yet" % host.name)
+        no = re.search(r"(vpn-client\.wireguard_config|mesh\.config_[ab]): file not found", str(e))
+        if no:      # (its master issues it: the first set-up; or it runs, and the network has a second master since)
+            raise util.NamedError(util.NOT_INSTALLED, str(e), "%s has no address on the second master yet: Give addresses on that master comes first" % host.name
+                                  if no[1] == "mesh.config_b" else "%s is not installed yet" % host.name)
         raise
     privacy.fill(host)
     return out
@@ -145,6 +155,17 @@ def stack_cli(path=None):
     return util.read_text(p)
 
 
+WHOSE = "/var/lib/kiwi-server/whose"        # which machine of which network this is (Fleet.machine_mark)
+
+
+def whose_lines(host):
+    """The machine's own mark, written by every apply before anything else changes: what cannot be taken back asks for it
+    first (wipe.py: an address or a name can lead to another network's machine). No setting: not in the data print."""
+    mark = host.secrets.machine_mark(host)
+    return ["# ---- which machine of which network this is ------------------------------",
+            "ks_whose() {"] + (["    printf '%%s\\n' %s | ks_write \"$KS_STATE_DIR/whose\" 0600" % _q(mark)] if mark else ["    :"]) + ["}", ""]
+
+
 # On the machine: each data disk opened and mounted, and how each is. The role writes it (mount_lines) and its unit starts
 # it at boot, after the network: a disk bound to Tang servers opens when they answer, so it asks again. No key is in it.
 DATA_OPENER_SH = r"""#!/bin/sh
@@ -154,21 +175,10 @@ DATA_OPENER_SH = r"""#!/bin/sh
 # tang-file (to be bound to its Tang servers: a key file opens it until the control node has done that).
 # A disk bound to Tang servers opens when they answer: this asks every 10 s for 5 minutes, then its unit starts it again
 # each minute. --once: one look, nothing waited for.
-# While a disk is not mounted its place is an empty folder that nothing can be written into (the role, ks_place), so an
-# app whose folder is on the disk does not start. When the disk is mounted after the apps were started,
-# they are started again: what of them does not run starts, and nothing else (kiwi-stack up).
+# While a disk is not mounted its place is an empty folder that nothing can be written into (the role, ks_place). The apps
+# whose folders are on it wait for it, and start when it is mounted: kiwi-stack looks for the disks /etc/fstab names.
 table=${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}; keys=${KIWI_DATA_KEYS:-/etc/kiwi-server/disks}
 run=${KIWI_DATA_RUN:-/run/kiwi-server}
-stack=${KIWI_STACK_BIN:-/usr/local/bin/kiwi-stack}; came=
-apps() {        # after a disk was mounted: the apps that wait for it
-    [ -n "$came" ] && [ -x "$stack" ] || return 0
-    came=; n_=0
-    while [ "$(systemctl show -p ActiveState --value kiwi-stack.service 2>/dev/null)" = activating ] && [ "$n_" -lt 300 ]; do n_=$((n_ + 1)); sleep 2; done
-    case $(systemctl show -p ActiveState --value kiwi-stack.service 2>/dev/null) in
-        active) "$stack" up >/dev/null 2>&1 || echo "kiwi-server: not every app started after a data disk came: kiwi-stack status" ;;
-        failed) systemctl reset-failed kiwi-stack.service; systemctl start --no-block kiwi-stack.service ;;
-    esac            # (inactive: it starts later by itself, with the disk there)
-}
 look() {
     left=0; out=
     while read -r name uuid at way; do
@@ -187,8 +197,8 @@ look() {
             fi
         fi
         if [ "$state" = ok ] && ! findmnt -rn "$at" >/dev/null 2>&1; then
-            if mount "$at" >/dev/null 2>&1; then came=1
-            elif ! mount "$at" >/dev/null 2>&1 && ! findmnt -rn "$at" >/dev/null 2>&1; then
+            # (twice: systemd mounts it too in the moment its volume is there)
+            if ! mount "$at" >/dev/null 2>&1 && ! mount "$at" >/dev/null 2>&1 && ! findmnt -rn "$at" >/dev/null 2>&1; then
                 if [ "$uuid" = - ]; then state=missing; else state=unmounted; fi
             fi
         fi
@@ -200,15 +210,13 @@ look() {
     return $left
 }
 [ -s "$table" ] || { rm -f "$run/data-disks"; exit 0; }
-if [ "${1:-}" = --once ]; then look; apps; exit 0; fi
+if [ "${1:-}" = --once ]; then look; exit 0; fi
 n=0
 until look; do
-    apps
     n=$((n + 1))
     [ "$n" -lt 30 ] || { echo "kiwi-server: a data disk is not there or does not open: $(grep -v ' ok ' "$run/data-disks" | tr '\n' ';')"; exit 1; }
     sleep 10
 done
-apps
 exit 0
 """
 DATA_OPENER_UNIT = """[Unit]
@@ -384,7 +392,8 @@ def mount_lines(mounts, ways=None):
            "                ks_mkfs \"$fmt\" \"$real\" \"$half\"",
            "            fi",
            "        fi",
-           "        # (the apps start after it: one whose folder is on it does not start while the place is empty)",
+           "        # (never noauto: kiwi-stack and the backup look for the disks this file names, and take one that is noauto for none:",
+           "        # an app would start on the empty folder, and the backup would keep that)",
            "        src=$dev opts=nofail,x-systemd.device-timeout=30s,x-systemd.before=kiwi-stack.service",
            "        if [[ $fs == crypto_LUKS ]]; then",
            "            [[ $way != - ]] || ks_die \"the data disk $dev is encrypted, and this machine keeps no key for it (its system disk is not encrypted, or its entry says plain)\"",
@@ -415,9 +424,7 @@ def mount_lines(mounts, ways=None):
            "            src=/dev/mapper/$name",
            "            if [[ $way == file ]]; then     # opened at every start by its key file on the system disk",
            "                echo \"$name UUID=$uuid $kf luks,nofail\" >> $etc/crypttab.kiwi-new",
-           "            else                            # after the network is up, by its Tang servers (" + os.path.basename(luks.DATA_OPENER) + ")",
-           "                opts=noauto,nofail",
-           "            fi",
+           "            fi                              # (else after the network is up, by its Tang servers: " + os.path.basename(luks.DATA_OPENER) + ")",
            "        else",
            "            rm -f \"$kf\"",
            "            way=plain",
@@ -591,7 +598,7 @@ def window_file_lines(host):
     Then how its OS updates are installed (targets.os_updates): KS_WINDOW_UPDATES, and KS_WINDOW_APT[path]=$'its text'.
     Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone, or updates
     switched on or off, runs these small steps, not the whole role."""
-    from . import windows
+    from . import turns, windows
     from .targets import os_updates, window_files
     files = window_files(host)
     if (getattr(host, "role_settings", None) or {}).get("weekly_update"):
@@ -599,6 +606,8 @@ def window_file_lines(host):
         # made where that timer is; one that changes nothing only where a drop-in is there already
         text, make = windows.images_dropin(host)
         files = files + [(windows.IMAGES_DROPIN, text, 0o644, "kiwi-stack-update.timer", windows.IMAGES_TIMER if make else "")]
+    if host.role == "master":           # two masters in use, one after the other (turns.py): nothing, where they are not there
+        files = files + turns.files(host)
     out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=() KS_WINDOW_APT=()",
            "KS_WINDOW_ORDER=(%s)" % " ".join(_q(path) for path, *_rest in files)]
     for path, text, mode, unit, beside in files:
@@ -1088,7 +1097,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
             # (one image by two names would be two in the list, and one after `same`)
             data.append(_bash_var("KS_STACK_IMAGES", sorted({same(str(i)) for i in getattr(bundle, "images", [])}))
                         if line.startswith("KS_STACK_IMAGES=") else same(line))
-        for line in names_lines(bundle):
+        for line in names_lines(bundle) + seed_lines(host):
             lines.append(line)
             data.append(line)
     if bundle is not None and not folder:
@@ -1112,6 +1121,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
               '. "$KS_BUNDLE_DIR/%s"' % FOLDER_LIB if folder else lib_text.rstrip("\n"), "",
               "# ---- role: %s (roles/%s/apply.sh) --------------------------------" % (role.name, role.name),
               body.rstrip("\n"), ""]
+    lines += whose_lines(host)
     lines += watchdog_lines()
     lines += journal_lines()
     lines += motd_lines()
@@ -1129,7 +1139,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     from . import rings as ringsmod
     tangs = ringsmod.role_lines(host) if bundle is not None else []
     lines += tangs
-    lines += ["ks_role_apply() {", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_mounts"] + (
+    lines += ["ks_role_apply() {", "    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_mounts"] + (
         ["    ks_tang_stopped"] if tangs else []) + [
         "    ks_role_apply_role", "}", ""]
     lines += [

@@ -78,7 +78,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - wg show | grep -q interface
+      - wg show wg0 | grep -q interface
       interval: 60s
       timeout: 10s
       retries: 3

@@ -1,10 +1,17 @@
+{% set up = master_ips if node_type != 'master' else [] %}
+{% if not up %}
+# kiwi-server: behind Pi-hole on {{ hostname }}, a master without a VPN client. The names of the Internet go to the
+# resolvers of its setting fallback_dns over TLS ({{ fallback_tls_name }}): its hosting provider does not read them. Never in
+# plain text: where port 853 is blocked, empty the setting fallback_tls_name.
+{% else %}
 # kiwi-server: in front of Pi-hole on {{ hostname }}. The names of the Internet go to the masters'
 # Pi-holes in order ({{ master_ips | join(', ') }}) while one answers; while none does (the tunnels or the
 # masters down), to the fallbacks, {{ 'over TLS (' ~ fallback_tls_name ~ ')' if fallback_tls_name else 'in plain text' }}. A master that stops answering is seen at the
 # first question that gets no answer within two seconds; then it is asked again every second until it answers.
+{% endif %}
 .:5335 {
     bind 127.0.0.1
-    forward . {{ master_ips | join(' ') }}{% for f in (fallback_dns | string).split(';') if f.strip() %} {{ 'tls://' if fallback_tls_name else '' }}{{ f.strip() | replace('#', ':') }}{% endfor %} {
+    forward .{% for m in up %} {{ m }}{% endfor %}{% for f in (fallback_dns | string).split(';') if f.strip() %} {{ 'tls://' if fallback_tls_name else '' }}{{ f.strip() | replace('#', ':') }}{% endfor %} {
 {% if fallback_tls_name %}
         tls_servername {{ fallback_tls_name }}
 {% endif %}

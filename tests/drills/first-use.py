@@ -507,7 +507,7 @@ def other():
 
 
 def back(code):
-    """Restore network… on the new machine's page, as a browser sends it: an address, the recovery key, the page's password."""
+    """Restore network… on the new machine's page, as a browser sends it: an address, the recovery key, the network password."""
     import urllib.parse
     ctx = ssl.create_default_context()
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE

@@ -1828,7 +1828,7 @@ ks_port_taken() { # PATH: that configuration
     local port; port=$(sed -n 's/.*bind() to [^ ]*:\([0-9]*\) failed.*/\1/p' <<<"$KS_PROXY_SAID")
     [[ -n $port ]] && ! grep -Eq "^[^#]*listen +([^;]*:)?${port}[ ;]" "$1"
 }
-ks_proxy_restart() { if [[ ${KS_STACK_RUNTIME:-} == docker ]]; then docker restart "$1" >/dev/null; else systemctl restart "$1.service"; fi; }
+ks_proxy_restart() { if [[ ${KS_STACK_RUNTIME:-} == docker ]]; then ks_docker_restart "$1"; else systemctl restart "$1.service"; fi; }
 
 # The proxies of ks_stack_reload_due take their new certificates and their new configuration: nginx checks them and
 # reloads (its workers finish their connections; nothing restarts, whatever else of it waits for the update
@@ -2247,6 +2247,7 @@ ks_stack_preflight() {
 # KIWI_NO_BACKUP_FOR="APP...": these without a backup, this once (a person said so); KIWI_UPDATE_NO_BACKUP=1: none at all.
 # What the backup holds is asked of the script on the machine: SERVICES[app]="its containers".
 KS_WAITS=()             # "APP|WHY": the apps that wait for a backup of theirs that works
+KS_WAITS_DISK=" "       # those of them whose data's disk is not mounted: they are down, and that fails no apply
 KS_KEPT=()              # their containers
 KS_KEPT_DUE=()          # those of them an earlier apply left to restart: due again once the app goes on
 KS_ASKED=()             # images whose newer copy was asked for before the files (ks_stack_pull leaves them)
@@ -2340,6 +2341,9 @@ ks_stack_backup_first() { # [RUNTIME DIR]: what the stack moves away from (nothi
                    "the container runtime, the stack's folder or its network change with it, or an earlier apply broke off half way." \
                    "The stack was not touched: every service runs as before. Repair the backup and apply again, or without one, this once: KIWI_NO_BACKUP_FOR=$app"
         fi
+        if grep -q '^backup: .*: the disk of .* is not mounted' "$out"; then
+            KS_WAITS_DISK+="$app " why=$(sed -n 's/^backup: [^:]*: \(the disk of .* is not mounted\).*/\1/p' "$out" | head -n 1 | tr -d '|')
+        fi
         KS_WAITS+=("$app|${why:-it gave no reason}")
         # (its restart is due since an earlier apply: `kiwi-stack held` still makes a backup before it)
         for svc in ${of[$app]}; do if [[ " ${KS_KEPT_DUE[*]} " == *" $svc "* ]]; then echo "$app ${of[$app]}" >> "$note"; break; fi; done
@@ -2356,13 +2360,14 @@ ks_waits_noted() { # KS_WAITING: since when an app waits stays as it was
         echo "${w%%|*} ${since:-$(date -u +%FT%TZ)} ${w#*|}"
     done > "$KS_WAITING.tmp" && ks_replace "$KS_WAITING.tmp" "$KS_WAITING"
 }
-ks_waits_said() {
+ks_waits_said() { # [WORDS BEFORE]
     local w said=''
-    for w in "${KS_WAITS[@]}"; do said+="${said:+; }${w%%|*} waits for its backup and stays on the version it runs (${w#*|})"; done
-    [[ -z $said ]] || echo "$said. Without a backup, this once: KIWI_NO_BACKUP_FOR=APP"
+    for w in "${KS_WAITS[@]}"; do [[ $KS_WAITS_DISK == *" ${w%%|*} "* ]] || said+="${said:+; }${w%%|*} waits for its backup and stays on the version it runs (${w#*|})"; done
+    [[ -z $said ]] || echo "${1:-}$said. Without a backup, this once: KIWI_NO_BACKUP_FOR=APP"
 }
 ks_stack_waits() { # the end of an apply that left an app on its version (one that found more wrong names it with that)
-    (( ! ${#KS_WAITS[@]} )) || ks_not_up "$(ks_waits_said)"
+    local said; said=$(ks_waits_said)
+    [[ -z $said ]] || ks_not_up "$said"
 }
 
 # KS_STACK_APPS says what of the bundle is each app's: "APP|its containers|its files|its host units"; stack.env keeps the last
@@ -2480,10 +2485,11 @@ ks_backup_keep() { # APP OLD
 }
 
 ks_stack_folders() { # DIR USER   — the stack's folders in DIR: the rendered files' are root's, the data's are USER's
-    local dd=$1 u=$2 d
+    local dd=$1 u=$2 d rc
     for d in "${KS_STACK_DIRS[@]}"; do
         if [[ $d == /* ]]; then
-            [[ -d $d ]] || install -d -m 0755 -o "$u" -g "$u" "$d"
+            rc=0; timeout -k 1 10 test -d "$d" || rc=$?       # (on a server that does not answer, a look at it waits for ever)
+            (( rc != 1 )) || install -d -m 0755 -o "$u" -g "$u" "$d"
         elif [[ -d $dd/$d ]]; then
             if ks_stack_dir_is_data "$d"; then
                 # its container may own it as another user (Tang's runs as 999): only a directory
@@ -2507,6 +2513,24 @@ ks_seed_before() { # ID   — is it a seed the fleet had before this one, as it 
     [[ -n ${1:-} && " ${KS_SEED_FROM:-} " == *" $1 "* ]]
 }
 
+ks_seed_ours() { # [WHAT IS SAID FIRST]   — are the secrets of this role those of the stack that runs here, or newer ones of it?
+    # Before the first step that changes anything (ks_main, ks_stack_standalone: the data disks' keys derive from the seed
+    # too), and again before the stack's files. The fleet replaced its seed and says so, by the seeds before this one that a
+    # machine may still have (one that was off or skipped in two rotations has not the last of them): what changed with it
+    # are secrets the containers read at every start (the fleet keeps the others as they were), and the containers that read
+    # them restart later on
+    local had
+    had=$(sed -n 's/^STACK_SEED_ID=//p' "$KS_STACK_ENV" 2>/dev/null) || true
+    [[ -n $had && -n ${KS_SEED_ID:-} && $had != "$KS_SEED_ID" ]] || return 0
+    ks_seed_before "$had" && return 0
+    ks_die "the service secrets of this machine are of another seed ($had) than this network's ($KS_SEED_ID): its databases" \
+           "and its data disks do not take the ones that came with this apply.${1:+ $1}" \
+           "The network's secrets/seed was lost: restore that file from the network backup." \
+           "The whole network was restored from an older backup: rotate its service secrets (kiwi-server rotate NETWORK seed)," \
+           "which brings every machine onto one set. To start over with new secrets on an empty stack, remove $KS_STACK_ENV and" \
+           "the data directories first"
+}
+
 ks_stack_unpack() {
     # Everything the generator rendered (compose file, module configs, gw.sh)
     # is root's: root runs the stack and the host units execute some of these
@@ -2514,21 +2538,18 @@ ks_stack_unpack() {
     # user, whose uid the containers that drop privileges (PUID, sftp) use.
     # An absolute directory that already exists (a mounted data disk) is left
     # exactly as it is.
-    local dd=$KS_STACK_DIR u=$KS_STACK_USER d entry rel mode unit old_rt='' old_dir='' old_services='' svc keep moved=0
+    local dd=$KS_STACK_DIR u=$KS_STACK_USER d entry rel mode unit old_rt='' old_dir='' old_services='' svc keep moved=0 gone
+    # the disk the stack's own folder lies on, when it is not mounted: what is written there now is hidden once it is, and the
+    # machine says it has what it has not. This release's own look at the disks, the installed one may be older
+    if gone=$(ks_content kiwi-stack | bash -s -- mounted --above "$dd" 2>&1) || [[ $gone != *" is not mounted" ]]; then :; else
+        ks_die "${gone#kiwi-stack: }, and the stack lies on it ($dd): nothing of the stack was changed. Mount the disk and apply again"
+    fi
     if [[ -f $KS_STACK_ENV ]]; then
         local old_seed
         old_seed=$(sed -n 's/^STACK_SEED_ID=//p' "$KS_STACK_ENV")
-        if [[ -n $old_seed && -n ${KS_SEED_ID:-} && $old_seed != "$KS_SEED_ID" ]] && ks_seed_before "$old_seed"; then
-            # the fleet replaced its seed and says so, by the seeds before this one that a machine may still have
-            # (one that was off or skipped in two rotations has not the last of them): what changed with it are secrets the
-            # containers read at every start (the fleet keeps the others as they were), and
-            # the containers that read them restart below
-            ks_say "the fleet's seed was replaced ($old_seed -> $KS_SEED_ID): the secrets that follow it change now"
-        elif [[ -n $old_seed && -n ${KS_SEED_ID:-} && $old_seed != "$KS_SEED_ID" ]]; then
-            ks_die "the fleet's seed changed ($old_seed -> $KS_SEED_ID): the generated secrets differ from the ones the" \
-                   "running databases were set up with. Restore secrets/seed from the fleet backup; to start over with" \
-                   "new secrets on an empty stack, remove $KS_STACK_ENV and the data directories first"
-        fi
+        ks_seed_ours
+        [[ -z $old_seed || -z ${KS_SEED_ID:-} || $old_seed == "$KS_SEED_ID" ]] \
+            || ks_say "the fleet's seed was replaced ($old_seed -> $KS_SEED_ID): the secrets that follow it change now"
         old_rt=$(sed -n 's/^STACK_RUNTIME=//p' "$KS_STACK_ENV")
         old_dir=$(sed -n 's/^STACK_DIR=//p' "$KS_STACK_ENV")
         old_services=$(sed -n 's/^STACK_SERVICES="\(.*\)"$/\1/p' "$KS_STACK_ENV")
@@ -3051,10 +3072,12 @@ ks_stack_verify() { # RESTARTED...   — the containers this apply restarted; "a
     return 0
 }
 # The host units a part cannot do without (`Needed=yes` in their [X-Kiwi] section, which systemd passes over) and that did
-# not start: what they do is missing, or as it was before this apply
+# not start: what they do is missing, or as it was before this apply. While restarts are held, only those that come before the
+# containers were started: a new one of the others waits for the window with them (ks_stack_units_after)
 ks_units_missing() {
     local unit dir=$KS_SYSTEMD_DIR
     for unit in "${KS_STACK_UNITS[@]}"; do
+        if (( ${KS_HELD:-0} )) && ! ks_unit_before "$unit"; then continue; fi
         if grep -qsx 'Needed=yes' "$dir/$unit" && ! ks_unit_fine "$unit"; then printf '%s ' "$unit"; fi
     done
     return 0
@@ -3063,9 +3086,11 @@ ks_stack_verified() {
     local units; units=$(ks_units_missing)
     if [[ -n $units ]]; then
         (( ! KS_VERIFY_FAILED )) || ks_warn "the stack is not up either: the containers named above are not running, or not healthy (kiwi-stack logs <name>)"
-        ks_not_up "did not start: ${units% }. The rest of this apply is done. Why: journalctl -u ${units%% *}"
+        local u why=${units%% *}
+        for u in $units; do if systemctl is-failed -q "$u" 2>/dev/null; then why=$u; break; fi; done      # (another one may only have waited for it)
+        ks_not_up "did not start: ${units% }. The rest of this apply is done. Why: journalctl -u $why"
     fi
-    (( ! KS_VERIFY_FAILED )) || ks_not_up "the stack is not up: the containers named above are not running, or not healthy after what this apply did (kiwi-stack logs <name>)${KS_WAITS[0]:+. And $(ks_waits_said)}"
+    (( ! KS_VERIFY_FAILED )) || ks_not_up "the stack is not up: the containers named above are not running, or not healthy after what this apply did (kiwi-stack logs <name>)$(ks_waits_said ". And ")"
     [[ -z ${KS_PROXY_REFUSED:-} ]] || ks_not_up "$KS_PROXY_REFUSED refused its new configuration (its own words above): it goes on with the one it had, and new or changed names do not answer yet"
 }
 
@@ -3628,7 +3653,7 @@ ks_stack_apply() {
     # (for an update that made its backup while this ran: kiwi-stack update)
     mkdir -p "${KS_APPLIED%/*}" && touch "$KS_APPLIED"
     if [[ -n ${KS_PULL_MISSING[*]:-} ]]; then
-        ks_not_up "cannot pull ${KS_PULL_MISSING[*]}, and this machine has no copy: the rest of the stack runs, what needs it waits for the next apply — is the registry reachable from this host?${KS_WAITS[0]:+ And $(ks_waits_said)}"
+        ks_not_up "cannot pull ${KS_PULL_MISSING[*]}, and this machine has no copy: the rest of the stack runs, what needs it waits for the next apply — is the registry reachable from this host?$(ks_waits_said " And ")"
     fi
     ks_stack_verified
     ks_stack_old_images; ks_took ks_stack_old_images
@@ -3658,6 +3683,16 @@ ks_docker_newer_image() { # SERVICE: does the name of its image stand for anothe
     read -r has want < <(docker inspect -f '{{.Image}} {{.Config.Image}}' "$1" 2>/dev/null) || return 1
     want=$(docker image inspect -f '{{.Id}}' "$want" 2>/dev/null) || return 1
     [[ $want != "$has" ]]
+}
+ks_docker_restart() { # SERVICE: docker's restart starts one that is stopped, too: not one whose app a restore has taken down (backup.sh,
+    # take_down) since it was looked at. One at a time with that (kiwi-stack, in_turn)
+    local f=${KS_STARTS_LOCK:-/run/kiwi-stack/starts.lock} rc=0
+    mkdir -p "${f%/*}"
+    {
+        flock -w "${KS_STARTS_WAIT:-900}" 7 || return 1
+        grep -qsxF -- "$1" "$KS_STACK_DIR"/kiwi/backup/not-back/* || docker restart "$1" >/dev/null 7>&- || rc=1
+    } 7>"$f"
+    return "$rc"
 }
 ks_docker_up() { # 0: only what changed, KS_TOUCHED names it; 1: the whole stack has to start
     local s id net run due=() first=() then=() gone=" " failed=0 left=''
@@ -3689,7 +3724,7 @@ ks_docker_up() { # 0: only what changed, KS_TOUCHED names it; 1: the whole stack
         [[ $run == true && $net == container:* && $gone == *" ${net#container:} "* && " ${then[*]} " != *" $s "* ]] && then+=("$s")
     done
     for s in "${first[@]}" "${then[@]}"; do
-        docker restart "$s" >/dev/null || { ks_warn "$s did not restart — kiwi-stack logs $s"; failed=1; }
+        ks_docker_restart "$s" || { ks_warn "$s did not restart — kiwi-stack logs $s"; failed=1; }
         [[ " ${KS_TOUCHED[*]} " == *" $s "* ]] || KS_TOUCHED+=("$s")
     done
     # a part that runs by its permission is in a profile no `up` starts: named here, made anew by ks_stack_leased
@@ -3786,6 +3821,7 @@ ks_stack_standalone() { # DIR   — `kiwi-stack apply DIR`: a bundle without a r
     ks_log_open
     exec > >(tee -a "$KS_LOG") 2>&1
     ks_say "kiwi-stack $KS_VERSION — stack ${KS_STACK_MODULES[*]} on $KS_HOSTNAME from $KS_BUNDLE_DIR ($KS_OS)"
+    ks_seed_ours "Nothing changed here."
     trap 'ks_fail $? $LINENO "$BASH_COMMAND"' ERR
     set -E
     ks_trust_ca
@@ -3859,6 +3895,7 @@ ks_main() {
         ks_say "already applied on $(cat "$KS_MARKER") — run with --force to apply again"
         exit 0
     fi
+    ks_seed_ours "Nothing changed here."
     # a failed step names itself and leaves role.failed; a success removes it
     trap 'ks_fail $? $LINENO "$BASH_COMMAND"' ERR
     set -E

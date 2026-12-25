@@ -5,7 +5,7 @@ What protects your network, what you have to do yourself, and where the limits a
 ## What you keep safe
 
 - **The recovery key**, on paper. With a network backup it opens everything. Nobody can give you another one.
-- **The control page's password.** Make it long: at least 12 characters.
+- **The network password.** Make it long: at least 12 characters.
 - **Install media.** A machine's USB stick or ISO file holds that machine's passwords, and starting from it erases a disk. Label it, and
   delete it when the machine is installed.
 
@@ -87,6 +87,9 @@ If a phone, a computer or a machine is lost or stolen, remove it first and then 
 
 If you told somebody a machine's or a desktop's LUKS password, so that they could type it at the machine, give it a new one afterwards:
 its ⋮ menu, **New LUKS password…**. It goes on running.
+
+A machine's LUKS password can be one of your own, 12 characters or more: type it there. Leave the fields empty and one is generated. For a
+machine that is not installed yet the entry is **LUKS password…**, and its first apply puts yours on the disk.
 
 ## If you run it for a company
 

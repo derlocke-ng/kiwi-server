@@ -280,7 +280,8 @@ def load_body(model, quant, context, cache=CACHE, images=False, chat_cache_mb=CH
 def load(fleet, host, model, quant, context, cache=CACHE, images=False, chat_cache_mb=CHAT_CACHE_MB):
     """Studio loads this model (and drops the one it had). Returns the context it got."""
     d = _json(fleet, host, "/v1/load", load_body(model, quant, context, cache, images, chat_cache_mb), timeout=1800)
-    if d.get("status") != "loaded":
+    if d.get("status") != "loaded" and status(fleet, host)["model"] != model:
+        # (it answers otherwise when it had the model already: lemonaide, 24 Dec 2026)
         raise KiwiError("%s: Studio did not load %s: %s" % (host.name, model, json.dumps(d)[:200]))
     return int(d.get("context_length") or context)
 

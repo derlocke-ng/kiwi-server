@@ -264,13 +264,14 @@ class RoutesTest(WebBase):
         with mock.patch.object(self.c, "start", start), mock.patch.object(self.c, "desk_media", lambda name, who: JOB):
             for role in may.ROLES:
                 for action in controlmod.ACTIONS:
+                    names = [] if action in controlmod.WHOLE else [self.machine]        # (a network's action names no machine)
                     ats = [{"*": "192.168.1.30"}.get(k, k) for k in may.JOBS[action]] + ["restart"] if isinstance(may.JOBS[action], dict) else [""]
                     for at in ats:
                         word = may.job_needs(action, at)
                         with self.as_role(role):
                             del started[:]
-                            page = self.ask("/run", {"action": action, "host": self.machine, "at": at, "csrf": self.csrf})
-                            api = self.call("POST", "/api/jobs", {"action": action, "hosts": [self.machine], "at": at})
+                            page = self.ask("/run", dict({"action": action, "at": at, "csrf": self.csrf}, **({"host": names[0]} if names else {})))
+                            api = self.call("POST", "/api/jobs", {"action": action, "hosts": names, "at": at})
                         if may.allows(role, word):
                             self.assertEqual(page, (303, "/jobs/" + JOB), "%s %s as %s" % (action, at, role))
                             self.assertNotEqual(api[0], 403, "%s %s as %s" % (action, at, role))
@@ -1536,6 +1537,16 @@ class WhoHasWhichRoleTest(WebBase):
             self.c._persons_gone()
             self.assertEqual(self.c._whose()["controllers"]["pixel"]["person"], "-")
             self.assertEqual(self.c._whose()["over"], ["id-1"])
+            # the control node's own look at the accounts beside this one may have said it again after it was written: the
+            # next one takes that back (it failed once on a slow runner, 23 Dec 2026)
+            self.c._nobodys(["pixel"])
+            self.assertTrue(self.c._no_ones)
+            self.c._persons_gone()
+            self.assertEqual(self.c._whose()["controllers"]["pixel"]["person"], "-")
+            for _ in range(50):
+                if not self.c._no_ones:
+                    break
+                time.sleep(0.1)
             self.assertFalse(self.c._no_ones)
 
     def test_no_controller_is_called_as_what_starts_jobs_by_itself(self):

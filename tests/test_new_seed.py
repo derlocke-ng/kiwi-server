@@ -171,11 +171,16 @@ class TestDesktop(StoreBase):
         _server, port = serve_app(self, web.make_app(self.c), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
 
-    def power_cut(self):
-        """The control node's power goes: what it had in memory is gone, the open secret store and the reports with it."""
+    def power_cut(self, back=""):
+        """The control node's power goes: what it had in memory is gone, the open secret store and the reports with it. `back`: it
+        starts with the disk it had when that copy was made."""
         link = self.c.store.link
-        shutil.rmtree(os.path.dirname(os.path.realpath(link)))      # (the store and what is open beside it)
-        os.remove(link)
+        with self.c.answers.steady():           # (its threads end with it: none is in the middle of writing, none writes after)
+            shutil.rmtree(os.path.dirname(os.path.realpath(link)))      # (the store and what is open beside it)
+            os.remove(link)
+            if back:
+                shutil.rmtree(self.dir)
+                shutil.copytree(back, self.dir, ignore=shutil.ignore_patterns(os.path.basename(link)))
         self.start()
         self.assertTrue(self.c.locked())
         self.assertEqual(self.c.answers.held(), {})
@@ -306,6 +311,37 @@ class TestDesktop(StoreBase):
         # its own, but it checks the answers with a key that counts no more: told so, instead of answers it refuses
         code, text = self.asks(os.path.join(self.desk.t, "agent", "sign.pem"), "profile", key)
         self.assertEqual((code, "enrol it again" in text), (403, True))
+
+    def test_a_network_restored_from_before_the_last_rotation_names_the_desktop(self):
+        """It checks the answers with a key the network does not have, and its disk takes a LUKS password the network does not know:
+        its row says so everywhere, and an enrolment code brings it back."""
+        self.minute()
+        self.rotate()
+        self.minute()
+        self.c.store.sync()
+        backup = os.path.join(self.tmp, "backup")
+        shutil.copytree(self.dir, backup, ignore=shutil.ignore_patterns(os.path.basename(self.c.store.link)))
+        self.rotate()
+        self.minute()
+        self.settled("before the restore")
+        self.power_cut(back=backup)
+        self.minute()
+        self.assertIn("403 ", self.desk.answer())
+        (row,) = [r for r in self.c.clients() if r["name"] == NAME]
+        self.assertIs(row["enrol"], True)
+        self.assertEqual(clientagent.enrol_words(row)[0], "Enrol it again")
+        shown, takes = self.c.desk_luks(NAME)
+        self.assertEqual((takes, shown in self.desk.keys()), (False, False))
+        self.assertIn("may not open its disk", json.dumps(ui.desktop_place({"name": NAME, "report": row, "block": {}, "luks": shown, "luks_waits": True})))
+        self.rotate()                                       # a new seed does not reach it either
+        self.minute()
+        self.assertIs([r for r in self.c.clients() if r["name"] == NAME][0].get("enrol"), True)
+        self.desk.installed(self.script())
+        self.minute()
+        self.minute()
+        self.assertNotIn("enrol", [r for r in self.c.clients() if r["name"] == NAME][0])
+        self.opens()
+        self.settled("after")
 
     def test_a_desktop_removed_counts_no_more_nor_does_its_code(self):
         self.minute()
@@ -481,6 +517,39 @@ class TestDesktop(StoreBase):
         self.opens()
         self.minute()
         self.settled()
+
+    def test_the_store_closes_while_a_report_is_on_its_way(self):
+        """A person locks the store while a desktop's report makes the pairs ready: no private half stays open in RAM, and no
+        folder stands where the store's link belongs."""
+        self.minute()
+        fleet, answers, link = self.fleet_now(), self.c.answers, self.c.store.link
+        put, there, on, closer = answers._put, threading.Event(), threading.Event(), None
+
+        def slowly(*a, **kw):
+            there.set()
+            on.wait(1)                      # (Lock is pressed here)
+            return put(*a, **kw)
+        state = answers._state()
+        answers._hold(dict(state, before=[os.path.join(self.dir, "control", "none")]))       # (so that ready has something to write)
+        report = threading.Thread(target=lambda: answers.ready(fleet), daemon=True)
+        with mock.patch.object(answers, "_put", slowly):
+            report.start()
+            self.assertTrue(there.wait(20))
+            closer = threading.Thread(target=self.c.lock_store, daemon=True)
+            closer.start()
+            closer.join(0.3)
+            on.set()
+            report.join(20)
+            closer.join(20)
+        self.assertTrue(self.c.locked())
+        self.assertEqual(answers.held(), {})
+        self.assertFalse(os.path.lexists(link))
+        with self.assertRaises(KiwiError):          # one that comes after it
+            answers.ready(fleet)
+        self.assertEqual(answers.held(), {})
+        self.assertFalse(os.path.lexists(link))
+        self.assertTrue(self.c.login(PW))
+        self.opens()
 
     # ---- one that is off ---------------------------------------------------------------------------------------
     def test_a_desktop_that_was_off_for_a_week_and_two_rotations(self):

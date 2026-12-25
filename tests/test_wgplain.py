@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import types
 import unittest
@@ -162,10 +163,25 @@ class WithoutWgEasyTest(unittest.TestCase):
         pub = wgeasy.public_key(wgplain.new_key()[0])
         backup.end_key_at(self.m, "t", "pixel-join", pub, 2000000000)
         script = self.ran[-1][0]
-        self.assertIn("ex wg set wg0 peer %s remove" % pub, script)
+        self.assertIn("\nk=%s\nf=/home/core/docker/km-vpn-server/wg0.conf\n" % pub, script)
+        self.assertLess(script.index("cut-keys"), script.index('ex wg set wg0 peer "$k" remove'))      # (what is not loaded again)
         self.assertNotIn("node -e", script)
         self.assertNotIn("51821", script)
-        self.assertIn("f=/home/core/docker/km-vpn-server/wg0.conf", script)
+        # the script itself, on a master whose wg0.conf names it and one more
+        d = os.path.join(self.tmp, "km-vpn-server")
+        os.makedirs(d)
+        with open(os.path.join(d, "wg0.conf"), "w") as fh:
+            fh.write("[Interface]\nPrivateKey = x\n\n# fig (11-aa)\n[Peer]\nPublicKey = FIG=\nAllowedIPs = 10.8.0.5/32\n\n"
+                     "# pixel-join (22-bb)\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.8.0.9/32\n" % pub)
+        inner = script[script.index("k="):script.index("systemctl stop")].replace("/home/core/docker", self.tmp)
+        r = subprocess.run(["sh", "-uc", 'ex() { echo "$*"; }\n' + inner], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "wg set wg0 peer %s remove\n" % pub, ""))
+        with open(os.path.join(d, "cut-keys")) as fh:
+            self.assertEqual(fh.read(), "\n22-bb %s\n" % pub)
+        with open(os.path.join(d, "wg0.conf")) as fh:
+            conf = fh.read()
+        self.assertIn("FIG=", conf)
+        self.assertNotIn(pub, conf)
 
 
 if __name__ == "__main__":

@@ -171,12 +171,17 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         tp=$("$rt" exec "$c" printenv TANG_PORT 2>/dev/null); case $tp in ""|*[!0-9]*) tp=7500 ;; esac
         kv tang_keys "${c#k?-tang-} $(timeout 10 "$rt" exec "$c" tang-show-keys "$tp" 2>/dev/null | grep -E '^[A-Za-z0-9_-]{20,}$' | tr '\n' ',' | sed 's/,$//')"
 """ + bootopen.TANG + r"""    done
+    # the seed its files are of and the ones before it, by their ids (seedline.py): a network restored from an older backup
+    # does not know them
+    kv seeds "$(head -n 1 "${STACK_DIR:-}/kiwi/env/given" 2>/dev/null | cut -c1-1000)"
     if [ -x "${STACK_DIR:-}/kiwi/backup.sh" ]; then
         kv backup "$(stat -c %Y "$STACK_DIR/kiwi/backup/last-success" 2>/dev/null || echo 0)"
         if [ -f "$STACK_DIR/kiwi/backup/held" ]; then kv backup_held "$(head -c 300 "$STACK_DIR/kiwi/backup/held" | tr '\n' ' ')"; fi
         # the apps kept down after a restore that broke off, and their services: down on purpose, not one by one
         kv backup_not_back "$(ls "$STACK_DIR/kiwi/backup/not-back" 2>/dev/null | tr '\n' ' ')"
         kv backup_kept_down "$(cat "$STACK_DIR"/kiwi/backup/not-back/* 2>/dev/null | tr '\n' ' ')"
+        # the restored apps that did not take the service secrets in force yet: their next start or backup tries again
+        kv backup_not_set "$(cat "$STACK_DIR/kiwi/backup/not-set" 2>/dev/null | tr ' \n' '. ')"
         for f in "$STACK_DIR"/kiwi/backup/last-success.*; do
             [ -f "$f" ] && kv backup_copy "${f##*/last-success.} $(stat -c %Y "$f")"
         done
@@ -321,7 +326,12 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         "$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg0 latest-handshakes 2>/dev/null |
             awk -v now="$(date +%s)" 'NF==2{t++; if ($2>0 && now-$2<=180) r++} END{print "peers=" t+0, r+0}'
     fi
+    # with two masters in use: no link to the other one, for how long, over which port, its name (kiwi-modules' masters.sh)
+    sed -n 's/^down \([0-9][0-9]*\) \([0-9][0-9]*\) \([A-Za-z0-9-]*\)$/\1 \2 \3/p' "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/masters.state" 2>/dev/null | head -n 1 |
+        while read -r since port name; do kv masters_link "$(( $(date +%s) - since )) $port $name"; done
 fi
+# a master: what its gate for the unlock tunnels knows, for the machines that dial from an address it does not (bootrelay.GATE)
+sed 's/^/boot_gate=/' /run/kiwi-relay.list 2>/dev/null
 # A CPU stuck in the kernel (its watchdog's soft lockup, a stall RCU sees): said again and again while it lasts, at least
 # every minute. Once is no fault: a virtual machine that was paused says so when it goes on. How long ago the last one
 # was and how many, when they are half a minute apart, from the last ten minutes
@@ -628,6 +638,7 @@ def parse(data, local_now=None):
     boot_lines, tang_opened = [], []        # the logins to its boot system; when its Tang servers opened a disk (bootopen.py)
     near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
     masters_away = []               # the master in use it does not reach: [{address, at}] (named by cli.name_masters_away)
+    masters_link = {}               # the other master in use a master has no link to: {name, port, at} (the same)
     here_now = int(local_now if local_now is not None else time.time())
     for line in data.splitlines():
         key, sep, value = line.partition("=")
@@ -669,6 +680,10 @@ def parse(data, local_now=None):
             ip, _, age = value.partition(" ")
             if re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", ip) and age.isdigit() and len(masters_away) < 2:
                 masters_away.append({"address": ip, "at": here_now - int(age)})
+        elif key == "masters_link":
+            m = re.fullmatch(r"([0-9]{1,10}) ([0-9]{1,5}) ([A-Za-z0-9-]{1,63})", value)
+            if m:
+                masters_link = {"name": m.group(3), "port": int(m.group(2)), "at": here_now - int(m.group(1))}
         elif key == "backup_copy":
             name, _, at = value.partition(" ")
             copies.append({"server": name, "last": _int(at)})
@@ -760,6 +775,7 @@ def parse(data, local_now=None):
         "mac": raw.get("mac", ""),
         **({"near": near} if near else {}),     # how it reaches the machines at its site (docs/design/one-address.md)
         **({"masters_away": masters_away} if masters_away else {}),
+        **({"masters_link": masters_link} if masters_link else {}),
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
         "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
         # (and its router's card unsummed, from a machine without the agent: place_from_raw sums it and drops it)
@@ -805,11 +821,16 @@ def parse(data, local_now=None):
         "expected": sum(1 for s in services if s["stack"] and not s["asleep"]),     # asleep: not missing
         "asleep": [s["name"] for s in services if s["asleep"]],
     }
+    if re.fullmatch(r"seed( [0-9a-f]{6,64})+", raw.get("seeds", "").strip()):
+        out["seeds"] = raw["seeds"].split()[1:]
     if "backup" in raw:
         last = _int(raw["backup"])
         out["backup"] = {"last": last, "age": remote_now - last if last and remote_now else None,
                          "held": raw.get("backup_held", "").replace("backup: ", "", 1),
                          "not_back": [x for x in raw.get("backup_not_back", "").split() if re.fullmatch(r"[a-z0-9-]+", x)],       # kept down: their restore broke off
+                         # [app, setting, waits | unknown]: the service secrets that a restored app has not taken
+                         "not_set": [x.split(".") for x in raw.get("backup_not_set", "").split()
+                                     if re.fullmatch(r"[a-z0-9-]+\.[a-z0-9_]+\.(waits|unknown)", x)],
                          "copies": [dict(c, age=remote_now - c["last"] if c["last"] and remote_now else None) for c in copies]}
         if tests:
             out["backup"]["tests"] = [dict(t, age=remote_now - t["at"] if remote_now else None) for t in tests]
@@ -892,6 +913,9 @@ HINTS = {
     "locked": "Its disk waits for its LUKS password, or for the Tang servers it is bound to.",
     "boot-key": "Its boot system shows an SSH key the network has not on record: installed anew, or another machine at its "
                 "address. Its LUKS password is not sent there until its key is checked.",
+    "new-address": "It dials a master from an address that is not known, as after a power cut. Compare it before you allow it.",
+    "new-addresses": "Its key is used at several addresses at once: its disk may have been copied. Allow none that you cannot place.",
+    "elsewhere": "A machine of its place is on the VPN from another address: it was taken away, or that machine stands elsewhere.",
     "rebuilt": "When it is installed and on, unlock its disk if it is encrypted, then apply it.",
     "role-failed": "The output of its last apply says where it stopped (its Details). Apply it again.",
     "not-applied": "Apply it.",
@@ -899,6 +923,8 @@ HINTS = {
     "unhealthy": "Its log says why; a restart often helps.",
     "tunnel": "Apply the machine. If it stays, read the VPN client's log.",
     "master-away": "The master answers others. Check the router at this machine: its firewall may drop the VPN's UDP packets to that master.",
+    "master-link": "Both masters answer, but not each other. Open the UDP port in the firewall of the provider or router in front of one of the two. "
+                   "Without the link, a machine that reaches one master only is unreachable through the other one.",
     "secureboot-ca": "The firmware updater fwupd brings the certificate: its update of the Secure Boot Signature "
                      "Database, installed on the machine, then a reboot. A firmware (BIOS) update does too. It adds "
                      "the 2023 certificate and keeps the 2011 one. When fwupd's write is refused (Permission denied), "
@@ -907,6 +933,7 @@ HINTS = {
                      "BIOS update, or append the certificate to db from a USB stick.",
     "restart-held": "It reboots in its next maintenance window, or sooner with Reboot once the firmware update is written.",
     "restart-held-backup": "Its next maintenance window reboots it without waiting for the backup jobs; Reboot does it now.",
+    "restart-held-master": "One of two masters stays up. It reboots in its next window, also without the other one once that is away for two days.",
     "os-held": "Apps that ran before the update did not run in the new OS image: its runbook went back by itself (its Log says which). "
                "It takes OS updates again on that day.",
     "reboot-waits": "Its maintenance window did not reboot it. Reboot it when it suits; its Details say what held it.",
@@ -927,6 +954,9 @@ HINTS = {
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
     "backups-held": "What holds them is said with its backups: restore them, or back up without restoring.",
     "restore-broke": "Only a part of its data came back, so it was not started. Nothing of it is backed up until then.",
+    "restore-secrets": "Its database or admin still has a password from its backup. Its next backup tries again to set the one shown here.",
+    "restore-unknown": "Its restore brought back a password the network never had. Set the one shown here in the app and back it up, or rotate the service secrets.",
+    "newer-secrets": "This network was restored from an older backup. Rotate the service secrets: every machine then has the same ones.",
     "backup-none": "Check that the backup server is reachable.",
     "backup-old": "Check that the backup server is reachable.",
     "copy-old": "Check that this backup server is reachable; the next backup goes there again.",
@@ -937,6 +967,8 @@ HINTS = {
                   "this warning.",
     "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or mute this warning.",
     "swap-plain": "Put its swap on the encrypted disk, use zram, or turn swap off; or mute this warning.",
+    "erased": "Its disks have no LUKS keys any more. It is still in the network: Remove takes it out.",
+    "erase-sent": "It was told to erase its disks, and did not confirm it.",
     "rings-bind": "Apply it: the control node binds its disk with its LUKS password. Until then it opens with the Tang "
                   "servers it is bound to now.",
 }
@@ -967,6 +999,9 @@ ACTIONS = {
                        "ask": ["Start {who} on half of its data?", "Files that did not come back are missing. Computers and phones that sync "
                                                                    "with it may delete theirs too.", "Start anyway"]},
                       dict(_ITS_BACKUPS, more=True)],
+    "restore-secrets": [_BACK_UP],
+    "restore-unknown": [_BACK_UP, {"label": "Rotate keys", "do": "lost"}],
+    "newer-secrets": [{"label": "Rotate keys", "do": "lost"}],
     "unreachable": [_BREAKS],
     "service": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
     "unhealthy": [{"label": "Restart", "do": "container:restart:{target}:{host}"}, {"label": "Log", "do": "container:logs:{target}:{host}"}],
@@ -988,11 +1023,17 @@ ACTIONS = {
     "image-moved": [{"label": "Restart", "do": "container:restart:{target}:{host}"}],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
+    "restart-held-master": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "image-failed": [{"label": "Update…", "do": "machine:update:{host}"}],     # (image-waits too, where Update can: renew.told)
     "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "locked": [_UNLOCK, _RINGS, _BREAKS],
     "boot-key": [_BREAKS],
+    "new-address": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
+    "new-addresses": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
+    "elsewhere": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
+    "erased": [{"label": "Remove…", "do": "machine:remove:{host}"}],
+    "erase-sent": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],
@@ -1019,7 +1060,9 @@ QUIETABLE = {"disk-plain": "Disk not encrypted", "data-disk-plain": "A data disk
              "update-missed": "Apps not updated", "crash-loop": "A container that does not stay up",
              "unhealthy": "A container reports unhealthy", "not-applied": "No role applied yet",
              "reboot-waits": "An update waits for a reboot", "image-waits": "A newer OS image is out",
-             "image-failed": "An OS image did not work", "master-away": "A master it does not reach"}
+             "image-failed": "An OS image did not work", "master-away": "A master it does not reach",
+             "master-link": "No link to the other master",
+             "no-backup": "Its data is not backed up"}      # (Overview's row, no problem of the machine: ui.unbacked_part)
 MASTER_AWAY = 300              # seconds without an answer from one of two masters before it is said: longer than its restart
 
 
@@ -1035,12 +1078,16 @@ WORDS = {
     "unreachable": ("Unreachable", "Check power and network"),
     "locked": ("Waits for unlock", "Its disk is locked"),
     "boot-key": ("Unknown boot key", "Check it before you unlock the disk"),
+    "new-address": ("New address", "Waits for unlock: allow its address first"),
+    "new-addresses": ("Several addresses", "Its disk may have been copied"),
+    "elsewhere": ("Unknown address", "It waits for unlock, not at its site's address"),
     "role-failed": ("Apply failed", "Its last apply stopped half way"),
     "not-applied": ("Not applied yet", "Apply sets it up"),
     "service": ("{who} stopped", "Its container does not run"),
     "unhealthy": ("{who} unhealthy", "Its health check fails"),
     "tunnel": ("No VPN tunnel", "Its VPN client has no connection"),
     "master-away": ("{who} unreachable", "The VPN goes through the other master"),
+    "master-link": ("Master link down", "Its UDP port has to be open at one of the two masters"),
     "failed-units": ("Failed units", ""),
     "update-missed": ("Apps not updated", "Tried again in 6 h"),
     "went-back": ("{who} rolled back", "The update failed"),
@@ -1056,11 +1103,15 @@ WORDS = {
     "clock-back": ("Clock set back", ""),
     "restart-held": ("Reboot postponed", "It waits for the next maintenance window"),
     "restart-held-backup": ("Reboot postponed", ""),
+    "restart-held-master": ("Reboot postponed", ""),
     "os-held": ("OS update failed", ""),
     "reboot-waits": ("Reboot overdue", ""),
     "image-waits": ("Update overdue", ""),
     "image-failed": ("OS update failed", ""),
     "restore-broke": ("{who} stays down", "Its restore broke off"),
+    "restore-secrets": ("{who}: older secrets", "Its restore brought them back"),
+    "restore-unknown": ("{who}: unknown password", "Set the one shown here in the app"),
+    "newer-secrets": ("Newer service secrets", "Rotate them: no apply works before"),
     "backups-held": ("Backups on hold", "Restore, or back up without restoring"),
     "backup-none": ("No backup yet", "None has succeeded so far"),
     "backup-old": ("Backup too old", ""),
@@ -1072,6 +1123,8 @@ WORDS = {
     "data-disk-plain": ("Data disk unencrypted", "Readable by whoever takes it"),
     "swap-plain": ("Swap not encrypted", "Memory can land on the disk in the clear"),
     "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
+    "erased": ("Erased", "Remove it to finish"),        # (wipe.shown: an erase that was cut off)
+    "erase-sent": ("Erase not confirmed", "Erase it again"),
     "rebuilt": ("Being installed", ""),             # (lifecycle.story's own words)
 }
 
@@ -1154,6 +1207,11 @@ def assess(f, quiet=(), now=None):
             problems.append(warn("no answer from the master %s since %s: its VPN goes through %s" % (
                                      x["name"], util.at(x["at"], "%d %b %H:%M"), x["other"]),
                                  "master-away", "The VPN goes through %s" % x["other"], who=x["name"]))
+    x = f.get("masters_link") or {}
+    if x.get("named"):              # (the other one answers, and the link is down for a while; cli.name_masters_away)
+        problems.append(warn("no link to the master %s since %s: UDP %d has to be open at one of the two masters" % (
+                                 x["name"], util.at(x["at"], "%d %b %H:%M"), x["port"]),
+                             "master-link", "UDP %d has to be open here or at %s" % (x["port"], x["name"])))
     if f.get("failed_units"):
         problems.append(warn("failed units: %s" % ", ".join(f["failed_units"]), "failed-units", listed(f["failed_units"])))
     # an update of its apps that did not finish (the research of 13 Dec 2026: a postponed one was told to nobody)
@@ -1269,6 +1327,10 @@ def assess(f, quiet=(), now=None):
     if held and f.get("reboot") and job:    # its own backup job ran through the window: the next one does not wait for it
         problems.append(warn("its reboot in the maintenance window was held back: %s ran through the window" % job,
                              "restart-held-backup", "%s ran through the window" % (job[:1].upper() + job[1:])))
+    elif held and f.get("reboot") and str(held.get("who") or "").startswith("master: "):       # two masters: never both down (turns.py)
+        why = held["who"][len("master: "):]
+        problems.append(warn("its reboot in the maintenance window was held back: %s, and it carries the network alone" % why,
+                             "restart-held-master", why[:1].upper() + why[1:] if why.split(" ")[0] in ("the", "not", "its") else why))
     elif held and f.get("reboot"):      # never silent: who held its window's restart back, while the update still waits
         problems.append(warn("its reboot in the maintenance window was held back until the window's end by %s: the update "
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
@@ -1314,6 +1376,16 @@ def assess(f, quiet=(), now=None):
     b = f.get("backup")
     for part in (b or {}).get("not_back") or []:
         problems.append(bad("%s stays down: its restore broke off" % part, "restore-broke", who=part, target=part))
+    not_set = (b or {}).get("not_set") or []
+    for part in dict.fromkeys(m for m, _k, why in not_set if why == "waits"):
+        problems.append(warn("%s was restored and has not taken the service secrets in force yet" % part, "restore-secrets", who=part, target=part))
+    for part in dict.fromkeys(m for m, _k, why in not_set if why == "unknown"):
+        problems.append(warn("%s was restored and has another %s than any the network had: set the one shown here in the app"
+                             % (part, " and ".join(k for m, k, why in not_set if (m, why) == (part, "unknown"))),
+                             "restore-unknown", who=part, target=part))
+    if f.get("newer_secrets"):          # (seedline.newer: measured against the network's own)
+        problems.append(bad("newer service secrets than this network, which was restored from an older backup: rotate the service secrets",
+                            "newer-secrets"))
     if b:
         if b.get("held"):
             problems.append(warn("backups are held: %s" % b["held"], "backups-held"))

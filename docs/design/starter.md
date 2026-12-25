@@ -153,15 +153,15 @@ path:
    account's servers from `GET /api/setup/hoster/{handle}`.
 4. **Make the network.** Kiwi makes its own controller key first (an age key pair, classic,
    or hybrid when the person chose hybrid keys) and sends the public half with the
-   answers, the setup code and the control page's password to `POST /api/setup`. The machine
+   answers, the setup code and the network password to `POST /api/setup`. The machine
    makes the network as the page does, with the phone's controller key as the secret store's
    first, and the network's CA certificate made at once. The answer gives the recovery key
    to write down, a token for the phone's next requests, and the network's domain, its
    control page address and its CA certificate.
 
 The routes and their answers are in [control.md](../control-reference.md#from-kiwi). Restoring a
-network from a network backup (`/setup/restore`) stays on the page for now: a JSON route for
-it is planned.
+network from a network backup has `/setup/restore` for the page and `/api/setup/restore` for
+Kiwi, which makes the phone a controller.
 
 ## Adopting machines, and a lost site
 

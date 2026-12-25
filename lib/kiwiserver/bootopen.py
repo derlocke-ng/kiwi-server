@@ -4,7 +4,7 @@ kept nothing of who sent it.
 
 - **The boot system** keeps its SSH logins, and that Clevis opened the disk. Debian's and Armbian's dropbear has no log there:
   DROPBEAR gives it one, on a small RAM disk under /run, which the system that starts takes over; Clevis says it on the
-  screen only: CLEVIS_HOOK keeps its word beside that. CoreOS's and uCore's journal goes on from the boot system's.
+  screen only, if at all: CLEVIS_HOOK keeps when it gave the disk its key. CoreOS's and uCore's journal goes on from the boot system's.
 - **The machine** says it with its report (PROBE): when it started, how long its boot system ran, the logins in it (the key's
   fingerprint and the address, public both), and when Clevis opened the disk. It is the machine's own word: root on it can
   report anything.
@@ -43,17 +43,20 @@ if mkdir -m 0700 /run/kiwi-boot 2>/dev/null \
     DROPBEAR_OPTIONS="$DROPBEAR_OPTIONS -E"; exec 2>> %s
 fi""" % (LOG_KIB, LOG, LOG)
 
-# A hook of initramfs-tools: the boot system's copy of Clevis's script (clevis-initramfs, scripts/local-top/clevis) keeps what
-# it says on the screen, with the uptime. The word "kept" in it from the start: then no word is a word too. A script with
-# another text stays as it is: it opens the disk, and nothing here may come between
+# A hook of initramfs-tools: in the boot system's copy of Clevis's script (clevis-initramfs, scripts/local-top/clevis) the line
+# that hands Clevis's key to the disk keeps the uptime. Not the line that says "Unlocked … with clevis": Debian 12's and 13's
+# script never comes to it with a LUKS2 disk (its `return 0` ends a pipe's subshell only, then follows `return 1`), and a disk
+# its Tang server had opened was told as "Unlocked at its console" (24 Dec 2026). While askpass waits (its FIFO is there): a key
+# that comes after the LUKS password was typed opened nothing. The word "kept" in it from the start: then no word is a word too.
+# A script with another text stays as it is: it opens the disk, and nothing here may come between
 CLEVIS_HOOK = r"""#!/bin/sh
-# kiwi-server: Clevis's word that it opened the disk, for the system that starts (who unlocked it, for the audit log)
+# kiwi-server: when Clevis gave the disk its key, for the system that starts (who unlocked it, for the audit log)
 [ "$1" = prereqs ] && exit 0
 f="$DESTDIR/scripts/local-top/clevis"
-said='^ *echo "Unlocked ${CRYPTTAB_SOURCE} with clevis"$'
+gives='^ *echo -n "${[a-z]*}" >"${*PASSFIFO}*"$'
 starts='^clevisloop &$'
-grep -q "$said" "$f" 2>/dev/null && grep -q "$starts" "$f" || exit 0
-sed -i -e "s|$said|&; (read -r up _ < /proc/uptime \&\& echo \"\$up\" >> OPENED) 2>/dev/null|" \
+grep -q "$gives" "$f" 2>/dev/null && grep -q "$starts" "$f" || exit 0
+sed -i -e "s|$gives|kiwi_asks=; [ ! -p \"\$PASSFIFO\" ] \|\| kiwi_asks=1; & \&\& [ -n \"\$kiwi_asks\" ] \&\& (read -r up _ < /proc/uptime \&\& echo \"\$up\" >> OPENED) 2>/dev/null|" \
     -e "s|$starts|(umask 077; echo kept > OPENED) 2>/dev/null; &|" "$f"
 exit 0
 """.replace("OPENED", OPENED)
@@ -282,3 +285,20 @@ def words(o):
     if how == "password":
         return "Unlocked by %s" % by if by else "Unlocked over SSH", also("LUKS password")
     return "Unlocked at boot", "By a Tang server or at its console" if how == "unknown" else ""
+
+
+def clock(at, now=None):
+    """(when it was, is that today?) in the network's time zone: 08:29, or 20 Dec 08:29."""
+    from . import util
+    today = util.at(at, "%Y-%m-%d") == util.at(now or time.time(), "%Y-%m-%d")
+    return util.at(at, "%H:%M" if today else "%d %b %H:%M"), today
+
+
+def told(o, since, now=None):
+    """Who opened its disk, for the message that says a machine is reachable again: "Unlocked by crumble at 08:29", with
+    what is wrong with it; "" where that is not known, or was before it went (`since`)."""
+    if not o or not o.get("at") or o.get("how") in (None, "", "unknown") or o["at"] < since - SLACK:
+        return ""
+    when, today = clock(o["at"], now)
+    wrong = [x for x, y in ((UNKNOWN_KEY, "stranger"), (FILLED, "full")) if o.get(y)]
+    return "%s%s%s%s" % (words(o)[0], " at " if today else ", ", when, " (%s)" % ", ".join(wrong) if wrong else "")

@@ -47,7 +47,7 @@ Components, automation and access control.
 | a group given one port, such as `lychee:22` | that port | the master's firewall |
 | a linked network | only what you share: a machine, a service or a port, never `all`; `from` (its Allowed IPs) limits which of its addresses may come | your master's firewall and the node's nginx |
 | a stranger over Tor | one service through its `.onion` address; with `--client`, only people with a client authorization key | Tor's client authorization, and the node's nginx answering as that one service |
-| anyone on the Internet | the master's open ports: WireGuard on UDP 51820 and SSH, plus what you add, such as a public hub on 80 and 443, the ports of a Tang port forward or a linked network's tunnel on UDP 51822; nothing at home | the master's firewall; fail2ban for SSH and the public services |
+| anyone on the Internet | the master's open ports: WireGuard on UDP 51820 and SSH, plus what you add, such as a public hub on 80 and 443, the ports of a Tang port forward, a linked network's tunnel on UDP 51822 or the link between two masters on UDP 51823; nothing at home | the master's firewall; fail2ban for SSH and the public services |
 
 Admin services are the network's controls: the control page, Portainer,
 Pi-hole, the VPN server's admin page (wg-easy, where it runs), the backup server, the package

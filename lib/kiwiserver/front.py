@@ -247,7 +247,7 @@ READS = {
     "disks": lambda g, d: "use" not in d or "dry_run" in d,         # a machine's disks; --use makes one a data disk
     "parts": lambda g, d: True,                     # what happens to each app when its machine stops
     "warm-standby": lambda g, d: True,              # the apps kept ready, and how old each replica is
-    "masters": lambda g, d: "in_use" not in d,      # the masters and standby masters; --in-use changes the fleet file
+    "masters": lambda g, d: "dry_run" in d or not {"in_use", "places", "standby"} & set(d),       # these change the network
     "recovery": lambda g, d: True,                  # the readiness report
     "nbde": lambda g, d: True,                      # which Tang servers unlock which machine
     "renumber": lambda g, d: True,                  # a preview only
@@ -271,7 +271,8 @@ READS = {
     "update": lambda g, d: "dry_run" in d,          # the preview
     "rotate": lambda g, d: not g,                   # without a kind: what is due
     "sshca": lambda g, d: not g,                    # without an action: shows the SSH CA
-    "unlock": lambda g, d: not g and not d & {"boot_keys", "accept_boot_key", "window", "manual", "boot_key"},  # = nbde
+    "unlock": lambda g, d: "allow_address" not in d and (d & {"addresses", "tunnel"} or not g and not d & {
+        "boot_keys", "accept_boot_key", "window", "manual", "boot_key"}),       # = nbde; these two ask the masters
     "compliance": lambda g, d: "checks" in d,       # the measures as JSON; else it writes documents
     "link": lambda g, d: "ca" in d and not g,       # prints a linked network's CA certificate
     "onion": lambda g, d: not d & {"client", "remove", "new_address", "anyway"} and (not g or "show" in d),

@@ -492,6 +492,28 @@ class TestStandby(unittest.TestCase):
         run()
         self.assertFalse(os.path.exists(log))
 
+    def test_what_a_copy_that_broke_off_left_is_room_for_the_next_one(self):
+        """A copy that broke off left FOLDER.kiwi-next, and its room counted as used: on a tight disk the next copy went in place, with
+        no whole replica while it ran. What is linked to the replica in it frees nothing."""
+        log, db, left = self.tmp + "/log", self.tmp + "/db", self.tmp + "/db.kiwi-next"
+        for x in (db, left):
+            os.makedirs(x)
+        with open(db + "/base", "wb") as fh:
+            fh.write(os.urandom(400 * 1024))
+        os.link(db + "/base", left + "/base")
+        # (1 GB beside it, for the disk's other apps; 100 kB less here)
+        run, _state = self.fetcher("cloud quince.home /srv/db %s frozen\n" % db, 'echo "${@: -1}" >> %s' % log,
+                                   df='echo Avail; echo $(( 1048576 + $(du -sk %s | cut -f1) - 100 ))' % db)
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(open(log).read().splitlines(), ["%s/" % db])                       # linked only: in place
+        os.remove(log)
+        os.makedirs(left)
+        os.link(db + "/base", left + "/base")
+        with open(left + "/new", "wb") as fh:
+            fh.write(os.urandom(300 * 1024))
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(open(log).read().splitlines(), ["%s/" % left] * 2)                 # beside it, and the read while it runs first
+
     def test_a_file_that_went_is_a_fault_in_a_database_only_and_an_absent_machine_paused_nothing(self):
         run, state = self.fetcher("cloud quince.home /srv/files %s/files bulk\ncloud quince.home /srv/db %s/db frozen\n" % (self.tmp, self.tmp),
                                   'case "${@: -2:1}" in */files/) exit ${BULK:-0} ;; */./) exit 0 ;; *) sleep ${SLOW:-0}; exit ${DB:-0} ;; esac')

@@ -722,9 +722,12 @@ days; quince's page says where.
 
 What to know:
 
-- A folder a database lives in is read with the app's containers paused, for as long as
-  the read takes (the same care the backup takes). With little change per minute that is a
-  moment.
+- A folder a database lives in is read with the app's containers paused, so that the replica is of
+  one moment (the same care the backup takes). The app stands still for as long as that read takes,
+  at every copy: in a lab, with a PostgreSQL of 5.9 GB written to all the time and a line of
+  400 Mbit/s to the warm standby, 45 to 59 seconds each time (ext4, 2 CPUs). The next copy then comes
+  after fifty times the pause, in an hour at the latest; the warm standby's page says how often and
+  how long the app stands still.
 - Three things keep that pause from lasting when the copy is cut off. The SSH server asks the warm
   standby every 15 seconds whether it is there, and ends the copy of one that lost its power or its line
   within about a minute. When that does not happen, the copy ends once nothing has moved for two minutes.

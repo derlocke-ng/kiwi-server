@@ -331,6 +331,32 @@ The one way such an app starts with an older replica: a person says so, and know
 - **Backups.** Each machine backs up under its own name, so a machine that comes back does not write over the backups of the other one.
   The new machine's first backup starts right after the start.
 
+### A big database: the pause at every copy (backlog 245, 25 December 2026)
+
+A replica of a database is of one moment only when the app is paused while it is taken (`partstandby.SEND`, `frozen`). Without the pause
+PostgreSQL does not start from the copy ("could not locate a valid checkpoint record"). Measured in a lab VM (2 CPUs of a Ryzen 7 PRO 5750G,
+Debian 13, ext4), `tests/drills/standby-database.py`: PostgreSQL 17 with 5.9 GB on disk, pgbench at 150 transactions a second all the time,
+a line of 400 Mbit/s to the warm standby. The app stood still for 58.6 s at the first copy (336 s in all) and 45.2 and 50.9 s at the next
+two (258 and 269 s), after a read while it runs each time. Every replica started and was whole. The likely reason, not measured: rsync reads
+and sums every file that changed since that first read, and PostgreSQL's files are 1 GB each, so few changes touch them all.
+
+### Tried and not taken: a reflink clone (25 December 2026)
+
+On XFS and btrfs the sender paused the app only for `cp -a --reflink=always` of the folder and then read the clone while the app ran. The
+same drill with `--disk xfs` and `--disk btrfs` (the folders on a file of the VM's disk; its host was shared, its load between 2 and 12);
+"pieces" are the extents of the database's files over 1 MB:
+
+| | first copy | the copies after it, a minute apart | the last copy, after power cuts |
+|---|---|---|---|
+| XFS | 134 s, paused 0.16 s, 46,000 pieces | 2nd to 9th: 62 to 153 s, paused 2.9 to 13.2 s, 75,000 to 251,000 pieces | 16th: paused 16.2 s, 303,000 pieces |
+| btrfs | 145 s, paused 0.25 s, 39,000 pieces | 2nd to 7th: 64 to 125 s, paused 0.85 to 2.8 s, 80,000 to 247,000 pieces | 14th: paused 3.9 s, 307,000 pieces |
+
+Every page the database writes while a clone exists lands elsewhere, so the files are in more pieces and the next clone takes longer.
+`tests/drills/reflink-pieces.sh` (one file of 1 GB, 20,000 pages written at random while a clone existed, six times, two runs): XFS 3.3 to
+6.9 s for 32,000 to 87,000 pieces, btrfs 0.4 to 2.1 s for 34,000 to 110,000; a file in one piece 8 to 22 ms. Not taken: on XFS, the file
+system Kiwi formats data disks with, the pause climbs back towards ext4's; on both the app's own files are left in hundreds of thousands of
+pieces, and reading them got slower (the copies above); btrfs alone would help almost no Kiwi machine.
+
 ## Not decided
 
 - Which apps get live replication first. Proposed: the ones with a database of their own

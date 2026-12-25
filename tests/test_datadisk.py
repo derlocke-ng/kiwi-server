@@ -190,6 +190,15 @@ class TestTheLine(unittest.TestCase):
         self.assertEqual(second, "UUID=66666666-ffff /mnt/data2")
         self.assertEqual(datadisk.place(config.mounts_of({"mounts": [first, second]})), "/mnt/data3")
         self.assertEqual(datadisk.place([("LABEL=x", "/mnt/data2", "", True)]), "/mnt/data")
+
+    def test_two_names_of_one_folder_are_one_place(self):
+        """On CoreOS /mnt is /var/mnt: a data disk at /var/mnt/data and a second one at /mnt/data would lie one over the
+        other, and the files of the first be hidden."""
+        self.assertEqual(datadisk.place([("LABEL=x", "/var/mnt/data", "", True)]), "/mnt/data2")
+        with self.assertRaisesRegex(KiwiError, "two disks at /mnt/data"):
+            config.mounts_of({"mounts": ["LABEL=x /var/mnt/data", "LABEL=y /mnt/data"]})
+        self.assertEqual([m[1] for m in config.mounts_of({"mounts": ["LABEL=x /var/lib/x", "LABEL=y /mnt/data", "LABEL=z /mnt/data/z"]})],
+                         ["/var/lib/x", "/mnt/data", "/mnt/data/z"])
         with self.assertRaisesRegex(KiwiError, "a data disk already"):
             datadisk.line(DRIVES["sda"], mounts, "use")
 

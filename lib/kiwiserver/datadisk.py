@@ -21,6 +21,7 @@ import os
 import re
 import shlex
 
+from . import config
 from .util import KiwiError
 
 PLACE = "/mnt/data"
@@ -100,7 +101,7 @@ def what_is_on(drive):
 
 def place(mounts):
     """Where the next data disk goes: /mnt/data, then /mnt/data2, /mnt/data3 …"""
-    taken = {str(m[1]) for m in mounts}
+    taken = {config.same_place(m[1]) for m in mounts}
     n = 1
     while (PLACE if n == 1 else "%s%d" % (PLACE, n)) in taken:
         n += 1

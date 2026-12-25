@@ -1381,7 +1381,7 @@ disk: it is mounted before the containers start and never erased.</p>
 <td>{{ r.LABEL or "-" }}</td><td>{{ r.MOUNTPOINT or "-" }}</td>
 <td class="acts">{% if r.mounts and r.mounts.split()[0] not in set_up %}<form class="inline" method="post" action="/hosts/{{ name }}/disks">{{ tok }}
 <input type="hidden" name="line" value="{{ r.mounts }}"><button>Add data disk</button></form>{% elif r.mounts %}<span class="muted small">a data disk</span>{% endif %}</td></tr>
-{% endfor %}</tbody></table></div>{% elif not error %}<p class="muted">It said nothing about its disks.</p>{% endif %}
+{% endfor %}</tbody></table></div>{% elif not error and not drives %}<p class="muted">It said nothing about its disks.</p>{% endif %}
 {% endblock %}""",
 
     "disk-use.html": """{% extends "base.html" %}{% set bar = {"title": "Use for data", "back": "/hosts/" + name + "/disks", "to": "Disks of " + name} %}{% block main %}
@@ -1390,11 +1390,11 @@ disk: it is mounted before the containers start and never erased.</p>
 <p>On it: {{ d.what }}.</p>
 <form method="post" action="/hosts/{{ name }}/disks/use">{{ tok }}<input type="hidden" name="disk" value="{{ d.type_name }}">
 <input type="hidden" name="mark" value="{{ d.mark }}">
-{% for w in d.ways %}<label class="check"><input type="radio" name="how" value="{{ w }}"{% if loop.first %} checked{% endif %}><span>{{ {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}[w] }}</span></label>
-<p class="muted small">{{ said[w] }}</p>
+{% for w in d.ways %}{% if d.ways|length > 1 %}<label class="check"><input type="radio" name="how" value="{{ w }}"{% if loop.first %} checked{% endif %}><span>{{ {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}[w] }}</span></label>
+{% else %}<input type="hidden" name="how" value="{{ w }}">{% endif %}<p class="muted small">{{ said[w] }}</p>
 {% endfor %}{% if "erase" in d.ways %}<label>Its name, to erase it<input name="typed" autocomplete="off" spellcheck="false" placeholder="{{ d.type_name }}"></label>
 <p class="muted small">Erasing is done at once and cannot be undone.</p>{% endif %}
-<button class="btn primary">Use for data</button> <a class="btn" href="/hosts/{{ name }}/disks">Cancel</a></form>
+<button class="{{ "danger" if d.ways == ["erase"] else "primary" }}">Use for data</button> <a class="btn" href="/hosts/{{ name }}/disks">Cancel</a></form>
 <p class="muted small">Apply {{ name }} afterwards: it mounts the disk at {{ d.at }}.</p>
 {% endblock %}""",
 

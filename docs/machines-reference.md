@@ -146,9 +146,13 @@ three cases.
 
 The system disk, USB drives and disks that are data disks already are not
 offered. A disk with a partition table and nothing else counts as one that has
-data. A disk that gives read errors is shown as *cannot be read* and is not
-offered; an apply that comes upon one leaves it as it is, stops and says so. Apply the machine afterwards: the apply makes the filesystem and mounts
-the disk.
+data. So does a disk without a filesystem known here that is not empty at its
+beginning or its end, such as a VeraCrypt volume. A disk that gives read errors
+is shown as *cannot be read* and is not offered; an apply that comes upon one
+leaves it as it is, stops and says so.
+
+Apply the machine afterwards: the apply makes the filesystem and mounts the
+disk.
 
 ```bash
 kiwi-server disks ~/kiwi/fleet.yaml papaya                         # its disks, each with its name
@@ -269,9 +273,9 @@ new LUKS password as well, and the old one opens none of them afterwards. A data
 disk that is not plugged in keeps the old password; the command says so, and the
 disk takes the new one at the next apply that finds it.
 
-When the network gets a new seed (`rotate seed`), a key file's key changes. The
-next apply adds the new key to the disk before it replaces the file, then
-removes the old key.
+`rotate seed` leaves the key of a key file as it is. If the network's seed was
+lost and made anew, the network has another key for the disk: the next apply adds
+that one to the disk before it replaces the file, then removes the old key.
 
 ### When the machine is installed anew
 

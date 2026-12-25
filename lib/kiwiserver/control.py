@@ -7458,9 +7458,13 @@ class Control:
             line = datadisk.line(drive, mounts, how, fmt)
             if how == "erase":
                 datadisk.confirm(drive, typed, mark)
-                r = subprocess.run(list(self.kiwi) + ["disks", self.fleet_path, name, datadisk.name_of(drive), "--use", "--erase", typed,
-                                                      "--mark", mark, "--only-erase", "--format", fmt, "--quiet"],
-                                   capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
+                try:
+                    r = subprocess.run(list(self.kiwi) + ["disks", self.fleet_path, name, datadisk.name_of(drive), "--use", "--erase", typed,
+                                                          "--mark", mark, "--only-erase", "--format", fmt, "--quiet"],
+                                       capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
+                except subprocess.TimeoutExpired:       # (the machine may go on with it: what is on the disk then is shown)
+                    self.audit(user, "disk erased for data: %s" % datadisk.name_of(drive), hosts=[name])
+                    raise KiwiError("%s was told to erase %s and has not said that it is done. Look at its disks again" % (name, datadisk.title(drive)))
                 if r.returncode != 0:
                     raise util.failed(r.stderr, "%s was not erased" % datadisk.title(drive))
                 self.audit(user, "disk erased for data: %s" % datadisk.name_of(drive), hosts=[name])

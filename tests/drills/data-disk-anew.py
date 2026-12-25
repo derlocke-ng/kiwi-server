@@ -4,6 +4,7 @@ the VM host of data-disk-vm.py, with an app that keeps a file on the data disk.
 
     tests/drills/data-disk-anew.py debian13|debian12     every step below, in that order (about 90 minutes)
     tests/drills/data-disk-anew.py down                  the VM and its disks are gone
+    KIWI_DRILL_RUNTIME=docker tests/drills/data-disk-anew.py debian13      the apps run with docker (else podman)
 
   install  install media made by `build` (disk: auto): the installer takes the system disk, never the data disk. The
            system disk is encrypted with the media's one-time password; at its first start the machine encrypts the data disk
@@ -18,6 +19,7 @@ the VM host of data-disk-vm.py, with an app that keeps a file on the data disk.
   away     installed anew once more with the Tang server off: the apply stops and says so, `unlock --data` opens the
            disk with the LUKS password of the installation before, and the apply goes through
   error    a disk that gives read errors where its filesystem lies: the apply stops, nothing is written to it
+  rotate   `rotate luks`: the system disk and the data disk have the new LUKS password, the old one opens neither
 
 Stood in for: the Tang server runs on the VM (its keys are put back after each installation, as if it were another
 machine), at an address of the VM's own; the drill hands its Clevis tree over (unlock.data_disks). The system disk is
@@ -65,14 +67,21 @@ def network(release):
         "unlock": {"ssh": True, "rings": ["home"], "via": {"home": "http://%s:7500" % TANG}},
         "mounts": ["%s %s xfs" % (DATA, AT)], "updates": {"enabled": False},
         "node": {"vpn": False, "modules": ["reverse-proxy", APP], APP: {"data_dir": AT + "/cache", "registries": ["docker.io"], "apt": False, "files": False}}}
+    if os.environ.get("KIWI_DRILL_RUNTIME"):
+        doc["hosts"][HOST]["node"]["runtime"] = os.environ["KIWI_DRILL_RUNTIME"]
     with open(os.open(FLEET, os.O_WRONLY | os.O_TRUNC, 0o600), "w") as f:
         f.write(yaml.safe_dump(doc, sort_keys=False))
 
 
 def media():
     """The machine's install media, made anew by `build`, onto the VM host."""
-    out = os.path.join(os.environ.get("KIWI_DRILL_DISK") or os.path.expanduser("~/kiwi-dev/hdisk"), "media")
     d.fleet_edit(lambda h, _d: h.__setitem__("network", {"dhcp": True}))
+    build()
+
+
+def build():
+    """`build` on this computer, and the ISO copied to the VM host as anew.iso."""
+    out = os.path.join(os.environ.get("KIWI_DRILL_DISK") or os.path.expanduser("~/kiwi-dev/hdisk"), "media")
     subprocess.run(["rm", "-rf", out])
     os.makedirs(out, mode=0o700)
     rc, said = kiwi("build", FLEET, HOST, "--output-dir", out)
@@ -303,16 +312,21 @@ def anew():
     check("bound" in got.values() and d.opens(data, secret("key")) and not d.opens(data, before), "the data disk has the new LUKS password in place of the old one", got)
 
 
+def at_its_address(*args):
+    """A command that has no --ssh, by the kiwi-server that reaches the machine at its address (control)."""
+    d.control()
+    e = dict(os.environ, KIWI_SSH_JUMP=d.VMHOST, KIWI_SSH_REUSE="0")
+    e.pop("SSH_AUTH_SOCK", None)
+    return subprocess.run([os.path.join(S, "kiwi-at"), *args], capture_output=True, text=True, env=e, stdin=subprocess.DEVNULL, timeout=600)
+
+
 def away():
     switch_off()
     once, before = again("installed anew once more")
     tang(run=False)
     rc, out = apply()
     check(rc != 0 and "do not give its key from here now" in out, "the Tang server off: the apply stops and says so", out[-900:])
-    d.control()
-    e = dict(os.environ, KIWI_SSH_JUMP=d.VMHOST, KIWI_SSH_REUSE="0")
-    e.pop("SSH_AUTH_SOCK", None)
-    r = subprocess.run([os.path.join(S, "kiwi-at"), "unlock", FLEET, HOST, "--data"], capture_output=True, text=True, env=e, stdin=subprocess.DEVNULL, timeout=300)
+    r = at_its_address("unlock", FLEET, HOST, "--data")
     check(r.returncode == 0 and "the next apply mounts it" in r.stdout + r.stderr, "`unlock MACHINE --data` opens it with the LUKS password of the installation before",
           (r.stdout + r.stderr)[-600:])
     rc, out = apply()
@@ -337,21 +351,35 @@ def error():
     d.fleet_edit(lambda h, _d: h["mounts"].pop())
 
 
-if __name__ == "__main__":
-    what = sys.argv[1] if len(sys.argv) > 1 else ""
-    steps = [install, first, late, wrong, anew, away, error]
+def rotate():
+    old, disks = secret("key"), [part("KIWISYSTEM"), part("KIWIDATA1")]
+    r = at_its_address("rotate", FLEET, "luks", HOST)
+    new = secret("key")
+    check(r.returncode == 0 and new and new != old, "rotate luks: a new LUKS password is on record", (r.stdout + r.stderr)[-800:])
+    check(all(disks) and all(d.opens(x, new) and not d.opens(x, old) for x in disks), "it opens the system disk and the data disk, the old one opens neither",
+          [(x, d.opens(x, new), d.opens(x, old)) for x in disks])
+    check(not secret("before"), "no earlier password is kept on record", "")
+    switch_off()
+    boot()
+    check(wait(lambda: " ok tang" in states() and app_runs(), 300, 5) is not None, "a restart afterwards: the system disk opens with it, the data disk with its Tang server, "
+          "and the app runs", states())
+
+
+def main(argv):
+    what = argv[0] if argv else ""
+    steps = [install, first, late, wrong, anew, away, error, rotate]
     if what == "down":
         d.down()
         on("rm -f %s/anew.iso %s/data.qcow2 %s/data-before.qcow2" % (D, D, D))
     elif what in ("debian13", "debian12"):
-        only = sys.argv[2:]
-        if not only:
+        only = argv[1:]
+        if not only or "install" in only:       # (a new network with it)
             d.down(quiet=True)
             T.clear()
             if os.path.exists(KEYS):
                 os.remove(KEYS)
             network(what)
-        elif "install" not in only:
+        else:
             boot()
         for f in steps:
             if only and f.__name__ not in only:
@@ -362,3 +390,7 @@ if __name__ == "__main__":
         raise SystemExit(__doc__)
     if d.fails:
         raise SystemExit("%d FAILED: %s" % (len(d.fails), "; ".join(d.fails)))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

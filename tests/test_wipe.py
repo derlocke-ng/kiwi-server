@@ -127,6 +127,7 @@ class Machine:
             for d in group:
                 os.makedirs(os.path.join(self.tmp, "sys/fs/btrfs", str(i), "devices", d))
         write(os.path.join(self.tmp, "crypttab"), state["crypttab"])
+        write(os.path.join(self.tmp, "table"), state.get("table", ""))
 
     def run(self, tgt, script, data=None, strict=False, **_k):
         if script not in (wipe.LOOK, wipe.ERASE):
@@ -136,7 +137,7 @@ class Machine:
         if kind == "erase" and self.between:
             self.between()
         write(os.path.join(self.tmp, "whose"), self.whose + "\n" if self.whose else "")
-        for a, b in (("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
+        for a, b in (("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"), ("/etc/kiwi-server/disks/table", "table"),
                      ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose")):
             script = script.replace(a, os.path.join(self.tmp, b))
         r = subprocess.run(["sh", "-c", script], input=data, capture_output=True,
@@ -241,6 +242,17 @@ class OnMachine(unittest.TestCase):
         with self.assertRaisesRegex(wipe.Nothing, "another one"):
             self.erase(found)
         self.assertEqual((m.slots()[SYS], m.ran("systemd-run")), (2, []))
+
+    def test_a_data_disk_that_opens_with_tang_servers_goes_too(self):
+        """It has no line in crypttab: the role's table has its LUKS UUID (data disks bound to Tang servers, #1003)."""
+        got = self.fates(crypttab="", table="kiwi-data-mnt-data %s /mnt/data tang\n" % DATA)
+        self.assertEqual(got, {"/dev/vda4": ("goes", "system"), "/dev/sdb1": ("goes", "data"), "/dev/sdc1": ("stays", "other")})
+        luks = {k: v for k, v in disks()["luks"].items() if k != "/dev/sdb1"}
+        got = self.fates(crypttab="", table="kiwi-data-mnt-data %s /mnt/data tang\n" % DATA, luks=luks, mounts={"/": "/dev/mapper/luks-root"})
+        self.assertEqual(got["/mnt/data"], ("stays", "missing"))
+        plain = self.fates(crypttab="", table="kiwi-data-mnt-data - /mnt/data plain\n", types={"/dev/sdb1": "xfs"}, slaves={"dm-0": ["vda4"]},
+                           mounts={"/": "/dev/mapper/luks-root", "/mnt/data": "/dev/sdb1"}, luks={k: v for k, v in luks.items()})
+        self.assertEqual(plain["/dev/sdb1"], ("readable", "plain"))
 
     # ---- what the system is, and what is not ----
     def test_a_persons_luks_disk_at_home_is_named_and_stays(self):
@@ -482,6 +494,25 @@ class TestRemoveAndErase(Base):
         self.assertEqual(rc, 1)
         self.assertIn("Nothing was erased", said)
         self.assertTrue(os.path.exists(f.resolve_path("secrets/luks/quince.key")))
+
+    def test_the_password_of_a_data_disk_that_was_not_there_is_set_aside(self):
+        """It opens with the machine's LUKS password (#1003), and nothing else is left that opens it."""
+        f = self.net()
+        self.m.set(disks(crypttab="", table="kiwi-data-mnt-data %s /mnt/data tang\n" % DATA, mounts={"/": "/dev/mapper/luks-root"},
+                         luks={k: v for k, v in disks()["luks"].items() if k != "/dev/sdb1"}))
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("Not attached, so not erased: the data disk at /mnt/data", said)
+        self.assertFalse(os.path.exists(f.resolve_path("secrets/luks/quince.key")))
+        kept = [os.path.join(d, x) for d, _s, files in os.walk(f.resolve_path("secrets/luks/removed")) for x in files]
+        self.assertEqual([open(x).read() for x in kept if x.endswith("quince.key")], ["its-password"], kept)
+
+    def test_which_words_say_that_a_data_disk_stays(self):
+        f = self.net()
+        for line, stays in (("Not attached, so not erased: the data disk at /mnt/data.", True), ("Not attached, so not erased: the data disk at /mnt/data2.", False),
+                            ("Not set up by Kiwi, so not touched: the LUKS disk /dev/sdb1 at /var/mnt/data.", True),
+                            ("Not set up by Kiwi, so not touched: the LUKS disk /dev/sdc1.", False)):
+            self.assertEqual(wipe.data_stays(f.hosts["quince"], [line]), stays, line)
 
     def test_remove_alone_keeps_the_password_of_one_that_was_installed_anew(self):
         f = self.net()

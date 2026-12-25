@@ -50,7 +50,7 @@ slots() {
 #   ram | tool
 #   system DEV UUID SLOTS        LUKS under /, all the way down
 #   open DEV WHERE               in the clear: / itself, or where Kiwi's own files are
-#   data DEV UUID SLOTS WHERE    a data disk of its settings, by the LUKS id in the crypttab line that Kiwi wrote
+#   data DEV UUID SLOTS WHERE    a data disk of its settings, by the LUKS id in the role's table of them (roles.mount_lines) or in the crypttab line that Kiwi wrote
 #   missing WHERE                one of those that is not attached
 #   other DEV UUID SIZE WHERE    any other LUKS disk ("-": not mounted)
 #   plain DEV SIZE WHERE         anything else that is not encrypted ("-": not mounted; "swap")
@@ -96,7 +96,7 @@ fi
 while IFS='	' read -r at spec; do
     [ -n "$at" ] || continue
     real=$(realpath -m "$at" 2>/dev/null || echo "$at")         # (/mnt is /var/mnt on CoreOS)
-    id=$(awk -v n="kiwi-data$(echo "$real" | tr / -)" '$1 == n && $2 ~ /^UUID=/ { print substr($2, 6); exit }' /etc/crypttab 2>/dev/null)
+    id=$({ awk -v at="$real" '$3 == at && $2 != "-" { print $2 }' /etc/kiwi-server/disks/table; awk -v n="kiwi-data$(echo "$real" | tr / -)" '$1 == n && $2 ~ /^UUID=/ { print substr($2, 6) }' /etc/crypttab; } 2>/dev/null | head -n 1)
     if [ -n "$id" ]; then       # by its LUKS id: the name in the settings (/dev/sdb1) can be another disk's by now
         d=$(blkid -c /dev/null -t UUID="$id" -o device 2>/dev/null | head -n 1)
         if [ -z "$d" ]; then echo "missing $at"
@@ -671,6 +671,13 @@ def remains(found, rented=False, why_not=""):
         out += ["Not encrypted, so still readable: %s%s. Erase it yourself." % (d["dev"], " (%s)" % d["at"] if d["at"] else "") for d in found["plain"]]
         out += [BOOT_STAYS % ", ".join(found["boot"])] if found["boot"] else []
     return out
+
+
+def data_stays(host, rest):
+    """Whether a data disk of it stays as it was, by the sentences about what an erase left (`rest`): not attached, or its keys not gone.
+    It opens with the machine's LUKS passwords, so those are set aside then and not deleted."""
+    at = {x for _d, w, _f, _e in config.mounts_of(host.cfg) for x in (w, "/var" + w, config.same_place(w))}
+    return any(re.search(r" at %s(?![\w/-])" % re.escape(x), line) for line in rest for x in at)
 
 
 def run(fleet, ms, host, ssh=None, say=util.say):

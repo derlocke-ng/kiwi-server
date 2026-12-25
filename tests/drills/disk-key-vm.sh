@@ -2,14 +2,15 @@
 # A data disk's key on a real machine (roles.mount_lines, ks_mounts): a disk in LUKS in a VM of its own, real restarts, and the
 # power gone at a step. What must hold: the disk opens at every start, whatever key an apply brought.
 #
-#   tests/drills/disk-key-vm.sh [VMHOST]      (default sh3; TREE=another checkout: its roles in place of this one's)
+#   tests/drills/disk-key-vm.sh [VMHOST]      (default sh3; TREE=another checkout: its roles in place of this one's;
+#                                             NAME=another name for the VM: a VM and a folder of that name are removed first)
 #
 # The VM is `disk-key-lab`: Debian 13, 1.5 GB, on the VM host's NAT network, an empty second disk of 1 GB. Its files lie in
 # /mnt/nvme_2tb/share/virt/disk-key-lab; both are removed at the end (KEEP=1: they stay). Debian's cloud image is the one that
 # lab-vm.sh downloaded. A power cut is the kernel's restart at once, without a sync (sysrq b): what was not written is gone.
 # The way in is a key made for this run.
 set -u
-host=${1:-sh3} name=disk-key-lab
+host=${1:-sh3} name=${NAME:-disk-key-lab}
 top=$(cd "$(dirname "$0")/../.." && pwd); tree=${TREE:-$top}
 D=/mnt/nvme_2tb/share/virt/$name image=/mnt/nvme_2tb/share/virt/kiwi-lab/debian-13.qcow2
 V="virsh -c qemu:///system"
@@ -57,11 +58,14 @@ vm 'cat > /root/lib.sh' < "$tree/roles/common/lib.sh"
 
 A=$(printf 'A%.0s' {1..32}) B=$(printf 'B%.0s' {1..32}) C=$(printf 'C%.0s' {1..32})      # (test values: three networks' keys)
 apply() { # KEY [SHELL LINES run first]: this step of an apply, with this key from the network. What it said is in $said
+    # (the key goes first, on stdin, as an apply sends it: unlock.put_data_keys)
+    PYTHONPATH=$tree/lib python3 -c 'from kiwiserver import unlock; print(unlock.PUT_KEYS_SCRIPT)' > "$t/put.sh" || exit 1
+    vm 'cat > /root/put.sh' < "$t/put.sh"; printf '/srv/data %s\n' "$(printf %s "$1" | base64)" | vm 'bash /root/put.sh' >/dev/null
     PYTHONPATH=$tree/lib python3 -c 'import sys
-from kiwiserver import roles, util
+from kiwiserver import roles
 at = "/srv/data"
-print(". /root/lib.sh\nset +eu\n" + sys.argv[2] + "\n" + "\n".join(roles.mount_lines([("/dev/disk/by-id/virtio-drill", at, "xfs", True)], {at: util.b64(sys.argv[1])})) + "\nks_mounts")' \
-        "$1" "${2:-}" > "$t/part.sh" || exit 1
+print(". /root/lib.sh\nset +eu\n" + sys.argv[1] + "\n" + "\n".join(roles.mount_lines([("/dev/disk/by-id/virtio-drill", at, "xfs", True)], {at: "file"})) + "\nks_mounts")' \
+        "${2:-}" > "$t/part.sh" || exit 1
     said=$(vm 'cat > /root/part.sh; bash /root/part.sh 2>&1' < "$t/part.sh"); }
 kf=/etc/kiwi-server/disks/kiwi-data-srv-data.key
 key() { vm "cut -c1 $kf 2>/dev/null; true"; }
@@ -85,7 +89,7 @@ is "the data" "$(there)" "it opens at a start"
 
 apply "$B"
 is "A yes" "$(key) $(opens)" "another key comes while the disk is open: the one here stays"
-is yes "$([[ $said == *"does not open the data disk"*"Restore that file from the network backup"* ]] && echo yes || echo "$said")" "and the apply says so"
+is yes "$([[ $said == *"has another key for the data disk"*"the key here stays"* ]] && echo yes || echo "$said")" "and the apply says so"
 again
 is "the data" "$(there)" "it opens at the next start"
 

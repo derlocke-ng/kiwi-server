@@ -361,6 +361,11 @@ _MOUNT_AT = re.compile(r"^/[A-Za-z0-9._/-]+$")
 _NOT_A_MOUNT = ("/", "/boot", "/etc", "/usr", "/var", "/home", "/root", "/sysroot", "/dev", "/proc", "/sys", "/run", "/tmp")
 
 
+def same_place(at):
+    """A folder as CoreOS has it: /mnt, /srv, /home and /opt are links into /var there, so /var/mnt/data is /mnt/data."""
+    return re.sub(r"^/var(?=/(mnt|srv|home|opt)(/|$))", "", str(at))
+
+
 def mounts_of(cfg, system_plain=False):
     """A machine's data disks: [(device, where, format or "", encrypt)]. An entry is "DEVICE WHERE"
     (as a line of fstab begins) or {device, at, format, encrypt}. The device by its label, its
@@ -390,7 +395,7 @@ def mounts_of(cfg, system_plain=False):
             raise KiwiError("mounts: %s is the system's own; a data disk goes under /mnt or /srv, e.g. /mnt/data" % at)
         if fmt not in ("", "xfs", "ext4"):
             raise KiwiError("mounts: format is xfs or ext4 (got %r)" % fmt)
-        if at in [x[1] for x in out]:
+        if same_place(at) in [same_place(x[1]) for x in out]:       # (the second would lie over the first and hide its files)
             raise KiwiError("mounts: two disks at %s" % at)
         if dev in [x[0] for x in out]:      # (two Use for data for one disk at once would write it twice)
             raise KiwiError("mounts: %s is there twice: one disk is one data disk" % dev)

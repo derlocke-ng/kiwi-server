@@ -1839,9 +1839,10 @@ class DisksDialog(Adw.Dialog):
             if picks:
                 c.set_group(next(iter(picks.values())))
             picks[w] = c
+            c.set_visible(len(d["ways"]) > 1)       # (one way is no choice: its sentence says it)
             box.append(c)
-        entry = Gtk.Entry(placeholder_text=d.get("type_name") or "", visible="erase" in picks)
-        note = Gtk.Label(wrap=True, xalign=0, visible="erase" in picks, css_classes=["dim-label"])
+        entry = Gtk.Entry(placeholder_text=d.get("type_name") or "")
+        note = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"])
         note.set_text("Erasing is done at once and cannot be undone. Type the disk's name to erase it.")
         box.append(says)
         box.append(note)
@@ -1858,6 +1859,8 @@ class DisksDialog(Adw.Dialog):
         def valid(*_):
             erase = how() == "erase"
             says.set_text((d.get("says") or {}).get(how(), ""))
+            note.set_visible(erase)
+            entry.set_visible(erase)
             dlg.set_response_enabled("use", not erase or entry.get_text().strip() == d.get("type_name"))
             dlg.set_response_appearance("use", Adw.ResponseAppearance.DESTRUCTIVE if erase else Adw.ResponseAppearance.SUGGESTED)
         entry.connect("changed", valid)

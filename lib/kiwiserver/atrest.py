@@ -45,7 +45,7 @@ fi
 # `own_disks`: the encrypted disks this machine's own system is on: what / (or /sysroot, where / is an image) stands on, and
 # nothing else. A machine may have other LUKS disks: a system of somebody's own on a laptop's inner disks, a disk plugged in.
 # No step of Kiwi Server writes to those, and none tries the machine's LUKS password on them (25 Dec 2026). Its own data disks
-# (`mounts:`) are not among these either: they open with a key file, never with that password.
+# (`mounts:`) are not among these either: the role's table has their LUKS UUIDs (roles.mount_lines, unlock.data_disks).
 # `own_disk`, for what tries a password or picks the disk to bind: sets $dev; else it says "none" (not encrypted) or "several"
 # and the disks, since nobody can choose from here, and ends the script: nothing is changed.
 # `boot_disks`: own_disks, and what else its /etc/crypttab opens at boot and waits for. POSIX sh, as root; a running system's.

@@ -1989,7 +1989,8 @@ def cmd_remove(args):
         util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
                  "later under its name does not get them" % (mine, name, day))
     # and its disk's keys, the same way (until 2.328.1 they stayed, and a new machine of that name took them)
-    moved = luks.drop(fleet, name) if erased else luks.set_aside(fleet, name, day)
+    # (a data disk that the erase did not reach still opens with them)
+    moved = luks.drop(fleet, name) if erased and not wipe.data_stays(h, rest) else luks.set_aside(fleet, name, day)
     if moved:
         util.say("its LUKS passwords set aside in the secret store (secrets/luks/removed/%s/: %s): the disk still unlocks with "
                  "them until it is wiped" % (day, ", ".join(moved)))

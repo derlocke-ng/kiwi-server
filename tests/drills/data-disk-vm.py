@@ -309,6 +309,10 @@ def use(name, *more, at=True):
     return kiwi("disks", FLEET, HOST, name, "--use", *more, "--ssh", ssh_target())
 
 
+# (the volume that stands in for the system's: / of a cloud image is not encrypted, so nothing would be its own disk)
+STANDIN = "own_disks() { readlink -f /dev/disk/by-id/virtio-KIWISYSTEM; }\n"
+
+
 def control():
     """The control node's own calls (Control.disks, Control.use_disk: what its page, its API and Kiwi Server's dialog
     call), in this process. The throwaway network has no secret store, so none is closed; its kiwi-server reaches the
@@ -319,9 +323,10 @@ def control():
     from kiwiserver import control as controlmod
     at = os.path.join(S, "kiwi-at")
     with open(at, "w") as f:
-        f.write("#!/usr/bin/env python3\nimport sys\nsys.path.insert(0, %r)\nfrom kiwiserver import cli, remote\n_reach = remote.reach\n"
+        f.write("#!/usr/bin/env python3\nimport sys\nsys.path.insert(0, %r)\nfrom kiwiserver import atrest, cli, luks, remote\n_reach = remote.reach\n"
                 "remote.reach = lambda host, override=None: _reach(host, override or (%r if host.name == %r else None))\n"
-                "sys.exit(cli.main(sys.argv[1:]))\n" % (os.path.join(ROOT, "lib"), ssh_target(), HOST))
+                "luks.SWAP_SCRIPT = luks.SWAP_SCRIPT.replace(atrest.OWN_DISKS, atrest.OWN_DISKS + %r)\n"
+                "sys.exit(cli.main(sys.argv[1:]))\n" % (os.path.join(ROOT, "lib"), ssh_target(), HOST, STANDIN if T.get("encrypted") else ""))
     os.chmod(at, 0o700)
     c = controlmod.Control(FLEET, kiwi_cmd=[at], run_dir=os.path.join(S, "control-run"))
     c.locked = lambda: False
@@ -907,7 +912,7 @@ def tang():
     vm("echo kept > %s/proof; sync" % at)
     took = restart()
     opened = wait(lambda: "%s ok tang" % at in vm("cat /run/kiwi-server/data-disks")[1], 240, 5)
-    check(took is not None and opened is not None and vm("cat %s/proof" % at)[1] == "kept" and "noauto" in vm("grep %s /etc/fstab" % at)[1],
+    check(took is not None and opened is not None and vm("cat %s/proof" % at)[1] == "kept" and "noauto" not in vm("grep %s /etc/fstab" % at)[1],
           "a restart: opened by the Tang server after the network is up, and mounted (%s s after it answered SSH)" % opened,
           vm("cat /run/kiwi-server/data-disks; journalctl -b -u kiwi-data-disks --no-pager | tail -n 8")[1])
     wait(lambda: " locked " not in vm("cat /run/kiwi-server/data-disks")[1], 120, 5)      # (each disk opens when its turn comes)

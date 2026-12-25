@@ -221,7 +221,7 @@ if "window" in steps:
 if "others" in steps:
     made = box("""exec 2>&1; umask 077; cat > /run/others.pw; for n in 1 2; do truncate -s 64M /var/tmp/other-$n.img; d=$(losetup --show -f /var/tmp/other-$n.img)
 cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file /run/others.pw $d
-clevis luks bind -y -k /run/others.pw -d $d tpm2 '{"pcr_ids":"7"}' </dev/null; done; rm -f /run/others.pw""", PASSWORD.encode())
+clevis luks bind -y -k /run/others.pw -d $d tpm2 '{"pcr_bank":"sha256","pcr_ids":"7"}' </dev/null; done; rm -f /run/others.pw""", PASSWORD.encode())
     others = lambda: box("for d in $(losetup -n -O NAME -j /var/tmp/other-1.img) $(losetup -n -O NAME -j /var/tmp/other-2.img); do "      # noqa: E731
                          "clevis luks list -d $d | cut -c1-8; dd if=$d bs=1M count=16 status=none | sha256sum; done")
     was = others()

@@ -28,7 +28,7 @@ OFFSITE_RUNS = {"clock": {"result": "clock", "copied": 34 * GIB, "total": 61 * G
 
 
 def facts(load, cpus, mem, disks, running, backup=None, up=400000, drives=None):
-    f = {"applied": "2026-11-15T06:10:00+00:00", "role_failed": "", "box": "", "mac": "", "kernel": "6.17.7-200.fc43.x86_64", "kernel_stuck": None, "clock_synced": True,
+    f = {"applied": "2026-11-15T06:10:00+00:00", "role_failed": "", "box": "", "mac": "", "lan": "", "kernel": "6.17.7-200.fc43.x86_64", "kernel_stuck": None, "clock_synced": True,
          "clock_back": None, "fragmented": None, "skew": 0, "reboot": False, "reboot_age": None, "update_postponed": "", "update_missed": [], "went_back": [], "failed_units": [], "secureboot_ca_missing": False, "kiwi_units": [{"name": "kiwi-stack-update", "active": "inactive", "sub": "dead"}, {"name": "kiwi-runbook", "active": "inactive", "sub": "dead"}], "runtime": "podman", "opened": {}, "partner_masters": {},
          "os": "Fedora CoreOS 43", "uptime": up, "load": [load, load, load], "cpus": cpus,
          "memory": {"total": mem[0] * GB, "available": int((mem[0] - mem[1]) * GB)},
@@ -363,6 +363,8 @@ def answers():
                                 "health": "", "stack": True} for m in modules[:f["running"]]])
         if f and name in PLACES:  # where it reports from (machtable.where): its router's card and its own, summed
             f = dict(f, place=PLACES[name][0], here=PLACES[name][1])
+            if PLACES[name][0] != HOSTER:      # its private LAN address (a master at a hoster has none)
+                f["lan"] = hosts[-1]["address"]
         said.append({"host": name, "target": "core@%s.example" % name, "ok": state not in ("down", "asleep"), "state": state, "problems": problems,
                      "notes": [ASLEEP] if state == "asleep" else [], "facts": f, "output": "",
                      "details": [{"title": "Off", "line": "Runs on demand", "info": ""}] if state == "asleep" else []})

@@ -115,6 +115,11 @@ with the cache off they go to the source. That covers their updates too: a uCore
 machine's new OS image comes through it, as podman's images and apt's packages
 do. `cache: { data_dir: /mnt/data/cache }` puts it on a big disk.
 
+The nodes of the cache's site look for it themselves, right before an update or an apply
+fetches something, so a fixed address is not needed. The cache reports its LAN address, and a node uses
+it only when it reaches that address on its own LAN and the cache's certificate is valid there. It
+is never used over the VPN. `sudo kiwi-stack cache-near` on a node says whether the cache is there.
+
 It also keeps installer images (`files`, on unless set false): `kiwi-server build` on a
 controller on that LAN, or the control node, takes the Fedora CoreOS ISO and Debian's
 netinst from `cache.<hostname>/files/` first. Each is checked as before, the CoreOS

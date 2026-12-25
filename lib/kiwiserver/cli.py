@@ -97,6 +97,12 @@ def static_lan(host):
 REPORTED = "reported"      # the fleet's state: {machine: {site, since}}, kept by the control node (Control.note_sites)
 
 
+def lan_seen(host):
+    """A machine's address on its LAN: its fixed one, else the one it reported last (stands); "" while neither is known."""
+    lan = static_lan(host)
+    return str(lan.ip) if lan is not None else (stands(getattr(host, "fleet", None)).get(host.name) or {}).get("lan") or ""
+
+
 def reported_sites(fleet):
     """{machine: {site, since}}: the machines that report from another site than their settings say, `since` the first
     look that found them there (proposal of 13 Dec 2026, backlog 12). The control node works it out after each look
@@ -116,11 +122,11 @@ def reported_sites(fleet):
 
 
 def stands(fleet):
-    """{machine: {place, here, since}}: the router each machine stood behind when it reported last (machtable.stands),
-    kept in the fleet's state by the control node."""
+    """{machine: {place, here, lan, since}}: the router each machine stood behind when it reported last, and its LAN address
+    then (machtable.stands), kept in the fleet's state by the control node."""
     d = getattr(fleet, "dir", None)
     raw = statemod.read(d).get("stands") if isinstance(d, str) and d else None
-    return {str(n): {"place": str(e["place"]), "here": str(e.get("here") or ""), "since": e.get("since") or 0} for n, e in raw.items()
+    return {str(n): {"place": str(e["place"]), "here": str(e.get("here") or ""), "lan": str(e.get("lan") or ""), "since": e.get("since") or 0} for n, e in raw.items()
             if isinstance(e, dict) and e.get("place") and isinstance(e.get("since") or 0, (int, float))} if isinstance(raw, dict) else {}
 
 
@@ -681,7 +687,7 @@ class Renderer:
     def _scan(self):
         recs, needs_ca, master_ip = [], False, ""
         master_host, public_host, vpn_ips = None, "", {}
-        self._caches = []       # (LAN interface, hostname, registries, apt, site) of the nodes that run the cache module
+        self._caches = []       # (LAN interface or None, hostname, registries, apt, site, its LAN address or "") of the nodes with the cache module
         self._clocks = []       # (LAN interface, name, site) of the nodes whose Pi-hole serves the time (dns.ntp)
         self._master_clock = False      # the master's Pi-hole serves the time at its mesh address
         open_nodes = []         # (name, mesh address, public names, ports) of the nodes open to the internet
@@ -717,10 +723,11 @@ class Renderer:
                                               "turn:%s:%d?transport=tcp" % (name, port)],
                                       "ice_secret": str(t.get("secret") or "")}
                 lan = static_lan(h)
+                if role.node_type != "master" and "cache" in h.modules:
+                    c = h.module_settings["cache"]
+                    self._caches.append((lan, h.hostname, list(c.get("registries") or []), bool(c.get("apt")), site_of(h, written=True),
+                                         lan_seen(h)))
                 if lan and role.node_type != "master":      # a master's stack lives on the mesh, not its LAN
-                    if "cache" in h.modules:
-                        c = h.module_settings["cache"]
-                        self._caches.append((lan, h.hostname, list(c.get("registries") or []), bool(c.get("apt")), site_of(h, written=True)))
                     if "dns" in h.modules and (h.module_settings.get("dns") or {}).get("ntp", True):
                         self._clocks.append((lan, h.name, site_of(h, written=True)))
                 if role.node_type == "master" and not h.standby_of and "dns" in h.modules \
@@ -797,30 +804,30 @@ class Renderer:
         return self._records
 
     def use_cache(self, host, role):
-        """The cache node on this host's own LAN, when the fleet has one, as the host's registry
-        mirrors and package proxy, unless the fleet file sets them (docs/design/local-first.md).
-        Only there: over the mesh every byte would cross the master. Then, for every machine with a stack, masters
+        """The cache node of this host's site, when the fleet has one, as the host's registry mirrors and package proxy,
+        unless the fleet file sets them (docs/design/local-first.md). Whether it is on the host's own LAN the host finds out
+        itself, right before it fetches (kiwi-stack cache-near): over the mesh every byte would cross the master. Two fixed
+        addresses in different networks say already that it is not. Then, for every machine with a stack, masters
         too: the network's copy of Docker Hub's core images (IMAGE_MIRROR), before Docker Hub itself."""
         self.scan()
         # its installer too (install media, netboot): the package proxy of its site's cache, used when it answers then
         own = static_lan(host)
-        apt = next((c for c in self._caches if c[3] and c[4] == site_of(host, written=True) and (not own or c[0].ip in own.network)), None) \
-            if role.node_type != "master" and host.target == "debian" else None
-        host.install_cache = "http://%s:3142" % apt[0].ip if apt else None
+        here = [c for c in self._caches if c[4] == site_of(host, written=True) and not (own and c[0] and c[0].ip not in own.network)] \
+            if role.node_type != "master" else []
+        apt = next((c for c in here if c[3] and c[5]), None) if host.target == "debian" else None
+        host.install_cache = "http://%s:3142" % apt[5] if apt else None
         if not role.stack:
             return
         rs = host.role_settings
         if rs.get("registry_mirrors"):          # (set in the fleet file: as it says)
             return
         mirrors = {}
-        own = static_lan(host)
-        cache = next((c for c in self._caches if own and c[0].ip in own.network and c[4] == site_of(host, written=True)), None) \
-            if own and role.node_type != "master" else None
-        if cache:
-            lan, name, registries, apt, _site = cache
+        if here:
+            _lan, name, registries, apt, _site, at = here[0]
             mirrors = {r: ["cache.%s/%s" % (name, r)] for r in registries or ()}
+            rs["cache_at"] = ["cache.%s %s" % (name, at)] if at else []     # (tried while the machine has no VPN to ask it)
             if not rs.get("apt_proxy") and apt and host.target in ("debian", "armbian"):
-                rs["apt_proxy"] = "http://%s:3142" % lan.ip
+                rs["apt_proxy"] = "http://cache.%s:3142" % name
         mirrors.setdefault("docker.io", []).append(IMAGE_MIRROR)
         rs["registry_mirrors"] = {r: " ".join(v) for r, v in mirrors.items()}
 
@@ -9591,7 +9598,7 @@ def _drop_join(fleet, roles, ms, h, tgt):
 
 def lan_cache(fleet, roles, ms, cache_dir):
     """The LAN's cache of install images (the cache module with files), for iso.py: {name, address,
-    ca} or None. The first applied machine on site with it and a fixed LAN address; the fleet CA's
+    ca} or None. The first applied machine on site with it whose LAN address is known (lan_seen); the fleet CA's
     certificate (public) copied beside the images, where the toolchain sees it. Whether this
     computer is on that LAN shows when it asks (three seconds, then the image's own server)."""
     applied = fleet_state(fleet).get("applied") or {}
@@ -9599,8 +9606,8 @@ def lan_cache(fleet, roles, ms, cache_dir):
         raw = ((h.role_settings_raw or {}).get("cache")) if "cache" in (((h.role_settings_raw or {}).get("modules")) or []) else None
         if raw is None or (raw or {}).get("files") is False or h.name not in applied:
             continue
-        net = h.cfg.get("network") or {}
-        if net.get("dhcp", True) or not net.get("address"):
+        at = lan_seen(h)
+        if not at:
             continue
         ca = fleet.resolve_path("secrets/ca/kiwiCA.pem")
         if not os.path.isfile(ca):
@@ -9611,7 +9618,7 @@ def lan_cache(fleet, roles, ms, cache_dir):
             util.write_text(copy, util.read_text(ca), 0o644)
         except OSError:
             return None
-        return {"name": "cache." + h.hostname, "address": str(net["address"]).split("/")[0], "ca": copy}
+        return {"name": "cache." + h.hostname, "address": at, "ca": copy}
     return None
 
 

@@ -1008,6 +1008,7 @@ HINTS = {
     "restart-held": "It reboots in its next maintenance window, or sooner with Reboot once the firmware update is written.",
     "restart-held-backup": "Its next maintenance window reboots it without waiting for the backup jobs; Reboot does it now.",
     "restart-held-master": "One of two masters stays up. It reboots in its next window, also without the other one once that is away for two days.",
+    "restart-held-standby": "Each window waits for an answer of its warm standby's machine or the control node. Reboot does it now; its apps then wait for that word.",
     "os-held": "Apps that ran before the update did not run in the new OS image: its runbook went back by itself (its Log says which). "
                "It takes OS updates again on that day.",
     "self-unlock-stuck": "It tries again every minute. Off removes the key slot; the machine's log says why it stays.",
@@ -1110,6 +1111,7 @@ ACTIONS = {
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-master": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
+    "restart-held-standby": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "image-failed": [{"label": "Update…", "do": "machine:update:{host}"}],     # (image-waits too, where Update can: renew.told)
     "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
@@ -1196,6 +1198,7 @@ WORDS = {
     "restart-held": ("Reboot postponed", "It waits for the next maintenance window"),
     "restart-held-backup": ("Reboot postponed", ""),
     "restart-held-master": ("Reboot postponed", ""),
+    "restart-held-standby": ("Reboot postponed", "Warm standby and control node silent"),
     "os-held": ("OS update failed", ""),
     "self-unlock-stuck": ("Self-unlock still on", "Its TPM still unlocks the disk"),
     "reboot-waits": ("Reboot overdue", ""),
@@ -1233,6 +1236,28 @@ def update_waits(f):
     than the one the machine starts from (in RAM). 0: none waits."""
     image = f.get("image") or {}
     return max(f.get("reboot_age") or 0 if f.get("reboot") else 0, image.get("waits") or 0 if image.get("newer") else 0)
+
+
+def _left_out(who):
+    """(how many windows in a row, [(app, its standby's machine)], the check's exit status where it failed, else "") of a
+    restart-held "standby N BEGIN APP:STANDBY..." or "standby N BEGIN failed STATUS" line (targets.WINDOW_RESTART)."""
+    words = str(who).split()
+    n = int(words[1]) if len(words) > 1 and words[1].isdigit() else 1
+    if len(words) > 3 and words[3] == "failed":
+        return n, [], words[4] if len(words) > 4 else "?"
+    return n, [tuple(w.split(":", 1)) for w in words[3:] if ":" in w], ""
+
+
+def _and_words(items):
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1] if items else ""
+
+
+def _for(seconds):
+    """How long, in the largest whole unit: "3 days", "5 hours", ""."""
+    if not isinstance(seconds, (int, float)) or seconds < 60:
+        return ""
+    s = int(seconds)
+    return util.count(s // 86400, "day") if s >= 172800 else util.count(s // 3600, "hour") if s >= 5400 else util.count(s // 60, "minute")
 
 
 def problem(level, text, key, line=None, who="", title=None, **more):
@@ -1464,6 +1489,28 @@ def assess(f, quiet=(), now=None):
         why = held["who"][len("master: "):]
         problems.append(warn("its reboot in the maintenance window was held back: %s, and it carries the network alone" % why,
                              "restart-held-master", why[:1].upper() + why[1:] if why.split(" ")[0] in ("the", "not", "its") else why))
+    elif held and f.get("reboot") and str(held.get("who") or "").startswith("standby "):
+        # an app with a warm standby: neither its standby's machine nor the control node answered, or the check failed
+        # (targets.WINDOW_RESTART). Said after the window, gone with the next boot or an answer; from the second window in a
+        # row with how long since the first window was left out, also where the check failed (nobody stays without updates
+        # unseen)
+        n, apps, failed = _left_out(held["who"])
+        by = {}
+        for a, s in apps:
+            by.setdefault(s, []).append(a)
+        who = _and_words(["%s, the warm standby of %s," % (s, _and_words(a)) for s, a in by.items()]) or "its warm standby"
+        if failed:
+            text = "its reboot in the maintenance window was left out: the check whether its warm standby or the control node " \
+                   "answers failed (kiwi-standby heard: exit %s)" % failed
+            line = "Warm standby check failed"
+        else:
+            text = "its reboot in the maintenance window was left out: neither %s nor the control node answered" % who
+            line = None
+        if n >= 2:
+            since = _for(held.get("age"))
+            text += " (%d windows in a row%s)" % (n, ", for " + since if since else "")
+            line = "%s%d windows left out%s" % ("Check failed: " if failed else "", n, ", for " + since if since else "")
+        problems.append(warn(text, "restart-held-standby", line))
     elif held and f.get("reboot"):      # never silent: who held its window's restart back, while the update still waits
         problems.append(warn("its reboot in the maintenance window was held back until the window's end by %s: the update "
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))

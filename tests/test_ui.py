@@ -590,7 +590,7 @@ class PlacesTest(unittest.TestCase):
              "problems": [{"key": "new-address", "level": "bad", "text": "waiting for unlock at a new address: 198.51.33.20"}]}
         b = ui.machine_banner(m)
         self.assertEqual((b["title"], b["button"]["do"]), ("Waits for unlock: new address", "machine:new-address:damson"))
-        x = {"machine": "damson", "address": "198.51.33.20", "was": ["198.51.100.7"], "near": "range", "site": [], "here": False, "beside": [],
+        x = {"machine": "damson", "address": "198.51.33.20", "was": ["198.51.100.7"], "near": "range", "site": [], "here": False, "beside": [], "let": [],
              "others": [], "more": 0, "copied": False, "changes": False, "wait": None, "first": 900, "last": 990, "masters": ["crumble"]}
         rows = ui.new_address_place("damson", {"asks": [x], "allowed": []}, now=1000)["parts"][0]["rows"]
         self.assertEqual([r["title"] for r in rows], ["198.51.33.20", "198.51.100.7", "10 s ago", "Same range as before", "Allow once"])
@@ -621,7 +621,11 @@ class PlacesTest(unittest.TestCase):
         # a machine of its place is on the VPN from elsewhere: which one, from where, and what to do when it does not stand there
         rows = ui.new_address_place("damson", {"asks": [dict(x, near="", site=[{"machine": "web", "address": "203.0.113.99"}])]}, now=1000)["parts"][0]["rows"]
         self.assertEqual((rows[-1]["title"], rows[-1]["sub"]), ("web is on the VPN", "From 203.0.113.99, and stands at the same place"))
-        self.assertIn("If web stands elsewhere, set its site", rows[-1]["info"])
+        self.assertIn("Is web elsewhere? Set its site. Both here (carrier NAT)? Unlock over the LAN.", rows[-1]["info"])
+        self.assertLessEqual(len(rows[-1]["info"]), 140)
+        # one master lets it in already: who comes over the other one needs it there
+        both = ui.new_address_place("damson", {"asks": [dict(x, let=["crumble-b"])]}, now=1000)["parts"][0]["rows"]
+        self.assertIn(("Let in on crumble-b already", "Allowed, it answers through crumble too"), [(r["title"], r["sub"]) for r in both])
         self.assertEqual([b["do"] for r in rows for b in r.get("buttons") or []], ["/hosts/web?tab=settings"])      # no Allow…
         # a few minutes after a power cut: from when on, nothing about another place
         rows = ui.new_address_place("damson", {"asks": [dict(x, wait={"machine": "web", "address": "198.51.100.7", "until": 1100})]}, now=1000)["parts"][0]["rows"]

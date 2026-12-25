@@ -1111,6 +1111,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 {% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
 {% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
 {% if m.window %}<dt>Maintenance window{% if m.window_why %}{{ info(m.window_why) }}{% endif %}</dt><dd>{{ m.window }}</dd>{% endif %}
+{% if m.window and m.window_overlap %}<dt><span class="dot warn"></span>{{ m.window_overlap.title }}</dt><dd>{{ m.window_overlap.line }}{% if m.window_overlap.info %}{{ info(m.window_overlap.info) }}{% endif %}</dd>{% endif %}
 {% if m.places and not m.vpn_client_note %}<dt>VPN address{{ info("The same on every master in use. When one master is unreachable, the machine is reached through the other.") }}</dt>
 <dd>{% for a, on in places_by(m.places) %}{{ a or "none yet" }} <span class="muted">on {{ on|join(", ") }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
 {% elif m.vpn_ip %}<dt>VPN address{% if m.vpn_client_note %}{{ info(m.vpn_client_note) }}{% endif %}</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
@@ -3539,7 +3540,8 @@ def make_app(control: Control):
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [], "details": (s or {}).get("details") or [],
                         "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or "",
                         # its maintenance window as it keeps it, and why when not as set (after its Tang servers' machines')
-                        "window": windowsmod.words(h.get("updates")), "window_why": h.get("updates_why") or ""})
+                        "window": windowsmod.words(h.get("updates")), "window_why": h.get("updates_why") or "",
+                        "window_overlap": h.get("updates_overlap") if isinstance(h.get("updates_overlap"), dict) else None})
             out[-1]["new"] = uimod.not_installed(out[-1]["phase"], s, out[-1]["seen"], out[-1]["applied"])
             # the firmware updates fwupd offers there, with what restarts it (firmware.py): its button and question
             out[-1]["firmware"] = firmwaremod.offer(out[-1]["facts"], h["name"], h.get("target") or "", h.get("updates"),

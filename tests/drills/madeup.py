@@ -99,6 +99,17 @@ MACHINES = [
 ]
 ASLEEP = "off: on demand"       # as cli.py's status says it
 UPDATES = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}  # each one's update window, as listed
+# KIWI_PREVIEW_STANDBY: apps with a warm standby; =overlap: quince keeps a time of its own that meets papaya's (the control node);
+# lychee, which keeps its vault ready, starts when quince's window ends
+READY = {"medlar": {"git": "kumquat", "onion": "kumquat"}, "quince": {"vault": "lychee"}}
+
+
+def planned():
+    """The maintenance windows of the made-up fleet file as kiwi-server works them out (windows.py): {machine: entry}."""
+    _facts()
+    import yaml
+    from kiwiserver import windows
+    return windows.from_data(yaml.safe_load(fleet_yaml()))
 
 
 # a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites, and 350 devices. A number above 1:
@@ -446,7 +457,11 @@ def answers():
     # quince's vault waits for a word after a reboot
     if os.environ.get("KIWI_PREVIEW_STANDBY"):
         now, by, on = int(time.time()), {h["name"]: h for h in hosts}, {w["host"]: w for w in said}
-        by["medlar"].update(keep_ready={"git": "kumquat", "onion": "kumquat"},
+        for name, e in planned().items():       # each one's window as it keeps it, why, and where it meets another's
+            if name in by:
+                from kiwiserver import windows
+                by[name].update(updates=e["updates"], updates_why=windows.why(e), updates_overlap=e["overlap"])
+        by["medlar"].update(keep_ready=READY["medlar"],
                             standby={"asks": ["git", "onion"], "docker": False, "backup": now - 9 * 3600, "started": [
                                 {"part": "paste", "to": "kumquat", "at": now - 700, "gone": False, "done": None, "tries": 1, "copied": None, "folders": []}]})
         for h in ("medlar", "kumquat"):
@@ -454,7 +469,7 @@ def answers():
         on["kumquat"]["facts"].setdefault("backup", {"last": now - 5 * 3600, "age": 5 * 3600})
         on["kumquat"]["facts"]["standby"] = [{"part": "git", "from": "medlar.example", "age": 480, "copied": now - 480, "error": "", "pause": 0},
                                              {"part": "onion", "from": "medlar.example", "age": 40000, "copied": now - 40000, "error": "", "pause": 0}]
-        by["quince"].update(keep_ready={"vault": "lychee"}, standby={"asks": ["vault"], "docker": False, "backup": now - 3 * 86400, "started": []})
+        by["quince"].update(keep_ready=READY["quince"], standby={"asks": ["vault"], "docker": False, "backup": now - 3 * 86400, "started": []})
         on["quince"]["facts"]["gate"] = [{"part": "vault", "waits": True, "standby": "lychee", "containers": ["kn-vault"]}]
         on["quince"]["problems"].insert(0, _facts().problem(
             "bad", "vault waits: neither lychee, its warm standby, nor the control node has said that it still runs here", "standby-waits",
@@ -568,6 +583,7 @@ def recovery(status_file):
     from kiwiserver import cli, fleetstate, luks, recovery as recoverymod
     to = {"sorbet": "lychee", "papaya": "lychee", "lychee": "papaya", "quince": "lychee", "kumquat": "papaya", "lime": "lychee"}
     lines = ["defaults:", "  domain: example", "hosts:"]
+    standby = os.environ.get("KIWI_PREVIEW_STANDBY") or ""
     for name, role, modules, _sites, _state, _problems, _f in MACHINES:
         lines += ["  %s:" % name, "    role: %s" % role, "    target: ucore"]
         if name in ("papaya", "quince"):
@@ -606,6 +622,7 @@ def snapshots(host):
 
 def fleet_yaml():
     lines = ["defaults:", "  domain: example", "hosts:"]
+    standby = os.environ.get("KIWI_PREVIEW_STANDBY") or ""
     for name, role, modules, _sites, _state, _problems, _f in MACHINES:
         lines += ["  %s:" % name, "    role: %s" % role, "    target: ucore", "    %s: {modules: [%s]}" % (role, ", ".join(modules))]
         if name == "sorbet":                    # its standby: the same master on a second machine
@@ -617,6 +634,10 @@ def fleet_yaml():
             lines += ["    network: {dhcp: true, site: friend}"]
         if name == "guava":                     # a workstation's AI: on only when someone wants it
             lines += ["    on_demand: true"]
+        if standby and name in READY:           # apps with a warm standby (KIWI_PREVIEW_STANDBY)
+            lines += ["    keep_ready: {%s}" % ", ".join("%s: %s" % kv for kv in sorted(READY[name].items()))]
+        if standby == "overlap" and name == "quince":   # a time of its own, where lychee and the control node restart too
+            lines += ["    updates: {time: \"04:00\"}"]
     if os.environ.get("KIWI_PREVIEW_MANY"):     # the large network: the same machines many() answers for
         more = []
         many(more, [])

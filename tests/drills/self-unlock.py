@@ -219,13 +219,16 @@ if "window" in steps:
     box("rm -rf /etc/systemd/system/%(u)s.service /etc/systemd/system/kiwi-staged-reboot.service.d /etc/systemd/system/kiwi-reboot-if-required.service.d %(p)s %(r)s; "
         "systemctl daemon-reload" % {"u": unit, "p": path, "r": unlock.RINGS_ANSWER_PATH})
 if "others" in steps:
-    box("""umask 077; cat > /run/others.pw; for n in 1 2; do truncate -s 64M /var/tmp/other-$n.img; d=$(losetup --show -f /var/tmp/other-$n.img)
+    made = box("""exec 2>&1; umask 077; cat > /run/others.pw; for n in 1 2; do truncate -s 64M /var/tmp/other-$n.img; d=$(losetup --show -f /var/tmp/other-$n.img)
 cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file /run/others.pw $d
-clevis luks bind -y -k /run/others.pw -d $d tpm2 '{"pcr_ids":"7"}' </dev/null; done; rm -f /run/others.pw""", PASSWORD.encode())
+clevis luks bind -y -k /run/others.pw -d $d tpm2 '{"pcr_bank":"sha256","pcr_ids":"7"}' </dev/null; done; rm -f /run/others.pw""", PASSWORD.encode())
     others = lambda: box("for d in $(losetup -n -O NAME -j /var/tmp/other-1.img) $(losetup -n -O NAME -j /var/tmp/other-2.img); do "      # noqa: E731
                          "clevis luks list -d $d | cut -c1-8; dd if=$d bs=1M count=16 status=none | sha256sum; done")
     was = others()
-    check(was.count("tpm2") == 2 and box("blkid -c /dev/null -t TYPE=crypto_LUKS -o device").count("/dev/") == 3, "two more disks, bound to its TPM too")
+    listed = box("blkid -c /dev/null -t TYPE=crypto_LUKS -o device").split()
+    check(was.count("tpm2") == 2 and len(listed) == 3, "two more disks, bound to its TPM too")
+    if was.count("tpm2") != 2 or len(listed) != 3:      # (without them the rest of this step shows nothing)
+        sys.exit("drill: the two disks: %s; listed: %s" % (made, " ".join(listed)))
     on()
     said = [box(s, (PASSWORD + "\n\n").encode()) for s in (unlock.LIST_SCRIPT, unlock.ADD_KEY_SCRIPT, unlock.DROP_TPM_SCRIPT, unlock.REGEN_SCRIPT, luks.DISKS_SCRIPT)]
     selfunlock.turn_off(host, opts.box, run=run)

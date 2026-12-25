@@ -1186,7 +1186,13 @@ def assess(f, quiet=(), now=None):
             problems.append(bad("the VPN client %s does not forward: the machines and devices behind it have no internet" % t["container"], "tunnel",
                                 "No internet for what is behind it", title="VPN not forwarding"))
     for x in f.get("masters_away") or []:
-        if x.get("name"):           # (named: it answers elsewhere, and has not here for a while; cli.name_masters_away)
+        if x.get("lan"):            # (its VPN server is a LAN address this machine's site does not reach: the cause, no time)
+            problems.append(warn("%s is reached through %s only: its address %s is a LAN address this machine's site cannot reach. "
+                                 "With %s off, this machine is cut off from the VPN" % (x["name"], x["other"], x["lan"], x["other"]),
+                                 "master-away", "%s is a LAN address" % x["lan"], who=x["name"],
+                                 title="Only through %s" % x["other"],
+                                 hint="Give %s an address the Internet reaches, with UDP %d forwarded to it." % (x["name"], x["port"])))
+        elif x.get("name"):         # (named: it answers elsewhere, and has not here for a while; cli.name_masters_away)
             problems.append(warn("no answer from the master %s since %s: its VPN goes through %s" % (
                                      x["name"], util.at(x["at"], "%d %b %H:%M"), x["other"]),
                                  "master-away", "The VPN goes through %s" % x["other"], who=x["name"]))

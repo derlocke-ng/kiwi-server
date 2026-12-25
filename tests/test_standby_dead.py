@@ -651,6 +651,37 @@ class TestCommand(Base):
         self.assertIn("Nothing runs vault until this start is done", str(rc))
         self.assertIn("papaya/vault", self.state()[ps.TAKEN])
 
+    def test_an_ordinary_one_that_was_cut_off_is_given_again(self):
+        """Its app is stopped and nothing runs it: the same command, with --gone or without it, brings it to its end."""
+        class Cut(BaseException):
+            pass
+
+        def cut(*a, **k):
+            raise Cut()
+
+        def switch(*more):
+            args = cli.build_parser().parse_args(["switchover", self.f.path, "vault", "papaya", "--yes"] + list(more))
+            self.ran[:] = []
+            with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", self.remote), \
+                    mock.patch.object(cli, "changed_since_apply", lambda *a, **k: ["lychee", "papaya"]), \
+                    mock.patch.object(cli, "main", lambda argv: self.applied.append(argv) or 0), contextlib.redirect_stdout(io.StringIO()):
+                args.fn(args)
+            return ["fetch" if "--last vault" in s else "stop" for t, s in self.ran if "--last vault" in s or t == "core@papaya" and "systemctl stop" in s]
+        self.away = False
+        self.on[ps.AGE] = lambda: b"vault 20\n"
+        for more in ((), ("--gone",)):
+            for ready, did in ((b"", ["stop", "fetch"]), (b"kiwi-not-ready\n", ["stop"])):
+                with self.subTest(more=more, ready=ready):
+                    cli.change_state(self.f, lambda s: s.pop(ps.TAKEN, None))
+                    write(self.f.path, self.before)
+                    self.on.pop("kiwi-not-ready", None)
+                    with mock.patch.object(partmove, "write_fleet", cut), self.assertRaises(Cut):
+                        switch()
+                    self.on["kiwi-not-ready"] = lambda ready=ready: ready         # (does lychee still fetch it?)
+                    self.assertEqual(switch(*more), did)
+                    self.assertIn("vault", yaml.safe_load(util.read_text(self.f.path))["hosts"]["lychee"]["node"]["modules"])
+                    self.assertTrue(self.state()[ps.TAKEN]["papaya/vault"]["done"])
+
     def test_an_ordinary_switchover_is_remembered_the_same(self):
         self.away, seen = False, {}
         self.on["sed -i '/^vault /d'"] = lambda: seen.setdefault("rec", self.state()[ps.TAKEN]["papaya/vault"]) and b""

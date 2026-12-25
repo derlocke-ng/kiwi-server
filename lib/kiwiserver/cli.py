@@ -11778,7 +11778,7 @@ def _switch(args, held):
     part, gone = args.part, bool(getattr(args, "gone", False))
     state = fleet_state(fleet)
     cut = [(a, rec) for a, p, rec in partstandby.takes(state)
-           if gone and p == part and not rec.get("done") and rec.get("to") in fleet.hosts and (not args.host or a == args.host)]
+           if p == part and not rec.get("done") and rec.get("to") in fleet.hosts and (not args.host or a == args.host)]
     found = [(cut[0][0], cut[0][1]["to"])] if cut else [
         (a, m) for a, p, m in partstandby.links(fleet) if p == part and (not args.host or a == args.host)]
     if len(found) != 1:
@@ -11791,6 +11791,14 @@ def _switch(args, held):
     src_name, dst_name = found[0]
     src, dst = fleet.hosts[src_name], fleet.hosts[dst_name]
     going = cut[0][1] if cut else None          # (what an earlier run remembered: it decided, this one goes on)
+    if going and not going.get("gone") and part not in partmove._listed(dst):
+        # an ordinary switchover, cut off after its last copy. While both machines answer and the standby is as it was: from the
+        # start again, the machine it leaves may have run the app since
+        with contextlib.suppress(KiwiError):
+            remote.run(remote.reach(src, None), "true")
+            if not remote.run(remote.reach(dst, None), partstandby.STILL_FETCHES % {"part": part, "dir": partstandby.DIR}).strip():
+                going, gone = None, False
+    gone = gone or bool(going)
     out_dir = out_dir_for(args, fleet)
     d_tgt, s_tgt = remote.reach(dst, None), None
     if going and part in partmove._listed(dst):         # the fleet file has it there already: the rest is applies
@@ -11868,13 +11876,20 @@ def _switch(args, held):
         """Before the part starts anywhere else, on the disk: from here on the control node never tells the machine it left
         that it may run it, also when it restarts and has lost what the fleet file says from now on."""
         change_state(fleet, lambda now: partstandby.begin(
-            now, src_name, part, fresh=not going, run=run, sealed=None if gone_now else True, to=dst_name, at=int((going or {}).get("at") or began), gone=gone_now, units=services or None, folders=folders or None,
+            now, src_name, part, fresh=gone_now and not cut, run=run, sealed=None if gone_now else True, to=dst_name,
+            at=int((going or {}).get("at") or began), gone=gone_now, units=services or None, folders=folders or None,
             copied=int(seen["copied"]) if seen.get("copied") else None, tried=int(began), tries=int((going or {}).get("tries") or 0) + 1))
     hold_agents(held, *(([] if gone else [(src_name, s_tgt)]) + [(dst_name, d_tgt)]))
     timer = "systemctl %%s %s.timer 2>/dev/null || true" % partstandby.UNIT
     if gone:
         gone = bool(going.get("gone")) if going else True           # (an ordinary switchover that was cut off goes on as one)
         remember(gone)
+        if not gone:
+            with contextlib.suppress(KiwiError):
+                remote.run(remote.reach(src, None), "true")
+                s_tgt = remote.reach(src, None)
+            if s_tgt:                   # (it restarted meanwhile, perhaps, and a person started the app there)
+                stop_app(src_name, s_tgt, part, services or going.get("units") or [])
 
         def undo(why, taken=True):      # (`taken`: the standby may have taken it, in this run or the one before)
             if going and (taken or part in partmove._listed(dst)):

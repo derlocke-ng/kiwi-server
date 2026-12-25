@@ -461,7 +461,8 @@ GATE = r'''#!/bin/sh
 #   kiwi-relay-gate allow NAME ADDRESS [KEYS]   that address for that machine, once: @ALLOW@ s, or until it is on the VPN again.
 #                                         KEYS: the WireGuard keys, with commas, of the machines that stand where it stands
 #   kiwi-relay-gate check NAME ADDRESS [KEYS]   would it be? Nothing changes
-#   kiwi-relay-gate end NAME              no address is allowed for that machine any more
+#   kiwi-relay-gate end NAME              no address is allowed for that machine any more. It fails until that is so: its line off
+#                                         sshd's file, its tunnel closed. `list` says "ending" until then, not "allowed"
 #   kiwi-relay-gate cut                   every login ends now (a machine's key is another one)
 #   kiwi-relay-gate watch                 ends each login that has no right here as it comes (kiwi-relay-watch.service)
 # After a power cut a home may come back with a new address (backlog 395): there a machine's key opens nothing, but sshd
@@ -633,7 +634,7 @@ fi
 now=$(date +%s)
 read -r up _rest < /proc/uptime
 up=${up%.*}
-for x in $run.knocks $run.allowed $run.places $run.names $d/machines; do [ -e "$x" ] || : > "$x"; done
+for x in $run.knocks $run.allowed $run.ending $run.places $run.names $d/machines; do [ -e "$x" ] || : > "$x"; done
 # who dialed since the last look, with a key of the network and from an address its lines do not name
 since=$(cat $run.since 2>/dev/null)
 case $since in ''|*[!0-9]*) since=0 ;; esac
@@ -716,6 +717,7 @@ elif [ "$asks" = allow ]; then
         fail="its site was on the VPN from another address in the last three minutes: try again then"
     fi
 fi
+had=$(cat $run.allowed)
 if [ "$ask" = end ] || { [ "$ask" = allow ] && [ -z "$fail" ]; }; then
     put $run.allowed "$(
         awk -v n="$who" '$1 != n' $run.allowed
@@ -724,7 +726,7 @@ if [ "$ask" = end ] || { [ "$ask" = allow ] && [ -z "$fail" ]; }; then
 fi
 # an allowed address ends with its time, by the clock or by how long the master runs (a clock set back ends it no later), and
 # once that machine or its site's gateway is on the VPN again: its place is known then (over IPv6 it is not: the boot systems
-# dial over IPv4). /run: a restart ends it too
+# dial over IPv4). /run: after a restart the first look ends it
 let_in=$(while read -r name at from_then until up_until with; do
     [ "$until" -gt "$now" ] && [ "$up_until" -gt "$up" ] || continue
     peers=$(peers_of "$name")
@@ -733,6 +735,9 @@ let_in=$(while read -r name at from_then until up_until with; do
     echo "$name $at $from_then $until $up_until $with"
 done < $run.allowed)
 put $run.allowed "$let_in"
+# what is allowed no more is ending, until its line is off sshd's file and its logins are closed
+put $run.ending "$( { text "$let_in" | sed 's/^/on /'; sed 's/^/was /' $run.ending; text "$had" | sed 's/^/was /'; } |
+    awk -v now="$now" '$1 == "on" { on[$2 " " $3] = 1; next } $5 > now && !on[$2 " " $3]++ { print $2, $3, $4, $5 }')"
 # the home's names. One that nobody answers for now keeps the addresses it had
 dns=$(cut -f4 $d/keys | tr , '\n' | sort -u | while read -r n; do
     case $n in ''|-) continue ;; esac
@@ -792,7 +797,8 @@ case $ask in allow|check) [ -z "$unwritten" ] || fail=$unwritten ;; esac
 if [ -n "$cut" ] && cut_logins $whom; then rm -f $run.cut; fi
 # and in every look: whoever has no right by these lines, holding a port or none (its line in the journal lost, the watch
 # not running, its place another one by now)
-sweep
+open=
+sweep || open=1
 held=$(holders)
 while IFS=$tab read -r name _peers _ips _names _key _site line; do
     port=${line#*permitlisten=\"@LISTEN@:}
@@ -801,6 +807,8 @@ while IFS=$tab read -r name _peers _ips _names _key _site line; do
         if right "$name" "$at" 2>/dev/null; then echo "up $name $at $on"; else echo "wrong $name"; fi
     done
 done < $d/keys > $run.up
+if [ -z "$unwritten" ] && [ -z "$open" ] && ! grep -q '^wrong ' $run.up; then : > $run.ending
+elif [ "$ask" = end ]; then fail=${unwritten:-"an unlock tunnel did not end: try again"}; fi
 # the last place known of each, beside a new address
 { cat $run.open; awk 'NR == FNR { open[$1] = 1; next } !($1 in open)' $run.open $run.places; } | awk '!had[$1]++' > $run.places.new
 [ -s $run.open ] || cp $run.places $run.places.new
@@ -811,6 +819,7 @@ mv -f $run.places.new $run.places
     sed 's/^/knock /' $run.knocks
     awk '{ print "more", $1, $3, $4 }' $run.more
     cut -d' ' -f1-4 $run.allowed | sed 's/^/allowed /'
+    sed 's/^/ending /' $run.ending
     cat $run.up
     sed 's/^/open /' $run.open
     sed 's/^/was /' $run.places
@@ -917,7 +926,7 @@ fi
 # nobody of it left (a gate that was not there), then the account
 pkill -KILL -f '^sshd[a-z-]*: kiwi-relay' 2>/dev/null || true
 if command -v nft >/dev/null 2>&1; then nft delete table inet kiwi_relay 2>/dev/null || true; fi
-for x in nft since knocks more allowed places names lines list cut; do rm -f /run/kiwi-relay.$x; done
+for x in nft since knocks more allowed ending places names lines list cut; do rm -f /run/kiwi-relay.$x; done
 if id -u kiwi-relay >/dev/null 2>&1; then userdel kiwi-relay 2>/dev/null || true; fi
 echo removed
 '''.replace("@DROP_IN@", DROP_IN).replace("@GATE_UNIT@", GATE_UNIT).replace("@WATCH_UNIT@", WATCH_UNIT).replace("@GATE_PATH@", GATE_PATH)
@@ -985,7 +994,7 @@ def setup_master(master, tgt=None, vpn=None, run=None):
         def change(rec):
             was = rec["masters"].get(master.name) or {}
             passes = sorted(int(p) for p in vpn) if vpn is not None else (was.get("vpn") if isinstance(was.get("vpn"), list) else [])
-            rec["masters"][master.name] = dict({"host_key": host_key, "keys": took, "vpn": passes}, **{k: was[k] for k in ("allow", "peer") if k in was})
+            rec["masters"][master.name] = dict({"host_key": host_key, "keys": took, "vpn": passes}, **{k: was[k] for k in ("allow", "peer", "unsure") if k in was})
         _update(fleet, change)
     return took
 
@@ -1034,8 +1043,8 @@ def _an_address(text):
 #   (evidence); part NAME: it dials masters at boot; typed NAME ADDRESS: named by a person; carries NAME: a master that carries
 #   tunnels; near ADDRESS [WAS...]: say only how near it is; tell KEY WORD...: say only the sentences about these values of an
 #   ask. Then of each master, by name: master NAME TIME (when it was heard), and out of its list (GATE), with the times
-#   by this clock: knock NAME ADDRESS FIRST LAST, more NAME N RANGES, allowed NAME ADDRESS FROM UNTIL, up NAME ADDRESS,
-#   open|was NAME ADDRESS, seen WHO ADDRESS TIME
+#   by this clock: knock NAME ADDRESS FIRST LAST, more NAME N RANGES, allowed|ending NAME ADDRESS FROM UNTIL, up NAME
+#   ADDRESS, open|was NAME ADDRESS, seen WHO ADDRESS TIME
 # It prints JSON, as dials() says. clock: seconds east of UTC for a time in a sentence, "": in minutes from now. asks=addresses:
 # for a phone, that key's name and the sentences too, as `words`. only=typed: nothing but why the typed address is not allowed.
 BOTH_THERE = "If both stand there, behind a carrier NAT, unlock it over its LAN or at its console"
@@ -1109,6 +1118,8 @@ $1 == "seen" { gsub(/[][]/, "", $3); n_seen++; s_who[n_seen] = $2; s_at[n_seen] 
 $1 == "open" { n = split($3, x, ","); for (i = 1; i <= n; i++) { k = $2 " " x[i]; lets[k] = add(lets[k], m); was[$2] = add(was[$2], x[i]) } }
 $1 == "was" { n = split($3, x, ","); for (i = 1; i <= n; i++) was[$2] = add(was[$2], x[i]) }
 $1 == "allowed" && $5 > now { k = $2 " " $3; if (!(k in until) || $5 > until[k]) until[k] = $5 + 0; let_by[k] = add(let_by[k], m); lets[k] = add(lets[k], m) }
+# (one that is ending is let in no more, so it may be a question again. Until it is done with it has to go before another one)
+$1 == "ending" && $5 > now { k = $2 " " $3; if (!(k in until) || $5 > until[k]) until[k] = $5 + 0; let_by[k] = add(let_by[k], m) }
 $1 == "knock" { n_knock++; k_of[n_knock] = $2 " " $3; k_first[n_knock] = $4 + 0; k_last[n_knock] = $5 + 0; k_by[n_knock] = m; k_still[n_knock] = $5 > at - REDIAL }
 END {
     if (only == "near") exit
@@ -1227,10 +1238,10 @@ def nearness(address, was):
 def gate_said(text, came=None):
     """What a master's gate knows (`kiwi-relay-gate list`, and boot_gate= in its agent's report): {asks: [{machine, address,
     first, last}], more: {machine: (how many more addresses it dials from, out of how many ranges all of them are)}, up: {machine whose tunnel is open: (the address it comes from, how many connections it hands
-    on now)}, wrong: {machine whose port somebody without a right holds}, allowed: [{machine, address, until}], open, was: {machine:
-    [address]}, seen: [(machine, address, time): where each is on the VPN from], away: its VPN server does not answer, at: when}; {} when it said nothing.
+    on now)}, wrong: {machine whose port somebody without a right holds}, allowed: [{machine, address, until}], ending: the same of those it
+    lets in no more, and is not done with yet, open, was: {machine: [address]}, seen: [(machine, address, time): where each is on the VPN from], away: its VPN server does not answer, at: when}; {} when it said nothing.
     `came`: when it said so; the times are by this clock then, not by the master's."""
-    out = {"asks": [], "more": {}, "up": {}, "wrong": set(), "allowed": [], "open": {}, "was": {}, "seen": [], "away": False, "at": came or time.time()}
+    out = {"asks": [], "more": {}, "up": {}, "wrong": set(), "allowed": [], "ending": [], "open": {}, "was": {}, "seen": [], "away": False, "at": came or time.time()}
     now = off = None
     for ln in str(text or "").splitlines():
         f = (ln[len("boot_gate="):] if ln.startswith("boot_gate=") else ln).split()
@@ -1247,12 +1258,12 @@ def gate_said(text, came=None):
             out["more"][f[1]] = (int(f[2]), int(f[3]))
         elif kind == "up" and len(f) == 4 and _an_address(f[2]) and f[3].isdigit():
             out["up"][f[1]] = (_an_address(f[2]), int(f[3]))
-        elif kind in ("knock", "allowed") and len(f) == 5 and _an_address(f[2]) and f[3].isdigit() and f[4].isdigit():
+        elif kind in ("knock", "allowed", "ending") and len(f) == 5 and _an_address(f[2]) and f[3].isdigit() and f[4].isdigit():
             row, a, b = {"machine": f[1], "address": _an_address(f[2])}, int(f[3]) + off, int(f[4]) + off
             if kind == "knock":
                 out["asks"].append(dict(row, first=a, last=b))
             else:
-                out["allowed"].append(dict(row, since=a, until=b))
+                out[kind].append(dict(row, since=a, until=b))
         elif kind in ("open", "was") and len(f) == 3:
             out[kind].setdefault(f[1], []).extend(a for a in map(_an_address, f[2].split(",")) if a)
         elif kind == "seen" and len(f) == 4 and _an_address(f[2].strip("[]")) and f[3].isdigit():
@@ -1291,7 +1302,7 @@ def evidence(host, now=None):
 
 def dials(fleet, said, now=None, typed=None):
     """The question for a person, from what all masters know together. `said`: {master: (what its gate says, when)}.
-    {asks: [...], allowed: [{machine, address, until, masters}], silent: [masters that carry tunnels and said nothing]}. An
+    {asks: [...], allowed: [{machine, address, until, masters}] (also at a master that is not done with ending it), silent: [masters that carry tunnels and said nothing]}. An
     ask, the last heard first: {machine, address, first, last, masters: where it dials, was: its addresses before, near:
     nearness(), site: [{machine, address}]: the machines that stand where it does and are on the VPN from elsewhere since it
     dials (evidence; then nothing is allowed), wait: {machine, address, until}: one was a moment ago, which may be from before
@@ -1314,7 +1325,7 @@ def dials(fleet, said, now=None, typed=None):
     for m, got in sorted(heard.items()):
         rows.append(["master", m, got["at"]])
         rows += [["knock", x["machine"], x["address"], x["first"], x["last"]] for x in got["asks"]]
-        rows += [["allowed", x["machine"], x["address"], x["since"], x["until"]] for x in got["allowed"]]
+        rows += [[kind, x["machine"], x["address"], x["since"], x["until"]] for kind in ("allowed", "ending") for x in got[kind]]
         rows += [["more", n] + list(x) for n, x in got["more"].items()] + [["up", n, a] for n, (a, _on) in got["up"].items()]
         rows += [[kind, n, a] for kind in ("open", "was") for n, at in got[kind].items() for a in at]
         rows += [["seen"] + list(x) for x in got["seen"]]

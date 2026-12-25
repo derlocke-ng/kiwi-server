@@ -97,14 +97,15 @@ lists() {
             others="$others
 master $m $now
 $(awk -v now="$now" 'NR == 1 { off = now - $2; next } /[^A-Za-z0-9._:, \/\[\]-]/ { next }
-    $1 == "knock" || $1 == "allowed" { print $1, $2, $3, sprintf("%d", $4 + off), sprintf("%d", $5 + off) }
+    $1 ~ /^(knock|allowed|ending)$/ { print $1, $2, $3, sprintf("%d", $4 + off), sprintf("%d", $5 + off) }
     $1 == "seen" { print $1, $2, $3, sprintf("%d", $4 + off) } $1 ~ /^(more|up|wrong|open|was)$/' "$t/$m")"
         else silent="$silent $m"; fi
         rm -f "$t/$m"
     done
 }
-elsewhere() {   # the masters that let the machine in from another address now, each with that address and its end
-    printf '%s\n' "$others" | awk -v n="$name" -v a="$address" '$1 == "master" { m = $2 } $1 == "allowed" && $2 "" == n "" && $3 "" != a "" { print m, $3, $5 }'
+elsewhere() {   # the masters that let the machine in from another address now, each with that address and its end. One that is
+                # not done with ending it counts too
+    printf '%s\n' "$others" | awk -v n="$name" -v a="$address" '$1 == "master" { m = $2 } $1 ~ /^(allowed|ending)$/ && $2 "" == n "" && $3 "" != a "" { print m, $3, $5 }'
 }
 json() { for m in $1; do printf '%s"%s"' "${sep:-}" "$m"; sep=', '; done; sep=''; }
 [ "$what" = tunnel ] || lists
@@ -138,7 +139,7 @@ typed $name $address"
     [ -z "$why" ] || no "$name: $why"
     # one address at a time, over all masters. One that is silent now may let it in from the address allowed before
     before=$(printf '%s\n' "$said" | awk -v n="$name" -v a="$address" -v now="$now" \
-        '$1 == "allowed" && $2 "" == n "" && $3 "" != a "" { s = int(($5 - now + 59) / 60); print "in " s " minute" (s == 1 ? "" : "s"); exit }')
+        '$1 ~ /^(allowed|ending)$/ && $2 "" == n "" && $3 "" != a "" { s = int(($5 - now + 59) / 60); print "in " s " minute" (s == 1 ? "" : "s"); exit }')
     if [ -n "$silent" ] && [ -n "$before" ]; then
         no "$(echo $silent | sed 's/ /, /g') does not answer and may let $name in from the address allowed before: allow another one $before"
     fi
@@ -165,9 +166,11 @@ typed $name $address"
     # another master may have allowed another address meanwhile, for somebody else: then neither counts
     lists
     if [ -n "$(elsewhere)" ]; then
-        timeout -k 2 60 $gate end "$name" > /dev/null 2>&1
+        other="$name: another address was allowed at $(elsewhere | awk '{ print $1; exit }') at the same time"
+        # (what may still count here stays written down)
+        timeout -k 2 60 $gate end "$name" > /dev/null 2>&1 || no "$other, and $me did not end this one: try again"
         not_told
-        no "$name: another address was allowed at $(elsewhere | awk '{ print $1; exit }') at the same time: look again"
+        no "$other: look again"
     fi
     logger -t kiwi-relay "unlock tunnel of $name: address allowed by controller $who" 2>/dev/null
 fi
@@ -194,17 +197,25 @@ if ! id -u @USER@ >/dev/null 2>&1; then
 fi
 [ "$(getent shadow @USER@ | cut -d: -f2)" = '*' ] || usermod -p '*' @USER@
 install -d -m 0750 -g @USER@ $d
-# the keys first: who may no longer use it cannot from here on, whatever fails below
-part keys > $d/.keys
-chgrp @USER@ $d/.keys
-chmod 0640 $d/.keys
-mv -f $d/.keys $d/keys
-# the key this master shows the other ones, made here; theirs, and their host keys
+# the keys first, the phones' and the other masters': who may no longer use it cannot from here on, whatever fails below
+for x in keys peers; do
+    part $x > $d/.$x
+    chgrp @USER@ $d/.$x
+    chmod 0640 $d/.$x
+    # (the mark first: a run that is broken off before the connections are closed is made up for by the next one)
+    if [ -e $d/$x ] && grep . $d/$x | grep -qvxF -f $d/.$x; then : > $d/cut; fi
+    mv -f $d/.$x $d/$x
+done
+# a key that went or is another one: what it opened is closed too, since a connection says its name, not its key. Twice: one
+# that was half way in read the lines as they were
+if [ -e $d/cut ]; then
+    pkill -KILL -u @USER@ 2>/dev/null || true
+    sleep 1
+    pkill -KILL -u @USER@ 2>/dev/null || true
+    rm -f $d/cut
+fi
+# the key this master shows the other ones, made here; and their host keys
 [ -s $d/peer_key ] || { rm -f $d/peer_key.pub; ssh-keygen -q -t ed25519 -N '' -C kiwi-allow -f $d/peer_key; }
-part peers > $d/.peers
-chgrp @USER@ $d/.peers
-chmod 0640 $d/.peers
-mv -f $d/.peers $d/peers
 part peer_hosts | kiwi_put $d/peer_hosts 0600
 part facts | kiwi_put $d/facts 0600
 part judge | kiwi_put $d/judge 0600
@@ -354,27 +365,36 @@ def wanted(master):
 
 
 def behind(fleet):
-    """The masters that carry unlock tunnels and do not have the login as it should be now."""
+    """The masters that carry unlock tunnels and do not have the login as it should be now, or may not: a set-up began there
+    and its answer did not come (`unsure`), so they have it as it was, or as it was to be then."""
     rec = bootrelay._record(fleet)["masters"]
-    return [m for m in bootrelay.carriers(fleet) if ((rec.get(m.name) or {}).get("allow") or "") != wanted(m)]
+    return [m for m in bootrelay.carriers(fleet) if (rec.get(m.name) or {}).get("unsure") or ((rec.get(m.name) or {}).get("allow") or "") != wanted(m)]
 
 
 def setup(master, tgt=None, run=None):
-    """The login on this master as it should be now: who may use it, and what it judges by."""
-    want = wanted(master)
-    out = (run or remote.run)(tgt or remote.reach(master), SETUP, _sent(master).encode())
-    if b"allow " not in (out or b"") or (want and b"allow none" in out):
-        raise KiwiError("%s: the login for Allow once was not set up" % master.name)
-    key = re.search(r"^peer (ssh-ed25519 [A-Za-z0-9+/=]+)$", out.decode(errors="replace"), re.M)
+    """The login on this master as it should be now: who may use it, and what it judges by. One at a time for each master, or
+    the last one to answer would be on record, not the last one it got."""
+    from . import store
+    with bootrelay._lock(master.fleet, master.name):
+        # not known what it has, from before the first change until its answer is in: else a phone that is added and removed again
+        # stays there when the first answer is lost. On the disk too: an open store is in RAM
+        bootrelay._update(master.fleet, lambda rec: rec["masters"].setdefault(master.name, {}).__setitem__("unsure", True))
+        store.Store.for_fleet(master.fleet.path).sync()
+        want = wanted(master)
+        out = (run or remote.run)(tgt or remote.reach(master), SETUP, _sent(master).encode())
+        if b"allow " not in (out or b"") or (want and b"allow none" in out):
+            raise KiwiError("%s: the login for Allow once was not set up" % master.name)
+        key = re.search(r"^peer (ssh-ed25519 [A-Za-z0-9+/=]+)$", out.decode(errors="replace"), re.M)
 
-    def change(rec):
-        mine = rec["masters"].setdefault(master.name, {})
-        mine["allow"] = want
-        if key and want:
-            mine["peer"] = key.group(1)
-        else:
-            mine.pop("peer", None)
-    bootrelay._update(master.fleet, change)
+        def change(rec):
+            mine = rec["masters"].setdefault(master.name, {})
+            mine["allow"] = want
+            mine.pop("unsure", None)
+            if key and want:
+                mine["peer"] = key.group(1)
+            else:
+                mine.pop("peer", None)
+        bootrelay._update(master.fleet, change)
 
 
 def follow(fleet, run=None):

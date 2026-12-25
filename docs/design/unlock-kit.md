@@ -94,13 +94,15 @@ masters itself (`lib/kiwiserver/bootrelay.py`):
   It becomes a line of its own with `from=` and `expiry-time=`. It counts for the unlock tunnel and
   nothing else, for 30 minutes at most, by the master's clock and by how long it runs, whichever
   is first; it ends sooner once the machine or its site's gateway is on the VPN again over IPv4, and
-  with a restart of the master. When it ends, every login ends that does not hold its port by a
+  after a restart of the master with the gate's first look. When it ends, every login ends that does not hold its port by a
   right of its own: another machine that is being unlocked just then keeps its tunnel. The boot
   systems that may dial again do so within 20 seconds. This works while the VPN server is away too.
   One address at a time, on all masters together: allowing another one withdraws the first
   everywhere before, but only once a master has said that it would allow the new one
   (`kiwi-relay-gate check`). While a master that may still let the first one in does not answer, none is
   allowed until its time is over, because *Unlock disk* sends the LUKS password through the tunnel.
+  An address has ended when its line is off `authorized_keys` and its tunnel is closed. Until then
+  `kiwi-relay-gate end` fails, the master's list has the address as `ending`, and no other one is allowed.
 - **One control node, one answer.** Where a control node answers, it allows the address, also when
   the app or the command line on a computer asks: one record, one after the other. While none
   answers, a computer with the network's data does it and says that it does not know what another
@@ -246,7 +248,7 @@ What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences
 - **The way.** Port 22 of an address of the boot names' range that no machine can have (the place of
   port 63063). The VPN server passes it on under the boot names' rule: for the control node, the
   groups with `admin: true`, and the plain VPN subnet while `admin_from_mesh` is on. The master's firewall hands that port on to its own SSH server, from the
-  VPN server's container alone. The phones' keys count only on connections that arrive there, at the
+  VPN server's container alone. The phones' keys count only on connections that arrive at that server's
   stack address: from the Internet, or at any other address of the master, none of them is let in. The
   address has no DNS name. It leads to the master the VPN goes through.
 - **The key.** The phone's own SSH key, the one it has for the boot systems. A second key would lie
@@ -263,14 +265,16 @@ What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences
   machine in from another address has to end that before, once this one has checked that it would allow
   the new address. After it allowed the address, it looks once more: when somebody else allowed another
   one meanwhile, it takes its own back and says so. A master that does not answer is named (`silent`) and stops nobody, except when another address was allowed here
-  in the last 30 minutes: that one may still count there. The masters ask each other over their public
+  in the last 30 minutes: that one may still count there. So one address at a time holds for masters that
+  reach each other. The masters ask each other over their public
   SSH, each with a key of its own, from its own address, for two things: the list, and that a
   machine is let in from nowhere any more. A master cannot allow anything at another one.
 - **The control node stays the one that allows.** The master sees it on the VPN, whatever the phone
   believes: with a handshake of the last three minutes at any master that answers, `allow` is refused and says where to do it.
 - **Who.** The controllers whose person is an admin. A shared controller names no person by itself, so
   it is never one of them. When a controller goes, or its person's role ends here, the control node
-  takes its line out at every master at once, without an apply. A master that does not answer is named
+  takes its line out at every master at once, without an apply. A key that goes, or is replaced, takes
+  the connections it opened with it. A master that does not answer, or whose answer is lost, is named
   in the audit log and asked again every minute. A role that ends in the accounts app follows
   when the control node reads the roles: every ten minutes while somebody works with the network, else
   every hour. Without the control node, `kiwi-server secrets remove FLEET CONTROLLER` on a computer does it.
@@ -281,7 +285,7 @@ What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences
   control node takes it into its audit log at its first look after a start and every hour, with the
   time it happened and the master. The address in it is for admins alone, as everywhere. On a master
   whose root is in RAM, what was not taken yet is lost with a restart.
-- **Limits.** Four requests at a time, one at a time for each connection, 20 seconds for a connection that asks nothing, 100
+- **Limits.** Four requests of phones at a time, one at a time for each connection, 20 seconds for a connection that asks nothing, 100
   entries for the audit log. After that a master refuses until the control node has taken them.
 
 ## At rest on the phone

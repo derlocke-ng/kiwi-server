@@ -503,7 +503,8 @@ class TestAnAddressNotKnown(Tunnel):
         self.tools.setdefault("podman", '[ "$1" = inspect ] && { echo 172.64.0.2; exit 0; }\ncat %s/dump\n' % self.d)
         env = self.stand_ins(self.d, nft="cat > /dev/null\n", getent="exit 0\n", logger="exit 0\n", journalctl='echo "$*" >> %s/asked\nfor a; do case $a in @*) since=${a#@} ;; esac; done\n'
                                         'awk -v since="${since:-0}" \'int($1) >= since\' %s/journal\n' % (self.d, self.d),
-                             ss="cat %s/ss\n" % self.d, ps="while read -r p x; do [ ! -e /proc/$p ] || echo $p $x; done < %s/ps\n" % self.d,
+                             # (a process that has ended holds nothing)
+                             ss="while read -r x; do p=${x#*pid=}; [ ! -e /proc/${p%%%%,*} ] || echo \"$x\"; done < %s/ss\n" % self.d, ps="while read -r p x; do [ ! -e /proc/$p ] || echo $p $x; done < %s/ps\n" % self.d,
                              # (every login that is to end is looked up so: with the lines as they are by then)
                              # (ss-next: who holds a port right after that list was made)
                              pgrep='echo "$*" >> %s/cut\ncp %s/authorized_keys %s/lines-then\ncat %s/logins 2>/dev/null\n'
@@ -743,6 +744,54 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertFalse(os.path.exists(self.path("ss-next")))
         self.assertIsNone(second.poll())
 
+    def test_an_end_is_one_only_when_its_tunnel_is_closed(self):
+        """Another master allows the next address on the strength of it. Until then this one says that it is ending."""
+        self.allowed()
+        until = self.now + bootrelay.ALLOW
+        self.script = self.script.replace("sleep 0.2", "sleep 0.01")
+        stuck = self.process("python3")                                        # (looks like a login that cannot be ended)
+        time.sleep(0.5)
+        self.logins, self.held = [(stuck.pid, 40, "sshd-session: kiwi-relay")], [(stuck.pid, self.NEW)]
+        for _ in range(2):                                                     # (asked again: still not)
+            self.assertEqual(self.look("end", "damson", ok=False), ["an unlock tunnel did not end: try again"])
+            self.assertEqual(self.let_in("damson"), [self.OLD])                # nobody else gets in by it
+        self.assertEqual((self.said("allowed"), self.said("ending")), ([], ["damson %s %d %d" % (self.NEW, self.now, until)]))
+        # a login that holds no port (yet), and a port that something else holds: no end either
+        for self.logins, self.held in ((self.logins, []), ([], self.held)):
+            self.assertEqual(self.look("end", "damson", ok=False), ["an unlock tunnel did not end: try again"])
+        self.logins, self.held = [], []
+        self.look("end", "damson")
+        self.assertEqual(self.said("ending"), [])
+
+    def test_what_is_ending_ends_with_a_later_look_or_is_allowed_again(self):
+        self.allowed()
+        self.script = self.script.replace("sleep 0.2", "sleep 0.01")
+        stuck = self.process("python3")
+        time.sleep(0.5)
+        self.logins, self.held = [(stuck.pid, 40, "sshd-session: kiwi-relay")], [(stuck.pid, self.NEW)]
+        self.look("end", "damson", ok=False)
+        self.dials("damson", self.NEW)
+        self.look("allow", "damson", self.NEW)
+        self.assertEqual([len(self.said(x)) for x in ("allowed", "ending")], [1, 0])
+        self.look("end", "damson", ok=False)
+        self.logins, self.held = [], []
+        self.look()
+        self.assertEqual([self.said(x) for x in ("allowed", "ending")], [[], []])
+
+    def test_an_end_is_one_only_when_its_line_is_off_sshds_file(self):
+        self.allowed()
+        self.tools["mktemp"] = "exit 1\n"
+        keys, kept = self.path("authorized_keys"), self.path("authorized_keys.kept")
+        os.rename(keys, kept)
+        os.mkdir(keys)                                                         # (nobody writes there, root neither)
+        for _ in range(2):
+            self.assertEqual(self.look("end", "damson", ok=False)[-1], "cannot write %s" % keys)
+        self.assertEqual(len(self.said("ending")), 1)
+        os.rmdir(keys)
+        os.rename(kept, keys)
+        self.look("end", "damson")
+        self.assertEqual((self.let_in("damson"), self.said("ending")), ([self.OLD], []))
+
     def test_an_address_is_checked_and_nothing_changes(self):
         self.allowed()
         self.dials("damson", self.THIEF)
@@ -830,7 +879,7 @@ class TestAnAddressNotKnown(Tunnel):
         self.dials("damson", self.NEW)
         self.look("allow", "damson", self.NEW)
         os.chmod(self.path("authorized_keys"), 0o444)
-        self.look("end", "damson")
+        self.look("end", "damson", ok=False)
         self.assertEqual(self.let_in("damson"), [self.OLD, self.NEW])          # (what sshd still reads)
         late = self.process("sshd-session: kiwi-relay")
         time.sleep(0.5)
@@ -946,7 +995,7 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertEqual((good.poll(), mapped.poll()), (None, None))
         other = self.process("nginx: worker")                                  # none of sshd's: not ended here, and said
         time.sleep(0.5)
-        self.held = [(other.pid, self.OLD), (thief.pid, self.NEW)]
+        self.held = [(other.pid, self.NEW)]
         self.assertEqual(self.said("wrong"), ["damson"])
         self.logins, self.held = [(good.pid, 5, "sshd-session: kiwi-relay")], [(good.pid, self.OLD)]
         self.peers = {1: ("203.0.113.77", self.now), 2: ("203.0.113.77", self.now)}      # its site has another address by now
@@ -1500,6 +1549,28 @@ class TestAllowOnce(Tunnel):
                          [("crumble", "check damson " + self.NEW), ("crumble-b", "check damson " + self.NEW),
                           ("crumble", "end damson"), ("crumble-b", "end damson"),
                           ("crumble", "allow damson " + self.NEW), ("crumble-b", "allow damson " + self.NEW)])
+
+    def test_none_is_allowed_before_the_other_one_has_really_ended(self):
+        """A master that could not close the tunnel says so once, and in its list from then on: a second try gets past neither."""
+        f = self.carried()
+        asked, ends = [], []
+
+        def stuck(ask):
+            if ask.startswith("end ") and not ends:
+                raise KiwiError("an unlock tunnel did not end: try again")
+            return self.says(self.knock(), *([] if ask.startswith("end ") or ends else ["ending damson %s %d %d" % (self.THIEF, self.NOW - 60, self.NOW + 900)]))
+        a, b = self.masters(asked, crumble=self.gate(self.knock()), crumble_b=stuck)
+        with a, b:
+            self.assertEqual([(x["address"], x["masters"]) for x in bootrelay.ask_dials(f)["allowed"]], [(self.THIEF, ["crumble-b"])])
+            with self.assertRaisesRegex(KiwiError, "did not end"):
+                bootrelay.allow(f.hosts["damson"], self.NEW)
+            self.assertNotIn("allow", {q.split()[0] for _m, q in asked})
+            ends.append(1)
+            self.assertEqual(bootrelay.allow(f.hosts["damson"], self.NEW)[0]["masters"][0], "crumble")
+        # the address that is ending is let in no more, so it is a question there again
+        a, b = self.masters([], crumble=self.gate(), crumble_b=lambda ask: self.says(self.knock(self.THIEF), "ending damson %s %d %d" % (self.THIEF, self.NOW - 60, self.NOW + 900)))
+        with a, b:
+            self.assertEqual([(x["address"], x["masters"], x["let"]) for x in bootrelay.ask_dials(f)["asks"]], [(self.THIEF, ["crumble-b"], [])])
 
     def test_the_master_that_knows_it_already_hinders_no_other(self):
         """The person's VPN goes through crumble-b, which has not heard of the home since it restarted."""

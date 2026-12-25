@@ -15,7 +15,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_unlock_tunnel as tunnel  # noqa: E402
 from test_kiwiserver import WebBase, _have_web, have, write  # noqa: E402
-from kiwiserver import bootallow, bootrelay, config, unlock  # noqa: E402
+from kiwiserver import bootallow, bootrelay, config, store, unlock  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
 
 PHONE = "ssh-ed25519 " + "A" * 60 + "phone111"
 OTHER = "ssh-ed25519 " + "A" * 60 + "phone222"
@@ -51,7 +52,7 @@ class TestTheProgram(Login):
         # the gates: a list out of a file; an address one allows is on that list from then on, one it ends is not. And `ssh`
         # to the other master, whose program asks its gate; without `other` that one does not answer
         self.other = None
-        for name, before in (("", ""), ("-b", '[ ! -e %(d)s/ends-not ] || [ "$1" != end ] || exit 1\n')):
+        for name, before in (("", '[ ! -e %(d)s/ends-not-here ] || [ "$1" != end ] || exit 1\n'), ("-b", '[ ! -e %(d)s/ends-not ] || [ "$1" != end ] || exit 1\n')):
             write(self.at("gate" + name), ('#!/bin/sh\necho "$*" >> %(d)s/asked%(n)s\n[ ! -e %(d)s/refuses ] || [ "$1" = list ] || { cat %(d)s/refuses >&2; exit 1; }\n' + before +
                                            '[ "$1" != allow ] || { echo "allowed $2 $3 %(now)d %(until)d" >> %(d)s/list%(n)s; [ ! -e %(d)s/meanwhile ] || cat %(d)s/meanwhile >> %(d)s/list-b; }\n'
                                            '[ "$1" != end ] || { grep -v "^allowed $2 " %(d)s/list%(n)s > %(d)s/list.new; mv %(d)s/list.new %(d)s/list%(n)s; }\ncat %(d)s/list%(n)s\n')
@@ -187,6 +188,13 @@ class TestTheProgram(Login):
         ok, got = self.ask("allow damson " + self.NEW)
         self.assertEqual((ok, got), (False, {"error": "crumble-b lets damson in from another address and did not end that: try again"}))
         self.assertEqual((len(self.kept()), self.asked()[-1].split()[0]), (before, "check"))        # (would it be allowed here: no more than that)
+        # and it says that it is not done with it: the next try asks for its end again
+        self.other = ["ending damson %s %d %d" % (self.THIEF, self.now + 440, self.now + 2000)]
+        self.assertEqual(self.ask("allow damson " + self.NEW), (ok, got))
+        self.assertEqual([(x["address"], x["masters"]) for x in self.ask("dials")[1]["allowed"]], [(self.THIEF, ["crumble-b"])])
+        os.remove(self.at("ends-not"))
+        self.other = ["ending damson %s %d %d" % (self.NEW, self.now + 440, self.now + 2000)]        # (the same address: no other one)
+        self.assertTrue(self.ask("allow damson " + self.NEW)[0])
 
     def test_an_address_the_other_master_knows_is_allowed_here(self):
         """The phone's VPN goes through this one: through the other one it does not reach damson."""
@@ -223,6 +231,11 @@ class TestTheProgram(Login):
         self.assertEqual((ok, got), (False, {"error": "damson: another address was allowed at crumble-b at the same time: look again"}))
         self.assertEqual(self.asked()[-1], "end damson")
         self.assertEqual(self.kept(), [])
+        # its own does not end: that is said, and who allowed it stays written down
+        write(self.at("ends-not-here"), "")
+        ok, got = self.ask("allow damson " + self.NEW)
+        self.assertEqual((ok, got), (False, {"error": "damson: another address was allowed at crumble-b at the same time, and crumble did not end this one: try again"}))
+        self.assertEqual([x.split(" ", 1)[1] for x in self.kept()], ["lime damson " + self.NEW])
 
     def test_what_another_master_may_ask(self):
         r = self.run_it("list", "@crumble-b")
@@ -350,6 +363,89 @@ class TestWhoMayUseIt(Login):
         bootallow.set_may(self.f, [])
         self.applied(self.f)
         self.assertEqual(bootallow.behind(self.f), [])
+
+    def test_a_master_whose_answer_was_lost_is_visited_again(self):
+        """A phone is added, a master takes its key, the answer is lost, and the phone is removed: what is wanted is what was on
+        record before, and the removed phone's key is on the master."""
+        bootallow.set_may(self.f, ["lime"])
+        ran, saved, lost = [], [], []
+
+        def unsure():
+            return [n for n, r in sorted(bootrelay._record(self.f)["masters"].items()) if r.get("unsure")]
+
+        def run(tgt, script, data=None, **kw):
+            ran.append((tgt, data.decode()))
+            self.assertIn(tgt, saved[-1])                                               # written down and saved before anything changes
+            with open(os.path.join(self.f.resolve_path(bootrelay.LOCKS), tgt, ".kiwi-lock")) as fh, self.assertRaises(BlockingIOError):
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)                  # one set-up of a master at a time
+            if lost:
+                raise KiwiError("the connection was lost")
+            return b"allow 1\n"
+        with mock.patch.object(bootallow.remote, "answering", lambda m: m.name), mock.patch.object(store.Store, "sync", lambda st: saved.append(unsure())):
+            self.assertEqual(bootallow.follow(self.f, run), (["crumble", "crumble-b"], {}))
+            self.assertEqual((bootallow.behind(self.f), unsure()), ([], []))
+            bootallow.set_may(self.f, ["lemon", "lime"])
+            lost.append(1)
+            self.assertEqual(sorted(bootallow.follow(self.f, run)[1]), ["crumble", "crumble-b"])
+            self.assertIn(OTHER, ran[-1][1])
+            lost.clear()
+            bootallow.set_may(self.f, ["lime"])                                         # as it is on record
+            self.applied(self.f)                                                        # (a master's own apply in between knows no more)
+            self.assertEqual([m.name for m in bootallow.behind(self.f)], ["crumble", "crumble-b"])
+            ran.clear()
+            self.assertEqual(bootallow.follow(self.f, run), (["crumble", "crumble-b"], {}))
+            self.assertEqual([(tgt, OTHER in data) for tgt, data in ran], [("crumble", False), ("crumble-b", False)])
+            self.assertEqual((bootallow.behind(self.f), unsure()), ([], []))
+            # nobody may use it any more, and that answer is lost
+            bootallow.set_may(self.f, [])
+            lost.append(1)
+            bootallow.follow(self.f, run)
+            self.assertEqual([m.name for m in bootallow.behind(self.f)], ["crumble", "crumble-b"])
+
+    def test_a_key_that_goes_takes_its_open_connections_with_it(self):
+        """SETUP as the master runs it, with stand-ins for what it calls. A connection says its name, not its key: one of an
+        old key would go on under a name that is used again."""
+        d, master = tempfile.mkdtemp(dir=self.tmp), self.f.hosts["crumble"]
+        os.makedirs(os.path.join(d, "etc", "ssh", "kiwi-relay"))
+        ended, breaks = os.path.join(d, "ended"), os.path.join(d, "breaks")
+        env = self.stand_ins(d, id="exit 0\n", usermod="exit 0\n", getent="echo 'kiwi-allow:*:19000::::::'\n", chgrp="exit 0\n", sleep="exit 0\n", sudo="exit 0\n", visudo="exit 0\n",
+                             install='for a; do last=$a; done\n[ "$1" = -d ] && exec mkdir -p "$last"\nexec cp "$3" "$last"\n',
+                             **{"ssh-keygen": 'for a; do last=$a; done\necho x > "$last"\necho "ssh-ed25519 AAAAmine kiwi-allow" > "$last.pub"\n',
+                                "pkill": 'echo "$*" >> %s\n[ ! -e %s ] || { rm %s; kill -9 $PPID; }\n' % (ended, breaks, breaks)})
+
+        def run(tgt, script, data=None, **kw):
+            for a in ("/etc/ssh/", "/etc/sudoers.d", "/usr/local/sbin/", "/run/kiwi-allow"):
+                script = script.replace(a, d + a)
+            r = subprocess.run(["sh", "-c", script], input=data, capture_output=True, env=env, timeout=60)
+            if r.returncode:
+                raise KiwiError("broken off: %s" % r.stderr.decode())
+            return r.stdout
+
+        def after(phones, peer=None):
+            """How often the login's connections were ended by a set-up with these phones."""
+            if peer:
+                bootrelay._update(self.f, lambda rec: rec["masters"]["crumble-b"].__setitem__("peer", "ssh-ed25519 " + peer))
+            write(self.f.resolve_path(unlock.CONTROLLER_KEYS), json.dumps(phones))
+            bootallow.set_may(self.f, list(phones))
+            write(ended, "")
+            bootallow.setup(master, "crumble", run)
+            self.assertEqual(set(tunnel.read(ended).splitlines()) - {"-KILL -u kiwi-allow"}, set())
+            return len(tunnel.read(ended).splitlines())
+        for name in ("run", "usr/local/sbin", "etc/sudoers.d"):
+            os.makedirs(os.path.join(d, name))
+        self.assertEqual([after({"lime": PHONE}), after({"lime": PHONE}), after({"lemon": OTHER, "lime": PHONE})], [0, 0, 0])     # nobody lost anything
+        self.assertEqual(tunnel.read(os.path.join(d, "etc/ssh/kiwi-allow/keys")).splitlines(), bootallow.key_lines(self.f))
+        self.assertEqual(after({"lemon": OTHER, "lime": PHONE.replace("phone111", "phone333")}), 2)       # the same name with another key
+        self.assertEqual((after({"lime": PHONE}), after({"lime": PHONE})), (2, 0))                        # a phone that went
+        self.assertEqual([after({"lime": PHONE}, "AAAApeer1"), after({"lime": PHONE}, "AAAApeer2"), after({"lime": PHONE})], [0, 2, 0])      # another master's
+        # broken off after the new keys were there and before the old ones' connections ended: the next one does it
+        write(breaks, "")
+        with self.assertRaisesRegex(KiwiError, "broken off"):
+            after({"lemon": OTHER})
+        self.assertNotIn(PHONE, tunnel.read(os.path.join(d, "etc/ssh/kiwi-allow/keys")))
+        self.assertEqual((after({"lemon": OTHER}), after({"lemon": OTHER})), (2, 0))
+        self.assertEqual(after({}), 1)                                                                    # nobody left: the login goes
+        self.assertFalse(os.path.exists(os.path.join(d, "etc/ssh/kiwi-allow")))
 
     def test_the_masters_let_each_other_in_for_that_alone(self):
         bootallow.set_may(self.f, ["lime"])

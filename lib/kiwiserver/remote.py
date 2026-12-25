@@ -402,12 +402,31 @@ def shows_key_from(address, port, known_hosts, runner=subprocess.run):
     # only the kinds of key on record: one connection each. Every kind asked for meant six, some of
     # them a kind the server does not have, and fail2ban there (aggressive) banned whoever asked often
     kinds = sorted({_KIND.get(f[1], "") for f in (x.split() for x in lines) if len(f) >= 3 and not f[0].startswith("#")} - {""})
+    jump = os.environ.get("KIWI_SSH_JUMP", "").strip()
+    if jump and pinned:
+        return _shows_key_through(jump, address, port, known_hosts, runner)
     try:
         r = runner(["ssh-keyscan", "-T", "4"] + (["-t", ",".join(kinds)] if kinds else []) + ["-p", str(port), address],
                    capture_output=True) if pinned else None
     except FileNotFoundError:
         return False
     return bool(r and pinned & _key_blobs((r.stdout or b"").decode(errors="replace").splitlines()))
+
+
+def _shows_key_through(jump, address, port, known_hosts, runner):
+    """shows_key_from behind KIWI_SSH_JUMP: ssh-keyscan cannot go through it, so ssh itself checks the key against that file and
+    offers no way to log in (a lab's boot system was never seen waiting: 25 Dec 2026)."""
+    if not re.fullmatch(r"[A-Za-z0-9._:-]+", str(address or "")):
+        return False
+    try:
+        r = runner(["ssh", "-o", "ProxyJump=%s" % jump, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ControlPath=none",
+                    "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=%s" % known_hosts, "-o", "GlobalKnownHostsFile=/dev/null",
+                    "-o", "PreferredAuthentications=none", "-o", "IdentitiesOnly=yes", "-o", "IdentityFile=/dev/null",
+                    "-p", str(int(port)), "kiwi-probe@%s" % address, "true"], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    err = (r.stderr or b"").decode(errors="replace")
+    return "Host key verification failed" not in err and "Permission denied" in err
 
 
 def _fail(where, r):

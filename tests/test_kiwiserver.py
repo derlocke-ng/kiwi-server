@@ -11235,6 +11235,24 @@ class TestRemote(Base):
         remote.shows_key_from("192.168.2.30", 22, kh, runner)
         self.assertEqual(asked[1][asked[1].index("-t") + 1], "ecdsa,ed25519")
 
+    def test_a_key_check_behind_a_jump_host_goes_through_it(self):
+        kh = os.path.join(self.tmp, "known_hosts.initramfs")
+        write(kh, "[10.85.0.20]:2222 ssh-ed25519 AAAAkey1\n")
+        asked = []
+
+        def runner(err):
+            def run(argv, **kw):
+                asked.append(argv)
+                return subprocess.CompletedProcess(argv, 255, b"", err)
+            return run
+        with mock.patch.dict(os.environ, {"KIWI_SSH_JUMP": "lab-host"}):
+            self.assertTrue(remote.shows_key_from("10.85.0.20", 2222, kh, runner(b"kiwi-probe@10.85.0.20: Permission denied (publickey).\n")))
+            self.assertIn("ProxyJump=lab-host", asked[0])
+            self.assertIn("UserKnownHostsFile=%s" % kh, asked[0])
+            self.assertIn("PreferredAuthentications=none", asked[0])        # (nothing is logged into)
+            self.assertFalse(remote.shows_key_from("10.85.0.20", 2222, kh, runner(b"Host key verification failed.\n")))
+            self.assertFalse(remote.shows_key_from("10.85.0.20", 2222, kh, runner(b"ssh: connect to host 10.85.0.20 port 2222: Connection refused\n")))
+
     class R:
         def __init__(self, rc=0, out=b"", err=b""):
             self.returncode, self.stdout, self.stderr = rc, out, err

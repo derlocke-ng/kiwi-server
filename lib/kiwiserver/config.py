@@ -197,7 +197,7 @@ DEFAULTS = {
         # once a person turned it on; `self: updates`: turned on for the restart of an update too, in its maintenance
         # window and by Update. Off by default: a machine stolen while it is on unlocks its own disk.
         "self_hours": 8,
-        "self": "",
+        "self": "off",
         # openers (docs/design/unlock.md): the machines that open the way into this one's boot system
         # for a ring of theirs when it waits away from home. Empty (None): every ring's own machine
         # whose disk is encrypted; a list: only those.
@@ -732,8 +732,8 @@ class Host:
             errs.append("unlock.rings must be a list of Tang server names")
         if u.get("opens", "by-itself") not in ("by-itself", "by-a-person"):
             errs.append("unlock.opens is by-itself or by-a-person")
-        if u.get("self") not in ("", "updates", False, None):
-            errs.append("unlock.self is updates, or empty")
+        if u.get("self") not in ("off", "updates", False, "", None):       # (off without quotes is False in YAML)
+            errs.append("unlock.self is off or updates")
         if not isinstance(u.get("self_hours", 8), int) or isinstance(u.get("self_hours"), bool) or not 1 <= u.get("self_hours", 8) <= 168:
             errs.append("unlock.self_hours must be 1 to 168")
         if u.get("switch"):

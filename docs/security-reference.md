@@ -382,7 +382,8 @@ kiwi-server power fleet.yaml lychee restart --self-unlock --yes   # turned on, t
 - Its Tang servers and its LUKS password stay as they are. An apply leaves it on until the reboot.
 - **For updates** (*Self-unlock for updates*, `unlock: { self: updates }`): on from right before the reboot an update needs, in its
   maintenance window or by **Update**, until right after it. Off by default, for the control node's machine too. If it cannot be
-  turned on, the update reboots the machine as without it. Under `defaults:` it is the network's default.
+  turned on, the update reboots the machine as without it. Under `defaults:` it is the network's default, and
+  `self: off` leaves one machine out.
 - It is for admins, and the audit log has it: who turned it on or off, that its TPM unlocked the disk, that its hours ended.
 - After a firmware update the TPM may refuse. The machine then waits for its Tang servers or its LUKS password.
 - *Its TPM is locked after power cuts*: a TPM counts them and gives no key for a while. Try again later.

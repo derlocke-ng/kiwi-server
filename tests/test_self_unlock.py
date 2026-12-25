@@ -640,9 +640,11 @@ class TestTheSettings(Base):
         h = f.hosts["quince"]
         self.assertEqual(selfunlock.settings(h), {"updates": False, "hours": 8})
         self.assertEqual((targets.AGENT, targets.KEY_ONLY), (agent.SCRIPT_PATH, unlock.KEY_ONLY_PATH))
-        for good in ({"self": "updates", "self_hours": 168}, {"self": False}, {"self": ""}):
+        for good in ({"self": "updates", "self_hours": 168}, {"self": False}, {"self": "off"}):
             h.cfg["unlock"] = dict(h.cfg["unlock"], **good)
             self.assertEqual([e for e in h.validate(self.roles) if "unlock.self" in e], [])
+        f = self.fleet({"defaults": dict(self.base_defaults(), unlock={"self": "updates"}), "hosts": {"quince": {"role": "node"}, "lychee": {"role": "node", "unlock": {"self": "off"}}}})
+        self.assertEqual({n: selfunlock.updates(x) for n, x in f.hosts.items()}, {"quince": True, "lychee": False})     # (one machine off where the network has it on)
         for bad in ({"self": "always"}, {"self_hours": 0}, {"self_hours": 169}, {"self_hours": "8"}, {"self_hours": True}):
             h.cfg["unlock"] = dict({"rings": [], "threshold": 1}, **bad)
             self.assertEqual(len([e for e in h.validate(self.roles) if "unlock.self" in e]), 1, bad)

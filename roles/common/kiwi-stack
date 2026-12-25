@@ -1742,12 +1742,14 @@ again_later() {
     command -v systemd-run >/dev/null 2>&1 || return 0
     # one retry waits at a time: a pending one gives way to this one. A name of its own each time: the retry that runs
     # now holds the name it came with, and a second retry under that name failed without a word (the review of 13 Dec)
-    local t
+    local t run=(/usr/local/bin/kiwi-stack update)
     for t in $(systemctl list-units --all --plain --no-legend 'kiwi-stack-update-again*.timer' 2>/dev/null | awk '{print $1}'); do
         systemctl stop "$t" >/dev/null 2>&1 || true
     done
-    systemd-run --quiet --collect --on-active="$AGAIN_IN" --unit="kiwi-stack-update-again-$(date +%s)" \
-        /usr/local/bin/kiwi-stack update >/dev/null 2>&1 || true
+    # through the weekly update's own service where there is one: what that one waits for holds for its retry too (of two
+    # masters in use, kiwi-server lets one update while the other one is up: a condition in a drop-in of that service)
+    ! systemctl cat kiwi-stack-update.service >/dev/null 2>&1 || run=(systemctl start --no-block kiwi-stack-update.service)
+    systemd-run --quiet --collect --on-active="$AGAIN_IN" --unit="kiwi-stack-update-again-$(date +%s)" "${run[@]}" >/dev/null 2>&1 || true
 }
 # an update that went through: neither mark stays (each path cleared only its own: the review of 13 Dec 2026)
 update_done() { [[ -e $POSTPONED ]] || rm -f "$NOT_UPDATED"; }

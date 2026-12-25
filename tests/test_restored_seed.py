@@ -16,7 +16,7 @@ import yaml
 import test_kiwiserver as tk
 import test_seed_kept as sk
 from kiwimodules.machine import derive_secret, seed_id
-from kiwiserver import cli, config, machineagent, masking, remote, rotate, seedline, store as storemod, util
+from kiwiserver import cli, config, machineagent, masking, remote, rotate, seedline, store as storemod, unlock, util
 from kiwiserver.util import KiwiError
 
 DB = {"kn-immich-db": ("immich", "db_password"), "kn-paperless-db": ("paperless", "db_password")}
@@ -36,7 +36,7 @@ for f in ks_watchdog ks_journal_days ks_motd ks_stack_snapshot ks_took ks_ensure
 ks_stack_preflight() { exit 0; }
 (( ${KS_STACK:-0} )) || ks_role_apply_role() { exit 0; }
 cryptsetup() { local k; while (( $# )); do [[ $1 != --key-file ]] || k=$2; shift; done; [[ ! -e $KS_ETC/disk || $(< "$k") == "$(< "$KS_ETC/disk")" ]]; }
-findfs() { echo /dev/null; }; findmnt() { return 0; }
+chattr() { :; }; umount() { :; }; findfs() { echo /dev/null; }; findmnt() { return 0; }
 blkid() { [[ $* == *TYPE* ]] && echo crypto_LUKS || echo 1111-2222; }
 KS_STACK_ENV=$KS_ETC/stack.env
 ks_role_apply; exit 9
@@ -118,7 +118,8 @@ class World(sk.Seeds):
         return 0
 
     def role(self, n):
-        """The role script that was sent, on this machine: what opens its data disk is in a file that the script writes."""
+        """The role script that was sent, on this machine: what opens its data disk is in a file there, and the network's key for it
+        comes before the script (unlock.put_data_keys; the script itself has none)."""
         etc, m = os.path.join(self.tmp, "etc-" + n), self.m[n]
         shutil.rmtree(etc, ignore_errors=True)
         os.makedirs(os.path.join(etc, "kiwi-server", "disks"))
@@ -129,9 +130,11 @@ class World(sk.Seeds):
             util.write_text(key, m["has"]["disk"])
         if m["data"].get("disk"):
             util.write_text(os.path.join(etc, "disk"), m["data"]["disk"])
+        unlock.put_data_keys(self.now().hosts[n], "core@" + n)
         script = os.path.join(etc, "role.sh")
         util.write_text(script, self.sent[:self.sent.rindex("if [[ ${1:-} == --window ]]")] + ROLE)
-        r = subprocess.run(["bash", script], capture_output=True, text=True, env=dict(os.environ, KS_ETC=etc))
+        r = subprocess.run(["bash", script], capture_output=True, text=True, env=dict(
+            os.environ, KS_ETC=etc, KS_SBIN=os.path.join(etc, "sbin"), KS_SYSTEMD_DIR=os.path.join(etc, "systemd"), KS_PLACE_DIR=os.path.join(etc, "place")))
         if os.path.exists(key):
             m["has"]["disk"] = util.read_text(key)
         return r
@@ -141,6 +144,9 @@ class World(sk.Seeds):
         if n in self.off:
             raise KiwiError("%s: unreachable" % n)
         m = self.m[n]
+        if script == unlock.PUT_KEYS_SCRIPT:
+            return subprocess.run(["bash", "-c", script.replace("/etc/kiwi-server", os.path.join(self.tmp, "etc-" + n, "kiwi-server"))],
+                                  input=data, capture_output=True, check=True).stdout
         if "STACK_SEED_ID" in script:
             return ("%skiwi-seed %s\n%s" % (self.banner, m["seed"], m["given"])).encode()
         if "exec -e NEW" not in script:

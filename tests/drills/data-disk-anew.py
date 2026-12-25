@@ -144,7 +144,7 @@ def boot():
 def first_start():
     """A Debian runs its role at its first start, before any apply: what it said, once it is done."""
     log = "cat /var/log/kiwi-server-role.log 2>/dev/null"
-    wait(lambda: "log: /var/log/kiwi-server-role.log" in vm(log)[1] or vm("ls /var/lib/kiwi-server/role.failed")[0] == 0, 600, 5)
+    wait(lambda: "log: /var/log/kiwi-server-role.log" in vm(log)[1] or vm("systemctl is-failed -q kiwi-role.service")[0] == 0, 600, 5)
     return vm(log)[1]
 
 
@@ -287,8 +287,8 @@ def again(what):
     """Installed anew on the same disks, the data disk first."""
     media()
     installed(SWAPPED, what)
-    names = vm("blkid -c /dev/null -t TYPE=crypto_LUKS -o device")[1].split()
-    check(names and names[0] == part("KIWIDATA1"), "the data disk is listed before the system disk (%s)" % " ".join(names), names)
+    names = [part("KIWIDATA1"), part("KIWISYSTEM")]
+    check(names[0] == "/dev/vda", "the data disk has the name that the system disk had (%s, the system %s)" % tuple(names), names)
     ran = first_start()
     check("installing Clevis" in ran, "the new installation had no Clevis: the role brought it at the first start", ran[-1500:])
     check("do not give its key from here now" in ran and part("KIWIDATA1"), "the Tang server is not there yet: the role leaves the data disk as it is and says why", ran[-1500:])

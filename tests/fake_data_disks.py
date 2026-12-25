@@ -155,6 +155,8 @@ def clevis(args, s):
     if cmd == "pass":
         if slot not in d["clevis"] or not s.get("tang") or d["clevis"][slot].get("old_keys"):      # (bound to Tang keys that are gone)
             return 2
+        if s.get("low_memory"):     # (cryptsetup's own warning, which Clevis lets through: tests/test_opens.py)
+            print("Warning: keyslot operation could fail as it requires more than available memory.")
         sys.stdout.write(d["clevis"][slot]["key"])
         return 0
     if cmd == "unlock":

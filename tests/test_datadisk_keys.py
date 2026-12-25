@@ -191,6 +191,11 @@ class OnTheMachine(unittest.TestCase):
                   .replace("== /dev/disk/by-id/*", "== %s*" % self.dev(""))
                   + "\nks_mounts\n")
 
+    def low_memory(self):
+        s = json.loads(util.read_text(self.state))
+        s["low_memory"] = True
+        write(self.state, json.dumps(s))
+
     def here(self, script):
         """A script of the product with this folder in place of the machine's own places. A stand-in disk is a file,
         so the test for a block device asks for a file."""
@@ -235,6 +240,16 @@ class TestTheKeySlots(OnTheMachine):
         self.assertEqual(order, sorted(order))                                  # each new way in before the old one goes
         self.assertEqual(self.run_slots([(self.p("data"), "tang", "-")])[self.p("data")], ["bound"])      # a second run changes nothing
         self.assertEqual(self.disk("a"), d)
+
+    def test_a_machine_low_on_memory(self):
+        """cryptsetup's warning comes before the key that Clevis prints (backlog 464): the key file stayed for good then."""
+        self.put(a={"slots": ["made-on-the-machine"]})
+        self.low_memory()
+        kf = self.key_file(self.p("data"), "made-on-the-machine")
+        self.table((self.p("data"), "uuid-a", "tang"))
+        self.assertEqual(self.run_slots([(self.p("data"), "tang", "-")])[self.p("data")][-1], "bound")
+        self.assertFalse(os.path.exists(kf))
+        self.assertTrue(self.opens("a", PW))
 
     def test_the_key_file_stays_while_the_tang_servers_do_not_give_the_key(self):
         """Clevis binds without asking a Tang server (the advertisement comes along). A Tang server the machine cannot
@@ -521,6 +536,7 @@ class TestTheAgent(OnTheMachine):
         self.put(system=bound(a, 1), data=bound(a, 2), fresh={"slots": ["made-on-the-machine"]})
         self.system("system")
         self.table((self.p("data"), "uuid-data", "tang"), (self.p("new"), "uuid-fresh", "tang"))
+        self.low_memory()                                                       # (a warning before the key: no part of it)
         self.assertEqual(self.rings([a]), "ok")                                 # two bound disks, one of them the system's: no doubt
         self.assertEqual((self.urls("system"), self.urls("data")), ([a], [a]))
         self.assertTrue(self.rings([b]).startswith("bound "))                   # its Tang server moved

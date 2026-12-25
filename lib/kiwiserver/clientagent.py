@@ -60,7 +60,7 @@ LIMIT = 64 * 1024
 # switch's file names the nodes; every name is asked inside WireGuard (docs/design/pc-at-home.md)
 # 57: without kiwi-killswitch, IPv6 beside a VPN that carries the Internet is refused by policy rules, not by routes: they are gone
 # with the connection also after NetworkManager was restarted
-VERSION = 57        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+VERSION = 58        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -452,6 +452,7 @@ unlocked() {    # POLICY or nothing: a disk a person bound (bind) kept bound to 
     # (20 s: servers that cannot be reached held every report for over two minutes, 19 Dec 2026)
     : > "$st/unlock.tried"
     key=$(timeout "${KIWI_CLEVIS_WAIT:-20}" clevis luks pass -d "$dev" -s "$slot" 2>/dev/null) || { say "its disk's new Clevis policy waits: its Tang servers do not answer now"; return 0; }
+    key=$(printf '%%s' "$key" | tail -n 1)          # (cryptsetup's warning on a machine low on memory comes before the key, unlock.ADD_KEY_SCRIPT)
     before=$(slots "$dev")
     if printf '%%s' "$key" | clevis luks bind -y -k - -d "$dev" sss "$cfg" >/dev/null 2>"$err"; then
         new=$(slots "$dev" | comm -13 <(printf '%%s\n' "$before") - | head -n 1)

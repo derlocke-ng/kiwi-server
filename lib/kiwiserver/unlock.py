@@ -147,8 +147,12 @@ if cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1;
 fi
 slot=$(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\):.*/\1/p' | head -1)
 [ -n "$slot" ] || { echo none; exit 0; }
-clevis luks pass -d "$dev" -s "$slot" > "$d/old" || exit 1
-cryptsetup luksAddKey --batch-mode --key-file="$d/old" "$dev" "$d/new" || exit 1
+# (Clevis checks the key with `cryptsetup open --test-passphrase` and lets its stdout through: on a machine low on memory
+# cryptsetup 2.7 says there, before the key, that the key slot may need more than is free. The key Clevis made is one line,
+# the last. luksAddKey says the same, and stdout is this script's answer: backlog 464, 25 Dec 2026)
+clevis luks pass -d "$dev" -s "$slot" > "$d/said" || exit 1
+tail -n 1 "$d/said" > "$d/old"
+cryptsetup luksAddKey --batch-mode --key-file="$d/old" "$dev" "$d/new" >&2 || exit 1
 cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1 || exit 1
 echo "added $dev"; echo "header $(headsum "$dev")"
 '''
@@ -1527,7 +1531,7 @@ IFS= read -r tree; IFS= read -r want_t; IFS= read -r want_u
 exec 3<&0 </dev/null        # (the disks' lines on a descriptor of their own: no tool below may read them away)
 while read -r at way key <&3; do
     [ -n "$at" ] || continue
-    rm -f "$d/kf" "$d/kf.old" "$d/cl" "$d/err"
+    rm -f "$d/kf" "$d/kf.old" "$d/cl" "$d/said" "$d/err"
     at=$(realpath -m "$at"); name=kiwi-data$(printf %%s "$at" | tr / -)
     uuid=$(awk -v n="$name" '$1 == n {print $2; exit}' "$table" 2>/dev/null)
     case $uuid in '') echo "data $at absent"; continue ;; -) echo "data $at plain"; continue ;; esac
@@ -1539,7 +1543,8 @@ while read -r at way key <&3; do
     by_tang() {     # [SLOT]: the key its Tang servers give for it (in that slot), from this machine, now: into $d/cl
         : > "$d/cl"
         for x in ${1:-$(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p')}; do
-            timeout 40 clevis luks pass -d "$dev" -s "$x" > "$d/cl" 2>/dev/null && [ -s "$d/cl" ] && opens "$d/cl" && return 0
+            # (the last line: cryptsetup's warning on a machine low on memory comes before the key, ADD_KEY_SCRIPT)
+            timeout 40 clevis luks pass -d "$dev" -s "$x" 2>/dev/null > "$d/said" && tail -n 1 "$d/said" > "$d/cl" && [ -s "$d/cl" ] && opens "$d/cl" && return 0
             : > "$d/cl"
         done
         return 1

@@ -17982,14 +17982,14 @@ class TestControl(StoreBase):
         write(os.path.join(tree, "new.conf"), "pushed again")
         subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file],
                        input=store.snapshot(tree), check=True)
-        with c.lock:                                    # something holds the lock: a job's start does not wait for it
+        with c.lock.anyway():                           # something holds the lock: a job's start does not wait for it
             self.assertIsNone(c.reload_if_pushed(wait=False))
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
         c.kiwi = [sys.executable, "-c", "pass"]
         held = threading.Event()
 
         def hold(seconds):                              # the look after a login holds the node as the job starts
-            with c.lock:
+            with c.lock.anyway():
                 held.set()
                 time.sleep(seconds)
         t = threading.Thread(target=hold, args=(0.5,))
@@ -20511,6 +20511,9 @@ class TestWeb(WebBase):
 
             def __exit__(self, *a):
                 return gate.__exit__(*a)
+
+            def anyway(self):
+                return self
         with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}), mock.patch.object(self.c, "lock", Held()):
             for lang, draft in (("de", "**Entwurf.**"), ("en", "**Draft.**")):
                 status, headers, data = fetch("/settings/documents.zip?lang=" + lang)

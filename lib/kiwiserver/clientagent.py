@@ -58,7 +58,9 @@ LIMIT = 64 * 1024
 # a kill switch it checks the LAN too, for that alone
 # 55: at home the site's node is the other end of its VPN, found by its handshake, and no LAN is trusted any more; the kill
 # switch's file names the nodes; every name is asked inside WireGuard (docs/design/pc-at-home.md)
-VERSION = 56        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 57: without kiwi-killswitch, IPv6 beside a VPN that carries the Internet is refused by policy rules, not by routes: they are gone
+# with the connection also after NetworkManager was restarted
+VERSION = 57        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -1044,22 +1046,25 @@ pick() {        # exit|prefer: PICK, a or b (after masters_read), the master tha
     fi
     return 0
 }
-v6_args() {     # yes|no (its never-default): V6, the IPv6 part of a master's connection. The network's VPN carries IPv4 only. With
-    # kiwi-killswitch here: IPv6 disabled on the connection, as ever (the kill switch blocks IPv6 itself). Without it, the
-    # connection that carries the Internet has an unreachable route for all of IPv6 while it is up, in two halves, which
-    # win over a LAN card's default route whatever its metric: a program gets "no route" at once and takes IPv4, and
-    # nothing leaves by IPv6 beside the VPN. The routes are in the connection's own profile: NetworkManager sets them
-    # and takes them away with the connection, also while this agent does not run. (never-default for IPv6: else
-    # NetworkManager routes IPv6 into the tunnel for a config whose AllowedIPs name ::/0, where it is dropped without
-    # an answer and a program waits for its timeout: NetworkManager 1.58, 22 Dec 2026)
-    V6=(ipv6.method disabled ipv6.never-default no ipv6.routes "")
-    if [ "$1" = no ] && [ ! -x /usr/local/sbin/kiwi-killswitchd ] && [ ! -e "$st/v6.none" ]; then
-        V6=(ipv6.method link-local ipv6.never-default yes ipv6.routes "::/1 type=unreachable, 8000::/1 type=unreachable")
-    fi
+v6_args() {     # yes|no (its never-default): V6, the IPv6 part of a master's connection. The network's VPN carries IPv4 only, so IPv6 is
+    # disabled on it. With kiwi-killswitch here nothing more (it blocks IPv6 itself). Without it, the connection that carries
+    # the Internet refuses all other IPv6 while it is up: a program gets "network unreachable" at once and takes IPv4, and
+    # nothing leaves by IPv6 beside the VPN. Two policy rules: the LAN's own routes first, then no way. (Not a route shorter
+    # than /7: one for the Internet in pieces, such as 2000::/3, is no LAN's.) Another VPN's own rules come before them when
+    # it starts later, and behind them when it was up first (wg-quick takes the next free priority). They are in the
+    # connection's own profile: NetworkManager sets them and takes them away
+    # with the connection, also while this agent does not run. Rules, not unreachable routes: a NetworkManager that
+    # was restarted or died with the connection up took its rules away with it afterwards, and left the routes: a computer
+    # without IPv6 until its next start (NetworkManager 1.58, tests/drills/desktop-ipv6.py, 25 Dec 2026)
+    # (never-default for either master's connection: NetworkManager's own rules for a config that names ::/0 would come first)
+    V6=(ipv6.method disabled ipv6.never-default no ipv6.routes "" ipv6.routing-rules "") V6_SHUT=
+    [ ! -x /usr/local/sbin/kiwi-killswitchd ] && [ ! -e "$st/v6.none" ] || return 0
+    V6[3]=yes
+    [ "$1" = yes ] || V6_SHUT=1 V6[7]="priority 32700 from ::/0 table 254 suppress_prefixlength 6, priority 32701 from ::/0 type unreachable"
 }
-v6_none() {     # CONNECTION: NetworkManager here does not take these routes (the type unreachable: 1.36 or later). Said once; its
+v6_none() {     # CONNECTION: NetworkManager here does not take these rules (an old one). Said once; its
     # IPv6 is as before, and it is tried again with the next profile
-    [ -e "$st/v6.none" ] || say "NetworkManager does not take an unreachable IPv6 route for its VPN connection $1 ($(tr '\n' ' ' < "$err" | cut -c1-120)): its IPv6 stays as it was"
+    [ -e "$st/v6.none" ] || say "NetworkManager does not take an unreachable IPv6 rule for its VPN connection $1 ($(tr '\n' ' ' < "$err" | cut -c1-120)): its IPv6 stays as it was"
     : > "$st/v6.none"
 }
 exit_set() {    # a, b, gw or none: the masters' connection with the default route (a: its first, b: its second; gw: neither, the
@@ -1076,10 +1081,13 @@ exit_set() {    # a, b, gw or none: the masters' connection with the default rou
         c=$(conn_of "$x"); nd=yes; [ "$x" = "$1" ] && nd=no
         v6_args "$nd"                                       # (its IPv6 part goes with it: asked and set together)
         u=$(conn_uuid "$c"); u=(${u:+uuid} "${u:-$c}")
-        [ "$(nmcli -g ipv4.never-default,ipv6.method connection show "${u[@]}" 2>/dev/null | tr '\n' ' ')" = "$nd ${V6[1]} " ] && continue
+        case $(nmcli -g ipv4.never-default,ipv6.never-default,ipv6.routing-rules connection show "${u[@]}" 2>/dev/null | tr '\n' ' ') in
+            "$nd ${V6[3]} "*unreachable*) [ -z "$V6_SHUT" ] || continue ;;
+            "$nd ${V6[3]} "*) [ -n "$V6_SHUT" ] || continue ;;
+        esac
         # (the one that is to take it waits: the other keeps it so long)
         again_ok "$c" "never-default $nd" || { [ "$nd" = yes ] && continue; break; }
-        if [ "${V6[1]}" != disabled ] && ! nmcli connection modify "${u[@]}" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
+        if [ -n "$V6_SHUT" ] && ! nmcli connection modify "${u[@]}" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
         nmcli connection modify "${u[@]}" ipv4.never-default $nd "${V6[@]}" >/dev/null 2>&1
         # up again, not `device reapply`: a reapply drops the peer's preshared key (lab, 7 Dec 2026)
         if active "$c"; then nmcli -w 15 connection up "${u[@]}" >/dev/null 2>&1; unset ACTIVE; fi
@@ -2266,7 +2274,7 @@ conn_set() {    # CONNECTION LETTER [MADE] [WAS-UP]: a master's connection, whic
     [ "$on" = no ] && [ "$c" = "$own" ] && return 0
     if [ "$on" = yes ]; then ac=(connection.autoconnect yes); elif [ -n "${3:-}" ]; then ac=(connection.autoconnect no); fi
     v6_args "$nd"
-    if [ "${V6[1]}" != disabled ] && ! nmcli connection modify "$c" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
+    if [ -n "$V6_SHUT" ] && ! nmcli connection modify "$c" "${V6[@]}" >/dev/null 2>"$err"; then v6_none "$c"; v6_args "$nd"; fi
     nmcli connection modify "$c" ipv4.never-default $nd ipv4.dns-search "~.,$search" ipv4.dns-priority -50 \
         "${V6[@]}" wireguard.fwmark 51820 wireguard.listen-port 0 "${ac[@]}"
     if [ "$on" = yes ]; then nmcli connection up "$c" >/dev/null 2>&1 || say "its VPN connection $c did not come up now: NetworkManager tries again"

@@ -576,6 +576,22 @@ class TestTheControlNode(WebBase):
             self.c.allow_follow(wait=True)
             self.assertEqual((len(self.asked()), len(self.c.audit_tail(99))), (4, before))
 
+    def test_who_is_an_admin_is_not_written_into_data_that_a_push_replaces(self):
+        fleet = config.Fleet.load(self.c.fleet_path)
+        write(fleet.resolve_path(unlock.CONTROLLER_KEYS), json.dumps({"pixel": PHONE}))
+        with mock.patch.object(self.c, "controllers", lambda: [("pixel", "k")]), \
+                mock.patch.object(self.c, "role_of", lambda who, **k: "admin"):
+            with mock.patch.object(self.c, "_pushed", lambda: True):
+                self.c.allow_follow(wait=True)
+            self.assertEqual((bootallow.may(fleet), self.asked()), ({}, []))        # (the next tick, once it is taken)
+            with mock.patch.object(self.c.store, "sync", side_effect=OSError(28, "No space left on device")), self.assertRaises(OSError):
+                self.c.allow_follow(wait=True)
+            self.assertIn("No space left", self.c.unsaved()["text"])
+            self.c.save_again()
+            self.assertIsNone(self.c.unsaved())
+            self.c.allow_follow(wait=True)
+        self.assertEqual((bootallow.may(fleet), self.asked()), ({"pixel": PHONE}, ["--allow-logins --porcelain"]))
+
     def test_who_allowed_what_at_a_master_gets_into_the_audit_log_once(self):
         self.c.allow_log_tick(wait=True)
         self.assertEqual(self.asked(), [])                                              # no master has the login: none is asked

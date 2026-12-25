@@ -422,7 +422,7 @@ case $u in */api/client/profile) cp T/profile "$o"; printf "HTTP/2 200\r\nX-Kiwi
   *) cp T/answer "$o" 2>/dev/null || : > "$o"; printf 200 ;; esac
 ''',
     # NetworkManager: its connections, which are up, and what each one's never-default, autoconnect and IPv6 part are
-    # (T/nd.NAME, T/ac.NAME, T/v6.NAME: its method and routes); T/old-nm: one that knows no route of the type unreachable
+    # (T/nd.NAME, T/ac.NAME, T/v6.NAME: its method and rules); T/old-nm: one that knows no rule of the type unreachable
     # each connection has a UUID (of its name), and what is asked by it is written down with the name; T/twins: more of a name
     # another has, "UUID NAME", each with its own T/nd.UUID and file
     "nmcli": r'''id() { printf %s "$1" | md5sum | sed 's/^\(.\{8\}\)\(....\)\(....\)\(....\)\(.\{12\}\).*/\1-\2-\3-\4-\5/'; }
@@ -440,18 +440,19 @@ case "$*" in
       for c in $(awk '!s[$0]++' T/conns 2>/dev/null); do echo "$c:$(id "$c"):T/nmfiles/$c"; done ;;
   "-t -f UUID connection show --active") for c in $(cat T/active 2>/dev/null); do grep -q "^$c " T/twins 2>/dev/null && echo "$c" || id "$c"; done ;;
   "connection modify "*) c=$3; shift 3
-      case "$*" in *type=unreachable*) [ -e T/old-nm ] && { echo "Error: failed to modify ipv6.routes: invalid option type." >&2; exit 1; } ;; esac
+      case "$*" in *"type unreachable"*) [ -e T/old-nm ] && { echo "Error: failed to modify ipv6.routing-rules: invalid option type." >&2; exit 1; } ;; esac
       while [ $# -gt 1 ]; do
         case $1 in ipv4.never-default) [ -e "T/stubborn.$c" ] || echo "$2" > "T/nd.$c" ;;
           connection.autoconnect) echo "$2" > "T/ac.$c"; sed -i '/^autoconnect=/d' "T/nmfiles/$c" 2>/dev/null
               [ "$2" = yes ] || sed -i 's/^\[connection\]$/&\nautoconnect=false/' "T/nmfiles/$c" 2>/dev/null ;;
           wireguard.fwmark) grep -q '^fwmark=' "T/nmfiles/$c" 2>/dev/null || sed -i "s/^\[wireguard\]$/&\nfwmark=$2/" "T/nmfiles/$c" 2>/dev/null ;;
-          ipv6.method) echo "$2" > "T/v6.$c" ;; ipv6.never-default|ipv6.routes) echo "$1 $2" >> "T/v6.$c" ;; esac; shift 2
+          ipv6.method) echo "$2" > "T/v6.$c" ;; ipv6.never-default|ipv6.routes|ipv6.routing-rules) echo "$1 $2" >> "T/v6.$c" ;; esac; shift 2
       done ;;
-  "-g ipv4.never-default,ipv6.method connection show "*)
-      while read -r u c; do [ "$c" = "${*: -1}" ] && cat "T/nd.$u" && echo disabled; done < <(cat T/twins 2>/dev/null)      # (of a name: all)
+  "-g ipv4.never-default,ipv6.never-default,ipv6.routing-rules connection show "*)
+      while read -r u c; do [ "$c" = "${*: -1}" ] && cat "T/nd.$u" && echo; done < <(cat T/twins 2>/dev/null)      # (of a name: all)
       cat "T/nd.${*: -1}" 2>/dev/null || echo no
-      head -n 1 "T/v6.${*: -1}" 2>/dev/null || echo disabled ;;
+      x=$(sed -n 's/^ipv6.never-default //p' "T/v6.${*: -1}" 2>/dev/null); echo "${x:-no}"
+      sed -n 's/^ipv6.routing-rules //p' "T/v6.${*: -1}" 2>/dev/null | sed 's/:/\\\\:/g' ;;
   "-t -f NAME connection show") cat T/conns 2>/dev/null ;;
   "-t -f NAME connection show --active") cat T/active 2>/dev/null ;;
   "connection import type wireguard file "*) f=${*: -1}; b=$(basename "$f" .conf); cp "$f" "T/imported.$b"; echo "$b" >> T/conns
@@ -638,11 +639,13 @@ class Harness(unittest.TestCase):
         """never-default of the two masters' connections, as NetworkManager has them."""
         return tuple((self.read("nd.%s" % c) or "no\n").strip() for c in ("kiwi-home", "kiwi-home-b"))
 
-    V6_OFF = "disabled\nipv6.never-default no\nipv6.routes \n"
-    V6_BLOCKS = "link-local\nipv6.never-default yes\nipv6.routes ::/1 type=unreachable, 8000::/1 type=unreachable\n"
+    V6_RULES = "priority 32700 from ::/0 table 254 suppress_prefixlength 6, priority 32701 from ::/0 type unreachable"
+    V6_OFF = "disabled\nipv6.never-default no\nipv6.routes \nipv6.routing-rules \n"
+    V6_NONE = V6_OFF.replace("default no", "default yes")       # (without a kill switch: it never asks for IPv6's default route)
+    V6_BLOCKS = "disabled\nipv6.never-default yes\nipv6.routes \nipv6.routing-rules %s\n" % V6_RULES
 
     def v6(self):
-        """The IPv6 part of the two masters' connections, as NetworkManager has it: its method, never-default, its routes."""
+        """The IPv6 part of the two masters' connections, as NetworkManager has it: its method, never-default, its rules."""
         return tuple(self.read("v6.%s" % c) for c in ("kiwi-home", "kiwi-home-b"))
 
     def at_home(self):
@@ -703,9 +706,9 @@ class TestTheAgent(Harness):
             self.assertEqual(conf.count("PersistentKeepalive"), 1)
         nm = self.read("nm")
         self.assertIn("connection modify kiwi-home ipv4.never-default no ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
-                      "ipv6.method disabled ipv6.never-default no ipv6.routes  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
+                      "ipv6.method disabled ipv6.never-default no ipv6.routes  ipv6.routing-rules  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
         self.assertIn("connection modify kiwi-home-b ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
-                      "ipv6.method disabled ipv6.never-default no ipv6.routes  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
+                      "ipv6.method disabled ipv6.never-default no ipv6.routes  ipv6.routing-rules  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
         self.assertEqual(self.nd(), ("no", "yes"))
         # the first file only after both connections: a kill switch that refuses it lets nothing out but them (24 Dec 2026)
         self.assertGreater(self.read("logged").index("the kill switch's network policy is in place"),
@@ -1255,7 +1258,7 @@ class TestTheAgent(Harness):
         for now in (1002, 1004, 1006):
             self.look(now, quick=True)
         self.assertEqual((self.read("state/exit"), self.nd()), ("b\n", ("yes", "no")))
-        self.assertEqual(self.v6(), (self.V6_OFF, self.V6_BLOCKS))               # (its IPv6 part moves with the Internet)
+        self.assertEqual(self.v6(), (self.V6_NONE, self.V6_BLOCKS))               # (its IPv6 part moves with the Internet)
         # added without --full: only the network, from the first moment
         split = network_folder()
         for f in ("desk.conf", "desk@crumble-b.conf"):
@@ -1271,28 +1274,30 @@ class TestTheAgent(Harness):
         self.apply()
         self.assertEqual((self.read("state/exit"), self.nd()), ("none\n", ("yes", "yes")))
         self.assertNotIn("ipv4.never-default no", self.read("nm"))              # (not even for a moment)
-        self.assertEqual(self.v6(), (self.V6_OFF, self.V6_OFF))                 # the network only: its IPv6 is its own
+        self.assertEqual(self.v6(), (self.V6_NONE, self.V6_NONE))               # the network only: its IPv6 is its own
         self.assertNotIn("unreachable", self.read("nm"))
 
     def test_without_a_kill_switch_no_ipv6_leaves_beside_a_vpn_that_takes_everything(self):
         """The network's VPN carries IPv4 only, and a LAN card keeps its own IPv6: a computer added with everything through
-        the VPN, without kiwi-killswitch, sent IPv6 beside the tunnel wherever the LAN has IPv6 (measured in network
-        namespaces, tests/netns/ipv6.sh of the IPv6 design, 22 Dec 2026), or into the tunnel, where it is dropped and a
-        program waits 3 s (NetworkManager with a config whose AllowedIPs name ::/0). The connection that carries the
-        Internet has an unreachable route for all of IPv6 in its own profile: NetworkManager sets it with the connection
-        and takes it away with it. With the kill switch here nothing changes: it blocks IPv6 itself."""
+        the VPN, without kiwi-killswitch, sent IPv6 beside the tunnel wherever the LAN has IPv6 (measured on a desktop's
+        NetworkManager, tests/drills/desktop-ipv6.py). The connection that carries the Internet has two policy rules in its
+        own profile, the LAN's routes first, then no way: NetworkManager sets them with the connection and takes them away with
+        it. No unreachable routes: a NetworkManager restarted with the connection up left those behind, and the computer had
+        no IPv6 with its VPN off (25 Dec 2026). With the kill switch here nothing changes: it blocks IPv6 itself."""
         self.apply()                                                            # with the kill switch: as ever
         self.assertEqual(self.v6(), (self.V6_OFF, self.V6_OFF))
         self.assertNotIn("unreachable", self.read("nm"))
         os.remove(os.path.join(self.t, "bin", "kiwi-killswitchd"))              # it is taken off the computer
         self.w("active", "kiwi-home\nkiwi-home-b\n")
         self.look(1000)
-        self.assertEqual((self.nd(), self.v6()), (("no", "yes"), (self.V6_BLOCKS, self.V6_OFF)))
+        # (the other master's connection too: its config may name ::/0, and NetworkManager's own rules for that come first)
+        self.assertEqual((self.nd(), self.v6()), (("no", "yes"), (self.V6_BLOCKS, self.V6_NONE)))
         nm = self.read("nm")
-        self.assertIn("connection modify kiwi-home ipv4.never-default no ipv6.method link-local ipv6.never-default yes "
-                      "ipv6.routes ::/1 type=unreachable, 8000::/1 type=unreachable", nm)
-        self.assertIn("-w 15 connection up kiwi-home\n", nm)                    # up again: the route counts from then on
-        self.assertNotIn("connection modify kiwi-home-b", nm)                   # (the one that does not carry it: as it was)
+        self.assertIn("connection modify kiwi-home ipv4.never-default no ipv6.method disabled ipv6.never-default yes "
+                      "ipv6.routes  ipv6.routing-rules %s\n" % self.V6_RULES, nm)
+        self.assertNotIn("type=unreachable", nm)
+        self.assertIn("-w 15 connection up kiwi-home\n", nm)                    # up again: the rules count from then on
+        self.assertIn("connection modify kiwi-home-b ipv4.never-default yes ipv6.method disabled ipv6.never-default yes ", nm)
         self.look(1015)                                                         # as it should be: nothing set anew
         self.assertNotIn("connection modify", self.read("nm"))
         self.w("bin/kiwi-killswitchd", "#!/bin/bash\nexit 0\n", 0o755)          # installed again: its IPv6 is the kill switch's
@@ -1304,20 +1309,20 @@ class TestTheAgent(Harness):
         self.apply(fresh=True)
         nm = self.read("nm")
         self.assertIn("connection modify kiwi-home ipv4.never-default no ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
-                      "ipv6.method link-local ipv6.never-default yes ipv6.routes ::/1 type=unreachable, 8000::/1 type=unreachable "
-                      "wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)
-        self.assertLess(nm.index("ipv6.routes ::/1 type=unreachable"), nm.index("connection up kiwi-home"))
-        self.assertEqual(self.v6(), (self.V6_BLOCKS, self.V6_OFF))
+                      "ipv6.method disabled ipv6.never-default yes ipv6.routes  ipv6.routing-rules %s "
+                      "wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes" % self.V6_RULES, nm)
+        self.assertLess(nm.index("type unreachable"), nm.index("connection up kiwi-home"))
+        self.assertEqual(self.v6(), (self.V6_BLOCKS, self.V6_NONE))
 
-    def test_a_networkmanager_that_knows_no_unreachable_route_keeps_everything_else(self):
-        """Before 1.36: the connection's other settings are set all the same, it is said once, and not tried with every look."""
+    def test_a_networkmanager_that_knows_no_unreachable_rule_keeps_everything_else(self):
+        """An old one: the connection's other settings are set all the same, it is said once, and not tried with every look."""
         os.remove(os.path.join(self.t, "bin", "kiwi-killswitchd"))
         self.w("old-nm", "")
         self.apply()
         self.assertEqual((self.nd(), self.v6()), (("no", "yes"), (self.V6_OFF, self.V6_OFF)))
         self.assertIn("connection modify kiwi-home ipv4.never-default no ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
-                      "ipv6.method disabled ipv6.never-default no ipv6.routes  wireguard.fwmark 51820", self.read("nm"))
-        said = "NetworkManager does not take an unreachable IPv6 route for its VPN connection kiwi-home (Error: failed to modify"
+                      "ipv6.method disabled ipv6.never-default no ipv6.routes  ipv6.routing-rules  wireguard.fwmark 51820", self.read("nm"))
+        said = "NetworkManager does not take an unreachable IPv6 rule for its VPN connection kiwi-home (Error: failed to modify"
         self.assertEqual(self.read("logged").count(said), 1)
         self.w("active", "kiwi-home\nkiwi-home-b\n")
         self.look(1000)
@@ -1326,7 +1331,7 @@ class TestTheAgent(Harness):
         self.assertEqual(self.read("logged").count(said), 1)
         os.remove(os.path.join(self.t, "old-nm"))                               # NetworkManager updated: with the next profile
         self.apply(fresh=True)
-        self.assertEqual(self.v6(), (self.V6_BLOCKS, self.V6_OFF))
+        self.assertEqual(self.v6(), (self.V6_BLOCKS, self.V6_NONE))
 
     def test_a_master_that_goes_is_down_before_the_file_stops_naming_it(self):
         """kiwi-killswitch's docs/network-masters.md. The file is written over, never taken away: the kill switch forgets its
@@ -2308,7 +2313,7 @@ class TestOneMaster(Harness):
         self.assertIn("AllowedIPs = 10.10.0.0/16, 0.0.0.0/0, ::/0\n", conf)
         self.assertEqual(conf.count("PersistentKeepalive"), 1)
         self.assertIn("connection modify kiwi-home ipv4.never-default no ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
-                      "ipv6.method disabled ipv6.never-default no ipv6.routes  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", self.read("nm"))
+                      "ipv6.method disabled ipv6.never-default no ipv6.routes  ipv6.routing-rules  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", self.read("nm"))
         self.assertIn("systemctl enable -q --now kiwi-client-watch.service", self.read("systemctl"))
         self.w("active", "kiwi-home\n")
         self.look(1000)

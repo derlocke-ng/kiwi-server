@@ -1114,14 +1114,18 @@ def preset_modules(preset):
 def _back_up(a, hosts, domain):
     """The answer about backups, as apps of the machines on site: every one gets `backup` (a gateway has settings of
     its own, and a Tang server its keys), with a restore test every week. With another machine: the files go to one
-    that keeps no files, else to the next that does, and that one's own go to the first with files. With an outside
-    provider: one machine is the backup server of all, its own too, and its offsite copy goes there. (A backup server
-    takes every machine that names it: cli.backup_clients_of.)"""
+    that keeps no files, else to the next that does, and that one's own go to the first with files; a machine with Backup
+    server ticked takes them all instead. With an outside provider: one machine is the backup server of all, its own too
+    (the ticked one first), and its offsite copy goes there. (A backup server takes every machine that names it:
+    cli.backup_clients_of.)"""
     if (a.get("backup") or "later") == "later":
         return
     nodes = [n["name"] for n in a.get("nodes") or []]
     keep = [n["name"] for n in a.get("nodes") or [] if _keeps_files(n)] or nodes[:1]
     rest = [n for n in nodes if n not in keep]
+    # a machine with Backup server ticked is the one meant: it comes first (the lab of backlog 510: the gateway got it)
+    ticked = [n["name"] for n in a.get("nodes") or [] if "backup-server" in (apps_of(n) or []) and n["name"] in rest]
+    rest = ticked + [n for n in rest if n not in ticked]
 
     def give(name, part, settings):
         node = hosts[name]["node"]
@@ -1133,9 +1137,13 @@ def _back_up(a, hosts, domain):
         to = {n: server for n in nodes}
         give(server, "backup-server", {"offsite_url": str(a["backup_url"]).strip(), "offsite_user": str(a["backup_user"]).strip(),
                                        "offsite_password": str(a["backup_password"])})
+    elif ticked:        # every machine's backups go there, and its own to the first with files
+        to = {n: ticked[0] for n in nodes}
+        to[ticked[0]] = keep[0]
     else:
         to = {n: rest[0] if rest else keep[(i + 1) % len(keep)] for i, n in enumerate(keep)}
         to.update({n: keep[0] for n in rest})
+    if a["backup"] != "outside":
         for server in dict.fromkeys(to.values()):
             give(server, "backup-server", {})
     for name in nodes:

@@ -109,6 +109,12 @@ open("%(tmp)s/done", "w").close()
         a, b = [int(x) for x in open(os.path.join(self.tmp, "is.kn-db.log")).read().split()][:2]       # (let go twice, at the end: once is enough)
         return (b - a) / 1e9
 
+    def logged(self, line):
+        """The guard says it once it has let the app go, a moment after the sender has ended."""
+        p = os.path.join(self.tmp, "logged")
+        self.until(lambda: os.path.exists(p) and "\n" in open(p).read(), 6, "nothing in the journal")
+        self.assertIn(line, open(p).read())
+
     def nothing_is_left(self):
         self.until(lambda: not [x for x in os.listdir(self.tmp) if ".read." in x], 6, "the note of the read is still there")
         self.assertEqual(self.states(), ["running", "running"])
@@ -119,7 +125,7 @@ open("%(tmp)s/done", "w").close()
         self.assertEqual((p.returncode, self.states()), (1, ["running", "running"]))
         self.assertLess(self.stood(), 7)
         self.assertIn("the copy was ended, the app goes on: nothing moved for 2 seconds", err)
-        self.assertIn("nothing moved for 2 seconds", open(os.path.join(self.tmp, "logged")).read())
+        self.logged("the copy of kn-db kn-web for the warm standby was ended, the app goes on: nothing moved for 2 seconds")
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "done")))
         self.nothing_is_left()
 
@@ -149,7 +155,7 @@ open("%(tmp)s/done", "w").close()
         p.communicate(timeout=20)
         self.assertEqual((p.returncode, self.states()), (1, ["running", "running"]))
         self.assertLess(self.stood(), 8)
-        self.assertIn("it took longer than 3 seconds", open(os.path.join(self.tmp, "logged")).read())
+        self.logged("the copy of kn-db kn-web for the warm standby was ended, the app goes on: it took longer than 3 seconds")
         self.nothing_is_left()
 
     def test_the_limit_leaves_room_for_a_big_database(self):

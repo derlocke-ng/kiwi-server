@@ -93,7 +93,7 @@ trap 'exit 1' HUP INT TERM PIPE
 # and after LIMIT seconds in any case. What comes in counts however little it is: a standby that builds a big file on a slow disk
 # sends no more than a sign of life meanwhile, and is waited for
 guard() { # SENDER NOTE RUNTIME STILL LIMIT
-    local k v x in out pid why='' said='' got=0 went=0 at=0 left over=0
+    local k v x in out pid names why='' said='' got=0 went=0 at=0 left over=0
     trap '' HUP INT TERM PIPE
     SECONDS=0
     while [[ -e $2 ]]; do
@@ -107,12 +107,14 @@ guard() { # SENDER NOTE RUNTIME STILL LIMIT
         elif (( SECONDS - at >= $4 )); then why="nothing moved for $4 seconds"
         elif (( SECONDS >= $5 )); then why="it took longer than $5 seconds"; fi
         if [[ -n $why ]]; then
+            names=$(cat "$2" 2>/dev/null)       # (read first: the sender, whose read ends now, lets them go too and takes the note away)
+            if [[ -z $names && $k == Z ]]; then rm -f "$2" "$2.pid"; break; fi          # (it came to its own end this moment)
             [[ -z $pid ]] || kill -KILL "$pid" 2>/dev/null
             left=''
-            while read -r x; do
+            for x in $names; do
                 "$3" unpause "$x" >/dev/null 2>&1 || [[ $("$3" inspect -f '{{.State.Status}}' "$x" 2>/dev/null) != paused ]] || left=1
-            done < "$2"
-            [[ -n $said ]] || logger -t kiwi-standby "the copy of $(tr '\n' ' ' < "$2")for the warm standby was ended, the app goes on: $why" 2>/dev/null
+            done
+            [[ -n $said || -z $names ]] || logger -t kiwi-standby "the copy of ${names//$'\n'/ } for the warm standby was ended, the app goes on: $why" 2>/dev/null
             said=1
             # (killed while it paused one: that pause may still come)
             if [[ -z $left ]] && (( over > 2 )); then rm -f "$2" "$2.pid"; fi

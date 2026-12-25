@@ -97,8 +97,8 @@ that is not encrypted, and no key in a role script. Built (`unlock.data_way`, `u
 (`unlock.put_data_keys`, after the check that its system disk is encrypted), or as a file of its
 secrets bundle (`kiwi/disks/NAME.key`, mode 0600), which is encrypted for that machine. A key file
 that is there gives way to another key only when it does not open the disk and that one does. A new
-seed gives a new key: `unlock.data_disks` adds it to the disk before it replaces the file, then
-removes the old key.
+seed gives a new key: `unlock.data_disks` adds it to the disk before it replaces the file, and
+removes the old key once the new file is on the disk for good.
 
 A CoreOS or uCore machine counts as encrypted from its settings (`encryption`), also before its first
 apply has put a LUKS password on record; one whose plain disk a person accepted (`quiet: [disk-plain]`)

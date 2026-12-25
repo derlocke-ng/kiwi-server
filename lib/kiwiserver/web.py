@@ -4490,7 +4490,7 @@ def make_app(control: Control):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
         return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged(),
-                    account_login=bool(control.admin_client() and control.admin_back()), emergency=control.password_emergency())
+                    account_login=bool(control.admin_client() and control.admin_back() and control.back_here()), emergency=control.password_emergency())
 
     @app.post("/login")
     def login(request: Request, password: str = Form("")):
@@ -4500,7 +4500,7 @@ def make_app(control: Control):
         if not token:
             time.sleep(1)
             return page("login.html", locked=control.locked(), auto=control.auto_state(), emergency=control.password_emergency(),
-                        account_login=bool(control.admin_client() and control.admin_back()),
+                        account_login=bool(control.admin_client() and control.admin_back() and control.back_here()),
                         error=control.login_why or "Wrong password. After five tries, wait ten minutes.")
         if was_locked:                          # just unlocked: look at the machines right away
             control.look()

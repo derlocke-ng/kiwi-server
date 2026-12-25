@@ -296,6 +296,11 @@ class Charge:
             if above and restored:
                 self._raise(max(above), charge)
                 return True
+            # a higher number heard before stays while no master says it any more: one in RAM forgot it at a reboot, the one
+            # that held it may not answer (review of 25 Dec 2026). It goes when the spare says "spare" (above), when this
+            # one's number is higher, or when a person says the other one is off
+            if self.over is not None and mine < self.over:
+                above.append(self.over)
             self.over = max(above) if above else None
             if above:
                 self._confirmed = self._agreed = None

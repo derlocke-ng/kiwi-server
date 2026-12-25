@@ -672,6 +672,17 @@ def ai_of(models, said, now=0):
     return out
 
 
+def _private(said):
+    """A machine's word for its LAN address, when it is an IPv4 address of a private network; "" for anything else (it goes
+    into other machines' settings as where the site's cache is: cli.lan_seen)."""
+    import ipaddress
+    try:
+        ip = ipaddress.IPv4Address(str(said).strip())
+    except ValueError:
+        return ""
+    return str(ip) if any(ip in ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")) else ""
+
+
 def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
@@ -842,7 +853,7 @@ def parse(data, local_now=None):
         **({"masters_away": masters_away} if masters_away else {}),
         **({"masters_link": masters_link} if masters_link else {}),
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
-        "lan": raw.get("lan", "")[:15],         # its address on its LAN, a private one (cli.lan_seen)
+        "lan": _private(raw.get("lan", "")),    # its address on its LAN, a private one (cli.lan_seen)
         "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
         # (and its router's card unsummed, from a machine without the agent: place_from_raw sums it and drops it)
         **({"gwmac": raw["gwmac"][:17]} if raw.get("gwmac") else {}),

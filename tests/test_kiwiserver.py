@@ -6681,6 +6681,13 @@ class TestLocalTime(Base):
 
 
 class TestLocalCache(Base):
+    def test_a_reported_lan_address_is_a_private_ipv4_address_or_nothing(self):
+        """What a machine says its LAN address is reaches other machines' settings (the site's cache): only an IPv4 address
+        of a private network is taken."""
+        for said, kept in (("192.168.1.20", "192.168.1.20"), ("10.9.8.7", "10.9.8.7"), ("172.31.0.5", "172.31.0.5"), (" 192.168.1.20 ", "192.168.1.20"),
+                           ("172.32.0.5", ""), ("8.8.8.8", ""), ("example.org", ""), ("192.168.1.20;x", ""), ("fd00::1", ""), ("", ""), ("192.168.1", "")):
+            self.assertEqual(facts._private(said), kept, said)
+
     def test_nodes_on_the_caches_lan_use_it_and_nobody_else(self):
         node = {"vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {

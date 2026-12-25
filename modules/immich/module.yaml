@@ -4,7 +4,7 @@ module:
   name: immich
   title: Photos (Immich)
   summary: "Photos and videos from your phones"
-  version: 1.7.0
+  version: 1.8.0
   description: "Immich, photos and videos from your phone, behind the reverse proxy at immich.<hostname>"
   category: productivity
   node_types: [node]
@@ -80,6 +80,11 @@ nginx:
   websocket: true
   client_max_body_size: "0"
   proxy_read_timeout: 600s
+  extra_locations:
+    # what Immich lets anybody do while it has no admin: become it, or bring a database of their own. The admin is made inside
+    # the machine (immich-admin.sh), and whoever kept asking was there first. In any case and with anything behind it: Immich
+    # itself takes such an address too
+    - { path: "~* ^/+api/+(auth/+admin-sign-up|admin/+database-backups/+start-restore)", config: "return 404;" }
   comment: Immich
 
 backup:

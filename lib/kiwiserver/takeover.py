@@ -126,11 +126,14 @@ def settle(fleet_dir):
 def tidy(fleet_dir):
     """At the start of a spare: nothing here opens the network's data, on the disk or in RAM (a control node that stood
     down and was cut off in the middle of it)."""
+    from . import control
     for name in ("auto.key", "auto.jwe", "auto.jwe.json", selfupdate.HANDED):      # (and no update waits for its restart any more)
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(fleet_dir, "control", name))
     st = storemod.Store(fleet_dir)
     if st.exists() and st.is_open():
+        with contextlib.suppress(FileNotFoundError):        # (first: closing it is refused while a push lies there that was never opened)
+            os.remove(os.path.join(st.runtime(), "fleet", control.Control.KEY))
         st.lock()
     for name in ("fleet.yaml", "federation.yaml"):
         if os.path.islink(os.path.join(fleet_dir, name)):
@@ -310,7 +313,10 @@ class Taker:
         from . import control
         c = control.Control(self.path)
         c.store.recover_move()
-        c._open(c._password_key(password))
+        key = c._password_key(password)
+        c._open(key)
+        c._identity = key           # (that process takes a controller's push, and this machine's own encrypted disk opens the store)
+        c._arm_disk()
         c.audit("admin", "this spare control node took over")
 
     def _cli(self, net, what, *more):

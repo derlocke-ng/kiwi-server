@@ -3010,6 +3010,17 @@ def make_app(control: Control):
             return JSONResponse({"error": credreset.FROZEN, "reset": True}, status_code=423, headers={"Cache-Control": "no-store"})
         return went(request, "/", error=credreset.FROZEN)
 
+    @app.exception_handler(util.Unsaved)
+    async def not_done(request: Request, exc):
+        """A change that Control's lock refused before it began, or that was not saved at its end, where the route did not answer
+        it: never a page or an answer that says it is done. Any other error stays the server's own (what it says is for nobody
+        who has not logged in)."""
+        if wants_json(request) or request.url.path.startswith("/api/") or "authorization" in request.headers:
+            return JSONResponse({"error": str(exc)}, status_code=409, headers={"Cache-Control": "no-store"})
+        if request.method in ("GET", "HEAD"):
+            return PlainTextResponse("kiwi-server: %s\n" % exc, status_code=503)
+        return went(request, "/", error=str(exc))
+
     from . import bodylimit, machineagent
     # what a request may carry, where it is not bodylimit.DEFAULT (1 MiB)
     BODY_LIMITS = [("/setup/restore", None), ("/api/setup/restore", None),                    # counts for itself (upload)
@@ -5870,7 +5881,7 @@ def make_app(control: Control):
             return login_page()
         try:
             jid = control.start("remove-erase", [name], user=u, at=str(form.get("typed") or ""),
-                                module=",".join(sorted(k[len("lose:"):] for k in form if k.startswith("lose:"))))
+                                module=",".join(sorted(k[len("lose:"):] for k in form if k.startswith("lose:")) + ["seen-" + str(form.get("seen") or "")]))
         except KiwiError as e:
             return went(request, "/hosts/%s/remove" % name, error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -7035,7 +7046,8 @@ def make_app(control: Control):
         asking = set(control.asking())
         engine = {n: e for n, e in control.engine().items() if n not in asking}
         hosts = [dict(h, engine=engine[h["host"]]) if h.get("host") in engine else h for h in st.get("hosts") or []]
-        return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), silent=silent, locked=control.locked(), down=control.down())
+        return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), silent=silent, locked=control.locked(), down=control.down(),
+                    unsaved=control.unsaved())
 
     def without_secrets(row):
         """A machine as `list --porcelain` has it, without what only who may see secrets gets: its game servers'
@@ -9279,7 +9291,8 @@ def make_app(control: Control):
                 j = uimod.rotate_job(rest)
                 return {"post": "/run", "fields": j["fields"]} if j else None
             if verb == "remove-erase":
-                return {"post": "/hosts/%s/remove" % host}
+                machine, _c, seen = rest.partition(":")
+                return {"post": "/hosts/%s/remove" % machine, "fields": {"seen": seen}}
             if verb == "luks-new-save":
                 return {"post": "/hosts/%s/luks-new" % host}
             if verb == "machine":
@@ -9519,7 +9532,7 @@ def make_app(control: Control):
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
                  "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}
-        place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request)))
+        place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), unsaved=control.unsaved()))
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
         return page("ui.html", request, "/", live=True, adw=True, place=place, body=body)
 

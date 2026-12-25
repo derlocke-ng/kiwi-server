@@ -66,6 +66,11 @@ else
     # network's salt itself and keeps only the sum (place_from_raw)
     [ -n "$gm" ] && kv gwmac "$gm"
 fi
+# a site's gateway that hears an IPv6 router beside itself (docs/design/ipv6.md, "Until it is built"): a default route learnt
+# from a router advertisement. The gateway carries IPv4 only: what has no VPN there sends its IPv6 by that router
+if systemctl is-active -q kn-gateway.service 2>/dev/null && [ -n "$(ip -6 route show default table main proto ra 2>/dev/null)" ]; then
+    kv ipv6_beside yes
+fi
 uuid=$(cat /sys/class/dmi/id/product_uuid 2>/dev/null | tr -d ' \n' | grep -viE '^[0-]*$|^[f-]*$')
 if [ -r /etc/kiwi-server/agent/salt ] && [ -n "$uuid" ]; then
     kv box "$(printf '%s\n%s' "$(cat /etc/kiwi-server/agent/salt)" "$uuid" | sha256sum | cut -c1-16)"
@@ -838,6 +843,8 @@ def parse(data, local_now=None):
         out["firmware"] = firmware_found
         # what restarts it after an install: its window (and only while its rings answer), its key, or nothing
         out["firmware_restart"] = raw.get("firmware_restart", "")[:20]
+    if raw.get("ipv6_beside") == "yes":     # a site's gateway: the site's router advertises IPv6
+        out["ipv6_beside"] = True
     if _int(raw.get("plaindata")):
         out["plain_data_disks"] = _int(raw["plaindata"])
     if raw.get("luks"):
@@ -938,6 +945,7 @@ HINTS = {
     "swap-plain": "Put its swap on the encrypted disk, use zram, or turn swap off; or mute this warning.",
     "erased": "Its disks have no LUKS keys any more. It is still in the network: Remove takes it out.",
     "erase-sent": "It was told to erase its disks, and did not confirm it.",
+    "erase-part": "Its disks are erased. Its server snapshots at the provider can still hold them as they were.",
     "rings-bind": "Apply it: the control node binds its disk with its LUKS password. Until then it opens with the Tang "
                   "servers it is bound to now.",
 }
@@ -1007,6 +1015,7 @@ ACTIONS = {
     "elsewhere": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
     "erased": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "erase-sent": [{"label": "Remove…", "do": "machine:remove:{host}"}],
+    "erase-part": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],
@@ -1100,8 +1109,13 @@ WORDS = {
     "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
     "erased": ("Erased", "Remove it to finish"),        # (wipe.shown: an erase that was cut off)
     "erase-sent": ("Erase not confirmed", "Erase it again"),
+    "erase-part": ("Erase not finished", "Erase it again"),
     "rebuilt": ("Being installed", ""),             # (lifecycle.story's own words)
 }
+
+
+IPV6_BESIDE = ("Devices without the VPN send IPv6 by the site's router, not through the gateway: switch off IPv6 router "
+               "advertisement on that router.")
 
 
 def update_waits(f):
@@ -1355,6 +1369,9 @@ def assess(f, quiet=(), now=None):
     if f.get("vip"):
         notes.append(Note("%s the virtual IP %s" % ("holds" if f["vip"]["holds"] else "waits for", f["vip"]["address"]),
                           "Virtual IP", "%s %s" % ("Holds" if f["vip"]["holds"] else "Waits for", f["vip"]["address"])))
+    if f.get("ipv6_beside"):        # (a note: the site's router is a person's to set, and some have no switch for it)
+        notes.append(Note("IPv6 bypasses the VPN at its site: the site's router advertises IPv6, and devices without the VPN use it",
+                          "IPv6 bypasses VPN", "The site's router advertises IPv6", IPV6_BESIDE))
     if f.get("near"):               # the machines at its site: reached directly, or through a master while the LAN does not carry it
         direct = sorted(n for n, way in f["near"].items() if way == "direct")
         through = sorted(n for n, way in f["near"].items() if way != "direct")

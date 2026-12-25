@@ -89,6 +89,14 @@ class TestOlderKindOnThePage(OlderKindBase):
         write(os.path.join(self.tmp, "none.yaml"), "hosts: {}\n")
         self.assertFalse(backup._with_accounts(os.path.join(self.tmp, "none.yaml")))
 
+    def test_a_fleet_file_that_is_no_yaml_is_not_quoted(self):
+        """A fleet file that is no YAML is named by its line, never quoted (a review, 25 Dec 2026)."""
+        write(os.path.join(self.tmp, "cut.yaml"), "hosts: {a: [\npassword: SENTINEL-not-a-secret {\n")
+        with mock.patch.object(util, "warn") as warned:
+            self.assertTrue(backup._with_accounts(os.path.join(self.tmp, "cut.yaml")))
+        self.assertNotIn("SENTINEL", str(warned.call_args))
+        self.assertIn("line", str(warned.call_args))
+
     def test_with_the_accounts_app_no_controller_is_an_admin_by_it(self):
         """No record of whose the controllers are in it: roles count after the restore, and the persons are set again."""
         data, _fleet_file = self.older_copy({"a": {"role": "node", "node": {"modules": ["accounts"]}}})

@@ -504,7 +504,7 @@ class Control:
         self._reported_at = {}                # machine -> when its last report was taken
         self._asks_from = clock()             # since when this node takes reports (asking)
         self._reported_to = {}                # machine -> (the name of this page it reported to, since when) (reported_to)
-        self._desk_at = {}                    # desktop -> the name of this page it reported at last (client_at)
+        self._seen_at = {}                    # (desktop_at or controller_at, its name) -> the name of this page it asked at last (client_at)
         self._down = {}                       # machine -> {why, by, at, boot, job}: it goes down on purpose (down())
         self._ends_here = {}                  # job -> what it says of this node's own restart, which it ends with (ending())
         self._down_person = {}                # (machine, at) -> whether its disk then waits for a person
@@ -1996,13 +1996,20 @@ class Control:
                 raise KiwiError("the network data was just pushed: try again")
             util.write_text(self._keys_note, "", 0o600)
             self.store.take_recovery(public, copy_key)
-            self.audit(user, "a new recovery key", address=address)
-            self.cred_reset().proved(user)
+            failed = None                   # (from here on the new one is in place: whatever fails, both are kept)
+            try:
+                self.audit(user, "a new recovery key", address=address)
+                self.cred_reset().proved(user)
+            except (KiwiError, OSError) as e:
+                failed = e
             try:
                 self._for_the_keys_now()    # (without them the new recovery key opened the store and not the network's settings)
             except (KiwiError, OSError) as e:       # (a full disk; the note stays)
                 raise util.NamedError("recovery-not-sent", "keep both recovery keys: the new one is in place, but the network's settings are not encrypted for it "
                                                            "yet (%s). The next change of a setting does it" % e)
+            if failed is not None:
+                raise util.NamedError("recovery-not-sent", "keep both recovery keys until the next sync: the new one is in place, but not all of it was "
+                                                           "noted here (%s)" % failed)
 
     MOVES_KEPT = "moves.json"   # in control/: the ids given up for good (no secret), across restarts
 
@@ -5772,7 +5779,8 @@ class Control:
         return out
 
     def former_names(self):
-        """[{name, desktops}]: the names this page had before and is still served at, with the desktops that know no other."""
+        """[{name, desktops, controllers}]: the names this page had before and is still served at, with the desktops and the
+        controllers that know no other."""
         from . import config, fleetstate, machineagent, names
         state = fleetstate.read(self.fleet_dir)
         if not state.get("control_names") and not state.get("control_url"):
@@ -5780,12 +5788,14 @@ class Control:
         try:
             fleet = config.Fleet.load(self.fleet_path)
             page = names.host_in(machineagent.url(fleet, self._modules()))
-            return [{"name": n, "desktops": names.needs(fleet, state, n)} for n in names.former_in(state, fleet, page)]
+            return [{"name": n, "desktops": names.needs(fleet, state, n), "controllers": names.logs_in_at(fleet, state, n)}
+                    for n in names.former_in(state, fleet, page)]
         except (KiwiError, OSError, ValueError):
             return []
 
     def end_former(self, name, user="admin"):
-        """A person ends a former name: it goes with the next apply. A desktop that knows no other needs a new enrolment code."""
+        """A person ends a former name: it goes with the next apply. A desktop that knows no other needs a new enrolment code, a
+        controller joins again."""
         from . import fleetstate, names
         if name not in [x["name"] for x in self.former_names()]:
             raise KiwiError("the control page has no former name %s" % (name or "")[:100])
@@ -5795,12 +5805,13 @@ class Control:
         self.audit(user, "the control page's former name %s ends" % name)
         self.fleet_info(fresh=True)
 
-    def client_at(self, name, address, enrolled=True):
+    def client_at(self, name, address, enrolled=True, who="desktop_at"):
         """A desktop reported at this name of the page (the request's Host), or its enrolment code names it (`enrolled`: False:
-        it has no key yet, so it reports nowhere else). Only a name the page has or had: the Host is not in what the desktop signs."""
+        it has no key yet, so it reports nowhere else); `who` "controller_at": a controller is logged in there. Only a name the
+        page has or had: the Host is not in what the desktop signs."""
         from . import config, fleetstate, machineagent, names
         at = names.host_in(address)
-        if not at or self._desk_at.get(name) == at:
+        if not at or self._seen_at.get((who, name)) == at:
             return
         try:
             state = fleetstate.read(self.fleet_dir)
@@ -5810,15 +5821,15 @@ class Control:
                 return
             if at != page and names.taken(fleet, ms, at):       # (given to a machine or an app since: no report takes it back)
                 return
-            before = (state.get("desktop_at") or {}).get(name)
+            before = (state.get(who) or {}).get(name)
             if before != at:
                 def note(st):
-                    st.setdefault("desktop_at", {})[name] = at
+                    st.setdefault(who, {})[name] = at
                     if at == page:          # (a page applied by a release that did not note its name)
                         st.setdefault("control_url", "https://" + page)
                 fleetstate.change(self.fleet_dir, note)
             if enrolled:
-                self._desk_at[name] = at
+                self._seen_at[who, name] = at
         except (KiwiError, OSError, ValueError) as e:       # (its next report notes it)
             util.warn("control: where %s reports: %s" % (name, e))
 
@@ -6054,6 +6065,13 @@ class Control:
             page = page or next((h["control_url"] for h in info.get("hosts") or [] if h.get("control_url")), "")
             other = other or info.get("spare_url") or ""
         return page, other
+
+    def page_named(self):
+        """The control page's address by the network's settings, for a controller that asks at another one: it goes there once
+        the page answers there (controlsync.follow_page). "" while the settings are closed."""
+        if self.locked():
+            return ""
+        return next((h["control_url"] for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("control_url")), "")
 
     def page_url(self):
         """Where this control node's page answers now: after a takeover at the spare's name, where it still runs in the

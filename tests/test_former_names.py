@@ -91,6 +91,22 @@ class TestServed(Net):
         self.apply(self.with_desks(OLD))                                        # back to the first: not former any more
         self.assertEqual(names.former(f, OLD), [NEW])
 
+    def test_a_controller_that_logs_in_there_counts(self):
+        """Backlog 312: a controller, a phone with Kiwi too, kept the address it joined at, and only desktops counted."""
+        f = self.with_desks(OLD)
+        self.apply(f)
+        write(os.path.join(f.dir, "secrets.recipients"), "# lime (x)\nage1a\n# anna-phone (x)\nage1b\n")
+        self.note(f, desktop_at={"desk": NEW, "desk2": NEW}, controller_at={"lime": OLD, "anna-phone": NEW, "gone": OLD})
+        f = self.with_desks(NEW)
+        self.assertEqual(names.logs_in_at(f, fleetstate.read(f.dir), OLD), ["lime"])        # (`gone` is no controller any more)
+        self.assertEqual(names.former(f, NEW), [OLD])
+        self.apply(f)
+        self.assertEqual(names.settle(f), [])
+        self.assertEqual(names.cut_off(f, NEW), ("", [], []))
+        self.note(f, controller_at={"lime": NEW})
+        self.assertEqual(names.settle(f), [OLD])
+        self.assertEqual(names.former(f, NEW), [])
+
     def test_an_enrolled_desktop_nobody_noted_counts(self):
         f = self.with_desks(OLD)
         self.apply(f)
@@ -222,16 +238,22 @@ class TestControlNode(Net):
         return fleetstate.read(self.f.dir).get("desktop_at")
 
     def test_where_a_desktop_reported_is_noted(self):
-        self.assertEqual(self.c.former_names(), [{"name": OLD, "desktops": ["desk"]}])
+        self.assertEqual(self.c.former_names(), [{"name": OLD, "desktops": ["desk"], "controllers": []}])
         self.c.client_at("desk", "evil.example.org")                            # the Host is not signed: no name of this page
         self.assertEqual(self.at(), {"desk": OLD})
         self.c.client_at("desk", NEW + ":443")
         self.assertEqual(self.at(), {"desk": NEW})
-        self.assertEqual(self.c.former_names(), [{"name": OLD, "desktops": []}])
+        self.assertEqual(self.c.former_names(), [{"name": OLD, "desktops": [], "controllers": []}])
         with mock.patch.object(fleetstate, "change", side_effect=AssertionError):       # each minute: nothing to write
             self.c.client_at("desk", NEW)
         self.c.client_at("desk", OLD)                                           # a name still served counts again
         self.assertEqual(self.at(), {"desk": OLD})
+        # a controller beside it, also one with a desktop's name
+        write(os.path.join(self.f.dir, "secrets.recipients"), "# desk (x)\nage1a\n")
+        self.c.client_at("desk", OLD, who="controller_at")
+        self.c.client_at("desk", NEW)
+        self.assertEqual(self.c.former_names(), [{"name": OLD, "desktops": [], "controllers": ["desk"]}])
+        self.assertEqual(ui.former_parts(self.c.former_names())[0]["rows"][0]["sub"], "Still used by desk")
 
     def test_a_person_ends_it(self):
         with self.assertRaisesRegex(KiwiError, "no former name"):
@@ -255,13 +277,14 @@ class TestControlNode(Net):
 
 
 class TestCommand(unittest.TestCase):
-    def end(self, name=OLD, yes=False, terminal=True, answer=""):
+    def end(self, name=OLD, yes=False, terminal=True, answer="", controllers=()):
         """`control former NETWORK --remove NAME` → ([what the control node was asked], the question, the error)."""
-        did, asked = [], []
+        did, asked, controllers = [], [], list(controllers)
 
         def api(folder, remove=None, key=None):
             did.append("end " + remove if remove else "read")
-            return [{"name": OLD, "desktops": ["desk", "desk2"]}, {"name": "first.kiwi", "desktops": []}] if not remove else []
+            return [{"name": OLD, "desktops": ["desk", "desk2"], "controllers": controllers},
+                    {"name": "first.kiwi", "desktops": [], "controllers": []}] if not remove else []
         args = mock.Mock(remove=name, porcelain=False, yes=yes)
         with mock.patch.object(cli, "to_control_node", lambda d: True), mock.patch("kiwiserver.controlsync.former_api", api), \
                 mock.patch.object(cli.util, "say"), mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: terminal)), \
@@ -274,12 +297,13 @@ class TestCommand(unittest.TestCase):
 
     def test_a_name_a_desktop_still_uses_ends_only_after_a_yes(self):
         """Backlog 329: the command named the desktops and ended the name in the same moment; the page asks first."""
-        uses = "desk, desk2 still use %s: each needs a new enrolment code once it ends." % OLD
+        uses = "desk, desk2 still use %s: once it ends, each desktop needs a new enrolment code." % OLD
         self.assertEqual(self.end(), (["read"], [uses + " End it? [y/N] "], "not confirmed, nothing changed"))
         self.assertEqual(self.end(answer="y"), (["read", "end " + OLD], [uses + " End it? [y/N] "], ""))
         self.assertEqual(self.end(terminal=False), (["read"], [], uses + " End it anyway: --yes"))      # (a script: nobody to ask)
         self.assertEqual(self.end(terminal=False, yes=True), (["read", "end " + OLD], [], ""))          # (Kiwi Server asked in its window)
-        self.assertEqual(self.end("first.kiwi", terminal=False), (["read", "end first.kiwi"], [], ""))  # no desktop needs it
+        self.assertEqual(self.end("first.kiwi", terminal=False), (["read", "end first.kiwi"], [], ""))  # nobody needs it
+        self.assertIn("each desktop needs a new enrolment code and each controller joins again", self.end(controllers=["lime"])[1][0])
 
 
 class TestAfterATakeover(Two):

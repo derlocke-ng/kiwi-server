@@ -824,6 +824,51 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         self.assertIn("the old recovery key is still the one", out + err)
         self.assertEqual(self.one_key_opens_all(self.recovery, new, "refused", reset=False), self.recovery)
 
+    def test_a_proxys_error_after_a_new_recovery_key_keeps_both(self):
+        """Only a clear no of the control node says that the old recovery key is still the one (a review, 25 Dec 2026)."""
+        real = controlsync.Api.call
+
+        def proxy(api, method, path, body=None, timeout=None):
+            out = real(api, method, path, body, timeout)
+            return (502, {}) if path == "/api/store/recovery" else out
+        old, new = self.recovery, store.keygen(False)[0]
+        with mock.patch.object(controlsync.Api, "call", proxy):
+            rc, out, err = self.cli_in(new + "\n" + PW + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+        self.assertEqual(rc, 1)
+        self.assertIn("keep both recovery keys: ", out + err)
+        self.assertNotIn("the old recovery key is still the one", out + err)
+        self.recovery = self.one_key_opens_all(old, new, "proxy", reset=False)
+        self.assertEqual(self.recovery, new)
+
+    def test_only_the_control_nodes_yes_is_a_new_recovery_key(self):
+        """A 200 without its yes (a portal, a proxy) changes nothing and is not taken for one."""
+        real = controlsync.Api.call
+        for answer in ({}, {"error": "not completed"}):
+            def portal(api, method, path, body=None, timeout=None):
+                return (200, dict(answer)) if path == "/api/store/recovery" else real(api, method, path, body, timeout)
+            old, new = self.recovery, store.keygen(False)[0]
+            with mock.patch.object(controlsync.Api, "call", portal):
+                rc, out, err = self.cli_in(new + "\n" + PW + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+            self.assertEqual(rc, 1, answer)
+            self.assertIn("keep both recovery keys: ", out + err)
+            self.assertEqual(self.one_key_opens_all(old, new, "portal", reset=False), old)
+
+    def test_a_fault_on_the_control_node_after_its_new_recovery_key_keeps_both(self):
+        """It took the new one, then failed on the way: both are kept, and the old one is not called the one."""
+        real = self.c.audit
+
+        def full(user, what, *a, **kw):
+            if what == "a new recovery key":
+                raise KiwiError("the audit log cannot be written")
+            return real(user, what, *a, **kw)
+        self.c.audit = full
+        old, new = self.recovery, store.keygen(False)[0]
+        rc, out, err = self.cli_in(new + "\n" + PW + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+        self.assertEqual(rc, 1)
+        self.assertIn("keep both recovery keys", out + err)
+        self.assertNotIn("the old recovery key is still the one", out + err)
+        self.assertEqual(self.one_key_opens_all(old, new, "audit", reset=False), new)
+
     def test_the_power_cut_at_every_write_on_the_control_nodes_command_line(self):
         old, took = self.recovery, set()
         for n in range(1, 30):
@@ -1054,6 +1099,33 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         self.assertEqual(rc, 0, err)
         self.assert_moved(rec)
 
+    def test_a_move_whose_fetch_fails_keeps_the_key_of_before_until_it_comes(self):
+        """The key of before stays until this copy is the node's (a review, 25 Dec 2026)."""
+        real, left = controlsync._pull_api, [1]
+
+        def once(*a, **kw):
+            if (a[2] if len(a) > 2 else kw.get("force")) and left:
+                left.pop()
+                raise KiwiError("no answer")
+            return real(*a, **kw)
+        rec, clear, held = store.keygen(True)[0], store.keyring_clear, []
+
+        def clearing(name):                     # (the key of before goes while this copy's sync lock is held)
+            if name == self.sid + store.BEFORE:
+                held.append(os.path.realpath(os.path.join(self.pc, "control")) in (getattr(util._held, "dirs", None) or ()))
+            return clear(name)
+        with mock.patch.object(controlsync, "_pull_api", once), mock.patch.object(store, "keyring_clear", clearing):
+            rc, out, err = self.move(rec)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(store.keyring_get(self.sid + store.BEFORE), self.held)
+            self.assertTrue(controlsync.move_pending(self.pc))
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc, out, err = self.run_cli("control", "pull", self.pc_fleet)       # the next sync ends it
+            self.assertEqual(rc, 0, err)
+        self.assertEqual(left, [])
+        self.assertEqual(held, [True])
+        self.assert_moved(rec)
+
     def test_asking_how_a_move_ended_needs_the_computer_and_survives_a_restart(self):
         move_id, public = "ab" * 16, store.keygen(True)[1]
         api = controlsync.Api(self.url)
@@ -1137,6 +1209,45 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         self.assertIsNone(controlsync.move_pending(self.pc))
         self.assertTrue(store.held_pq(store.keyring_get(self.sid)))
         self.assertIsNone(store.keyring_get(self.sid + store.BEFORE))
+
+    def test_a_move_settled_without_the_new_keys_password_keeps_the_key_of_before(self):
+        """Done on the node, heard here without the password of the new key: until a sync with it brings the node's copy, the
+        note and the key of before stay, and the store here opens with that key, the node away or not (a review, 25 Dec 2026)."""
+        self.addCleanup(setattr, store.Store, "password_given", None)
+        store.keyring_put(self.sid, store.wrap(self.held, "pw-of-this-pc"))
+        self.held = store.keyring_get(self.sid)
+        self.hold_node()
+        self.lose_answer()
+        rec = store.keygen(True)[0]
+        with mock.patch.object(controlsync, "MOVE_WAIT", 0.3), contextlib.redirect_stderr(io.StringIO()):
+            rc, _out, err = self.cli_in(rec + "\n" + PW + "\npw-of-this-pc\n", "secrets", "move-pq", self.pc_fleet,
+                                        "--key-stdin", "--password-stdin")
+        self.assertEqual(rc, 1)
+        self.node_go.set()
+        self.assertTrue(self.node_out.wait(60))
+        store.Store.password_given = None
+        old = store.unwrap(store.keyring_get(self.sid + store.BEFORE), "pw-of-this-pc")
+        pc_store = os.path.join(self.pc, "secrets.age")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            api = controlsync.api_for(self.pc, store.unwrap(store.keyring_get(self.sid), "pw-of-this-pc"))[0]       # (logged in before)
+            got = controlsync.settle_move(self.pc, "fleet.yaml", old=old, api=api, wait=0)      # heard, without the new key's password
+        self.assertTrue(got["moved"])
+        self.assertEqual(store.keyring_get(self.sid + store.BEFORE), self.held)
+        self.assertTrue(controlsync.move_pending(self.pc))
+        self.assertIn("keeps its controller key of before", said.getvalue())
+        remote = os.path.join(self.pc, controlsync.REMOTE)
+        util.write_text(remote, util.read_text(remote).replace(self.url, "http://127.0.0.1:9"), 0o600)    # the node away
+        store.decrypt_file(old, pc_store)
+        with self.assertRaises(KiwiError):
+            controlsync.settle_pending(self.pc, "fleet.yaml")
+        self.assertTrue(controlsync.move_pending(self.pc))
+        util.write_text(remote, util.read_text(remote).replace("http://127.0.0.1:9", self.url), 0o600)
+        store.Store.password_given = "pw-of-this-pc"                    # the next sync with the password settles it
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(controlsync.settle_pending(self.pc, "fleet.yaml"))
+        self.assertIsNone(controlsync.move_pending(self.pc))
+        self.assertIsNone(store.keyring_get(self.sid + store.BEFORE))
+        store.decrypt_file(store.unwrap(store.keyring_get(self.sid), "pw-of-this-pc"), pc_store)
 
     def test_a_request_and_its_cancel_take_one_lock(self):
         held, release, asking, went = threading.Event(), threading.Event(), threading.Event(), []

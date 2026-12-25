@@ -115,6 +115,23 @@ class PushKeysTest(WebBase):
         self.assertNotIn("pushed the network data", self.said())
         self.assertRaises(util.KiwiError, storemod.decrypt_file, hidden, self.c.store.file)
 
+    def test_a_login_says_where_the_page_is_and_notes_where_it_was_asked(self):
+        """Backlog 312: the control page's present address for a controller that knows another one, and at which one it asks."""
+        noted = []
+        self.c.client_at = lambda name, address, who="desktop_at", **_k: noted.append((name, address, who))
+        for page, more in (("https://control.kiwi", {"page": "https://control.kiwi"}), ("", {})):
+            with mock.patch.object(self.c, "fleet_info", lambda fresh=False: {"hosts": [{"name": "gate"}, {"name": "papaya", "control_url": page}]}):
+                status, got = self.call("POST", "/api/controller/hello", {"name": "lime"})
+            self.assertEqual((status, {k: v for k, v in got.items() if k != "challenge"}), (200, more))
+        self.assertEqual(self.call("POST", "/api/controller/hello", {"name": "nobody"}), (404, {"error": "unknown"}))
+        self.assertEqual(noted, [])                     # (anyone may ask that: only a login that worked counts)
+        self.assertEqual(self.call("GET", "/api/me", token="x" * 40)[0], 401)
+        self.assertEqual(noted, [])
+        self.assertEqual(self.call("GET", "/api/me")[0], 200)
+        self.assertEqual(noted, [("lime", self.url.split("//")[1], "controller_at")])
+        self.c.lock_store()
+        self.assertEqual(self.c.page_named(), "")
+
     def test_an_ordinary_push_is_taken_and_the_audit_log_says_what_changed(self):
         public = storemod.keygen(self.c.store.pq())[1]
 

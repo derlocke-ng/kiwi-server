@@ -1314,6 +1314,24 @@ class TestTheDrill(unittest.TestCase):
             return self.ends()
         self.assertGreaterEqual(self.drill(both), 3)
 
+    def test_a_job_cut_by_a_takeover_counts_by_its_end_in_the_audit_log(self):
+        """The lab, 25 Dec 2026: the record of a job that a forced takeover cut was in the old one's memory; the new one writes
+        its end into the audit log (Control.say_cut_before), and the drill takes that."""
+        d = self.mod.Drill("/x/fleet.yaml", "papaya", "quince", ["gate"], "pw", {"urls": [], "papaya": [], "quince": []},
+                           {n: self.machine(n) for n in ("papaya", "quince")})
+        for entries, fails in (([{"job": "c9", "what": "apply"}, {"job": "c9", "what": "apply", "result": "restarted", "left": ["gate"]}], 0),
+                               ([{"job": "c9", "what": "apply"}], 1)):
+            d.fails = 0
+            with mock.patch.object(self.mod, "say"), mock.patch.object(self.mod.controlsync, "activity_api", lambda folder: {"entries": entries}), \
+                    mock.patch.object(self.mod, "wait", lambda check, limit, every=5: 1 if check() else None):
+                d.named("c9")
+            self.assertEqual(d.fails, fails, entries)
+        d.fails = 0
+        with mock.patch.object(self.mod, "say"), mock.patch.object(self.mod.controlsync, "activity_api", mock.Mock(side_effect=AssertionError)), \
+                mock.patch.object(self.mod, "wait", lambda check, limit, every=5: 1 if check() else None):
+            d.named("a1")               # (on record on the old one: ended there)
+        self.assertEqual(d.fails, 0)
+
     def test_two_answers_of_different_moments_are_not_two_that_act(self):
         watch = self.mod.Watch(None, ("papaya", "quince"))
         turns = iter(["papaya", "quince", "", "quince"])      # (papaya answered, handed over, then quince answered; then both again)

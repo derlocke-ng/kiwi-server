@@ -278,10 +278,19 @@ class Drill:
         return out.get("job") or ""
 
     def named(self, job):
-        """How the job that ran at the takeover ended, by the record of the machine it ran on."""
+        """How the job that ran at the takeover ended, by the record of the machine it ran on. One that a takeover cut has no
+        record left (it was in that machine's memory): then its end in the audit log, as the new one wrote it."""
         got = (self.record(self.old) or {}).get(job) or {}
-        self.check(got.get("state") not in (None, "", "waiting", "running"), "the job that ran is on record on %s: %s%s" % (
-            self.old, got.get("state") or "nothing", ", " + str(got.get("error")) if got.get("error") else ""))
+        if got.get("state") not in (None, "", "waiting", "running"):
+            return self.check(True, "the job that ran is on record on %s: %s%s" % (
+                self.old, got["state"], ", " + str(got.get("error")) if got.get("error") else ""))
+        try:
+            log = controlsync.activity_api(self.folder).get("entries") or []
+        except KiwiError as e:
+            log = [{"what": str(e)}]
+        end = next((e for e in log if e.get("job") == job and e.get("result")), {})
+        self.check(bool(end), "the job that ran has its end in the audit log: %s%s" % (
+            end.get("result") or "nothing", ", not reached: " + ", ".join(end.get("left") or []) if end.get("left") else ""))
 
     def run(self, down="", up="", cut=None, reset="", job=False, force=False):
         before = self.data()

@@ -178,7 +178,7 @@ NEVER_OUT = ("control", "recovery", storemod.EMERGENCY)     # the network passwo
 COPY_LOGIN = "secrets/copy-login.json"
 ANSWERS = "secrets/answers.age"         # the control node's alone (answers.py): no controller can open it, or has another one to say
 ITS_OWN = (COPY_LOGIN, "secrets/controllers.json", ANSWERS, FOLDER_KEYS)     # what a control node or a sync writes itself: nothing a person added or misses
-WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: "recovery",
+WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: "recovery", "secrets/" + storemod.COPY_KEY_FOR: "recovery",
         "secrets/" + storemod.EMERGENCY_COPY_KEY: storemod.EMERGENCY}
 
 

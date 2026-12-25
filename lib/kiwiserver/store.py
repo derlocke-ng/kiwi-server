@@ -45,6 +45,7 @@ def _tool(name):
 
 
 COPY_KEY = "copy-auth.key"     # in secrets/: what signs the network's copies (backup.py)
+COPY_KEY_FOR = "copy-auth.for"     # in secrets/ beside it: the recovery key it is for (key_sum), written with it by every writer
 EMERGENCY = "emergency"        # the emergency key's name on the list of keys: its parts are on paper (emergency.py)
 OWN_WAYS = ("control", "recovery", EMERGENCY)       # the keys on the list that are no controller of their own
 EMERGENCY_COPY_KEY = "copy-auth-emergency.json"     # in secrets/: the second signature's key, and the emergency key it is for
@@ -69,6 +70,16 @@ def emergency_copy_key(data, public):
     if not public or not re.fullmatch(r"[0-9a-f]{64}", str(key)) or got.get("for") != key_sum(public):
         return None
     return key
+
+
+def copy_key_names_another(for_data, recipients_text):
+    """Whether COPY_KEY_FOR names another recovery key than the list: the copy key is left from the recovery key of before (a
+    power cut after the list of keys, before the store had the new copy key) and signs nothing. One without it signs."""
+    if for_data is None:
+        return False
+    named = str(for_data.decode(errors="replace") if isinstance(for_data, bytes) else for_data).strip()
+    # (any recovery key on it: a network backup can bring a list with two, Store.one_key_each)
+    return named not in {key_sum(k) for n, k in list_ways(str(recipients_text)) if n == "recovery"}
 
 
 def recovery_public(recipients_text):
@@ -801,22 +812,28 @@ class Store:
         from . import answers
         if not self.is_open():      # (closed while the key was being kept)
             raise util.NamedError("store-locked", "the secret store is closed: nothing changed, the old recovery key is still the one", page=util.STORE_CLOSED)
-        path = os.path.join(self._tree(), COPY_KEY)
-        try:
-            before = util.read_bytes(path)
-        except OSError:
-            before = None
-        self._write_copy_key(path, (copy_key + "\n").encode())
+        paths = [os.path.join(self._tree(), n) for n in (COPY_KEY, COPY_KEY_FOR)]
+        before = []
+        for path in paths:
+            try:
+                before.append(util.read_bytes(path))
+            except OSError:
+                before.append(None)
+        # (first the copy key and what it is for, then the list: cut off in between, it names the key of before, and no
+        # network backup is signed with it, copy_key_names_another)
+        self._write_copy_keys(self._tree(), copy_key, public)
         ways = [(n, k) for n, k in self.ways() if n != "recovery"] + [("recovery", public)]
         try:
             answers.Answers(self).write_for(public)
             self._set_ways(ways, self.store_id())
         except Exception:
             # not put in place: the tree keeps the old copy key, so no copy is signed for a key nobody holds
-            if before is None:
-                os.remove(path)
-            else:
-                self._write_copy_key(path, before)
+            for path, was in zip(paths, before):
+                if was is None:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(path)
+                else:
+                    self._write_copy_key(path, was)
             raise
 
     def take_emergency(self, public, copy_key):
@@ -860,6 +877,12 @@ class Store:
             return emergency_copy_key(util.read_bytes(os.path.join(self._tree(), EMERGENCY_COPY_KEY)), public)
         except OSError:
             return None
+
+    @classmethod
+    def _write_copy_keys(cls, tree, copy_key, recovery):
+        """The copy key into a tree, and beside it the recovery key it is for (its public half's key_sum)."""
+        cls._write_copy_key(os.path.join(tree, COPY_KEY), (copy_key + "\n").encode())
+        cls._write_copy_key(os.path.join(tree, COPY_KEY_FOR), (key_sum(recovery) + "\n").encode())
 
     @staticmethod
     def _write_copy_key(path, data):
@@ -992,7 +1015,7 @@ class Store:
         try:
             copy, signs = os.path.join(work, "secrets"), None
             extract(snapshot(tree), copy)           # (all of it, also while something writes into the open one)
-            self._write_copy_key(os.path.join(copy, COPY_KEY), (copy_key + "\n").encode())
+            self._write_copy_keys(copy, copy_key, dict(kept)["recovery"])
             self._folder_keys(copy, text)
             if os.path.isfile(os.path.join(copy, FOLDER_KEYS)):
                 signs = util.read_bytes(os.path.join(copy, FOLDER_KEYS))
@@ -1052,7 +1075,7 @@ class Store:
             self._move_undo(j)
             raise
         # the open tree takes the new copy key: it is the store on disk again
-        self._write_copy_key(os.path.join(tree, COPY_KEY), (copy_key + "\n").encode())
+        self._write_copy_keys(tree, copy_key, dict(kept)["recovery"])
         if signs:
             util.write_bytes(os.path.join(tree, FOLDER_KEYS), signs, 0o600)
         with open(self._digest_file(), "w") as f:
@@ -1252,7 +1275,7 @@ class Store:
             try:
                 copy, listed, made = [os.path.join(work, n) for n in ("secrets", "recipients", "made")]
                 extract(snapshot(self._tree()), copy)
-                self._write_copy_key(os.path.join(copy, COPY_KEY), (copy_key + "\n").encode())
+                self._write_copy_keys(copy, copy_key, dict(ways).get("recovery", ""))
                 for name, data in (inside or {}).items():
                     util.write_bytes(os.path.join(copy, name), data, 0o600)
                 data, text = snapshot(copy), self._next_text(ways, self.store_id())
@@ -1273,7 +1296,7 @@ class Store:
             finally:
                 shutil.rmtree(work, ignore_errors=True)
             # the open tree is the store on the disk again
-            self._write_copy_key(os.path.join(self._tree(), COPY_KEY), (copy_key + "\n").encode())
+            self._write_copy_keys(self._tree(), copy_key, dict(ways).get("recovery", ""))
             for name, b in (inside or {}).items():
                 util.write_bytes(os.path.join(self._tree(), name), b, 0o600)
             util.write_text(self._digest_file(), hashlib.sha256(data).hexdigest())
@@ -1493,9 +1516,7 @@ class Store:
         with os.fdopen(fd, "w") as f:
             f.write("# who can open secrets.age: one public key per way of opening it\n"
                     "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
-        fd = os.open(os.path.join(self.link, COPY_KEY), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:       # the copies' signature, checked with the recovery key
-            f.write(copy_key_from(recovery[0]) + "\n")
+        self._write_copy_keys(self.link, copy_key_from(recovery[0]), recovery[1])     # the copies' signature, checked with the recovery key
         data = snapshot(self.link)
         try:
             self._encrypt(data)

@@ -80,6 +80,50 @@ class TestNetworkBackup(StoreBase):
         secret, public = backup.storemod.keygen(st.pq())
         st.take_recovery(public, backup.storemod.copy_key_from(secret))
 
+    def test_a_power_cut_between_the_list_and_the_copy_key_signs_nothing_and_says_so(self):
+        """The new recovery key on the list, the store still with the copy key of the old one (the cut in _put_recovery before
+        the store had it, finished at the next open): no network backup is signed with the old key's copy key, which the new
+        recovery key would refuse as another network's; it is made unsigned and said."""
+        fleet = self.fleet_with()
+        sm = backup.storemod
+        st = sm.Store.for_fleet(fleet.path)
+        secret, public = sm.keygen(st.pq())
+        st._set_ways([(n, k) for n, k in st.ways() if n != "recovery"] + [("recovery", public)], st.store_id())
+        with mock.patch.object(util, "warn") as warned:
+            data = backup.create_copy(fleet)
+        self.assertIn("signing key is still the one of the recovery key before", warned.call_args[0][0])
+        self.assertNotIn("signature", backup.read_copy(data)[0])
+        with self.assertRaises(util.NamedError) as said:          # said as unsigned, not as another network's
+            backup.open_copy(data, secret)
+        self.assertEqual(said.exception.name, "unsigned-copy")
+        rc, _out, err = self.run_cli("secrets", "copy-key", fleet.path, "--identity", self.key_file(secret))
+        self.assertEqual(rc, 0, err)
+        with mock.patch.object(util, "warn") as warned:
+            data = backup.create_copy(fleet)
+        warned.assert_not_called()
+        backup.open_copy(data, secret)
+
+    def key_file(self, secret):
+        path = os.path.join(self.tmp, "recovery.txt")
+        util.write_text(path, secret + "\n", 0o600)
+        return path
+
+    def test_the_copy_key_names_its_recovery_key_wherever_it_is_written(self):
+        sm = backup.storemod
+        st = sm.Store.for_fleet(self.f.path)
+
+        def named():
+            return util.read_text(os.path.join(st._tree(), sm.COPY_KEY_FOR)).strip()
+        self.assertEqual(named(), sm.key_sum(sm.recovery_public(util.read_text(st.recipients))))     # (init)
+        secret, public = sm.keygen(st.pq())
+        with mock.patch.object(st, "_reencrypt", side_effect=KiwiError("age refused")), self.assertRaises(KiwiError):
+            st.take_recovery(public, sm.copy_key_from(secret))
+        self.assertNotEqual(named(), sm.key_sum(public))        # (not put in place: both files as they were)
+        st.take_recovery(public, sm.copy_key_from(secret))
+        self.assertEqual(named(), sm.key_sum(public))
+        self.assertEqual(util.read_text(os.path.join(st._tree(), sm.COPY_KEY)).strip(), sm.copy_key_from(secret))
+        self.assertFalse(sm.copy_key_names_another(None, util.read_text(st.recipients)))      # (none beside it: it signs)
+
     def check(self, fleet):
         from kiwiserver import cli
         return recovery.copy_check(fleet, cli.fleet_state(fleet), [], "f", time.time())

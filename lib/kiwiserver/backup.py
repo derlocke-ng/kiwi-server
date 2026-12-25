@@ -409,12 +409,21 @@ def create_copy(fleet, when=None):
             key = None          # a store made before 2.170.0: unsigned until `secrets copy-key`
         if key == "":           # (there and empty: a write cut off, not a store without one; a review, 25 Dec 2026)
             raise KiwiError("the network backup's signing key (secrets/%s) is empty: nothing was made" % storemod.COPY_KEY)
-        second = _second_key(fleet, files[storemod.RECIPIENTS]) if key else None
+        second = _second_key(fleet, files[storemod.RECIPIENTS]) if key else None      # (none: the store is closed)
+        try:
+            names = util.read_bytes(fleet.resolve_path("secrets/" + storemod.COPY_KEY_FOR))
+        except FileNotFoundError:
+            names = None
+        if key and storemod.copy_key_names_another(names, files[storemod.RECIPIENTS].decode(errors="replace")):
+            util.warn(OLD_COPY_KEY)
+            key = None
     data = pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet) + left, second)
     read_copy(data)             # read back before it counts: it holds the fleet file and the store (a review, 25 Dec 2026)
     return data
 
 
+OLD_COPY_KEY = ("this network backup is not signed: the secret store's signing key is still the one of the recovery key before. "
+                "Run kiwi-server secrets copy-key NETWORK --identity RECOVERY-KEY-FILE once")
 NO_SECOND = ("this network backup has no second signature for the emergency key: the secret store does not have its copy "
              "key. Make new parts (Recovery plan, Emergency recovery)")
 

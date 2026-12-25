@@ -3,6 +3,9 @@ list, of the store's kind, made from 32 bytes that are split into parts; the sec
 with its copy key and checked at a restore with the key two parts give back."""
 import json
 import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -198,6 +201,26 @@ class TestEmergencyKey(StoreBase):
         manifest, _files = backup.read_copy(data)
         self.assertNotIn(backup.SECOND, manifest)
         self.assertIn("signature", manifest)
+
+
+
+@unittest.skipUnless(AGE, "age not installed")
+class TestTheDrill(unittest.TestCase):
+    def test_the_drill_passes_and_says_no_part(self):
+        """tests/drills/emergency-backup.py: parts open a network backup, the second signature is checked at a restore, an
+        older one is said as that. It prints facts, never a key or a word of a part."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with tempfile.TemporaryDirectory() as run:
+            r = subprocess.run([sys.executable, os.path.join(root, "tests", "drills", "emergency-backup.py")], capture_output=True,
+                               text=True, timeout=120, env=dict(os.environ, XDG_RUNTIME_DIR=run))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("PASS", r.stdout)
+        self.assertNotIn("AGE-SECRET-KEY", (r.stdout + r.stderr).upper())
+        words, run_, longest = set(parts.wordlist.WORDLIST), 0, 0
+        for w in (r.stdout + r.stderr).lower().split():          # (a part is 33 words of the list in a row)
+            run_ = run_ + 1 if w in words else 0
+            longest = max(longest, run_)
+        self.assertLess(longest, 5)
 
 
 if __name__ == "__main__":

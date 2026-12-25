@@ -5213,8 +5213,7 @@ def secrets_store(args):
             raise KiwiError("that is not this secret store's recovery key: the key that signs network backups comes from the recovery key only")
         if not st.is_open():
             st.unlock(identity)
-        path = os.path.join(st.runtime(), "secrets", store.COPY_KEY)
-        util.write_text(path, store.copy_key_from(identity) + "\n", 0o600)
+        store.Store._write_copy_keys(os.path.join(st.runtime(), "secrets"), store.copy_key_from(identity), store.public_of(identity))
         st.sync()
         util.say("network backups are signed from now on; a restore checks them with the recovery key")
     elif args.action == "join":

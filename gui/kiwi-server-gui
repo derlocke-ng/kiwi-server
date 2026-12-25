@@ -1807,7 +1807,8 @@ class DisksDialog(Adw.Dialog):
             whole.add(row)
         if got.get("drives"):
             self.page.add(whole)
-        g = Adw.PreferencesGroup(description="A filesystem that is not mounted can become a data disk: Apply mounts it.")
+        g = Adw.PreferencesGroup(title="Block devices")
+        g.set_header_suffix(info_button(datadiskmod.FREE_INFO))
         for r in got.get("disks") or []:
             what = " · ".join(x for x in (r.get("SIZE"), r.get("TYPE"), r.get("FSTYPE"), r.get("LABEL")) if x)
             at = r.get("MOUNTPOINT")
@@ -1821,7 +1822,8 @@ class DisksDialog(Adw.Dialog):
             elif line:
                 row.set_subtitle(row.get_subtitle() + " · a data disk already")
             g.add(row)
-        self.page.add(g)
+        if got.get("disks"):
+            self.page.add(g)
         self.stack.set_visible_child_name("list")
         return False
 
@@ -1830,7 +1832,12 @@ class DisksDialog(Adw.Dialog):
         its name typed (the command refuses without it too). `disks … --use` writes its line; Apply does the rest."""
         words = {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}
         dlg = Adw.AlertDialog(heading="Use for data", body="%s\n%s\nOn it: %s." % (d.get("title"), d.get("id"), d.get("what")))
-        says = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"])        # what the chosen way does, in a sentence
+        says = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0, hexpand=True,     # what the chosen way does: a line
+                         css_classes=["dim-label"])
+        why = Gtk.Box()                                                         # and its ⓘ: how the disk opens
+        line = Gtk.Box(spacing=6)
+        line.append(says)
+        line.append(why)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         picks = {}
         for w in d["ways"]:
@@ -1843,8 +1850,8 @@ class DisksDialog(Adw.Dialog):
             box.append(c)
         entry = Gtk.Entry(placeholder_text=d.get("type_name") or "")
         note = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"])
-        note.set_text("Erasing is done at once and cannot be undone. Type the disk's name to erase it.")
-        box.append(says)
+        note.set_text("Type its name to erase it. Erasing cannot be undone.")
+        box.append(line)
         box.append(note)
         box.append(entry)
         dlg.set_extra_child(box)
@@ -1858,7 +1865,12 @@ class DisksDialog(Adw.Dialog):
 
         def valid(*_):
             erase = how() == "erase"
-            says.set_text((d.get("says") or {}).get(how(), ""))
+            said = (d.get("lines") or {}).get(how()) or {}
+            says.set_text(said.get("text", "").replace("/", "/\u2060"))     # (no line break inside the place: "/ mnt/data2")
+            while why.get_first_child() is not None:
+                why.remove(why.get_first_child())
+            if said.get("info"):
+                why.append(info_button(said["info"]))
             note.set_visible(erase)
             entry.set_visible(erase)
             dlg.set_response_enabled("use", not erase or entry.get_text().strip() == d.get("type_name"))
@@ -4872,7 +4884,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, partstandby, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
-from kiwiserver import bootrelay as relaymod, fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
+from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402

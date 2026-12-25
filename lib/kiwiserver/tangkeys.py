@@ -79,7 +79,7 @@ keys)
 may)    # NUMBER NAME...: the control node's list of whom it may always answer for. Never one with a lower number than it has
     n=${1:-}; case $n in ""|*[!0-9]*) echo "a list without its number" >&2; exit 2 ;; esac; shift
     had=$(cat machines/may.n 2>/dev/null || true); [ -n "$had" ] || had=0
-    if [ "$n" -lt "$had" ]; then echo "an older list ($n): it keeps $had"; exit 3; fi
+    if [ "$n" -lt "$had" ]; then echo "an older list ($n): it keeps $had" >&2; exit 3; fi
     for x in "$@"; do printf '%s\n' "$x"; done > machines/may.new
     if [ "$n" = "$had" ] && [ -e machines/may ] && cmp -s machines/may.new machines/may; then rm -f machines/may.new; touch machines/may
     else
@@ -387,7 +387,14 @@ def settle(fleet, servers, only=None, had=None):
 
     def call(r, s):
         names = allowed(fleet, r, r in rings.stopped(s))
-        ask(s, r, "may", names, number=numbered(fleet, s, r, names, (had or {}).get((r, s.name), 0)))
+        try:
+            ask(s, r, "may", names, number=numbered(fleet, s, r, names, (had or {}).get((r, s.name), 0)))
+        except KiwiError as e:
+            # it has a higher number than this control node knows (one restored from an older backup): counted on from there
+            keeps = re.search(r"it keeps (\d+)", str(e))
+            if not keeps:
+                raise
+            ask(s, r, "may", names, number=numbered(fleet, s, r, names, int(keeps.group(1))))
     return _each(servers_of(servers, only), call)
 
 

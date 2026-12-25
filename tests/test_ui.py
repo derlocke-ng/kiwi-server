@@ -971,10 +971,18 @@ class PlacesTest(unittest.TestCase):
         quince = dict(next(r for r in rows if r["name"] == "quince"), at_boot="planned", acts="planned")
         from kiwiserver import unlock
         self.assertEqual(unlock.by(quince), ("Tang", "Tang on lychee or lime, after planned restarts"))
-        paused = ui.nbde([dict(r, paused=True, acts="planned") for r in rows], said)["parts"]
+        paused = [dict(r, paused=True, acts="planned" if r["at_boot"] == "automatic" else r["at_boot"]) for r in rows]
+        for r in paused:
+            r["chip"], r["line"] = unlock.by(r)             # (as unlock.picture and madeup.nbde give them)
+        paused = ui.nbde(paused, said)["parts"]
         self.assertEqual((paused[0]["rows"][-1]["switch"]["on"], paused[0]["rows"][-1]["switch"]["do"], paused[0]["rows"][-1]["sub"]),
                          (True, "unlock-pause:off", "Only planned restarts unlock by themselves"))
         self.assertEqual({r["pills"][0][0] for p in paused if p.get("title") == "Each machine" for r in p["rows"]}, {"Tang", "Boot SSH"})
+        lines = {r["title"]: r["sub"] for p in paused if p.get("title") == "Each machine" for r in p["rows"]}
+        self.assertEqual((lines["papaya"], lines["medlar"], lines["quince"]),          # (what acts while paused, not what is set)
+                         ("Tang on lychee or lime, after planned restarts", "LUKS password from papaya, after planned restarts",
+                          "Tang on lychee or lime, when you allow"))
+        self.assertLessEqual(max(len(x) for x in lines.values()), 50, lines)
 
     def test_waiting_machines_on_the_overview(self):
         net = made_up_net()

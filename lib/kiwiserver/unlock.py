@@ -2215,7 +2215,8 @@ def by(r):
         return "", "Runs in RAM"
     if r.get("later"):
         return (TANG if r["rings"] else SSH), "Once %s installed" % ("%s is" % r["later"][0] if len(r["later"]) == 1 else "%s are" % _either(r["later"], "and"))
-    when = {"planned": "after planned restarts", "on-demand": "when you allow"}.get(r.get("at_boot") or "automatic", "")
+    # what acts, not what is set: with the pause on an Automatic machine unlocks after planned restarts only, and says so
+    when = {"planned": "after planned restarts", "on-demand": "when you allow"}.get(r.get("acts") or r.get("at_boot") or "automatic", "")
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in r["rings"] if x["server"]))
     if who:
         n = int(r.get("threshold") or 1)
@@ -2224,9 +2225,12 @@ def by(r):
         text = "Tang on " + needed(who, n, short=bool(when))
         if r.get("tunnel") and not when:
             text += ", by tunnel"
-        return TANG, (text + (", " + when if when else ""))
+        text += ", " + when if when else ""
+        return TANG, text if len(text) <= 50 else text.replace("after planned restarts", "planned restarts")      # (50 characters)
     if r.get("by_control"):
-        return SSH, "%s sends its LUKS password%s" % (r.get("refill") or "The control node", ", " + when if when else "")
+        if when:            # (50 characters)
+            return SSH, "LUKS password from %s, %s" % (r.get("refill") or "the control node", when)
+        return SSH, "%s sends its LUKS password" % (r.get("refill") or "The control node")
     if r.get("over_ssh", True):
         return SSH, ("No Tang yet: you unlock it in Kiwi" if r.get("is_control") or not r.get("refill")
                      else "Unlock disk sends its LUKS password")

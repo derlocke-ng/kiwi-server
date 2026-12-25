@@ -444,6 +444,21 @@ class TestTakingOver(Two):
         self.assertEqual(self.who()["quince"]["role"], charge.SPARE)
         self.assertEqual([n for n in os.listdir(os.environ["KIWI_STORE_RAM"]) if n.startswith("take-")], [])
 
+    def test_a_job_cut_by_the_takeover_has_its_end_in_the_audit_log(self):
+        """The lab, 25 Dec 2026: a running job's record is in the machine's memory, so after a takeover in the middle of it (or a
+        control node that died) only its beginning was left, and nobody could tell that it never ended."""
+        self.c.audit("anna", "apply", hosts=["gate"], job="1-done")
+        self.c.audit("anna", "apply", hosts=["gate"], job="1-done", result="ok")
+        self.c.audit("anna", "status", job="2-look")                    # (changes nothing)
+        self.c.audit("anna", "apply", hosts=["gate", "quince"], job="3-cut", person="anna")
+        self.sent()
+        self.close_old()
+        self.assertEqual(self.take().error, "")
+        c = self.control("quince")
+        ends = [(e["job"], e["user"], e["what"], e["hosts"], e["result"], e.get("person"), e.get("left")) for e in c.audit_tail(50) if e.get("result")]
+        self.assertEqual(ends, [("3-cut", "anna", "apply", ["gate", "quince"], "restarted", "anna", ["gate", "quince"]),
+                                ("1-done", "anna", "apply", ["gate"], "ok", None, None)])
+
     def test_a_job_that_runs_there_is_not_cut_off(self):
         self.sent()
         write(self.at("papaya", "ram", "working"), "apply gate\n")

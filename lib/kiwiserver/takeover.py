@@ -312,6 +312,7 @@ class Taker:
         c.store.recover_move()
         c._open(c._password_key(password))
         c.audit("admin", "this spare control node took over")
+        c.say_cut_before()
 
     def _cli(self, net, what, *more):
         r = subprocess.run(self.kiwi + ["control", "charge", os.path.join(net, "fleet.yaml"), what] + list(more) + ["--porcelain"], capture_output=True, text=True,

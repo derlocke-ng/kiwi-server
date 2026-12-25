@@ -7722,6 +7722,22 @@ class Control:
                 self.audit(meta.get("user") or "admin", meta["action"], hosts=list(meta.get("hosts") or []), job=meta["id"],
                            result="restarted", **({"left": left} if left else {}))
 
+    def say_cut_before(self):
+        """After a takeover: the jobs that the control node before had begun and whose end its audit log does not have, said as
+        after a restart (_say_cut). Their own record was in that machine's memory. How far each came nobody knows: all its
+        machines count as not reached."""
+        begun = {}
+        for e in reversed(self.audit_tail(400, ssh=False)):
+            if e.get("job") and e.get("what") in CHANGES:
+                if e.get("result"):
+                    begun.pop(e["job"], None)
+                else:
+                    begun[e["job"]] = e
+        for jid, e in begun.items():
+            hosts = list(e.get("hosts") or [])
+            self.audit(e.get("user") or "admin", e["what"], hosts=hosts, job=jid, result="restarted", person=e.get("person"),
+                       left=hosts or ["every machine"])
+
     STOP_WAIT = 10          # seconds a stopped job gets to end by itself before it is killed
     QUIET_LIMIT = 3600      # seconds a job may say nothing before it counts as hung and is stopped
     QUIET_TICK = 30         # seconds between two looks at a job's log

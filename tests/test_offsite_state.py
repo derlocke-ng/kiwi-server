@@ -84,8 +84,8 @@ class TestOffsiteState(unittest.TestCase):
     def test_a_copy_without_the_newest_network_backup_is_not_up_to_date(self):
         """The store's copy whole, the network backup not there: the offsite host alone does not bring the network back (a
         review of #467: it said "Up to date")."""
-        r = row("result=done used=1 networks=0 network=missing")
-        self.assertEqual((r["sub"], r["dot"]), ("Up to date but for the network backup", "warn"))
+        r = row("result=failed used=1 networks=0 network=missing")
+        self.assertEqual((r["sub"], r["dot"]), ("Network backup not copied", "warn"))
         self.assertEqual(keys("result=done network=missing"), ["offsite-network"])
         self.assertEqual(keys("result=done network=ok"), [])
         self.assertEqual(keys("result=done network=none"), [])

@@ -293,7 +293,8 @@ way is finished: nothing at the offsite host is left half-written. What is left 
 on the next night, so a first offsite copy larger than one night is staged over
 several. Each night takes the store as it was when the run began, in three steps, each
 only after the one before ended whole: the data (restic's packs), then the indexes, then
-the backups (snapshots). A copy that stopped anywhere holds only backups whose data is
+the backups (snapshots). What the store lost since the last complete copy (by its own
+lists, read whole, never a repository's config or keys) then goes into `.gone` there. A copy that stopped anywhere holds only backups whose data is
 there: the offsite host alone restores each. A backup that ends while the copy runs
 waits for the next night. The control node's prune and the copy do not meet: the prune
 waits up to ten minutes for a copy under way and else leaves its turn to the next try,
@@ -308,7 +309,7 @@ notification. An empty `offsite_until` copies until it is done. With the line at
 `offsite_bwlimit` 2M a night of 90 minutes moves about 10 GB.
 
 **How full the offsite host is.** A WebDAV server tells its quota, and the copy
-counts it. `offsite_size` (say `50G`) is the most the copy may take there; set it
+counts it. `offsite_size` (say `50G`, in GB or TB as providers count them) is the most the copy may take there; set it
 where the offsite host tells nothing (most SFTP accounts) or where the copy may
 take only part of the account. Before each step the copy takes the smaller room of
 the two, keeps a fiftieth of it free (half a GB at least), and stops before it is
@@ -328,10 +329,11 @@ of files names the network, its controllers and its version, and the offsite hos
 sees none of it. The backup server needs no secret for that. Each night the newest
 three go to the folder `network` in the offsite folder first, before the store's
 copy, outside its encryption, whose key is in them. After the copy each is compared
-with the offsite host byte by byte: one cut off there is put there again, and an older
-one there is deleted only once the newest one is equal there. Where the newest one did
-not get there, the row says *Up to date but for the network backup* and sends one
-notification: the offsite host alone does not bring the network back then. So the offsite host's address, its login and the
+with the offsite host byte by byte. A name there is never written over: one that is not
+equal is put aside there (`NAME.TIME.differs`) and sent again. Older ones there are
+deleted only once all three that stay are equal there. Where the newest one did not
+get there, the row says *Network backup not copied* and sends one notification: the
+offsite host alone does not bring the network back then. So the offsite host's address, its login and the
 recovery key alone bring the network back: two separate things, and one alone opens
 nothing ([Restore a network backup](#restore-a-network-backup)). By hand:
 

@@ -327,6 +327,29 @@ check(not [n for n in names if re.search(r"drill|^(store|app|snapshots|index|dat
 blob = open(there + "/network/" + os.listdir(nets)[0], "rb").read()
 check(b"MANIFEST" not in blob and b"secrets.recipients" not in blob and b"drill" not in blob, "and no readable list in the network backup")
 
+# ---- a network backup cut off at the place: put aside there, never written over, and sent again ---------------------------
+name = os.listdir(nets)[0]
+with open(there + "/network/" + name, "r+b") as f:
+    f.truncate(len(blob) // 2)
+window(script, 30)
+rc, said, state = night(script)
+aside = [n for n in os.listdir(there + "/network") if n.startswith(name + ".") and n.endswith(".differs")]
+check(rc == 0 and state.get("network") == "ok" and open(there + "/network/" + name, "rb").read() == blob and len(aside) == 1
+      and os.path.getsize(there + "/network/" + aside[0]) == len(blob) // 2,
+      "a network backup cut off at the place: put aside there (%s), and the whole one sent again" % (aside or ["none"])[0])
+
+# ---- the store a link to its disk: listed whole, nothing at the place taken for pruned ----------------------------------------
+os.symlink(W + "/store", W + "/store-link")
+text = open(script).read()
+with open(script, "w") as f:
+    f.write(re.sub(r"^data=[^;]*", "data=%s/store-link/" % W, text, count=1, flags=re.M))
+gone = lambda: {n for n in files_of(there) if n.startswith(".gone/")}      # noqa: E731
+held = gone()
+rc, said, state = night(script)
+check(rc == 0 and state.get("result") == "done" and gone() == held, "the store a link to its disk: done, and nothing at the place moved into .gone")
+with open(script, "w") as f:
+    f.write(text)
+
 # ---- a backup that ends while the copy runs, and the window ends right after ---------------------------------------------
 # (a review of #467: the second pass sent its snapshot beside packs still on the way). The place restores alone, whatever stopped
 def fetched_check(label):
@@ -407,7 +430,7 @@ for where, hook in (("between the packs and the indexes", "hook"), ("right befor
 sh("head -c 100M /dev/urandom > %s/appdata/more.bin" % W)
 restic(repo, password, "backup", W + "/appdata", "--host", "app.drill")
 used = sum(files_of(there).values())
-window(script, 30, "%dM" % ((used >> 20) + 512 + 60))         # (room for 60 MiB: a 50th, half a GB at least, is kept free)
+window(script, 30, str(used + ((512 + 60) << 20)))              # (in bytes; room for 60 MiB: a 50th, half a GB at least, is kept free)
 rc, said, state = night(script)
 check(rc != 0 and state.get("result") == "full" and "the other place is full" in said, "Offsite space: the copy stopped before it was full, and says so")
 grew = sum(files_of(there).values()) - used

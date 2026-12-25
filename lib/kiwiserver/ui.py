@@ -1708,11 +1708,12 @@ def offsite_row(m, title="Offsite copy", now=None):
     behind = late > facts.OFFSITE_BEHIND and run.get("result") != "full"
     copied = "Copied %s" % size_of(run.get("copied") or 0, run.get("total") or 0) if run.get("total") else ""
     ended = " · ".join(x for x in (copied, last or "rest next night") if x)
-    said, dot = {"done": ("Up to date but for the network backup", "warn") if run.get("network") == "missing" else
-                         ("Up to date", "warn" if full else "ok"),
+    said, dot = {"done": ("Up to date", "warn" if full else "ok"),
                  "clock": (ended[:1].upper() + ended[1:], "warn" if full else "ok"),
                  "full": ("Offsite host full: copy stopped", "bad"),
                  "failed": ("Last copy failed", "bad")}.get(run.get("result"), ("Nightly %s to %s" % (when, o["place"]), ""))
+    if run.get("network") == "missing" and run.get("result") in ("done", "failed"):
+        said, dot = "Network backup not copied", "warn"      # (the offsite host alone does not bring the network back)
     shown = run.get("result") in ("done", "failed") and run.get("network") != "missing"      # (else too long: in the ⓘ)
     sub = " · ".join(x for x in (said, host if shown else "") if x)
     nets = run.get("networks")

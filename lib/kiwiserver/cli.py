@@ -12897,11 +12897,11 @@ def keep_offsite_host_key(fleet_path, url, line):
 
 
 def cmd_restore(args):
-    if not args.archive and not args.ssh and not args.fetch and not args.offsite:
+    if not args.archive and not args.ssh and not args.fetch and not getattr(args, "offsite", None):
         raise KiwiError("give a network backup file, --fetch ADDRESS of a machine of the network (--ssh user@node where this controller "
                         "has its SSH key), or --offsite URL of a backup server's offsite host")
     line = None
-    if args.offsite:
+    if getattr(args, "offsite", None):
         from . import offsite as offsitemod
         if not args.offsite_user:
             raise KiwiError("--offsite needs --offsite-user: the account's user name at the offsite host")

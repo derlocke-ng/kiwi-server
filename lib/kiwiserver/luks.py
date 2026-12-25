@@ -17,7 +17,7 @@ import re
 import secrets
 import sys
 
-from . import remote, util
+from . import atrest, remote, util
 from .util import KiwiError
 
 # Typed at a console whose keymap nobody can vouch for: no y or z (swapped on a
@@ -41,7 +41,7 @@ trap 'rm -rf "$d"' EXIT
 HEADSUM = r'''
 headsum() { cryptsetup luksDump "$1" 2>/dev/null | sha256sum | cut -c1-32; }
 kdev=${known%% *}; ksum=${known#* }
-still() { [ -n "$known" ] && [ -b "$kdev" ] && [ "$(headsum "$kdev")" = "$ksum" ]; }
+still() { [ -n "$known" ] && [ "$kdev" = "$dev" ] && [ "$(headsum "$kdev")" = "$ksum" ]; }
 '''
 
 
@@ -73,24 +73,23 @@ def keep_opens(host, key, said):
 
 
 # stdin: the one-time key, the key to replace it with, the key last given (may be empty).
-# stdout: swapped|already|current <device>, or none.
-SWAP_SCRIPT = _PRELUDE + r'''
+# stdout: swapped|already|current <device>, or none; several <device>...: its system is on more than one (atrest.OWN_DISKS).
+SWAP_SCRIPT = _PRELUDE + atrest.OWN_DISKS + r'''
 IFS= read -r once; IFS= read -r next; IFS= read -r current
 printf %s "$once" > "$d/once"; printf %s "$next" > "$d/next"; printf %s "$current" > "$d/current"
 opens() { cryptsetup open --test-passphrase --key-file="$2" "$1" >/dev/null 2>&1; }
-for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do
-    if opens "$dev" "$d/once"; then
-        if ! cryptsetup luksChangeKey --batch-mode --key-file="$d/once" "$dev" "$d/next"; then
-            echo "$dev: the key could not be replaced" >&2; exit 3
-        fi
-        if ! opens "$dev" "$d/next" || opens "$dev" "$d/once"; then
-            echo "$dev: the replaced key did not check out" >&2; exit 3
-        fi
-        echo "swapped $dev"; exit 0
+own_disk
+if opens "$dev" "$d/once"; then
+    if ! cryptsetup luksChangeKey --batch-mode --key-file="$d/once" "$dev" "$d/next"; then
+        echo "$dev: the key could not be replaced" >&2; exit 3
     fi
-    if opens "$dev" "$d/next"; then echo "already $dev"; exit 0; fi
-    if [ -s "$d/current" ] && opens "$dev" "$d/current"; then echo "current $dev"; exit 0; fi
-done
+    if ! opens "$dev" "$d/next" || opens "$dev" "$d/once"; then
+        echo "$dev: the replaced key did not check out" >&2; exit 3
+    fi
+    echo "swapped $dev"; exit 0
+fi
+if opens "$dev" "$d/next"; then echo "already $dev"; exit 0; fi
+if [ -s "$d/current" ] && opens "$dev" "$d/current"; then echo "current $dev"; exit 0; fi
 echo none
 '''
 
@@ -270,8 +269,16 @@ def wants_reencrypt(host):
     return host.role == "master" if setting is None else bool(setting)
 
 
-# the encrypted disks of a machine by their ids: a new install has new ones
-DISKS_SCRIPT = "blkid -c /dev/null -t TYPE=crypto_LUKS -o value -s UUID | sort | tr '\\n' ' '"
+# the encrypted disks of a machine's system by their ids: a new install has new ones
+DISKS_SCRIPT = atrest.OWN_DISKS + "for d in $(own_disks); do blkid -c /dev/null -o value -s UUID \"$d\"; done | sort | tr '\\n' ' '"
+
+
+def several(host, said):
+    """A script found the machine's system on more than one encrypted disk ("several DEV DEV"): KiwiError, nothing was changed."""
+    words = str(said).split()
+    if words[:1] == ["several"]:
+        raise KiwiError("%s: its system is on more than one encrypted disk (%s). kiwi-server cannot tell which one to change, so "
+                        "none was changed" % (host.name, ", ".join(words[1:])))
 
 
 def _disks(tgt):
@@ -316,6 +323,7 @@ def swap(host, tgt, keep=lambda: None):
     out = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n%s\n" % (once, new, _read(key_path))).encode())
     words = out.decode(errors="replace").split()
     state = words[0] if words else "none"
+    several(host, out.decode(errors="replace"))
     if state == "current":          # a render made a key for a later install: this disk is not it
         os.remove(next_path)
         disks = _disks(tgt) if disks is None else disks
@@ -363,6 +371,7 @@ def renew(host, tgt, keep=lambda: None, anew=False):
         words = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n\n" % (key, new)).encode()).decode(errors="replace").split()
         if not words or words[0] not in ("swapped", "already"):
             os.remove(renew_path)
+            several(host, " ".join(words))
             raise KiwiError("%s: no disk there opens with the LUKS password on record, so it stays as it is. Was it changed by hand?" % host.name)
         util.settle(renew_path, key_file(host))
         if os.path.isfile(opens_path(host)):

@@ -8,7 +8,7 @@ import os
 import re
 import shlex
 
-from . import util
+from . import atrest, util
 from .util import KiwiError
 
 # the images a computer is installed from: Fedora's Silverblue, Universal Blue's Bluefin Classic (called Bluefin until
@@ -119,8 +119,10 @@ def _disk_post(password, policy):
     if password is None or not policy:
         return ""
     import json
-    return ("dev=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1)\n"
-            "if [ -n \"$dev\" ] && command -v clevis >/dev/null 2>&1; then\n"
+    # (the disk just installed to, by what / is on; not seen from in here: the only LUKS disk there is, never one of several)
+    return (atrest.OWN_DISKS.replace("%", "%%") +
+            "dev=$(own_disks); [ -n \"$dev\" ] || dev=$(blkid -t TYPE=crypto_LUKS -o device)\n"
+            "if [ \"$(printf '%%s\\n' \"$dev\" | grep -c .)\" = 1 ] && command -v clevis >/dev/null 2>&1; then\n"
             "    install -d -m 0700 /var/lib/kiwi-client\n"
             "    printf '%%s' %s > /var/lib/kiwi-client/unlock.json\n"
             "    before=$(clevis luks list -d \"$dev\" 2>/dev/null | cut -d: -f1 | sort)\n"

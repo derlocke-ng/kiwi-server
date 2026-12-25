@@ -10,6 +10,7 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -24,7 +25,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 
 from kiwiserver import controlsync, merge, store, util  # noqa: E402
 
-SEED, ORDERS, STEPS = 20261223, int(os.environ.get("KIWI_FOLDER_ORDERS") or 45), 45        # (more of them by hand)
+SEED, STEPS, ORDERS = 20261223, 45, os.environ.get("KIWI_FOLDER_ORDERS") or "0-44"         # (by hand: others, 45-200, or one that failed again, 38)
 LETTERS = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 OWN = ("desktop", "laptop", "office")
 MANIFEST, LIST, SALT = controlsync.MANIFEST, "secrets.recipients", "control/salt"
@@ -129,8 +130,9 @@ class Controller:
 
 
 class World:
-    def __init__(self, case, tmp, rnd):
-        self.case, self.rnd, self.folder, self.at, self.n = case, rnd, os.path.join(tmp, "folder"), None, 0
+    def __init__(self, case, tmp, seed):
+        self.case, self.rnd, self.folder, self.at, self.n = case, random.Random(seed), os.path.join(tmp, "folder"), None, 0
+        self.keyrnd = random.Random("keys %d" % seed)       # what the code takes from os.urandom: an order is the same one on every computer
         self.said = []                          # the steps, for a failure
         self.opened = False                     # a person said yes to the removed one's recovery key: from then on it reads what that one saves
         self.made = set()                       # the signing key that was made when `old` was removed
@@ -185,11 +187,20 @@ class World:
             self.network = kept["fleet.yaml.age"].partition(b"\n")[2]
             self.signs.update({n: x["key"] for n, x in store.folder_keys_in(self.tree.get(merge.FOLDER_KEYS)).items()})
 
+    def signed_by_all(self, c):
+        """Whether what is in the folder is signed with every signing key that `c` has: who saved it had them, whatever its store holds."""
+        keys = store.folder_keys_in(c.tree().get(store.FOLDER_KEYS))
+        with contextlib.suppress(OSError, ValueError, KeyError, AttributeError):
+            says = json.loads(util.read_text(os.path.join(self.folder, MANIFEST)))
+            return all(says["signed"].get(i) == controlsync._signature(x["key"], says) for i, x in keys.items())
+        return False
+
     def says(self, c, how, keep=None, cut=0, question=""):
         """One sync of `c`, and what has to hold after it. `question`: what the answer `keep` is to."""
         had, knew, there, secret, forced = c.ways(), c.knows, self.told.get(self.revision()), c.tree()["own.conf"], "pull force" in how
         signs, mine, gone = self.made_with.get(self.revision(), set()), c.signing(), store.list_removed(c.tree()[LIST].decode())
-        late = signs < mine and self.revision() not in controlsync._folder_had(c.dir)      # (only the folder's side)
+        fewer, signed = signs < mine, self.signed_by_all(c)
+        late = fewer and not signed and self.revision() not in controlsync._folder_had(c.dir)      # (only the folder's side)
         whole = not os.path.isfile(os.path.join(c.dir, controlsync.FOLDER_STAMP + controlsync.UNFINISHED))      # (else nothing says who joined since)
         if keep == "there" or forced:
             self.yes |= self.holds.get(self.revision(), set())
@@ -201,6 +212,8 @@ class World:
         both = {k for _n, k in had} & {k for _n, k in now}
         moved = {n for n, k in had + now if k not in both}
         fail = lambda what: self.case.fail("%s: %s\n%s\n%s" % (c.name, what, text[:1500], "\n".join(self.said)))        # noqa: E731
+        if fewer and signed and knew and not self.opened:
+            fail("signed with every key that is here, over a store that lacks one: the removed one can do that only after a yes to its recovery key")
         if name and name != "cut":
             if had != now:
                 fail("an error, and the list is another one")
@@ -307,7 +320,9 @@ class World:
                 self.said.append("%s answers %s %s" % (c.name, r["name"], mine))
                 if mine:
                     c.joined = set()            # (an Accept saves too)
-                controlsync.answer(c.dir, "fleet.yaml", self.folder, r["name"], mine and r["key"] not in {k for _n, k in st.ways()}, r["fingerprint"])
+                # (one whose name another key has by now is denied, and asks with another name)
+                yes = mine and r["key"] not in {k for _n, k in st.ways()} and r["name"] not in {n for n, _k in st.ways()}
+                controlsync.answer(c.dir, "fleet.yaml", self.folder, r["name"], yes, r["fingerprint"])
         self.look(c)
 
     def change(self, c):
@@ -386,7 +401,7 @@ class World:
         text = rnd.choice(self.seen[-3:] + self.seen[:2])[LIST].decode()
         first, removed = store.list_ways(text), store.list_removed(text)
         ways = [w for w in first if w[0] in ("recovery",) or rnd.random() < 0.85]
-        for name in {"phone", "old", rnd.choice(OWN), rnd.choice(("recovery", "control", "phone%d" % n))}:
+        for name in sorted({"phone", "old", rnd.choice(OWN), rnd.choice(("recovery", "control", "phone%d" % n))}):     # (sets differ in each process)
             if rnd.random() < 0.4:
                 self.keys.append(self.newkey())
                 ways = [w for w in ways if w[0] != name or rnd.random() < 0.1] + [(name, public_of(self.keys[-1]))]
@@ -504,26 +519,41 @@ class TestRandomOrders(unittest.TestCase):
         for what in (mock.patch.object(store, "subprocess", fake), mock.patch.object(store, "_tool", lambda name: name),
                      mock.patch.object(store, "keyring_get", lambda _id: self.world.at.key),
                      mock.patch.object(store, "schedule_lock", lambda *_a: False), mock.patch.object(store, "cancel_lock", lambda *_a: None),
+                     mock.patch.object(os, "urandom", lambda n: self.world.keyrnd.randbytes(n)),
                      mock.patch.object(util, "settle", os.replace) if hasattr(util, "settle") else contextlib.nullcontext()):
             what.__enter__()
             self.addCleanup(what.__exit__, None, None, None)
 
     def test_the_rules_hold_after_every_step(self):
-        names, start = collections.Counter(), time.monotonic()
-        for n in range(ORDERS):
+        names, start, steps = collections.Counter(), time.monotonic(), hashlib.sha256()
+        first, _to, last = ORDERS.partition("-")
+        for n in range(int(first), int(last or first) + 1):
             tmp = tempfile.mkdtemp(prefix="kiwi-folder-rules-")
             try:
-                self.world = World(self, tmp, random.Random(SEED + n))
-                with self.subTest(order=n):
+                self.world = World(self, tmp, SEED + n)
+                with self.subTest(KIWI_FOLDER_ORDERS=n):
                     self.world.play(STEPS)
                 names.update(re.findall(r"-> ([a-z-]+)", "\n".join(self.world.said)))
+                steps.update(repr((self.world.said, [sorted(c.tree().items()) for c in self.world.own])).encode())
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
-        # (each kind of answer came up, else the orders say little)
         if "KIWI_FOLDER_ORDERS" in os.environ:
-            print(dict(names), "%.0f s" % (time.monotonic() - start))
+            print(dict(names), "%.0f s" % (time.monotonic() - start), "steps", steps.hexdigest())
+            return
+        # (each kind of answer came up, else the orders say little)
         for name in ("ok", "cut", "changed-both-sides", "folder-not-signed", "folder-not-complete", "removed-here", "join-not-accepted"):
             self.assertGreater(names[name], 3, names)
+
+    def test_an_order_is_the_same_one_in_every_process(self):
+        """Else one that failed elsewhere cannot be played again: sets have another order in each process, and the store makes random keys."""
+        steps = set()
+        for seed in ("1", "2"):
+            got = subprocess.run([sys.executable, "-m", "unittest", "test_folder_rules.TestRandomOrders.test_the_rules_hold_after_every_step"], cwd=HERE,
+                                 env=dict(os.environ, KIWI_FOLDER_ORDERS="38", PYTHONHASHSEED=seed), stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(got.returncode, 0, got.stdout)
+            steps.add(re.search(r"steps (\w+)", got.stdout).group(1))
+        self.assertEqual(len(steps), 1)
 
 
 if __name__ == "__main__":

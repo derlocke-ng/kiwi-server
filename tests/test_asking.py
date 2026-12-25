@@ -156,6 +156,8 @@ class DownOnThePageTest(WebBase):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         for path in ("/", "/machines", "/settings", "/access"):
             self.assertIn('addEventListener("down"', self.ask(path)[1], path)
+        with mock.patch.object(util, "zone", return_value=util.zone_named("Pacific/Auckland")):
+            self.assertIn('<html lang="en" data-zone="Pacific/Auckland">', self.ask("/")[1])
         cookie, self.cookie = self.cookie, ""
         self.assertNotIn('addEventListener("down"', self.ask("/login")[1])
         self.cookie = cookie
@@ -215,6 +217,11 @@ class OpenPageTest(unittest.TestCase):
         self.assertEqual(shown(cut, "up = false", "tick()", "tick()")["text"], "")
         self.assertRegex(shown(cut, "up = false", *["tick()"] * 4)["text"],
                          r"^The control node does not answer\|Since \d\d:\d\d\. Check its power, its network and your VPN\.$")
+        # ...with the network's time, not the clock of whoever looks: 14 hours ahead of UTC there
+        for zone, hours in (("Pacific/Kiritimati", 14), ("Etc/GMT+12", -12)):
+            got = shown("document.documentElement = {dataset: {zone: '%s'}}" % zone, cut, "up = false", *["tick()"] * 4)["text"]
+            now = [time.strftime("%H:%M", time.gmtime(time.time() + hours * 3600 - x)) for x in (0, 60)]
+            self.assertIn(re.search(r"Since (\d\d:\d\d)\.", got).group(1), now)
         # only the stream ended: opened again, nothing said
         self.assertEqual(shown(cut, "tick()"), {"text": "", "loads": 0, "asks": False})
 

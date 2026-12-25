@@ -34,7 +34,7 @@ from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml
 from . import VERSION, charge as chargemod, credreset, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
-from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control
+from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
 from .util import KiwiError
@@ -106,6 +106,10 @@ LIVE = """<script>(function () {
     t.textContent = say.title; l.textContent = say.line + (say.back && meta && !typed ? " This page loads again when it is back." : ""); a.textContent = "Reload"; a.href = "";
     b.replaceChildren(t, l); if (back) b.append(a);
   }
+  function hm(d) {      /* in the network's time zone, as every other time here */
+    try { return d.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit", timeZone: document.documentElement.dataset.zone}); }
+    catch (x) { return d.toTimeString().slice(0, 5); }
+  }
   function ask() {
     fetch("/healthz", {cache: "no-store"}).then(function (r) { if (!r.ok) throw 0; }).then(function () {
       if (missed) {                                 /* it was away: what it says now, but nothing typed here is lost */
@@ -120,7 +124,7 @@ LIVE = """<script>(function () {
     }).catch(function () {
       if (!missed++) since = new Date();
       if (planned) { if (planned.quiet) goes(planned); }
-      else if (missed === 3) goes({title: "The control node does not answer", line: "Since " + since.toTimeString().slice(0, 5) +
+      else if (missed === 3) goes({title: "The control node does not answer", line: "Since " + hm(since) +
         ". Check its power, its network and your VPN."});
     });
   }
@@ -207,7 +211,7 @@ addEventListener('pagehide',function(){try{sessionStorage.setItem('kiwi-side',s.
 
 BASE = """{% set hb = bar if bar is defined else {} %}{% set hbn = namespace(title=hb.title or "") %}{% if not hbn.title and nav %}{% for href, label, pic, group in navitems if href == nav %}{% set hbn.title = label %}{% endfor %}{% endif %}
 {%- set hb_on = bar is defined or (nav and not open_frame) -%}
-<!doctype html><html lang="en"><head><meta charset="utf-8">
+<!doctype html><html lang="en"{% if zone %} data-zone="{{ zone }}"{% endif %}><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 {% if live %}<meta name="kiwi-mark" content="{{ mark }}">{% endif %}
 <title>{% block title %}{% if hb_on and hbn.title %}{{ hbn.title }} · {% endif %}Kiwi{% endblock %}</title>
@@ -3204,6 +3208,7 @@ def make_app(control: Control):
             tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">'
                                     % control.csrf(request.cookies.get(COOKIE)))
         kw.setdefault("alone", alone())
+        kw["zone"] = getattr(util.zone(), "key", "")        # (for the times the page's script says)
         if template == "login.html":            # (nobody is logged in: that there is one, not who asked)
             kw["reset"] = control.cred_reset().waits()
         if kw.get("live"):
@@ -6451,15 +6456,11 @@ def make_app(control: Control):
         need_job(request, action, at)
         if len(hosts) > 1 and action not in MANY:       # (the last one was taken alone, without a word: Kiwi's session, 20 Dec 2026)
             return went(request, from_page, error="%s takes one machine at a time, not %d" % (action, len(hosts)))
-        if len(hosts) > HOSTS_MOST:
-            return went(request, from_page, error="more than %d machines in one job" % HOSTS_MOST)
+        why_not = not_taken(action, hosts, at.strip(), module.strip(), bool(only))
+        if why_not:
+            return went(request, from_page, error=why_not)
         try:
-            jid = control.start(action, hosts, user=u,
-                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "rotate-seed", "rotate-machine-key", "rotate-ca",
-                                                    "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase") else "",
-                                module=module if action in ("remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "switch",
-                                                            "ring-on", "ring-off", "ring-window") else "",
-                                only=bool(only) and action == "setup")
+            jid = control.start(action, hosts, user=u, at=at, module=module, only=bool(only))
         except KiwiError as e:
             if action == "backup":              # said where the button is
                 return went(request, "/backups", error="No backup was made: %s" % e)
@@ -6508,7 +6509,9 @@ def make_app(control: Control):
         action = str(form.get("action") or "")
         if action in ("desk-update", "desk-profile", "desk-restart"):      # the ticked desktops: an order for each one's agent
             need(request, maymod.order_needs(action.split("-", 1)[1]))
-            desks = list(dict.fromkeys(str(h) for h in form.getlist("desk")))[:1000]
+            desks = list(dict.fromkeys(str(h) for h in form.getlist("desk")))
+            if len(desks) > HOSTS_MOST:
+                return went(request, "/machines", error="more than %d desktops at once" % HOSTS_MOST)
             took, wrong = [], []            # wrong: "not for NAME: why"
             for name in desks:
                 try:
@@ -6686,17 +6689,15 @@ def make_app(control: Control):
         if action in ("adopt-debian", "router"):        # each needs a password, which only these routes carry
             route = "/api/routers" if action == "router" else "/api/machines/adopt"
             return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
+        why_not = not_taken(action, hosts, at.strip(), module.strip(), bool(body.get("only")))
+        if why_not:
+            return JSONResponse({"error": why_not}, status_code=400)
         try:
             if action == "desk-build":      # a desktop's install media need its enrolment code: made as its page makes them
                 if len(hosts) != 1:
                     raise KiwiError("which desktop?")
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
-            jid = control.start(action, hosts, user=who,
-                                at=at if action in ("setup", "restore", "service", "firmware", "firmware-now", "adopt", "netboot",
-                                                    "rotate-seed", "rotate-machine-key", "rotate-ca", "rotate-wireguard", "address-allow", "ai-load", "remove-erase") else "",
-                                module=module if action in ("remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone",
-                                                            "switch", "ring-on", "ring-off", "ring-window", "netboot") else "",
-                                only=bool(body.get("only")) and action == "setup")      # {"only": true}: set up, never install
+            jid = control.start(action, hosts, user=who, at=at, module=module, only=bool(body.get("only")))      # {"only": true}: set up, never install
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"job": jid}
@@ -7704,7 +7705,7 @@ def make_app(control: Control):
         u = posted(request, csrf)
         if not u:
             return login_page()
-        parts = [str(k) for k in (await request.form()).getlist("part")][:100]
+        parts = [str(k) for k in (await request.form()).getlist("part")]
         name = name.strip().lower()
         try:
             jid = await run_in_threadpool(control.start, "erase", user=u, at=name, module=",".join(parts))
@@ -7862,7 +7863,7 @@ def make_app(control: Control):
             parts = body.get("parts") if isinstance(body.get("parts"), list) else []
             try:
                 jid = control.start("erase", user=who, at=str(body.get("name") or "").strip().lower(),
-                                    module=",".join(str(k) for k in parts[:100]))
+                                    module=",".join(str(k) for k in parts))
             except KiwiError as e:
                 return JSONResponse({"error": str(e)}, status_code=400)
             return JSONResponse({"done": "erase", "job": jid})
@@ -9930,7 +9931,7 @@ def make_app(control: Control):
         if not u:
             return login_page()
         form = await request.form()
-        gone = [str(n) for n in form.getlist("asked") if n not in form.getlist("keep")][:1000]
+        gone = [str(n) for n in form.getlist("asked") if n not in form.getlist("keep")]
         try:
             published = await run_in_threadpool(control.publish_restored, u, gone)
         except KiwiError as e:

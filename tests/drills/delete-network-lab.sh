@@ -341,14 +341,14 @@ no_key() {      # LOG...: the recovery key is in none of them, and in no file of
     vh "! grep -rlqF -f $R/recovery $D/ctl/net $D/ctl/keep $D/ctl/home"; check $? "nor in a file of the controller"; }
 
 t_backup() {
-    local log=$LOGS/backup.log f; say "backup: the whole path, a network backup kept and opened with the recovery key before the first machine goes"
+    local log=$LOGS/backup.log f; say "backup: the whole path, a network backup kept and checked with the recovery key before the first machine goes"
     vh "rm -rf $D/ctl/keep; mkdir -m 700 $D/ctl/keep"
     gone_key "bin/age-keygen 2>/dev/null | grep -o 'AGE-SECRET-KEY[-A-Z0-9]*'" > "$log.0" 2>&1 </dev/null; is 1 $? "with another key it stops"
     says "$log.0" "not this network's recovery key: nothing was erased"; still $ALL
     is "" "$(vh "ls $D/ctl/keep")" "no network backup was written"
     gone_key "cat $R/recovery" > "$log" 2>&1 </dev/null; is 0 $? "the network is deleted"; sed 's/^/      /' "$log"
-    says "$log" "It was opened with the recovery key"
-    grep -v "rented servers" "$log" | tail -n 1 | grep -q ": opened with the recovery key$"; check $? "its last line says so"
+    says "$log" "It was checked with the recovery key"
+    grep -v "rented servers" "$log" | tail -n 1 | grep -q ": checked with the recovery key$"; check $? "its last line says so"
     no_key "$log.0" "$log"
     all_off $ALL; closed $ALL
     f=$(vh "ls $D/ctl/keep"); [ -n "$f" ]; check $? "the network backup is there ($f)"
@@ -364,9 +364,19 @@ t_backupskip() {
     gone --name home --backup $D/ctl/keep > "$log.0" 2>&1 </dev/null; is 1 $? "a script that says nothing of the key stops"
     says "$log.0" "--skip-key leaves that out"; still $ALL
     gone --name home --backup $D/ctl/keep --skip-key > "$log" 2>&1 </dev/null; is 0 $? "the network is deleted"; sed 's/^/      /' "$log"
-    says "$log" "It was not opened with the recovery key"
-    grep -v "rented servers" "$log" | tail -n 1 | grep -q ": not opened with the recovery key: this computer does not have it$"; check $? "its last line says so"
+    says "$log" "It was not checked with the recovery key"
+    grep -v "rented servers" "$log" | tail -n 1 | grep -q ": not checked with the recovery key: this computer does not have it$"; check $? "its last line says so"
     all_off $ALL; closed $ALL; }
+
+t_spaces() {    # (a terminal of its own on the VM host, `script`: the question is asked without echo, as a person sees it)
+    local log=$LOGS/spaces.log; say "spaces: only spaces at the terminal's question are no key; it asks again, and the end of the input stops it"
+    vh "rm -rf $D/ctl/keep; mkdir -m 700 $D/ctl/keep"
+    vh "cd $D/ctl && printf '   \\n\\004' | script -qec '$ENV $D/ctl/kiwi/bin/kiwi-server delete-network $F --name home --backup $D/ctl/keep' /dev/null" \
+        > "$log" 2>&1 </dev/null; is 1 $? "it stops"; sed 's/^/      /' "$log"
+    is 2 "$(grep -c "Recovery key, to check that it opens the network backup" "$log")" "asked again after the spaces"
+    says "$log" "that is not this network's recovery key. Type it again, or press Enter alone to go on without it"
+    says "$log" "no recovery key given: nothing was erased"
+    is "" "$(vh "ls $D/ctl/keep")" "no network backup was written"; still $ALL; }
 
 t_cuts() {
     local log=$LOGS/cuts.log; say "cuts: the power goes before the first machine, between two, and at the control node; the same command goes on"
@@ -512,7 +522,7 @@ t_erasecut2() {
     k remove $F pear --yes > "$log.3" 2>&1 </dev/null; is 0 $? "Remove takes it out"; is "sorbet plum" "$(machines_left)" "pear is out of the network"; }
 
 trial() {
-    local t; [ $# -gt 0 ] || set -- words backup backupskip cuts answer left
+    local t; [ $# -gt 0 ] || set -- words backup backupskip spaces cuts answer left
     for t in "$@"; do fresh; "t_$t"; done; }
 
 up() {

@@ -877,7 +877,10 @@ def try_key(fleet_dir, store, typed, now=None):
     """The recovery key typed in to try it: True and the day is kept (its public half with it, nothing secret), or
     False. Nothing is opened and nothing else changes (docs/design/ways-in.md)."""
     from . import fleetstate
-    if not store.is_recovery(typed):
+    try:
+        if not store.is_recovery(typed):
+            return False
+    except storemod.NotAKey:                # (a typo: age-keygen takes no such key. Backlog 503)
         return False
     public = dict(store.ways())["recovery"]
     fleetstate.change(fleet_dir, lambda state: state.update(recovery_tried={"key": public, "at": int(now or time.time())}))
@@ -1291,13 +1294,18 @@ def read_status(path):
 def cmd(args):
     """`kiwi-server recovery <fleet> [--status FILE] [--porcelain] [--try]`."""
     from . import cli
-    fleet, roles, ms = cli.load(args)
     if args.try_key:
+        # (read before the network is loaded: that starts ssh-keygen, git and systemd-run, which would get stdin with the key in it)
         typed = getpass.getpass("recovery key: ") if sys.stdin.isatty() else sys.stdin.readline()
-        if not try_key(fleet.dir, storemod.Store.for_fleet(fleet.path), typed):
+        fleet = cli.load(args)[0]
+        st = storemod.Store.for_fleet(fleet.path)
+        if not st.exists():
+            raise KiwiError("this network has no secret store, so it has no recovery key")
+        if not try_key(fleet.dir, st, typed):
             raise util.NamedError("not-the-recovery-key", "that is not this network's recovery key")
         util.say("this is the network's recovery key: nothing was changed")
         return
+    fleet, roles, ms = cli.load(args)
     status = read_status(args.status) if args.status else None
     rep = report(fleet, roles, ms, status, args.fleet, new=cli.not_installed(fleet, status))
     if args.porcelain:

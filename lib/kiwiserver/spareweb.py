@@ -27,6 +27,7 @@ SCREEN = """{% extends "base.html" %}{% block title %}Spare control node · Kiwi
 <div class="card"><table>
 <tr><td>Control node</td><td>{{ s.control or "none yet" }}</td></tr>
 <tr><td>Last heard</td><td class="{{ "warn" if s.old else "" }}">{{ s.heard }}</td></tr>
+{% if s.release %}<tr><td>Kiwi Server</td><td class="warn">{{ s.release }}</td></tr>{% endif %}
 <tr><td>Network data</td><td>{% if s.wrong %}<span class="bad">not usable</span>{% elif s.at %}as of {{ s.when }}{% else %}none yet{% endif %}</td></tr>
 {% if s.unsent %}<tr><td>Changes never sent</td><td>{{ s.unsent_words }}</td></tr>{% endif %}
 </table></div>
@@ -61,7 +62,7 @@ def state(fleet_dir, now=None, taker=None):
     return dict({"control": got.get("control") or in_charge(fleet_dir), "url": got.get("url") or "", "at": at, "heard": spare.heard(at, now),
                  "old": not at or now - at > spare.OLD,
                  "when": util.at(at, "%d %b %H:%M", zone) if at else "", "wrong": got.get("wrong") or "", "newer": bool(got.get("newer")),
-                 "ready": bool(got) and not got.get("wrong"), "unsent": left,
+                 "ready": bool(got) and not got.get("wrong"), "unsent": left, "release": spare.behind(VERSION, got.get("release")),
                  "unsent_words": ", ".join(util.at(t, "%d %b %H:%M", zone) for t in left[:5])},
                 **(taker.state() if taker else {"taking": False, "step": "", "error": "", "busy": ""}))
 
@@ -139,11 +140,11 @@ def make_app(fleet_path, clock=time.time, taker=None):
     @app.get("/api/charge")
     @app.get("/api/v1/charge")
     def api_charge(request: Request):
-        """Public: {role, number, name, acts, unsent, url}, for the control node, which asks each minute (charge.ask). `url`: where
-        the control node's page is."""
+        """Public: {role, number, name, acts, unsent, url, version}, for the control node, which asks each minute (charge.ask).
+        `url`: where the control node's page is."""
         charge = chargemod.read(fleet_dir)
         return chargemod.with_url({"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": False,
-                                   "unsent": takeover.unsent(fleet_dir)}, chargemod.other(pages(fleet_dir), request.headers.get("host")))
+                                   "unsent": takeover.unsent(fleet_dir), "version": VERSION}, chargemod.other(pages(fleet_dir), request.headers.get("host")))
 
     def take(request, password, anyway):
         taker.start(password, (request.client.host if request.client else "") or "?", anyway)

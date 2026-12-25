@@ -2150,11 +2150,13 @@ def reset_finish(fleet_dir, fleet_name, api, key, password, recovery, asked=0):
                               "controller is not in sync yet (%s)" % e)
 
 
-def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
+def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, spare=None):
+    """`spare` (a dict): the control node answers once its spare has this too, SPARE_KNOWS seconds later at most, and what it says
+    of it is in there: {machine, why}, `why` it has it not; {} without a spare."""
     if settle_pending(fleet_dir, fleet_name):
         return 0
     with one_sync(fleet_dir):
-        n, api = _push_api(fleet_dir, fleet_name, force, key, keep)
+        n, api = _push_api(fleet_dir, fleet_name, force, key, keep, spare=spare)
         trade_state(fleet_dir, api)
         return n
 
@@ -2168,7 +2170,10 @@ def _revision(api, then):
     return there, bool(then) and there != then and not out.get("known")
 
 
-def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None):
+SPARE_KNOWS = 180       # seconds for a push that waits for the spare control node (Control.spare_first takes 60)
+
+
+def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None, spare=None):
     st = _store(fleet_dir)
     if api:
         _key = key
@@ -2190,12 +2195,15 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
                    _key, "the control node's network data", keep, back=back)
     here = here_digest(fleet_dir, fleet_name)       # (as in push)
     blobs = _blobs(fleet_dir, fleet_name, st)
-    status, out = api.call("PUT", "/api/fleet", {"base": there, "since": then, "files": {
-        n: base64.b64encode(b).decode() for n, b in blobs.items()}})
+    status, out = api.call("PUT", "/api/fleet", dict({"base": there, "since": then, "files": {
+        n: base64.b64encode(b).decode() for n, b in blobs.items()}}, **({"spare": True} if spare is not None else {})),
+        **({"timeout": SPARE_KNOWS} if spare is not None else {}))
     if status == 409:
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
     if status != 200:
         raise KiwiError("the control node did not take the push (%s)" % _said(status, out))
+    if spare is not None:
+        spare.update(out.get("spare") or {})
     _set_stamp(fleet_dir, here, out["revision"])
     _save_base(fleet_dir, fleet_name, st, _key)
     return len(blobs), api

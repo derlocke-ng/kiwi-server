@@ -150,7 +150,7 @@ def other(known, host):
 
 def ask(urls, at, ca_file, timeout=8):
     """What the machine at `at` says of itself (GET /api/charge), over HTTPS with the network's CA: {role, number, name,
-    acts, unsent, url}, or None when it says nothing that can be trusted. `urls`: the names its certificate may have. One that
+    acts, unsent, url, version}, or None when it says nothing that can be trusted. `urls`: the names its certificate may have. One that
     was replaced and whose last jobs still end counts as what it still is (`ending`): it has not stood down yet. Without the
     CA file nothing counts: the system's CAs would let anybody with a certificate for the name say a higher number."""
     for url in urls:
@@ -164,7 +164,8 @@ def ask(urls, at, ca_file, timeout=8):
                     got = dict(got, **got["ending"])
                 if status == 200 and got.get("role") in (ACTING, SPARE) and NUMBER.fullmatch("%d %s" % (got["number"], got["name"])):
                     return {"role": got["role"], "number": int(got["number"]), "name": got["name"], "acts": got.get("acts") is True,
-                            "unsent": [int(x) for x in got.get("unsent") or []][:20], "url": str(got.get("url") or "")}
+                            "unsent": [int(x) for x in got.get("unsent") or []][:20], "url": str(got.get("url") or ""),
+                            "version": str(got.get("version") or "")[:20]}
             except (KiwiError, OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
     return None
@@ -211,9 +212,14 @@ class Charge:
     def now(self):
         return read(self.dir, self.me, spare=False)
 
+    def _others(self):
+        """holders(), without this machine: right after a takeover the network's settings still name it as the spare, and it
+        never confirms itself."""
+        return {n: v for n, v in holders(self.dir).items() if n != self.me}
+
     def asks(self):
         """Is there anybody else who could act?"""
-        return bool([1 for v in holders(self.dir).values() if not v.get("dropped")]) or not self.now()["free"] or self.over is not None
+        return bool([1 for v in self._others().values() if not v.get("dropped")]) or not self.now()["free"] or self.over is not None
 
     def said(self, name):
         return self._said.get(name)
@@ -239,7 +245,7 @@ class Charge:
         if not self.asks() or self._is_confirmed():
             return ""
         return "%s, the other control node, does not answer, and not every master does" % ", ".join(
-            n for n, v in sorted(holders(self.dir).items()) if not v.get("dropped"))
+            n for n, v in sorted(self._others().items()) if not v.get("dropped"))
 
     def tick(self, ca_file):
         """Once a minute, and at the start. True when something was asked."""
@@ -249,7 +255,7 @@ class Charge:
     def glance(self, ca_file):
         """Between two ticks: did a machine that has the data take over? Only that; what confirms this node is tick()'s."""
         with self.lock:
-            charge, data = self.now(), holders(self.dir)
+            charge, data = self.now(), self._others()
             if charge["role"] != ACTING or charge.get("restored"):
                 return
             heard = [self.ask(v.get("urls") or [], v.get("at") or [], ca_file, timeout=2) for v in data.values()]
@@ -258,7 +264,7 @@ class Charge:
                 self.replaced(max(higher, key=rank))
 
     def _tick(self, ca_file):
-        charge, data = self.now(), holders(self.dir)
+        charge, data = self.now(), self._others()
         if charge["role"] != ACTING or not (data or not charge["free"] or self.over is not None):
             return False
         mine = rank(charge)
@@ -293,6 +299,11 @@ class Charge:
             if above and restored:
                 self._raise(max(above), charge)
                 return True
+            # a higher number heard before stays while no master says it any more: one in RAM forgot it at a reboot, the one
+            # that held it may not answer (review of 25 Dec 2026). It goes when the spare says "spare" (above), when this
+            # one's number is higher, or when a person says the other one is off
+            if self.over is not None and mine < self.over:
+                above.append(self.over)
             self.over = max(above) if above else None
             if above:
                 self._confirmed = self._agreed = None
@@ -323,7 +334,7 @@ class Charge:
         answers again. With a higher number known somewhere, a number above it, and the wait of one that took over."""
         with self.lock:
             charge = self.now()
-            for n, v in holders(self.dir).items():
+            for n, v in self._others().items():
                 if n != "?" and (self._said.get(n) or {}).get("role") != SPARE:
                     note_holder(self.dir, n, v.get("urls") or [], v.get("at") or [], dropped=True)
             if self.over is not None:

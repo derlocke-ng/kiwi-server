@@ -6644,7 +6644,9 @@ def control_take_over(args, fleet_dir, key):
     from . import charge as chargemod
     until = time.monotonic() + 180
     while True:
-        said = chargemod.ask([u for u in (agentmod.url(fleet, ms), sparemod.url(fleet, ms)) if u], [None] + agentmod.places(h),
+        # (at its own addresses first: the control page's name leads to the one before until the masters have the new names, and
+        # that one answers too, as the spare)
+        said = chargemod.ask([u for u in (agentmod.url(fleet, ms), sparemod.url(fleet, ms)) if u], agentmod.places(h) + [None],
                              os.path.join(fleet_dir, controlsync.CA))
         if said and said["role"] == chargemod.ACTING and said["name"] == h.name:
             break
@@ -6762,7 +6764,8 @@ def control_charge(args, fleet_dir):
         accounts = os.path.join(fleet_dir, "secrets", "accounts")
         for part in ("control", "control-page"):        # its page's clients at the network's accounts: the name is the same
             src, dst = (os.path.join(accounts, "%s-%s.json" % (n, part)) for n in (old.name if old else "", me.name))
-            if os.path.isfile(src) and not os.path.exists(dst):
+            # (one there from an earlier turn is old: the client may have a new secret since)
+            if os.path.isfile(src) and not (os.path.isfile(dst) and util.read_text(dst) == util.read_text(src)):
                 util.write_text(dst, util.read_text(src), 0o600)
         partmove.write_fleet(fleet, data)
         return {"changed": True, "before": old.name if old else ""}
@@ -9922,15 +9925,19 @@ def cmd_sshca(args):
     print("trusted for: %s" % ", ".join(sshca.patterns(fleet)))
 
 
-def share(fleet_path, action):
+def share(fleet_path, action, spare=None):
     """push or pull the way this fleet is shared (a control node, a synced folder). False
-    when it is not shared, or this is the control node itself."""
+    when it is not shared, or this is the control node itself. `spare` (a push, a dict): the control node answers when its spare
+    has it too, and why it has it not is in there (controlsync.push_api)."""
     from . import controlsync
     fleet_dir, name = os.path.dirname(os.path.abspath(fleet_path)), os.path.basename(fleet_path)
     if os.environ.get("KIWI_CONTROL_HOST"):
         return False
     if controlsync.remote_of(fleet_dir):
-        (controlsync.push_api if action == "push" else controlsync.pull_api)(fleet_dir, name)
+        if action == "push":
+            controlsync.push_api(fleet_dir, name, spare=spare)
+        else:
+            controlsync.pull_api(fleet_dir, name)
     elif controlsync.folder_of(fleet_dir):
         folder = controlsync.folder_of(fleet_dir)
         (controlsync.push_dir if action == "push" else controlsync.pull_dir)(fleet_dir, name, folder)
@@ -9939,14 +9946,41 @@ def share(fleet_path, action):
     return True
 
 
+SPARE_AGAIN = 600       # seconds a rotation goes on without asking a spare control node again that did not answer
+_spare_off = {}         # {network file: when it did not answer}
+
+
+def spread(fleet_path):
+    """What a rotation made new, with the others before a machine has only that: the secret store on the disk, then the control
+    node and its spare. A control node that is lost in the middle leaves a spare that still reaches every machine. A spare
+    that does not answer ends nothing: it is said, and not waited for at each step. True as share()."""
+    from . import machinekey
+    st = store.Store.for_fleet(fleet_path)
+    if st.exists():
+        st.sync()
+    off = _spare_off.get(fleet_path)
+    if off is not None and time.monotonic() - off < SPARE_AGAIN:
+        return share(fleet_path, "push")
+    said = {}
+    shared = share(fleet_path, "push", spare=said)
+    here = os.environ.get("KIWI_CONTROL_HOST")
+    why = machinekey.spare_knows() if here else said.get("why") or ""
+    if why:
+        _spare_off[fleet_path] = time.monotonic()
+        util.warn(machinekey.SPARE_BEHIND % why)
+    elif (here or said) and _spare_off.pop(fleet_path, None) is not None:      # (nothing was new: nobody was asked)
+        util.say("the spare control node has the new keys and passwords")
+    return shared
+
+
 def shared_too(fleet_path, keep):
-    """`keep` (the open secret store onto the disk), and then the control node has the step too: it makes the machines' files,
-    and goes on when this computer is lost in the middle. One that does not answer ends nothing: a database may have its new
-    password by now, and the machine's files have to follow."""
+    """`keep` (the open secret store onto the disk), and then the control node and its spare have the step too: it makes the
+    machines' files, and goes on when this computer is lost in the middle. One that does not answer ends nothing: a database may
+    have its new password by now, and the machine's files have to follow."""
     def both():
         kept = keep()
         try:
-            share(fleet_path, "push")
+            spread(fleet_path)
         except (KiwiError, OSError) as e:
             util.warn("the control node does not have this step yet: %s" % e)
         return kept
@@ -10048,7 +10082,7 @@ def cmd_rotate(args):
         left = []
         for name in names:
             left += rotate.ring(fleet, name, servers, rebind, only, args.waive or (), args.why or "")
-        if share(args.fleet, "push"):
+        if spread(args.fleet):
             util.say("the other controllers and the control node have the result")
         if left:
             raise SystemExit(1)
@@ -10073,7 +10107,7 @@ def cmd_rotate(args):
                 st.sync()
             luks.refuse_same(hosts[0], typed)
             if not luks.current_key(hosts[0]) or luks.at_first_boot(hosts[0]):
-                share(args.fleet, "push")
+                spread(args.fleet)
                 util.say("%s: its first apply gives its disk %s" % (hosts[0].name, "this LUKS password" if luks.chosen(hosts[0]) else "a generated LUKS password"))
                 return
         if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts] + names, ""):
@@ -10084,7 +10118,7 @@ def cmd_rotate(args):
             clientagent.disk_renew(fleet, n)
             util.say("%s: a new LUKS password; its disk takes it at its next report" % n)
         if names:
-            share(args.fleet, "push")
+            spread(args.fleet)
         if not hosts:
             return
         ssh_configure(fleet)
@@ -10093,12 +10127,12 @@ def cmd_rotate(args):
             try:
                 if unlock._way(h) in ("not encrypted", "in RAM"):
                     raise KiwiError("%s has no encrypted disk" % h.name)
-                luks.renew(h, remote.reach(h), keep=lambda: st.exists() and st.sync(),
+                luks.renew(h, remote.reach(h), keep=shared_too(args.fleet, lambda: st.exists() and st.sync()),
                            anew=h.name in [n for n in (args.anew or "").split(",") if n])
             except KiwiError as e:
                 left.append(h.name)
                 util.error(e)
-        share(args.fleet, "push")
+        spread(args.fleet)
         if left:
             raise KiwiError("the LUKS password stays as it was: %s" % ", ".join(left))
         return
@@ -10113,7 +10147,7 @@ def cmd_rotate(args):
         if args.finish and args.tell:
             _rotation_tell(fleet, "the rotation of the CA is finished", (args.why or "") + ". From now on only the new CA "
                            "is trusted; a phone or computer where kiwiCA.pem was imported by hand needs the new one.")
-        if share(args.fleet, "push"):
+        if spread(args.fleet):
             util.say("the other controllers and the control node have the result: the machines follow with their next pieces")
         return
     if args.action in ("wireguard", "vpn-key"):     # a master's WireGuard key: announced, switched, finished
@@ -10137,7 +10171,7 @@ def cmd_rotate(args):
                            (args.why or "") + (". Machines and desktops follow by themselves within a few minutes" +
                                                ("; these devices need their new WireGuard config: %s" % ", ".join(devices)
                                                 if devices else "") + "." if args.switch else "."))
-        if share(args.fleet, "push"):
+        if spread(args.fleet):
             util.say("the other controllers and the control node have the result: the machines and desktops follow with "
                      "their next pieces and profile")
         return
@@ -10152,7 +10186,7 @@ def cmd_rotate(args):
         st = store.Store.for_fleet(fleet.path)
         left = machinekey.rotate(fleet, lambda name: main(["apply", args.fleet, name]), args.hosts, args.waive or (),
                                  args.why or "", keep=lambda: st.exists() and st.sync())
-        if share(args.fleet, "push"):
+        if spread(args.fleet):
             util.say("the other controllers and the control node have the result")
         if left:
             raise SystemExit(1)
@@ -10167,7 +10201,7 @@ def cmd_rotate(args):
         if not args.again:
             rotate.seed_begin(fleet, ms, args.why or "", asked)
             keep()              # before the control node, a machine or a desktop hears of it
-            if share(args.fleet, "push"):       # the others first, as with the keys
+            if spread(args.fleet):       # the others first, as with the keys
                 util.say("the other controllers and the control node know the new seed")
         keep = shared_too(args.fleet, keep)
 
@@ -10176,7 +10210,7 @@ def cmd_rotate(args):
         def before(name):
             h = fleet.hosts[name]
             if args.again:      # the control node knows which machine this is at, or nothing is changed there
-                share(args.fleet, "push")
+                spread(args.fleet)
             try:
                 try:
                     why = seedlinemod.take(fleet, h, remote.reach(h), keep=keep)
@@ -10198,7 +10232,7 @@ def cmd_rotate(args):
                 return False
         left = rotate.seed_again(fleet, ms, apply, before, args.hosts, keep=keep) if args.again else \
             rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before, keep=keep, asked=asked, ask=ask)
-        if share(args.fleet, "push"):
+        if spread(args.fleet):
             util.say("the other controllers and the control node have the result")
         if left:
             raise SystemExit(1)
@@ -10208,10 +10242,10 @@ def cmd_rotate(args):
     # the others first: a control node that knows both keys keeps reaching every machine
     # while they change (found: one that did not learned new host keys meanwhile, and its
     # copy and this one had both changed)
-    if share(args.fleet, "push"):
+    if spread(args.fleet):
         util.say("the other controllers and the control node know the new SSH keys")
     left = rotate.ssh(fleet, args.hosts, args.waive or (), args.why or "")
-    if share(args.fleet, "push"):
+    if spread(args.fleet):
         util.say("the other controllers and the control node have the result")
     if left:
         raise SystemExit(1)

@@ -23350,7 +23350,7 @@ class TestRotate(Base):
 
     def test_the_command_tells_the_other_computers_before_and_after(self):
         order = []
-        with mock.patch.object(cli, "share", lambda _p, action: order.append(action) or True), \
+        with mock.patch.object(cli, "share", lambda _p, action, spare=None: order.append(action) or True), \
                 mock.patch.object(self.rotate, "ssh", lambda *_a, **_k: order.append("machines") or []), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             cli.main(["rotate", self.f.path, "ssh"])
@@ -23606,7 +23606,7 @@ class TestRotate(Base):
                 order.append("apply " + argv[2])
                 return 0
             return real_main(argv)
-        with mock.patch.object(cli, "share", lambda _p, action: order.append(action) or True), \
+        with mock.patch.object(cli, "share", lambda _p, action, spare=None: order.append(action) or True), \
                 mock.patch.object(cli, "main", fake_main), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             real_main(["rotate", f.path, "seed", "--why", "a test"])
@@ -23653,7 +23653,7 @@ class TestRotate(Base):
         """What `rotate NETWORK seed --again` did, in its order, on a controller that shares the network."""
         order, real_main = [], cli.main
 
-        def share(_p, action):
+        def share(_p, action, spare=None):
             order.append("%s %s" % (action, self.rotate.behind(config.Fleet.load(f.path))) if action == "push" else action)
             if push and action == "push":
                 push(order)

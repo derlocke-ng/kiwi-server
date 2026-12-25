@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -40,6 +41,7 @@ host=${@: -2:1}; host=${host#core@}; here=%(tmp)s/$host
 [ -e "$here/off" ] && exit 255
 script=${@: -1}; script=${script//\\/dev\\/shm\\/kn-control/$here/ram}; script=${script//\\/var\\/lib\\/kiwi-server\\/control/$here/register}
 script=${script//\\/etc\\/kiwi-server\\/stack.env/$here/stack.env}
+[ -e "$here/drops" ] && { HERE=$here eval "$script" | head -c 200; exit 255; }        # (the connection breaks after 200 bytes)
 HERE=$here eval "$script"
 '''
 SYSTEMCTL = '''#!/bin/bash
@@ -218,6 +220,8 @@ class TestTakingOver(Two):
         c._adopt_open()
         self.assertFalse(c.locked())
         self.assertIn("# the last change", util.read_text(c.fleet_path))
+        # (one from an earlier turn here is old: the account login's client may have a new secret since; review of 25 Dec 2026)
+        write(os.path.join(self.new, "secrets", "accounts", "quince-control-page.json"), '{"secret": "from before"}')
         self.assertTrue(c.name_me())
         data = yaml.safe_load(util.read_text(c.fleet_path))["hosts"]
         self.assertIn("control", data["quince"]["node"]["modules"])
@@ -234,7 +238,7 @@ class TestTakingOver(Two):
         self.assertEqual(agent.url(fleet, ms), "https://control.kiwi")
         self.assertEqual(spare.url(fleet, ms), "https://control-spare.kiwi")
         self.assertEqual(data["gate"]["master"]["vpn-server"]["groups"]["phones"]["reach"], ["control.quince"])
-        self.assertTrue(os.path.isfile(os.path.join(self.new, "secrets", "accounts", "quince-control-page.json")))
+        self.assertEqual(util.read_text(os.path.join(self.new, "secrets", "accounts", "quince-control-page.json")), "{}")
         self.assertFalse(c.name_me())                       # once
         self.assertEqual(fleetstate.read(self.new)["control_number"], 1)
         self.assertEqual(c.spare_name(), "papaya")
@@ -443,6 +447,43 @@ class TestTakingOver(Two):
         self.assertEqual(self.did("papaya"), [])
         self.assertEqual(self.who()["quince"]["role"], charge.SPARE)
         self.assertEqual([n for n in os.listdir(os.environ["KIWI_STORE_RAM"]) if n.startswith("take-")], [])
+
+    def test_a_job_cut_by_the_takeover_has_its_end_in_the_audit_log(self):
+        """The lab, 25 Dec 2026: a running job's record is in the machine's memory, so after a takeover in the middle of it (or a
+        control node that died) only its beginning was left, and nobody could tell that it never ended."""
+        self.c.audit("anna", "apply", hosts=["gate"], job="1-done")
+        self.c.audit("anna", "apply", hosts=["gate"], job="1-done", result="ok")
+        self.c.audit("anna", "status", job="2-look")                    # (changes nothing)
+        self.c.audit("anna", "apply", hosts=["gate", "quince"], job="3-cut", person="anna")
+        self.sent()
+        self.close_old()
+        self.assertEqual(self.take().error, "")
+        c = self.control("quince")
+        ends = [(e["job"], e["user"], e["what"], e["hosts"], e["result"], e.get("person"), e.get("left")) for e in c.audit_tail(50) if e.get("result")]
+        self.assertEqual(ends, [("3-cut", "anna", "apply", ["gate", "quince"], "restarted", "anna", ["gate", "quince"]),
+                                ("1-done", "anna", "apply", ["gate"], "ok", None, None)])
+
+    def test_the_one_before_stays_a_holder_while_the_settings_are_not_known(self):
+        """Review of 25 Dec 2026: with the list of the network's machines failed (fleet_info None), or before name_me swapped the
+        settings after a takeover, nobody was known, the machine before was forgotten without a word, and the control node
+        stopped asking its spare whether it took over."""
+        self.sent()
+        self.close_old()
+        self.assertEqual(self.take().error, "")
+        c = self.control("quince")
+        self.assertIn("papaya", charge.holders(self.new))
+        asked = []
+        c._charge_cli = lambda what, *more: asked.append((what,) + more) or {"state": "gone"}
+        for info in (None, {"hosts": []}, {"hosts": [{"name": "quince", "modules": ["control-spare"]}, {"name": "papaya", "modules": ["control"]}]}):
+            with mock.patch.object(c, "fleet_info", lambda fresh=False, _i=info: _i):
+                c._forget_others("")
+            self.assertIn("papaya", charge.holders(self.new), info)
+        self.assertEqual(asked, [])
+        swapped = {"hosts": [{"name": "quince", "modules": ["control"]}, {"name": "papaya", "modules": []}]}
+        with mock.patch.object(c, "fleet_info", lambda fresh=False: swapped):
+            c._forget_others("")                # (no spare any more: it is asked to drop the data, and says so)
+        self.assertEqual(asked, [("forget", "--name", "papaya")])
+        self.assertNotIn("papaya", charge.holders(self.new))
 
     def test_a_job_that_runs_there_is_not_cut_off(self):
         self.sent()
@@ -901,6 +942,35 @@ class TestAnOffboarding(Two):
         self.assertEqual([r["name"] for r in o.under_way()], ["carla"])
 
 
+class TestSpareKnows(unittest.TestCase):
+    def test_a_spare_that_stalls_is_waited_for_once(self):
+        """Review of 25 Dec 2026 (and the lab's 316 run: 118 s): a spare that took the data and never said so was waited for
+        twice, a minute each time, at every rotation step."""
+        rounds = []
+        me = mock.Mock(SPARE_FIRST=0.2, _spare_had=None, _spare={"machine": "papaya", "why": ""}, fleet_dir=tempfile.gettempdir())
+        me.charge.asks.return_value, me.locked.return_value, me.spare_name.return_value = True, False, "papaya"
+        me.spare_first.side_effect = lambda: rounds.append(time.sleep(0.25))
+        self.assertEqual(controlmod.Control.spare_knows(me), {"machine": "papaya", "why": "it does not answer"})
+        self.assertEqual(len(rounds), 1)
+
+
+class TestBrokenHandOver(Two):
+    def test_a_connection_that_breaks_while_it_hands_over(self):
+        """Review of 25 Dec 2026: the machine before stopped and said so, and its data broke off on the way. That was taken for
+        a machine that does not answer: the spare took over with its older copy without a word. Now nothing is taken over,
+        and the one before starts again."""
+        self.sent()
+        self.close_old()
+        write(self.at("papaya", "drops"), "")
+        t = self.take()
+        self.assertIn("the connection broke while it sent its network data", t.error)
+        self.assertIn("take over again", t.error)
+        self.assertEqual(charge.read(self.new, spare=True)["role"], charge.SPARE)
+        os.remove(self.at("papaya", "drops"))
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))     # (the undo started it again)
+        self.assertEqual(self.take().error, "")                         # (the next try takes over, with its newest data)
+        self.assertEqual(charge.read(self.new)["role"], charge.ACTING)
+
 class TestCutOff(Two):
     """The spare's machine loses its power after each step; then it starts again."""
 
@@ -1193,6 +1263,11 @@ class TestAController(Net):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 cli.control_take_over(args, self.tmp, None)
             self.assertIn("quince is the control node now. Its page: https://control-spare.kiwi", out.getvalue())     # (where it answers now)
+            # the control page's name still leads to the one before, which answers as the spare
+            there = {"192.168.1.40": said, None: dict(said, role=charge.SPARE)}
+            with mock.patch.object(charge, "ask", lambda urls, at, ca, timeout=8: next((there[a] for a in at if a in there), None)), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                cli.control_take_over(args, self.tmp, None)
 
 
 class TestTheDrill(unittest.TestCase):
@@ -1237,7 +1312,7 @@ class TestTheDrill(unittest.TestCase):
             note = ":: the control node answers at 10.8.0.40: its name does not lead there"
             return (0, [json.dumps(state), note]) if args[1] == "spare" else (1 if lost else 0, [])
 
-        def takes(_self):
+        def takes(_self, force=False):
             test.taken.append(1)
             return take(len(test.taken))
 
@@ -1249,6 +1324,8 @@ class TestTheDrill(unittest.TestCase):
                       {n: self.machine(n) for n in ("papaya", "quince")})
         d.ask = lambda n: self.says.get(n)
         d.refuses = lambda n: refuses and self.says[n]["role"] == charge.SPARE
+        # (what the network has and who logs in are read from a real network, in the lab: here the same before and after)
+        d.data, d.logins = lambda: {("secrets", "x"): "1"}, lambda: None
         with mock.patch.object(mod, "kiwi", kiwi), mock.patch.object(mod, "say"), mock.patch.object(mod.Drill, "take", takes), \
                 mock.patch.object(mod.controlsync, "api_for", lambda folder: (mock.Mock(call=lambda *a, **k: opens(None, *a, **k)), "KEY")), \
                 mock.patch.object(mod.socket, "getaddrinfo"), mock.patch.object(mod.charge, "ask", lambda urls, at, ca, **k: self.says["quince"]), \
@@ -1259,11 +1336,15 @@ class TestTheDrill(unittest.TestCase):
     def ends(self, code=0):
         return mock.Mock(wait=lambda *a: code)
 
+    def opens(self):
+        """The drill's calls that open the store (beside them it looks whether a login works)."""
+        return [x for x in self.opened if x[1] == "/api/store/open"]
+
     def test_it_passes_and_fails(self):
         self.assertEqual(self.drill(lambda n: self.over() or self.ends()), 0)
         self.assertIn(("control", "run", "/x/fleet.yaml", "apply", "quince", "papaya", "gate"), self.done)
         self.setUp()
-        self.assertEqual(self.drill(lambda n: self.over() or self.ends(), lost=True), 2)
+        self.assertEqual(self.drill(lambda n: self.over() or self.ends(), lost=True), 1)      # (the pull is in data(), the lab's)
         self.setUp()
         self.assertEqual(self.drill(lambda n: self.over() or self.ends(), refuses=False), 1)
         self.setUp()
@@ -1293,6 +1374,24 @@ class TestTheDrill(unittest.TestCase):
             return self.ends()
         self.assertGreaterEqual(self.drill(both), 3)
 
+    def test_a_job_cut_by_a_takeover_counts_by_its_end_in_the_audit_log(self):
+        """The lab, 25 Dec 2026: the record of a job that a forced takeover cut was in the old one's memory; the new one writes
+        its end into the audit log (Control.say_cut_before), and the drill takes that."""
+        d = self.mod.Drill("/x/fleet.yaml", "papaya", "quince", ["gate"], "pw", {"urls": [], "papaya": [], "quince": []},
+                           {n: self.machine(n) for n in ("papaya", "quince")})
+        for entries, fails in (([{"job": "c9", "what": "apply"}, {"job": "c9", "what": "apply", "result": "restarted", "left": ["gate"]}], 0),
+                               ([{"job": "c9", "what": "apply"}], 1)):
+            d.fails = 0
+            with mock.patch.object(self.mod, "say"), mock.patch.object(self.mod.controlsync, "activity_api", lambda folder: {"entries": entries}), \
+                    mock.patch.object(self.mod, "wait", lambda check, limit, every=5: 1 if check() else None):
+                d.named("c9")
+            self.assertEqual(d.fails, fails, entries)
+        d.fails = 0
+        with mock.patch.object(self.mod, "say"), mock.patch.object(self.mod.controlsync, "activity_api", mock.Mock(side_effect=AssertionError)), \
+                mock.patch.object(self.mod, "wait", lambda check, limit, every=5: 1 if check() else None):
+            d.named("a1")               # (on record on the old one: ended there)
+        self.assertEqual(d.fails, 0)
+
     def test_two_answers_of_different_moments_are_not_two_that_act(self):
         watch = self.mod.Watch(None, ("papaya", "quince"))
         turns = iter(["papaya", "quince", "", "quince"])      # (papaya answered, handed over, then quince answered; then both again)
@@ -1311,14 +1410,14 @@ class TestTheDrill(unittest.TestCase):
             self.over()
             return self.ends()
         self.assertEqual(self.drill(take, cut=1, reset="true"), 0)
-        self.assertEqual((len(self.taken), self.opened), (2, []))
+        self.assertEqual((len(self.taken), self.opens()), (2, []))
 
     def test_a_power_cut_after_it_takes_a_login_there(self):
         def take(_n):
             self.over(acts=False)           # it is the control node, and its store is closed: it starts nothing
             return self.ends(1)
         self.assertEqual(self.drill(take, cut=1, reset="true"), 0)
-        self.assertEqual((len(self.taken), self.opened), (1, [("POST", "/api/store/open", {"password": "pw"})]))
+        self.assertEqual((len(self.taken), self.opens()), (1, [("POST", "/api/store/open", {"password": "pw"})]))
 
     def test_a_command_that_hangs_is_ended(self):
         p = mock.Mock(wait=mock.Mock(side_effect=subprocess.TimeoutExpired("x", 1)))
@@ -1545,7 +1644,7 @@ class TestAReplacedControlNode(Two):
         self.replaced()
         said = json.loads(self.ask("GET", "/api/charge", token="", Host="control.kiwi")[1])
         still = {k: mine[k] for k in ("role", "number", "name")}
-        self.assertEqual(said, {"role": charge.SPARE, "number": 1, "name": "quince", "acts": False, "unsent": [], "ending": still,
+        self.assertEqual(said, {"role": charge.SPARE, "number": 1, "name": "quince", "acts": False, "unsent": [], "version": VERSION, "ending": still,
                                 "url": "https://control-spare.kiwi"})
         ca = os.path.join(self.tmp, "ca.pem")
         write(ca, "-----BEGIN CERTIFICATE-----\n")

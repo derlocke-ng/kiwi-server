@@ -5757,20 +5757,22 @@ class Control:
     GLANCE = 10             # seconds between two looks whether the other one took over (charge.Charge.glance), and at the names
 
     def spare_name(self):
-        """The spare control node's machine, or ""."""
+        """The spare control node's machine, or "". Never this one: right after it took over the network's settings still name it."""
         if self.locked():
             return ""
-        return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or [] if spare.MODULE in (h.get("modules") or [])), "")
+        return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or [] if spare.MODULE in (h.get("modules") or [])
+                     and h["name"] != os.environ.get("KIWI_CONTROL_HOST")), "")
 
     def spare_state(self):
-        """{machine, url, sent, none, why, words, level, choices}: the spare as the page, the API and Kiwi Server say it."""
+        """{machine, url, sent, none, why, behind, words, level, choices}: the spare as the page, the API and Kiwi Server say it."""
         info = self.fleet_info() or {}
         name, got = self.spare_name(), dict(self._spare)
         if got.get("machine") != name:
             got = {}
+        heard = self.charge.said(name) or {}
         out = {"spare": False, "machine": name, "url": info.get("spare_url") or "", "sent": got.get("sent") or 0,
-               "none": got.get("did") == "none", "acting": got.get("did") == "acting",
-               "unsent": (self.charge.said(name) or {}).get("unsent") or [], "why": got.get("why") or "", "choices": info.get("spare_choices") or []}
+               "none": got.get("did") == "none", "acting": got.get("did") == "acting", "behind": spare.behind(heard.get("version"), VERSION),
+               "unsent": heard.get("unsent") or [], "why": got.get("why") or "", "choices": info.get("spare_choices") or []}
         out["level"], out["words"] = spare.said(out, self.clock()) if name else ("", "")
         out["holds"] = self.charge.holds()
         out["former"] = self.former_names()
@@ -5905,7 +5907,8 @@ class Control:
             return files, int(self.clock())
         return (files, at) if self._spare_jobs else (None, 0)
 
-    SPARE_ASKS = ("rotate-machine-key",)    # the jobs that ask for it themselves, machine after machine (machinekey.spare_knows)
+    # the jobs that ask for it themselves, before a machine has only what they made new (cli.spread, machinekey.spare_knows)
+    SPARE_ASKS = ("rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard")
 
     @contextlib.contextmanager
     def _spare_asked(self, meta, env):
@@ -5958,6 +5961,23 @@ class Control:
         t = threading.Thread(target=tell, daemon=True)
         t.start()
         t.join(self.SPARE_FIRST)
+
+    def spare_knows(self):
+        """{machine, why}: does the spare have the network data as it lies here now? It is told, and waited for as spare_first does;
+        `why` it has it not, "" when it does. {} without a spare."""
+        if not self.charge.asks():
+            return {}
+        if self.locked():
+            return {"machine": "", "why": "the control node's secret store is closed"}
+        name = self.spare_name()
+        end = time.monotonic() + self.SPARE_FIRST
+        for _ in range(2 if name else 0):       # (saved again in that moment: that is sent too, within the same wait)
+            self.spare_first()
+            if self._spare_had is not None and self._spare_had == spare.net_files(self.fleet_dir):
+                return {"machine": name, "why": ""}
+            if self._spare.get("why") or time.monotonic() >= end:
+                break
+        return {"machine": name, "why": self._spare.get("why") or "it does not answer"} if name else {}
 
     def spare_tick(self):
         """The network data to the spare, and its word that it has it (spare.send). What the page's own key does not open is
@@ -6079,8 +6099,14 @@ class Control:
         return [info.get("spare_url") or ""] + [h["control_url"] for h in info.get("hosts") or [] if h.get("control_url")]
 
     def _forget_others(self, name):
-        """A machine that is the spare no more loses the data it had: until it says so, it is asked whether it took over."""
-        known = {h["name"] for h in (self.fleet_info() or {}).get("hosts") or []}
+        """A machine that is the spare no more loses the data it had: until it says so, it is asked whether it took over.
+        Nothing while the network's settings are not read (the list failed: nobody would be known), or still name this machine
+        the spare: right after a takeover, until name_me swapped them, the machine before is the spare and looks like none."""
+        hosts = (self.fleet_info() or {}).get("hosts") or []
+        here = os.environ.get("KIWI_CONTROL_HOST")
+        if not hosts or any(h["name"] == here and spare.MODULE in (h.get("modules") or []) for h in hosts):
+            return
+        known = {h["name"] for h in hosts}
         for other, entry in chargemod.holders(self.fleet_dir).items():
             if other == name or other == "?":
                 continue
@@ -7056,10 +7082,27 @@ class Control:
                 out[who[8:]] = timeline.said_at(e.get("time"), "%d %b %H:%M")
         return out
 
+    def back_here(self):
+        """Whether the accounts send an admin back to this control node. Not right after a takeover: the control page's name
+        leads to the one before until the network's settings name this one and the masters follow (review of 25 Dec 2026:
+        with the password for emergencies only, nobody got in). Asked at that name, with the network's CA; for a minute."""
+        charge = self.charge.now()
+        if not charge["before"]:
+            return True
+        at, said = getattr(self, "_back_heard", None) or (None, None)
+        if at is not None and self.clock() - at < 60:
+            return said
+        back = self.admin_back()
+        heard = chargemod.ask([back[:-len("/login/back")]], [None], os.path.join(self.dir, "ca.pem"), timeout=5) if back else None
+        said = bool(heard) and (heard["role"], heard["number"], heard["name"]) == (chargemod.ACTING, charge["number"], charge["name"])
+        self._back_heard = (self.clock(), said)
+        return said
+
     def accounts_answer(self):
-        """Whether an admin could log in with their account now: account login on and the accounts answering."""
+        """Whether an admin could log in with their account now: account login on, the accounts answering, and their way back
+        leads here."""
         c = self.admin_client()
-        if not c or not self.admin_back():
+        if not c or not self.admin_back() or not self.back_here():
             return False
         from . import play as playmod
         try:
@@ -8064,6 +8107,22 @@ class Control:
             with contextlib.suppress(OSError, ValueError):
                 self.audit(meta.get("user") or "admin", meta["action"], hosts=list(meta.get("hosts") or []), job=meta["id"],
                            result="restarted", **({"left": left} if left else {}))
+
+    def say_cut_before(self):
+        """After a takeover: the jobs that the control node before had begun and whose end its audit log does not have, said as
+        after a restart (_say_cut). Their own record was in that machine's memory. How far each came nobody knows: all its
+        machines count as not reached."""
+        begun = {}
+        for e in reversed(self.audit_tail(400, ssh=False)):
+            if e.get("job") and e.get("what") in CHANGES:
+                if e.get("result"):
+                    begun.pop(e["job"], None)
+                else:
+                    begun[e["job"]] = e
+        for jid, e in begun.items():
+            hosts = list(e.get("hosts") or [])
+            self.audit(e.get("user") or "admin", e["what"], hosts=hosts, job=jid, result="restarted", person=e.get("person"),
+                       left=hosts or ["every machine"])
 
     STOP_WAIT = 10          # seconds a stopped job gets to end by itself before it is killed
     QUIET_LIMIT = 3600      # seconds a job may say nothing before it counts as hung and is stopped

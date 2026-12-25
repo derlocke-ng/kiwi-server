@@ -24,6 +24,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import zlib
 
 from . import charge as chargemod, config, controlsync, selfupdate, shape as shapemod, spare, store as storemod, util
 from .util import KiwiError
@@ -174,15 +175,36 @@ def unsent(fleet_dir):
 
 # ---- over SSH, run by the command line (control charge NETWORK hand|undo|finish) ------------------
 def hand(host, tgt, out, force, run):
-    """The control node's machine `host` hands over: {state: handed, busy, failed or none, why}; its data into `out`."""
+    """The control node's machine `host` hands over: {state: handed, busy, failed, none or broken, why}; its data into `out`.
+    broken: it said it stopped, and its data did not come whole (the connection broke): nothing is taken from it. A KiwiError
+    when it said nothing at all."""
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "back": BACK, "force": 1 if force else 0,
              "files": " ".join(controlsync.ON_NODE + spare.KNOWN), "stays": "|".join(n.replace(".", "[.]") for n in spare.STAYS)}
-    said = run(tgt, HAND % names, None, timeout=240)
+    heard = []
+
+    def runner(argv, **k):          # (what came before the connection broke)
+        try:
+            r = subprocess.run(argv, **k)
+        except subprocess.TimeoutExpired as e:
+            heard.append(e.output or b"")
+            raise
+        heard.append(r.stdout or b"")
+        return r
+    broken = {"state": "broken", "why": "%s stopped, and the connection broke while it sent its network data" % host.name}
+    try:
+        said = run(tgt, HAND % names, None, timeout=240, runner=runner)
+    except KiwiError:
+        if heard and heard[0].startswith(b"handed\n"):
+            return broken
+        raise
     line, _nl, data = said.partition(b"\n")
     state, _s, why = line.decode(errors="replace").partition(" ")
     if state != "handed":
         return {"state": state if state in ("busy", "failed", "none") else "failed", "why": why}
-    unpack(data, out)
+    try:
+        unpack(data, out)
+    except (tarfile.TarError, EOFError, zlib.error):
+        return broken
     return {"state": "handed", "why": ""}
 
 
@@ -260,6 +282,8 @@ class Taker:
             self.step = "Asking %s" % (got["control"] or "the control node")
             said = self._cli(net, "hand", "--dir", os.path.join(tmp, "out"), *(["--force"] if anyway else []))
             handed = said.get("state") == "handed"
+            if said.get("state") == "broken":           # (also with anyway: what it had is not here, it starts again)
+                raise KiwiError("%s: nothing was taken over, it starts again; take over again" % said.get("why"))
             if said.get("state") in ("busy", "failed") and not anyway:
                 self.busy = said["state"]
                 raise KiwiError("%s answers and does not hand over: %s" % (said.get("old") or "the control node", said.get("why") or "?"))
@@ -318,6 +342,7 @@ class Taker:
         c._identity = key           # (that process takes a controller's push, and this machine's own encrypted disk opens the store)
         c._arm_disk()
         c.audit("admin", "this spare control node took over")
+        c.say_cut_before()
 
     def _cli(self, net, what, *more):
         r = subprocess.run(self.kiwi + ["control", "charge", os.path.join(net, "fleet.yaml"), what] + list(more) + ["--porcelain"], capture_output=True, text=True,

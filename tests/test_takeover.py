@@ -1256,7 +1256,7 @@ class TestTheDrill(unittest.TestCase):
             note = ":: the control node answers at 10.8.0.40: its name does not lead there"
             return (0, [json.dumps(state), note]) if args[1] == "spare" else (1 if lost else 0, [])
 
-        def takes(_self):
+        def takes(_self, force=False):
             test.taken.append(1)
             return take(len(test.taken))
 
@@ -1268,6 +1268,8 @@ class TestTheDrill(unittest.TestCase):
                       {n: self.machine(n) for n in ("papaya", "quince")})
         d.ask = lambda n: self.says.get(n)
         d.refuses = lambda n: refuses and self.says[n]["role"] == charge.SPARE
+        # (what the network has and who logs in are read from a real network, in the lab: here the same before and after)
+        d.data, d.logins = lambda: {("secrets", "x"): "1"}, lambda: None
         with mock.patch.object(mod, "kiwi", kiwi), mock.patch.object(mod, "say"), mock.patch.object(mod.Drill, "take", takes), \
                 mock.patch.object(mod.controlsync, "api_for", lambda folder: (mock.Mock(call=lambda *a, **k: opens(None, *a, **k)), "KEY")), \
                 mock.patch.object(mod.socket, "getaddrinfo"), mock.patch.object(mod.charge, "ask", lambda urls, at, ca, **k: self.says["quince"]), \
@@ -1282,7 +1284,7 @@ class TestTheDrill(unittest.TestCase):
         self.assertEqual(self.drill(lambda n: self.over() or self.ends()), 0)
         self.assertIn(("control", "run", "/x/fleet.yaml", "apply", "quince", "papaya", "gate"), self.done)
         self.setUp()
-        self.assertEqual(self.drill(lambda n: self.over() or self.ends(), lost=True), 2)
+        self.assertEqual(self.drill(lambda n: self.over() or self.ends(), lost=True), 1)      # (the pull is in data(), the lab's)
         self.setUp()
         self.assertEqual(self.drill(lambda n: self.over() or self.ends(), refuses=False), 1)
         self.setUp()

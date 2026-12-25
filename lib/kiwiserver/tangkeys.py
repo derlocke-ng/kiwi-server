@@ -26,22 +26,24 @@ ADVS = "secrets/tang_adv.json"          # {"SERVER/TANG SERVER": {NAME: advertis
 ALONE = 90                              # seconds without a word of the control node after a start: then it goes by its list
 FRESH = 24 * 60                         # minutes: ...if the control node confirmed that so lately
 PATH = "/usr/local/sbin/kiwi-tang-keys"
-HEARD = "/run/kiwi-server/tang-heard"   # the control node confirmed this machine's lists (machineagent.py, tang_take)
+CONF = "/etc/kiwi-server/tang-keys.conf"   # its runtime and its Tang servers' containers (INSTALL)
+LISTS = "secrets/tang_lists.json"              # {"MACHINE/TANG SERVER": [number, [names]]}: the lists as the control node numbered them
 
-# in the Tang server's container (sh -s -- COMMAND NAME...). Never set -x: it handles private keys. The folder in memory is
+# in the Tang server's container (sh -s -- COMMAND ARG...). Never set -x: it handles private keys. The folder in memory is
 # written out everywhere: nothing here deletes by a name that could be empty
 SCRIPT = r'''set -eu
 umask 077; cd /db; own=$(stat -c %u:%g .)
 mkdir -p machines /dev/shm/kiwi; chown "$own" machines /dev/shm/kiwi 2>/dev/null || true
 cmd=$1; shift
 thp() { cat "machines/$1.thp" 2>/dev/null || true; }
-mine() { for x in "$1" "$1.old" "$1.now" "$1.now.old"; do [ ! -s "machines/$x.adv" ] || echo "$x"; done; }
+mine() { for x in "$1" "$1.old"; do [ ! -s "machines/$x.adv" ] || echo "$x"; done; }    # NAME or NAME.now, and the key before it
+every() { for x in "$1" "$1.old" "$1.now" "$1.now.old"; do [ ! -s "machines/$x.adv" ] || echo "$x"; done; }
 always() { grep -qsx "${1%.old}" /dev/shm/kiwi/may; }
 answers() { [ -e "/dev/shm/kiwi/$1.jwk" ]; }
 into() {        # it answers for this key
     cp "machines/$1.jwk" "/dev/shm/kiwi/$1.new"; chown "$own" "/dev/shm/kiwi/$1.new"; mv -f "/dev/shm/kiwi/$1.new" "/dev/shm/kiwi/$1.jwk"
 }
-out() { rm -f "/dev/shm/kiwi/$1.jwk"; }
+out() { rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min"; }
 make() {        # a key that has no advertisement yet was never given to anyone: made again
     [ ! -s "machines/$1.adv" ] || return 0
     sig=; for k in *.jwk; do case $(cat "$k") in *'"sign"'*) sig=$k; break ;; esac; done
@@ -56,14 +58,15 @@ make() {        # a key that has no advertisement yet was never given to anyone:
     chown "$own" "$m.jwk" "$m.thp" "$m.adv.new"; sync; mv -f "$m.adv.new" "$m.adv"; sync
 }
 forget() { out "$1"; t=$(thp "$1"); [ -z "$t" ] || rm -f "./.$t.jwk"; rm -f "machines/$1.adv" "machines/$1.jwk" "machines/$1.thp"; }
-fill() {        # the keys of the list in the memory, and no other but those open for some minutes
+fill() {        # the keys of the list in the memory; out only those that left the list and are not open for some minutes
     if [ -e /dev/shm/kiwi/may ]; then cp /dev/shm/kiwi/may /dev/shm/kiwi/was; fi
     cp machines/may /dev/shm/kiwi/may.new; mv -f /dev/shm/kiwi/may.new /dev/shm/kiwi/may
     for f in machines/*.adv; do
         [ -e "$f" ] || continue
         n=${f#machines/}; n=${n%.adv}
         case $n in *.now|*.now.old) continue ;; esac
-        if always "$n"; then into "$n"; elif grep -qsx "${n%.old}" /dev/shm/kiwi/was; then out "$n"; fi
+        if always "$n"; then into "$n"
+        elif grep -qsx "${n%.old}" /dev/shm/kiwi/was && [ ! -e "/dev/shm/kiwi/$n.min" ]; then out "$n"; fi
     done
     rm -f /dev/shm/kiwi/was
 }
@@ -73,75 +76,119 @@ keys)
         make "$n"; if always "$n"; then into "$n"; fi
         printf 'key %s %s %s\n' "$n" "$(thp "$n")" "$(tr -d '\n' < "machines/$n.adv")"
     done ;;
-may)
-    for n in "$@"; do echo "$n"; done > machines/may.new
-    chown "$own" machines/may.new; sync; mv -f machines/may.new machines/may; sync; fill ;;
-fill)   # every minute. "yes": the control node confirmed the list just now
-    if [ "$1" = yes ] && [ -e machines/may ]; then touch machines/may; fi
+may)    # NUMBER NAME...: the control node's list of whom it may always answer for. Never one with a lower number than it has
+    n=${1:-}; case $n in ""|*[!0-9]*) echo "a list without its number" >&2; exit 2 ;; esac; shift
+    had=$(cat machines/may.n 2>/dev/null || true); [ -n "$had" ] || had=0
+    if [ "$n" -lt "$had" ]; then echo "an older list ($n): it keeps $had"; exit 3; fi
+    for x in "$@"; do printf '%s\n' "$x"; done > machines/may.new
+    if [ "$n" = "$had" ] && [ -e machines/may ] && cmp -s machines/may.new machines/may; then rm -f machines/may.new; touch machines/may
+    else
+        echo "$n" > machines/may.n.new; chown "$own" machines/may.new machines/may.n.new; sync
+        mv -f machines/may.new machines/may; mv -f machines/may.n.new machines/may.n; sync
+    fi
+    fill ;;
+fill)   # every minute: after a start the memory is empty. By its own list only when nobody gave it the newest one (HOST_SCRIPT
+        # takes the control node's answer and asks the other Tang hosts) for ALONE_S seconds, and only if that list was
+        # confirmed within a day
     if [ -e /dev/shm/kiwi/may ] || [ ! -e machines/may ]; then exit 0; fi
     up=$(cut -d. -f1 /proc/uptime); [ -e /dev/shm/kiwi/since ] || echo "$up" > /dev/shm/kiwi/since
-    if [ "$1" != yes ]; then
-        [ $((up - $(cat /dev/shm/kiwi/since))) -ge ALONE_S ] || exit 0
-        [ -n "$(find machines/may -mmin -FRESH_M)" ] || { echo "silent: the control node has not confirmed its list for a day"; exit 0; }
-    fi
-    fill; echo "answers for: $(tr '\n' ' ' < machines/may)" ;;
-open)
+    [ $((up - $(cat /dev/shm/kiwi/since))) -ge ALONE_S ] || { echo "silent: it waits for the newest list"; exit 0; }
+    [ -n "$(find machines/may -mmin -FRESH_M)" ] || { echo "silent: nobody confirmed its list for a day"; exit 0; }
+    fill; echo "by its own list: $(tr '\n' ' ' < machines/may)" ;;
+open)   # NAME... (NAME.now: its emergency key): it answers for them until `close`, whatever the list says meanwhile
     for n in "$@"; do for x in $(mine "$n"); do
-        if always "$x"; then echo "always $x"; else into "$x"; echo "open $x"; fi
+        : > "/dev/shm/kiwi/$x.min"; into "$x"; echo "open $x"
     done; done ;;
-close)
-    for n in "$@"; do for x in $(mine "$n"); do if ! always "$x"; then out "$x"; fi; done; done ;;
+close)  # NAME...: every key of theirs that the list does not keep
+    for n in "$@"; do for x in $(every "$n"); do
+        rm -f "/dev/shm/kiwi/$x.min"; if ! always "$x"; then out "$x"; fi
+    done; done ;;
 new)    # a new key; the one before answers as it did until `done`
     for n in "$@"; do
         [ ! -s "machines/$n.old.adv" ] || continue
         if [ -s "machines/$n.adv" ]; then
-            was=; if answers "$n"; then was=1; fi
+            was=; min=; if answers "$n"; then was=1; fi; if [ -e "/dev/shm/kiwi/$n.min" ]; then min=1; fi
             for e in jwk thp adv; do cp -p "machines/$n.$e" "machines/$n.old.$e"; done; sync
-            if [ -n "$was" ]; then into "$n.old"; fi
+            if [ -n "$was" ]; then into "$n.old"; fi; if [ -n "$min" ]; then : > "/dev/shm/kiwi/$n.old.min"; fi
             t=$(thp "$n"); ln -sfn "/dev/shm/kiwi/$n.old.jwk" ".$t.to"; mv -f ".$t.to" ".$t.jwk"; out "$n"
-            rm -f "machines/$n.adv"; make "$n"; if [ -n "$was" ]; then into "$n"; fi
+            rm -f "machines/$n.adv"; make "$n"; if [ -n "$was" ]; then into "$n"; fi; if [ -n "$min" ]; then : > "/dev/shm/kiwi/$n.min"; fi
         else make "$n"; if always "$n"; then into "$n"; fi; fi
     done; sync ;;
 done) for n in "$@"; do forget "$n.old"; done; sync ;;
 gone) for n in "$@"; do for x in "$n" "$n.old" "$n.now" "$n.now.old"; do forget "$x"; done; done; sync ;;
-said)   # for its machine's report: whom it answers for always, and whom now
+said)   # for its machine's report: whom it answers for always, whom now, and its list's number
     now=; for f in /dev/shm/kiwi/*.jwk; do if [ -e "$f" ]; then f=${f##*/}; now="$now${f%.jwk},"; fi; done
-    if [ -e /dev/shm/kiwi/may ]; then echo "always:$(tr '\n' ',' < /dev/shm/kiwi/may) now:$now"; else echo "silent now:$now"; fi ;;
+    n=$(cat machines/may.n 2>/dev/null || true)
+    if [ -e /dev/shm/kiwi/may ]; then echo "always:$(tr '\n' ',' < /dev/shm/kiwi/may) now:$now n:${n:-0}"; else echo "silent now:$now n:${n:-0}"; fi ;;
 *) echo "keys, may, fill, open, close, new, done, gone or said" >&2; exit 2 ;;
 esac
 '''.replace("ALONE_S", str(ALONE)).replace("FRESH_M", str(FRESH))
 
-# on the Tang server's machine: PATH RUNTIME CONTAINER MINUTES COMMAND NAME..., or PATH timer RUNTIME CONTAINER...
+# on the Tang server's machine, as root
 HOST_SCRIPT = r'''#!/bin/sh
-# kiwi-server: which machines this machine's Tang servers answer for (docs/design/unlock.md; tangkeys.py)
+# kiwi-server: which machines this machine's Tang servers answer for (docs/design/unlock.md; tangkeys.py). Never set -x.
+#   kiwi-tang-keys RUNTIME CONTAINER MINUTES COMMAND ARG...   the control node, over SSH
+#   kiwi-tang-keys timer                                      every minute: after a start the memory is empty
+#   kiwi-tang-keys take FILE                                  the lists in the control node's answer (the machine agent)
 set -eu
-keys() {    # RUNTIME CONTAINER COMMAND NAME...
+agent=${KIWI_AGENT_DIR:-/etc/kiwi-server/agent}
+keys() {    # RUNTIME CONTAINER COMMAND ARG...
     rt=$1 c=$2; shift 2
     "$rt" exec -i "$c" sh -s -- "$@" <<'KIWI_TANG_KEYS'
 KIWI_SCRIPT_HERE
 KIWI_TANG_KEYS
 }
-if [ "$1" = timer ]; then       # every minute: after a start of the machine or a container its memory is empty
-    run=$2; shift 2; heard=no; [ -z "$(find HEARD_FILE -mmin -3 2>/dev/null)" ] || heard=yes
-    for name in "$@"; do keys "$run" "$name" fill "$heard" 2>&1 | sed "s/^/$name: /" || true; done
-    exit 0
-fi
+mac() { openssl dgst -sha256 -hmac "$(cat "$agent/key")" -r 2>/dev/null | cut -d' ' -f1; }
+# FILE: the lines "tang MACHINE CONTAINER NUMBER NAMES SIGNATURE" for this machine's Tang servers (NAMES: a,b or -), signed by the
+# control node with this machine's key as it signs its pieces. SCRIPT's `may` refuses a lower number than it has
+take() {
+    me=$(sed -n 's/^NAME=//p' "$agent/conf" 2>/dev/null | tr -d "\"'" | head -n 1)
+    [ -n "$me" ] && [ -s "$agent/key" ] || { echo "no machine agent here" >&2; return 1; }
+    while read -r kind host c n names s rest; do
+        [ "$kind" = tang ] && [ "$host" = "$me" ] && [ -n "$s" ] && [ -z "$rest" ] || continue
+        case " $containers " in *" $c "*) ;; *) continue ;; esac
+        case $n in ""|*[!0-9]*) continue ;; esac
+        case $names in ""|*[!a-z0-9.,-]*) continue ;; esac
+        case ",$names," in *,-[!,]*|*,.*|*,,*) continue ;; esac
+        if [ "$(printf 'tang\n%s\n%s\n%s\n%s' "$host" "$c" "$n" "$names" | mac)" != "$s" ]; then
+            echo "$c: a list that the control node did not sign: left" >&2; continue
+        fi
+        [ "$names" != - ] || names=
+        # shellcheck disable=SC2046
+        keys "$run" "$c" may "$n" $(printf '%s' "$names" | tr , ' ') >/dev/null || true
+    done < "$1"
+}
+case ${1:-} in
+timer)
+    . CONF_FILE
+    for c in $containers; do keys "$run" "$c" fill 2>&1 | sed "s/^/$c: /" || true; done
+    exit 0 ;;
+take)
+    . CONF_FILE; take "$2"; exit 0 ;;
+esac
 run=$1 name=$2 min=$3 cmd=$4; shift 4
 keys "$run" "$name" "$cmd" "$@"
 [ "$min" != 0 ] || exit 0
-for n in "$@"; do       # each with a timer of its own here, so that its minutes end also when nobody is left to end them
-    u="kiwi-tang-$name-$n"; systemctl stop "$u.timer" 2>/dev/null || true
-    systemd-run --quiet --collect --on-active="${min}m" --unit="$u" SELF_PATH "$run" "$name" 0 close "$n"
+# each with a timer of its own here, so that its minutes end also when nobody is left to end them. Without one: closed again
+for n in $(for x in "$@"; do echo "${x%.now}"; done | sort -u); do
+    u="kiwi-tang-$name-$n"
+    systemctl stop "$u.timer" "$u.service" 2>/dev/null || true; systemctl reset-failed "$u.timer" "$u.service" 2>/dev/null || true
+    if ! systemd-run --quiet --collect --on-active="${min}m" --unit="$u" SELF_PATH "$run" "$name" 0 close "$n"; then
+        keys "$run" "$name" close "$n" >/dev/null 2>&1 || true
+        echo "$n: no timer to end its minutes here, so it is closed again" >&2; exit 1
+    fi
 done
-'''.replace("KIWI_SCRIPT_HERE", SCRIPT.rstrip("\n")).replace("HEARD_FILE", HEARD).replace("SELF_PATH", PATH)
+'''.replace("KIWI_SCRIPT_HERE", SCRIPT.rstrip("\n")).replace("SELF_PATH", PATH).replace("CONF_FILE", CONF)
 
 # stdin: HOST_SCRIPT. $1: the runtime, then its Tang servers' containers
 INSTALL = "set -eu\n" + unitsh.PRELUDE + r'''
-install -d /usr/local/sbin; kiwi_put SELF_PATH 0755
-printf '[Unit]\nDescription=kiwi-server: whom the Tang servers here answer for, after a start\n\n[Service]\nType=oneshot\nExecStart=%s\n' "SELF_PATH timer $*" | kiwi_unit kiwi-tang-keys.service
+install -d /usr/local/sbin /etc/kiwi-server; kiwi_put SELF_PATH 0755; wrote=$kiwi_wrote
+run=$1; shift
+printf 'run=%s\ncontainers="%s"\n' "$run" "$*" | kiwi_put CONF_FILE 0644
+printf '[Unit]\nDescription=kiwi-server: whom the Tang servers here answer for, after a start\n\n[Service]\nType=oneshot\nExecStart=SELF_PATH timer\n' | kiwi_unit kiwi-tang-keys.service
 printf '[Unit]\nDescription=kiwi-server: whom the Tang servers here answer for, looked at every minute\n\n[Timer]\nOnBootSec=20s\nOnUnitActiveSec=60s\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n' | kiwi_unit kiwi-tang-keys.timer
-wrote=$kiwi_wrote; kiwi_reload; kiwi_enable --now kiwi-tang-keys.timer; kiwi_timer kiwi-tang-keys.timer "$wrote"
-'''.replace("SELF_PATH", PATH)
+wrote=$wrote$kiwi_wrote; kiwi_reload; kiwi_enable --now kiwi-tang-keys.timer; kiwi_timer kiwi-tang-keys.timer "$wrote"
+'''.replace("SELF_PATH", PATH).replace("CONF_FILE", CONF)
 
 _LOCK, _HEARD, _TTL = threading.Lock(), {}, 120
 _NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.now)?\Z")
@@ -159,14 +206,15 @@ def install(server, tgt, run=remote.run):
         run(tgt, "set -- %s\n%s" % (" ".join(shlex.quote(a) for a in [_runtime(server)] + names), INSTALL), HOST_SCRIPT.encode())
 
 
-def ask(server, ring, command, names, minutes=0):
-    """SCRIPT's answer on one Tang server; KiwiError when it cannot be asked."""
+def ask(server, ring, command, names, minutes=0, number=None):
+    """SCRIPT's answer on one Tang server; KiwiError when it cannot be asked. `number`: the list's, for `may`."""
     from . import rings
     names = sorted(names)
     bad = [n for n in names if not _NAME.match(n)]
     if bad:
         raise KiwiError("%r is not a machine's name" % bad[0])
-    argv = [_runtime(server), rings.container(server, ring), str(int(minutes)), command] + names
+    argv = [_runtime(server), rings.container(server, ring), str(int(minutes)), command] + \
+        ([str(int(number))] if number is not None else []) + names
     # (the script of now, not the one that lies there from its last apply; that one ends the minutes)
     script = "[ -x %s ] || { echo 'its Tang servers are not set up yet: Apply' >&2; exit 1; }; exec sh -s -- %s" % (
         PATH, " ".join(shlex.quote(a) for a in argv))
@@ -175,8 +223,7 @@ def ask(server, ring, command, names, minutes=0):
 
 # ---- the advertisements -----------------------------------------------------------------------
 def _known(fleet):
-    from . import unlock
-    return unlock._json_at(fleet, ADVS)
+    return unlock_json(fleet, ADVS)
 
 
 def advs(fleet, server, ring, names):
@@ -288,24 +335,67 @@ def _each(work, call):
     return failed
 
 
-def settle(fleet, servers, only=None):
-    """Every Tang server answers always for whom it may now, and for nobody else. {(Tang server, its machine): why it was not
-    reached}: such a one keeps the old list, and is told when it is back (Control.tang_tick)."""
+# ---- the lists, numbered and signed -------------------------------------------------------------
+def numbered(fleet, server, ring, names, had=0):
+    """The number of this list for that Tang server: the same while the list stays, a higher one when it changes, and always
+    above `had`, the number that Tang server says it has (a control node restored from a backup counts on from there)."""
+    where, names = "%s/%s" % (server.name, ring), sorted(names)
+    with _LOCK:
+        known = unlock_json(fleet, LISTS)
+        n, was = (known.get(where) or [0, None])[:2]
+        n = int(n or 0)
+        if was == names and n >= had:
+            return n
+        n = max(n + 1, int(had) + 1, int(time.time() * 1000))
+        known[where] = [n, names]
+        util.write_text(fleet.resolve_path(LISTS), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
+        return n
+
+
+def unlock_json(fleet, rel):
+    from . import unlock
+    return unlock._json_at(fleet, rel)
+
+
+def signature(key_text, host, container, number, names):
+    """As HOST_SCRIPT's `take` checks it, with the machine's own key (machineagent.py signs its pieces so)."""
+    import hashlib
+    import hmac
+    text = "tang\n%s\n%s\n%d\n%s" % (host, container, int(number), ",".join(names) or "-")
+    return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def line(key_text, host, container, number, names):
+    """`tang MACHINE CONTAINER NUMBER NAMES SIGNATURE`, for the answer to that machine's report."""
+    names = sorted(names)
+    return "tang %s %s %d %s %s" % (host, container, int(number), ",".join(names) or "-",
+                                    signature(key_text, host, container, number, names))
+
+
+def settle(fleet, servers, only=None, had=None):
+    """Every Tang server answers always for whom it may now, and for nobody else, by a numbered list. `had`: {(Tang server, its
+    machine): the number it said}. {(Tang server, its machine): why it was not reached}: such a one keeps the old list, and
+    takes the new one from the answer to its next report."""
     from . import rings
-    return _each(servers_of(servers, only), lambda r, s: ask(s, r, "may", allowed(fleet, r, r in rings.stopped(s))))
+
+    def call(r, s):
+        names = allowed(fleet, r, r in rings.stopped(s))
+        ask(s, r, "may", names, number=numbered(fleet, s, r, names, (had or {}).get((r, s.name), 0)))
+    return _each(servers_of(servers, only), call)
 
 
 def _theirs(fleet, servers, names):
     return [(r, s, sorted(set(names) & set(bound(fleet, r)))) for r, s in servers_of(servers) if set(names) & set(bound(fleet, r))]
 
 
-def let(fleet, servers, names, minutes):
+def let(fleet, servers, names, minutes, person=True):
     """These machines are answered for some minutes, by every Tang server of theirs that can be reached now:
-    {name: [the machines whose Tang servers answer for it]}."""
+    {name: [the machines whose Tang servers answer for it]}. `person`: Unlock disk or "Unlock it too", which opens the emergency
+    key as well (where more than one Tang server is required, one is then enough); a planned restart needs them all."""
     done = {n: set() for n in names}
 
     def call(r, s, who):
-        ask(s, r, "open", who, max(1, min(int(minutes), 1440)))
+        ask(s, r, "open", who + (["%s.now" % n for n in who] if person else []), max(1, min(int(minutes), 1440)))
         for n in who:
             done[n].add(s.name)
     _each(_theirs(fleet, servers, names), call)

@@ -2593,12 +2593,17 @@ ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it powers off. No L
 ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
 ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies…"
 ERASE_DONE = "Its disks are erased already. Remove takes it out of the network."
+ERASE_PART = "Its disks are erased. Its server snapshots at the provider can still hold them: erase it again."
 ERASE_LOST = "The data below is only on this machine now. Back it up first, or give it up."
 
 
-def lost_label(what):
-    """What is only on a machine (wipe.only_here), as its row: an app by its name, else in words."""
-    return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else "Network backup" if what == "network-backup" else "Data disk" if what.startswith("disk-") else what
+def lost_label(what, q=None):
+    """What is only on a machine (wipe.only_here), as its row: an app by its name, else in words. `q`: the question it is in, for the
+    machine's name and its server's at the provider."""
+    if what == "server" and q:
+        return "%s (%s)" % (q["host"], q["server"]) if q.get("server") else q["host"]
+    words = {"network-backup": "Network backup", "backups-before-move": "Backups from before the move", "server": "Server"}
+    return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else words.get(what) or ("Data disk" if what.startswith("disk-") else what)
 
 
 def disk_rows(q):
@@ -2606,7 +2611,7 @@ def disk_rows(q):
     command line."""
     words = {"system": "System: its LUKS keys go, nothing opens it", "data": "Data disk: its LUKS keys go, nothing opens it",
              "other": "LUKS, not set up by Kiwi: stays as it is", "plain": "Not encrypted: stays readable",
-             "missing": "Not attached: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
+             "missing": "Not attached: stays as it is", "twice": "Two disks have its LUKS id: both stay as they are", "boot": "Boot partition: stays readable, no data on it"}
     out = []
     for d in q["disks"]:
         sub = ("Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
@@ -2617,7 +2622,7 @@ def disk_rows(q):
 
 def erase_fields(q):
     """Remove and erase's fields, on the page and in Kiwi Server: what is lost for good, each ticked, and its name typed."""
-    return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"]), "hint": x["why"], "value": "",
+    return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"], q), "hint": x["why"], "value": "",
              "required": True} for x in q["lost"]] + [{"name": "typed", "label": "Type %s" % q["host"], "required": True, "pattern": re.escape(q["host"])}]
 
 
@@ -2637,6 +2642,8 @@ def remove_place(q):
         parts += [{"kind": "note", "text": t, "links": []} for t in ["Cannot be erased: %s." % q["can"]] + q["instead"]]
     if q["erased"]:
         parts.append({"kind": "note", "text": ERASE_DONE, "links": []})
+    if q.get("part") and not q["can"]:
+        parts.append({"kind": "note", "text": ERASE_PART, "links": []})
     if q["disks"]:
         parts.append(group("Disks", [row(a, b) for a, b in disk_rows(q)]))
     if q["others"]:
@@ -2649,9 +2656,10 @@ def remove_place(q):
     if not q["can"] and not q["erased"]:
         if q["lost"]:
             parts.append({"kind": "note", "text": ERASE_LOST, "links": []})
-        parts.append({"kind": "form", "title": "Remove and erase", "do": "remove-erase:" + name, "key": "erase", "complete": True,
+        do = "remove-erase:%s:%s" % (name, q["seen"])       # (what is shown here goes along with the typed name: wipe.shown_as)
+        parts.append({"kind": "form", "title": "Remove and erase", "do": do, "key": "erase", "complete": True,
                       "info": ERASE_RENTED_INFO if q["rented"] else ERASE_INFO, "fields": erase_fields(q),
-                      "submit": button("Remove and erase", "remove-erase:" + name, "destructive")})
+                      "submit": button("Remove and erase", do, "destructive")})
     return place
 
 

@@ -1859,9 +1859,12 @@ def cmd_remove(args):
     if not others:
         raise KiwiError("%s is the last machine of this network. A network without machines is its folder: delete %s "
                         "when you do not want it any more" % (name, shown_path(fleet.dir)))
-    if is_master(h) and not any(is_master(x) for x in others):
+    # (a standby master is none in use: it has the same keys and takes over from this one, and it stands in its block of the file)
+    if is_master(h) and not h.standby_of and not any(is_master(x) and not x.standby_of for x in others):
+        waits = [x.name for x in others if x.standby_of == name]
         raise KiwiError("%s is the master of %d other machine(s): they would lose their network. Remove them first, or "
-                        "set up another master" % (name, len(others)))
+                        "set up another master%s" % (name, len(others), ": its standby master %s can become a second master in use, or its main one"
+                                                     % waits[0] if waits else ""))
     erase, lose = getattr(args, "erase", None), []
     if erase is not None:
         if wipe.never(h) and not getattr(args, "dry_run", False):
@@ -1875,7 +1878,9 @@ def cmd_remove(args):
         say_erase_question(q)
         if q["can"] and not getattr(args, "dry_run", False):
             raise KiwiError(wipe.refusal(q))
-        lost = q["lost"]
+        lost, seen = q["lost"], getattr(args, "seen", None) or q["seen"]
+        if not getattr(args, "dry_run", False):
+            wipe.same_as_shown(name, seen, q["seen"])
     if getattr(args, "dry_run", False):
         if erase is not None and q["can"]:
             util.say(wipe.refusal(q))
@@ -1903,17 +1908,19 @@ def cmd_remove(args):
     # node's data as the truth, step 2: a change goes to the node, not into a copy that is pushed later). --master,
     # --ssh and --api are this computer's ways to the master: then here, as before
     if not (args.master or args.ssh or args.api) and (
-            forward_to_control(fleet, "remove-erase", [name], ",".join(lose), name) if erase is not None else forward_to_control(fleet, "remove", [name], "")):
+            forward_to_control(fleet, "remove-erase", [name], ",".join(lose + ["seen-" + seen]), name) if erase is not None else forward_to_control(fleet, "remove", [name], "")):
         files_here()
         return 0
     # first, while it can still be reached: cut off after this, the same command goes on with the rest
     was = wipe.record(fleet_state(fleet), name)
-    rest = wipe.run(fleet, ms, h) if erase is not None else []
+    rest = wipe.run(fleet, ms, h, asked=seen) if erase is not None else []
     erased = erase is not None or (was.get("step") == wipe.ERASED and not remote.answering(h))
-    if erased and erase is None:
-        rest = list(was.get("rest") or [])
+    part = erase is None and was.get("step") == wipe.PART and not remote.answering(h)       # (its server at the provider was not)
+    if (erased or part) and erase is None:
+        rest = list(was.get("rest") or []) + ([wipe.PART_STAYS] if part else [])
     # who still counts on it: said, not changed (their settings are the owner's)
-    for x in others:
+    # (a standby master has its master's host name: what is kept under that is the master's, and stays)
+    for x in others if not h.standby_of else []:
         raw = x.role_settings_raw
         if h.hostname in ((raw.get("backup-server") or {}).get("clients") or []):
             util.warn("%s still lists %s as a backup client (backup-server.clients)" % (x.name, h.hostname))
@@ -1959,7 +1966,7 @@ def cmd_remove(args):
                       if master is None or wgplain.plain(master) else "do it on the admin page of the master's VPN server (wg.<master>), or run this "
                                                     "again when the master answers"))
     # what this computer keeps of it
-    for rel in ("secrets/%s.conf" % h.hostname, "secrets/ram/%s" % name, "secrets/join/%s.conf" % h.hostname):
+    for rel in ("secrets/ram/%s" % name,) + (("secrets/%s.conf" % h.hostname, "secrets/join/%s.conf" % h.hostname) if not h.standby_of else ()):
         p = fleet.resolve_path(rel)
         if os.path.isdir(p):
             shutil.rmtree(p)
@@ -1967,8 +1974,8 @@ def cmd_remove(args):
             os.remove(p)
     known = fleet.resolve_path("secrets/known_hosts")
     if os.path.isfile(known):
-        port = remote.ssh_port(h)
-        for a in remote.addresses(h):
+        port, stay = remote.ssh_port(h), {a for x in others for a in remote.addresses(x)}
+        for a in [a for a in remote.addresses(h) if a not in stay]:
             for n in (a, "[%s]:%d" % (a, port)):
                 subprocess.run(["ssh-keygen", "-q", "-R", n, "-f", known], capture_output=True)
         if os.path.isfile(known + ".old"):
@@ -1979,7 +1986,7 @@ def cmd_remove(args):
     # may still run with them (it is not wiped here), so they stay in the store under removed/
     from . import rotate
     day = time.strftime("%Y-%m-%d")
-    mine = rotate.set_aside(fleet, ms, h)
+    mine = rotate.set_aside(fleet, ms, h) if not h.standby_of else 0
     if mine:
         util.say("%d kept secret(s) of %s set aside in the secret store (secrets/pins.json, removed/%s/…): a machine added "
                  "later under its name does not get them" % (mine, name, day))
@@ -1989,7 +1996,8 @@ def cmd_remove(args):
         util.say("its LUKS passwords set aside in the secret store (secrets/luks/removed/%s/: %s): the disk still unlocks with "
                  "them until it is wiped" % (day, ", ".join(moved)))
     # its report key with it: the machine removed may still run, and a new one of its name gets another (17 Dec 2026)
-    fleet.name_is_free("machine", h.hostname)
+    if not h.standby_of:
+        fleet.name_is_free("machine", h.hostname)
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     setupmod.remove_host(fleet.path, name)
     # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
@@ -2024,6 +2032,8 @@ def cmd_remove(args):
         util.warn("%s: %s" % (name, x))
     if erased:
         util.say("%s is erased and out of %s" % (name, shown_path(fleet.path)))
+    elif part:
+        util.say("%s is out of %s. Delete or reinstall its server at its hosting provider" % (name, shown_path(fleet.path)))
     else:
         util.say("%s is out of %s. The machine itself still has what it had: wipe it, or power it off" % (name, shown_path(fleet.path)))
     if is_master(h):            # (they take its key, and the other master its link, until they have their new files)
@@ -13233,6 +13243,7 @@ def build_parser():
                    help="erase it first: its disks lose their LUKS keys (rented: formatted at its provider), and it powers off. NAME: "
                         "its name again")
     s.add_argument("--lose", metavar="A,B", help="with --erase: the data that is only on this machine and may go, as it is named")
+    s.add_argument("--seen", metavar="MARK", help=argparse.SUPPRESS)      # what the page or the app showed when the name was typed (wipe.shown_as)
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--master", help="which master, when the network has more than one")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")

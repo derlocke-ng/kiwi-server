@@ -595,12 +595,12 @@ def url(client, ring, server, port):
         return str(via[ring])
     mine, theirs = _lan(client), _lan(server)
     if mine and theirs and theirs.ip in mine.network and _site(client) == _site(server):
-        return "http://%s:%d" % (theirs.ip, port)
+        return "http://%s:%d" % (util.bracketed(theirs.ip), port)
     mods = getattr(server, "modules", None) or []
     if "vpn-server" in mods and "tang" in mods:      # a ring on the master (away): its public address, gated
         public = (server.module_settings.get("vpn-server") or {}).get("wg_host")
         if public:
-            return "http://%s:%d" % (public, port)
+            return "http://%s:%d" % (util.bracketed(public), port)
     raise KiwiError("%s cannot reach the Tang server on %s at boot: they are not on one LAN with static IP addresses at one "
                     "site, and the network has no master for a Tang port forward (unlock.via says where else to find it)"
                     % (client.name, server.name))
@@ -1131,13 +1131,13 @@ def _boot_key_of(host):
 
 
 def kit(fleet, controller):
-    """{made, sum, machines: [{name, addresses, port, host_key, password, ready, dropbear, pq, boot}]} for one
-    controller: the machines whose boot system takes the LUKS password over SSH. `addresses`, `port`: its boot system on
+    """{made, sum, machines: [{name, addresses, port, host_key, password, ready, dropbear, pq, boot}], allow} for one
+    controller. `allow`: the masters' login for Allow once (bootallow.kit), null when it may not use it. The machines: the machines whose boot system takes the LUKS password over SSH. `addresses`, `port`: its boot system on
     its own LAN, which needs no master and no VPN. `boot`: {name, address, port}, where the same boot system, with the
     same host key, answers through a master on the VPN while it waits (bootrelay.boot: its NAME-boot); null for a
     machine no master carries a tunnel for. `ready`: that controller's SSH key is in the machine's boot system. `sum`
     changes when anything in it does (not the time)."""
-    from . import bootrelay
+    from . import bootallow, bootrelay
     mine = controller_keys(fleet).get(controller) or ""
     installed = _json_at(fleet, CONTROLLER_KEYS_IN)
     versions = _json_at(fleet, BOOT_DROPBEAR)
@@ -1157,8 +1157,9 @@ def kit(fleet, controller):
                          # from outside its LAN: its boot name, through a master, on the VPN, with the same host key
                          "boot": bootrelay.boot(h)})
     machines.sort(key=lambda m: m["name"])
-    total = hashlib.sha256(json.dumps([machines, mine], sort_keys=True).encode()).hexdigest()[:32]
-    return {"made": int(time.time()), "sum": total, "machines": machines}
+    allow = bootallow.kit(fleet, controller)
+    total = hashlib.sha256(json.dumps([machines, mine, allow], sort_keys=True).encode()).hexdigest()[:32]
+    return {"made": int(time.time()), "sum": total, "machines": machines, "allow": allow}
 
 
 def dropbear_conf(host):
@@ -1558,7 +1559,7 @@ def _forward(host, servers, ring=None):
     ring_at = next((a for a in remote.addresses(server) if remote._answers(a, port)), None)
     if not ring_at:
         raise KiwiError("the Tang server %s on %s does not answer from this controller" % (name, server.name))
-    return name, "127.0.0.1:%d:%s:%d" % (inside, ring_at, port)
+    return name, "127.0.0.1:%d:%s:%d" % (inside, util.bracketed(ring_at), port)
 
 
 class NotKnown(KiwiError):

@@ -84,6 +84,7 @@ class TestOffEveryMaster(RemoveBase):
             self.assertIn(host, self.on[m])
         rc, said = self.remove()
         self.assertEqual(rc, 0, said)
+        self.assertNotIn("vpn_off", cli.fleet_state(self.load()))   # (nothing waits)
         for m in ("crumble", "crumble-b"):
             self.assertFalse(self.peers(f, m, host), m)             # its own record
             self.assertNotIn("# %s (" % host, self.on[m])           # and what it runs with
@@ -101,6 +102,17 @@ class TestOffEveryMaster(RemoveBase):
         self.assertNotIn("# %s (" % host, self.on["crumble"])
         # what its next update carries, and any push: the network's data is without it
         self.assertNotIn(f.hosts["papaya"].hostname, util.read_text(wgplain.conf_path(f, "crumble-b")))
+        # wg-easy's file beside the conf comes with no apply (25 Dec 2026, the lab: the key was still in it): noted, and brought after the next one
+        self.assertEqual(list(cli.fleet_state(self.load())["vpn_off"]), ["crumble-b"])
+        f = self.load()
+        master = cli._master_of(f, self.roles, self.ms, "crumble-b")
+        cli.vpn_off_waiting(f, master, "crumble-b")
+        self.assertIn("crumble-b", cli.fleet_state(f)["vpn_off"])           # (silent still: it stays noted)
+        self.silent, before = set(), dict(self.on)
+        cli.vpn_off_waiting(f, master, "crumble-b")
+        self.assertNotIn("# %s (" % host, self.on["crumble-b"])
+        self.assertIn("# %s (" % host, before["crumble-b"])
+        self.assertNotIn("vpn_off", cli.fleet_state(f))
 
     def test_cut_off_after_the_record_the_same_command_still_brings_it_to_the_masters(self):
         f = self.network()

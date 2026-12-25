@@ -334,9 +334,9 @@ The one way such an app starts with an older replica: a person says so, and know
 ### A big database: the pause at every copy (backlog 245, 25 December 2026)
 
 A replica of a database is of one moment only when the app is paused while it is taken (`partstandby.SEND`, `frozen`). Measured in a lab
-VM on sh3 (2 CPUs of a Ryzen 7 PRO 5750G, Debian 13), `tests/drills/standby-database.py`: PostgreSQL 17 with 5.9 GB on disk, pgbench at
+VM (2 CPUs of a Ryzen 7 PRO 5750G, Debian 13), `tests/drills/standby-database.py`: PostgreSQL 17 with 5.9 GB on disk, pgbench at
 150 transactions a second all the time, a line of 400 Mbit/s to the warm standby, both folders on one disk (for XFS and btrfs a
-file on the VM's disk; sh3 was shared, its load between 2 and 12). Every replica was started and found whole (all that was
+file on the VM's disk; its host was shared, its load between 2 and 12). Every replica was started and found whole (all that was
 committed before the pause, pgbench's sums, pg_amcheck, the checksums). "Pieces": the extents of the database's files over 1 MB.
 
 | | first copy | the copies after it, a minute apart | the last copy, after the power cuts below |

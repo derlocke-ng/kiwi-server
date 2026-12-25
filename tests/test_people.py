@@ -649,7 +649,7 @@ class TestPeople(unittest.TestCase):
         anna, ben = parts["Accounts"]["rows"]
         self.assertEqual((anna["buttons"][0]["do"], anna["pills"][0][0]), ("account-enable:anna", "disabled"))
         ask = next(m for m in ben["menu"] if m["do"] == "account-disable:ben")["ask"][1]
-        self.assertIn("shared in Nextcloud stops for colleagues", ask)
+        self.assertIn("Their public links close, and what they shared in Nextcloud stops for colleagues", ask)
         self.assertNotIn("App access", {p.get("title") for p in ui.accounts(dict(v, access={"waiting": [], "open": [], "again": []}))["parts"]})
 
     def test_the_page_warns_of_the_last_admin_and_names_what_is_unclear(self):

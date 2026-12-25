@@ -1842,6 +1842,41 @@ def say_erase_question(q):
         util.warn("only on %s: %s (%s)" % (q["host"], x["what"], x["why"]))
 
 
+def file_without(fleet, name, unlocks):
+    """The fleet file as it is without this machine, checked: nothing of the network changes before this stands. What clearly goes with it
+    goes along: its Tang servers out of the others' unlocking (`unlocks`, rings.without), and its line in backup.hosts."""
+    import yaml
+    path = fleet.path
+    waits = [x.name for x in fleet.standbys(name)]
+    if waits:                   # (its block has the standby's in it)
+        raise KiwiError("%s has a standby master, %s, which would go with it. Remove %s first" % (name, waits[0], waits[0]))
+    text = setupmod.without_host(util.read_text(path), path, name)
+    for other, block in sorted(unlocks.items()):
+        where = ("hosts", other, "unlock")
+        new = fleettext.put(text, where, block) if block else fleettext.drop(text, where)
+        if new is None:
+            raise KiwiError("%s is one of the Tang servers of %s, and that could not be changed in %s as text: take it out of the unlock "
+                            "block of %s by hand first" % (name, other, path, other))
+        text = new
+    raw = yaml.safe_load(text) or {}
+    keeps = ((raw.get("defaults") or {}).get("backup") or {}).get("hosts")
+    if isinstance(keeps, list) and name in map(str, keeps):
+        rest, where = [x for x in keeps if str(x) != name], ("defaults", "backup", "hosts")
+        new = fleettext.put(text, where, rest) if rest else fleettext.drop(text, where)
+        if new is None:
+            raise KiwiError("%s is named in backup.hosts, and that could not be changed in %s as text: take it out there first" % (name, path))
+        text = new
+    try:
+        data = yaml.safe_load(text)
+        fedmod.inject(fleet.dir, data)          # (as Fleet.load reads the file)
+        bad = [e for e in config.Fleet(path, data).errors if e not in fleet.errors]
+    except KiwiError as e:
+        bad = [str(e)]
+    if bad:
+        raise KiwiError("Without %s the network's settings would not be valid: %s. Change that first" % (name, bad[0].rstrip(".")))
+    return text
+
+
 def cmd_remove(args):
     """A machine leaves the network for good: its place on the VPN, its keys here, its block
     in the fleet file. The machine itself is not touched: wipe it, or switch it off. With --erase
@@ -1865,6 +1900,13 @@ def cmd_remove(args):
         raise KiwiError("%s is the master of %d other machine(s): they would lose their network. Remove them first, or "
                         "set up another master%s" % (name, len(others), ": its standby master %s can become a second master in use, or its main one"
                                                      % waits[0] if waits else ""))
+    # what is refused is refused here, before a disk, a key or a secret of it changes
+    from . import rings as ringsmod
+    try:            # its Tang servers go with it: out of the other machines' unlocking too
+        unlocks, words = ringsmod.without(fleet, h, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+    except KiwiError as e:
+        unlocks, words = {}, ["whether it unlocked other machines could not be worked out: %s" % e]
+    file_without(fleet, name, unlocks)
     erase, lose = getattr(args, "erase", None), []
     if erase is not None:
         if wipe.never(h) and not getattr(args, "dry_run", False):
@@ -1912,7 +1954,7 @@ def cmd_remove(args):
         files_here()
         return 0
     # first, while it can still be reached: cut off after this, the same command goes on with the rest
-    was = wipe.record(fleet_state(fleet), name)
+    was = wipe.record(fleet_state(fleet), h)
     rest = wipe.run(fleet, ms, h, asked=seen) if erase is not None else []
     erased = erase is not None or (was.get("step") == wipe.ERASED and not remote.answering(h))
     part = erase is None and was.get("step") == wipe.PART and not remote.answering(h)       # (its server at the provider was not)
@@ -1926,47 +1968,12 @@ def cmd_remove(args):
             util.warn("%s still lists %s as a backup client (backup-server.clients)" % (x.name, h.hostname))
         if any(h.hostname in str(u) for u in (raw.get("backup") or {}).get("servers") or []):
             util.warn("%s still sends its backups to %s (backup.servers): its backups are on one backup server less from now on" % (x.name, name))
-    from . import rings as ringsmod
-    try:            # its Tang servers go with it: out of the other machines' unlocking too
-        unlocks, words = ringsmod.without(fleet, h, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
-    except KiwiError as e:
-        unlocks, words = {}, ["whether it unlocked other machines could not be worked out: %s" % e]
     for x in words:
         util.warn(x)
-    # its place on the VPN
     if not is_master(h):
-        master = None
-        try:
-            master = _master_of(fleet, roles, ms, args.master)
-            vs = master.module_settings.get("vpn-server") or {}
-
-            def drop(url):
-                api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, vs["wg_password"]).login()
-                c = api.client(h.hostname)
-                if c is not None:
-                    api.delete(c["id"])
-                j = api.client(joinmod.peer_name(h))        # a one-time join peer still there (install.over_vpn)
-                if j is not None:
-                    api.delete(j["id"])
-                return c is not None or j is not None
-            if args.api or wgplain.plain(master):
-                was = drop(args.api)
-            else:
-                with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
-                    was = drop(url)
-            if was:
-                util.say("%s is off the VPN: its WireGuard key no longer works" % name)
-                if not args.api or wgplain.plain(master):
-                    try:
-                        keep_identity(fleet, master, args.ssh)
-                    except KiwiError as e:
-                        util.warn("%s: the network's record of its WireGuard state was not refreshed: %s" % (master.name, e))
-        except KiwiError as e:
-            util.warn("it could not be taken off the VPN (%s): %s" % (str(e).splitlines()[0], "run this again when the master answers"
-                      if master is None or wgplain.plain(master) else "do it on the admin page of the master's VPN server (wg.<master>), or run this "
-                                                    "again when the master answers"))
+        off_every_vpn(fleet, roles, ms, h, args)
     # what this computer keeps of it
-    for rel in ("secrets/ram/%s" % name,) + (("secrets/%s.conf" % h.hostname, "secrets/join/%s.conf" % h.hostname) if not h.standby_of else ()):
+    for rel in ("secrets/ram/%s" % name,) + (tuple(vpn_confs(fleet, h)) if not h.standby_of else ()):
         p = fleet.resolve_path(rel)
         if os.path.isdir(p):
             shutil.rmtree(p)
@@ -1999,7 +2006,8 @@ def cmd_remove(args):
     if not h.standby_of:
         fleet.name_is_free("machine", h.hostname)
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
-    setupmod.remove_host(fleet.path, name)
+    kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
+    util.write_text(fleet.path, file_without(fleet, name, unlocks), 0o600)      # (as the file is now: another change since stays in it)
     # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
     # of that name counted as set up)
     def forget(state):
@@ -2015,12 +2023,9 @@ def cmd_remove(args):
     # its SSH host keys too: the next machine may get its VPN address or its name
     others = {a for o in fleet.hosts.values() if o.name != name for a in remote.addresses(o)}
     remote.forget([a for a in remote.addresses(h) if a not in others])
+    if name in kept:
+        util.say("%s is out of backup.hosts: the network backup goes to %s" % (name, ", ".join(x for x in kept if x != name) or "every machine that is set up"))
     if unlocks:
-        text = util.read_text(fleet.path)
-        for other, block in sorted(unlocks.items()):
-            where = ("hosts", other, "unlock")
-            text = (fleettext.put(text, where, block) if block else fleettext.drop(text, where)) or text
-        util.write_text(fleet.path, text, 0o600)
         left = sorted(n for n, b in unlocks.items() if (b or {}).get("rings"))
         if left:
             util.say("%s: no longer unlocked by %s; the Tang servers that are left unlock %s" % (
@@ -5858,6 +5863,7 @@ def cmd_apply(args):
                 if backupmod.carries_wireguard(h):
                     backupmod.keep_wireguard(h, tgt)
                     one_time_places(fleet, h, tgt)
+                    vpn_off_waiting(fleet, h, tgt)
                 wakemod.after_apply(h, tgt)     # its card's MAC for `wake`, and Wake-on-LAN on or off (network.wol)
                 if "tang" in (h.modules or []):
                     ringsmod.after_apply(h, tgt)    # its stopped rings stay stopped (tang.stopped, switched rings)
@@ -8016,7 +8022,7 @@ def cmd_status(args):
     remembered = fleet_state(fleet)
 
     def ask(h):
-        return wipe.shown(asked(h), wipe.record(remembered, h.name))
+        return wipe.shown(asked(h), wipe.record(remembered, h))
 
     def asked(h):
         got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
@@ -8372,6 +8378,116 @@ def keep_identity(fleet, master, ssh=None):
                       "the next apply of %s brings them" % (s.name, e, master.name))
 
 
+def vpn_confs(fleet, h):
+    """The files here with a WireGuard config of this machine: one for each master in use (conf_stem), and its one-time ones."""
+    stem = re.compile(r"%s(@[a-z0-9-]+)?\.conf" % re.escape(h.hostname))
+    return ["%s/%s" % (d, f) for d in ("secrets", "secrets/join") if os.path.isdir(fleet.resolve_path(d))
+            for f in sorted(os.listdir(fleet.resolve_path(d))) if stem.fullmatch(f)]
+
+
+def off_every_vpn(fleet, roles, ms, h, args):
+    """A machine off the VPN server of every master in use: out of each one's own record and out of what it runs with now, also when an
+    earlier try, cut off, took it out of the record alone. A master that is not reached drops it later: with plain WireGuard the network's
+    data is without it from here on, and the next update of that master carries it; with wg-easy it is noted for its next apply
+    (vpn_off_waiting)."""
+    names, every, late, gone = (h.hostname, joinmod.peer_name(h)), fleet.masters(), [], False
+    if args.master and args.master not in [m.name for m in every]:
+        util.warn("no master in use is called %s" % args.master)
+    main_ = args.master or (every[0].name if every else "")
+    had = bool(vpn_confs(fleet, h))
+    for m in every:
+        ssh, url = (args.ssh, args.api) if m.name == main_ else (None, None)
+        try:
+            m = _master_of(fleet, roles, ms, m.name)
+        except KiwiError as e:
+            util.warn(str(e))
+        try:
+            if wgplain.plain(m):
+                peers = wgplain.Peers(fleet, m)
+                there = [c for c in map(peers.client, names) if c is not None]
+                for c in there:
+                    peers.delete(c["id"])
+                if there or had:
+                    gone = True
+                    late += wgplain.push_all(fleet, m, ssh, off=h.hostname)
+                continue
+            note_vpn_off(fleet, m, names)
+            with contextlib.nullcontext(url) if url else remote.Tunnel(remote.reach(m, ssh), 51821) as at:
+                there = drop_wgeasy(m, at, lambda c: c.get("name") in names)
+            note_vpn_off(fleet, m, names, done=True)
+            gone = gone or there
+            if there and not url:
+                try:
+                    keep_identity(fleet, m, ssh)
+                except KiwiError as e:
+                    util.warn("%s: the network's record of its WireGuard state was not refreshed: %s" % (m.name, e))
+        except KiwiError as e:
+            late.append(m.name)
+            util.warn("%s does not answer: it accepts the WireGuard key of %s until its next apply, which takes it out (%s)"
+                      % (m.name, h.hostname, str(e).splitlines()[0]))
+    for b in mastersmod.changing(fleet):        # a second master in use until lately: it runs with its own keys and peers yet
+        if mastersmod.key_left(fleet, b.name, h.hostname):
+            if not cut_left(fleet, b, h.hostname):
+                late.append(b.name)
+                util.warn("%s does not answer: it accepts the WireGuard key of %s until its next apply" % (b.name, h.hostname))
+            mastersmod.drop_left(fleet, b.name, h.hostname)
+    if gone and not late:
+        util.say("%s is off the VPN: its WireGuard key no longer works" % h.name)
+    return late
+
+
+def drop_wgeasy(master, url, mine):
+    """The peers `mine` picks off a master's wg-easy, by its API: whether there was one."""
+    api = wgeasy.WgEasy(url, ((master.module_settings or {}).get("vpn-server") or {}).get("wg_password")).login()
+    there = [c for c in api.clients() if mine(c)]
+    for c in there:
+        api.delete(c["id"])
+    return bool(there)
+
+
+def note_vpn_off(fleet, master, names, done=False):
+    """state["vpn_off"]: {master with wg-easy: {name: its public key}}, the peers that are to go there and did not yet."""
+    try:
+        clients = (json.loads(util.read_text(wgplain.state_path(fleet, master.name))).get("clients") or {}).values()
+    except (OSError, ValueError):
+        clients = []
+    keys = {c.get("name"): str(c.get("publicKey") or "") for c in clients if isinstance(c, dict)}
+
+    def do(state):
+        waits = state.setdefault("vpn_off", {}).setdefault(master.name, {})
+        for n in names:
+            if done:
+                waits.pop(n, None)
+            elif keys.get(n):
+                waits[n] = keys[n]
+        for at, k in ((state["vpn_off"], master.name), (state, "vpn_off")):
+            if not at[k]:
+                del at[k]
+    change_state(fleet, do)
+
+
+def vpn_off_waiting(fleet, h, tgt):
+    """After the apply of a master with wg-easy: the machines that were removed while it did not answer, off it now, by their keys (a new
+    machine of the same name has another one)."""
+    waits = (fleet_state(fleet).get("vpn_off") or {}).get(h.name)
+    if not waits:
+        return
+    try:
+        if wgplain.plain(h):                # (it has plain WireGuard by now, with the peers of the copy from before)
+            peers = wgplain.Peers(fleet, h)
+            for c in [c for c in peers.clients() if c.get("publicKey") in waits.values()]:
+                peers.delete(c["id"])
+            wgplain.push_all(fleet, h)
+        else:
+            with remote.Tunnel(tgt, 51821) as url:
+                drop_wgeasy(h, url, lambda c: c.get("publicKey") in waits.values())
+            backupmod.keep_wireguard(h, tgt)
+        util.say("%s: %s off its VPN server now" % (h.name, ", ".join(sorted(waits))))
+        note_vpn_off(fleet, h, list(waits), done=True)
+    except KiwiError as e:
+        util.warn("%s: %s still on its VPN server, its next apply tries again (%s)" % (h.name, ", ".join(sorted(waits)), str(e).splitlines()[0]))
+
+
 def cmd_enroll(args):
     """A WireGuard client on the master's wg-easy, by API: a node (its config
     lands where the fleet file looks for it), a phone, a laptop, a router."""
@@ -8598,6 +8714,11 @@ def cmd_enroll(args):
             mastersmod.drop_left(fleet, b.name, name)
         dest = fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, master, name))
         had = os.path.isfile(dest)
+        if was or had:                  # (before its files here go: cut off in between, the same command goes on from there)
+            try:
+                keep_identity(fleet, master, args.ssh)
+            except KiwiError as e:
+                util.warn("%s: its WireGuard state in the network data was not refreshed: %s" % (master.name, e))
         if had:
             os.remove(dest)
         if os.path.isfile(pubfile):
@@ -8614,10 +8735,6 @@ def cmd_enroll(args):
                 backupmod.drop_end(master, remote.reach(master, args.ssh), client_name)
             except KiwiError as e:
                 util.warn("%s: its timer for %s stays; it ends a VPN key that is gone (%s)" % (master.name, name, e))
-        try:
-            keep_identity(fleet, master, args.ssh)
-        except KiwiError as e:
-            util.warn("%s: its WireGuard state in the network data was not refreshed: %s" % (master.name, e))
         util.say("%s is off the VPN: its WireGuard key no longer works" % name)
         return
     text = through(enroll)
@@ -9031,7 +9148,8 @@ def cmd_client(args):
         fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own
         store.Store.for_fleet(fleet.path).sync()
         util.write_text(path, text, 0o600)
-        if os.path.isfile(fleet.resolve_path("secrets/devices/%s.conf" % name)):   # its place on the VPN goes too
+        d = fleet.resolve_path("secrets/devices")
+        if any(re.fullmatch(re.escape(name) + r"(@[a-z0-9-]+)?\.conf", f) for f in (os.listdir(d) if os.path.isdir(d) else [])):     # its places on the VPN too
             rc = main(["enroll", args.fleet, name, "--remove"])
             if rc:
                 util.warn("%s is still on the VPN: kiwi-server device remove %s %s" % (name, typed_path(args.fleet), name),

@@ -1194,9 +1194,15 @@ control page's "Remove this machine" do the same.
 
 The command first names who still counts on the machine: a backup server that lists
 it, a machine that sends its backups to it, a disk it helps unlock. Those settings are
-yours to change. It refuses the last master in use while there are other machines, and the last
-machine of a network. A standby master does not count as a master in use: make it a second master
-first. Removing a standby master leaves its master as it is.
+yours to change. Its own line in `backup.hosts` goes with it, and its Tang servers go out of the
+`unlock` blocks of the others. It refuses the last master in use while there are other machines, and
+the last machine of a network. A standby master does not count as a master in use: make it a second
+master first. Removing a standby master leaves its master as it is; a master with a standby master of
+its own waits until that one is removed. The fleet file without the machine is made and checked
+before anything changes.
+
+It is taken off the VPN server of every master in use. For a master that does not answer the command
+says that the key is accepted there until the master's next update, which takes it out.
 
 ### Remove and erase
 
@@ -1211,30 +1217,32 @@ the name of the machine. `--erase lime` gives the name on the command line; `--y
 Kiwi Server it is "Remove and erase", under "Remove…" in the machine's menu. `--erase --dry-run` lists it and changes
 nothing.
 
-- **Every disk and what becomes of it.** The LUKS disks under `/` lose all their key slots, also under LVM, RAID or
-  btrfs, then the data disks from the machine's settings, each by the LUKS id that Kiwi wrote for it. Then the machine
-  powers off. Another LUKS disk is named and stays. A disk that is not encrypted is named and stays readable. When the
-  system disk is not encrypted, nothing is erased: the command says what is possible instead. When two disks have the LUKS id
-  of a data disk (one is a copy), the mounted one is erased; when none of them is mounted, both stay and are named.
+- **Every disk and what becomes of it.** The LUKS disks under `/` lose all their key slots, also under LVM, RAID or btrfs,
+  then the data disks from the machine's settings, each by the LUKS id that Kiwi wrote for it. Then the machine is told to
+  power off; until it is off, its open disks stay open, so look whether it is. Another LUKS disk is named and stays. A disk
+  that is not encrypted is named and stays readable. When the system disk is not encrypted, nothing is erased: the command
+  says what is possible instead. When two disks have the LUKS id of a data disk (one is a copy), the mounted one is erased;
+  when none of them is mounted, both stay and are named.
 - **What no other place has:** apps without a fresh copy on another machine, files on data disks and on other volumes of the
-  system's LUKS disk, the backups of other machines, backups that stayed when the backup server moved to another machine,
-  the network backup. Each place that is supposed to hold a copy is asked at that moment. One that does not answer counts
-  as none. Which apps a backup server has a copy of only the machine itself can list: when it does not answer, they count
-  as not backed up. A network backup counts when it is whole and not older than 14 days. Without a terminal, name what may
-  go: `--lose cloud,photos`.
-- **Who counts on it:** the machines and desktops whose disks its Tang servers open, a site whose only gateway or DNS
-  server it is, everybody when it is the last master in use.
+  system's LUKS disk (also LVM volumes that are not active), the backups of other machines, backups that stayed when the
+  backup server moved to another machine, the network backup. Each place that is supposed to hold a copy is asked at that
+  moment. One that does not answer counts as none. Which apps a backup server has a copy of only the machine itself can
+  list: when it does not answer, they count as not backed up. A network backup counts when it is whole and not older than 14
+  days. Without a terminal, name what may go: `--lose cloud,photos`.
+- **Who counts on it:** the machines and desktops whose disks its Tang servers open, a site whose only gateway or DNS server
+  it is, everybody when it is the last master in use.
 - **Which machine it is:** the machine has to say itself that it is this one, of this network, and its SSH host key has to
   be on record. Every apply writes that mark (`/var/lib/kiwi-server/whose`). A machine without it has to be applied once
   first. When it is another machine, or has other disks, than the ones that were shown when the name was typed, nothing is
   erased and it is asked again.
-- **A rented server** whose provider Kiwi is logged in to is also powered off there, its server snapshots are deleted
-  and its disks are formatted. This works for a server that does not answer, too: what is on it then is not known, so that
-  is one more thing to give up (`--lose server`), with the time of its last report. It is done only when `vps.server` in its
-  settings is the id of the server at the provider, and its public address there is the one in its settings. A name in
-  the settings is resolved first.
-- **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and
-  the next steps.
+- **A rented server** whose provider Kiwi is logged in to is also powered off there, its server snapshots are deleted and
+  its disks are formatted. This works for a server that does not answer, too: what is on it then is not known, so that is
+  one more thing to give up (`--lose server`), with the time of its last report. The disks and server snapshots that the
+  provider has are listed before the name is typed. When it has others by the time it is their turn, none is touched. It is
+  done only when `vps.server` in its settings is the id of the server at the provider, and its public address there is the
+  one in its settings. A name in the settings is resolved first.
+- **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and the
+  next steps.
 - **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not say afterwards that its LUKS
   keys are gone, "Erase not finished" when only the hosting provider's part is missing, "Erased" when only the removal is
   left. The same command goes on from there.

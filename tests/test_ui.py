@@ -336,7 +336,8 @@ def places():
                                disks=[dict(disk, dev="/dev/vda1", at="/", fate="readable", what="system")])), ("page",)
     yield ui.remove_place(dict(q, erased=True, answers=False, disks=[])), ("page",)
     # a rented server that is silent, whose other losses are what nobody could look at
-    yield ui.remove_place(dict(q, rented=True, server="v2202612", answers=False, disks=[], lost=[
+    yield ui.remove_place(dict(q, rented=True, server="v2202612", answers=False, disks=[], provider=[
+        {"what": "disk", "name": "vda", "size": "256 GB"}, {"what": "snapshot", "name": "before-update", "at": "2026-12-01"}], lost=[
         {"what": "server", "why": "Last report 3 days ago, content not known"},
         {"what": "backups-before-move", "why": "Moved to fig; whether still here is not known"},
         {"what": "disk-srv-films", "why": "/srv/films goes with the system's LUKS disk"}])), ("page",)

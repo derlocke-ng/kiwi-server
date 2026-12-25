@@ -2589,7 +2589,7 @@ def luks_new_place(m):
 
 
 REMOVE_INFO = "Off the VPN and out of the settings. Its disk keeps its data and its secrets."
-ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it powers off. No LUKS password opens them again."
+ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it is told to power off. No LUKS password opens them again."
 ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
 ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies…"
 ERASE_DONE = "Its disks are erased already. Remove takes it out of the network."
@@ -2617,6 +2617,9 @@ def disk_rows(q):
         sub = ("Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
                "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else words[d["what"]])
         out.append((", ".join(x for x in (d["dev"], d["at"] if d["what"] != "system" else "", d["size"] if d["size"] != "-" else "") if x), sub))
+    for x in q.get("provider") or [] if not q["can"] else []:
+        out.append(("Disk " + ", ".join(w for w in (x["name"], x["size"]) if w), "At its hosting provider: formatted") if x["what"] == "disk" else
+                   ("Server snapshot " + x["name"], "At its hosting provider: deleted" + (", of " + x["at"] if x["at"] else "")))
     return out
 
 
@@ -2644,7 +2647,7 @@ def remove_place(q):
         parts.append({"kind": "note", "text": ERASE_DONE, "links": []})
     if q.get("part") and not q["can"]:
         parts.append({"kind": "note", "text": ERASE_PART, "links": []})
-    if q["disks"]:
+    if disk_rows(q):
         parts.append(group("Disks", [row(a, b) for a, b in disk_rows(q)]))
     if q["others"]:
         parts.append(group("Counts on it", [row(x["who"], x["what"]) for x in q["others"]]))

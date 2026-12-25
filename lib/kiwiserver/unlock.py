@@ -909,12 +909,15 @@ def _bound_keys(listing):
 
 def _right(listing, wanted_tree):
     """Is the disk bound as wanted, and to the keys wanted: one binding, the same tree, each Tang server with the key the
-    tree names (by the tokens; without them, by the tree alone)."""
-    sigs = _bound_sigs(listing)
-    if sigs != [_sig(wanted_tree)]:
-        return False
-    keys = _bound_keys(listing)
+    tree names (by the tokens; without them, by the tree alone). The tokens decide where each binding has one: `clevis luks
+    list` gives one sub-tree per kind of pin, so a tree with the emergency key (two sss beside each other) never matched its
+    listing and was bound anew at every apply (the lab, 25 Dec 2026)."""
     slots = [b[0] for b in _bound(listing)]
+    keys = _bound_keys(listing)
+    if len(slots) == 1 and slots[0] in keys:
+        return keys[slots[0]] == _sig(wanted_tree, keys=True)
+    if _bound_sigs(listing) != [_sig(wanted_tree)]:
+        return False
     return not keys or all(keys.get(s) == _sig(wanted_tree, keys=True) for s in slots)
 
 

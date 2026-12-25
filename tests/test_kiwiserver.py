@@ -1595,6 +1595,25 @@ class TestAdopt(Base):
         self.assertTrue(unlock._right(listing + token(url, "own"), tree))
         self.assertFalse(unlock._right(listing + token(url, "general"), tree))     # another key of the same Tang server
         self.assertTrue(unlock._right(listing, tree))                               # no tokens (an old cryptsetup): the tree alone
+        # two Tang servers with the emergency key: `clevis luks list` prints one of the two sss beside each other (as the lab's
+        # disk did, 25 Dec 2026), and it was bound anew at every apply; its token says the whole tree
+        u2 = "http://192.168.2.62:7500"
+
+        def tang_jwe(u, x):
+            return b64({"alg": "ECDH-ES", "clevis": {"pin": "tang", "tang": {"url": u, "adv": _b64d(adv(x)["payload"])}}}) + "..iv.ct.tag"
+
+        def sss_jwe(t, jwes):
+            return b64({"alg": "dir", "clevis": {"pin": "sss", "sss": {"t": t, "jwe": jwes}}}) + "..iv.ct.tag"
+        both = {"t": 1, "pins": {"sss": [{"t": 2, "pins": {"tang": [{"url": url, "adv": adv("own")}, {"url": u2, "adv": adv("own2")}]}},
+                                         {"t": 1, "pins": {"tang": [{"url": url, "adv": adv("now")}, {"url": u2, "adv": adv("now2")}]}}]}}
+        head = {"alg": "dir", "clevis": {"pin": "sss", "sss": {"t": 1, "jwe": [
+            sss_jwe(2, [tang_jwe(url, "own"), tang_jwe(u2, "own2")]), sss_jwe(1, [tang_jwe(url, "now"), tang_jwe(u2, "now2")])]}}}
+        lossy = ("device /dev/vda3\n2: sss '{\"t\":1,\"pins\":{\"sss\":{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"%s\"},{\"url\":\"%s\"}]}}}}'\n"
+                 % (url, u2))
+        tok = "token " + json.dumps({"type": "clevis", "keyslots": ["2"], "jwe": {"protected": b64(head)}}) + "\n"
+        self.assertTrue(unlock._right(lossy + tok, both))
+        self.assertFalse(unlock._right(lossy + tok.replace(b64(head), b64(dict(head, clevis={"pin": "sss", "sss": {
+            "t": 1, "jwe": [sss_jwe(2, [tang_jwe(url, "own"), tang_jwe(u2, "own2")])]}}))), both))   # without its emergency key
         h = types.SimpleNamespace(name="papaya", cfg={"unlock": {"rings": ["house"]}})
         now, ran = {"x": "general"}, []
 

@@ -616,6 +616,12 @@ def at(t, form="%H:%M", tz=None):
     return local(t, tz).strftime(form)
 
 
+def bracketed(address):
+    """An address as it stands before a port: an IPv6 one in brackets, a name or an IPv4 one as it is."""
+    text = str(address)
+    return "[%s]" % text if ":" in text and not text.startswith("[") else text
+
+
 def count(n, word, many=None):
     """1 day, 2 days: a number with its word, never "1 days"."""
     n = int(n)

@@ -224,14 +224,14 @@ def copy_check(fleet, state, applied, fleet_arg, now):
 def fetch_from(fleet, state):
     """(machine, address) a new machine can fetch the network backup from when the control node is lost (copylogin.py): a
     master first, which answers from everywhere. None: no machine lets it in yet."""
-    from . import copylogin
+    from . import copylogin, remote
     kept = ((state.get("copy") or {}).get("hosts") or {})
     found = []
     for n in copylogin.ready(copylogin.read(fleet.resolve_path("secrets")), state, kept):
         h = fleet.hosts.get(n)
         if h is None or "control" in (h.modules or []):
             continue
-        public = str((h.role_settings_raw.get("vpn-server") or {}).get("wg_host") or "")
+        public = str(remote.public_address(h) or "")
         address = public or _lan_ip(h)
         if address:
             port = int((h.admin or {}).get("ssh_port") or 22)

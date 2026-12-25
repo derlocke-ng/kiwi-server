@@ -2441,7 +2441,7 @@ def cmd_next(args):
     # home, or a master's address on the Internet, is where the first contact goes.
     net = h.cfg.get("network") or {}
     addr = (str(net["address"]).split("/")[0] if not net.get("dhcp", True) and net.get("address")
-            else (h.role_settings_raw.get("vpn-server") or {}).get("wg_host") if is_master(h) else None)
+            else remote.public_address(h) if is_master(h) else None)
     if joinmod.joined_at(fleet, h):
         # install.over_vpn: at another site, it comes onto the VPN by itself with its media's join peer
         addr = joinmod.joined_at(fleet, h)
@@ -3194,15 +3194,21 @@ def ssh_config_text(fleet):
         vpn = (h.role_settings or {}).get("vpn_ip") or remote._mesh_address(h)
         if vpn:
             more.append(("vpn", str(vpn)))
-        public = ((h.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host")
+        public = remote.public_address(h)
         if public:
             more.append(("public", str(public)))
         # a master's own name leads to its VPN server's address, where no sshd answers: here its name
         # leads to its address on the Internet, as kiwi-server itself reaches it
-        out += ["", "Host %s %s" % (name, h.hostname), "    HostName %s" % (public or h.hostname)]
+        # (a standby has its master's name: only its own one here, and its own address, or none)
+        names = [name] if h.standby_of else [name, h.hostname]
+        first = public or (more[0][1] if more else "") if h.standby_of else public or h.hostname
+        if not first:
+            out += ["", "# %s: a standby master without an address of its own (its `endpoint`)" % name]
+            continue
+        out += ["", "Host %s" % " ".join(names), "    HostName %s" % first]
         for kind, address in more:
             out += ["Host %s-%s" % (name, kind), "    HostName %s" % address]
-        out += ["Host %s" % " ".join([name, h.hostname] + ["%s-%s" % (name, kind) for kind, _a in more]),
+        out += ["Host %s" % " ".join(names + ["%s-%s" % (name, kind) for kind, _a in more]),
                 "    User %s" % h.admin["user"], "    Port %d" % remote.ssh_port(h)]
         out += ["    IdentityFile %s" % k for k in keys]
         if keys:
@@ -3688,8 +3694,7 @@ def vps_server(client, fleet, name, override):
     h = fleet.hosts.get(name)
     if override or h is None:
         return client.find(override or name)
-    return client.find((h.cfg.get("vps") or {}).get("server")
-                       or (h.role_settings_raw.get("vpn-server") or {}).get("wg_host") or h.name)
+    return client.find((h.cfg.get("vps") or {}).get("server") or remote.public_address(h) or h.name)
 
 
 COREOS_LUKS_MIB = 3500
@@ -4181,7 +4186,7 @@ def cmd_recover(args):
         h = fleet.hosts[name]
         if not os.path.isfile(fleet.resolve_path("secrets/netcup.token")):
             return None             # nobody signed in to the provider from here
-        return (h.cfg.get("vps") or {}).get("server") or (h.role_settings_raw.get("vpn-server") or {}).get("wg_host")
+        return (h.cfg.get("vps") or {}).get("server") or remote.public_address(h)
 
     def restart(name):
         if args.dry_run:
@@ -5158,6 +5163,15 @@ def secrets_store(args):
                               "that is the network password's key, which opens the control node: a new password replaces it "
                               "(control page, Controllers)")
         st.remove(args.host)
+        if st.is_open():        # its phone's SSH key: the masters' login for Allow once goes now, the boot systems' with each apply
+            from . import bootallow
+            f = config.Fleet.load(args.fleet)
+            if unlock.set_controller_key(f, args.host, None):
+                _done, left = bootallow.follow(f)
+                st.sync()
+                if left:
+                    util.warn("%s could not take %s's phone out of the login for Allow once: when it answers again, run kiwi-server unlock %s --allow-logins"
+                              % (", ".join(sorted(left)), args.host, typed_path(args.fleet)))
         util.say("%s can no longer open %s as it is now. A copy it kept still opens with its controller key: if that "
                  "controller is lost, treat the network's secrets as known" % (args.host, store.FILE))
         if controlsync.folder_too(st.dir):
@@ -12032,6 +12046,8 @@ def _switch(args, held):
         remember(False)
         taken_when = seal(False)
     else:
+        if again:               # (counted before anything can fail: the control node tries it three times, not for ever)
+            change_state(fleet, lambda now: partstandby.begin(now, src_name, part, tried=int(began), tries=int(again.get("tries") or 0) + 1))
         if again and b"kiwi-left" in remote.run(d_tgt, partstandby.unseal_script(part, again.get("run") or run)):
             raise KiwiError("%s: %s was switched over from elsewhere too, or another copy still runs: nothing was done" % (dst_name, part))
 
@@ -12729,6 +12745,42 @@ def cmd_unlock(args):
         elif any(not x["site"] and not x["wait"] for x in got["asks"]):
             print("%s Then: kiwi-server unlock %s <machine> --allow-address ADDRESS" % (relaymod.COMPARE, args.fleet))
         return 0
+    if getattr(args, "allow_log", None) is not None:
+        # who allowed a new address at the masters themselves: for the control node's audit log. MASTER=LINES...: those are in it
+        from . import bootallow
+        taken = {}
+        for x in args.allow_log.split(",") if args.allow_log else []:
+            m, _sep, n = x.partition("=")
+            if m not in fleet.hosts or not n.isdigit():
+                raise KiwiError("--allow-log: MASTER=LINES")
+            taken[m] = int(n)
+        got, left = bootallow.log(fleet, taken or None)
+        if args.porcelain:
+            print(json.dumps({"entries": got, "left": left}))
+            return 0
+        for e in got:
+            if e.get("time"):
+                print("%s  %s: %s allowed %s for its unlock tunnel" % (util.at(e["time"]), e["master"], e["controller"], e["machine"]))
+        for m, why in sorted(left.items()):
+            util.warn(why)
+        if not got and not left:
+            print("nothing that is not in the audit log")
+        return 0
+    if getattr(args, "allow_logins", False):
+        # who may allow a new address at the masters themselves (admins' phones), and what the masters judge by, as it is now
+        from . import bootallow
+        done, left = bootallow.follow(fleet)
+        store.Store.for_fleet(fleet.path).sync()
+        if args.porcelain:
+            print(json.dumps({"done": done, "left": left}))
+            return 0
+        if done:
+            util.say("%s: the login for Allow once is as it should be: %s" % (", ".join(done), ", ".join(bootallow.may(fleet)) or "nobody may use it"))
+        for m, why in sorted(left.items()):
+            util.warn("%s has it as it was before, until it answers: %s" % (m, why))
+        if not done and not left:
+            print("every master has the login for Allow once as it should be")
+        return 0
     if getattr(args, "boot_keys", False):
         # the boot systems' SSH keys as the network has them now (a controller phone's key came or went:
         # docs/design/unlock-kit.md): written and the boot system rebuilt, nothing else of the machine touched
@@ -13183,6 +13235,7 @@ def cmd_doctor(args):
     add("python3-jinja2 (renders the modules)", modmod.jinja2 is not None,
         "" if modmod.jinja2 else "pip install --user jinja2  or  rpm-ostree install python3-jinja2")
     add("openssl (the network's CA and host certificates)", bool(util.which("openssl")))
+    add("awk (unlock tunnels: a new address of a site)", bool(util.which("awk")))
     add("ssh (apply, status, device add and the network backup reach the machines over it)", bool(util.which("ssh")),
         "" if util.which("ssh") else "install openssh-clients (Fedora) / openssh-client (Debian)")
     try:
@@ -14383,6 +14436,9 @@ def build_parser():
                    help="that address for this machine's unlock tunnel, once: 30 minutes at most, or until it is on the VPN again")
     s.add_argument("--boot-keys", action="store_true",
                    help="write the boot systems' SSH keys as the network has them now (each SSH-unlocked machine, or the one named), after a controller phone changed")
+    s.add_argument("--allow-log", nargs="?", const="", metavar="MASTER=LINES", help=argparse.SUPPRESS)      # for the control node
+    s.add_argument("--allow-logins", action="store_true",
+                   help="bring the masters' login for Allow once up to date: which admins' phones may use it")
     s.add_argument("--address", metavar="ADDR", help="where the machine answers, instead of the network's addresses for it")
     s.add_argument("--no-tunnel", action="store_true",
                    help="only where it answers itself, never through a master's tunnel (the watchdog's automatic unlock)")

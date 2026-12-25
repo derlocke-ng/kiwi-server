@@ -455,6 +455,7 @@ class Control:
         self._riseup_at = 0         # when Riseup certificates were last looked at (loop)
         self.clock = clock
         self._no_ones, self._over_ids, self._ids = set(), set(), {}     # (_nobodys, persons_over, _persons_ids)
+        self._allowing = threading.Lock()     # one run at a time tells the masters who may allow an address (allow_follow)
         self.lock = Gate()                    # alone for what changes the fleet; jobs on different machines side by side
         self._ending = threading.Lock()       # what a job does when it ends, one job at a time
         self._working = {}                    # a running job's id -> its machines, or EVERY
@@ -3501,6 +3502,7 @@ class Control:
             self.keys_follow()
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: who opens the secret store was not changed yet: %s" % e)
+        self._allow_soon()
 
     _no_ones, _over_ids, _ids = frozenset(), frozenset(), {}      # (a Control made without its files, as some tests do)
 
@@ -6685,6 +6687,13 @@ class Control:
             self.audit(user, "secrets kept in the store", name=", ".join(moved)[:300])
         return moved
 
+    def _allow_soon(self):
+        """After a change here: the masters are told now, not with the next tick, and nothing waits for them."""
+        def work():
+            with contextlib.suppress(KiwiError, OSError, ValueError):
+                self.allow_follow()
+        threading.Thread(target=work, daemon=True).start()
+
     def set_unlock_key(self, name, public, user=None):
         """A controller's SSH key for the boot systems (None: it goes), kept in the secret store; the boot systems get
         it by a job of this node at once (no apply, nothing restarts). The job's id, or "" when nothing changed or no
@@ -6701,6 +6710,7 @@ class Control:
         if not changed:
             return ""
         self.audit(user or name, "unlock key of the controller %s %s" % (name, "removed" if public is None else "set"))
+        self._allow_soon()
         if not cli.boot_systems(config.Fleet.load(self.fleet_path)):
             return ""                   # (no boot system to write it to: each machine's first apply does)
         try:
@@ -6708,6 +6718,99 @@ class Control:
         except KiwiError as e:          # (said; the next apply of each machine writes them too)
             util.warn("control: the boot systems' SSH keys were not written at once: %s" % e)
             return ""
+
+    ALLOW_AGAIN = 60        # a master that did not answer is asked again after so many seconds
+
+    def allow_follow(self, wait=False):
+        """The masters' login for Allow once (bootallow.py) follows who is an admin: at every tick, and at once after a change
+        here. Who may use it is written down for the computers too, then each master that has it another way gets it as it is
+        now. One that does not answer is named in the audit log, once, and asked again until it has it. An account's role is
+        the one last read (roles_tick), also while the accounts do not answer: they may be what waits at boot."""
+        from . import bootallow, bootrelay, config, unlock
+        if self.locked() or not self.store.exists():
+            return
+        fleet = config.Fleet.load(self.fleet_path)
+        if not bootrelay.carriers(fleet):
+            return
+        here, changed = dict(self.controllers()), False
+        admins = [n for n in unlock.controller_keys(fleet) if n in here and self.role_of(n, controller=True, kept=True) == "admin"]
+        # (a removed controller has no key any more, so it is out without this)
+        if bootallow.told(fleet) != bootallow.want_may(fleet, admins):
+            if not self.lock.acquire(timeout=5):        # (a job runs: the next tick)
+                return
+            try:
+                changed = bootallow.set_may(fleet, admins)
+                self.store.sync()
+            finally:
+                self.lock.release()
+        if not bootallow.behind(fleet):
+            self._allow_left = []
+            return
+        if changed:             # (also when a run is under way: the next tick does not wait a minute then)
+            self._allow_tried, self._allow_news = 0, True
+        if self._allowing.locked() or self.clock() - self._allow_tried < self.ALLOW_AGAIN:
+            return
+        t = threading.Thread(target=self._allow_follow, daemon=True)
+        t.start()
+        if wait:
+            t.join()
+
+    _allow_tried, _allow_left, _allow_news = 0, [], False       # (news: who may use it changed, and not every master has it yet)
+    ALLOW_LOG_EVERY, _allow_logged = 3600, 0
+
+    def allow_log_tick(self, wait=False):
+        """Who allowed an address at a master itself, while this node waited or was off: into the audit log, as this node's
+        first look after a start and every hour then (ten minutes later when a master did not answer)."""
+        from . import bootrelay, config
+        if self.locked() or not self.store.exists() or self._allowing.locked() or self.clock() < self._allow_logged:
+            return
+        fleet = config.Fleet.load(self.fleet_path)
+        if not any("allow" in r for r in bootrelay._record(fleet)["masters"].values()):
+            return
+        t = threading.Thread(target=self._allow_log, daemon=True)
+        t.start()
+        if wait:
+            t.join()
+
+    def _allow_log(self):
+        def ask(*more):
+            r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, "--porcelain", "--allow-log"] + list(more), capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=600)
+            if r.returncode != 0:
+                raise ValueError(str(util.failed(r.stderr, "no output", 300)))
+            return json.loads(r.stdout)
+        with self._allowing:
+            self._allow_logged = self.clock() + 600
+            try:
+                got, taken = ask(), {}
+                for e in got["entries"]:
+                    if e.get("time"):
+                        self.audit(e["controller"], "address-allow", hosts=[e["machine"]], allowed_address=e["address"], way=e["master"], result="done",
+                                   when=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(e["time"])))
+                    taken[e["master"]] = max(taken.get(e["master"], 0), int(e["line"]))
+                if taken:
+                    ask(",".join("%s=%d" % x for x in sorted(taken.items())))
+                if not got["left"]:
+                    self._allow_logged = self.clock() + self.ALLOW_LOG_EVERY
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as e:
+                util.warn("control: who allowed an address at the masters: %s" % e)
+
+    def _allow_follow(self):
+        with self._allowing:
+            self._allow_tried = self.clock()
+            try:
+                r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, "--allow-logins", "--porcelain"], capture_output=True, text=True,
+                                   stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=600)
+                got = json.loads(r.stdout) if r.returncode == 0 else {}
+                done, left = [str(m) for m in got.get("done") or []], sorted(got.get("left") or {})
+            except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired) as e:
+                util.warn("control: the masters' login for Allow once: %s" % e)
+                return
+            if done and self._allow_news:       # (what the masters judge by changes too: nobody's news)
+                self.audit("control", "who may allow a new address at the masters: up to date", hosts=done)
+            if left and left != self._allow_left and self._allow_news:
+                self.audit("control", "who may allow a new address at the masters: these did not answer and have it as before", hosts=left)
+            self._allow_left, self._allow_news = left, self._allow_news and bool(left)
 
     def unlock_picture(self):
         """Who opens whom (unlock.picture), as `kiwi-server unlock FLEET --porcelain` gives it."""
@@ -11692,6 +11795,8 @@ class Control:
                 try:                            # who is at work with an account: the role it has now
                     self.roles_tick()
                     self.keys_follow()
+                    self.allow_follow()
+                    self.allow_log_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: who may still manage the network: %s" % e)
                 # who is being offboarded: their VPN devices off again, the next rotation (behind charge.holds() above: only

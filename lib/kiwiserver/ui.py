@@ -416,15 +416,16 @@ def standby_app_rows(m, move=True):
     name, known, rows = m["name"], m.get("standby") or {}, []
     for x in known.get("started") or []:
         if not x.get("done"):
-            again = int(x.get("tries") or 0) >= partstandby.TRIES
             if not x.get("gone") and not m["ok"]:       # (an ordinary switchover: it goes on once this machine can stop the app)
                 rows.append(row("%s: switchover cut off" % x["part"], "Goes on when %s answers" % name, dot="warn", buttons=[button(
                     "Start on %s" % x["to"], "switch-gone:%s:%s" % (x["part"], name), "suggested",
                     ["Start %s on %s?" % (x["part"], x["to"]), "Its switchover was cut off, and %s does not answer. %s may still run there: nobody can see "
                      "that from here. What is written there meanwhile is lost: switch %s off first if you can." % (name, x["part"], name), "Start"])]))
                 continue
-            rows.append(row("%s: start cut off" % x["part"], "Nothing runs it now" if again else "It goes on within minutes", dot="warn",
-                            buttons=[button("Start on %s" % x["to"], "switch-gone:%s:%s" % (x["part"], name), "suggested")] if again else []))
+            # (with its button from the start: a network without a control node has nobody that tries it again)
+            what, label, do = ("start", "Start on %s" % x["to"], "switch-gone") if x.get("gone") else ("switchover", "Switch over", "switch")
+            rows.append(row("%s: %s cut off" % (x["part"], what), "Nothing runs it now", dot="warn", info=CUT_OFF_WHY,
+                            buttons=[button(label, "%s:%s:%s" % (do, x["part"], name), "suggested")]))
         elif not m["ok"]:
             rows.append(row("%s on %s" % (x["part"], x["to"]), "Since %s%s" % (partstandby.clock_words(x["at"]), (
                 ", with the replica from %s" % partstandby.clock_words(x["copied"])) if x.get("copied") else ""), dot="ok",
@@ -438,6 +439,9 @@ def standby_app_rows(m, move=True):
         rows.append(row("Newest backup", "From %s, for every app" % partstandby.clock_words(at) if at else "None known",
                         buttons=[button("Move…", "move-gone:" + name, "flat")] if at and move else []))
     return rows
+
+
+CUT_OFF_WHY = "It was begun and did not come to its end. A control node tries it again automatically, three times."
 
 
 STANDBY_WHY = "An app starts on its standby when its machine is silent for 3 minutes and the replica is whole and newer than the backup."

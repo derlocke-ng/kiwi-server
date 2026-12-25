@@ -310,6 +310,7 @@ class TestStandby(unittest.TestCase):
         calls = open(os.path.join(self.tmp, "rsync.log")).read()
         self.assertIn("root@quince.home:%s/a/ %s/a/" % (self.tmp, self.tmp), calls)
         self.assertIn("--delete --numeric-ids", calls)
+        self.assertIn("-o ServerAliveInterval=15 -o ServerAliveCountMax=3", calls)              # (a machine that went without a word)
         said = open(os.path.join(self.tmp, "logger.log")).read().splitlines()
         self.assertEqual(len(said), 1)                                                         # the same reason is said once
         self.assertIn("cloud from papaya.home: rsync: connection refused", said[0])

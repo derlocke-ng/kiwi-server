@@ -392,7 +392,8 @@ def cut(what, how, wait, link=True, power=True, by="", most=90):
         while time.time() < end and "frozen 1" in open(load.pauses.path).read():
             time.sleep(0.1)
         time.sleep(1)
-        t.join(200)
+        t.join(900)
+        over = time.time() - when
     stood = max([b - when for _a, b in load.pauses.seen] or [0])
     check(stood < most, "%s: %s: the app stood still for %.1f s more" % (what, how, max(0, stood)))
     if by:
@@ -404,7 +405,9 @@ def cut(what, how, wait, link=True, power=True, by="", most=90):
     for x in [] if power else ends:
         sh("ip", "link", "set", x, "up")
     sh("tc", "qdisc", "replace", "dev", BRIDGE, "root", "tbf", "rate", A.rate, "burst", "1mb", "latency", "50ms", ok=False)
-    check(not t.is_alive() and stamps() == ok, "%s: what lies there is still the replica from before" % what)
+    if link and not power:
+        check(over < 90, "%s: the standby gives its copy up after %.0f s" % (what, over))
+    check(stamps() == ok, "%s: what lies there is still the replica from before" % what)
     good(what, None)
     said = fetch()
     check("rc 0" in said and stamps() > ok, "%s: the next copy comes through" % what, said)

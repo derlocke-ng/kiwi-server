@@ -171,8 +171,10 @@ mkdir -p "$d/state"
 fetch() { # FOLDER-THERE FOLDER-HERE ERRORS [MORE...]
     # (--modify-window=-1: times to the nanosecond. By whole seconds a file written again within the second, at the same
     # size, as a database does all the time, was not fetched again, and the replica was wrong: a review, 20 Dec 2026)
+    # (ServerAlive: as sshd asks on the other side, partstandby.ALIVE. The machine went without a word, and this waited for a
+    # quarter of an hour, with every other part's copy behind it: rsync's own time limit does not count here either)
     rsync -a --delete --numeric-ids --timeout=120 --modify-window=-1 --exclude='/.kiwi-kept-*' --exclude=/lost+found "${@:4}" \
-        -e "ssh -i $d/key -o UserKnownHostsFile=$d/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes" \
+        -e "ssh -i $d/key -o UserKnownHostsFile=$d/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3" \
         "root@$from:$1" "$2/" 2>"$3"
 }
 ms() { echo $(( $(date +%s%N) / 1000000 )); }

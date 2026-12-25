@@ -513,8 +513,12 @@ step_unlock_disk() {
     o=$(opens 60); check $? "Unlock disk: it runs $(($(date +%s) - t0)) s after the click"
     asked 200 1m; check $? "...by Tang: its boot system asked t1 for its key, which was in the memory"
     closed_again 150; check $? "the minute is over: its key is out of t1's memory again"
-    on $T1 "systemctl list-units --all --plain --no-legend 'kiwi-tang-kn-tang-t1-$P-m*'" | grep -q . && r=1 || r=0
-    check $r "no timer of it is left on t1"
+    # (the minute's end is noted beside the key, and t1's own timer of every minute may take the key out a few seconds before
+    # the minutes' timer fires: that one goes once it ran)
+    r=1; for i in $(seq 0 10); do
+        on $T1 "systemctl list-units --all --plain --no-legend 'kiwi-tang-kn-tang-t1-$P-m*'" | grep -q . || { r=0; break; }; sleep 3
+    done
+    check $r "no timer of it is left on t1 (after $((i * 3)) s more)"
     cut m; w=$(waits 60); check $? "a power cut after the minutes: it waits again ($w)"
 }
 

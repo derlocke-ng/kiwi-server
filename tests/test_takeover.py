@@ -931,7 +931,8 @@ class TestBackSooner(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
         stand_ins = {
-            "curl": '#!/bin/sh\necho "curl $*" >> "$HERE/did"\n[ -f "$HERE/said" ] || exit 7\ncat "$HERE/said"\n',
+            "curl": '#!/bin/sh\necho "curl $*" >> "$HERE/did"\nwhile [ "$#" -gt 0 ]; do [ "$1" = --resolve ] && at=$2; shift; done\n'
+                    'f="$HERE/said.${at##*:}"; [ -f "$f" ] || f="$HERE/said"\n[ -f "$f" ] || exit 7\ncat "$f"\n',
             "systemctl": '#!/bin/sh\necho "systemctl $*" >> "$HERE/did"\ncase "$1" in is-active) [ -e "$HERE/runs" ];; '
                          'restart) : > "$HERE/runs";; esac\n',
             "sleep": '#!/bin/sh\n[ ! -f "$HERE/later" ] || cp "$HERE/later" "$HERE/said"\n',
@@ -944,18 +945,21 @@ class TestBackSooner(unittest.TestCase):
     def wait(self, *asked):
         """SOON with stand-ins: what it did."""
         env = dict(os.environ, PATH=os.path.join(self.dir, "bin") + ":" + os.environ["PATH"], HERE=self.dir)
-        subprocess.run(["sh", "-c", takeover.SOON, "sh"] + list(asked), env=env, timeout=60, check=True)
+        ca = os.path.join(self.dir, "ca.pem")
+        if not os.path.exists(ca) and not getattr(self, "no_ca", False):
+            write(ca, "-----BEGIN CERTIFICATE-----\n")
+        subprocess.run(["sh", "-c", takeover.SOON, "sh", ca] + list(asked), env=env, timeout=60, check=True)
         return util.read_text(os.path.join(self.dir, "did")).splitlines() if os.path.exists(os.path.join(self.dir, "did")) else []
 
     def started(self, did):
         return "systemctl restart kn-control.service" in did
 
     def test_a_spare_that_takes_over_no_more_lets_it_start_now(self):
-        at = takeover.asked_at("https://control-spare.kiwi", ["192.168.1.40", "fd00::40"])
+        at = takeover.asked_at(["https://control-spare.kiwi"], ["192.168.1.40", "fd00::40"])
         self.assertEqual(at, ["control-spare.kiwi:443:192.168.1.40", "control-spare.kiwi:443:[fd00::40]"])
         write(os.path.join(self.dir, "later"), '{"role":"spare","number":3,"name":"papaya","acts":false,"taking":false}')
         did = self.wait(*at)
-        self.assertIn("curl -sf --max-time 5 --resolve control-spare.kiwi:443:192.168.1.40 https://control-spare.kiwi/api/charge", did)
+        self.assertIn("curl -sf --max-time 5 --cacert %s/ca.pem --resolve control-spare.kiwi:443:192.168.1.40 https://control-spare.kiwi/api/charge" % self.dir, did)
         self.assertTrue(self.started(did))
         self.assertEqual(did[-1], "systemctl stop kiwi-control-back.timer")
 
@@ -977,6 +981,31 @@ class TestBackSooner(unittest.TestCase):
                 self.assertEqual(sum(x.startswith("curl") for x in did), 90)       # (a quarter of an hour: then its timer)
         os.remove(os.path.join(self.dir, "did"))
         self.assertEqual(set(self.wait()), {"systemctl is-active --quiet kn-control.service"})     # (no address: the timer alone)
+
+    def test_the_first_answer_that_it_takes_over_ends_the_round(self):
+        """Review of 25 Dec 2026: the spare said "taking" at its VPN address, and an answer "not taking" at another address
+        (somebody else's machine on this LAN) started this one in the middle of the takeover."""
+        write(os.path.join(self.dir, "said.10.196.0.3"), '{"role":"spare","number":3,"name":"quince","taking":true}')
+        write(os.path.join(self.dir, "said.192.168.1.40"), '{"role":"spare","number":3,"name":"quince","taking":false}')
+        did = self.wait("control-spare.kiwi:443:10.196.0.3", "control-spare.kiwi:443:192.168.1.40")
+        self.assertFalse(self.started(did))
+        self.assertFalse([x for x in did if "192.168.1.40" in x])
+
+    def test_without_the_networks_ca_nothing_is_asked(self):
+        self.no_ca = True
+        write(os.path.join(self.dir, "said"), '{"role":"spare","number":3,"name":"quince","taking":false}')
+        self.assertEqual(self.wait("control-spare.kiwi:443:10.196.0.3"), [])
+
+    def test_only_where_it_reaches_the_spare(self):
+        """The spare's LAN address on another site is somebody else's here; on the same LAN it counts."""
+        from types import SimpleNamespace as Host
+        machine = lambda lan, site, vpn: Host(cfg={"network": {"dhcp": False, "address": lan, "site": site}}, role_settings={"vpn_ip": vpn})  # noqa: E731
+        h = {"papaya": machine("192.168.1.10/24", "home", "10.196.0.2"), "quince": machine("192.168.1.40/24", "office", "10.196.0.3"),
+             "fig": machine("192.168.7.40/24", "office", "10.196.0.4")}
+        self.assertEqual(agent.seen_from(h["papaya"], h["quince"]), ["192.168.1.40", "10.196.0.3"])     # (the same network)
+        self.assertEqual(agent.seen_from(h["papaya"], h["fig"]), ["10.196.0.4"])                         # (another site)
+        self.assertEqual(takeover.asked_at(["https://control-spare.kiwi", "https://control.kiwi"], ["10.196.0.4"]),
+                         ["control-spare.kiwi:443:10.196.0.4", "control.kiwi:443:10.196.0.4"])        # (both names: on the way back)
 
     def test_it_ends_when_the_control_node_runs_again(self):
         write(os.path.join(self.dir, "runs"), "")
@@ -1011,6 +1040,27 @@ class TestHowItEnds(Two):
         self.close_old()
         self.assertEqual(self.ends(), ([("hand", True), ("finish", True)], True))      # (true until this process is the control node)
         self.assertEqual(self.starts, [1])
+
+    def test_the_one_before_was_started_again_meanwhile(self):
+        """Review of 25 Dec 2026: it started again between hand-over and finish (its timer, a person) and took a change. Finish
+        made it the spare and emptied its RAM: the change was gone. Now finish leaves it be; it learns the higher number
+        itself and keeps what it changed (Control.stand_down)."""
+        self.sent()
+        self.close_old()
+        t, real = self.taker(), None
+        real = t._cli
+
+        def cli(net, what, *rest):
+            if what == "finish":
+                write(self.at("papaya", "runs"), "")
+                write(self.at("papaya", "ram", "changed"), "a change made meanwhile")
+            return real(net, what, *rest)
+        t._cli = cli
+        t.start(PASSWORD, "10.8.6.2").join(120)
+        self.assertTrue(os.path.exists(self.at("papaya", "ram", "changed")))
+        self.assertEqual(charge.read(self.old)["role"], charge.ACTING)          # (as it was: it stands down itself)
+        self.assertFalse(charge.read(self.new)["free"])                         # (it waits for its word, as after a cut)
+        self.assertNotIn("systemctl restart kn-control.service", self.did("papaya")[-3:])
 
     def test_failed_before_the_step_that_decides(self):
         self.sent()

@@ -264,13 +264,14 @@ class RoutesTest(WebBase):
         with mock.patch.object(self.c, "start", start), mock.patch.object(self.c, "desk_media", lambda name, who: JOB):
             for role in may.ROLES:
                 for action in controlmod.ACTIONS:
+                    names = [] if action in controlmod.WHOLE else [self.machine]        # (a network's action names no machine)
                     ats = [{"*": "192.168.1.30"}.get(k, k) for k in may.JOBS[action]] + ["restart"] if isinstance(may.JOBS[action], dict) else [""]
                     for at in ats:
                         word = may.job_needs(action, at)
                         with self.as_role(role):
                             del started[:]
-                            page = self.ask("/run", {"action": action, "host": self.machine, "at": at, "csrf": self.csrf})
-                            api = self.call("POST", "/api/jobs", {"action": action, "hosts": [self.machine], "at": at})
+                            page = self.ask("/run", dict({"action": action, "at": at, "csrf": self.csrf}, **({"host": names[0]} if names else {})))
+                            api = self.call("POST", "/api/jobs", {"action": action, "hosts": names, "at": at})
                         if may.allows(role, word):
                             self.assertEqual(page, (303, "/jobs/" + JOB), "%s %s as %s" % (action, at, role))
                             self.assertNotEqual(api[0], 403, "%s %s as %s" % (action, at, role))

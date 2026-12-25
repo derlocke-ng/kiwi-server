@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import control as controlmod, jobsummary, web  # noqa: E402
+from kiwiserver import control as controlmod, jobsummary, util, web  # noqa: E402
 from test_kiwiserver import WebBase, _have_web, eventually, have, serve_app  # noqa: E402
 
 # an update of two machines, as `apply --update --careful` says it
@@ -142,6 +142,14 @@ class TestJobLogKept(WebBase):
         c = self.restarted()
         self.assertEqual(c.job(jid)["state"], "ok")
         self.assertRegex(c.log(jid)[0], r"^The log was kept in memory only and is gone\.\nBegan \d\d:\d\d:\d\d, ended \d\d:\d\d:\d\d: ok\.\n$")
+
+    def test_a_restart_of_several_keeps_each_machines_story(self):
+        """Backlog 277: of one machine its log said who unlocked it also when the log was gone; of several nothing."""
+        self.c._keep({"id": "20261222-100000-abc", "action": "reboot", "hosts": ["a", "b", "c"], "user": "x", "state": "failed", "started": 0, "ended": 400,
+                      "rc": 1, "went": {"a": 0, "b": 200}, "came": {"a": 100}, "unlocks": {"a": {"at": 60, "by": "anna"}}})
+        with mock.patch.object(util, "zone", return_value=util.zone_named("UTC")):
+            text = self.c.log("20261222-100000-abc")[0]
+        self.assertEqual(text.splitlines()[1:], ["a: restarted 00:00:00, unlocked 00:01:00 by anna, back 00:01:40.", "b: restarted 00:03:20."])
 
     # an update of b, c, d, a with a machine that prints a lot: b and c go through, then d fails (a review, 22 Dec 2026)
     LONG = ("import os, sys, time\n"

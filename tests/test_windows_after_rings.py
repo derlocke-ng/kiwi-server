@@ -691,7 +691,7 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
     """The window's restart (targets.window_restart_sh) waits while the machine's own backup jobs run, by the clock,
     until its window's end at most (with date, sleep, busctl, systemctl and rpm-ostree stood in for)."""
     BEGIN = 1_800_000_000
-    HOST = type("H", (), {"updates": staticmethod(lambda: {"time": "04:15", "length_minutes": 90, "days": ["Sun"]})})
+    HOST = type("H", (), {"cfg": {}, "updates": staticmethod(lambda: {"time": "04:15", "length_minutes": 90, "days": ["Sun"]})})
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-windows-backup-")

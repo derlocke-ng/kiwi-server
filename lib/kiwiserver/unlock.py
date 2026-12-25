@@ -22,7 +22,7 @@ import threading
 import time
 import urllib.parse
 
-from . import atrest, bootopen, luks, remote, unitsh, util
+from . import atrest, bootopen, luks, remote, selfunlock, unitsh, util
 from .util import KiwiError
 
 DEBIAN_PACKAGES = "clevis clevis-luks clevis-initramfs"
@@ -78,21 +78,28 @@ PREPARE_DEBIAN = PREPARE_DEBIAN.replace("CLEVIS_HOOK_HERE", bootopen.CLEVIS_HOOK
 LIST_SCRIPT = luks._PRELUDE + atrest.OWN_DISKS + r'''
 IFS= read -r key; IFS= read -r known
 printf %s "$key" > "$d/key"
-''' + luks.HEADSUM + r'''
+''' + luks.HEADSUM + selfunlock.BINDINGS + r'''
 own_disk
 if still; then echo "device $dev"; echo "header $ksum"
 elif cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1; then echo "device $dev"; echo "header $(headsum "$dev")"
 else echo none; exit 0; fi
-clevis luks list -d "$dev" 2>/dev/null
+bindings "$dev"
 exit 0
 '''
 
 # stdin: the disk's key, the device, the Clevis tree, the slots to free. The new binding
-# is in place before an old one goes, so a run that is cut off still leaves a way in.
-BIND_SCRIPT = luks._PRELUDE + r'''
+# is in place before an old one goes, so a run that is cut off still leaves a way in. Where the header has no room for it,
+# Self-unlock gives its up first.
+BIND_SCRIPT = luks._PRELUDE + selfunlock.BINDINGS + r'''
 IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old
 printf %s "$key" > "$d/key"
-if ! clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then
+bound=
+if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1
+elif [ -n "$(self_slot "$dev")" ] && SELF_PATH off >/dev/null; then
+    echo "self-unlock off"
+    if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1; fi
+fi
+if [ -z "$bound" ]; then
     # no room for a second binding in the header (CoreOS: Ignition's holds every ring's
     # advertisement): the old one first, while the key opens the disk, then the new one
     cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1 || exit 1
@@ -102,7 +109,7 @@ if ! clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then
     exit 0
 fi
 for slot in $old; do clevis luks unbind -f -d "$dev" -s "$slot" || exit 1; done
-'''
+'''.replace("SELF_PATH", selfunlock.PATH)
 
 
 # An encrypted board (armbian.encrypt): at its first start Armbian grows the partition to the
@@ -323,12 +330,18 @@ RINGS_ANSWER = r'''#!/bin/sh
 # A Tang server someone forwards to it at boot (its address is this machine itself) cannot be asked from here: the control
 # node forwards it, and says with every report's answer that it would do so now (machineagent.py, opener_take). One that
 # said so in the last five minutes is there.
+# Self-unlock is on (selfunlock.py): the disk its TPM opens at the next restart is not asked, every other one is. With
+# Self-unlock for updates the window's restart has it turned on first and asks this again, so an ExecCondition (the one with
+# an argument) lets it through.
 # An argument: for that many seconds it keeps asking, every 30 s, before it says no. The update window's restart asks
 # so: a Tang server whose own machine restarts in the same window is back in minutes, and the restart waited a week.
 KIWI_OPENER_THERE
 KIWI_OWN_DISKS
+if [ "${2:-}" = window ] && SELF_SWITCH; then exit 0; fi
 check() {
+self=$(SELF_READY) || self=
 for disk in $(boot_disks); do
+    [ "$disk" != "$(readlink -f "${self:-/}")" ] || continue
     list=$(clevis luks list -d "$disk" 2>/dev/null | grep tang) || continue
     fine=0
     for slot in $(printf '%s\n' "$list" | cut -d: -f1); do
@@ -358,7 +371,8 @@ until check; do
     sleep 30
 done
 exit 0
-'''.replace("KIWI_OPENER_THERE\n", OPENER).replace("KIWI_OWN_DISKS\n", atrest.OWN_DISKS)
+'''.replace("KIWI_OPENER_THERE\n", OPENER).replace("KIWI_OWN_DISKS\n", atrest.OWN_DISKS) \
+    .replace("SELF_READY", selfunlock.READY).replace("SELF_SWITCH", selfunlock.SWITCH)
 INSTALL_RINGS_ANSWER = ("set -eu\n" + unitsh.PRELUDE + r'''
 install -d /usr/local/sbin
 cat > %(path)s.new
@@ -366,7 +380,7 @@ chmod 0755 %(path)s.new
 mv %(path)s.new %(path)s
 for unit in kiwi-staged-reboot kiwi-reboot-if-required; do
     # (asked for up to 30 minutes: its Tang servers' machine may restart in the same window)
-    printf '[Service]\n# no restart for updates while the disk could not be opened again\nExecCondition=%(path)s 1800\n' | kiwi_unit $unit.service.d/rings.conf
+    printf '[Service]\n# no restart for updates while the disk could not be opened again\nExecCondition=%(path)s 1800 window\n' | kiwi_unit $unit.service.d/rings.conf
 done
 kiwi_reload
 ''') % {"path": RINGS_ANSWER_PATH}
@@ -860,9 +874,9 @@ def _bound(listing):
 
 # stdin: nothing. The slots the machine's TPM opens (the starter's stand-in) are removed; the
 # key for the console must be in another slot before (ADD_KEY_SCRIPT)
-DROP_TPM_SCRIPT = luks._PRELUDE + atrest.OWN_DISKS + r'''
+DROP_TPM_SCRIPT = luks._PRELUDE + atrest.OWN_DISKS + selfunlock.BINDINGS + r'''
 for dev in $(own_disks); do
-    for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): \(sss\|tpm2\) .*tpm2.*/\1/p'); do
+    for slot in $(bindings "$dev" | sed -n 's/^\([0-9]*\): \(sss\|tpm2\) .*tpm2.*/\1/p'); do
         clevis luks unbind -f -d "$dev" -s "$slot" </dev/null || exit 1
         echo "dropped $dev $slot"
     done
@@ -883,7 +897,25 @@ cat > %(path)s.new <<'KIWI_EOF'
 #!/bin/sh
 # kiwi-server: may this machine restart by itself? Its disk opens with its LUKS password only: yes while the control node says
 # that it sends it (exit 0), no otherwise (exit 1)
+# or while Self-unlock is on, unless another disk that has to open at boot needs a person. An argument: its window's restart,
+# which has Self-unlock for updates turned on first
 %(opener)sopener_there && exit 0
+if [ "${1:-}" = window ] && %(switch)s; then exit 0; fi
+if self=$(%(ready)s); then
+    while read -r _ disk key how _; do
+        case $disk in '') continue ;; *=*) disk=$(blkid -c /dev/null -t "$disk" -o device | head -n 1) ;; esac
+        case $key in ''|none|-) ;; *) continue ;; esac      # (a key file: on the system's disk)
+        case ",$how," in *,noauto,*|*,nofail,*) continue ;; esac
+        [ "$(readlink -f "$disk")" != "$(readlink -f "$self")" ] || continue
+        for slot in $(clevis luks list -d "$disk" 2>/dev/null </dev/null | cut -d: -f1); do
+            if timeout 40 clevis luks pass -d "$disk" -s "$slot" >/dev/null 2>&1 </dev/null; then continue 2; fi
+        done
+        echo "kiwi-server: $disk needs its LUKS password at boot: no restart for updates by itself"; exit 1
+    done <<X
+$(grep -v '^[[:space:]]*#' /etc/crypttab 2>/dev/null)
+X
+    exit 0
+fi
 echo "kiwi-server: this disk opens with its LUKS password only, and the control node does not say that it sends it: no restart for updates by itself"
 exit 1
 KIWI_EOF
@@ -892,9 +924,9 @@ mv %(path)s.new %(path)s
 changed=
 for unit in kiwi-staged-reboot kiwi-reboot-if-required; do
     d=/etc/systemd/system/$unit.service.d
-    [ -f $d/key-only.conf ] && continue
+    grep -qsx 'ExecCondition=%(path)s window' $d/key-only.conf && continue
     mkdir -p $d
-    printf '[Service]\nExecCondition=%(path)s\n' > $d/key-only.conf
+    printf '[Service]\nExecCondition=%(path)s window\n' > $d/key-only.conf
     changed=1
 done
 systemctl daemon-reload
@@ -912,7 +944,7 @@ if [ -f /etc/rpm-ostreed.conf ] && ! grep -q '^AutomaticUpdatePolicy=stage' /etc
     changed=1
 fi
 [ -z "$changed" ] || echo guarded
-''' % {"path": KEY_ONLY_PATH, "opener": OPENER}
+''' % {"path": KEY_ONLY_PATH, "opener": OPENER, "ready": selfunlock.READY, "switch": selfunlock.SWITCH}
 # a disk that opens by itself again (bound to its rings): it restarts for updates in its window again
 REMOVE_KEY_ONLY = ("removed=; for unit in kiwi-staged-reboot kiwi-reboot-if-required; do "
                    "f=/etc/systemd/system/$unit.service.d/key-only.conf; [ -f $f ] && { rm -f $f; removed=1; }; done; "
@@ -924,7 +956,7 @@ def drop_standin(host, tgt, servers=None):
     the key for the console goes in (shown nowhere, kept in secrets/luks), then the TPM's slot
     goes. From then on the disk opens with that key only, so the machine no longer restarts by
     itself for updates. True when something changed."""
-    listing = remote.run(tgt, atrest.OWN_DISKS + "for d in $(own_disks); do echo \"dev $d\"; clevis luks list -d \"$d\" 2>/dev/null; done; true"
+    listing = remote.run(tgt, atrest.OWN_DISKS + selfunlock.BINDINGS + "for d in $(own_disks); do echo \"dev $d\"; bindings \"$d\"; done; true"
                          ).decode(errors="replace")
     if "dev /" not in listing:
         return False
@@ -1232,9 +1264,10 @@ now=$(date +%s)
 since=$(cat "$gone")
 [ $((now - since)) -ge $((minutes * 60)) ] || exit 0
 logger -t kiwi-leash "the rings of this machine's site ($urls) have not answered for $minutes minutes: restarting into the locked state"
+[ ! -x SELF_PATH ] || SELF_PATH off >/dev/null || exit 0       # (it would unlock itself again: tried again in a minute)
 mkdir -p /run/kiwi-server && echo "the leash: its site's rings did not answer for $minutes minutes" > /run/kiwi-server/going-down
 systemctl reboot
-'''
+'''.replace("SELF_PATH", selfunlock.PATH)
 INSTALL_LEASH = ("set -eu\n" + unitsh.PRELUDE + r'''
 install -d /usr/local/sbin
 cat > %(path)s.new
@@ -1383,7 +1416,7 @@ def bind(host, tgt, servers, force=False):
         util.say("%s: its disk unlocks automatically again: it reboots for updates in its maintenance window again" % host.name)
     if host.target == "armbian":        # the encrypted volume to the size of its disk, once
         grow(host, tgt, key)
-    if forwarded(host) and not opened_unasked(host):
+    if forwarded(host) and not opened_unasked(host) and not selfunlock.updates(host):
         # it waits at boot for someone to forward the ring: it must not reboot unasked
         remote.run(tgt, "systemctl disable --now kiwi-reboot-if-required.timer kiwi-staged-reboot.timer zincati.service 2>/dev/null || true")
     # and no machine restarts for updates while the rings that open it do not answer
@@ -1430,7 +1463,8 @@ def _rebind(host, tgt, key, wanted_tree, force=False):
         return False
     old = " ".join(b[0] for b in now)
     data = "%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old)
-    remote.run(tgt, BIND_SCRIPT, data.encode())
+    if b"self-unlock off" in remote.run(tgt, BIND_SCRIPT, data.encode()):
+        util.warn("%s: Self-unlock is off: its LUKS header has no room for both" % host.name)
     sw = switch_ring(host)
     util.say("%s: its disk is unlocked by %d of the Tang servers %s%s; its LUKS password stays for the console"
              % (host.name, int(host.cfg["unlock"].get("threshold") or 1), ", ".join(host.cfg["unlock"]["rings"]),
@@ -2102,6 +2136,7 @@ def picture(fleet, roles, ms, new=()):
         rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5), "by_control": by_control,
                      "switch": sw, "switch_on": sw_on, "switch_server": getattr(sw_server, "name", None),
                      "can_window": waits_for_a_person(h) and bool(cfg.get("ssh")),
+                     "self_unlock": selfunlock.settings(h),
                      "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
                      "threshold": int(cfg.get("threshold") or 1) if rings else 0,
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),

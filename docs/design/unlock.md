@@ -152,7 +152,7 @@ opens = (every health ring  and  its auto-unlock ring)  or  its emergency ring
   policy to four test Tang servers (`tests/drills/desktop-clevis-vm.sh`, `desktop-silverblue-vm.sh`):
   everything up unlocks it; network unlock off or a health Tang server down makes it wait;
   **Unlock disk** unlocks it then; with no Tang server the LUKS password does.
-- No TPM (decided earlier). A lost desktop: **Rotate** for its Tang servers (on *Controllers*,
+- No TPM (decided earlier; for one restart only, when an admin turns it on: [Self-unlock](self-unlock.md)). A lost desktop: **Rotate** for its Tang servers (on *Controllers*,
   under *Lost controller…*).
 
 ## lime: an encrypted Armbian disk image

@@ -312,6 +312,14 @@ The one way such an app starts with an older replica: a person says so, and know
 - **One step decides**, on the warm standby, under the lock of its copies: a word that reached the machine in the last three minutes means that it
   is back, and nothing is taken. Else `APP.taken` is written to the disk. A power cut before that file leaves everything as it was;
   after it, the start goes on (three times by the control node, then by a person).
+- **Both machines keep a record of their own**, on their disks: `state/APP.taken` on the one that has the app now, `state/APP.went` on the
+  one it left, each with the time of the change. An apply reads them before it changes anything: a copy of the network that does not
+  know of that change (`standby_known` in its state) is an older one, and is refused. Only a copy that knows of it ends a record. An
+  ordinary switchover writes the same two. Without them, an apply from an old copy on another computer started the app a second time.
+- **"Stopped" is what the machine says**, not that it was told: the warm standby says no every minute until nothing of the app runs there.
+  An ordinary switchover that was cut off therefore begins again from its stop, and waits for a machine that does not answer.
+- **A permission is short.** The control node's word counts for 60 seconds after the machine asked, by that machine's uptime; a take waits
+  for 180 seconds of silence.
 - **What is refused**: Docker (it starts its containers at a boot before anybody is asked), a machine not applied since it has the
   warm standby, a replica cut off while a database was written in place, a replica older than the machine's newest backup.
 - **What cannot be known.** A machine that is cut off with everything around it still runs the app. It is said before, and the machine stops

@@ -9480,7 +9480,13 @@ def cmd_connect(args):
                         "another computer of the same name, give this one its own: --name %s-2" % (name, name))
     if not os.path.isfile(conf):
         util.say("%s gets its VPN" % name)
-        rc = main(["enroll", path, name, "--split"] + (["--group", args.group] if args.group else [])
+        group = args.group
+        if not group:
+            # the group the pages suggest: one that opens the control page for the network's first computer (in family the
+            # maker's own computer could not open it; the lab of backlog 510), the usual one after that
+            full = (_master_of(fleet, roles, ms).module_settings.get("vpn-server") or {}).get("groups") or {}
+            group = accessmod.suggested_group(full, fleet.resolve_path("secrets/devices")) if full else None
+        rc = main(["enroll", path, name, "--split"] + (["--group", group] if group else [])
                   + (["--ssh", args.ssh] if args.ssh else []))
         if rc:
             raise SystemExit(rc)

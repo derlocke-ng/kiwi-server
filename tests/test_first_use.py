@@ -280,6 +280,26 @@ class FirstUse(unittest.TestCase):
         self.conf("my-phone", at("devices", 3))
         self.assertEqual(listed()["default_group"], "family")
 
+    def test_connect_puts_the_first_computer_where_it_opens_the_page(self):
+        """Step 3 of docs/first-network.md, `kiwi-server connect`: the first computer took the group family, and the control
+        page then said "This page opens on the VPN only" to the network's maker (the lab of backlog 510). As the pages
+        suggest it: devices for the first one, family once a device opens the admin pages; --group still chooses."""
+        from unittest import mock
+        data = self.network(answers(("papaya", "cloud-gateway")))
+        groups = data["defaults"]["master"]["vpn-server"]["groups"]
+        at = lambda g, n: groups[g]["subnet"].replace(".0/24", ".%d" % n)       # noqa: E731
+        ran = []
+
+        def enroll(argv):
+            ran.append(argv)
+            return 0
+        with mock.patch.object(cli, "main", enroll), mock.patch("kiwiserver.connect.have_networkmanager", lambda: False):
+            cli.cmd_connect(cli.build_parser().parse_args(["connect", self.path, "--name", "laptop"]))
+            self.conf("laptop", at("devices", 2))
+            cli.cmd_connect(cli.build_parser().parse_args(["connect", self.path, "--name", "desk"]))
+            cli.cmd_connect(cli.build_parser().parse_args(["connect", self.path, "--name", "other", "--group", "guests"]))
+        self.assertEqual([a[a.index("--group") + 1] if "--group" in a else None for a in ran], ["devices", "family", "guests"])
+
     def test_the_page_moves_only_when_a_device_can_follow(self):
         """"Set up" of the machine the first-run page runs on moves the page onto the VPN. Until a device that may
         open it has connected, its card puts that first (a person locked themselves out of the new network for good)."""

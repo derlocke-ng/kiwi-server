@@ -40,6 +40,11 @@ class NamedError(KiwiError):
         self.name = name
 
 
+class Unsaved(NamedError):
+    """A change on the control node that was refused before it began, or was not saved at its end (control.Gate). Its text names
+    no file: the page says it to whoever asked."""
+
+
 NOT_INSTALLED = "not-installed"         # (a machine without its WireGuard config: its master has not issued it yet)
 
 
@@ -312,6 +317,29 @@ def _write(path, data, mode, binary):
         f.write(data)
     os.chmod(tmp, mode)
     settle(tmp, path)
+
+
+def swaps_in_clear(proc="/proc/swaps", blocks="/sys/class/block"):
+    """Can what lies in memory land on a disk that is not encrypted? True for any swap but zram and swap on dm-crypt, and where
+    it cannot be told (a swap file: in a container nobody sees which disk it is on)."""
+    try:
+        with open(proc) as fh:
+            rows = [line.split() for line in fh.read().splitlines()[1:] if line.strip()]
+    except OSError:
+        return True
+    for name, kind in [(os.path.basename(r[0]), r[1]) for r in rows]:
+        if kind != "partition":
+            return True
+        if name.startswith("zram"):
+            continue
+        try:
+            with open(os.path.join(blocks, name, "dm", "uuid")) as fh:
+                if fh.read().startswith("CRYPT-"):
+                    continue
+        except OSError:
+            pass
+        return True
+    return False
 
 
 def on_encrypted_disk(path):

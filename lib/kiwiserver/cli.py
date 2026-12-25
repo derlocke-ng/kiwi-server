@@ -13894,14 +13894,16 @@ def build_parser():
 
 def save_store(args):
     """What this command changed in an open store, encrypted before it exits:
-    a disk key that exists only in memory is gone with the next power cut."""
+    a disk key that exists only in memory is gone with the next power cut. False: it could not be saved."""
     fleet = getattr(args, "fleet", None)
     if not fleet:
-        return
+        return True
     try:
         store.Store.for_fleet(fleet).sync()
     except (KiwiError, OSError) as e:
         print("warning: changes in secrets/ were not saved to %s: %s" % (store.FILE, e), file=sys.stderr)
+        return False
+    return True
 
 
 # commands the machines and the control node run themselves: not in the help, never suggested
@@ -13962,5 +13964,5 @@ def main(argv=None):
         return 0
     finally:
         util.QUIET = False      # (a command whose stdout is a value or a script sets it, for itself)
-        save_store(args)
-    return 0
+        saved = save_store(args)
+    return 0 if saved else 1    # (what is not saved is not done)

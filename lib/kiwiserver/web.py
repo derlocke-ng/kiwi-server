@@ -3007,6 +3007,17 @@ def make_app(control: Control):
             return JSONResponse({"error": credreset.FROZEN, "reset": True}, status_code=423, headers={"Cache-Control": "no-store"})
         return went(request, "/", error=credreset.FROZEN)
 
+    @app.exception_handler(util.Unsaved)
+    async def not_done(request: Request, exc):
+        """A change that Control's lock refused before it began, or that was not saved at its end, where the route did not answer
+        it: never a page or an answer that says it is done. Any other error stays the server's own (what it says is for nobody
+        who has not logged in)."""
+        if wants_json(request) or request.url.path.startswith("/api/") or "authorization" in request.headers:
+            return JSONResponse({"error": str(exc)}, status_code=409, headers={"Cache-Control": "no-store"})
+        if request.method in ("GET", "HEAD"):
+            return PlainTextResponse("kiwi-server: %s\n" % exc, status_code=503)
+        return went(request, "/", error=str(exc))
+
     from . import bodylimit, machineagent
     # what a request may carry, where it is not bodylimit.DEFAULT (1 MiB)
     BODY_LIMITS = [("/setup/restore", None), ("/api/setup/restore", None),                    # counts for itself (upload)

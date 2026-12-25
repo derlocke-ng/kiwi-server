@@ -567,7 +567,15 @@ its machine closes it. Then it opens automatically when the control node's own d
 after a login its key stays on that disk (`control/auto.key`), checked to be on an encrypted
 disk each time, and never written to one that is not. **Lock** on the page holds until the next
 login or restart. Otherwise someone logs in once, from the phone (Kiwi asks for the password),
-or the node opens its secret store with the help of a Tang server on another machine:
+or the node opens its secret store with the help of a Tang server on another machine.
+
+While the secret store is open, its key lies beside it in memory, so the node can open what a
+controller syncs after an update too. It goes when the secret store closes, and it is not kept on
+a machine whose swap lies on a disk that is not encrypted. Without the key the node refuses what a
+controller syncs, and every change while such a sync waits: *log in on the control page with the
+network password first*. A change that is not saved on the node's disk is never shown as done.
+
+A Tang server on another machine:
 
 ```yaml
 papaya:

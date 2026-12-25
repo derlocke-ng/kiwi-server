@@ -1280,6 +1280,10 @@ class TestTheDrill(unittest.TestCase):
     def ends(self, code=0):
         return mock.Mock(wait=lambda *a: code)
 
+    def opens(self):
+        """The drill's calls that open the store (beside them it looks whether a login works)."""
+        return [x for x in self.opened if x[1] == "/api/store/open"]
+
     def test_it_passes_and_fails(self):
         self.assertEqual(self.drill(lambda n: self.over() or self.ends()), 0)
         self.assertIn(("control", "run", "/x/fleet.yaml", "apply", "quince", "papaya", "gate"), self.done)
@@ -1350,14 +1354,14 @@ class TestTheDrill(unittest.TestCase):
             self.over()
             return self.ends()
         self.assertEqual(self.drill(take, cut=1, reset="true"), 0)
-        self.assertEqual((len(self.taken), self.opened), (2, []))
+        self.assertEqual((len(self.taken), self.opens()), (2, []))
 
     def test_a_power_cut_after_it_takes_a_login_there(self):
         def take(_n):
             self.over(acts=False)           # it is the control node, and its store is closed: it starts nothing
             return self.ends(1)
         self.assertEqual(self.drill(take, cut=1, reset="true"), 0)
-        self.assertEqual((len(self.taken), self.opened), (1, [("POST", "/api/store/open", {"password": "pw"})]))
+        self.assertEqual((len(self.taken), self.opens()), (1, [("POST", "/api/store/open", {"password": "pw"})]))
 
     def test_a_command_that_hangs_is_ended(self):
         p = mock.Mock(wait=mock.Mock(side_effect=subprocess.TimeoutExpired("x", 1)))

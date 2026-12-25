@@ -140,6 +140,14 @@ class Drill:
             say("  %s" % e)
             return False
 
+    def answers(self):
+        """This controller logs in at the control node and is known there: nothing is opened for it."""
+        try:
+            api, _key = controlsync.api_for(self.folder)
+            return api.call("GET", "/api/me")[0] == 200
+        except KiwiError:
+            return False
+
     def refuses(self, name):
         """Who still reaches `name` can read and change nothing there: it says which machine is in charge."""
         def one(method, path, url, at):
@@ -224,6 +232,10 @@ class Drill:
                 if n == ".kiwi-lock":       # (a lock of a command that ran here, nothing of the network's)
                     continue
                 path = os.path.join(base, n)
+                rel = os.path.relpath(path, top).split(os.sep)
+                # a machine's TLS certificate is issued anew for the names a takeover moves (control-spare.DOMAIN): its key stays
+                if rel in (["ca", "kiwiCA.srl"],) or (rel[:2] == ["ca", "hosts"] and n in ("cert.pem", "fullchain.pem")):
+                    continue
                 raw = util.read_bytes(path)
                 rel = os.path.relpath(path, top)
                 try:
@@ -344,6 +356,8 @@ class Drill:
         self.check(rc == 0, "the machines and the masters are applied by %s" % self.new)
         if rc:
             say("  " + "\n  ".join(out[-5:]))
+        # (its own apply, detached, may restart its page: until its store is open again a login is refused)
+        wait(lambda: acting(watch.look()) == [self.new] and self.answers(), 300)
         if not off:
             self.check(wait(lambda: self.fresh(self.old), 600) is not None, "%s, the spare now, has the newest network data" % self.old)
             self.once(since, ahead)

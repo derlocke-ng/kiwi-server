@@ -8133,7 +8133,7 @@ def cmd_status(args):
                 measured.pop("gwmac", None)
         name_masters_away(fleet, measured, came or time.time(), answers)
         seedlinemod.newer(fleet, h, measured)
-        gone_to = {part: rec.get("to") for name, part, rec in partstandby.takes(fleet_state(fleet)) if name == h.name}
+        gone_to = {part: rec.get("to") for name, part, rec in partstandby.takes(fleet_state(fleet)) if name == h.name and partstandby.there(rec)}
         for g in measured.get("gate") or []:        # (it went to its standby: it waits for this machine's apply, for no word)
             if g["part"] in gone_to:
                 g["runs_on"] = gone_to[g["part"]]
@@ -10580,7 +10580,8 @@ def cmd_service(args):
         for machine, part, rec in partstandby.takes(fleet_state(fleet)):
             if machine == h.name and args.name in (rec.get("units") or []):
                 raise KiwiError("%s runs on %s now: %s becomes its warm standby with its next apply. Switch it over to have it here again"
-                                % (part, rec.get("to"), h.name))
+                                % (part, rec.get("to"), h.name) if partstandby.there(rec) else
+                                "%s was being started on %s, and that was cut off: start it there again first" % (part, rec.get("to")))
     script = service_script(args.name, args.action, args.lines)
     out = remote.run(remote.reach(h, args.ssh), script).decode(errors="replace")
     if args.action != "logs":
@@ -11867,7 +11868,7 @@ def _switch(args, held):
         """Before the part starts anywhere else, on the disk: from here on the control node never tells the machine it left
         that it may run it, also when it restarts and has lost what the fleet file says from now on."""
         change_state(fleet, lambda now: partstandby.begin(
-            now, src_name, part, fresh=not going, run=run, to=dst_name, at=int((going or {}).get("at") or began), gone=gone_now, units=services or None, folders=folders or None,
+            now, src_name, part, fresh=not going, run=run, sealed=None if gone_now else True, to=dst_name, at=int((going or {}).get("at") or began), gone=gone_now, units=services or None, folders=folders or None,
             copied=int(seen["copied"]) if seen.get("copied") else None, tried=int(began), tries=int((going or {}).get("tries") or 0) + 1))
     hold_agents(held, *(([] if gone else [(src_name, s_tgt)]) + [(dst_name, d_tgt)]))
     timer = "systemctl %%s %s.timer 2>/dev/null || true" % partstandby.UNIT
@@ -11875,8 +11876,8 @@ def _switch(args, held):
         gone = bool(going.get("gone")) if going else True           # (an ordinary switchover that was cut off goes on as one)
         remember(gone)
 
-        def undo(why):
-            if going:
+        def undo(why, taken=True):      # (`taken`: the standby may have taken it, in this run or the one before)
+            if going and (taken or part in partmove._listed(dst)):
                 raise KiwiError("%s: %s. Nothing runs %s until this start is done: try it again" % (part, why, part))
             left = True
             with contextlib.suppress(KiwiError):        # (it may have taken it and not been able to say so)
@@ -11899,7 +11900,10 @@ def _switch(args, held):
             except KiwiError as e:
                 undo("%s could not take it over (%s)" % (dst_name, str(e).splitlines()[-1][:80]))
             if "kiwi-taken" not in said:
-                undo(next((x[8:] for x in said if x.startswith("kiwi-no ")), "%s could not take it over" % dst_name))
+                no = next((x[8:] for x in said if x.startswith("kiwi-no ")), "")
+                undo(no or "%s could not take it over" % dst_name, taken=not no)
+            # from here on the control node says no to the machine it left; before, only the standby knew
+            change_state(fleet, lambda now: partstandby.mark(now, src_name, part, "sealed"))
     else:
         try:
             # the minute's copy does not get in the way of the last one: one under way ends first, while the part still runs (a

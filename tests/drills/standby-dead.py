@@ -264,6 +264,9 @@ class Lab:
                 for name in ("papaya", "lychee"):
                     if up(name) and name not in self.hides:
                         for line in on(name, "/usr/local/sbin/kiwi-standby lines").splitlines():
+                            rec = ps.taken(state, name, line.split()[0])
+                            if rec and not ps.there(rec):
+                                continue
                             may = ps.may_run(f.raw, state, name, line.split()[0]) and has != f.hosts[name].hostname
                             if may != (line.split()[1] == "open"):
                                 on(name, "/usr/local/sbin/kiwi-standby %s vault 'the control node'" % ("open" if may else "close"))
@@ -496,6 +499,12 @@ def case_control(lab):
         if not begun and "vault" in cli_listed(config.Fleet.load(lab.path).hosts["papaya"]):
             where = lab.settle()
             check(where == "papaya" and lab.together() == 0, "control, gone before call %d: nothing was begun, papaya runs it (%s)" % (n, where))
+            continue
+        if begun and not begun.get("sealed"):       # (noted, and lychee took nothing: papaya is back, and the start is called off)
+            check(lab.settle() == "papaya", "control, gone before call %d: lychee had not taken it: papaya runs it" % n)
+            rc, said = lab.command("--yes")
+            check("papaya.kiwi answers again: nothing was started on lychee" in str(rc) and not lab.state().get(ps.TAKEN)
+                  and lab.settle() == "papaya" and lab.together() == 0, "control, gone before call %d: the same command calls it off, never twice" % n, "%s\n%s" % (said, rc))
             continue
         check(not lab.runs("papaya"), "control, gone before call %d: it was begun: papaya does not start it" % n)
         rc, said = lab.command("--yes") if not (begun or {}).get("done") else (0, "")

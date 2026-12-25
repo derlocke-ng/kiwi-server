@@ -2460,12 +2460,16 @@ class Control:
         own = name == os.environ.get("KIWI_CONTROL_HOST") and not self.charge.asks()
         key, now, out = self._agent_keys().get(name), int(self.clock()), []
         for part, how in sorted(got.items()):
+            rec = partstandby.taken(state, name, part) or {}
+            if rec and not partstandby.there(rec):
+                continue                    # (a start that was cut off before its standby said that it took the app: that one knows,
+                #                              and says it. With both saying it, one yes and one no, the app started and stopped in turn)
             may = partstandby.may_run(raw, state, name, part) and not self._standby_has(name, part)
             if may and (how == "open" or own):
                 continue
             if not may and how == "closed":
                 continue                    # (it waits, and goes on waiting: its apply comes)
-            what, rec = "may" if may else "no", partstandby.taken(state, name, part) or {}
+            what = "may" if may else "no"
             if not may and rec.get("gone") and (name, part) not in self._ran_on:
                 # (a machine that only lost its connection: nothing could tell it. Said, since both sides wrote)
                 self._ran_on.add((name, part))

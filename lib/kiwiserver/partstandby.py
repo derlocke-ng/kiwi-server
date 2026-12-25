@@ -661,6 +661,11 @@ def takes(state):
     return out
 
 
+def there(rec):
+    """The app is its standby's now: that one said so. Before, a start may have been cut off, and only the standby knows."""
+    return bool(rec and (rec.get("sealed") or rec.get("done")))
+
+
 def begin(state, machine, part, fresh=False, **rec):
     """The part goes to its standby from now on. What an earlier try noted stays (when the copy was made, how often). `fresh`: a
     start of its own, not one that goes on: refused while another one is under way."""
@@ -683,8 +688,8 @@ def forget(state, machine, part, run=None):
 
 
 def mark(state, machine, part, what):
-    """`done`: the part runs on its standby and the fleet file says so on the disk. `settled`: the machine it left has its role
-    without it. Both: nothing is left to remember."""
+    """`sealed`: the standby said that it has taken it. `done`: the part runs on its standby and the fleet file says so on the disk.
+    `settled`: the machine it left has its role without it. The last two: nothing is left to remember."""
     rec = taken(state, machine, part)
     if rec is None:
         return

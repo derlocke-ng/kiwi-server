@@ -623,6 +623,34 @@ class TestCommand(Base):
         self.assertEqual((rec["done"], rec["tries"]), (True, 2))
         self.assertAlmostEqual(rec["copied"], self.now - 600, delta=5)
 
+    def test_cut_off_before_the_standby_took_it_and_the_machine_is_back(self):
+        """The control node went away between its note and the take: the start is called off, papaya has all its data."""
+        class Cut(BaseException):
+            pass
+
+        def cut():
+            raise Cut()
+        self.on[".taken.new"] = cut
+        with self.assertRaises(Cut):
+            self.go("--yes")
+        self.assertFalse(ps.there(self.state()[ps.TAKEN]["papaya/vault"]))
+        self.on.clear()
+        self.sealed = "kiwi-no papaya.kiwi answers again"
+        rc, said = self.go("--yes")
+        self.assertIn("papaya.kiwi answers again: nothing was started on lychee", str(rc))
+        self.assertEqual((self.state().get(ps.TAKEN), util.read_text(self.f.path), self.applied), (None, self.before, []))
+        # its answer was lost instead: it may have taken it, so the note stays, and the start goes on
+        self.on[".taken.new"] = cut
+        with self.assertRaises(Cut):
+            self.go("--yes")
+
+        def gone():
+            raise KiwiError("ssh: connection closed")
+        self.on[".taken.new"] = gone
+        rc, said = self.go("--yes")
+        self.assertIn("Nothing runs vault until this start is done", str(rc))
+        self.assertIn("papaya/vault", self.state()[ps.TAKEN])
+
     def test_an_ordinary_switchover_is_remembered_the_same(self):
         self.away, seen = False, {}
         self.on["sed -i '/^vault /d'"] = lambda: seen.setdefault("rec", self.state()[ps.TAKEN]["papaya/vault"]) and b""
@@ -661,7 +689,7 @@ class TestControlNode(Base):
         return [x.split() for x in self.c.standby_answer(name, ("up 1\ngate=vault %s medlar kn-vault\n" % how).encode())]
 
     def remember(self, **rec):
-        fleetstate.change(self.c.fleet_dir, lambda s: ps.begin(s, "quince", "vault", **dict({"to": "medlar", "at": 1, "gone": True}, **rec)))
+        fleetstate.change(self.c.fleet_dir, lambda s: ps.begin(s, "quince", "vault", **dict({"to": "medlar", "at": 1, "gone": True, "sealed": True}, **rec)))
 
     def test_what_a_machine_that_is_back_is_told(self):
         got = self.answer()
@@ -681,6 +709,14 @@ class TestControlNode(Base):
         with mock.patch.object(again, "locked", lambda *a: False), mock.patch.object(again, "restored", lambda *a: None), \
                 mock.patch.object(again, "_agent_keys", lambda *a: {"quince": KEY}):
             self.assertEqual(again.standby_answer("quince", b"gate=vault closed medlar kn-vault\n"), [])
+
+    def test_a_start_that_was_cut_off_before_the_standby_took_the_app(self):
+        """The note is there, and medlar took nothing: it tells quince that it may run it. With this node's no beside it the
+        app started and stopped in turn (the drill, 25 Dec 2026)."""
+        self.remember(sealed=None)
+        self.assertEqual((self.answer(), self.answer(how="open")), ([], []))
+        fleetstate.change(self.c.fleet_dir, lambda s: ps.mark(s, "quince", "vault", "sealed"))
+        self.assertEqual([x[2] for x in self.answer(how="open")], ["no"])
 
     def test_a_node_that_cannot_know_says_nothing(self):
         for what, value in (("locked", lambda *a: True), ("restored", lambda *a: {"at": 1})):

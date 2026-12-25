@@ -208,7 +208,7 @@ if [ -f /etc/kiwi-server/stack.env ]; then
             for k in "$h".kept-* "$h"/.kiwi-kept-*; do [ -e "$k" ] && kv standby_kept "$p $(stat -c %Y "$k") $k"; done
         done | head -n 20
     fi
-    # the parts it took over from a machine that was away (kiwi-server switch --gone), and its own parts that another
+    # the parts it took over from a machine that was away (kiwi-server switchover --gone), and its own parts that another
     # machine keeps ready: whether each may run here since the last boot (kiwi-standby, partstandby.py)
     for f in /etc/kiwi-server/standby/state/*.taken; do
         [ -s "$f" ] && kv standby_has "$(basename "$f" .taken) $(head -c 200 "$f" | cut -d' ' -f1)"

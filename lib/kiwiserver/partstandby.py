@@ -15,11 +15,11 @@ current, minute by minute, and can take the part over.
   1.8 GB of database Nextcloud stood still for 26 seconds of every minute).
 - The folders land where the part would look for them on the standby machine. The part does
   not run there: it is not in that machine's list.
-- `kiwi-server switch FLEET PART` gives the part to its standby: the fleet file moves it (as a
+- `kiwi-server switchover FLEET PART` gives the part to its standby: the fleet file moves it (as a
   move does: its secrets pinned, its name kept), the standby is applied and starts it with the
   data it has, the machines that answer for names learn the new place. The machine it left
   gets the change the moment it answers again (an apply that waits), and then no longer runs it.
-- `kiwi-server switch FLEET PART --gone`: a person starts the part on its standby although the machine
+- `kiwi-server switchover FLEET PART --gone`: a person starts the part on its standby although the machine
   that runs it does not answer (backlog 291). What was written after the copy is lost.
 
 Never twice. The units of a part are enabled: a machine that comes back starts them at its boot, whatever
@@ -221,7 +221,7 @@ tell() { # HOST WORD [PART]: one word to the machine that runs a part (its sende
 }
 declare -A there=()
 if [[ -z $only ]]; then
-    # a part this machine took over while the other one was away (kiwi-server switch --gone): told until it has heard it,
+    # a part this machine took over while the other one was away (kiwi-server switchover --gone): told until it has heard it,
     # so that it stops the part if it ran on without a connection. (Only once it has it: the power went between the two
     # files of the take, and nobody else runs the part)
     for f in "$d"/state/*.tell; do
@@ -232,11 +232,19 @@ if [[ -z $only ]]; then
         fi
     done
     # and a part that is still the other one's: said every minute. After a boot it starts there with this word
-    while read -r part from _; do
-        [[ -n $from && -z ${there[$part]:-} && ! -e $d/state/$part.taken ]] || continue
-        if tell "$from" may "$part" 2>"$d/state/$part.word"; then there[$part]=yes; date +%s > "$d/state/$part.seen"
-        else there[$part]=no; fi
-    done < "$d/pull.conf"
+    words() {
+        local part from _; there=()
+        while read -r part from _; do
+            [[ -n $from && -z ${there[$part]:-} && ! -e $d/state/$part.taken ]] || continue
+            if tell "$from" may "$part" 2>"$d/state/$part.word"; then there[$part]=yes; date +%s > "$d/state/$part.seen"
+            else there[$part]=no; fi
+        done < "$d/pull.conf"
+    }
+    words
+    # also while the copies below take long: the timer starts no second run meanwhile, and a machine that came back would wait
+    # for its word until another one's big database is here. (It holds the lock like the copies: a take waits for its end)
+    ( while sleep "${KIWI_STANDBY_WORDS:-60}" >/dev/null 2>&1 9>&-; do words; done ) & words=$!
+    trap 'kill $words 2>/dev/null' EXIT
 fi
 # A database's folder is made beside the one that is here (FOLDER.kiwi-next; what did not change is linked, not copied) and
 # takes its place when the whole part has come. So what is here is of one moment at any time: written in place, a copy that
@@ -532,7 +540,7 @@ REMOVE_PULL = ("[ -e %s ] || exit 0; systemctl disable --now -q %s.timer 2>/dev/
                % (PULL_PATH, UNIT, UNIT, DIR, PULL_PATH, DIR, DIR, DIR, UNIT, UNIT, UNIT))
 
 
-# ---- a part started on its standby while its machine does not answer (kiwi-server switch --gone) -----------------
+# ---- a part started on its standby while its machine does not answer (kiwi-server switchover --gone) -----------------
 # What the standby knows of its copy, before anything is done: `ok` when the last whole one was fetched, `half` when a
 # database is being written in place (it was cut off there), `seen` when the machine last answered its word, `taken` when it
 # has the part already; and whether that machine answers it now: its word, a ping, its SSH port
@@ -551,12 +559,20 @@ exit 0
 # The one step that decides on the standby: under the lock of its fetches, which bring the machine its word. A word that
 # arrived a moment ago means that the machine is back and may run the part: nothing is taken. Else the part is taken, on
 # the disk, and from then on it never says that word again; its lines wait beside pull.conf for a way back (UNSEAL)
-SEAL = r'''d=%(dir)s p=%(part)s from=%(host)s
-if [ -s "$d/state/$p.taken" ]; then echo kiwi-taken; exit 0; fi
+# `run`: who takes it. One that was begun at the same moment is told no, and its way back (UNSEAL) leaves this take alone: it
+# undid it once, and the old machine's data came over the app that ran here (the drill, 25 Dec 2026). Empty: one that goes on
+SEAL = r'''d=%(dir)s p=%(part)s from=%(host)s run=%(run)s
+mine() {
+    [ -s "$d/state/$p.taken" ] || return 1
+    if [ -z "$run" ] || [ "$(cat "$d/state/$p.run" 2>/dev/null)" = "$run" ]; then echo kiwi-taken
+    else echo "kiwi-no another start of $p took it over a moment ago"; fi
+}
+mine && exit 0
 systemctl stop %(unit)s.timer %(unit)s.service 2>/dev/null
 back() { systemctl start %(unit)s.timer 2>/dev/null; }
 exec 9>/run/kiwi-standby.lock
 flock -w 180 9 || { echo "kiwi-no another copy still runs"; back; exit 0; }
+mine && { back; exit 0; }
 grep -q "^$p $from " "$d/pull.conf" 2>/dev/null || { echo "kiwi-no it keeps no copy of $p of $from"; back; exit 0; }
 seen=$(cat "$d/state/$p.seen" 2>/dev/null || echo 0)
 if [ $(( $(date +%%s) - seen )) -lt %(quiet)d ] || timeout 15 ssh -n -i "$d/key" -o UserKnownHostsFile="$d/known_hosts" \
@@ -566,23 +582,28 @@ fi
 grep "^$p " "$d/pull.conf" > "$d/state/$p.lines"
 [ ! -e "$d/state/$p.ok" ] || mv -f "$d/state/$p.ok" "$d/state/$p.was-ok"
 echo "$from" > "$d/state/$p.tell"
+echo "$run" > "$d/state/$p.run"
 echo "$from $(date +%%s) %(units)s" > "$d/state/$p.taken.new"
-sync "$d/state/$p.taken.new" "$d/state/$p.tell" 2>/dev/null || sync
+sync "$d/state/$p.taken.new" "$d/state/$p.tell" "$d/state/$p.run" 2>/dev/null || sync
 mv -f "$d/state/$p.taken.new" "$d/state/$p.taken" && sync "$d/state" 2>/dev/null
 sed -i "/^$p /d" "$d/pull.conf"
 back
 echo kiwi-taken
 '''
 UNSEAL = r'''d=%(dir)s p=%(part)s
-[ -e "$d/state/$p.taken" ] || exit 0
+[ -e "$d/state/$p.taken" ] && [ "$(cat "$d/state/$p.run" 2>/dev/null)" = %(run)s ] || exit 0
 systemctl stop %(unit)s.timer 2>/dev/null
 exec 9>/run/kiwi-standby.lock; flock -w 60 9
 grep -q "^$p " "$d/pull.conf" 2>/dev/null || cat "$d/state/$p.lines" >> "$d/pull.conf" 2>/dev/null
 [ ! -e "$d/state/$p.was-ok" ] || mv -f "$d/state/$p.was-ok" "$d/state/$p.ok"
-rm -f "$d/state/$p.tell" "$d/state/$p.lines" "$d/state/$p.taken"
+rm -f "$d/state/$p.tell" "$d/state/$p.lines" "$d/state/$p.taken" "$d/state/$p.run"
 systemctl start %(unit)s.timer 2>/dev/null
 exit 0
 '''
+
+
+# Is this machine still the one that keeps the part ready? Not once a switchover has ended here
+STILL_FETCHES = "grep -q '^%(part)s ' %(dir)s/pull.conf 2>/dev/null || echo kiwi-not-ready"
 
 
 def sees_script(addresses, port):
@@ -605,13 +626,13 @@ def looked(text):
     return out
 
 
-def seal_script(part, host, units):
-    return SEAL % {"dir": DIR, "part": shlex.quote(part), "host": shlex.quote(host), "unit": UNIT, "quiet": QUIET,
+def seal_script(part, host, units, run=""):
+    return SEAL % {"dir": DIR, "part": shlex.quote(part), "host": shlex.quote(host), "unit": UNIT, "quiet": QUIET, "run": shlex.quote(run),
                    "units": " ".join(u for u in units if NAME.match(u))}
 
 
-def unseal_script(part):
-    return UNSEAL % {"dir": DIR, "part": shlex.quote(part), "unit": UNIT}
+def unseal_script(part, run):
+    return UNSEAL % {"dir": DIR, "part": shlex.quote(part), "unit": UNIT, "run": shlex.quote(run)}
 
 
 # What the network remembers of a part that changed to its standby, until the machine it left has its role without it:
@@ -638,16 +659,22 @@ def takes(state):
     return out
 
 
-def begin(state, machine, part, **rec):
-    """The part goes to its standby from now on. What an earlier try noted stays (when the copy was made, how often)."""
+def begin(state, machine, part, fresh=False, **rec):
+    """The part goes to its standby from now on. What an earlier try noted stays (when the copy was made, how often). `fresh`: a
+    start of its own, not one that goes on: refused while another one is under way."""
+    had = taken(state, machine, part) or {}
+    if fresh and had and not had.get("done"):
+        raise KiwiError("%s is being started on %s already, since %s: nothing more was done" % (part, had.get("to"), clock_words(had.get("at") or 0)))
     book = state.setdefault(TAKEN, {})
     key = "%s/%s" % (machine, part)
-    had = book.get(key) if isinstance(book.get(key), dict) else {}
     book[key] = dict(had, **{k: v for k, v in rec.items() if v is not None or k not in had})
 
 
-def forget(state, machine, part):
+def forget(state, machine, part, run=None):
+    """Nothing is left to remember. `run`: nothing was started, and only the note that this run made goes."""
     book = state.get(TAKEN) or {}
+    if run is not None and (taken(state, machine, part) or {}).get("run") != run:
+        return
     book.pop("%s/%s" % (machine, part), None)
     if not book:
         state.pop(TAKEN, None)
@@ -699,14 +726,14 @@ def for_list(host, state):
 
 def clock_words(at, now=None):
     """A time as a person reads it: 14:32, or 21 Dec 14:32 when it is not today."""
-    t, today = time.localtime(at), time.localtime(time.time() if now is None else now)
-    return time.strftime("%H:%M" if t[:3] == today[:3] else "%d %b %H:%M", t)
+    today = util.local(at).date() == util.local(time.time() if now is None else now).date()
+    return util.at(at, "%H:%M" if today else "%d %b %H:%M")
 
 
 def offers(m, others, now=None):
     """For a machine that does not answer: its apps another machine keeps ready, and whether a person may start each there now:
-    [{part, on, to, copied, heard, backup, can, why}]. `m`: the machine as every place reads it (ui.machine); `others`: {name:
-    {ok, facts}}, the last look at each. Only what is known here: `kiwi-server switchover --gone` asks the machines themselves
+    [{part, on, to, copied, heard, backup, can, why, pair}] (`pair`: the machine becomes its warm standby afterwards). `m`: the
+    machine as every place reads it (ui.machine); `others`: {name: {ok, facts}}, the last look at each. Only what is known here: `kiwi-server switchover --gone` asks the machines themselves
     before anything is done. A takeover without a person would go by the same rows."""
     now = time.time() if now is None else now
     known = m.get("standby") or {}
@@ -724,10 +751,12 @@ def offers(m, others, now=None):
                "%s is unreachable too" % to if not there.get("ok") else
                "Docker starts it at every boot" if known.get("docker") else
                "Not applied since it has one" if part not in (known.get("asks") or []) else
-               "No whole copy on %s" % to if not copied else
-               "Its copy was cut off halfway" if k.get("half") else
-               "Copy from %s, older than the backup" % clock_words(copied, now) if backup and backup > copied else "")
-        out.append({"part": part, "on": m["name"], "to": to, "copied": copied, "heard": heard, "backup": backup, "can": not why, "why": why})
+               "No whole replica on %s" % to if not copied else
+               "Its replica was cut off halfway" if k.get("half") else
+               "Replica from %s, older than the backup" % clock_words(copied, now) if backup and backup > copied else "")
+        out.append({"part": part, "on": m["name"], "to": to, "copied": copied, "heard": heard, "backup": backup, "can": not why, "why": why,
+                    # (its own report says so: Kiwi Server has no list of its apps here)
+                    "pair": bool((there.get("facts") or {}).get("backup"))})
     return out
 
 

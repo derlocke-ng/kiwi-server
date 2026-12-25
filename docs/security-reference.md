@@ -422,14 +422,15 @@ A machine that keeps another machine's app ready as a warm standby
 (`secrets/standby/<machine>_ed25519`, on the machine with the warm standby in
 `/etc/kiwi-server/standby/key`). On the machine that runs that app the key is in
 root's `authorized_keys` with a forced command and `restrict`: whatever the machine with the
-warm standby asks, the sender (`/usr/local/sbin/kiwi-standby-send`) runs, and it accepts one
-request only: rsync reading one of the folders the warm standby keeps. Not writing, not another
-folder, not a shell. For root to log in with such a key and no other way, that machine's sshd
+warm standby asks, the sender (`/usr/local/sbin/kiwi-standby-send`) runs, and it accepts two
+kinds of request only: rsync reading one of the folders the warm standby keeps, and one of three
+words, `here` (does this machine answer?), `may APP` and `no APP` (it runs here, or on the warm
+standby), each for the apps that this warm standby keeps. Not writing, not another folder, not a shell. For root to log in with such a key and no other way, that machine's sshd
 gets `PermitRootLogin forced-commands-only`. The machine with the warm standby trusts the
 machine by its SSH host key, which an apply puts on record.
 
-A machine with a warm standby that was broken into can read the apps it keeps ready. It cannot
-change them on the machine that runs them.
+A machine with a warm standby that was broken into can read the apps it keeps ready, and stop them
+on the machine that runs them. It cannot change them there.
 
 ## The link between two masters
 

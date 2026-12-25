@@ -11213,10 +11213,11 @@ def forward_to_control(fleet, action, hosts, part, at=""):
 
 def move_part(args, part, src_name, dst_name):
     held = []
-    try:
-        return _move_part(args, part, src_name, dst_name, held=held)
-    finally:
-        let_agents_go(held)
+    with one_change_of(args, part) if getattr(args, "yes", False) else contextlib.nullcontext():
+        try:
+            return _move_part(args, part, src_name, dst_name, held=held)
+        finally:
+            let_agents_go(held)
 
 
 def _move_part(args, part, src_name, dst_name, held=None):
@@ -11578,12 +11579,35 @@ LAST_FETCH = ("t=$(mktemp /run/kiwi-last.XXXXXX) || exit 1\ncat > \"$t\"\nbash \
               "rm -f \"$t\"\nexit $rc\n")
 
 
+@contextlib.contextmanager
+def one_change_of(args, part):
+    """An app changes machines once at a time: a second switchover, start on the standby or move of it, given while the first one
+    runs, is refused before it asks anything. Its way back undid what the first one had done, and both machines ran the app
+    (the drill, 25 Dec 2026). Another app's is not held up."""
+    import fcntl
+    folder = os.path.join(os.path.dirname(os.path.realpath(args.fleet)), "output")
+    if not os.path.isdir(os.path.dirname(folder)):
+        yield                           # (no such network: load says it)
+        return
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(folder, ".changes-%s" % re.sub(r"[^A-Za-z0-9_.-]", "_", part)), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise KiwiError("another switchover or move of %s is under way here: nothing was done" % part)
+        yield
+    finally:
+        os.close(fd)
+
+
 def cmd_switch(args):
     held = []
-    try:
-        return _switch(args, held)
-    finally:
-        let_agents_go(held)
+    with one_change_of(args, args.part) if getattr(args, "yes", False) else contextlib.nullcontext():
+        try:
+            return _switch(args, held)
+        finally:
+            let_agents_go(held)
 
 
 def last_heard(name, state, reports=""):
@@ -11648,14 +11672,17 @@ def gone_checks(fleet, state, src, dst, part, d_tgt, reports=None, now=None):
     there = lambda t: now - (got["now"] - t) if t and got["now"] else None        # noqa: E731 -- (its clock's time as this one's)
     out["copied"] = there(got["ok"])
     out["heard"] = max([t for t in (out["heard"], there(got["seen"])) if t], default=None)
+    if out["heard"] and now - out["heard"] < partstandby.QUIET and not stops:
+        stops.append("%s answered %s ago: it may be back in a moment. When it stays silent, try again in %s" % (
+            src.name, util.count(max(1, int(now - out["heard"])), "second"), util.count(max(1, int((partstandby.QUIET - (now - out["heard"])) / 60 + 1)), "minute")))
     if out["copied"] is None:
-        stops.append("%s has no whole copy of %s's data yet%s" % (dst.name, part, way_from_backup(fleet, src, dst, part, out["backup"], now)))
+        stops.append("%s has no whole replica of %s's data yet%s" % (dst.name, part, way_from_backup(fleet, src, dst, part, out["backup"], now)))
     elif got["half"]:
-        stops.append("%s's copy of %s is broken: %s fell silent while its database was copied%s" % (
+        stops.append("%s's replica of %s is broken: %s fell silent while its database was copied%s" % (
             dst.name, part, src.name, way_from_backup(fleet, src, dst, part, out["backup"], now)))
     elif out["backup"] and out["backup"] > out["copied"]:
         # the limit: the machine's own newest backup. From there on the backup loses less than the copy
-        stops.append("%s's copy of %s is from %s, older than the newest backup%s" % (
+        stops.append("%s's replica of %s is from %s, older than the newest backup%s" % (
             dst.name, part, partstandby.clock_words(out["copied"], now), way_from_backup(fleet, src, dst, part, out["backup"], now)))
     return out
 
@@ -11736,6 +11763,9 @@ def _switch(args, held):
     found = [(cut[0][0], cut[0][1]["to"])] if cut else [
         (a, m) for a, p, m in partstandby.links(fleet) if p == part and (not args.host or a == args.host)]
     if len(found) != 1:
+        now = [a for a, p, _m in partstandby.links(fleet) if p == part]
+        if not found and now:           # (the same command again: it was done)
+            raise KiwiError("%s does not run on %s: it runs on %s" % (part, args.host, " and ".join(now)))
         raise KiwiError("%s has no warm standby" % part) if not found else util.Worded(
             "%s has a warm standby for several machines: name the one it runs on (kiwi-server switchover <network> %s <machine>)" % (part, part),
             "%s has a warm standby for several machines: switch it over from the machine it runs on" % part)
@@ -11750,7 +11780,7 @@ def _switch(args, held):
     else:
         p = partmove.plan(fleet, roles, ms, part, src_name, dst_name, applied=state.get("applied") or {},
                           render=lambda f, h: Renderer(f, roles, out_dir, None, ms).script(h), standby=True)
-    age, seen = None, {}
+    age, seen, pair = None, {}, "backup" in partmove._listed(dst)
     if gone:
         if not going:
             if not p["carry"]:
@@ -11772,8 +11802,8 @@ def _switch(args, held):
         except KiwiError as e:
             p["stops"].append("%s is unreachable (%s): a switchover needs it, to stop %s there and give the last of its data. %s"
                               % (src_name, str(e).splitlines()[-1][:80], part,
-                                 "Start on %s starts it with the copy there" % dst_name if util.from_an_app() else
-                                 "With --gone it starts on %s with the copy there" % dst_name))
+                                 "Start on %s starts it with the replica there" % dst_name if util.from_an_app() else
+                                 "With --gone it starts on %s with the replica there" % dst_name))
         if p["carry"] and age is None and not p["stops"]:
             p["stops"].append("%s has no replica of %s's data yet" % (dst_name, part))
     if gone:
@@ -11788,7 +11818,7 @@ def _switch(args, held):
     if going:
         print("  it was begun %s and cut off: it goes on" % partstandby.clock_words(going.get("at") or time.time()))
     elif gone:
-        for x in gone_words(part, src_name, dst_name, seen):
+        for x in gone_words(part, src_name, dst_name, seen, pair):
             print("  - %s" % x)
     else:
         print("  %s's replica of its data is %s" % (dst_name, "current" if (age or 0) < 90 else lifecyclemod._ago(age) + " old"))
@@ -11801,6 +11831,7 @@ def _switch(args, held):
     if src_name not in control_hosts(fleet) and forward_to_control(fleet, "switch-gone" if gone else "switch", [src_name], part):
         return                          # (the control node's own machine away: switched from here)
     began = time.time()                 # the part is away from here on, until the standby is applied
+    run = os.urandom(6).hex()           # (this run's own: what it undoes is what it did)
     # the machine it leaves: which containers of the part are there
     services, folders, why_not = [], [], ""
     try:
@@ -11818,7 +11849,7 @@ def _switch(args, held):
         """Before the part starts anywhere else, on the disk: from here on the control node never tells the machine it left
         that it may run it, also when it restarts and has lost what the fleet file says from now on."""
         change_state(fleet, lambda now: partstandby.begin(
-            now, src_name, part, to=dst_name, at=int((going or {}).get("at") or began), gone=gone_now, units=services or None, folders=folders or None,
+            now, src_name, part, fresh=not going, run=run, to=dst_name, at=int((going or {}).get("at") or began), gone=gone_now, units=services or None, folders=folders or None,
             copied=int(seen["copied"]) if seen.get("copied") else None, tried=int(began), tries=int((going or {}).get("tries") or 0) + 1))
     hold_agents(held, *(([] if gone else [(src_name, s_tgt)]) + [(dst_name, d_tgt)]))
     timer = "systemctl %%s %s.timer 2>/dev/null || true" % partstandby.UNIT
@@ -11831,10 +11862,10 @@ def _switch(args, held):
                 raise KiwiError("%s: %s. Nothing runs %s until this start is done: try it again" % (part, why, part))
             also = ""
             try:
-                remote.run(d_tgt, partstandby.unseal_script(part))
+                remote.run(d_tgt, partstandby.unseal_script(part, run))
             except KiwiError:           # (it may have taken it and not been able to say so: its next apply sets that right)
-                also = ". Apply %s when it answers again: until then it may fetch no newer copy" % dst_name
-            change_state(fleet, lambda now: partstandby.forget(now, src_name, part))
+                also = ". Apply %s when it answers again: until then its replica may not get newer" % dst_name
+            change_state(fleet, lambda now: partstandby.forget(now, src_name, part, run))
             raise KiwiError("%s: nothing was started on %s%s" % (why, dst_name, also))
         if gone:
             # a report that was taken just before that note was answered without it: the machine may have been told to run it
@@ -11842,7 +11873,7 @@ def _switch(args, held):
             if not going and quiet is not None and quiet < partstandby.QUIET:
                 undo("%s answers again" % src_name)
             try:
-                said = remote.run(d_tgt, partstandby.seal_script(part, src.hostname, services)).decode(errors="replace").strip().splitlines()
+                said = remote.run(d_tgt, partstandby.seal_script(part, src.hostname, services, "" if going else run)).decode(errors="replace").strip().splitlines()
             except KiwiError as e:
                 undo("%s could not take it over (%s)" % (dst_name, str(e).splitlines()[-1][:80]))
             if "kiwi-taken" not in said:
@@ -11864,6 +11895,12 @@ def _switch(args, held):
                 remote.run(d_tgt, partstandby.PULL_PATH)
             util.say("%s: fetched its data once more" % dst_name)
         except KiwiError as e:
+            # another switchover of it, from another controller, ended in the meantime: it runs there now, and not here as well
+            there = b""
+            with contextlib.suppress(KiwiError):
+                there = remote.run(d_tgt, partstandby.STILL_FETCHES % {"part": part, "dir": partstandby.DIR})
+            if there.strip() == b"kiwi-not-ready":
+                raise KiwiError("%s runs on %s already, switched over a moment ago: nothing more was done" % (part, dst_name))
             # without the last of its data the copy is older: the part goes on where it was
             start_app(src_name, s_tgt, services)
             remote.run(d_tgt, timer % "start")
@@ -11903,11 +11940,11 @@ def _switch(args, held):
                         partmove.put_back(fleet, part, dst, was)
                 with contextlib.suppress(KiwiError, OSError):
                     if gone:
-                        remote.run(d_tgt, partstandby.unseal_script(part))
+                        remote.run(d_tgt, partstandby.unseal_script(part, run))
                     else:
                         start_app(src_name, s_tgt, services)
                         util.warn("%s: nothing was switched over, %s runs on %s again" % (dst_name, part, src_name))
-                    change_state(fleet, lambda now: partstandby.forget(now, src_name, part))
+                    change_state(fleet, lambda now: partstandby.forget(now, src_name, part, run))
             raise
         partmove.leave_secrets(fleet, part, src, p["pins"])     # (no way back from here: also when its apply fails)
         util.say("the fleet file: %s is among %s's apps now%s" % (part, dst_name, ", as %s" % p["name"] if p["name"] else ""))
@@ -11916,28 +11953,31 @@ def _switch(args, held):
         change_state(fleet, lambda now: partstandby.mark(now, src_name, part, "done"))
     if gone:
         copied = seen.get("copied") or (going or {}).get("copied")
-        util.say("%s runs on %s now%s%s. When %s answers again it does not start %s: it becomes its warm standby"
+        util.say("%s runs on %s now%s%s. When %s answers again it does not start %s%s"
                  % (part, dst_name, ", as %s" % p["name"] if p["name"] else "",
-                    ", with the copy from %s" % partstandby.clock_words(copied) if copied else "", src_name, part))
+                    ", with the replica from %s" % partstandby.clock_words(copied) if copied else "", src_name, part,
+                    ": it becomes its warm standby" if pair else ""))
         util.say("What %s wrote after that is kept there for 14 days, beside the folders of %s: %s" % (
-            src_name, part, ", ".join("%s.kept-<date>" % x for x in folders) or "<folder>.kept-<date>"))
+            src_name, part, ", ".join("%s.kept-<date>" % x for x in folders) or "<folder>.kept-<date>") if pair else
+            "What %s wrote after that stays there, in the folders of %s" % (src_name, part))
     else:
         util.say("%s runs on %s now%s. %s no longer runs it" % (part, dst_name, ", as %s" % p["name"] if p["name"] else "", src_name))
 
 
-def gone_words(part, src, dst, seen):
-    """What a person should know before the app starts on its standby (`seen`: gone_checks)."""
+def gone_words(part, src, dst, seen, pair=True):
+    """What a person should know before the app starts on its standby (`seen`: gone_checks). `pair`: the machine it leaves becomes
+    its warm standby afterwards; a replica goes by the backup app of the machine that runs the app."""
     behind = max(0, seen["heard"] - seen["copied"]) if seen.get("heard") else None
-    out = ["%s's copy is from %s%s" % (dst, partstandby.clock_words(seen["copied"]), "" if behind is None else
+    out = ["%s's replica is from %s%s" % (dst, partstandby.clock_words(seen["copied"]), "" if behind is None else
                                        ", %s before %s was last heard" % ("less than a minute" if behind < 60 else
                                                                          util.count(int(behind / 60), "minute"), src)),
-           "lost: what was written on %s after that. It is kept there for 14 days once %s is back" % (src, src)]
+           "lost: what was written on %s after that. It %s" % (src, "is kept there for 14 days once %s is back" % src if pair else "stays there, in the app's folders")]
     if seen.get("alone"):
         out.append("nothing else at its site answers either, as when the connection there is down: %s may still run for the people there, "
-                   "and what they write is not in this copy" % part)
+                   "and what they write is not in this replica" % part)
     if seen.get("backup"):
         out.append("to compare: the newest backup of %s is from %s" % (src, partstandby.clock_words(seen["backup"])))
-    return out + ["%s does not start %s again when it comes back: it becomes its warm standby" % (src, part),
+    return out + ["%s does not start %s again when it comes back%s" % (src, part, ": it becomes its warm standby" if pair else ""),
                   "has %s only lost its connection? Then %s still runs there until it is reachable again: switch it off first" % (src, part)]
 
 
@@ -13981,7 +14021,7 @@ def build_parser():
     s = sub("switchover", cmd_switch, aliases=["switch"]); s.add_argument("fleet", metavar="network"); s.add_argument("part", metavar="app")
     s.add_argument("host", nargs="?", metavar="machine", help="the machine with its warm standby, when it has more than one")
     s.add_argument("--gone", action="store_true", help="the machine it runs on does not answer: start it on its warm standby with the "
-                                                       "copy there; what was written after that copy is lost")
+                                                       "replica there; what was written after that replica is lost")
     s.add_argument("--yes", action="store_true", help="do it (without: the preview)")
     s.add_argument("--dry-run", action="store_true", help="only the preview: nothing is changed, also with --yes")
     s = sub("masters", mastersmod.cmd); s.add_argument("fleet", metavar="network")

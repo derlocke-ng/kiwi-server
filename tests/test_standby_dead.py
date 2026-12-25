@@ -203,7 +203,7 @@ class TestTheStandbysWord(Base):
         self.assertFalse(self.m.starts("kn-vault"))
 
     def pull(self, ssh="exit 0", **env):
-        commands(self.m.bin, ssh='echo "${@: -2}" >> %s/words\n%s' % (self.tmp, ssh), rsync='echo "${@: -1}" >> %s/copied\nexit ${RC:-0}' % self.tmp)
+        commands(self.m.bin, ssh='echo "${@: -2}" >> %s/words\n%s' % (self.tmp, ssh), rsync='echo "${@: -1}" >> %s/copied\nsleep ${TAKES:-0}\nexit ${RC:-0}' % self.tmp)
         r = self.m.sh(ps.PULL, **env)
         self.assertEqual(r.returncode, 0, r.stderr)
         out = [util.read_text(self.tmp + "/" + n).splitlines() if os.path.exists(self.tmp + "/" + n) else [] for n in ("words", "copied")]
@@ -231,6 +231,14 @@ class TestTheStandbysWord(Base):
         self.assertEqual(self.pull(), [[], []])
         self.assertTrue(os.path.exists(self.state("vault.taken")))
 
+    def test_the_word_goes_on_while_a_big_one_is_copied(self):
+        """The timer starts no second run while one goes on: a machine that came back waited for its word until another
+        machine's big database was here (25 Dec 2026)."""
+        write(self.tmp + "/standby/pull.conf", "cloud lime.home /srv/c %s/c bulk\nvault quince.home /srv/v %s/v bulk\n" % (self.tmp, self.tmp))
+        words = self.pull(TAKES="1.2", KIWI_STANDBY_WORDS="0.3")[0]
+        self.assertGreaterEqual(words.count("may vault"), 3, words)
+        self.assertEqual(self.pull()[0], ["may cloud", "may vault"])             # (and nothing of it is left: the next one has the lock)
+
     def test_a_take_that_a_power_cut_broke_off_stops_nothing(self):
         """The power went between the two files of the take: the machine that runs the app is not told to stop it."""
         write(self.tmp + "/standby/pull.conf", "vault quince.home /srv/v %s/v bulk\n" % self.tmp)
@@ -251,9 +259,9 @@ class TestTheStandbysWord(Base):
         self.pull()
         self.assertFalse(os.path.exists(self.state("vault.half")))
 
-    def seal(self, ssh="exit 255"):
+    def seal(self, ssh="exit 255", run="one"):
         commands(self.m.bin, ssh=ssh)
-        r = self.m.sh(ps.seal_script("vault", "quince.home", ["kn-vault"]))
+        r = self.m.sh(ps.seal_script("vault", "quince.home", ["kn-vault"], run))
         return r.stdout.strip()
 
     def test_the_take_is_one_step_under_the_lock_of_the_copies(self):
@@ -272,11 +280,29 @@ class TestTheStandbysWord(Base):
         got = ps.looked(self.m.sh(ps.look_script("vault", [], 22)).stdout)
         self.assertTrue(got["taken"] and got["ok"] and got["now"])
         # nothing was started after all: as before
-        self.m.sh(ps.unseal_script("vault"))
+        self.m.sh(ps.unseal_script("vault", "one"))
         self.assertEqual(sorted(util.read_text(self.tmp + "/standby/pull.conf").splitlines()), sorted(conf.splitlines()))
         self.assertEqual([n for n in os.listdir(self.tmp + "/standby/state") if n.startswith("vault")].count("vault.ok"), 1)
         self.assertFalse(os.path.exists(self.state("vault.taken")) or os.path.exists(self.state("vault.tell")))
         self.assertIn("keeps no copy", self.m.sh(ps.seal_script("cloud", "quince.home", [])).stdout)
+
+    def test_the_same_start_given_twice_at_once(self):
+        """The second one waited for the lock, was told no, and its way back undid the first one's take: the old machine was told
+        again that it may run the app, and its data was fetched over the one that ran here (the drill, 25 Dec 2026)."""
+        conf = "vault quince.home /srv/v /srv/v bulk\n"
+        write(self.tmp + "/standby/pull.conf", conf)
+        write(self.state("vault.ok"), "%d\n" % (time.time() - 300))
+        self.assertEqual(self.seal(run="one"), "kiwi-taken")
+        self.assertEqual(self.seal(run="two"), "kiwi-no another start of vault took it over a moment ago")
+        self.m.sh(ps.unseal_script("vault", "two"))
+        self.assertEqual((os.path.exists(self.state("vault.taken")), util.read_text(self.tmp + "/standby/pull.conf")), (True, ""))
+        self.assertEqual(self.seal(run=""), "kiwi-taken")               # one that goes on with it, after it was cut off
+        self.m.sh(ps.unseal_script("vault", "one"))
+        self.assertEqual((os.path.exists(self.state("vault.taken")), util.read_text(self.tmp + "/standby/pull.conf")), (False, conf))
+        # and one that comes while the first is in the middle of it, behind the lock
+        script = ps.seal_script("vault", "quince.home", ["kn-vault"], "two").replace(
+            "flock -w 180 9 ||", "echo 'quince.home 1 kn-vault' > \"$d/state/$p.taken\"; echo one > \"$d/state/$p.run\"; flock -w 180 9 ||")
+        self.assertEqual(self.m.sh(script).stdout.strip(), "kiwi-no another start of vault took it over a moment ago")
 
 
 class TestRemembered(unittest.TestCase):
@@ -301,16 +327,30 @@ class TestRemembered(unittest.TestCase):
         ps.forget_machine(state, "medlar")
         self.assertEqual(state, {})
 
+    def test_a_second_start_neither_takes_the_note_nor_drops_it(self):
+        state = {}
+        ps.begin(state, "quince", "vault", fresh=True, run="one", to="medlar", at=100)
+        with self.assertRaisesRegex(KiwiError, "vault is being started on medlar already"):
+            ps.begin(state, "quince", "vault", fresh=True, run="two", to="medlar", at=101)
+        ps.forget(state, "quince", "vault", "two")
+        self.assertEqual(ps.taken(state, "quince", "vault")["run"], "one")
+        ps.begin(state, "quince", "vault", run="three", to="medlar", at=100)          # (one that goes on)
+        ps.forget(state, "quince", "vault", "three")
+        self.assertEqual(state, {})
+
 
 class TestCommand(Base):
     """kiwi-server switchover NETWORK vault papaya --gone."""
+    BACK = 'rm -f "$d/state/$p.tell" "$d/state/$p.lines" "$d/state/$p.taken"'          # (partstandby.UNSEAL)
     network = tk.TestRecovery.network
 
     def setUp(self):
         super().setUp()
         write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
-        papaya = self.network().raw["hosts"]["papaya"]
-        self.f = self.network(papaya=dict(papaya, keep_ready={"vault": "lychee"}))
+        raw = self.network().raw["hosts"]
+        papaya, lychee = raw["papaya"], raw["lychee"]
+        self.with_backup = dict(lychee, node=dict(lychee["node"], modules=lychee["node"]["modules"] + ["backup"], backup={"servers": ["https://backup.papaya.kiwi"]}))
+        self.f = self.network(papaya=dict(papaya, keep_ready={"vault": "lychee"}), lychee=self.with_backup)
         self.now = time.time() // 60 * 60 - 30             # (half a minute from the next: a second more or less is the same minute)
         cli.change_state(self.f, lambda s: s.update({ps.GATED: {"papaya": ["vault"]}, "backup_last": {"papaya": int(self.now - 40000)},
                                                      "seen_ok": {"papaya": self.now - 450}}))
@@ -369,7 +409,7 @@ class TestCommand(Base):
         self.assertEqual(rc, 0, said)
         at = ps.clock_words(self.now - 600)
         for w in ("Start vault on its warm standby lychee; papaya does not answer: it stays vault.papaya.kiwi",
-                  "lychee's copy is from %s, 2 minutes before papaya was last heard" % at,
+                  "lychee's replica is from %s, 2 minutes before papaya was last heard" % at,
                   "lost: what was written on papaya after that. It is kept there for 14 days",
                   "the newest backup of papaya is from %s" % ps.clock_words(self.now - 40000),
                   "papaya does not start vault again when it comes back: it becomes its warm standby",
@@ -398,13 +438,13 @@ class TestCommand(Base):
         del self.look["sees"]
         way = "Its newest backup is from %s: kiwi-server move" % ps.clock_words(self.now - 40000)
         self.look["half"] = self.now - 600
-        self.refused("lychee's copy of vault is broken: papaya fell silent while its database was copied", way, "papaya lychee --gone")
+        self.refused("lychee's replica of vault is broken: papaya fell silent while its database was copied", way, "papaya lychee --gone")
         del self.look["half"]
         # older than its newest backup: from there on the backup loses less
         self.look["ok"] = self.now - 50000
-        self.refused("lychee's copy of vault is from %s, older than the newest backup" % ps.clock_words(self.now - 50000), way)
+        self.refused("lychee's replica of vault is from %s, older than the newest backup" % ps.clock_words(self.now - 50000), way)
         self.look["ok"] = None
-        self.refused("lychee has no whole copy of vault's data yet", way)
+        self.refused("lychee has no whole replica of vault's data yet", way)
 
     def test_whoever_else_still_sees_it_keeps_the_app_where_it_is(self):
         """Its VPN is broken and its app runs on for everybody at home (backlog 291: never two running copies): the standby stands
@@ -436,11 +476,25 @@ class TestCommand(Base):
     def look_says(self):
         return "".join("kiwi-%s %d\n" % (k, v) for k, v in dict(self.look, now=time.time()).items() if v).encode()
 
+    def test_one_that_answered_a_moment_ago_is_waited_for(self):
+        """The plan said yes, and only the last step on the standby found it (the drill, 25 Dec 2026)."""
+        self.look["seen"] = time.time() - 40
+        self.assertRegex(self.refused("papaya answered 4"), r"papaya answered 4\d seconds ago: it may be back in a moment. When it stays silent, try again in 3 minutes")
+
+    def test_a_standby_without_the_backup_app_promises_no_pair(self):
+        """A replica goes by the backup app of the machine that runs the app: without it papaya would not become the standby."""
+        self.f = self.network(papaya=self.f.raw["hosts"]["papaya"])
+        cli.change_state(self.f, lambda s: s.update({ps.GATED: {"papaya": ["vault"]}}))
+        rc, said = self.go()
+        self.assertEqual((rc, "becomes its warm standby" in said, "kept there for 14 days" in said), (0, False, False), said)
+        self.assertIn("what was written on papaya after that. It stays there, in the app's folders", said)
+        self.assertIn("lychee has no backup app: after the switch nothing backs vault up", said)
+
     def test_a_whole_site_that_is_silent_is_said(self):
         """Its connection is down, perhaps, and everything there runs on: nobody can ask, so the person is told."""
         line = "nothing else at its site answers either"
         raw = self.f.raw["hosts"]
-        self.f = self.network(papaya=raw["papaya"], lychee=dict(raw["lychee"], network=dict(raw["lychee"]["network"], site="office")))
+        self.f = self.network(papaya=raw["papaya"], lychee=dict(self.with_backup, network=dict(raw["lychee"]["network"], site="office")))
         cli.change_state(self.f, lambda s: s.update({ps.GATED: {"papaya": ["vault"]}, "seen_ok": {"papaya": self.now - 450}}))
         rc, said = self.go()
         self.assertEqual((rc, line in said), (0, False), said)              # quince beside it answers, and does not see it
@@ -487,7 +541,7 @@ class TestCommand(Base):
         named = [a for argv in self.applied for a in argv[2:]]
         self.assertIn("lychee", named)
         self.assertNotIn("papaya", named)
-        self.assertIn("vault runs on lychee now, as vault.papaya.kiwi, with the copy from %s. When papaya answers again it does not start "
+        self.assertIn("vault runs on lychee now, as vault.papaya.kiwi, with the replica from %s. When papaya answers again it does not start "
                       "vault: it becomes its warm standby" % ps.clock_words(self.now - 600), said)
         self.assertIn("What papaya wrote after that is kept there for 14 days, beside the folders of vault: ", said)
         self.assertRegex(said, r"/kn-vault\S*\.kept-<date>")
@@ -507,7 +561,7 @@ class TestCommand(Base):
         rc, said = self.go("--yes")
         self.assertIn("papaya.kiwi answers again: nothing was started on lychee", rc)
         self.assertEqual((util.read_text(self.f.path), self.state().get(ps.TAKEN), self.applied), (self.before, None, []))
-        self.assertTrue([s for t, s in self.ran if t == "core@lychee" and s == ps.unseal_script("vault")])
+        self.assertTrue([s for t, s in self.ran if t == "core@lychee" and self.BACK in s])
         # its report came just before that was remembered, and was answered with "it may run"
         self.sealed, reports = "kiwi-taken", os.path.join(self.tmp, "reports")
         real = ps.begin
@@ -521,6 +575,21 @@ class TestCommand(Base):
         self.assertIn("papaya answers again: nothing was started on lychee", rc)
         self.assertFalse([s for _t, s in self.ran if ".taken.new" in s])
         self.assertIsNone(self.state().get(ps.TAKEN))
+
+    def test_the_same_command_while_it_runs(self):
+        """Given twice at once: one of them does it, the other one changes nothing and undoes nothing."""
+        got = []
+
+        def second():
+            self.on.clear()
+            got.append(self.go("--yes"))
+            return (self.sealed + "\n").encode()
+        self.on = {".taken.new": second}
+        rc, said = self.go("--yes")
+        self.assertEqual((rc, got[0][0]), (0, "another switchover or move of vault is under way here: nothing was done"), said)
+        self.assertFalse([s for _t, s in self.ran if self.BACK in s])         # (no way back was taken)
+        self.assertTrue(self.state()[ps.TAKEN]["papaya/vault"]["done"])
+        self.assertEqual(self.go()[0], "vault does not run on papaya: it runs on lychee")         # (given again later)
 
     def test_cut_off_in_its_middle_it_goes_on(self):
         class Cut(BaseException):
@@ -729,7 +798,7 @@ class TestWhatIsShown(unittest.TestCase):
         known = {"asks": list(asks), "docker": docker, "backup": self.NOW - backup if backup else None, "started": []}
         q = self.record("quince", False, {"keep_ready": {"vault": "medlar"}, "standby": dict(known, **more)})
         k = {"part": "vault", "age": 60, "copied": self.NOW - copied if copied else None}
-        m = self.record("medlar", other, facts_={"standby": [dict(k, half=True) if half else k]})
+        m = self.record("medlar", other, facts_={"standby": [dict(k, half=True) if half else k], "backup": {"last": None, "age": None}})
         q["starts"] = ps.offers(q, {"quince": q, "medlar": m}, now=self.NOW)
         return q, m
 
@@ -740,9 +809,9 @@ class TestWhatIsShown(unittest.TestCase):
         self.assertEqual(why(other=False)[1], "medlar is unreachable too")
         self.assertEqual(why(asks=())[1], "Not applied since it has one")
         self.assertEqual(why(docker=True)[1], "Docker starts it at every boot")
-        self.assertEqual(why(copied=None)[1], "No whole copy on medlar")
-        self.assertEqual(why(half=True)[1], "Its copy was cut off halfway")
-        self.assertRegex(why(copied=50000)[1], r"^Copy from .+, older than the backup$")
+        self.assertEqual(why(copied=None)[1], "No whole replica on medlar")
+        self.assertEqual(why(half=True)[1], "Its replica was cut off halfway")
+        self.assertRegex(why(copied=50000)[1], r"^Replica from .+, older than the backup$")
         q, m = self.pair()
         self.assertEqual(ps.offers(dict(q, last_seen=self.NOW - 60), {"medlar": m}, now=self.NOW)[0]["why"], "Heard a moment ago")
         for still in ({"ok": True}, {"locked": True}, {"state": "restarting"}, {"answered": False}, {"phase": "install"}):
@@ -754,32 +823,39 @@ class TestWhatIsShown(unittest.TestCase):
         b = rows[0]["buttons"][0]
         self.assertEqual((rows[0]["title"], b["label"], b["do"], b["ask"][0], b["ask"][2]),
                          ("vault", "Start on medlar", "switch-gone:vault:quince", "Start vault on medlar?", "Start"))
-        self.assertEqual(b["ask"][1], "Its copy there is from %s, 60 s before quince was last heard. Lost: what was written on quince after "
+        self.assertEqual(b["ask"][1], "Its replica there is from %s, 60 s before quince was last heard. Lost: what was written on quince after "
                          "that (kept there for 14 days). Its newest backup is from %s. quince must not run vault again: when it answers, it "
                          "becomes the warm standby. If quince only lost its connection, vault still runs there: switch it off first."
                          % (ps.clock_words(self.NOW - 660), ps.clock_words(self.NOW - 40000)))
         self.assertEqual((rows[1]["title"], rows[1]["buttons"][0]["do"]), ("Newest backup", "move-gone:quince"))
+        # a standby without the backup app: quince does not become its standby (as Kiwi Server has the machines too: by name, a report)
+        bare = {"medlar": {"ok": True, "facts": {"standby": _m["facts"]["standby"]}}}
+        said = ui.start_there(ps.offers(q, bare, now=self.NOW)[0])["ask"][1]
+        self.assertIn("(it stays there)", said)
+        self.assertNotIn("becomes the warm standby", said)
         # the copy is no good: why, and the backup with its age beside it
         q, _m = self.pair(half=True)
-        for parts in (ui.machine_overview(q), ui.machine_backups(q, {"move_to": {"quince": ["medlar"]}})):
+        for parts, move in ((ui.machine_overview(q), 1), (ui.machine_backups(q, {"move_to": {"quince": ["medlar"]}}), 0)):   # (Move app is there)
             rows = next(p for p in parts if p.get("key") == "standby")["rows"]
-            self.assertEqual([(r["title"], len(r.get("buttons") or [])) for r in rows], [("vault", 0), ("Newest backup", 1)])
+            self.assertEqual([(r["title"], len(r.get("buttons") or [])) for r in rows], [("vault", 0), ("Newest backup", move)])
+        own = next(p for p in ui.machine_backups(q, {}) if p.get("key") == "backups")["rows"]
+        self.assertEqual([r["title"] for r in own], ["Backup from %s" % ps.clock_words(self.NOW - 40000)])       # (it said "Not backed up")
         form = next(p for p in ui.machine_backups(q, {"move_to": {"quince": ["medlar"]}}) if p.get("kind") == "form")
         self.assertTrue(next(f for f in form["fields"] if f["name"] == "gone")["value"])          # (the page's way from the backup)
 
     def test_overviews_row_has_it_too(self):
         q, m = self.pair()
         row = ui.problem_rows([("quince", q["problems"][0])], True, {"quince": q["starts"]})[0]
-        self.assertEqual(row["buttons"][0]["label"], "Start on medlar")
+        self.assertEqual((row["buttons"][0]["label"], row["buttons"][0]["ask"][0]), ("Start vault…", "Start vault on medlar?"))     # (which app: said)
         two = q["starts"] + [dict(q["starts"][0], part="cloud")]
         self.assertEqual(ui.problem_rows([("quince", q["problems"][0])], True, {"quince": two})[0]["buttons"][0]["do"], "/hosts/quince")
-        self.assertNotIn("Start on", json.dumps(ui.problem_rows([("quince", q["problems"][0])], True, {"quince": [dict(q["starts"][0], can=False)]})))
+        self.assertNotIn("Start vault", json.dumps(ui.problem_rows([("quince", q["problems"][0])], True, {"quince": [dict(q["starts"][0], can=False)]})))
 
     def test_one_that_was_started_and_one_that_was_cut_off(self):
         rec = {"part": "vault", "to": "medlar", "at": self.NOW, "copied": self.NOW - 660, "gone": True, "done": True, "tries": 1, "folders": ["/srv/v"]}
         rows = ui.standby_app_rows(self.pair(started=[rec])[0])
         self.assertEqual([(r["title"], r["go"]) for r in rows], [("vault on medlar", "/hosts/medlar")])
-        self.assertIn("kept there for 14 days", rows[0]["info"])
+        self.assertIn("stays there, for 14 days at least", rows[0]["info"])
         rows = ui.standby_app_rows(self.pair(started=[dict(rec, done=None)])[0])
         self.assertEqual([(r["title"], r["sub"], r["buttons"]) for r in rows], [("vault: start cut off", "It goes on within minutes", [])])
         rows = ui.standby_app_rows(self.pair(started=[dict(rec, done=None, tries=ps.TRIES)])[0])

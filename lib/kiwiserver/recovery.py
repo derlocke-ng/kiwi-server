@@ -975,7 +975,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "installed anew and set up, a machine with backups on another machine or offsite "
                              "restores its data automatically, then backs up as before. Every other machine starts "
                              "empty." + ("" if not ready else " Warm standby on a second machine: %s. You start the app "
-                             "there; what was written after its last copy, a minute old normally, is lost."
+                             "there; what was written after its last replica, a minute old normally, is lost."
                              % names(["%s of %s on %s" % (part, a, m) for a, part, m in ready])),
                 "you": "Install it anew under the same name: make its install media, start the machine from them (its "
                        "disk is erased), then Set up. An app needed before that: " + ("start it on its warm standby, else " if ready else "") +
@@ -988,7 +988,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                         "New install media, data from its backups" if h.name in left else
                         "New install media, starts empty: %s" % ("its backups were on it" if h.name in backs_up else "no backups"), "The disk it is installed on is erased.") for h in others]
                 + [_how("Start %s on %s" % (part, m), "kiwi-server switchover %s %s %s --gone" % (f, part, a), "/hosts/%s" % a, None,
-                        "Its warm standby, with the last copy", "What came after that copy is lost.") for a, part, m in ready]
+                        "Its warm standby, with the last replica", "What came after that replica is lost.") for a, part, m in ready]
                 + [_how("Move %s's apps" % h.name, "kiwi-server move %s <app> %s <other machine> --gone" % (f, h.name),
                         "/hosts/%s?tab=services#move" % h.name, "move:%s" % h.name, "From its newest backup to another machine",
                         "What came after that backup is lost.") for h in backed if h.name in left]})

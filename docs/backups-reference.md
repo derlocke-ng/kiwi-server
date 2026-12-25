@@ -551,8 +551,9 @@ replica, waits where the app looks for it.
 
 ```bash
 kiwi-server standby ~/kiwi/fleet.yaml               # which part is kept ready where, and how old each copy is
-kiwi-server switch ~/kiwi/fleet.yaml vault          # the plan
-kiwi-server switch ~/kiwi/fleet.yaml vault --yes    # medlar takes the part over
+kiwi-server switchover ~/kiwi/fleet.yaml vault          # the plan
+kiwi-server switchover ~/kiwi/fleet.yaml vault --yes    # medlar takes the app over
+kiwi-server switchover ~/kiwi/fleet.yaml vault --gone   # quince does not answer: what starting it on medlar would lose
 ```
 
 A switchover needs quince to answer: the app stops there and medlar fetches once more, so
@@ -571,10 +572,50 @@ switchover writes `keep_ready: { vault: quince }` on medlar), so the two stay a 
 app can go back the same way. A machine that answers for names and was not applied since the
 warm standby was set up learns the new address with its apply.
 
-No switchover is automatic. When quince is Unreachable, the replica on medlar is a minute
-behind, and quince, back, would hold a second version of the same data: so the app waits for
-quince. A permanently lost quince is installed anew under its name and restores its data
-from its backups ([Recovery](recovery.md), "A machine is lost or was replaced").
+No switchover is automatic. When quince is Unreachable, a person decides.
+
+### When its machine does not answer
+
+*Start on medlar*, on quince's page, in Problems on Overview and in Kiwi Server, or
+`kiwi-server switchover ~/kiwi/fleet.yaml vault --gone --yes`, starts the app on medlar with the
+replica that is there. It says first how old the replica is, compares it with quince's newest
+backup, and says what is lost: everything written on quince after the replica was made.
+
+It is refused, with the reason and the way out, while
+
+- quince answers in any way: over SSH, by its machine agent in the last three minutes, to
+  medlar, to any other machine at its site, or to a master's VPN server in the last three
+  minutes. A machine whose VPN alone is broken still runs the app for the people beside it;
+- quince said that it reboots, and is not back yet;
+- medlar has no whole replica, or a replica older than quince's newest backup. Then
+  `kiwi-server move ... --gone` starts the app from that backup, and less is lost;
+- quince would start the app again at its next boot: its containers run under Docker, or it was
+  not applied since it has the warm standby;
+- quince is the control node too, and the network has a spare control node: take over there first.
+
+**The app never starts on both.** After a reboot, an app with a warm standby waits on its own machine
+until its warm standby or the control node says that it still runs there. That takes less than
+a minute normally. Once the app was started on medlar, neither says so again: quince comes back
+without it, gets its new role with the next apply, and becomes the warm standby. What it had
+written after the replica is kept beside the app's folders as `<folder>.kept-<date>` for 14
+days; quince's page says where.
+
+- When neither can be asked (medlar and the control node are off too), the app waits, and
+  quince's page and the login on quince say so. *Start anyway…*, or on the machine
+  `sudo kiwi-standby start vault --anyway`, starts it. Do that only when it does not run on
+  medlar: two versions of its data cannot be brought together again.
+- **A machine that only lost its connection is a different case.** When nothing can reach quince,
+  nobody can tell whether it is off or cut off, for example when the Internet line of its site
+  is down. Then the app still runs there for the people beside it, until quince is reached
+  again: it stops then, and what was written there is kept for 14 days. Switch quince off
+  first if you can. When nothing else at its site answers, the plan says so.
+- A start that is cut off, by a power cut on medlar or a restart of the control node, is tried
+  again automatically, three times. After that its row on the page offers it again.
+- A medlar without the backup app can start the app too, but nothing backs it up there and
+  quince does not become its warm standby: the plan says so. What was written on quince after the
+  replica then stays in the app's folders on quince.
+- A permanently lost quince is installed anew under its name ([Recovery](recovery.md), "A
+  machine is lost or was replaced"). Its other apps restore their data from its backups.
 
 What to know:
 
@@ -583,8 +624,9 @@ What to know:
   moment.
 - Folders and named volumes are followed.
 - Both machines must be of one kind (two nodes) with the same stack folder.
-- The warm standby's SSH key can do one thing on the machine that runs the app: read the
-  folders kept ready (see [security](security-reference.md#a-warm-standbys-key)).
+- The warm standby's SSH key can do two things on the machine that runs the app: read the
+  folders kept ready, and say whether the app may run there (see
+  [security](security-reference.md#a-warm-standbys-key)).
 - A warm standby is not a backup: what is deleted on the first machine is deleted on the
   second a minute later.
 - When a machine starts to keep an app ready over a folder that holds data already (it ran

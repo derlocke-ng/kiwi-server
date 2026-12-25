@@ -798,8 +798,8 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/hosts/{name}/erase` | what a person reads before *Remove and erase*: `disks` with the `fate` of each (`goes`, `stays`, `readable`), `lost` (what no other place has now), `others` (who counts on the machine), and `can`, why it cannot be erased, or `""`. The machines are asked first, which can take a minute. Changes nothing |
 | `GET /api/hosts/{name}/logins` | a machine's logins with their passwords (`label`, `module`, `address`, `user`, `password`, `note`), never cached; the audit log says which controller was shown them |
 | `GET /api/hosts/{name}/snapshots` | a machine's backups, as *Restore* shows them: `{host, parts, missed}`, with `parts` as `{part: [[time, [backup machines]]]}`, newest first, and `missed` the backup servers that did not answer. It asks the backup servers, so it takes a moment. An app is restored to one of these times by `POST /api/jobs` `{action: restore, hosts: [name], module, at}` |
-| `GET /api/hosts/{name}/move` | *Warm standby* on a machine's Services tab: `{parts, targets, standby}`. `parts`: the machine's apps; `targets`: the machines an app can move to (set up, of its kind; none while the machine itself is not set up); `standby`: its apps that have a warm standby on another machine, each with `part`, `ready_on` and `age` (the age of its replica in seconds, `null` while there is none). Only these rows are in the answer: `/api/machines` stays small |
-| `GET /api/hosts/{name}/move?part=P&to=M` | the preview of a move, as the Move page shows it, with nothing done: `{part, name, steps, notes, stops, targets, standby}`; `name` is the name the app keeps. `stops` not empty: it cannot be done as things are, and says why. `&gone=1`: the machine is lost, the app comes from its newest backup. The move itself: `POST /api/jobs` `{action: move or move-gone, hosts: [name, to], module: part}`; the switchover to its warm standby: `{action: switch, hosts: [name], module: part}` |
+| `GET /api/hosts/{name}/move` | *Warm standby* on a machine's Services tab: `{parts, targets, standby}`. `parts`: the machine's apps; `targets`: the machines an app can move to (set up, of its kind; none while the machine itself is not set up); `standby`: its apps that have a warm standby on another machine, each with `part`, `ready_on` and `age` (the age of its replica in seconds, `null` while there is none). `starts`: while the machine does not answer, each of those apps with `part`, `to`, `copied`, `heard` and `backup` (times: the replica, the machine last heard, its newest backup), `can`, `why` (what is in the way), and `ask`, the question that comes first. Only these rows are in the answer: `/api/machines` stays small |
+| `GET /api/hosts/{name}/move?part=P&to=M` | the preview of a move, as the Move page shows it, with nothing done: `{part, name, steps, notes, stops, targets, standby}`; `name` is the name the app keeps. `stops` not empty: it cannot be done as things are, and says why. `&gone=1`: the machine is lost, the app comes from its newest backup. The move itself: `POST /api/jobs` `{action: move or move-gone, hosts: [name, to], module: part}`; the switchover to its warm standby: `{action: switch, hosts: [name], module: part}`; the start there while the machine does not answer: `{action: switch-gone, hosts: [name], module: part}` |
 | `GET` any place of the page, with `Accept: application/json` (or `?format=json`) | the place the page draws there, as data (`kiwiserver.ui`'s schema): `{place, said, here}`, with what is Kiwi Server's alone left out. Every area: `/`, `/machines`, `/services`, `/devices`, `/accounts`, `/access`, `/federation`, `/backups`, `/recovery`, `/unlock`, `/controllers`, `/controllers/lost`, `/activity`, `/settings`, `/hosts/{name}` (`?tab=`), `/hosts/{name}/settings`, `/modules`, `/help`, with their queries. A `slot` part names in `data` the API with what the page fills it from. 406 for a page that is no place, 401 without a login. A Kiwi says with `X-Kiwi-Own` what it has a screen of its own for, words separated by commas; `recover`: Controllers has the row for a forgotten network password |
 | `POST /api/act` | `{do, here}`: what a button's `do` does, as the page does it: `{href}` (a place to get), `{post, fields, confirm}` (a form to post there with the token: its 303 `Location` is a job or the place to show next), `{copy}` or `{get}`; 404 when the page has no way for it. The page's forms take a controller's token instead of a session |
 | `GET /api/unlock` | each machine's unlock path after a restart (`machines`, as the Disk unlock area), and for a controller `kit`: `{sum, key, ready, waits}`, how its unlock kit stands ([design](design/unlock-kit.md)) |
@@ -1560,9 +1560,10 @@ load, OS updates waiting, backups). So:
 A report is signed with the machine's own signing key (it derives from the seed, by the
 machine's name) and sent over the network's own HTTPS to `/api/report` on the control page.
 The control node takes a report only with that machine's signature and a time within five
-minutes of its own. The machine agent changes one thing on its machine, when the answer to its
-report asks for it: it stops the containers of an app that was switched over to its warm
-standby while the machine was unreachable (see below). It holds no secret of another machine.
+minutes of its own. The answer to a report also says whether an app with a warm standby may
+run on that machine: the machine agent starts the app that waited for that after a reboot, or stops
+one that was started on its warm standby while the machine was unreachable (see below). The
+answer is signed for that machine. The agent holds no secret of another machine.
 On the machine: `systemctl status kiwi-agent.timer`, `journalctl -t kiwi-agent`.
 
 ## When a machine is unreachable
@@ -1726,9 +1727,10 @@ What this record can prove:
 
 An app with a warm standby on a second machine (`keep_ready`, see
 [backups.md](backups-reference.md#warm-standby-for-an-app)) stays where it is while its machine is
-unreachable. The replica is for a switchover while its machine runs (`kiwi-server switch`,
-nothing lost); a machine that is permanently lost is installed anew and restores its data from
-its backups ([recovery.md](recovery.md#a-machine-is-lost-or-was-replaced)).
+unreachable, until a person starts it on that machine with *Start on NAME*
+([how](backups-reference.md#when-its-machine-does-not-answer)). A machine that is permanently lost
+is installed anew and restores the data of its other apps from its backups
+([recovery.md](recovery.md#a-machine-is-lost-or-was-replaced)).
 
 One check by hand, without doing anything:
 

@@ -249,7 +249,7 @@ then the neighbours' vote with the warm standby.
 
 - **Move an app** (`kiwi-server move`): between a uCore and a Debian machine, both ways, with
   its data, secrets, web address and a valid certificate (`tests/drills/part-move.sh`).
-- **Warm standby** (`keep_ready`, `kiwi-server standby`, `kiwi-server switch`): the replica
+- **Warm standby** (`keep_ready`, `kiwi-server standby`, `kiwi-server switchover`): the replica
   was seconds old, a change arrived within a minute, the warm standby's SSH key could only
   read. A switchover lost nothing with the old machine up, and worked with it down; the control
   node then took the app off the old machine when it came back (`tests/drills/part-standby.sh`).
@@ -296,6 +296,28 @@ answered there after 29 s (the container's own start).
    switchover while the machine runs (step 3, nothing lost), `move` (from the machine's last
    backup), and a machine installed anew bringing its data back from its backups. The
    permissions stay in the code, unused, for automation that needs one actor at a time.
+
+### A person starts it while its machine is away (25 December 2026)
+
+The one way such an app starts with an older replica: a person says so, and knows what is lost (`kiwi-server switchover --gone`,
+*Start on NAME*, `partstandby.py`). Nothing here starts by itself.
+
+- **Never twice.** An app's units are enabled, so a machine that comes back started them at its boot whatever had happened
+  meanwhile. The units of an app with a warm standby have a condition now: a file in `/run`, gone after every boot. It is there
+  again when the warm standby (with its minute's call) or the control node (in its signed answer to the machine's report) says that
+  the app is still this machine's. Both write down that it is not before the app starts anywhere else: `state/APP.taken` on the
+  standby, `standby_taken` in the network's state. An app without a warm standby has no such condition.
+- **Who is asked first.** The machine over SSH and its agent's last report; its warm standby, which tries every address it had; every
+  master in use, for a handshake in the last three minutes; every other machine at its site. One that sees it is enough to refuse.
+- **One step decides**, on the warm standby, under the lock of its copies: a word that reached the machine in the last three minutes means that it
+  is back, and nothing is taken. Else `APP.taken` is written to the disk. A power cut before that file leaves everything as it was;
+  after it, the start goes on (three times by the control node, then by a person).
+- **What is refused**: Docker (it starts its containers at a boot before anybody is asked), a machine not applied since it has the
+  warm standby, a replica cut off while a database was written in place, a replica older than the machine's newest backup.
+- **What cannot be known.** A machine that is cut off with everything around it still runs the app. It is said before, and the machine stops
+  the app when it is reached again. What it wrote is kept for 14 days beside the folders, as after any first copy over data.
+- **Backups.** Each machine backs up under its own name, so a machine that comes back does not write over the backups of the other one.
+  The new machine's first backup starts right after the start.
 
 ## Not decided
 

@@ -28346,7 +28346,7 @@ class TestRecovery(Base):
             with self.assertRaises(SystemExit):
                 cli.main(["switch", f.path, "vault", "papaya", "--yes"])
             self.assertIn("papaya is unreachable", buf.getvalue())
-            self.assertIn("With --gone it starts on lychee with the copy there", buf.getvalue())
+            self.assertIn("With --gone it starts on lychee with the replica there", buf.getvalue())
             self.assertFalse(any("stop" in sc for _t, sc in ran if _t == "core@papaya"))
             away, ran[:] = False, []
             err = io.StringIO()
@@ -28387,6 +28387,19 @@ class TestRecovery(Base):
         wait = next(i for i, (t, sc) in enumerate(ran) if t == "core@lychee" and "flock -w 900 /run/kiwi-standby.lock" in sc)
         stop = next(i for i, (t, sc) in enumerate(ran) if t == "core@papaya" and "systemctl stop" in sc)
         self.assertLess(wait, stop)
+        # ...the last copy failed because another controller's switchover ended meanwhile: it runs on lychee, and not here as well
+        ran[:] = []
+
+        def ended(tgt, script, data=None):
+            if script == partstandby.STILL_FETCHES % {"part": "vault", "dir": partstandby.DIR}:
+                return b"kiwi-not-ready\n"
+            return run(tgt, script, data)
+        with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", ended), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertNotEqual(cli.main(["switch", f.path, "vault", "papaya", "--yes"]) or 0, 0)
+        self.assertIn("vault runs on lychee already", err.getvalue())
+        stop = next(i for i, (t, sc) in enumerate(ran) if t == "core@papaya" and "systemctl stop" in sc)
+        self.assertFalse([sc for t, sc in ran[stop + 1:] if t == "core@papaya" and "start" in sc])
         # one that cannot be held: nothing stops, and the other one goes on
         ran[:] = []
         plain = run
@@ -29473,7 +29486,7 @@ class TestRecovery(Base):
         kept = self.network(papaya=dict(papaya, keep_ready={"vault": "lychee"}))
         machine = next(k for k in self.report(kept)[0]["cases"] if k["id"] == "machine")
         self.assertIn("Warm standby on a second machine: vault of papaya on lychee. You start the app there; what was written after "
-                      "its last copy, a minute old normally, is lost.", machine["by_itself"])
+                      "its last replica, a minute old normally, is lost.", machine["by_itself"])
         there = [h["command"] for h in machine["how"] if "switchover" in (h["command"] or "")]
         self.assertEqual(there, ["kiwi-server switchover fleet.yaml vault papaya --gone"])      # a person's, with what is lost
         gone = next(h for h in ways(machine) if re.search(r" move .*--gone$", h["command"]))    # per machine with backups: a button

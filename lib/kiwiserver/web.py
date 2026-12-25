@@ -1217,7 +1217,7 @@ nothing is done.{% else %}In every case you are told, and nothing is done.{% end
 {% if m.phase not in fresh and (targets or standby) %}<h2 id="move">Move app · Warm standby</h2>
 <p class="muted small">An app moves to another machine with its data, its secrets and its name. An app in warm standby has its
 data copied to a second machine every minute (its replica): a switchover moves it there while this machine runs, with nothing lost.
-While this machine does not answer you start it there with the last copy. Nothing switches over automatically.</p>
+While this machine does not answer you start it there with the last replica. Nothing switches over automatically.</p>
 {% for x in starts %}<div class="card row"><div><b>{{ ptitle(x.part) }}</b> {{ x.line }}</div>{% if x.can %}
 <form class="inline" method="post" action="/hosts/{{ m.name }}/switch" onsubmit="return confirm(this.dataset.ask)" data-ask="{{ x.ask }}">{{ tok }}
 <input type="hidden" name="part" value="{{ x.part }}"><input type="hidden" name="gone" value="1"><button class="primary">Start on {{ x.to }}</button></form>{% endif %}</div>{% endfor %}
@@ -5752,7 +5752,7 @@ def make_app(control: Control):
         (partstandby.offers), with the question first: [{part, to, copied, heard, backup, can, why, line, ask}]."""
         m = next((x for x in page_net()[0]["machines"] if x["name"] == name), None) or {}
         return [dict({k: x[k] for k in ("part", "to", "copied", "heard", "backup", "can", "why")},
-                     line="Copy from %s on %s" % (partstandby.clock_words(x["copied"]), x["to"]) if x["can"] else x["why"],
+                     line="Replica from %s on %s" % (partstandby.clock_words(x["copied"]), x["to"]) if x["can"] else x["why"],
                      ask=uimod.start_there(x)["ask"][1] if x["can"] else "") for x in m.get("starts") or []]
 
     def plan_of(name, part, to, gone):

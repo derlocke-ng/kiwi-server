@@ -543,7 +543,7 @@ class TestNames(unittest.TestCase):
         node = types.SimpleNamespace(SHARED="*", controllers=lambda: [("lime", "age1lime")], controller_persons=lambda: {"lime": "*"})
         self.assertEqual(self.raised(controlmod.Control.set_admin_here, node, "lime", True, "lime", asked_by="lime"), "not-itself")
 
-    def test_recovery_not_sent(self):
+    def test_recovery_not_sent_from_the_app(self):
         """The control node's answer to a new recovery key is missing, or the settings are not encrypted for it yet."""
         key, both = store.keygen(False)[0], (400, {"error": "keep both recovery keys: the new one is in place", "both": True})
         for call in (mock.Mock(side_effect=KiwiError("no answer")), mock.Mock(return_value=both)):

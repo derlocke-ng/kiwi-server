@@ -407,6 +407,22 @@ def answers():
     if os.environ.get("KIWI_SHOTS_HELD"):
         next(w for w in said if w["host"] == "lychee")["engine"] = {
             "state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}
+    # apps with a warm standby (KIWI_PREVIEW_STANDBY, partstandby.py): medlar does not answer, and kumquat has a replica of its git that
+    # a person may start, and one of its onion that is older than the backup; quince's vault waits for a word after a reboot
+    if os.environ.get("KIWI_PREVIEW_STANDBY"):
+        now, by, on = int(time.time()), {h["name"]: h for h in hosts}, {w["host"]: w for w in said}
+        by["medlar"].update(keep_ready={"git": "kumquat", "onion": "kumquat"},
+                            standby={"asks": ["git", "onion"], "docker": False, "backup": now - 9 * 3600, "started": []})
+        for h in ("medlar", "kumquat"):
+            by[h]["modules"] = by[h]["modules"] + [x for x in ("backup",) if x not in by[h]["modules"]]
+        on["kumquat"]["facts"].setdefault("backup", {"last": now - 5 * 3600, "age": 5 * 3600})
+        on["kumquat"]["facts"]["standby"] = [{"part": "git", "from": "medlar.example", "age": 480, "copied": now - 480, "error": "", "pause": 0},
+                                             {"part": "onion", "from": "medlar.example", "age": 40000, "copied": now - 40000, "error": "", "pause": 0}]
+        by["quince"].update(keep_ready={"vault": "lychee"}, standby={"asks": ["vault"], "docker": False, "backup": now - 3 * 86400, "started": []})
+        on["quince"]["facts"]["gate"] = [{"part": "vault", "waits": True, "standby": "lychee", "containers": ["kn-vault"]}]
+        on["quince"]["problems"].insert(0, _facts().problem(
+            "bad", "vault waits: neither lychee, its warm standby, nor the control node has said that it still runs here", "standby-waits",
+            who="vault", target="kn-vault"))
     if WELL:
         well(hosts, said)
     if os.environ.get("KIWI_PREVIEW_MANY"):

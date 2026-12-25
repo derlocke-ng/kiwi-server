@@ -394,22 +394,22 @@ def problem_menu(host, p):
     return out
 
 
-def start_there(x):
+def start_there(x, label=""):
     """Start on NAME: an app of a machine that does not answer, on its warm standby (partstandby.offers). Asked first: how old
     the copy is, what is lost, and that the machine must not run it again."""
     on, part, behind = x["on"], x["part"], max(0, x["heard"] - x["copied"]) if x.get("heard") else None
-    said = ["Its copy there is from %s%s." % (partstandby.clock_words(x["copied"]), "" if behind is None else ", %s before %s was last heard" % (
+    said = ["Its replica there is from %s%s." % (partstandby.clock_words(x["copied"]), "" if behind is None else ", %s before %s was last heard" % (
         "less than a minute" if behind < 60 else short(behind), on)),
-            "Lost: what was written on %s after that (kept there for 14 days)." % on]
+            "Lost: what was written on %s after that (%s)." % (on, "kept there for 14 days" if x.get("pair") else "it stays there")]
     if x.get("backup"):
         said.append("Its newest backup is from %s." % partstandby.clock_words(x["backup"]))
-    said += ["%s must not run %s again: when it answers, it becomes the warm standby." % (on, part),
+    said += ["%s must not run %s again: when it answers, it %s." % (on, part, "becomes the warm standby" if x.get("pair") else "no longer has it"),
              "If %s only lost its connection, %s still runs there: switch it off first." % (on, part)]
-    return button("Start on %s" % x["to"], "switch-gone:%s:%s" % (part, on), "suggested",
+    return button(label or "Start on %s" % x["to"], "switch-gone:%s:%s" % (part, on), "suggested",
                   ["Start %s on %s?" % (part, x["to"]), " ".join(said), "Start"])
 
 
-def standby_app_rows(m):
+def standby_app_rows(m, move=True):
     """A machine that does not answer: each of its apps with a warm standby, with Start on NAME or why not, the way from its
     newest backup beside them, and the apps that were started there already."""
     name, known, rows = m["name"], m.get("standby") or {}, []
@@ -420,20 +420,20 @@ def standby_app_rows(m):
                             buttons=[button("Start on %s" % x["to"], "switch-gone:%s:%s" % (x["part"], name), "suggested")] if again else []))
         elif not m["ok"]:
             rows.append(row("%s on %s" % (x["part"], x["to"]), "Since %s%s" % (partstandby.clock_words(x["at"]), (
-                ", with the copy from %s" % partstandby.clock_words(x["copied"])) if x.get("copied") else ""), dot="ok",
-                go="/hosts/%s" % x["to"], info="%s becomes its standby when it answers. What it wrote after the copy is kept there for 14 days." % name))
+                ", with the replica from %s" % partstandby.clock_words(x["copied"])) if x.get("copied") else ""), dot="ok",
+                go="/hosts/%s" % x["to"], info="%s does not start it again. What it wrote after the replica stays there, for 14 days at least." % name))
     starts = m.get("starts") or []
     for x in starts:
-        rows.append(row(x["part"], "Copy from %s on %s" % (partstandby.clock_words(x["copied"]), x["to"]), buttons=[start_there(x)]) if x["can"] else
+        rows.append(row(x["part"], "Replica from %s on %s" % (partstandby.clock_words(x["copied"]), x["to"]), buttons=[start_there(x)]) if x["can"] else
                     row(x["part"], x["why"], dot="warn", info=STANDBY_WHY))
     if starts:
         at = known.get("backup")
         rows.append(row("Newest backup", "From %s, for every app" % partstandby.clock_words(at) if at else "None known",
-                        buttons=[button("Move…", "move-gone:" + name, "flat")] if at else []))
+                        buttons=[button("Move…", "move-gone:" + name, "flat")] if at and move else []))
     return rows
 
 
-STANDBY_WHY = "An app starts on its standby when its machine is silent for 3 minutes and the copy is whole and newer than the backup."
+STANDBY_WHY = "An app starts on its standby when its machine is silent for 3 minutes and the replica is whole and newer than the backup."
 
 
 def problem_rows(items, with_host, starts=None):
@@ -447,7 +447,7 @@ def problem_rows(items, with_host, starts=None):
             more = {"menu": problem_menu(host, p)} if problem_menu(host, p) else {}
             left = line if with_host and line not in in_words(p, side) else ""
             can = [x for x in (starts or {}).get(host) or [] if x["can"]] if p.get("key") == "unreachable" else []
-            more_buttons = [start_there(can[0])] if len(can) == 1 else [button("Warm standby", "/hosts/%s" % host)] if can else []
+            more_buttons = [start_there(can[0], "Start %s…" % can[0]["part"])] if len(can) == 1 else [button("Warm standby", "/hosts/%s" % host)] if can else []
             rows.append(row(host if with_host else title, in_words(p, side) if with_host else line, dot=p.get("level") or "warn",
                             buttons=more_buttons + problem_actions(host, p), go="/hosts/%s" % host if with_host else None, lines=3, where=side,
                             info=info_of(left, p.get("hint") or ("" if p.get("title") else p.get("text"))), **more))
@@ -1919,6 +1919,8 @@ def machine_backups(m, net):
     Start on NAME while this one does not answer."""
     name, parts = m["name"], []
     rows = backup_rows(m)
+    if not rows and (m.get("standby") or {}).get("backup"):     # (it does not answer: what the network remembers)
+        rows = [row("Backup from %s" % partstandby.clock_words(m["standby"]["backup"]), "The last one known")]
     if not rows:
         rows = [row("Not backed up", "Needs the app Backup client",
                     go="/hosts/%s?tab=settings&section=parts" % name, dot="warn" if m["answered"] else None)]
@@ -1945,7 +1947,7 @@ def machine_backups(m, net):
                                      {"name": "gone", "label": "Use last backup", "kind": "check", "value": "1" if gone else "",
                                       "hint": "Only if %s is lost: later changes are gone" % name}]})
     if not m["new"] and m["phase"] not in machtable.FRESH:
-        rows = standby_app_rows(m)
+        rows = standby_app_rows(m, move=False)          # (Move app is right above)
         for x in ((net.get("standby") or {}).get(name) or []) if m["ok"] else []:
             age = x.get("age")
             rows.append(row("%s standby: %s" % (x["part"], x["ready_on"]),

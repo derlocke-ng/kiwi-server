@@ -78,7 +78,7 @@ try:
         identity = emergency.from_parts([made.parts[i] for i in two], made.pq)
         into = os.path.join(run, "restored-%d%d" % (two[0] + 1, two[1] + 1))
         with mock.patch.object(util, "warn") as warned:
-            name, written = backup.restore_copy(data, identity, into)
+            name, written = backup.restore_copy(data, identity, into, emergency=True)
         check("parts %d and %d restore it, second signature checked, nothing to warn of" % (two[0] + 1, two[1] + 1),
               name == "example.yaml" and "example.yaml" in written and not warned.called
               and util.read_text(os.path.join(into, "example.yaml")) == util.read_text(fleet_path))
@@ -87,22 +87,25 @@ try:
     check("the recovery key restores it too", not warned.called)
 
     identity = emergency.from_parts(made.parts[:2], made.pq)
-    got = named(backup.open_copy, before, identity)
+    got = named(backup.open_copy, before, identity, emergency=True)
     check("a network backup from before the emergency key does not open with the parts (%s)" % got[0], got[0] == "copy-key-wrong")
 
     del manifest[backup.SECOND]
     _m, files = backup.read_copy(data)
     stripped = backup.pack(manifest["fleet"], files, key=store.copy_key_from(recovery))
-    got = named(backup.restore_copy, stripped, identity, os.path.join(run, "stripped"))
+    got = named(backup.restore_copy, stripped, identity, os.path.join(run, "stripped"), emergency=True)
     check("one without the second signature is said as that: %s" % got[1][:90],
           got[0] == "unsigned-copy" and "no signature for the emergency key" in got[1] and not os.path.exists(os.path.join(run, "stripped")))
     with mock.patch.object(util, "warn") as warned:
-        backup.restore_copy(stripped, identity, os.path.join(run, "stripped"), unsigned_ok=True)
+        backup.restore_copy(stripped, identity, os.path.join(run, "stripped"), unsigned_ok=True, emergency=True)
     check("...and opens on purpose, with a warning", warned.called and "emergency key" in warned.call_args[0][0])
 
     forged = backup.pack(manifest["fleet"], files, key=store.copy_key_from(recovery), second="cd" * 32)
-    got = named(backup.restore_copy, forged, identity, os.path.join(run, "forged"), unsigned_ok=True)
+    got = named(backup.restore_copy, forged, identity, os.path.join(run, "forged"), unsigned_ok=True, emergency=True)
     check("a forged second signature is refused, also on purpose", got[0] is None and "does not match your emergency key" in got[1])
+    alone = backup.pack(manifest["fleet"], files, second="cd" * 32)
+    got = named(backup.restore_copy, alone, identity, os.path.join(run, "alone"), unsigned_ok=True, emergency=True)
+    check("...also without the first one", got[0] is None and "does not match your emergency key" in got[1])
 
     other = emergency.make(st.pq())
     got = named(emergency.check, made, other.parts[:2])

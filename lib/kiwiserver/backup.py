@@ -409,7 +409,7 @@ def create_copy(fleet, when=None):
             key = None          # a store made before 2.170.0: unsigned until `secrets copy-key`
         if key == "":           # (there and empty: a write cut off, not a store without one; a review, 25 Dec 2026)
             raise KiwiError("the network backup's signing key (secrets/%s) is empty: nothing was made" % storemod.COPY_KEY)
-        second = _second_key(fleet, files[storemod.RECIPIENTS]) if key else None      # (none: the store is closed)
+        second = _second_key(fleet, files[storemod.RECIPIENTS]) if st.is_open() else None     # (closed: no copy key to read)
         try:
             names = util.read_bytes(fleet.resolve_path("secrets/" + storemod.COPY_KEY_FOR))
         except FileNotFoundError:
@@ -422,8 +422,8 @@ def create_copy(fleet, when=None):
     return data
 
 
-OLD_COPY_KEY = ("this network backup is not signed: the secret store's signing key is still the one of the recovery key before. "
-                "Run kiwi-server secrets copy-key NETWORK --identity RECOVERY-KEY-FILE once")
+OLD_COPY_KEY = ("this network backup has no signature for the recovery key: the secret store's signing key is still the one of "
+                "the recovery key before. Run kiwi-server secrets copy-key NETWORK --identity RECOVERY-KEY-FILE once")
 NO_SECOND = ("this network backup has no second signature for the emergency key: the secret store does not have its copy "
              "key. Make new parts")
 
@@ -453,32 +453,22 @@ NO_SECOND_YET = ("this network backup has no signature for the emergency key: it
                  "release without emergency recovery, or someone else made it")
 
 
-def check_signature(manifest, identity, unsigned_ok=False, recipients=None):
-    """None when the copy is the network's own (signed with the key its recovery key gives, or the second signature with the
-    one its emergency key gives), a warning when it is unsigned and that is allowed; KiwiError otherwise. Its store's own keys
-    prove nothing: whoever forges a copy encrypts it for the same public keys. `recipients`: the copy's list of keys, which
-    says whether `identity` is its emergency key."""
-    mine = storemod.copy_key_from(identity)
-    for field in ("signature", SECOND):
-        if field in manifest and hmac.compare_digest(str(manifest[field]), _signature(mine, manifest)):
-            return None
-    emergency = recipients is not None and _is_emergency(identity, recipients)
-    if "signature" not in manifest or emergency and SECOND not in manifest:
-        said = UNSIGNED if "signature" not in manifest else NO_SECOND_YET
+def check_signature(manifest, identity, unsigned_ok=False, emergency=False):
+    """None when the copy is the network's own (signed with the key its recovery key gives, or, `emergency`, the second
+    signature with the one its emergency key gives), a warning when that signature is missing and that is allowed;
+    KiwiError otherwise. Its store's own keys prove nothing: whoever forges a copy encrypts it for the same public keys,
+    and writes its list of keys as well. So which key opened it is the caller's word (the parts were typed), never the
+    list's, and each signature counts for its own key only."""
+    field = SECOND if emergency else "signature"
+    if field not in manifest:
+        said = NO_SECOND_YET if emergency else UNSIGNED
         if unsigned_ok:
             return said
         raise util.NamedError("unsigned-copy", said + ": open it only when you know it is yours (--unsigned)")
+    if hmac.compare_digest(str(manifest[field]), _signature(storemod.copy_key_from(identity), manifest)):
+        return None
     raise KiwiError("this network backup is not your network's: its signature does not match your %s. Someone may have put "
                     "another network in its place; nothing was opened" % ("emergency key" if emergency else "recovery key"))
-
-
-def _is_emergency(identity, recipients):
-    """Whether `identity` is the emergency key on the list `recipients` (bytes)."""
-    public = dict(storemod.list_ways(recipients.decode(errors="replace"))).get(storemod.EMERGENCY)
-    try:
-        return bool(public) and storemod.public_of(identity) == public
-    except KiwiError:
-        return False
 
 
 def kind(data):
@@ -561,10 +551,10 @@ def made_at(data):
         return None
 
 
-def open_copy(data, identity, unsigned_ok=False):
+def open_copy(data, identity, unsigned_ok=False, emergency=False):
     """(the fleet file's name, {name: plain bytes}, the store's two files) of a copy, opened
     with a key of its store. Nothing reaches a disk: what age reads is staged in memory. Its
-    signature is checked first (check_signature)."""
+    signature is checked first (check_signature; `emergency`: `identity` is the emergency key, from parts)."""
     manifest, files = read_copy(data)
     plain = {}
     tmp = tempfile.mkdtemp(prefix="kiwi-copy-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
@@ -585,19 +575,19 @@ def open_copy(data, identity, unsigned_ok=False):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # the key opens it: now whether it is the network's own (a forged one opens with it too)
-    said = check_signature(manifest, identity, unsigned_ok, files[storemod.RECIPIENTS])
+    said = check_signature(manifest, identity, unsigned_ok, emergency)
     if said:
         util.warn(said)
     return manifest["fleet"], plain, {n: files[n] for n in (storemod.FILE, storemod.RECIPIENTS)}
 
 
-def restore_copy(data, identity, into, unsigned_ok=False):
+def restore_copy(data, identity, into, unsigned_ok=False, emergency=False):
     """A copy into a directory (created 0700), as a desktop keeps a fleet: the store as it is,
     the fleet file and the others as plain files 0600. A key that does not open it, or a
     directory that holds a network already: nothing is written. What this same copy wrote before it was
     cut off (a full disk, a power cut) is no other network: run again, it goes on (the outside review of 20 Dec
     2026, C2). Returns (the fleet file's name, the files written)."""
-    fleet_name, plain, kept = open_copy(data, identity, unsigned_ok)
+    fleet_name, plain, kept = open_copy(data, identity, unsigned_ok, emergency)
 
     def another(name):                  # there, and not as this copy has it
         path = os.path.join(into, name)

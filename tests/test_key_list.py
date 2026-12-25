@@ -353,6 +353,19 @@ class TestWithASyncedFolder(unittest.TestCase):
                 self.is_(self.merged("ab", "a", last), "tablet")
                 self.assertEqual([self.m[p] for p in (LIST, SALT, SIGNS)], [self.h[p] for p in (LIST, SALT, SIGNS)])
 
+    def test_a_first_emergency_key_made_here_comes_with_its_copy_key(self):
+        """Made here while the other side removed somebody: it joined here, so what is made with it comes from here too."""
+        copy = "secrets/" + store.EMERGENCY_COPY_KEY
+        self.there.remove("old")
+        self.here.add("emergency")
+        h = {**self.here.tree(), merge.FOLDER_KEYS: json.dumps({"a": {"key": "a" * 64, "out": "a"}}).encode(), copy: b"its copy key"}
+        t = {**self.there.tree(), merge.FOLDER_KEYS: json.dumps({n: {"key": n * 64, "out": n} for n in "ab"}).encode()}
+        ways = merge.folder_ways(h, t, self.base.text.encode())
+        m, _theirs, _both = merge.merge({**self.base.tree(), merge.FOLDER_KEYS: h[merge.FOLDER_KEYS]}, h, t, ways=ways)
+        self.assertEqual(dict(store.list_ways(m[LIST].decode())).get("emergency"), key("emergency"))
+        self.assertEqual(m.get(copy), b"its copy key")
+        self.assertEqual(m[SALT], t[SALT])          # (the rest as the side that knew more has it)
+
     def test_this_side_did_not_know(self):
         """The other one's list, and who joined here since the last sync."""
         self.there.remove("old")

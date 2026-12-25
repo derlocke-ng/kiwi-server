@@ -723,9 +723,23 @@ class Store:
         if not self.is_open():
             raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first", page=util.STORE_CLOSED)
         self._unchanged_on_disk()
+        signs = os.path.join(self._tree(), FOLDER_KEYS)
+        try:
+            had = util.read_bytes(signs)
+        except FileNotFoundError:
+            had = None
         self._folder_keys(self._tree(), util.read_text(self.recipients))
         data = snapshot(self._tree())
-        self._encrypt(data)
+        try:
+            self._encrypt(data)
+        except BaseException:
+            # (age refused the list, and the caller puts the one of before back: no key stays for removals not made)
+            if had is None:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(signs)
+            else:
+                util.write_bytes(signs, had, 0o600)
+            raise
         with open(self._digest_file(), "w") as f:
             f.write(hashlib.sha256(data).hexdigest())
 
@@ -761,6 +775,8 @@ class Store:
         other = kind_error(public, self.pq())
         if other:
             raise KindError(other)
+        if name == EMERGENCY:           # (its parts are on paper: new parts replace it, take_emergency)
+            raise KiwiError("emergency is the name of the secret store's emergency key: take another name, e.g. laptop")
         ways = self.ways()
         if any(n == name for n, _k in ways):
             raise KiwiError("%s can open the secret store already" % name)
@@ -819,11 +835,22 @@ class Store:
                 before.append(util.read_bytes(path))
             except OSError:
                 before.append(None)
-        # (first the copy key and what it is for, then the list: cut off in between, it names the key of before, and no
-        # network backup is signed with it, copy_key_names_another)
-        self._write_copy_keys(self._tree(), copy_key, public)
+        if before[0] is not None and before[1] is None:
+            # a store from before COPY_KEY_FOR: its copy key is the listed recovery key's. That is said on the disk first,
+            # else a power cut after the new list left the copy key of before signing for a key nobody restores with
+            self._write_copy_key(paths[1], (key_sum(dict(self.ways()).get("recovery", "")) + "\n").encode())
+            try:
+                self._reencrypt()
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.remove(paths[1])
+                raise
+            before[1] = util.read_bytes(paths[1])
         ways = [(n, k) for n, k in self.ways() if n != "recovery"] + [("recovery", public)]
         try:
+            # (first the copy key and what it is for, then the list: cut off in between, what is beside it names another key
+            # than the list, and no network backup is signed with it, copy_key_names_another)
+            self._write_copy_keys(self._tree(), copy_key, public)
             answers.Answers(self).write_for(public)
             self._set_ways(ways, self.store_id())
         except Exception:
@@ -880,16 +907,24 @@ class Store:
 
     @classmethod
     def _write_copy_keys(cls, tree, copy_key, recovery):
-        """The copy key into a tree, and beside it the recovery key it is for (its public half's key_sum)."""
+        """The copy key into a tree, and beside it the recovery key it is for (its public half's key_sum). First what is beside
+        it names no key: cut off at any of the three writes, the copy key there signs nothing (copy_key_names_another), the old
+        one or the new one."""
+        cls._write_copy_key(os.path.join(tree, COPY_KEY_FOR), b"\n")
         cls._write_copy_key(os.path.join(tree, COPY_KEY), (copy_key + "\n").encode())
         cls._write_copy_key(os.path.join(tree, COPY_KEY_FOR), (key_sum(recovery) + "\n").encode())
 
     @staticmethod
     def _write_copy_key(path, data):
         fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        util.settle(path + ".new", path)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            util.settle(path + ".new", path)
+        except BaseException:           # (a full disk: no half key beside it, which the next sync would put in the store)
+            with contextlib.suppress(OSError):
+                os.remove(path + ".new")
+            raise
 
     # ---- a classic store moved to combined keys (docs/design/engine.md, Cryptography) ------
     # A choice a person makes per network, never asked for. age encrypts a file for one kind of
@@ -950,6 +985,8 @@ class Store:
         ways = self.ways()
         names = [n for n, _k in ways]
         for name in stay:
+            if name == EMERGENCY:
+                raise KiwiError("the emergency key does not move: its parts are on paper, and new parts make a hybrid one")
             if name == "recovery" or name not in names:
                 raise KiwiError("%s is not one of the keys that open this secret store (%s)" % (name, ", ".join(names)))
         if self.old_files():
@@ -1016,6 +1053,8 @@ class Store:
             copy, signs = os.path.join(work, "secrets"), None
             extract(snapshot(tree), copy)           # (all of it, also while something writes into the open one)
             self._write_copy_keys(copy, copy_key, dict(kept)["recovery"])
+            with contextlib.suppress(FileNotFoundError):        # (the emergency key stays behind: new parts make one)
+                os.remove(os.path.join(copy, EMERGENCY_COPY_KEY))
             self._folder_keys(copy, text)
             if os.path.isfile(os.path.join(copy, FOLDER_KEYS)):
                 signs = util.read_bytes(os.path.join(copy, FOLDER_KEYS))
@@ -1076,6 +1115,8 @@ class Store:
             raise
         # the open tree takes the new copy key: it is the store on disk again
         self._write_copy_keys(tree, copy_key, dict(kept)["recovery"])
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(tree, EMERGENCY_COPY_KEY))
         if signs:
             util.write_bytes(os.path.join(tree, FOLDER_KEYS), signs, 0o600)
         with open(self._digest_file(), "w") as f:
@@ -1524,7 +1565,7 @@ class Store:
                 if self._decrypt(secret) != data:
                     raise KiwiError("the secret store did not decrypt to what went in; nothing was removed")
         except KiwiError:
-            for leftover in (self.file, self.recipients):
+            for leftover in (self.file, self.recipients, os.path.join(self.link, COPY_KEY), os.path.join(self.link, COPY_KEY_FOR)):
                 if os.path.exists(leftover):
                     os.remove(leftover)
             raise

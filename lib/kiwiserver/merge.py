@@ -294,7 +294,9 @@ def folder_ways(here, there, last=b""):
     out = {k for (k, _tag), back in removed.items() if not back}
     ways = [(n, k) for n, k in ways if n in NEVER_OUT or storemod.key_sum(k) not in out]
     if side is there or not late_here:
-        return _finished(ways, removed, dict.fromkeys(NEVER_OUT, side), here, there)
+        # (one of the store's own keys that joined here, the first emergency key: what is made with it comes from here too)
+        sides = {n: here if any(w[0] == n for w in joined) and side is there else side for n in NEVER_OUT}
+        return _finished(ways, removed, sides, here, there)
     sides = {n: there if _keys_of(there, n) and not _replaced(here, there, n) and kinds[0] == kinds[1] else here for n in NEVER_OUT}
     now = [w for w in ways if w[0] not in NEVER_OUT] + [w for n in NEVER_OUT for w in _keys_of(sides[n], n)]
     return _finished(now, removed, sides, here, there, now + _keys_of(here, *NEVER_OUT))

@@ -163,7 +163,7 @@ class TestDeleteNetwork(Base):
             p = mock.patch.object(controlsync, name, new)
             p.start()
             self.addCleanup(p.stop)
-        for target, name, new in ((cli, "to_control_node", lambda d: False), (netdelete.time, "sleep", lambda s: None)):
+        for target, name, new in ((cli, "to_control_node", lambda d: False), (netdelete, "wait", lambda s: None)):
             p = mock.patch.object(target, name, new)
             p.start()
             self.addCleanup(p.stop)
@@ -530,14 +530,14 @@ class TestDeleteNetwork(Base):
                 tries.append(1)
                 raise util.KiwiError("core@192.168.2.77: ssh: connect to host 192.168.2.77 port 22: Connection timed out")
             return look(h, tgt, mark, was, options)
-        with mock.patch.object(wipe, "look", away), mock.patch.object(netdelete.time, "sleep") as slept:
+        with mock.patch.object(wipe, "look", away), mock.patch.object(netdelete, "wait") as slept:
             rc, out = self.cli(path, "--no-backup", "--name", "orchard")
         self.assertEqual((rc, self.gone, slept.call_count), (0, ["fig", "plum", "quince"], 2), out)
 
     def test_what_failed_after_the_erase_was_sent_is_not_asked_again(self):
         path, self.stuck = self.net(), "quince"
         self.ending(("core@192.168.2.77", ()))
-        with mock.patch.object(netdelete.time, "sleep") as slept:
+        with mock.patch.object(netdelete, "wait") as slept:
             rc, out = self.cli(path, "--no-backup", "--name", "orchard")
         self.assertEqual((rc, self.gone, slept.call_count), (1, ["fig", "plum"], 0), out)
 
@@ -572,10 +572,10 @@ class TestDeleteNetwork(Base):
 
     def test_a_control_node_away_for_some_seconds_is_asked_again(self):
         answers = [None, None, ("core@192.168.2.77", ())]
-        with mock.patch.object(netdelete, "_reach", lambda h, t: (answers.pop(0), "x")), mock.patch.object(netdelete.time, "sleep") as slept:
+        with mock.patch.object(netdelete, "_reach", lambda h, t: (answers.pop(0), "x")), mock.patch.object(netdelete, "wait") as slept:
             self.assertEqual(netdelete.reach(None, "core@x"), (("core@192.168.2.77", ()), "x"))
         self.assertEqual(slept.call_count, 2)
-        with mock.patch.object(netdelete, "_reach", lambda h, t: (None, netdelete.NO_KEY)), mock.patch.object(netdelete.time, "sleep") as slept:
+        with mock.patch.object(netdelete, "_reach", lambda h, t: (None, netdelete.NO_KEY)), mock.patch.object(netdelete, "wait") as slept:
             self.assertEqual(netdelete.reach(None, "core@x")[0], None)
         self.assertEqual(slept.call_count, 0)                   # (that does not come by itself)
 

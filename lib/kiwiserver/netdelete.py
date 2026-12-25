@@ -23,6 +23,11 @@ from . import backup, clientagent, federation, remote, util, wipe
 from .util import KiwiError
 
 
+def wait(seconds):
+    """A pause before a machine or the control node is asked again (its own name: tests replace it, never time.sleep)."""
+    time.sleep(seconds)
+
+
 def order(fleet, roles):
     """([the machines that are removed one by one], [the ones the network stands on, erased last]): the nodes first, those that keep
     the others' backups after them, then the masters but one, a standby master before the one that has it in its block; at the end the last
@@ -81,7 +86,7 @@ def same(fleet, expected=None):
         if there is None or there == here:
             return
         if n < 3:
-            time.sleep(5)
+            wait(5)
     if there is not None and there != here:
         raise KiwiError("The control node has other machines than this copy (%s): sync, then the same command goes on" % ", ".join(sorted(there ^ here)))
 
@@ -119,7 +124,7 @@ def reach(host, tgt, tries=3):
         way, why = _reach(host, tgt)
         if way is not None or why == NO_KEY or n == tries - 1:
             return way, why
-        time.sleep(10)
+        wait(10)
 
 
 NO_KEY = "no host key of it is on record"
@@ -388,7 +393,7 @@ def run(args):
                 if t == 2 or wipe.record(wipe.fleet_state(fleet), fleet.hosts[n]).get("step") != before:
                     raise
                 util.warn("%s: %s. Asked again in 20 s" % (n, str(e).splitlines()[0]))
-                time.sleep(20)
+                wait(20)
         for x in rest:
             util.warn("%s: %s" % (n, x))
         util.tell("erase-done:" + n)

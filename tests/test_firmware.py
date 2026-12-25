@@ -587,7 +587,9 @@ class TestTheJob(unittest.TestCase):
         for more in ([], ["--now"]):
             rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", only_db, *more)
             self.assertEqual(rc, 0, err)
-            self.assertEqual(sent[1:], [firmware.install_script([DB]), firmware.LIST, firmware.KEEP])
+            # (but its Secure Boot keys are others from the next start on: Self-unlock is told, and nothing else)
+            self.assertEqual(sent[1:], [firmware.install_script([DB]), firmware.LIST, firmware.KEEP, firmware.WAITS])
+            self.assertNotIn("reboot-required", firmware.WAITS)
             self.assertIn("quince: none of them needs a reboot", out)
         # its disk opens with its key only: no window restart comes, and it says so
         rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", self.only, how="key")

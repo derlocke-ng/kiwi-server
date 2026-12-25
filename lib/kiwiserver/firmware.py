@@ -182,9 +182,18 @@ def kept(found):
 
 
 # after an install that needs a restart: as a system update leaves it, for the update window (or Update everything)
-MARK = ("mkdir -p /run/kiwi-server\n"
-        "[ -e /run/reboot-required ] || echo '*** System restart required ***' > /run/reboot-required\n"
-        ": > /run/kiwi-server/firmware-waits\n")        # (selfunlock.FIRMWARE: its TPM may not unlock the disk after it)
+# installed, and in force from the next start: its TPM may not unlock the disk then (selfunlock.FIRMWARE). Firmware, and the keys
+# of Secure Boot (db, dbx), which need no restart by fwupd's word
+WAITS = "mkdir -p /run/kiwi-server\n: > /run/kiwi-server/firmware-waits\n"
+MARK = WAITS + "[ -e /run/reboot-required ] || echo '*** System restart required ***' > /run/reboot-required\n"
+
+
+def waits(updates):
+    """Do these installed updates change what the TPM looks at from the next start on (PCR 7)? Those that need a restart, and
+    Secure Boot's keys."""
+    return any(u.get("restart") or str(u.get("plugin") or "").lower().replace("-", "_") in ("uefi_db", "uefi_dbx", "uefi_pk", "uefi_kek", "uefi_capsule")
+               for u in updates)
+
 
 # a firmware that takes changes signed by its maker only (its KEK holds no Microsoft key: an ASUS board,
 # 23 Nov 2026), as the secureboot-ca hint says it

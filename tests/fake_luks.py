@@ -101,10 +101,10 @@ def _tool(home, me, args):
         save()
         return 0
     if me == "clevis" and args[1] == "bind":
-        n = opt("-s") or free(slots)
-        if n in slots or not any(s["key"] == key(opt("-k")) for s in slots.values()) or os.path.exists(at("no-bind")):
+        n, given = opt("-s") or free(slots), key(opt("-k")).split("\n")[0]
+        if n in slots or not any(s["key"] == given for s in slots.values()) or os.path.exists(at("no-bind")):
             return 1
-        slots[n] = {"key": "random-%d" % count("keys"), "rounds": 1000}
+        slots[n] = {"key": "random-%d" % count("keys"), "rounds": int(open(at("rounds")).read()) if os.path.exists(at("rounds")) else 1000}
         save()
         tokens[free(tokens)] = {"type": "clevis", "keyslots": [n], "pin": next(a for a in args if a in ("tpm2", "sss", "tang"))}
         save()
@@ -191,10 +191,10 @@ class Disks:
             text = text.replace(a, self.home + b) if a != "/run/" else text.replace("/run/", self.home + "/run/")
         return text
 
-    def sh(self, text, *args, data=""):
+    def sh(self, text, *args, data="", shell="sh"):
         """The script with this machine's folders. Its return code is -9 where the power went."""
         self.gone("log")
-        return subprocess.run(["sh", "-c", self.here(text), "x"] + list(args), input=data, capture_output=True, text=True, start_new_session=True,
+        return subprocess.run([shell, "-c", self.here(text), "x"] + list(args), input=data, capture_output=True, text=True, start_new_session=True,
                               env={"PATH": self.home + "/bin:" + os.environ["PATH"], "HOME": self.home})
 
     def timers(self):

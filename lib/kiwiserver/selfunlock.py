@@ -6,8 +6,9 @@ its next start, whoever unlocked the disk, or when its hours are over. The disk'
 nothing else on the machine has to be right for it. Its Tang servers and its LUKS password stay as they are. The LUKS password
 this takes comes over SSH and never lies on the machine.
 
-A stolen machine can be started with its disk unlocked while it is on: PCR 7 does not notice a changed kernel command line.
-So it is off by default, for admins, and never on for longer than its hours.
+Whoever has the machine in their hands while it is on can start it with its disk unlocked and keep the disk's key: PCR 7 says
+which Secure Boot keys the firmware has, not which system starts. So it is off by default, for admins, and for some hours only.
+They count while the machine runs: one that is switched off meanwhile unlocks itself once when it is started, however late.
 """
 import re
 
@@ -22,7 +23,7 @@ ASK = "/run/kiwi-server/self-unlock.ask"            # its maintenance window wai
 # Self-unlock for updates is a line of the maintenance window's own script, which has it turned on before its restart and asks
 # the guards again: a guard lets the restart through to such a script only
 SWITCH = "grep -qsx self=updates /var/lib/kiwi-server/window-restart.sh /var/lib/kiwi-server/staged-reboot.sh"
-FIRMWARE = "/run/kiwi-server/firmware-waits"        # its next restart installs firmware (firmware.MARK)
+FIRMWARE = "/run/kiwi-server/firmware-waits"        # firmware or Secure Boot keys changed since its start (firmware.WAITS)
 HOURS, MOST = 8, 168
 UPDATE_SECONDS = 3600                               # for an update: from right before its restart, this long at most
 ASKED = 600                                         # so long its maintenance window waits for the control node
@@ -50,10 +51,10 @@ WHY_NOT = {
     "run": "Its /run could not be written.",
     "busy": "Another run of it has not ended.",
     "password": "No LUKS password came.",
+    "firmware": "Its firmware or Secure Boot keys were updated: its TPM may not unlock the disk. Reboot it once without Self-unlock.",
 }
 LEFT = "What it made is still in its LUKS header: removing that is tried again every minute."      # "no WORD left"
-INFO = "Through the TPM. Not secure if the machine is stolen: it unlocks its own disk."
-FIRMWARE_WAITS = "A firmware update installs with this reboot: its TPM may not unlock the disk after it."
+INFO = "Its TPM checks the Secure Boot keys, not which system starts. Whoever has the machine for minutes while this is on can keep the disk's key."
 
 # The disk's own LUKS header says which key slot is Self-unlock's: a token of this type beside Clevis's own, which names it.
 # `self_slot DEV`: that slot. `bindings DEV`: the disk's Clevis bindings without it: what lists, counts, renews or removes a
@@ -67,7 +68,7 @@ BINDINGS = r'''self_slot() {
 bindings() { clevis luks list -d "$1" 2>/dev/null </dev/null | grep -v "^$(self_slot "$1"): tpm2 " || true; }
 '''.replace("TOKEN", TOKEN)
 
-# The disk its TPM opens at a restart now (tried), in shell: Self-unlock is on, and no firmware update comes with the restart
+# The disk its TPM opens at a restart now (tried), in shell: Self-unlock is on, and no other firmware or Secure Boot keys come with it
 READY = "[ -x %s ] && %s ready" % (PATH, PATH)
 
 SCRIPT = r'''#!/bin/sh
@@ -81,7 +82,8 @@ SCRIPT = r'''#!/bin/sh
 #   ready            exit 0 and the disk: its TPM opens that one at a restart now, tried
 #   state            for the machine's report: "on UNTIL WHY", "stuck" or nothing
 # Which slot it is stands in the disk's own LUKS header, in a token of its own ({"type":"TOKEN_HERE","slot":"31"}): written while
-# that slot is free, removed after it. No other slot is ever removed, and a header that cannot be read is no empty one.
+# that slot is free, removed after it. No other slot is ever removed, and a header that cannot be read is no empty one. The
+# token goes only when its slot is gone: as long as something is in that slot, the machine reports it.
 # That it is on stands in /run, so it ends with the restart
 set -u
 PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
@@ -91,6 +93,7 @@ on=$ran/self-unlock
 ask=$ran/self-unlock.ask
 began=$ran/self-unlock.start
 lock=$ran/self-unlock.lock
+stuck=$ran/self-unlock.stuck
 over=kiwi-self-unlock-over
 left=kiwi-self-unlock-left
 pcrs='{"pcr_bank":"sha256","pcr_ids":"7"}'
@@ -118,12 +121,15 @@ tokens_of() {
     printf '%s\n' "$head" | sed -n '/^Tokens:/,/^Digests:/p' | awk -v s="$1" '
         /^  [0-9]+: / { t = $1; sub(":", "", t); type = $2 } /^\tKeyslot:/ && $2 == s { print t, type }'
 }
-# is slot $2 of disk $1 as `on` makes it (Clevis's random key with 1000 rounds of pbkdf2, nobody's password; for the TPM, or
-# without a token while it was being made)? "ours", "other", or nothing: it cannot be said
+# is slot $2 of disk $1, which our token names, what `on` makes: Clevis's for the TPM, however many rounds that Clevis gives it?
+# One without a token is, when the power went while it was made: then with the 1000 rounds of a random key, as nobody's password
+# has. "ours", "other", or nothing: it cannot be said
 kind() {
-    printf '%s\n' "$head" | sed -n '/^Keyslots:/,/^Tokens:/p' | sed -n "/^  $2: /,/^  [0-9][0-9]*: /p" | grep -q '^	Iterations: 1000$' || { echo other; return; }
     has=$(tokens_of "$2")
-    if [ -z "$has" ]; then echo ours; return; fi
+    if [ -z "$has" ]; then
+        if printf '%s\n' "$head" | sed -n '/^Keyslots:/,/^Tokens:/p' | sed -n "/^  $2: /,/^  [0-9][0-9]*: /p" | grep -q '^	Iterations: 1000$'; then echo ours; else echo other; fi
+        return
+    fi
     if printf '%s\n' "$has" | grep -qv ' clevis$'; then echo other; return; fi
     case $(clevis luks list -d "$1" -s "$2" 2>/dev/null </dev/null | sed -n 's/^[0-9]*: \([a-z0-9]*\) .*/\1/p' | sort -u) in
     tpm2) echo ours ;; '') ;; *) echo other ;;
@@ -144,7 +150,7 @@ clean() {
                 out=$(cryptsetup luksKillSlot --batch-mode "$1" "$s" 2>&1 </dev/null) || { echo "$out" >&2; return 1; }
                 look "$1" || return 1
                 if slots | grep -qx "$s"; then echo "key slot $s of $1 is still there" >&2; return 1; fi ;;
-            other) echo "key slot $s of $1 is somebody else's by now: it stays" >&2 ;;
+            other) echo "key slot $s of $1 is not as Self-unlock makes it: it stays, and so does the token that names it" >&2; return 1 ;;
             *) echo "key slot $s of $1 cannot be read" >&2; return 1 ;;
             esac
         fi
@@ -152,12 +158,13 @@ clean() {
     done
     look "$1" && [ -z "$(ours)" ]
 }
-drop() {
+drop() {        # (what fails stays reported until it is through)
     rm -f "$on"
     disks=$(own_disks) bad=
-    [ -n "$disks" ] || { echo "its encrypted system disk is not found" >&2; return 1; }
+    [ -n "$disks" ] || { echo "its encrypted system disk is not found" >&2; bad=1; }
     for disk in $disks; do clean "$disk" || bad=1; done
-    [ -z "$bad" ]
+    if [ -n "$bad" ]; then : > "$stuck"; return 1; fi
+    rm -f "$stuck"
 }
 ends() { for u in "$@"; do systemctl stop "$u" 2>/dev/null; done; true; }       # (one by one: with one of them not there it stops none)
 timer() {       # UNIT WORD SECONDS [AT]: this script with that word then, and each minute until it is through
@@ -183,7 +190,7 @@ there() { for disk in $(own_disks); do if look "$disk" 2>/dev/null; then [ -z "$
 (umask 022; mkdir -p "$ran")
 case ${1:-} in
 state)
-    there || exit 0
+    if ! there; then [ ! -e "$stuck" ] || ! flock -n "$lock" true || [ ! -e "$stuck" ] || echo stuck; exit 0; fi
     if is_on; then echo "on $until $why"
     elif [ "$until" -gt $(( $(date +%s) - 120 )) ]; then :              # (its timer is at it)
     elif flock -n "$lock" true && there && ! is_on; then echo stuck; fi         # (another run at it has the lock: no state yet)
@@ -198,17 +205,16 @@ on)
     IFS= read -r key || [ -n "$key" ] || no password
     [ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" = 2 ] || no tpm
     wanted || no asked
+    [ ! -e "$ran/firmware-waits" ] || no firmware
     if [ "$reason" = update ] && is_on && works; then rm -f "$ask"; echo "on $until"; exit 0; fi
     ! locked || no locked
     dev=$(own_disks)
     case $(printf '%s\n' "$dev" | grep -c .) in 0) no system ;; 1) ;; *) no several ;; esac
     look "$dev" || no header
     case $head in *Keyslots:*) ;; *) no luks1 ;; esac
-    drop || no before
-    d=$(mktemp -d "$ran/self.XXXXXX") || no run
-    trap 'rm -rf "$d"' EXIT
-    printf %s "$key" > "$d/key"; key=
-    cryptsetup open --test-passphrase --key-file="$d/key" "$dev" </dev/null >/dev/null 2>&1 || no disk
+    drop || drop || undo before         # (a header that could not be read just once holds nothing up)
+    # (the password in no file: a connection that ends in the middle leaves nothing of it)
+    printf %s "$key" | cryptsetup open --test-passphrase --key-file=- "$dev" >/dev/null 2>&1 || no disk
     look "$dev" || no header
     area=$(printf '%s\n' "$head" | sed -n 's/^Metadata area:[^0-9]*\([0-9]*\).*/\1/p')
     used=$(dd if="$dev" bs=4096 skip=1 count=$((area / 4096 - 1)) 2>/dev/null | tr -d '\0' | wc -c)
@@ -219,10 +225,13 @@ on)
     until=$(( $(date +%s) + secs ))
     timer "$over" over "$secs" "$until" && timer "$left" left 300 || { timers_off; no timer; }
     printf '{"type":"TOKEN_HERE","keyslots":[],"slot":"%s","why":"%s","boot":"%s"}' "$s" "$reason" "$(boot)" | cryptsetup token import "$dev" || undo mark
-    if ! clevis luks bind -y -k "$d/key" -d "$dev" -s "$s" tpm2 "$pcrs" > "$d/log" 2>&1 </dev/null; then
-        tail -n 3 "$d/log" >&2
+    if ! out=$(printf '%s\n' "$key" | clevis luks bind -y -k - -d "$dev" -s "$s" tpm2 "$pcrs" 2>&1 9>&-); then
+        printf '%s\n' "$out" | tail -n 3 >&2
         if locked; then undo locked; fi; undo bind
     fi
+    key=
+    look "$dev" || undo header
+    [ "$(kind "$dev" "$s")" = ours ] || undo bind        # (what the next start would not take away does not stay)
     fine=
     for _ in 1 2 3; do if opens "$dev" "$s"; then fine=1; break; fi; sleep 1; done
     [ -n "$fine" ] || undo tried
@@ -243,7 +252,7 @@ start)
     [ ! -e "$on" ] || exit 0            # (its restart is still to come)
     # (its slot was there when the disk was unlocked: the TPM may have done it, bootopen.resolve)
     for disk in $(own_disks); do
-        look "$disk" || exit 1
+        look "$disk" || { : > "$stuck"; exit 1; }
         for t in $(ours); do
             if [ "$(says "$disk" "$t" boot)" != "$(boot)" ] && [ ! -e "$began" ] && slots | grep -qx "$(says "$disk" "$t" slot)"; then
                 (umask 022; says "$disk" "$t" why > "$began")
@@ -308,9 +317,9 @@ kiwi_reload
 kiwi_enable UNIT_HERE
 '''.replace("PATH_HERE", PATH).replace("UNIT_HERE", UNIT).replace("SERVICE_HERE", SERVICE).replace("SCRIPT_HERE", SCRIPT)
 INSTALL = "set -eu\n" + r'''[ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" = 2 ] || { echo "no tpm"; exit 0; }
-''' + unitsh.PRELUDE + "PREPARE_HERE\n" + PUT + r'''if [ -e FIRMWARE_HERE ]; then echo firmware; fi
+''' + unitsh.PRELUDE + "PREPARE_HERE\n" + PUT + r'''sync                # (the unit is on the disk before the header names a slot: the power may go right after)
 echo installed
-'''.replace("FIRMWARE_HERE", FIRMWARE)
+'''
 
 
 def install_text(host):
@@ -363,17 +372,28 @@ def turn_on(host, tgt, for_hours=None, why=RESTART, question="", run=remote.run)
         raise KiwiError("%s: Self-unlock is not on. Its LUKS password is not on record: Apply puts one on record." % host.name)
     out = run(tgt, install_text(host)).decode(errors="replace")
     no = _refused(out)
-    if not no and "firmware" in out.split():
-        if why == UPDATE:
-            raise KiwiError("%s: Self-unlock is not on. %s" % (host.name, FIRMWARE_WAITS))
-        util.warn("%s: %s" % (host.name, FIRMWARE_WAITS))
     if not no:
-        out = run(tgt, "%s on %d %s || true" % (PATH, seconds, " ".join([why] + ([question] if question else []))), (key + "\n").encode()).decode(errors="replace")
+        try:
+            out = run(tgt, "%s on %d %s || true" % (PATH, seconds, " ".join([why] + ([question] if question else []))), (key + "\n").encode()).decode(errors="replace")
+        except KiwiError:
+            raise KiwiError("%s: %s" % (host.name, _cut_off(tgt, run)))
         no = _refused(out)
     got = re.search(r"^on (\d+)\s*$", out, re.M)
     if no or not got:
         raise KiwiError("%s: Self-unlock is not on. %s" % (host.name, no or "It did not say why."))
     return int(got.group(1))
+
+
+def _cut_off(tgt, run):
+    """The connection ended while it was turned on, which goes on there without it: the machine is asked how it is now."""
+    try:
+        out = run(tgt, "flock -w 120 %s.lock true; %s state" % (ON, PATH)).decode(errors="replace")
+    except KiwiError:
+        return "The connection ended while Self-unlock was turned on, and it does not answer now. Its next report says whether it is on."
+    got = re.search(r"^on (\d+) ", out, re.M)
+    if got:
+        return "The connection ended, but Self-unlock is on until %s." % util.at(int(got.group(1)))
+    return "Self-unlock is not on: the connection ended." + (" " + LEFT if "stuck" in out.split() else "")
 
 
 def turn_off(host, tgt, why="", run=remote.run):
@@ -441,7 +461,9 @@ def cannot(way, facts):
         return "Its disk is not encrypted."
     if "tpm2" not in facts:
         return "It has not reported its TPM yet."
-    return "" if facts["tpm2"] else WHY_NOT["tpm"]
+    if not facts["tpm2"]:
+        return WHY_NOT["tpm"]
+    return WHY_NOT["firmware"] if facts.get("firmware_waits") else ""
 
 
 def shown(row, facts):
@@ -449,4 +471,4 @@ def shown(row, facts):
     an `update` (`for`), or `stuck`; and its settings, `updates` and `hours`. `row`: unlock.picture's, `facts`: its last report's."""
     why, on = cannot(row.get("way"), facts), (facts or {}).get("self_unlock") or {}
     return dict(row.get("self_unlock") or {}, can=not why, why=why, until=on.get("until"), stuck=bool(on.get("stuck")),
-                **({"for": on["why"]} if on.get("why") else {}), **({"firmware": FIRMWARE_WAITS} if (facts or {}).get("firmware_waits") else {}))
+                **({"for": on["why"]} if on.get("why") else {}))

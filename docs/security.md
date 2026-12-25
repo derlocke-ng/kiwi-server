@@ -35,8 +35,8 @@ Open **Disk unlock** on the control page. It shows which machine unlocks which, 
 If no Tang server answers, the machine shows *Waiting for unlock*, and you press **Unlock disk** on its page.
 
 For a reboot while nobody is there, a machine with a TPM 2.0 can unlock its own disk once: *Self-unlock*. You turn it on before that reboot,
-for some hours at most, or for its updates (its *Settings*, *Disk unlock*, **Self-unlock for updates**). A machine stolen while it is on unlocks its
-own disk too, so it is off by default. The [security reference](security-reference.md#self-unlock) has the details.
+for some hours at most, or for its updates (its *Settings*, *Disk unlock*, **Self-unlock for updates**). Whoever gets the machine while it is on
+can read its disk and keep its key, so it is off by default. The [security reference](security-reference.md#self-unlock) has the details.
 
 After a power cut at a site all its machines are off at once. The page says which one then needs its password from you.
 

@@ -127,10 +127,13 @@ class TestTheControlNodeSendsThePassword(unittest.TestCase):
 
     def test_on_demand_with_self_unlock_for_updates_says_both(self):
         """The outside review of 25 Dec 2026 (4.3): its TPM opens it for an update's restart, although On demand reads as
-        "waits for Unlock disk". Which wins is the owner's word; until then its line says both (its chip says On demand)."""
-        row = {"way": "LUKS", "rings": [{"server": "lychee"}, {"server": "lime"}], "threshold": 1, "acts": "on-demand",
+        "waits for Unlock disk". The owner, 25 Dec 2026: Self-unlock wins for an update's restart; every other one waits. Its
+        line says both, once each, in 50 characters (the machines' names go first where they do not fit)."""
+        row = {"way": "LUKS", "rings": [{"server": "lime"}], "threshold": 1, "acts": "on-demand",
                "at_boot": "on-demand", "self_unlock": {"updates": True}}
-        self.assertEqual(unlock.by(row)[1], "Tang on lychee or lime, updates: Self-unlock")
+        self.assertEqual(unlock.by(row)[1], "Tang on lime, when you allow; updates: TPM")
+        row["rings"] = [{"server": "lychee"}, {"server": "lime"}]
+        self.assertEqual(unlock.by(row)[1], "Tang, when you allow; updates: TPM")
         self.assertEqual(unlock.by(dict(row, self_unlock={"updates": False}))[1], "Tang on lychee or lime, when you allow")
 
     def test_automatic_after_a_minute(self):

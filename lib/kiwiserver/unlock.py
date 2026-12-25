@@ -2760,9 +2760,9 @@ def by(r):
     # what acts, not what is set: with the pause on an Automatic machine unlocks after planned restarts only, and says so
     when = {"planned": "after planned restarts", "on-demand": "when you allow"}.get(r.get("acts") or r.get("at_boot") or "automatic", "")
     if when == "when you allow" and (r.get("self_unlock") or {}).get("updates"):
-        # On demand and Self-unlock for updates both: its TPM opens it for an update's restart. Which one wins is the
-        # owner's word (notes, 25 Dec 2026); until then the line says both: its chip says On demand
-        when = "updates: Self-unlock"
+        # On demand and Self-unlock for updates both: Self-unlock wins for an update's restart, its TPM opens it; every other
+        # restart waits for Unlock disk (the owner, 25 Dec 2026: "self-unlock should win in that case", a rare case at all)
+        when = "when you allow; updates: TPM"
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in r["rings"] if x["server"]))
     if who:
         n = int(r.get("threshold") or 1)

@@ -1259,6 +1259,22 @@ class TestAsked(Base):
         got = self.ask(run, answering=lambda h: None)
         self.assertEqual((got["tgt"], got["stores"]), (None, {"store": None}))
 
+    def test_with_its_backup_server_silent_its_list_of_copies_is_not_asked(self):
+        """The lab, 25 Dec 2026: restic on the machine tries a silent backup server for many minutes. A look at the network took 200 s for
+        that, and the listing stayed behind on the machine. Nothing is known then: its apps count as having no copy there."""
+        asked = []
+
+        def run(_tgt, script, *_a, **k):
+            asked.append((script, k.get("timeout")))
+            return b"asked\n"
+        got = self.ask(run, answering=lambda h: None if h.name == "store" else "core@" + h.name)
+        self.assertIsNone(got["snaps"])
+        self.assertFalse([x for x, _t in asked if "kiwi-stack snapshots" in x])
+        asked.clear()
+        self.ask(run)
+        self.assertEqual([t for x, t in asked if "kiwi-stack snapshots" in x], [180])
+        self.assertTrue([x for x, _t in asked if x.startswith("timeout 170 kiwi-stack snapshots")])     # (it ends itself before it is cut off)
+
 
 class TestThePlace(unittest.TestCase):
     Q = {"host": "quince", "can": "", "lost": [{"what": "cloud", "why": "No backup"}, {"what": "backups-of-fig", "why": "Kept only here"}],

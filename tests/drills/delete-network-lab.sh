@@ -220,6 +220,14 @@ t_peers() {
     for m in sorbet plum; do say "    before, on $m: $(peers_of_pear $m)"; done
     question; erase_pear > "$log" 2>&1 </dev/null; is 0 $? "Remove and erase ends well"; sed 's/^/      /' "$log"; all_off pear
     for m in sorbet plum; do is "0 in use, 0 in files" "$(peers_of_pear $m)" "after, on $m"; done; is "sorbet plum" "$(machines_left)" "pear is out of the network"; }
+t_folder() {     # (LAB=two: no control node; this controller syncs the network through a folder, as a Nextcloud folder would)
+    local log=$LOGS/folder.log name; say "folder: a network synced through a folder is deleted, the folder named at the end"
+    vh "rm -rf $D/ctl/synced; mkdir -m 700 $D/ctl/synced"
+    k control push $F --dir $D/ctl/synced > "$log.0" 2>&1 </dev/null; check $? "the network is in the synced folder"
+    name=$(k delete-network $F --porcelain 2>/dev/null </dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+    gone --name "$name" --no-backup > "$log" 2>&1 </dev/null; is 0 $? "the network $name is deleted"; sed 's/^/      /' "$log"
+    says "$log" "syncing this copy of the network"; all_off $ALL; closed $ALL
+    say "    left in the fleet file, as erased: $(machines_left)"; vh "ls -la $D/ctl/synced" | sed 's/^/      /'; }
 t_peersoff() {
     local log=$LOGS/peersoff.log m; say "peersoff: the same while plum, the second master, is off"; both_run
     KEYS=$(pears_keys); question; off plum; erase_pear > "$log" 2>&1 </dev/null; say "    ends with $?"; sed 's/^/      /' "$log"
@@ -332,7 +340,9 @@ t_backup() {
     gone --name home --backup $D/ctl/keep > "$log" 2>&1 </dev/null; is 0 $? "the network is deleted"; sed 's/^/      /' "$log"
     all_off $ALL; closed $ALL
     f=$(vh "ls $D/ctl/keep"); [ -n "$f" ]; check $? "the network backup is there ($f)"
-    vh "$D/ctl/bin/age -d -i $R/recovery $D/ctl/keep/* | tar t" > "$LOGS/kept.txt" 2>&1; check $? "the recovery key opens it ($(wc -l < "$LOGS/kept.txt") files)"
+    # (a tar of the network's files, each encrypted to the secret store's keys, the recovery key among them)
+    vh "cd $D/ctl; set -o pipefail; for m in secrets.age fleet.yaml.age .kiwi-state.json.age; do tar xOf keep/* \$m | bin/age -d -i $R/recovery | wc -c | grep -qvx 0 || exit 1; done
+        tar xOf keep/* secrets.age | bin/age -d -i $R/recovery | tar t" > "$LOGS/kept.txt" 2>&1; check $? "the recovery key opens it (a secret store of $(wc -l < "$LOGS/kept.txt") files, the fleet file, the state)"
     gone --name home --no-backup > "$log.2" 2>&1 </dev/null; say "    again: $? $(tail -n 1 "$log.2")"
     start plum; sleep 60; ! runs plum; check $? "started again, plum does not come up"; off plum; }
 
@@ -347,14 +357,17 @@ t_cuts() {
     # the control node: before its keys go
     hold plum before; cut_at plum "$log.3" --name home --no-backup; closed sorbet; still plum
     start plum; typed plum; check $? "plum runs again, its LUKS password typed: its Tang server is gone"
+    wait_for 240 k control pull $F; check $? "the control node answers again"      # (before, its name led to another host's certificate)
     gone --name home --no-backup > "$log.4" 2>&1 </dev/null; is 0 $? "the same command ends it"; tail -n 4 "$log.4" | sed 's/^/      /'
     all_off $ALL; closed $ALL; }
 
 t_answer() {
     local log=$LOGS/answer.log; say "answer: the power goes at the control node after its keys are gone, before it answers"
     hold plum after; cut_at plum "$log.1" --name home --no-backup; closed $ALL
-    gone --name home --no-backup > "$log.2" 2>&1 </dev/null; say "    the same command again: $?"; tail -n 3 "$log.2" | sed 's/^/      /'
-    gone --name home --no-backup --leave plum > "$log.3" 2>&1 </dev/null; say "    with --leave plum: $?"; tail -n 3 "$log.3" | sed 's/^/      /'; }
+    gone --name home --no-backup > "$log.2" 2>&1 </dev/null; is 1 $? "the same command again stops"; tail -n 3 "$log.2" | sed 's/^/      /'
+    says "$log.2" "plum was told to erase its disks"; says "$log.2" "--leave plum"
+    gone --name home --no-backup --leave plum > "$log.3" 2>&1 </dev/null; is 0 $? "with --leave plum it ends"; tail -n 3 "$log.3" | sed 's/^/      /'
+    says "$log.3" "The erase of plum is not confirmed"; }
 
 t_left() {
     local log=$LOGS/left.log; say "left: a machine that is off, named to be left out"

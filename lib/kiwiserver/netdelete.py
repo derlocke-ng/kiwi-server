@@ -104,20 +104,34 @@ def _direct(address):
 def near(host, tgt):
     """(where this machine is reached when the VPN is gone, ssh's options for it), or None. Its LAN address may be a DHCP server's:
     the machine says which ones it has now. Its host key is the one on record for the address that answers now."""
-    port, said = remote.ssh_port(host), []
+    return reach(host, tgt)[0]
+
+
+def reach(host, tgt):
+    """(near's answer, and where it is None: why)."""
+    port, said, asked = remote.ssh_port(host), [], ""
     try:
         said = remote.run(tgt, _LANS, timeout=30).decode(errors="replace").split()
-    except KiwiError:
-        pass
+    except KiwiError as e:
+        asked = "it did not say its addresses (%s)" % str(e).splitlines()[0][:120]
     raw = host.role_settings_raw or {}
     said = [str((host.cfg.get("network") or {}).get("address") or "").split("/")[0], (raw.get("vpn-server") or {}).get("wg_host")] + said
     mesh = [ipaddress.ip_network(host.fleet.mesh_of(m), strict=False) for m in host.fleet.masters()]
     known = next((a for a in remote.addresses(host) if remote._on_record(a, port)), "")
+    if not known:
+        return None, "no host key of it is on record"
+    tried = []
     for a in dict.fromkeys(ip for w in said if w for ip in wipe._ips(w)):
-        if known and not any(ipaddress.ip_address(a) in n for n in mesh) and _direct(a) and remote.speaks_ssh(a, port):
+        if any(ipaddress.ip_address(a) in n for n in mesh):
+            continue
+        if not _direct(a):
+            tried.append("%s only through a gateway or a tunnel" % a)
+        elif not remote.speaks_ssh(a, port):
+            tried.append("%s has no SSH answer" % a)
+        else:
             alias = known if port == 22 else "[%s]:%d" % (known, port)
-            return remote.with_port("%s@%s" % (host.admin["user"], a), port), ("-o", "HostKeyAlias=" + alias)
-    return None
+            return (remote.with_port("%s@%s" % (host.admin["user"], a), port), ("-o", "HostKeyAlias=" + alias)), ""
+    return None, "; ".join(([asked] if asked else []) + tried) or "it has no address outside the VPN"
 
 
 def _asked(fleet, roles, ms, h, end, say=None):
@@ -130,8 +144,9 @@ def _asked(fleet, roles, ms, h, end, say=None):
         return q
     seen = wipe.ask(fleet, roles, ms, h.name, say=say)          # (from here: who is asked for the others goes itself)
     q = wipe.question(fleet, roles, ms, h.name, seen, last=True)
-    if not q["can"] and h in end[1:] and not q["rented"] and near(h, seen["tgt"]) is None:
-        q["can"] = "%s answers only over the VPN, and the last master goes before it. Be in its LAN" % h.name
+    way, why = reach(h, seen["tgt"]) if not q["can"] and h in end[1:] and not q["rented"] else (True, "")
+    if way is None:
+        q["can"] = "%s answers only over the VPN, and the last master goes before it. Be in its LAN (%s)" % (h.name, why)
     return q
 
 
@@ -243,7 +258,9 @@ def run(args):
         return util.say("the rest of the network stays: %s" % ", ".join(fleet.hosts))
     say = None if args.porcelain else util.say
     state = wipe.fleet_state(fleet)
-    if not any(wipe.never(h) and wipe.record(state, h).get("step") == wipe.ERASED for h in fleet.hosts.values()):
+    # (a control node that was told to erase its disks and is silent since: nothing is added through it any more. The lab, 25 Dec 2026)
+    if not any(wipe.never(h) and (wipe.record(state, h).get("step") == wipe.ERASED or wipe.record(state, h).get("step") in (wipe.SENT, wipe.PART)
+                                  and not remote.answering(h)) for h in fleet.hosts.values()):
         if say:
             say("syncing this copy of the network")
         sync(args.fleet)
@@ -258,8 +275,10 @@ def run(args):
     if args.porcelain:
         print(json.dumps(seen))
         return
+    told = {n for n in leave if wipe.record(state, fleet.hosts[n]).get("step") in (wipe.SENT, wipe.PART)}
     for r in rows:
-        say("%s: %s" % (r["host"], "erased already" if r["erased"] else "left as it is, with its data" if r["host"] in leave else r["why"] or "to be erased"))
+        say("%s: %s" % (r["host"], "erased already" if r["erased"] else "left, its erase not confirmed" if r["host"] in told else
+                        "left as it is, with its data" if r["host"] in leave else r["why"] or "to be erased"))
         if r["host"] not in leave and not r["erased"]:
             for title, sub in ui.disk_rows(r):
                 say("   %s: %s" % (title, sub))
@@ -295,6 +314,11 @@ def run(args):
     for r in [r for r in rows if not r["end"] and r["host"] not in leave]:
         n = r["host"]
         util.tell("erase-begins:" + n)
+        if r["erased"]:                         # (cut off after it said its keys are gone, before it was out of the fleet file)
+            if cli.main(["remove", args.fleet, n, "--yes"]):
+                raise KiwiError("%s is erased, and could not be taken out of the network: the same command goes on from here" % n)
+            util.tell("erase-done:" + n)
+            continue
         why = differs(r, shown.get(n))          # (Kiwi Server's: between what it showed and this look)
         if not why and cli.main(["remove", args.fleet, n, "--erase", n, "--seen", shown[n]["seen"], "--lose", ",".join(shown[n]["lost"] + own)]):
             fleet, roles, ms = cli.load(args)
@@ -333,10 +357,14 @@ def run(args):
             util.warn("%s: %s" % (n, x))
         util.tell("erase-done:" + n)
         say("%s is erased" % n)
-    left = [n for n in fleet.hosts if n in leave]
+    state = wipe.fleet_state(fleet)
+    told = [n for n in fleet.hosts if n in leave and wipe.record(state, fleet.hosts[n]).get("step") in (wipe.SENT, wipe.PART)]
+    left = [n for n in fleet.hosts if n in leave and n not in told]
     cli.change_state(fleet, lambda state: state.setdefault("delete", {}).__setitem__("done", int(time.time())))
-    say("the network %s is deleted%s. Its folder on this controller stays: %s. Delete it there and on your other controllers"
-        % (name, ", without %s" % ", ".join(left) if left else "", cli.shown_path(fleet.dir)))
+    say("the network %s is deleted%s.%s Its folder on this controller stays: %s. Delete it there and on your other controllers"
+        % (name, ", without %s" % ", ".join(left) if left else "", " The erase of %s is not confirmed: told to erase, %s not answered since."
+                                                                      % (", ".join(told), "it has" if len(told) == 1 else "they have") if told else "",
+           cli.shown_path(fleet.dir)))
     if any(h.provider() for h in fleet.hosts.values()):
         say("rented servers still cost money: cancel them at their hosting provider")
 

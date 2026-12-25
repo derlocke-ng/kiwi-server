@@ -24,7 +24,7 @@ import re
 import socket
 import time
 
-from . import atrest, backup, config, facts, netcup, partmove, recovery, remote, roles as rolesmod, util
+from . import atrest, backup, config, facts, netcup, partmove, recovery, remote, roles as rolesmod, timeline, util
 from .util import KiwiError
 
 # the record's steps: told to erase and no answer yet | its disks are, its server at the provider is not | nothing is left to do
@@ -617,7 +617,7 @@ def provider_rows(server):
     if server is None:
         return []
     return ([{"what": "disk", "name": d["name"], "size": "%d GB" % round(d["size"] / 1024) if d["size"] else ""} for d in server["disks"]] +
-            [{"what": "snapshot", "name": s["name"], "at": s["at"][:10]} for s in server["snapshots"]])
+            [{"what": "snapshot", "name": s["name"], "at": timeline.said_at(s["at"], "%Y-%m-%d")} for s in server["snapshots"]])
 
 
 def same_as_shown(name, was, now):

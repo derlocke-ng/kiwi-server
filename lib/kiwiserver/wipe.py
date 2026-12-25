@@ -100,6 +100,7 @@ else
         *) echo "open ${src:-unknown} /" ;;
     esac
 fi
+root=$src
 while IFS='	' read -r at spec; do
     [ -n "$at" ] || continue
     real=$(realpath -m "$at" 2>/dev/null || echo "$at")         # (/mnt is /var/mnt on CoreOS)
@@ -156,7 +157,7 @@ EOF
 # the other volumes on the system's LUKS disk: mounted anywhere that is no folder of a system or of Kiwi, or not mounted at all
 on_system() { for x in $(under "$1"); do case $sys in *" ${x#*:} "*) return 0 ;; esac; done; return 1; }
 if [ "$sys" != " " ]; then
-    top=$(readlink -f "$src"); used=" "
+    top=$(readlink -f "$root"); used=" "      # (what / is on is no other volume: podman mounts a folder of it onto itself, for one)
     while read -r src at; do
         case $src in /dev/*) ;; *) continue ;; esac
         n=$(readlink -f "$src"); used="$used$n "

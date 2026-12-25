@@ -2773,6 +2773,14 @@ def wants_json(request):
                                     or request.query_params.get("format") == "json")
 
 
+
+# what the page hands ui.machine of a machine's listing, as the app hands it all of `list`'s (a key missing here is a
+# field the page shows empty while the app shows it: At boot on the Overview, 25 Dec 2026)
+LISTED = ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip",
+          "applied", "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "address",
+          "at_boot")
+
+
 def make_app(control: Control):
     env = jinja2.Environment(loader=jinja2.DictLoader(TEMPLATES), autoescape=True)
     # the network's own name, colour and words on the pages for everyone (the control module's settings)
@@ -9191,8 +9199,7 @@ def make_app(control: Control):
         for m in ms:
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
-            listed = {k: m.get(k) for k in ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
-                                            "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked")}
+            listed = {k: m.get(k) for k in LISTED}
             listed["netboot"] = reinstalls.get(m["name"])
             listed["places"] = m.get("places")          # (two masters in use: its VPN address on each)
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)

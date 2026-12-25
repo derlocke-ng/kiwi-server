@@ -2207,12 +2207,12 @@ def by(r):
     """(chip, line) of a machine's disk (docs/design/unlock.md, part 9 of the owner's words of 25 Dec 2026): who unlocks it and
     how, in one line of 50 characters at most; the machines, never their Tang servers' names; the chip says when."""
     way = r["way"]
+    if r.get("new"):                # (what its disk does is seen once it is installed: no judgement before)
+        return "", "Not installed yet"
     if way == "not encrypted":
         return "", "Not encrypted"
     if way == "in RAM":
         return "", "Runs in RAM"
-    if r.get("new"):
-        return "", "Not installed yet"
     if r.get("later"):
         return (TANG if r["rings"] else SSH), "Once %s installed" % ("%s is" % r["later"][0] if len(r["later"]) == 1 else "%s are" % _either(r["later"], "and"))
     when = {"planned": "after planned restarts", "on-demand": "when you allow"}.get(r.get("at_boot") or "automatic", "")

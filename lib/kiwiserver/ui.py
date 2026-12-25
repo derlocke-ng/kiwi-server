@@ -2308,13 +2308,13 @@ def ways_to_unlock(machines, m, waiting=()):
         if who and n > 1:
             sub = "Not used: %s Tang servers are required" % ("both" if len(who) == 2 else "all")
         elif m.get("by_control"):
-            sub = "If Tang is silent, %s sends it" % m["refill"] if who else "%s sends it at boot" % m["refill"]
+            sub = "If Tang is silent: LUKS password from %s" % m["refill"] if who else "%s sends its LUKS password at boot" % m["refill"]
         elif who:
-            sub = "If Tang is silent: Unlock disk sends it"
+            sub = "If Tang is silent: LUKS password by Unlock disk"
         else:
             sub = "Unlock disk sends the LUKS password"
         if name in waiting:
-            sub = "It waits now: Unlock disk sends it"
+            sub = "It waits now: Unlock disk sends its LUKS password"
         out.append(row(unlock.SSH, sub, lines=0))
     out += self_unlock_rows(m)
     out.append(row(unlock.PASSWORD, "Always works at its screen", lines=0,

@@ -192,7 +192,7 @@ damson      No Tang yet: you unlock it in Kiwi        By you
 - While a machine waits its chip is *Waiting for unlock*, with the button.
 - *Planned restarts*: the line ends *after planned restarts*; while the pause is on, Automatic machines say so too.
 - Inside a machine, the ways in the order they are tried: *At boot* (the three values, one line each); 1 *Tang*
-  (`lychee or lime, 1 needed`); 2 *Boot SSH* (`If Tang is silent, papaya sends it`, or `Not used: both Tang servers are
+  (`lychee or lime, 1 needed`); 2 *Boot SSH* (`If Tang is silent: LUKS password from papaya`, or `Not used: both Tang servers are
   required`); 3 *Self-unlock* (`Off. TPM: once, or for updates`, opening to *Self-unlock once* and *Self-unlock for
   updates*, `TPM. Not safe if the machine is stolen.` and the hours); 4 *LUKS password* (`Always works at its screen`, Show).
 - **Tang servers**, one row per machine that runs one, with its switch: `lime  Unlocks papaya, lychee and sorbet`, and

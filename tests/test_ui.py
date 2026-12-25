@@ -943,9 +943,9 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([lab for _v, lab in at_boot["choice"]["options"]], ["Automatic", "Planned restarts", "On demand"])
         self.assertEqual(inside["quince"]["Tang"]["sub"], "lychee or lime, 1 needed")
         self.assertEqual(inside["lychee"]["Boot SSH"]["sub"], "Not used: both Tang servers are required")
-        self.assertEqual(inside["papaya"]["Boot SSH"]["sub"], "If Tang is silent: Unlock disk sends it")
+        self.assertEqual(inside["papaya"]["Boot SSH"]["sub"], "If Tang is silent: LUKS password by Unlock disk")
         self.assertEqual((inside["quince"]["Self-unlock"]["value"], inside["quince"]["Self-unlock"]["sub"]), ("Off", "By TPM: once, or for updates"))
-        self.assertEqual(inside["medlar"]["Boot SSH"]["sub"], "papaya sends it at boot")
+        self.assertEqual(inside["medlar"]["Boot SSH"]["sub"], "papaya sends its LUKS password at boot")
         self.assertNotIn("Tang", inside["medlar"])
         self.assertEqual(inside["quince"]["LUKS password"]["sub"], "Always works at its screen")
         # one row per machine that runs a Tang server, with its switch: the main one
@@ -986,6 +986,15 @@ class PlacesTest(unittest.TestCase):
         problems = [r["title"] for p in ui.home(net)["parts"] if p.get("key") == "problems" for r in p["rows"]]
         self.assertNotIn("quince", problems)                    # (listed once, with its button)
         self.assertEqual(ui.machine_banner(quince)["title"], "Waiting for unlock")
+
+    def test_the_page_hands_on_what_a_machine_reads_of_its_listing(self):
+        # the app hands ui.machine all of `list`'s fields, the page only those of web.LISTED: one missing there and the page
+        # said "At boot: Automatic" for a machine set to On demand (25 Dec 2026)
+        import inspect
+        from kiwiserver import web
+        read = {a or b for a, b in re.findall(r'listed\.get\("(\w+)"\)|listed\["(\w+)"\]', inspect.getsource(ui.machine))}
+        self.assertIn("at_boot", read)
+        self.assertEqual(read - set(web.LISTED) - {"errors", "netboot", "places"}, set())     # (the page sets these itself)
 
     def test_devices_as_tables(self):
         net = made_up_devices(made_up_net())

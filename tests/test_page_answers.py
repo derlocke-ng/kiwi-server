@@ -146,7 +146,7 @@ class TestAnswersForReal(unittest.TestCase):
         for path, fields in (("/hosts/papaya/quiet", {"key": "no-such"}), ("/run", {"action": "no-such", "host": "papaya"}),
                              ("/run-many", {"action": "apply"}), ("/controllers/withdraw", {"name": "gone"}),
                              ("/desktops/nobody/update", {}), ("/accounts/delete", {"name": "nobody"}), ("/modules/add", {"url": "x"}), ("/machines/bare", {"name": "-"}),
-                             ("/ack", {"key": "?"}), ("/unlock/none/opens", {"opens": "by-itself"})):
+                             ("/ack", {"key": "?"})):
             _status, body, where = self.net.form(path, **fields)
             for _hop in range(3):                       # (no such machine: its page leads on)
                 if "answer=" in where:

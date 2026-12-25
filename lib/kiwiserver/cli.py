@@ -12627,6 +12627,8 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
             elif by and _left_boot(h, tunnels):     # its Tang servers opened it within seconds
                 util.say("%s is unlocked. It boots." % name)
                 continue
+            if ring:            # one Tang server asked for (--ring): that way only, never its LUKS password instead
+                raise KiwiError("its Tang server %s did not open it; without --ring its LUKS password goes over Boot SSH" % ring)
             unlock.type_key(h, address=address, port=port, timeout=timeout, tunnels=tunnels)
             util.say("%s is unlocked. It boots." % name)
         except KiwiError as e:
@@ -13458,9 +13460,9 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server ai key|models|load|connect|bench <network> <machine> [MODEL...]
                                                 the local AI: its API key, its models, loading one, a benchmark;
                                                 connect --apply sets up OpenCode on this computer
-  kiwi-server ring <network> <name> off|on|window
-                                                network unlock of the machines whose dedicated Tang server it is: off, on,
-                                                or on for an unlock window (docs/design/unlock.md)
+  kiwi-server ring <network> <name> off|on
+                                                a Tang server's own switch: off, it answers nobody and its machines
+                                                wait for Unlock disk; on again (docs/design/unlock.md)
   kiwi-server runbook <network> [--dry-run]     unreachable machines and what their runbook allows done (old name: gone)
   kiwi-server remove <network> <machine> [--yes] [--erase]
                                                 a machine leaves for good: off the VPN, out of the fleet file

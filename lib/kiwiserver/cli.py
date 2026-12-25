@@ -9897,6 +9897,22 @@ def cmd_rotate(args):
         if left:
             raise SystemExit(1)
         return
+    if args.action == "tang":       # a machine's disk was copied: a new key for it alone (a stolen one: remove it, forget_tang_keys)
+        if not args.hosts:
+            raise KiwiError("which machine? kiwi-server rotate %s tang <machine>" % args.fleet)
+        hosts = fleet.select(args.hosts)
+        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+        left = []
+        for h in hosts:
+            try:
+                rotate.machine_tang(fleet, h, servers, lambda x: unlock.bind(x, remote.reach(x), servers, force=True))
+            except (KiwiError, OSError) as e:
+                util.warn("%s: %s. Its key before still opens it: the same command again when it is reachable"
+                          % (h.name, str(e).splitlines()[-1][:160]))
+                left.append(h.name)
+        if left:
+            raise SystemExit(1)
+        return
     if args.action == "luks":       # a machine's or a desktop's LUKS password: somebody was told it
         if not args.hosts:
             raise util.Worded("which machine? kiwi-server rotate %s luks <machine>" % args.fleet,
@@ -14003,14 +14019,15 @@ def build_parser():
     s.add_argument("--days", type=int, default=sshca.USER_DAYS, help="sign: how long the SSH certificate is valid (default %(default)s)")
     s.add_argument("--known-hosts", metavar="FILE", help="trust: instead of ~/.ssh/known_hosts")
     s = sub("rotate", cmd_rotate); s.add_argument("fleet", metavar="network")
-    s.add_argument("action", nargs="?", choices=("ssh", "seed", "machine-key", "ring", "ca", "wireguard", "vpn-key", "luks"),
+    s.add_argument("action", nargs="?", choices=("ssh", "seed", "machine-key", "ring", "ca", "wireguard", "vpn-key", "luks", "tang"),
                    help="without: the list of what can be rotated. "
                    "ssh: the admin SSH key and the SSH CA. seed: the service secrets that a restart can change. "
                    "machine-key: the machines' own WireGuard keys, made on each machine. "
                    "ring NAME: the Tang keys of a Tang server, and every disk bound to it bound again. "
                    "ca: a new CA beside the old one (both trusted until --finish). "
                    "wireguard MASTER: the master's WireGuard key, announced, then --switch, then --finish (vpn-key: the same). "
-                   "luks MACHINE: a new LUKS password for its disk, the old one out")
+                   "luks MACHINE: a new LUKS password for its disk, the old one out. "
+                   "tang MACHINE: a new Tang key for it alone on each of its Tang servers (its disk was copied)")
     s.add_argument("hosts", nargs="*", metavar="machine", help="only these machines (default: all that still wait); for ring: the Tang server's name first")
     s.add_argument("--asked", metavar="ID", help=argparse.SUPPRESS)      # seed: the one to be replaced, when it was asked for (rotate.seed_asked)
     s.add_argument("--skip", "--waive", dest="waive", action="append", metavar="MACHINE",

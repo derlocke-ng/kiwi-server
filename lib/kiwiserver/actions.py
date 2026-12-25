@@ -226,6 +226,7 @@ ACTIONS = {
                       "--switch --finish --back --cancel --why --tell"),
         "vpn-key": ("<master>", "the same as wireguard", "--switch --finish --back --cancel --why --tell"),
         "luks": ("<machine...>", "a new LUKS password for its disk, the old one out", "--own --anew"),
+        "tang": ("<machine...>", "a new Tang key for these machines alone, their disks bound to it", ""),
     },
     "power": {
         "off": ("", "power it off (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
@@ -254,7 +255,7 @@ ARGUMENTS = {
     "sources": {"fleet": "list add update remove"},
     "container": {"name": "restart stop start logs go-back forget"},
     "sshca": {"key": "sign"},
-    "rotate": {"hosts": "ssh seed machine-key ring wireguard vpn-key luks"},
+    "rotate": {"hosts": "ssh seed machine-key ring wireguard vpn-key luks tang"},
     "ring": {"ring": "off on"},
 }
 ACTION_WORD = ("action", "what", "state")       # the parser's names for the action word

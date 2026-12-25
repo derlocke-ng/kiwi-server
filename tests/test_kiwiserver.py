@@ -23212,6 +23212,33 @@ class TestRingRotationKeys(Base):
         self.assertEqual(sorted(os.listdir(db)), [".THUMBPRINT.jwk"])
 
 
+class TestMachineTangKey(Base):
+    """The outside review of 25 Dec 2026 (3.3): a new key for one machine alone (tangkeys new/done) had no caller."""
+
+    def test_a_new_key_for_one_machine_on_each_of_its_tang_servers(self):
+        from kiwiserver import rotate, tangkeys
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "lychee": {"role": "bare"}, "medlar": {"role": "bare"},
+            "quince": {"role": "bare", "unlock": {"rings": ["house", "home"], "threshold": 2}}}})
+        servers = {"house": (f.hosts["lychee"], 7500), "home": (f.hosts["medlar"], 7500)}
+        asked, fails = [], []
+
+        def rebind(h):
+            if fails:
+                raise KiwiError("unreachable")
+            asked.append(("bound", h.name))
+        with mock.patch.object(tangkeys, "ask", lambda srv, r, cmd, names, **k: asked.append((cmd, srv.name, sorted(names)))):
+            fails.append(1)
+            with self.assertRaises(KiwiError):
+                rotate.machine_tang(f, f.hosts["quince"], servers, rebind, say=lambda *a: None)
+            self.assertNotIn("done", [a[0] for a in asked])        # not bound anew: its keys before stay
+            del asked[:], fails[:]
+            rotate.machine_tang(f, f.hosts["quince"], servers, rebind, say=lambda *a: None)
+        keys = ["quince", "quince.now"]
+        self.assertEqual(asked, [("new", "lychee", keys), ("new", "medlar", keys), ("bound", "quince"),
+                                 ("done", "lychee", keys), ("done", "medlar", keys)])
+
+
 class TestRingRotationPage(WebBase):
     def test_the_page_offers_each_ring_and_what_waits(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

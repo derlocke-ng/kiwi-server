@@ -930,6 +930,24 @@ def ring_keys(fleet, ring, names=None):
     return out
 
 
+def machine_tang(fleet, host, servers, rebind, say=util.say):
+    """A new key for this machine alone on each of its Tang servers (its disk was copied): the new keys made (tangkeys `new`;
+    the keys before answer as they did), its disks bound to them (`rebind`, with its LUKS password), then the keys before gone
+    (`done`). Cut off before the end, the same again goes on from where it was."""
+    from . import unlock as unlockmod
+    rings = [str(r) for r in (host.cfg.get("unlock") or {}).get("rings") or []
+             if str(r) in servers and not isinstance(servers[str(r)][0], unlockmod.OperatorRing)]
+    if not rings:
+        raise KiwiError("%s is bound to no Tang server of this network" % host.name)
+    keys = ring_keys(fleet, None, [host.name])
+    for r in rings:
+        unlockmod.renew(servers[r][0], r, keys)
+    rebind(host)
+    for r in rings:
+        unlockmod.retire(servers[r][0], r, keys)
+    say("%s: a new Tang key of its own on %s; the key before is gone" % (host.name, ", ".join(sorted({servers[r][0].name for r in rings}))))
+
+
 def ring_pcs(fleet, ring):
     """The PCs bound to a ring: they keep their keys in its rotation (ring_keys)."""
     from . import tangkeys

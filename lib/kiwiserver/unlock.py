@@ -744,10 +744,16 @@ def rotate_ring(server, ring, names=()):
     # what tangd-rotate-keys does, which not every tang image has: the keys hidden, new ones made
     _in_ring(server, ring, "sh -c 'set -e; o=$(stat -c %u:%g /db); cd /db; for k in *.jwk; do [ -e \"$k\" ] && mv \"$k\" \".$k\"; done; "
                            "g=$(command -v tangd-keygen || echo /usr/libexec/tangd-keygen); \"$g\" /db; chown -R \"$o\" /db'")
+    renew(server, ring, names)
+    _forget_ring(server, ring)
+
+
+def renew(server, ring, names):
+    """A new key of its own for each of these machines on that ring; the one before answers as it did until `retire`."""
+    from . import tangkeys
     if names:
         tangkeys.ask(server, ring, "new", names)
     tangkeys.forget_heard(server)
-    _forget_ring(server, ring)
 
 
 def retire(server, ring, names):

@@ -95,8 +95,10 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
   each of them, any one enough. It answers only after a person's Unlock disk or *Unlock it too*: opens = (N of its Tang
   servers) or its emergency key on any of them. A planned restart does not open it: every required Tang server must give
   its key before the reboot, else there is no reboot. Where one Tang server is enough, the first key does it.
-- A machine stolen: a new key for that machine alone, on each of its Tang servers. `clevis luks regen` is not used: it binds
-  to the general key.
+- A machine stolen: removed, its keys are gone from every Tang server (`gone`; one that is away loses them before it makes a
+  key for that name again), and a new machine of its name gets keys of its own. A machine whose disk was copied: a new key
+  for that machine alone, on each of its Tang servers (`rotate tang MACHINE`). `clevis luks regen` is not used: it binds to
+  the general key.
 - **Rotate keys** of a Tang server (`rotate ring`): every machine bound to it gets a new key of its own there (`new`), and its
   disks, data disks too, are bound to it with the LUKS password, so no Tang server has to answer for that. Bound is what the
   disk's Clevis tokens say. The key before goes when that machine is bound anew (`done`); the old general keys go at the end,

@@ -240,6 +240,21 @@ What keeps a reboot from taking a machine away:
   machine at the time Network settings have (03:30, say) when its window would move,
   type that time in its Settings: it is saved on the machine, and the field
   says "Kept at 03:30 on purpose".
+- **Not in the same hour as its warm standbys and the control node.** After a
+  restart, an app with a warm standby (`keep_ready`) waits until its warm
+  standby or the control node says that it still runs there. So a machine that
+  runs such an app starts its maintenance window 30 minutes after the windows of
+  its warm standbys' machines and of the control node end, where they overlap,
+  and none of them restarts in its window. All of them count, not a number of
+  them as with Tang servers. With the usual Sunday from 03:30, the machine with
+  the warm standby and the control node reboot from 03:30 and the machine with
+  the app from 05:30; the length stays the same. The control node moves only for
+  its own reasons. An `updates.time` of its own is kept, with the same warning:
+  the machine's page and Kiwi Server show it beside its maintenance window as
+  "Maintenance windows overlap" and who restarts then too. Two machines that keep
+  each other's apps' warm standbys: the one named first in the fleet file keeps
+  its time, the other starts after it. Where that meets a Tang server's order,
+  the Tang server's order wins.
 - **Not in the middle of a backup.** While the machine's nightly backup, its
   restore test or a backup server's offsite copy runs, the reboot waits, until
   the window's end at the latest. Then the machine's page says which job held

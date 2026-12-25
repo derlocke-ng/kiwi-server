@@ -12758,16 +12758,18 @@ class TestManage(Base):
         text = open(path).read()
         self.assertTrue(text.startswith("defaults:\n  domain: home\nhosts:   # none yet\n  strudel:\n"), text)
         self.assertEqual(yaml.safe_load(text)["hosts"]["strudel"]["master"]["vpn-server"], {"wg_host": "203.0.113.10"})
-        # a machine whose name is written in quotes is there, and is not taken out as text
-        quoted = 'defaults:\n  domain: home\nhosts:\n  "lime":\n    role: node\n  fig:\n    role: node\n'
-        write(path, quoted)
+        # a machine whose name is written in quotes is taken out as text; one written as a key of its own (`? lime`) is there, and is not
+        head, fig = "defaults:\n  domain: home\nhosts:\n", "  fig:\n    role: node\n"
+        write(path, head + '  "lime":\n    role: node\n' + fig)
+        setupmod.remove_host(path, "lime")
+        self.assertEqual(open(path).read(), head + fig)
+        odd = head + "  ? lime\n  : role: node\n" + fig
+        write(path, odd)
         with self.assertRaises(KiwiError) as e:
             setupmod.remove_host(path, "lime")
         self.assertIn("by hand", str(e.exception))
         self.assertNotIn("there is no host", str(e.exception))
-        self.assertEqual(open(path).read(), quoted)
-        setupmod.remove_host(path, "fig")
-        self.assertEqual(yaml.safe_load(open(path).read())["hosts"], {"lime": {"role": "node"}})
+        self.assertEqual(open(path).read(), odd)
 
     def test_enroll_refusals(self):
         api = FakeWgEasy("other")

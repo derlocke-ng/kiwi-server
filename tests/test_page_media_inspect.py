@@ -202,7 +202,7 @@ class TestMasking(Base):
         self.assertTrue(said["stack/kn-nginx/privkey.pem"].startswith("••••"))
         self.assertTrue(said["ca_cert"].startswith("…"))                 # (a certificate is public)
         # a data disk's key is not in its role script at all: how it is kept is (roles.mount_lines)
-        self.assertRegex(script, r"(?m)^LABEL=data /mnt/data xfs 0 -$")          # (its system disk is not encrypted: no key)
+        self.assertRegex(script, r"(?m)^LABEL=data /mnt/data xfs 1 file$")       # (a new uCore machine is encrypted: a key file, which comes apart)
         self.assertRegex(shown[("gate", ())], r"(?m)^LABEL=more /mnt/data xfs 1 file$")
         self.assertNotIn(unlock.data_key(f.hosts["gate"], "/mnt/data"), shown[("gate", ())])
         self.assertNotIn("disk key /mnt/data", script + shown[("gate", ())])

@@ -576,8 +576,9 @@ def cut():
         p = subprocess.Popen([KIWI, "disks", FLEET, HOST, name, "--use", "--erase", name, "--mark", d["mark"], "--ssh", ssh_target()],
                              env=dict(os.environ, KIWI_SSH_JUMP=VMHOST, KIWI_SSH_REUSE="0"), stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        # (the power goes when the first partitions are erased: seen from the VM host, which reads the disk's file)
-        wait(lambda: 0 < int(vm("lsblk -rno FSTYPE %s | grep -c swap" % dev, 20)[1] or 0) < 96, 120, 1)
+        # (the power goes when the first partitions are erased, the last ones first: read from the disk itself. lsblk also shows fewer
+        # for a moment when the erase has the partition table read again, before anything is written)
+        wait(lambda: vm("[ -b %s97 ] && s=$(dd if=%s97 bs=4096 count=1 2>/dev/null | tail -c 10 | tr -d '\\0') && [ \"$s\" != SWAPSPACE2 ]" % (dev, dev), 20)[0] == 0, 120, 1)
         on("%s destroy %s >/dev/null" % (V, VM))
         out = p.communicate(timeout=120)[0]
         on("%s start %s >/dev/null" % (V, VM))

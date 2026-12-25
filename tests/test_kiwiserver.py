@@ -6360,7 +6360,8 @@ class TestSshCa(Base):
     def test_the_agent_binds_its_disk_to_the_tang_servers_its_pieces_name(self):
         """docs/design/engine.md, "Tang servers": the machine agent binds its disk again by itself when its pieces name
         other Tang URLs or another threshold. It opens with the binding it has (clevis luks pass), binds the new one,
-        then removes the old one; no LUKS password travels. What it cannot do it says ("waits WHY")."""
+        then removes the old one once the new one gave the disk's key; no LUKS password travels. What it cannot do it says
+        ("waits WHY")."""
         from kiwiserver import machineagent
         s = machineagent.SCRIPT
         body = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, s, re.S | re.M).group(0) for f in ("own_disks", "apply_lock", "ring_bind", "rings"))
@@ -6383,10 +6384,12 @@ case "$1 $2" in
 "luks unbind") echo "unbind ${@: -1}" >> "$S/log"; grep -v "^${@: -1}:" "$S/listing" > "$S/l.new"; mv "$S/l.new" "$S/listing" ;;
 esac
 """ % st)
+        # (cryptsetup open --test-passphrase: the key of any of those slots opens it)
+        write(os.path.join(bin_, "cryptsetup"), "#!/bin/bash\nfor x; do case $x in --key-file=*) grep -qx 'k[0-9]' \"${x#*=}\"; exit ;; esac; done; exit 1\n")
         write(os.path.join(bin_, "findmnt"), "#!/bin/sh\necho /dev/mapper/root\n")
         write(os.path.join(bin_, "lsblk"), "#!/bin/sh\necho '/dev/mapper/root crypt'; echo '/dev/vda4 part'\n")
         write(os.path.join(bin_, "logger"), "#!/bin/sh\nexit 0\n")
-        for x in ("clevis", "findmnt", "lsblk", "logger"):
+        for x in ("clevis", "cryptsetup", "findmnt", "lsblk", "logger"):
             os.chmod(os.path.join(bin_, x), 0o755)
 
         def tree(t, *urls):

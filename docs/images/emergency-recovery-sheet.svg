@@ -7,8 +7,8 @@
 <text x="559" y="72" font-size="10" font-weight="400" fill="#555" text-anchor="end">for Anna Example</text>
 <rect x="36" y="90" width="523" height="66" rx="6" fill="#eef4fb" stroke="#2f6db5" stroke-width="1"/>
 <text x="48" y="108" font-size="10" font-weight="400" fill="#222" text-anchor="start">This sheet alone opens nothing and tells nothing. With one other part it opens Anna&#x27;s data:</text>
-<text x="48" y="123" font-size="10" font-weight="400" fill="#222" text-anchor="start">photos, documents, passwords, and her network itself. Use it only when Anna cannot act any more,</text>
-<text x="48" y="138" font-size="10" font-weight="400" fill="#222" text-anchor="start">or when she asks you to. Keep it at home, out of sight. Never photograph it, never type it into a website,</text>
+<text x="48" y="123" font-size="10" font-weight="400" fill="#222" text-anchor="start">photos, documents, passwords, and the network itself. Use it only when Anna cannot act any more,</text>
+<text x="48" y="138" font-size="10" font-weight="400" fill="#222" text-anchor="start">or asks you to. Keep it at home, out of sight. Never photograph it, never type it into a website,</text>
 <text x="48" y="151" font-size="10" font-weight="400" fill="#222" text-anchor="start">and do not change or disguise the words: the split into parts is the protection.</text>
 <text x="36" y="182" font-size="13" font-weight="700" fill="#222" text-anchor="start">What to do</text>
 <circle cx="47" cy="198" r="9" fill="#2f6db5"/>
@@ -111,7 +111,7 @@
 <text x="48" y="681" font-size="9.5" font-weight="400" fill="#222" text-anchor="start">-  An offsite copy: Example Storage, https://storage.example.org/kiwi (its login is in the network backup).</text>
 <text x="48" y="696" font-size="9.5" font-weight="400" fill="#222" text-anchor="start">-  The machines: the server cupboard at home, and one rented server at Example Hosting.</text>
 <text x="36" y="726" font-size="13" font-weight="700" fill="#222" text-anchor="start">Who can help</text>
-<text x="48" y="744" font-size="9.5" font-weight="400" fill="#222" text-anchor="start">Erik Example, knows Kiwi and holds no part: phone 0000 000000. She never needs your words, only the PC beside you.</text>
+<text x="48" y="744" font-size="9.5" font-weight="400" fill="#222" text-anchor="start">Erik Example, knows Kiwi and holds no part: phone 0000 000000. They never need your words, only the PC beside you.</text>
 <text x="48" y="759" font-size="9.5" font-weight="600" fill="#a0522d" text-anchor="start">Never read the words to anybody on the phone, and never give them to somebody who calls you.</text>
 <line x1="36" y1="782" x2="559" y2="782" stroke="#ccc"/>
 <text x="36" y="800" font-size="8.5" font-weight="400" fill="#555" text-anchor="start">Not on this sheet, on purpose: who holds the other parts, any password, the addresses of the machines.</text>

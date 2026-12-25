@@ -2070,7 +2070,7 @@ def new_address_place(name, got, now=None):
         parts.append({"kind": "banner", "title": got["error"], "level": "bad"})
     if any(x["copied"] for x in asks):
         parts.append({"kind": "banner", "title": "Several addresses at once: its disk may have been copied", "level": "bad"})
-    if got.get("silent") and (asks or got.get("allowed")):
+    if got.get("silent"):
         parts.append({"kind": "banner", "title": "%s could not be asked" % facts.listed(got["silent"]), "level": "warn"})
     for x in asks:
         rows = [row(x["address"], "It dials from here", copy=True), row(", ".join(x["was"]) or "Not known", "Address before"),
@@ -2083,9 +2083,11 @@ def new_address_place(name, got, now=None):
             rows.append(row("On the VPN from here", "Another machine of its site"))
         if x["beside"]:
             rows.append(row(facts.listed(x["beside"]), "Of its site, dials from here too"))
+        if x["let"]:
+            rows.append(row("Let in on %s already" % facts.listed(x["let"]), "Allowed, it answers through %s too" % (facts.listed(x["masters"]) or "the others")))
         for y in x["site"]:
             rows.append(row("%s is on the VPN" % y["machine"], "From %s, and stands at the same place" % y["address"], dot="bad", lines=0,
-                            info="While it is, no other address is allowed. If %s stands elsewhere, set its site." % y["machine"],
+                            info="No other address is allowed then. Is %s elsewhere? Set its site. Both here (carrier NAT)? Unlock over the LAN." % y["machine"],
                             buttons=[button("Site…", "/hosts/%s?tab=settings" % y["machine"])] if y["machine"] != name else []))
         if x["wait"]:
             rows.append(row("Allow from %s on" % clock_at(x["wait"]["until"], now), "%s was on the VPN from %s a moment ago" % (
@@ -2099,6 +2101,9 @@ def new_address_place(name, got, now=None):
         parts.append(group("", [row("%d more address%s" % (more, "" if more == 1 else "es"), "Only three are listed")]))
     if got.get("allowed"):
         parts.append(group("Allowed", [row(x["address"], "Until %s" % clock_at(x["until"], now)) for x in got["allowed"]]))
+    if not asks and not got.get("allowed") and got.get("silent"):
+        parts.append({"kind": "status", "icon": "dialog-question-symbolic", "title": "Not known",
+                      "desc": "Whether it dials from an unknown address, %s did not say." % facts.listed(got["silent"])})
     if not parts:
         parts.append({"kind": "status", "icon": "emblem-ok-symbolic", "title": "Nothing to allow",
                       "desc": "It dials no master from an unknown address now."})
@@ -3704,7 +3709,7 @@ def offboard_place(v):
     access = [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
     if v.get("last_admin"):
         access.insert(0, row("Last admin", OFFBOARD_LAST, lines=0, dot="bad", go="/controllers"))
-    access.append(row("Apps", "Sessions, tokens and SSH keys end. Files stay", info=LOSES + " Public links of Immich and Paperless stay open."))
+    access.append(row("Apps", "Sessions, tokens and SSH keys end. Files stay", info=LOSES))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
     if not v["controllers"]:
@@ -3880,7 +3885,7 @@ def role_menu(p, last=""):
     return out
 
 
-LOSES = "What they shared in Nextcloud stops for colleagues too."
+LOSES = "Their public links close, and what they shared in Nextcloud stops for colleagues too."
 OPEN_INFO = ("The account is off. What an app keeps apart from it stays until you end it there. Looked at once a day.")
 
 

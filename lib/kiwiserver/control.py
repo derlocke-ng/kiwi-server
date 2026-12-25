@@ -550,7 +550,7 @@ class Control:
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (roles_tick looks at these)
         self._roles_lock = threading.Lock()   # roles.json: one writer at a time
-        self._people_kept = (None, {})        # the state file's mark, and whose rights ended when (ended_since)
+        self._people_kept = (None, {})        # the state file's mark, and what it has of people's rights (ended_since)
         self._people_looked = 0               # people_tick: the last look at who may do what in the apps
         self._people_again = False
         self.people_work = threading.Lock()
@@ -2917,7 +2917,7 @@ class Control:
         since = max(self._ended.get(got[0]) or 0, self._ended.get("*") or 0, self.ended_since(got[0][8:]) if got[0].startswith("account:") else 0)
         return bool(since) and (got[1] is None or got[1] <= since)
 
-    def ended_since(self, name):
+    def ended_since(self, name, key="ended"):
         """When the rights of this account ended last, as the network's state has it (people.over): a computer's command
         line writes it there too. 0: never. Read again only when the file is another one."""
         path = os.path.join(self.fleet_dir, ".kiwi-state.json")
@@ -2928,9 +2928,13 @@ class Control:
             return 0
         if self._people_kept[0] != mark:
             from . import fleetstate
-            self._people_kept = (mark, (fleetstate.read(self.fleet_dir).get("people") or {}).get("ended") or {})
-        at = self._people_kept[1].get(name)
+            self._people_kept = (mark, fleetstate.read(self.fleet_dir).get("people") or {})
+        at = (self._people_kept[1].get(key) or {}).get(name)
         return min(int(at), int(self.clock())) if isinstance(at, (int, float)) else 0
+
+    def play_ended_since(self, name):
+        """The same for a login at the game page: it ends with the account's rights, and with its place in the group there."""
+        return max(self.ended_since(name), self.ended_since(name, "play_ended"), self.ended_since("*", "play_ended"))
 
     def people_access(self, now=False):
         """What disabled and deleted accounts may still do in the apps (people.py), as the page shows it. `now`: worked out
@@ -7052,8 +7056,11 @@ class Control:
         --addresses`): {asks, allowed, silent}, or {error}."""
         if self.locked():
             return {"error": "the secret store is closed: log in"}
-        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--addresses", "--porcelain"], capture_output=True,
-                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
+        try:
+            r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--addresses", "--porcelain"], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
+        except subprocess.TimeoutExpired:
+            return {"error": "The masters took too long to answer."}
         if r.returncode != 0:
             return {"error": str(util.failed(r.stderr or r.stdout, "no master answered"))}
         try:
@@ -7066,9 +7073,12 @@ class Control:
         for a controller that sends it itself; `master`: the one its VPN goes through."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--tunnel", "--porcelain"]
-                           + (["--through", master] if master else []), capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                           cwd=self.fleet_dir, env=self._env(), timeout=90)
+        try:
+            r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--tunnel", "--porcelain"]
+                               + (["--through", master] if master else []), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               cwd=self.fleet_dir, env=self._env(), timeout=90)
+        except subprocess.TimeoutExpired:
+            raise KiwiError("the masters took too long to answer")
         if r.returncode != 0:
             raise KiwiError(str(util.failed(r.stderr or r.stdout, "no master answered")))
         got = json.loads(r.stdout or "{}")
@@ -7078,8 +7088,9 @@ class Control:
         """The same of the machines that wait so as the last look had it, out of the masters' reports: {addresses, allowed,
         silent} (bootrelay.dials; GET /api/unlock, for who may allow one)."""
         from . import bootrelay, config, machineagent as agent
+        # (locked: one that this node reaches through one master may be unknown to the one a phone comes over)
         names = {h.get("host") for h in (self.status() or {}).get("hosts") or []
-                 if any(p.get("key") in ("new-address", "new-addresses", "elsewhere") for p in h.get("problems") or [])}
+                 if any(p.get("key") in ("new-address", "new-addresses", "elsewhere", "locked") for p in h.get("problems") or [])}
         if not names:
             return {"addresses": [], "allowed": [], "silent": []}
         fleet = config.Fleet.load(self.fleet_path)

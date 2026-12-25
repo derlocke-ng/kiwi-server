@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.431.0 — only the machine's own encrypted disk, and two masters in turn
+
+- **Encrypted disks that are not Kiwi's:** a machine that has other LUKS disks in it, for example a laptop with a system of its own on its inner disks, has only the disk of its own system looked at and changed. Before, a step that sets up, renews or removes disk unlock went through all of them. A system on more than one encrypted disk gets no new LUKS password or binding: the disks are named.
+- **A new LUKS password** whose change was cut off is kept until the disk has confirmed it, also when the disk is not found meanwhile.
+- **Two masters never reboot at the same time:** in their maintenance windows each asks the other one first, also without the control node, and waits until the machines and devices have reached it. One that has been away for two days holds up no update. It works once both masters have this release applied.
+- **Update network** waits two minutes at most for devices that do not move, and an apply of both masters waits for the first one also without `--careful`.
+- **An app that needs two data disks** starts once both are there. Before, it waited for the first one only. A data disk on LVM, or one named by its path, that comes late is mounted and its app starts. An apply with the apps' folder on a disk that is not mounted ends before it writes anything.
+- **Retry of a failed restore** to the newest backup restores the newest from before you asked, not one made since. `backups --restore --before TIME` does the same.
+- **A job starts as it was asked for or not at all:** the page and `POST /api/jobs` refuse a machine, a time or an app that an action does not take, with the reason.
+- Two backup servers whose prune is due at the same time are both pruned, *Erase everywhere* takes every ticked part, and a restart of several machines keeps who unlocked each of them.
+- Needs kiwi-stack 0.9.94.
+
 ## 2.430.0 — Remove and erase, and a new address at home
 
 - **Remove and erase:** a machine that leaves the network can lose the LUKS keys of its disks first and power off. Before you type its name, it lists every disk (it goes, it stays, or it cannot be made unreadable) and what is only on that machine. A rented server's disks are formatted at its hosting provider; that part is tested with stand-ins only, not at a real provider. A machine needs one apply with this release before it can be erased.

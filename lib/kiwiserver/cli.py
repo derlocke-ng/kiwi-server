@@ -6276,6 +6276,7 @@ def cmd_apply(args):
     if not args.no_run:
         own_keys_heard(args, fleet, [h.name for h in hosts if h.name not in failed])
         mastersmod.applied(fleet, [h.name for h in hosts if h.name not in failed + away + alone])
+        accounts_again(args, fleet, roles, ms, {h.name for h in hosts if h.name not in failed + away + alone})
     for server, new in sorted(backup_untold(fleet).items()):
         util.warn("%s does not take the backups of %s yet: %s"
                   % (server, ", ".join(new), util.do("Apply on its page", "kiwi-server apply %s %s" % (shown_path(fleet.path), server))))
@@ -7401,7 +7402,10 @@ def cmd_accounts(args):
             "public " if public else "", ", ".join(h.name for h in found)))
     h = found[0]
     prefix = "km" if roles[h.role].node_type == "master" else "kn"
+    runtime = shlex.quote(str((h.role_settings or {}).get("runtime") or "podman"))
     what, rest = args.what, [a for a in (args.arg or [])]
+    if what == "group" and len(rest) > 102:         # (the rest was left out without a word)
+        raise KiwiError("accounts group: %d names, at most 100 at once. Nothing was changed" % (len(rest) - 2))
     if public and what not in PUBLIC_OPS:           # (no admins, desktops, groups or directory: these accounts give no rights)
         raise KiwiError("accounts --public: %s" % ", ".join(PUBLIC_OPS))
     script = "S=$(ls /home/*/docker/kiwi/%s.sh /var/home/*/docker/kiwi/%s.sh 2>/dev/null | head -1); " % (module, module)
@@ -7431,8 +7435,8 @@ def cmd_accounts(args):
         if what not in ACCOUNT_PAGE_OPS:
             raise KiwiError("accounts --jabber: %s (the XMPP accounts themselves are in its admin page)" % ", ".join(ACCOUNT_PAGE_OPS))
         extra = ["--uses", str(args.uses), "--days", str(args.days), "--note", args.note or ""] if what == "invite" else []
-        cmd = "sudo podman exec %s-xmpp-join kiwi-server signup %s --state /state" % (
-            prefix, " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
+        cmd = "sudo %s exec %s-xmpp-join kiwi-server signup %s --state /state" % (
+            runtime, prefix, " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
         print(remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip())
         return
     if what == "connect":
@@ -7487,16 +7491,16 @@ def cmd_accounts(args):
         extra = []
         if what == "invite":
             extra = ["--uses", str(args.uses), "--days", str(args.days), "--note", args.note or ""]
-        cmd = "sudo podman exec %s-signup%s kiwi-server signup %s --state /state" % (
-            prefix, "-public" if public else "", " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
+        cmd = "sudo %s exec %s-signup%s kiwi-server signup %s --state /state" % (
+            runtime, prefix, "-public" if public else "", " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
     elif what == "role":
         cmd = ""                    # (accounts_role: three groups, one after the other)
     elif what in ACCOUNT_OPS:
         name = {"link": "reset"}.get(what, what)
-        # (group GROUP add|remove takes up to a hundred names at once; create four words (--no-link, SCIM's); the others
-        # three at most)
-        most = 102 if what == "group" else 4 if what == "create" else 3
-        cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in [name] + rest[:most])
+        words = [name] + (rest if what == "group" else rest[:3])
+        if what == "create" and args.no_link:
+            words += [""] * (4 - len(words)) + ["--no-link"]
+        cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in words)
     else:
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access")))
     got = {}
@@ -7517,6 +7521,13 @@ def cmd_accounts(args):
             ends = []
         if not public and ends:         # (their logins at the control page end with this, whatever the apps do)
             change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), ends, time.time()))
+        # (who left the game page's group; "*": the group itself went)
+        play = "" if public else peoplemod.play_group(fleet.hosts.values())
+        left = [] if not play else rest[1:2] if what == "member" and rest[:1] == [play] and rest[2:3] == ["off"] else \
+            rest[2:] if what == "group" and rest[:2] == [play, "remove"] else ["*"] if what == "group" and rest[:2] == [play, "delete"] else []
+        if left:
+            change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), left, time.time(), "play_ended"))
+        if not public and (ends or left):
             state_told(fleet)
         if not args.later:
             try:                    # (done already: what an app did not take is said, and is no failure of this)
@@ -7687,6 +7698,31 @@ def accounts_access(args, fleet, roles, acc, every=False, erased=None):
     for line in peoplemod.words(got):
         util.warn(line)
     return got
+
+
+def accounts_again(args, fleet, roles, ms, up):
+    """Without a control node nobody asks an app again that was not told yet whose access ended, or was told a day ago (its data
+    may be an older copy since): `status` and `apply` do, once they found its machine up (`up`: names). Never an error of theirs."""
+    if args.ssh or os.environ.get("KIWI_CONTROL_HOST"):
+        return
+    from . import people as peoplemod
+    now, state = time.time(), fleet_state(fleet)
+    if not any(peoplemod.owed(state.get(key) or {}, now) for key, _module, _client in peoplemod.KINDS.values()):
+        return
+    try:
+        hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
+        for x in hosts:
+            rolesmod.resolve_settings(roles[x.role], x, ms)
+        if control_hosts(fleet):            # (it asks every five minutes)
+            return
+        for public, (key, module, _client) in peoplemod.KINDS.items():
+            acc = [x for x in hosts if module in (x.modules or [])]
+            peoplemod.connected(fleet, hosts, public)
+            if len(acc) == 1 and up & peoplemod.waits(state.get(key) or {}, now, peoplemod.apps(hosts, public), acc[0].name):
+                change_state(fleet, lambda s, key=key: s.setdefault(key, {}).update(tried=int(now)))
+                accounts_access(argparse.Namespace(public=public, ssh=None), fleet, roles, acc[0])
+    except (KiwiError, OSError) as e:
+        util.warn("the apps do not have it yet: %s" % e)
 
 
 def accounts_erase(args, fleet, roles, acc, what, rest):
@@ -8075,12 +8111,15 @@ def cmd_status(args):
             human, data = facts.split(said)
         except KiwiError as e:
             place = unlock.waiting_place(h)     # (first: a machine that is off on demand and was switched on waits too)
-            if place is None and asleepmod.now_asleep(h):       # sleeping, as it should by its window: no problem, no message
+            # (it may dial its masters from an address they do not know, and then it is neither asleep nor off)
+            here = place is not None or ((asleepmod.now_asleep(h) or h.cfg.get("on_demand"))
+                                         and h.name in relaymod.participants(fleet) and any(dials_from(h)))
+            if not here and asleepmod.now_asleep(h):       # sleeping, as it should by its window: no problem, no message
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["suspended until %s (by its clock; Wake-on-LAN wakes it earlier)"
                                                   % asleepmod.window(h)[1]], "facts": {},
                         "details": [{"title": "Suspended", "line": "Until %s" % asleepmod.window(h)[1], "info": "Wake-on-LAN wakes it earlier."}]}
-            if place is None and h.cfg.get("on_demand"):        # off unless someone wants it (a workstation's AI): its normal state
+            if not here and h.cfg.get("on_demand"):        # off unless someone wants it (a workstation's AI): its normal state
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["off: on demand"], "facts": {},
                         "details": [{"title": "Off", "line": "Runs on demand", "info": ""}]}
@@ -8152,9 +8191,11 @@ def cmd_status(args):
         return {"host": h.name, "target": tgt, "ok": True, "output": human, "state": state,
                 "problems": problems, "notes": notes, "details": facts.details(notes), "facts": measured}
     if each or getattr(args, "stream", False):  # each machine's row as one line of JSON, as it answers (the control node's look)
+        up = set()
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
             for fut in concurrent.futures.as_completed([pool.submit(ask, h) for h in hosts]):
                 o = fut.result()
+                up |= {o["host"]} if o["ok"] else set()
                 if o["ok"] and o["facts"].get("applied"):
                     record_applied(fleet, o["host"], only_new=True)
                 record_backed_up(fleet, o)
@@ -8163,6 +8204,7 @@ def cmd_status(args):
                 print(json.dumps(o), flush=True)
         if late and late[0]:        # it knows more than the machines say here: its emergencies, services that do not answer
             print(json.dumps(late[0]), flush=True)
+        accounts_again(args, fleet, roles, ms, up)
         return
     with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
         out = list(pool.map(ask, hosts))
@@ -8171,8 +8213,10 @@ def cmd_status(args):
     for o in out:                       # one after the other: the renderer is not shared between threads
         if any(p.get("key") in facts.CONTAINER_KEYS for p in o["problems"]):
             name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
+    up = {o["host"] for o in out if o["ok"]}
     if args.porcelain:
-        print(json.dumps({"hosts": out}, indent=2))
+        print(json.dumps({"hosts": out}, indent=2), flush=True)
+        accounts_again(args, fleet, roles, ms, up)
         return
     for o in out:
         print("== %s (%s)%s" % (o["host"], o["target"], "" if o["ok"] else " — waiting for unlock" if o.get("locked") else " — unreachable"))
@@ -8185,6 +8229,7 @@ def cmd_status(args):
         elif o.get("story"):
             print("   ! %s" % o["story"])
             print("     %s" % facts.HINTS["rebuilt"])
+    accounts_again(args, fleet, roles, ms, up)
 
 
 def mesh_settings(fleet, host, role):
@@ -12553,7 +12598,8 @@ def cmd_unlock(args):
         if got["silent"]:
             util.warn("%s could not be asked: what it knows is missing here" % ", ".join(got["silent"]))
         if not got["asks"] and not got["allowed"]:
-            print("no machine dials a master from an unknown address")
+            print("not known: does a machine dial a master from an unknown address?" if got["silent"]
+                  else "no machine dials a master from an unknown address")
         elif any(not x["site"] and not x["wait"] for x in got["asks"]):
             print("%s Then: kiwi-server unlock %s <machine> --allow-address ADDRESS" % (relaymod.COMPARE, args.fleet))
         return 0
@@ -12622,7 +12668,7 @@ def cmd_unlock(args):
         # no Tang server could be brought to it (its Tang server's machine is gone): its LUKS password opens it, where
         # the boot system takes it over SSH. The button ended with "type the LUKS password at its console" (the
         # research of 13 Dec 2026)
-        if args.ring or not unlock.password_over_ssh(h):
+        if args.ring or not unlock.password_over_ssh(h) or isinstance(e, unlock.NotKnown):
             raise
         if isinstance(e, unlock.NotForwarded):      # its Tang servers are elsewhere or switched off: nothing went wrong
             util.say("%s: no Tang server of it can be brought to it from here: its LUKS password opens it" % h.name)
@@ -13873,6 +13919,7 @@ def build_parser():
                    help="erase: only these apps (as where lists them), else the ticked ones; the account always. export: only these, else all")
     s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
     s.add_argument("--later", action="store_true", help=argparse.SUPPRESS)      # the control node tells the apps itself, after its answer
+    s.add_argument("--no-link", action="store_true", help=argparse.SUPPRESS)    # create: no reset link, which nobody would read (SCIM)
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--out", metavar="FILE", help="export: the AES-256 zip to write (on the control node: into control/exports/)")
     s.add_argument("--password-stdin", action="store_true",

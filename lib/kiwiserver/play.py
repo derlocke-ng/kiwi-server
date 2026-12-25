@@ -56,8 +56,8 @@ def token(session_key, name, now=None, hours=HOURS):
 
 
 def who(session_key, tok, now=None, ended=None):
-    """The person a game page's token belongs to, or None. `ended(name)`: when their account was last disabled or deleted;
-    a token from before that is nobody's."""
+    """The person a game page's token belongs to, or None. `ended(name)`: when their account was last disabled or deleted,
+    or left the page's group; a token from before that is nobody's."""
     parts = (tok or "").split("|")
     if len(parts) != 3 or not NAME.match(parts[0]):
         return None

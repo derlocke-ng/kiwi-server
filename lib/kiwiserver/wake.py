@@ -111,8 +111,8 @@ def target(fleet, host, mac=None, address=None):
     net = host.cfg["network"]
     mac = str(mac or net.get("mac") or seen.get("mac") or "").lower()
     if not MAC.match(mac):
-        raise KiwiError("%s: its MAC is not known: it is learned at an apply, or give network.mac (or --mac aa:bb:cc:dd:ee:ff)"
-                        % host.name)
+        raise util.Worded("%s: its MAC is not known: it is learned at an apply, or give network.mac (or --mac aa:bb:cc:dd:ee:ff)"
+                          % host.name, "%s: its MAC address is not known yet: its next apply learns it" % host.name)
     addr = address or (str(net.get("address") or "") if not net.get("dhcp", True) else "") or seen.get("address") or ""
     if not addr:
         raise KiwiError("%s: its address on the LAN is not known: give --address" % host.name)

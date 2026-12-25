@@ -418,7 +418,8 @@ class Api:
         return size
 
     def events(self, path="/api/v1/events"):
-        """The control node's changes as they come (server-sent events): each mark, as it is sent.
+        """The control node's changes as they come (server-sent events): ("change", mark) and ("down", {down, say}), the
+        machines that go down on purpose (control.down), sent before they go.
         Ends with the stream (the node went away, the login ended); KiwiError when it does not open."""
         headers = {"Host": self.u.netloc, "Accept": "text/event-stream"}
         if self.token:
@@ -445,10 +446,11 @@ class Api:
                     kind = line[6:].strip()
                     if kind == "gone":
                         return
-                elif line.startswith("data:") and kind == "change":
+                elif line.startswith("data:") and kind in ("change", "down"):
                     try:
-                        yield str(json.loads(line[5:]).get("mark") or "")
-                    except (ValueError, AttributeError):
+                        got = json.loads(line[5:])
+                        yield kind, str(got.get("mark") or "") if kind == "change" else {"down": list(got.get("down") or []), "say": got.get("say")}
+                    except (ValueError, AttributeError, TypeError):
                         pass
                 elif not line:
                     kind = ""
@@ -1520,7 +1522,7 @@ def ack_api(fleet_dir, emergency, key=None):
 
 
 def watch_api(fleet_dir, key=None):
-    """The control node's changes, mark by mark, until its stream ends (Api.events)."""
+    """The control node's changes, one by one, until its stream ends (Api.events)."""
     api, _key = api_for(fleet_dir, key)
     return api.events()
 

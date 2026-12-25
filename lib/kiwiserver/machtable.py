@@ -7,7 +7,7 @@ nothing asked of a machine here; it only reads what the last look wrote.
 """
 import re
 
-from . import facts as factsmod
+from . import facts as factsmod, util
 from .util import KiwiError
 
 FRESH = ("enroll", "build", "install", "invalid", "bare")      # a machine's phases before it is set up
@@ -463,6 +463,21 @@ def state(m):
         return "new"
     s = m.get("state") or "unknown"
     return s if s in WORDS else "unknown"
+
+
+def as_planned(st, going):
+    """The last look with the machines that are down on purpose (`going`: control.down) as what they are: restarting or switched
+    off, with who and when, and no problem. The API's status keeps what the look saw, and `down` beside it."""
+    by = {x["name"]: x for x in going or []}
+    rows = []
+    for h in st.get("hosts") or []:
+        x = by.get(h.get("host"))
+        if x and not h.get("locked") and (h.get("state") == "down" or not h.get("ok")):
+            h = dict(h, state="off" if x["why"] == "poweroff" else "restarting", problems=[], notes=["Planned%s, %s" % (
+                ", by %s" % x["by"] if x["by"] else "", util.at(x["at"]))], details=[
+                    {"title": "Planned", "line": " · ".join([util.at(x["at"])] + (["by %s" % x["by"]] if x["by"] else [])), "info": ""}])
+        rows.append(h)
+    return dict(st, hosts=rows) if by else st
 
 
 def slug(text):

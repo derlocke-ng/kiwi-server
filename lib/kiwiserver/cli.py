@@ -7271,8 +7271,8 @@ def cmd_control(args):
         util.say("acknowledged: the control node sends no more notifications about it")
         return
     if args.action == "watch":          # the control node's changes, a line each, as they come: for the app
-        for mark in controlsync.watch_api(fleet_dir, key):
-            print("change", mark, flush=True)
+        for kind, what in controlsync.watch_api(fleet_dir, key):
+            print(kind, what if kind == "change" else json.dumps(what), flush=True)
         sys.exit(1)                     # the stream ended: whoever reads it opens it again
     if args.action in ("order", "orders"):     # an order for a machine's agent (machineagent.py), through the control node
         if args.action == "orders":
@@ -8156,7 +8156,8 @@ def status_from_control(fleet, args):
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
     return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
             "unsaved": seen.get("unsaved"),             # (what waits to be saved there: Control.unsaved)
-            "silent": seen.get("silent") or []}         # (the services that do not answer: Overview's Services down)
+            "silent": seen.get("silent") or [],         # (the services that do not answer: Overview's Services down)
+            "down": seen.get("down") or []}             # (down on purpose: restarting there, not unreachable)
 
 
 CONTROL_SOON = 3        # seconds the control node gets before the machines are asked from here too

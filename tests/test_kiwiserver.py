@@ -22192,9 +22192,9 @@ if args[0] == "enroll":
         os.makedirs(self.c.run, exist_ok=True)
         with mock.patch.object(self.c, "controller", lambda t: "pc" if t == "tok-pc" else None):
             marks = api.events()
-            self.assertEqual(next(marks), self.c.changes())                        # at once: as it is
+            self.assertEqual(next(marks), ("change", self.c.changes()))            # at once: as it is
             self.c._put(os.path.join(self.c.run, "status.json"), json.dumps({"time": 2, "hosts": []}))
-            self.assertEqual(next(marks), self.c.changes())                        # a new look
+            self.assertEqual(next(marks), ("change", self.c.changes()))            # a new look
             marks.close()
 
     def test_a_controller_reads_the_status_and_the_machines(self):

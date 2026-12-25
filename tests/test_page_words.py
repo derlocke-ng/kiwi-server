@@ -632,7 +632,7 @@ class EveryCommandThePageRunsTest(unittest.TestCase):
             self.assertEqual(step["state"], "failed")
             self.assertIsNone(COMMAND.search(step["error"]), step["error"])
             self.assertIsNone(COMMAND.search(got["stopped"]), got["stopped"])
-            self.assertTrue(step["error"].startswith("papaya: its name papaya resolves on the VPN only"), step["error"])
+            self.assertTrue(step["error"].startswith("its name papaya resolves on the VPN only"), step["error"])      # (its row has its name)
         self.assertIn("Apply over IP address", page)
 
 

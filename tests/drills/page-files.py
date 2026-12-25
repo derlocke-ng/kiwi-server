@@ -12,6 +12,7 @@ kiwi-server answers `list`, `status`, `access`, `recovery`, `unlock` and `backup
 The pages in the page's own look (KIWI_UI=shared, as a control node serves them); -e KIWI_UI=classic for its
 former templates (the tests' default, which drew a machine's problems without their buttons: #761, 14 Dec 2026).
 -e KIWI_SHOTS_NET=first_run (or media_made): the pages of a network just made, nothing installed (tests/networks.py).
+-e KIWI_SHOTS_DOWN=papaya: that machine restarts, as anna asked, and does not answer.
 post:/refresh?back=/machines: the form sent as the page's button sends it, and the page it leads to, with its answer on top.
 """
 import json
@@ -95,6 +96,12 @@ def main():
     if os.environ.get("KIWI_SHOTS_ASKING"):                 # (a control node that just started: these have not reported yet)
         asking = os.environ["KIWI_SHOTS_ASKING"].split(",")
         listed["changed"], case.c.asking = asking, lambda: asking
+    gone = os.environ.get("KIWI_SHOTS_DOWN")
+    for h in status["hosts"]:
+        if h["host"] == gone:
+            h.update(ok=False, state="down", facts={}, notes=[], details=[],
+                     problems=[madeup.worded({"level": "bad", "text": "unreachable", "key": "unreachable"})])
+            case.c._goes_down(gone, "reboot", by="anna", boot="made-up")
     stand_in = os.path.join(case.tmp, "stand-in.py")
     with open(stand_in, "w") as fh:
         fh.write(STAND_IN % {"here": HERE, "listed": json.dumps(listed), "status": json.dumps(status),

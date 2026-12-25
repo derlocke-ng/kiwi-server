@@ -73,6 +73,16 @@ class TestKiwiServerAnswers(unittest.TestCase):
         self.assertEqual(ui.job_ended("Backing up papaya…", False, ":: papaya\nerror: papaya does not answer\n(see its log)"),
                          "Backing up papaya: failed: papaya does not answer")
         self.assertEqual(ui.job_ended("", False), "The job: failed")
+        self.assertEqual(ui.job_ended("Rebooting papaya…", False, "error: core@papaya.home: ssh: connect to host papaya.home port 22: No route to host"),
+                         "Rebooting papaya: failed: papaya is unreachable")
+
+    def test_a_failed_jobs_page_says_why(self):
+        steps = lambda *errors: {"summary": {"steps": [{"name": "m", "state": "failed", "error": e} for e in errors]}}       # noqa: E731
+        for job, said in ((dict(error="its LUKS password is not on record"), "Failed: its LUKS password is not on record."),
+                          (dict(steps("no space left"), error="no space left"), "Failed: no space left."),
+                          (dict(steps("no space left", "not enrolled yet"), error="not enrolled yet"), "Failed. Each machine below says why."),
+                          (dict(error=""), "Failed. Its log says why."), ({}, "Failed. Its log says why.")):
+            self.assertEqual(ui.job_failed(job), said)
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui"), encoding="utf-8") as fh:
             self.assertNotRegex(fh.read(), r'toast\("(?:Done|Failed)')
 

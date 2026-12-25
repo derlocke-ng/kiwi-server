@@ -476,6 +476,8 @@ def home(net):
         tiles.append({"value": str(net["device_count"]), "label": "devices on your VPN", "go": "/devices", "tip": "Devices"})
     tiles += [t for t in [store_tile(net.get("store"), locked)] if t]
     parts = [group("", [failed("Machines not checked", net["error"])], where="page")] if net.get("error") else []
+    if net.get("unsaved"):              # (Control.unsaved)
+        parts.append(group("", [failed(net["unsaved"]["title"], net["unsaved"]["text"])]))
     if (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
     parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
@@ -2016,7 +2018,7 @@ def new_address_place(name, got, now=None):
         parts.append({"kind": "banner", "title": got["error"], "level": "bad"})
     if any(x["copied"] for x in asks):
         parts.append({"kind": "banner", "title": "Several addresses at once: its disk may have been copied", "level": "bad"})
-    if got.get("silent") and (asks or got.get("allowed")):
+    if got.get("silent"):
         parts.append({"kind": "banner", "title": "%s could not be asked" % facts.listed(got["silent"]), "level": "warn"})
     for x in asks:
         rows = [row(x["address"], "It dials from here", copy=True), row(", ".join(x["was"]) or "Not known", "Address before"),
@@ -2029,9 +2031,11 @@ def new_address_place(name, got, now=None):
             rows.append(row("On the VPN from here", "Another machine of its site"))
         if x["beside"]:
             rows.append(row(facts.listed(x["beside"]), "Of its site, dials from here too"))
+        if x["let"]:
+            rows.append(row("Let in on %s already" % facts.listed(x["let"]), "Allowed, it answers through %s too" % (facts.listed(x["masters"]) or "the others")))
         for y in x["site"]:
             rows.append(row("%s is on the VPN" % y["machine"], "From %s, and stands at the same place" % y["address"], dot="bad", lines=0,
-                            info="While it is, no other address is allowed. If %s stands elsewhere, set its site." % y["machine"],
+                            info="No other address is allowed then. Is %s elsewhere? Set its site. Both here (carrier NAT)? Unlock over the LAN." % y["machine"],
                             buttons=[button("Site…", "/hosts/%s?tab=settings" % y["machine"])] if y["machine"] != name else []))
         if x["wait"]:
             rows.append(row("Allow from %s on" % clock_at(x["wait"]["until"], now), "%s was on the VPN from %s a moment ago" % (
@@ -2045,6 +2049,9 @@ def new_address_place(name, got, now=None):
         parts.append(group("", [row("%d more address%s" % (more, "" if more == 1 else "es"), "Only three are listed")]))
     if got.get("allowed"):
         parts.append(group("Allowed", [row(x["address"], "Until %s" % clock_at(x["until"], now)) for x in got["allowed"]]))
+    if not asks and not got.get("allowed") and got.get("silent"):
+        parts.append({"kind": "status", "icon": "dialog-question-symbolic", "title": "Not known",
+                      "desc": "Whether it dials from an unknown address, %s did not say." % facts.listed(got["silent"])})
     if not parts:
         parts.append({"kind": "status", "icon": "emblem-ok-symbolic", "title": "Nothing to allow",
                       "desc": "It dials no master from an unknown address now."})
@@ -2589,16 +2596,21 @@ def luks_new_place(m):
 
 
 REMOVE_INFO = "Off the VPN and out of the settings. Its disk keeps its data and its secrets."
-ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it powers off. No LUKS password opens them again."
+ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it is told to power off. No LUKS password opens them again."
 ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
 ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies…"
 ERASE_DONE = "Its disks are erased already. Remove takes it out of the network."
+ERASE_PART = "Its disks are erased. Its server snapshots at the provider can still hold them: erase it again."
 ERASE_LOST = "The data below is only on this machine now. Back it up first, or give it up."
 
 
-def lost_label(what):
-    """What is only on a machine (wipe.only_here), as its row: an app by its name, else in words."""
-    return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else "Network backup" if what == "network-backup" else "Data disk" if what.startswith("disk-") else what
+def lost_label(what, q=None):
+    """What is only on a machine (wipe.only_here), as its row: an app by its name, else in words. `q`: the question it is in, for the
+    machine's name and its server's at the provider."""
+    if what == "server" and q:
+        return "%s (%s)" % (q["host"], q["server"]) if q.get("server") else q["host"]
+    words = {"network-backup": "Network backup", "backups-before-move": "Old backups", "server": "Server"}
+    return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else words.get(what) or ("Data disk" if what.startswith("disk-") else what)
 
 
 def disk_rows(q):
@@ -2606,18 +2618,21 @@ def disk_rows(q):
     command line."""
     words = {"system": "System: its LUKS keys go, nothing opens it", "data": "Data disk: its LUKS keys go, nothing opens it",
              "other": "LUKS, not set up by Kiwi: stays as it is", "plain": "Not encrypted: stays readable",
-             "missing": "Not attached: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
+             "missing": "Not attached: stays as it is", "twice": "Two disks have its LUKS id: both stay as they are", "boot": "Boot partition: stays readable, no data on it"}
     out = []
     for d in q["disks"]:
         sub = ("Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
                "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else words[d["what"]])
         out.append((", ".join(x for x in (d["dev"], d["at"] if d["what"] != "system" else "", d["size"] if d["size"] != "-" else "") if x), sub))
+    for x in q.get("provider") or [] if not q.get("can") else []:
+        out.append(("Disk " + ", ".join(w for w in (x["name"], x["size"]) if w), "At its hosting provider: formatted") if x["what"] == "disk" else
+                   ("Server snapshot " + x["name"], "At its hosting provider: deleted" + (", of " + x["at"] if x["at"] else "")))
     return out
 
 
 def erase_fields(q):
     """Remove and erase's fields, on the page and in Kiwi Server: what is lost for good, each ticked, and its name typed."""
-    return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"]), "hint": x["why"], "value": "",
+    return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"], q), "hint": x["why"], "value": "",
              "required": True} for x in q["lost"]] + [{"name": "typed", "label": "Type %s" % q["host"], "required": True, "pattern": re.escape(q["host"])}]
 
 
@@ -2637,7 +2652,9 @@ def remove_place(q):
         parts += [{"kind": "note", "text": t, "links": []} for t in ["Cannot be erased: %s." % q["can"]] + q["instead"]]
     if q["erased"]:
         parts.append({"kind": "note", "text": ERASE_DONE, "links": []})
-    if q["disks"]:
+    if q.get("part") and not q["can"]:
+        parts.append({"kind": "note", "text": ERASE_PART, "links": []})
+    if disk_rows(q):
         parts.append(group("Disks", [row(a, b) for a, b in disk_rows(q)]))
     if q["others"]:
         parts.append(group("Counts on it", [row(x["who"], x["what"]) for x in q["others"]]))
@@ -2649,9 +2666,10 @@ def remove_place(q):
     if not q["can"] and not q["erased"]:
         if q["lost"]:
             parts.append({"kind": "note", "text": ERASE_LOST, "links": []})
-        parts.append({"kind": "form", "title": "Remove and erase", "do": "remove-erase:" + name, "key": "erase", "complete": True,
+        do = "remove-erase:%s:%s" % (name, q["seen"])       # (what is shown here goes along with the typed name: wipe.shown_as)
+        parts.append({"kind": "form", "title": "Remove and erase", "do": do, "key": "erase", "complete": True,
                       "info": ERASE_RENTED_INFO if q["rented"] else ERASE_INFO, "fields": erase_fields(q),
-                      "submit": button("Remove and erase", "remove-erase:" + name, "destructive")})
+                      "submit": button("Remove and erase", do, "destructive")})
     return place
 
 
@@ -3650,7 +3668,7 @@ def offboard_place(v):
     access = [row("Account", "Disabled, no admin any more" if v.get("admin") else "Disabled: no login anywhere")]
     if v.get("last_admin"):
         access.insert(0, row("Last admin", OFFBOARD_LAST, lines=0, dot="bad", go="/controllers"))
-    access.append(row("Apps", "Sessions, tokens and SSH keys end. Files stay", info=LOSES + " Public links of Immich and Paperless stay open."))
+    access.append(row("Apps", "Sessions, tokens and SSH keys end. Files stay", info=LOSES))
     access += [row(c["name"], "Controller: removed") for c in v["controllers"]]
     access += [row(d, "VPN device: removed") for d in v["devices"]]
     if not v["controllers"]:
@@ -3826,7 +3844,7 @@ def role_menu(p, last=""):
     return out
 
 
-LOSES = "What they shared in Nextcloud stops for colleagues too."
+LOSES = "Their public links close, and what they shared in Nextcloud stops for colleagues too."
 OPEN_INFO = ("The account is off. What an app keeps apart from it stays until you end it there. Looked at once a day.")
 
 

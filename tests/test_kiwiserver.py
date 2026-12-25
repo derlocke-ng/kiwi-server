@@ -2179,11 +2179,11 @@ class TestArmbian(Base):
         with self.assertRaises(KiwiError):
             armbian_build.Builder(f.hosts["n2"])                              # no control node: said
         # Debian 13's cryptroot-unlock may time out after the disk opened: its boot system going away says so
-        answers = iter([True, True, False])
-        with mock.patch.object(unlock.remote, "_answers", lambda a, p: next(answers)), \
+        answers, t = iter([True, True, False]), iter(range(0, 10000, 3))
+        with mock.patch.object(unlock.remote, "_answers", lambda a, p: next(answers, False)), \
                 mock.patch.object(unlock.remote, "addresses", lambda host: ["192.168.2.5"]):
             r = types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"Please unlock disk armbian-root\nError: Timeout reached while waiting for PID 169.\n")
-            self.assertTrue(unlock.type_key(h, runner=lambda *a, **k: r, sleep=lambda s: None))
+            self.assertTrue(unlock.type_key(h, runner=lambda *a, **k: r, sleep=lambda s: None, clock=lambda: next(t)))
 
     def test_first_boot_files(self):
         fs = armbian_t.files(self.host(), "#!/bin/bash\necho role\n")
@@ -6351,7 +6351,8 @@ class TestSshCa(Base):
         then removes the old one; no LUKS password travels. What it cannot do it says ("waits WHY")."""
         from kiwiserver import machineagent
         s = machineagent.SCRIPT
-        body = re.search(r"^apply_lock\(\) \{.*?^\}$", s, re.S | re.M).group(0) + "\n" \
+        body = re.search(r"^own_disks\(\) \{.*?^\}$", s, re.S | re.M).group(0) + "\n" \
+            + re.search(r"^apply_lock\(\) \{.*?^\}$", s, re.S | re.M).group(0) + "\n" \
             + re.search(r"^rings\(\) \{.*?^\}$", s, re.S | re.M).group(0)
         self.assertIn("(rings) || true", s)
         m = tempfile.mkdtemp(dir=self.tmp)
@@ -6372,9 +6373,10 @@ case "$1 $2" in
 "luks unbind") echo "unbind ${@: -1}" >> "$S/log"; grep -v "^${@: -1}:" "$S/listing" > "$S/l.new"; mv "$S/l.new" "$S/listing" ;;
 esac
 """ % st)
-        write(os.path.join(bin_, "blkid"), "#!/bin/sh\necho /dev/vda4\n")
+        write(os.path.join(bin_, "findmnt"), "#!/bin/sh\necho /dev/mapper/root\n")
+        write(os.path.join(bin_, "lsblk"), "#!/bin/sh\necho '/dev/mapper/root crypt'; echo '/dev/vda4 part'\n")
         write(os.path.join(bin_, "logger"), "#!/bin/sh\nexit 0\n")
-        for x in ("clevis", "blkid", "logger"):
+        for x in ("clevis", "findmnt", "lsblk", "logger"):
             os.chmod(os.path.join(bin_, x), 0o755)
 
         def tree(t, *urls):
@@ -7973,7 +7975,8 @@ class TestNoLockout(Base):
         if os.path.isdir(d):
             shutil.rmtree(d)
         os.makedirs(d, exist_ok=True)
-        write(os.path.join(d, "lsblk"), "#!/bin/sh\n%s\n" % ("echo 'sda1 ext4'; echo 'sda2 crypto_LUKS'" if luks else "echo 'sda1 ext4'"))
+        write(os.path.join(d, "findmnt"), "#!/bin/sh\necho %s\n" % ("/dev/mapper/root" if luks else "/dev/sda1"))
+        write(os.path.join(d, "lsblk"), "#!/bin/sh\n%s\n" % ("echo '/dev/mapper/root crypt'; echo '/dev/sda2 part'" if luks else "echo '/dev/sda1 part'"))
         write(os.path.join(d, "clevis"), "#!/bin/sh\nif [ \"$1 $2\" = 'luks pass' ]; then\n"
                                           "  for a; do s=$a; done; case ' %s ' in *\" $s \"*) echo thekey; exit 0 ;; esac; exit 1\nfi\n"
                                           "cat <<'X'\n%s\nX\n" % (" ".join(opens or []), "\n".join(slots)))
@@ -7982,7 +7985,7 @@ class TestNoLockout(Base):
             os.chmod(os.path.join(d, "clevis-luks-pass"), 0o755)
         write(os.path.join(d, "curl"), "#!/bin/sh\nfor a; do u=$a; done\ncase \" %s \" in *\" $u \"*) exit 0 ;; esac\nexit 7\n"
               % " ".join(x + "/adv" for x in up))
-        for f in ("lsblk", "clevis", "curl"):
+        for f in ("findmnt", "lsblk", "clevis", "curl"):
             os.chmod(os.path.join(d, f), 0o755)
         script = os.path.join(self.tmp, "rings-answer")
         write(script, unlock.RINGS_ANSWER)
@@ -8025,7 +8028,8 @@ class TestNoLockout(Base):
                 f.write(text)
             os.chmod(path, 0o755)
         count = os.path.join(self.tmp, "asked")
-        write(os.path.join(d, "lsblk"), "#!/bin/sh\necho 'sda2 crypto_LUKS'\n")
+        write(os.path.join(d, "findmnt"), "#!/bin/sh\necho /dev/mapper/root\n")
+        write(os.path.join(d, "lsblk"), "#!/bin/sh\necho '/dev/mapper/root crypt'; echo '/dev/sda2 part'\n")
         write(os.path.join(d, "clevis"), "#!/bin/sh\ncat <<'X'\n1: tang '{\"url\":\"http://192.168.2.30:7500\"}'\nX\n")
         # silent twice (its machine restarts), then it answers
         write(os.path.join(d, "curl"), "#!/bin/sh\necho x >> %s\n[ $(wc -l < %s) -ge 3 ]\n" % (count, count))
@@ -10642,8 +10646,10 @@ class TestUnlock(Base):
         def runner(argv, stdin=None, capture_output=True, timeout=None):
             calls.append(("ssh", argv))
             return subprocess.CompletedProcess(argv, 255, b"kiwi-unlock-connected\n", b"Connection reset")
-        with a, b, mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.61" or addr == "192.168.2.30"):
-            self.assertTrue(unlock.open_disk(h, self.servers(f), runner=runner, clock=lambda: 0.0, sleep=lambda s: None))
+        t = iter(range(0, 10000, 3))                                            # (its boot system is gone with the session)
+        with a, b, mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.30" or (
+                addr == "192.168.2.61" and "ssh" not in [c[0] for c in calls])):
+            self.assertTrue(unlock.open_disk(h, self.servers(f), runner=runner, clock=lambda: next(t), sleep=lambda s: None))
         argv = [c[1] for c in calls if c[0] == "ssh"][0]
         self.assertIn("127.0.0.1:7500:192.168.2.30:7500", argv)
         self.assertEqual(argv[-2], "root@192.168.2.61")
@@ -12754,16 +12760,18 @@ class TestManage(Base):
         text = open(path).read()
         self.assertTrue(text.startswith("defaults:\n  domain: home\nhosts:   # none yet\n  strudel:\n"), text)
         self.assertEqual(yaml.safe_load(text)["hosts"]["strudel"]["master"]["vpn-server"], {"wg_host": "203.0.113.10"})
-        # a machine whose name is written in quotes is there, and is not taken out as text
-        quoted = 'defaults:\n  domain: home\nhosts:\n  "lime":\n    role: node\n  fig:\n    role: node\n'
-        write(path, quoted)
+        # a machine whose name is written in quotes is taken out as text; one written as a key of its own (`? lime`) is there, and is not
+        head, fig = "defaults:\n  domain: home\nhosts:\n", "  fig:\n    role: node\n"
+        write(path, head + '  "lime":\n    role: node\n' + fig)
+        setupmod.remove_host(path, "lime")
+        self.assertEqual(open(path).read(), head + fig)
+        odd = head + "  ? lime\n  : role: node\n" + fig
+        write(path, odd)
         with self.assertRaises(KiwiError) as e:
             setupmod.remove_host(path, "lime")
         self.assertIn("by hand", str(e.exception))
         self.assertNotIn("there is no host", str(e.exception))
-        self.assertEqual(open(path).read(), quoted)
-        setupmod.remove_host(path, "fig")
-        self.assertEqual(yaml.safe_load(open(path).read())["hosts"], {"lime": {"role": "node"}})
+        self.assertEqual(open(path).read(), odd)
 
     def test_enroll_refusals(self):
         api = FakeWgEasy("other")
@@ -14499,6 +14507,7 @@ class FakeNetcup:
         self.bootorder = ["CDROM", "HDD", "NETWORK"]
         self.snaps, self.snap_problems, self.reverted = [], [], None
         self.rescue = False
+        self.disks, self.formatted = ["sda"], 0
         fake = self
         AUTH, API = "/realms/scp/protocol/openid-connect", "/scp-core/api/v1"
         task = {"uuid": "t1", "state": "RUNNING"}
@@ -14564,10 +14573,10 @@ class FakeNetcup:
                     fake.snaps.append({"name": body["name"], "description": body.get("description"), "online": body["onlineSnapshot"],
                                        "creationTime": "2026-11-20T13:%02d:00Z" % len(fake.snaps)})
                     return self._send(202, task)
-                if path == API + "/servers/7/disks/sda:format":     # as netcup: only while it is off and without snapshots
+                if path in [API + "/servers/7/disks/%s:format" % d for d in fake.disks]:      # as netcup: only while it is off and without snapshots
                     if fake.state != "SHUTOFF" or fake.snaps:
                         return self._send(400, {"message": "Disk format is not possible"})
-                    fake.formatted = getattr(fake, "formatted", 0) + 1
+                    fake.formatted += 1
                     return self._send(202, task)
                 if path.startswith(API + "/servers/7/snapshots/") and path.endswith("/revert"):
                     fake.reverted = urllib.parse.unquote(path.split("/")[-2])
@@ -14624,7 +14633,7 @@ class FakeNetcup:
                 if path == API + "/servers/7/rescuesystem":
                     return self._send(200, {"active": fake.rescue, "password": "rescue-pw-of-the-test" if fake.rescue else None})
                 if path == API + "/servers/7/disks":
-                    return self._send(200, [{"name": "sda", "capacityInMiB": 40960, "storageDriver": fake.driver}])
+                    return self._send(200, [{"name": d, "capacityInMiB": 40960, "storageDriver": fake.driver} for d in fake.disks])
                 if path == API + "/servers/7/iso":
                     return self._send(200, {"isoAttached": bool(fake.attached), "iso": fake.attached})
                 if path == API + "/tasks/t1":
@@ -17973,14 +17982,14 @@ class TestControl(StoreBase):
         write(os.path.join(tree, "new.conf"), "pushed again")
         subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file],
                        input=store.snapshot(tree), check=True)
-        with c.lock:                                    # something holds the lock: a job's start does not wait for it
+        with c.lock.anyway():                           # something holds the lock: a job's start does not wait for it
             self.assertIsNone(c.reload_if_pushed(wait=False))
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
         c.kiwi = [sys.executable, "-c", "pass"]
         held = threading.Event()
 
         def hold(seconds):                              # the look after a login holds the node as the job starts
-            with c.lock:
+            with c.lock.anyway():
                 held.set()
                 time.sleep(seconds)
         t = threading.Thread(target=hold, args=(0.5,))
@@ -20502,6 +20511,9 @@ class TestWeb(WebBase):
 
             def __exit__(self, *a):
                 return gate.__exit__(*a)
+
+            def anyway(self):
+                return self
         with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}), mock.patch.object(self.c, "lock", Held()):
             for lang, draft in (("de", "**Entwurf.**"), ("en", "**Draft.**")):
                 status, headers, data = fetch("/settings/documents.zip?lang=" + lang)
@@ -28982,7 +28994,7 @@ class TestRecovery(Base):
             rc, out, err = self.run_cli("power", f.path, "quince", "restart", "--yes")
             self.assertEqual(rc, 0, err)
             self.assertEqual(len(told), 1)
-            self.assertTrue(told[0].endswith("systemctl reboot --no-block; echo ok"), told)
+            self.assertTrue(told[0].endswith("systemctl reboot --no-block || { rm -f /run/kiwi-server/going-down; exit 1; }; echo ok"), told)
             self.assertIn("/run/kiwi-server/going-down", told[0])          # its last report says why (machineagent.py)
             rc, out, err = self.run_cli("power", f.path, "sorbet", "off", "--porcelain")
             self.assertIn("It is the master", " ".join(json.loads(out)["what"]))

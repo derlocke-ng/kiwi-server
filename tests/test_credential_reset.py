@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import cli, control as controlmod, controlsync, credreset, may, notify, store, ui, util, waitperiod  # noqa: E402
+from kiwiserver import config, cli, control as controlmod, controlsync, credreset, may, notify, store, ui, util, waitperiod  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 HOUR = 3600
@@ -384,7 +384,10 @@ class TestCredentialReset(WebBase):
     def test_a_power_cut_at_every_step_changes_all_or_nothing(self):
         """The new password, the new recovery key, the store's keys and the end of the request go together: cut at each write
         and each rename of the change, the next start has all of it or none."""
-        self.c.answers._hold(self.c.answers._put({"keys": {"x": "pem"}, "now": "seed half"}, self.c.answers._to()))
+        self.c.answers.ready(config.Fleet.load(self.c.fleet_path))      # (a real pair: the next process may look after it at once)
+        self.c.store.sync()
+        signs = set(self.c.answers.held())
+        self.assertEqual(len(signs), 1)
         kept = self.files()
         real, tidy, seen, n = util.settle, shutil.rmtree, [], 0
         while True:
@@ -419,7 +422,7 @@ class TestCredentialReset(WebBase):
             self.assertEqual(after.cred_reset().waits(), not new, n)
             self.assertIsNotNone(after.login(NEW if new else self.PW, "2.2.2.%d" % (n % 250)), n)
             self.assertIsNone(after.login(self.PW if new else NEW, "3.3.3.%d" % (n % 250)), n)
-            self.assertEqual(set(after.answers.held()), {"x"}, n)                       # (what signs for the desktops)
+            self.assertEqual(set(after.answers.held()), signs, n)                       # (what signs for the desktops)
             n += 1
         self.assertIn(True, seen)
         self.assertIn(False, seen)

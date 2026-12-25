@@ -567,7 +567,16 @@ its machine closes it. Then it opens automatically when the control node's own d
 after a login its key stays on that disk (`control/auto.key`), checked to be on an encrypted
 disk each time, and never written to one that is not. **Lock** on the page holds until the next
 login or restart. Otherwise someone logs in once, from the phone (Kiwi asks for the password),
-or the node opens its secret store with the help of a Tang server on another machine:
+or the node opens its secret store with the help of a Tang server on another machine.
+
+While the secret store is open, its key lies beside it in memory, so the node can open what a
+controller syncs after an update too. It goes when the secret store closes, and it is not kept on
+a machine whose swap lies on a disk that is not encrypted. Without the key the node refuses what a
+controller syncs, and every change while such a sync waits: *log in on the control page with the
+network password first*. *Unlock disk* works all the same. A change that is not saved on the node's
+disk is never shown as done: the node saves it again every minute, and *Overview* says so until then.
+
+A Tang server on another machine:
 
 ```yaml
 papaya:
@@ -700,7 +709,7 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | Route | What it gives |
 |---|---|
 | `GET /api/fleet`, `PUT /api/fleet`, `GET /api/fleet/revision` | the encrypted network data, to fetch, to replace, its revision (in the audit log). `PUT` with `spare: true` answers once the spare control node has it too, two minutes later at most: `spare` `{machine, why}`, `why` it has it not (empty when it has it), `{}` without a spare. `revision?since=REVISION` also gives `known`: whether this network data comes after that revision (`false` after a restore from an older network backup) |
-| `GET /api/status` | the last status check of the machines: `time`, `error`, and per machine `host`, `state` (ok, warn, bad, down), `problems` (each with `text`, `hint`), `notes`, and `opened`, who unlocked its disk at its last start: `at`, `how` (tang, tpm, password, console, full, unknown, or empty when its boot system keeps no logins), `by` (a list of names), with an SSH login `key` and `from`, `stranger: true` for a key not on record, and `full: true` when its SSH log was full; and `engine`, how a machine that keeps itself current stands to its network's settings: `state` (current, follows, held, failed), `held` (the services whose restart waits) and `window` |
+| `GET /api/status` | the last status check of the machines: `time`, `error`, `unsaved` (`{title, text}` while changes are not on the control node's disk yet, else `null`), and per machine `host`, `state` (ok, warn, bad, down), `problems` (each with `text`, `hint`), `notes`, and `opened`, who unlocked its disk at its last start: `at`, `how` (tang, tpm, password, console, full, unknown, or empty when its boot system keeps no logins), `by` (a list of names), with an SSH login `key` and `from`, `stranger: true` for a key not on record, and `full: true` when its SSH log was full; and `engine`, how a machine that keeps itself current stands to its network's settings: `state` (current, follows, held, failed), `held` (the services whose restart waits) and `window` |
 | `GET /api/machines` | what the fleet file says of the machines (`kiwi-server list --porcelain`), without the paths on the control node; `{}` while the secret store is closed. Beside the `site` in its settings, each machine has `where`, the site the Machines area shows it at, and `moved`, which is `true` when it reports from another site than its settings say. `reported` (`site`, `since`) is the site the control node has kept for it since that time, `null` when it stands where its settings say. `media` holds `state` and `size` of its install media; `netboot` (`state`, `until`, `node`, `why`, `job`) is there while a reinstall over the network is under way or ended a short while ago, as `GET /api/machines/{name}/netboot` says it. A master's `where` is the site in its settings; the page lists the masters in a group of their own. `waiting` names the machines with changes to apply (`changed`), those to update (`newer_release`) and those that have not reported since the control node started (`asking`): of these nothing is known to be open yet |
 | `GET /api/machine-table?q=TEXT` | the Machines table as the page shows it, filtered by `q` as the page's filter is (`state:down`, `site:NAME`, `part:NAME`, `role:node`, some letters of a name): `all`, `shown`, `filtered`, `q`, `counts` (each with `key`, `words`, `level`, `n`), `sites`, and `groups`. A group has `site`, `masters`, `level`, `fine`, `counts`, `machines` (each with `name`, `st`, `role`, `kind`, `standby_of`, `site`, `moved`) and `desktops` (each with `name`, `state`, `site`). Beside them, what the page's rows show: a machine's `tags` (its second line: gateway node, backup server, control node, moved here …) and `backup` (`text`, `level`), a desktop's `kind`, `words` (its state as the page says it) and `level`; `add` is `true`: the page offers *Add machine* (the action `add:machine`) |
 | `POST /api/check` | the header bar's *Check now*: every machine checked in the background, as the page's; `{checking}` (`false` while the secret store is closed). Then read `/api/status` or `/api/home` again |
@@ -802,8 +811,8 @@ opens, and the answer is a token) and then sends `Authorization: Bearer <token>`
 | `GET /api/hosts/{name}/move?part=P&to=M` | the preview of a move, as the Move page shows it, with nothing done: `{part, name, steps, notes, stops, targets, standby}`; `name` is the name the app keeps. `stops` not empty: it cannot be done as things are, and says why. `&gone=1`: the machine is lost, the app comes from its newest backup. The move itself: `POST /api/jobs` `{action: move or move-gone, hosts: [name, to], module: part}`; the switchover to its warm standby: `{action: switch, hosts: [name], module: part}` |
 | `GET` any place of the page, with `Accept: application/json` (or `?format=json`) | the place the page draws there, as data (`kiwiserver.ui`'s schema): `{place, said, here}`, with what is Kiwi Server's alone left out. Every area: `/`, `/machines`, `/services`, `/devices`, `/accounts`, `/access`, `/federation`, `/backups`, `/recovery`, `/unlock`, `/controllers`, `/controllers/lost`, `/activity`, `/settings`, `/hosts/{name}` (`?tab=`), `/hosts/{name}/settings`, `/modules`, `/help`, with their queries. A `slot` part names in `data` the API with what the page fills it from. 406 for a page that is no place, 401 without a login. A Kiwi says with `X-Kiwi-Own` what it has a screen of its own for, words separated by commas; `recover`: Controllers has the row for a forgotten network password |
 | `POST /api/act` | `{do, here}`: what a button's `do` does, as the page does it: `{href}` (a place to get), `{post, fields, confirm}` (a form to post there with the token: its 303 `Location` is a job or the place to show next), `{copy}` or `{get}`; 404 when the page has no way for it. The page's forms take a controller's token instead of a session |
-| `GET /api/unlock` | each machine's unlock path after a restart (`machines`, as the Disk unlock area), and for a controller `kit`: `{sum, key, ready, waits}`, how its unlock kit stands ([design](design/unlock-kit.md)) |
-| `GET /api/unlock/kit` | the unlock kit for the controller that asks: `{kit, sum}`, `kit` an age file for its key (base64); inside, per machine that takes its LUKS password over SSH: `name`, `addresses`, `port`, `host_key`, `password`, `ready`, `dropbear`, `pq` and `boot`. `addresses` and `port` are its boot system on its own LAN, which needs no master. `boot` is `{name, address, port}`: its boot name (`lime-boot.home`), where the same boot system with the same host key answers through a master on the VPN while it waits, whichever master the VPN goes through; `null` for a machine no master carries a tunnel for. Each fetch is in the audit log |
+| `GET /api/unlock` | each machine's unlock path after a restart (`machines`, as the Disk unlock area), with `self_unlock` (`can`, else `why` not; `until`, seconds since 1970, and `for`, restart or update, while Self-unlock is on; `stuck`: its key slot could not be removed; `updates` and `hours`, its settings; `firmware`: a warning to show before it is turned on); to turn it on or off, admins only: `POST /api/jobs` with `action` `self-unlock-on` (`at`: the hours) or `self-unlock-off`, or `reboot` with `at: self` for a reboot now; and for a controller `kit`: `{sum, key, ready, waits}`, how its unlock kit stands ([design](design/unlock-kit.md)) |
+| `GET /api/unlock/kit` | the unlock kit for the controller that asks: `{kit, sum}`, `kit` an age file for its key (base64); inside, per machine that takes its LUKS password over SSH: `name`, `addresses`, `port`, `host_key`, `password`, `ready`, `dropbear`, `pq` and `boot`. `addresses` and `port` are its boot system on its own LAN, which needs no master. `boot` is `{name, address, port}`: its boot name (`lime-boot.home`), where the same boot system with the same host key answers through a master on the VPN while it waits, whichever master the VPN goes through; `null` for a machine no master carries a tunnel for. Beside `machines`, `allow`: the [masters' login for Allow once](design/unlock-kit.md#the-masters-login-for-allow-once), `null` for a controller that may not use it. Each fetch is in the audit log |
 | `GET /api/unlock/{name}/tunnel` | for admins, asked by a controller right before it sends a machine's LUKS password to its boot name: `{safe, why}`. `safe` true: the masters say that the machine's unlock tunnel comes from its own place, or from an address allowed once. Else `why` says it in a sentence, and nothing may be sent there. `?master=NAME`: the master the controller's VPN goes through, asked alone; without it all of them have to answer. It asks them live, which takes up to a minute. 404: no such machine; 409: the masters cannot be asked now |
 | `POST /api/unlock/key` | `{public}`: the controller's own SSH key (`ssh-ed25519 …`) for the boot systems, which let it run `unlock` only; `{job}` writes it there at once. `{public: null}` takes it away |
 | `POST /api/hosts/{name}/quiet` | `{key}`: the warning a problem's *Mute* leaves out on this machine from now on, as the page's *Mute*: written into its setting `quiet`, gone from the pages at once, kept as a note; the audit log names the controller. Gives `{quiet: [...]}`, the machine's list. 400: not a warning that can be left out (what is broken never goes quiet); 404: no such machine |
@@ -1036,21 +1045,24 @@ account's id:
 |---|---|---|
 | Nextcloud | Sessions, app passwords, public links. What they shared stops for colleagues too | Files and shares are back; sync clients sign in again |
 | Forgejo | Login, sessions, API tokens, Git over HTTPS and SSH | The login, SSH keys and open sessions work again; API tokens are made anew |
-| Immich | Sessions, API keys. **Public links stay open** | They sign in again |
-| Paperless | Sessions, the API token. **Share links stay open** | They sign in again |
+| Immich | Sessions, API keys, public links | They sign in again; their links open as they were |
+| Paperless | Sessions, the API token, share links | They sign in again; their links open as they were |
 | Vaultwarden | Every login and device. Needs a plain `vault.admin_token` | They sign in again |
 | Control page, game page | Open logins | They sign in again |
+
+Whoever is taken out of the game page's group loses an open login there too, and keeps the one at
+the control page.
 
 Without a plain `vault.admin_token` (not set, or an `argon2` hash), the master password still logs
 in to Vaultwarden although the account is disabled. Disable the user on Vaultwarden's admin page.
 
 Accounts shows what is left under **App access**:
 
-- *waiting*: the app has not been told yet, because its machine or the app does not answer. The
-  control node tries again every five minutes.
+- *waiting*: the app has not been told yet, because its machine or the app does not answer, or its
+  script is not there: apply the machine. The control node tries again every five minutes.
   The accounts app itself stands there when it could not be asked who is disabled or deleted.
-- *still open*: public links, an app where a person has to end the access, or a user of an app
-  that another account signs in as too.
+- *still open*: an app where a person has to end the access, or a user of an app that another
+  account signs in as too. Also the share links of a user who was not active in Paperless before.
 - *check*: the account is active again, but nobody enabled it. A restored older copy of the
   accounts app looks like that. The apps stay closed until somebody presses **Enable**.
 
@@ -1063,7 +1075,9 @@ keep its access. Delete it in Accounts instead. After the restore of an app from
 otherwise.
 
 `kiwi-server accounts NETWORK access` looks now and prints what is left. Without a control node,
-run it again for an app that did not answer.
+an app that has not been told yet, or was last asked a day ago, is asked again by the next `status`
+or `apply` that reaches its machine, at most every five minutes. Kiwi Server asks for the status
+while it is open.
 
 ## Offboard a person
 
@@ -1712,7 +1726,7 @@ machine's page does it by hand. A machine whose Tang servers are all at home ope
 when one of the machines that run them is back.
 
 Under *Details*, a machine's page says who unlocked its disk at the last start, and when: the machine whose Tang server
-answered, its TPM, the person who sent the LUKS password over SSH, or its console. The notification that a machine is
+answered, its TPM ([Self-unlock](security-reference.md#self-unlock)), the person who sent the LUKS password over SSH, or its console. The notification that a machine is
 reachable again says the same. The audit log has a line for each start, with the address and the SSH key of a login. A login with a key that the network does not have on
 record is marked as such. Debian's and Armbian's boot system keeps its logins, and that Clevis opened the disk, in
 memory until the system has started, from the machine's next apply on; CoreOS and uCore have both in their journal.

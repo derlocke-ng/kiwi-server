@@ -20,8 +20,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have, serve_app  # noqa: E402
-from kiwiserver import backup, cli, clientagent, control as controlmod, machineagent, may, store as storemod, ui, util  # noqa: E402
+from kiwiserver import backup, cli, clientagent, config, control as controlmod, machineagent, may, store as storemod, ui, util  # noqa: E402
 
+class _Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+NoRedirect = urllib.request.build_opener(_Stay)
 JOB = "20261222-101010-abcdef"          # a job's id, as Control.start makes it
 MADE_UP = {"jid": JOB, "rest:path": "Users", "mac": "aa-bb-cc-dd-ee-ff", "kind": "role"}
 
@@ -642,6 +648,35 @@ class WhoHasWhichRoleTest(WebBase):
 
     def login(self, name, groups):
         return "kiwi_session=" + self.c.login_person(name, "10.0.0.9", groups)
+
+    def test_a_space_around_what_a_job_is_asked_with_changes_no_role(self):
+        """Every action whose role depends on its `at`: " self" is "self" to the job, so it is to the gate too, in the API and /run."""
+        self.read()
+        self.c.set_person("pixel", "olga")
+        token = {"Authorization": "Bearer " + self.c._controller_token("pixel")}
+        name = next(iter(config.Fleet.load(self.c.fleet_path).hosts))
+        started, ways = [], [(a, at) for a, rule in may.JOBS.items() if isinstance(rule, dict) for at in rule if at not in ("", "*")]
+        ways += [("reboot", "self"), ("apply", "192.0.2.7")]            # (named by their "*")
+        self.assertGreaterEqual(len(ways), 4)
+
+        def run(fields):
+            req = urllib.request.Request(self.url + "/run", data=urllib.parse.urlencode(fields).encode(), headers=dict(token, Accept="application/json"))
+            try:
+                with NoRedirect.open(req, timeout=20) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code
+        with mock.patch.object(self.c, "start", lambda *a, **kw: started.append((a[0], kw["at"])) or JOB):
+            for action, at in ways:
+                refused = not may.allows("operator", may.job_needs(action, at))
+                for given in (at, " " + at, at + " ", "\t%s\n" % at, "\u00a0" + at):
+                    ask = dict({"action": action, "at": given}, **({"module": "web"} if action == "service" else {}))
+                    code = self.get("/api/jobs", token, "POST", dict(ask, hosts=[name]))[0]
+                    self.assertEqual(code, 403 if refused else 200, (action, given))
+                    self.assertEqual(run(dict(ask, host=name)), 403 if refused else 303, ("/run", action, given))
+        self.assertEqual({a for a in started if not may.allows("operator", may.job_needs(*a))}, set())
+        self.assertTrue(started)
 
     def test_an_accounts_groups_give_its_role(self):
         gone = people(dora=["admins"])

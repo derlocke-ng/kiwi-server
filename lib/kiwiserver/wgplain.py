@@ -277,11 +277,16 @@ def push(host, tgt, runner=subprocess.run):
     return b"put" in out
 
 
-def push_all(fleet, master, ssh=None):
-    """push() to the master and its standbys; one that is not reached gets it with its next update."""
+def push_all(fleet, master, ssh=None, off=""):
+    """push() to the master and its standbys: [the ones that are not reached]. Those get it with their next update. `off`: the machine that
+    leaves the VPN with it."""
+    silent = []
     for h in [master] + list(fleet.standbys(owner(master))):
         try:
             if push(h, remote.reach(h, ssh) if h is master else remote.reach(h)):
                 util.say("%s: its VPN server has the network's peers now" % h.name)
         except KiwiError as e:
-            util.warn("%s: its VPN server gets the new peers with its next update (not reached now: %s)" % (h.name, e))
+            silent.append(h.name)
+            util.warn("%s does not answer: it accepts the WireGuard key of %s until its next update, which takes it out" % (h.name, off) if off else
+                      "%s: its VPN server gets the new peers with its next update (not reached now: %s)" % (h.name, e))
+    return silent

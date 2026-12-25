@@ -128,6 +128,8 @@ class WordsTest(unittest.TestCase):
             self.assertLessEqual(len(x["title"]), ui.TEXT_LIMITS["title"], x)
             self.assertLessEqual(len(x["why"]), ui.TEXT_LIMITS["sub"], x)
         parts = ui.offboard_place(v)["parts"]
+        self.assertIn("Their public links close", json.dumps(parts))
+        self.assertNotIn("stay open", json.dumps(parts))
         self.assertEqual([p["title"] for p in parts], ["Access", "By hand", "Rotate"])
         self.assertIn("thinkpad", [r["title"] for r in parts[0]["rows"]])      # (2): a controller without a person, to judge
         rec = {"name": "carla", "steps": [{"key": "ca", "title": "CA certificate", "state": "begun", "job": "j1"},
@@ -216,6 +218,19 @@ class RenewTest(unittest.TestCase):
         with mock.patch.object(remote, "run", self.machine):
             luks.renew(self.h, "core@fig")
         self.assertEqual((luks.current_key(self.h), self.asked), ("by-hand", [("old-one", "by-hand")]))
+
+    def test_one_that_waits_stays_while_its_disk_is_not_found(self):
+        """The disk took it, the answer was lost, and the next run does not find the disk, or two: this is its only copy."""
+        for says in (b"none\n", b"several /dev/vda3 /dev/vdb3\n"):
+            for anew in (False, True):
+                self.put("renew", "on-the-disk")
+                with mock.patch.object(remote, "run", lambda *a, **kw: says), self.assertRaises(KiwiError):
+                    luks.renew(self.h, "core@fig", anew=anew)
+                self.assertTrue(self.has("renew"), (says, anew))
+        self.disk = {"on-the-disk"}
+        with mock.patch.object(remote, "run", self.machine):
+            luks.renew(self.h, "core@fig")
+        self.assertEqual((luks.current_key(self.h), self.has("renew")), ("on-the-disk", False))
 
 
 def stamp(ago=0):

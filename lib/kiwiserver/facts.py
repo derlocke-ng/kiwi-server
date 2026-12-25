@@ -9,7 +9,7 @@ what is wrong; the app shows that and decides nothing of its own.
 import json
 import re
 import time
-from . import atrest, bootopen, firmware, osimage, util
+from . import atrest, bootopen, firmware, osimage, selfunlock, util
 
 MARK = "--- kiwi-facts ---"
 
@@ -24,10 +24,11 @@ HUMAN = ("v=$(head -n1 /etc/kiwi-server/stack.env 2>/dev/null | sed -n 's/^# wri
          "if [ -x /usr/local/bin/kiwi-stack ]; then timeout 20 /usr/local/bin/kiwi-stack status 2>&1 || true; else echo 'no stack'; fi")
 
 # its disk: the one that holds /var/lib (not just the first LUKS device of the machine: a plain system disk beside
-# an encrypted data disk is plain), in LUKS with how many Clevis bindings (ram, none); its swap (ok, plain WHERE)
-DISK = atrest.HOLDS + r"""case $kiwi_disk in
+# an encrypted data disk is plain), in LUKS with how many Clevis bindings (ram, none; Self-unlock's own is not one: it goes
+# with the next start); its swap (ok, plain WHERE)
+DISK = atrest.HOLDS + selfunlock.BINDINGS + r"""case $kiwi_disk in
     ram|none) kv luks "$kiwi_disk" ;;
-    *) kiwi_bound=$(clevis luks list -d "$kiwi_disk" 2>/dev/null)
+    *) kiwi_bound=$(bindings "$kiwi_disk")
        kv luks "$(printf '%s' "$kiwi_bound" | grep -c .)"
        kv luks_tang "$(printf '%s\n' "$kiwi_bound" | grep -o '"url":"[^"]*"' | cut -d'"' -f4 | sort -u | tr '\n' ' ')" ;;
 esac
@@ -64,6 +65,11 @@ else
     # no agent (a network without a control node): asked over SSH by kiwi-server, which sums it with the
     # network's salt itself and keeps only the sum (place_from_raw)
     [ -n "$gm" ] && kv gwmac "$gm"
+fi
+# a site's gateway that hears an IPv6 router beside itself (docs/design/ipv6.md, "Until it is built"): a default route learnt
+# from a router advertisement. The gateway carries IPv4 only: what has no VPN there sends its IPv6 by that router
+if systemctl is-active -q kn-gateway.service 2>/dev/null && [ -n "$(ip -6 route show default table main proto ra 2>/dev/null)" ]; then
+    kv ipv6_beside yes
 fi
 uuid=$(cat /sys/class/dmi/id/product_uuid 2>/dev/null | tr -d ' \n' | grep -viE '^[0-]*$|^[f-]*$')
 if [ -r /etc/kiwi-server/agent/salt ] && [ -n "$uuid" ]; then
@@ -129,7 +135,7 @@ kv failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '!/\[syste
 # bootupd holds the bootloader back when Secure Boot's db lacks Microsoft's 2023 UEFI CA (23 Nov 2026)
 kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null && journalctl -b -u bootloader-update.service -o cat 2>/dev/null | grep -q 'UEFI CA 2023' && echo missing)"
 """ + firmware.PROBE + osimage.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
-""" + DISK + bootopen.PROBE + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
+""" + DISK + selfunlock.PROBE + bootopen.PROBE + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
 kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/p' /etc/fstab 2>/dev/null | grep -v '^#' | grep -vc '^/dev/mapper/kiwi-data')"
 # its machine agent could not bind its disk to the Tang servers its pieces name (machineagent: rings)
 # its disks, as data (docs/design/disks.md): each whole disk with what is on it, and the name of it that does not change
@@ -803,6 +809,8 @@ def parse(data, local_now=None):
         out["firmware"] = firmware_found
         # what restarts it after an install: its window (and only while its rings answer), its key, or nothing
         out["firmware_restart"] = raw.get("firmware_restart", "")[:20]
+    if raw.get("ipv6_beside") == "yes":     # a site's gateway: the site's router advertises IPv6
+        out["ipv6_beside"] = True
     if _int(raw.get("plaindata")):
         out["plain_data_disks"] = _int(raw["plaindata"])
     if raw.get("luks"):
@@ -815,6 +823,7 @@ def parse(data, local_now=None):
     if tang_opened and remote_now:      # by this computer's clock
         out["tang_opened"] = [{"ring": n, "at": int(local_now if local_now is not None else time.time()) - (remote_now - t)}
                               for n, t in tang_opened]
+    out.update(selfunlock.said(raw, remote_now, int(local_now if local_now is not None else time.time())))
     if "luks_tang" in raw:              # the Tang servers it is bound to, as its boot system asks them (Control.bind_tick)
         out["tang_urls"] = raw["luks_tang"].split()[:20]
     if raw.get("blockdevs"):            # (not "disks": that is its filesystems and how full they are)
@@ -867,6 +876,7 @@ HINTS = {
     "restart-held-master": "One of two masters stays up. It reboots in its next window, also without the other one once that is away for two days.",
     "os-held": "Apps that ran before the update did not run in the new OS image: its runbook went back by itself (its Log says which). "
                "It takes OS updates again on that day.",
+    "self-unlock-stuck": "It tries again every minute. Off removes the key slot; the machine's log says why it stays.",
     "reboot-waits": "Its maintenance window did not reboot it. Reboot it when it suits; its Details say what held it.",
     "image-waits": "It starts from the same OS image every time. Make its install media again and start it from them.",
     "image-failed": "It went back to its OS image from before. Update tries the newer one again.",
@@ -900,6 +910,7 @@ HINTS = {
     "swap-plain": "Put its swap on the encrypted disk, use zram, or turn swap off; or mute this warning.",
     "erased": "Its disks have no LUKS keys any more. It is still in the network: Remove takes it out.",
     "erase-sent": "It was told to erase its disks, and did not confirm it.",
+    "erase-part": "Its disks are erased. Its server snapshots at the provider can still hold them as they were.",
     "rings-bind": "Apply it: the control node binds its disk with its LUKS password. Until then it opens with the Tang "
                   "servers it is bound to now.",
 }
@@ -965,6 +976,7 @@ ACTIONS = {
     "elsewhere": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
     "erased": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "erase-sent": [{"label": "Remove…", "do": "machine:remove:{host}"}],
+    "erase-part": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],
@@ -1036,6 +1048,7 @@ WORDS = {
     "restart-held-backup": ("Reboot postponed", ""),
     "restart-held-master": ("Reboot postponed", ""),
     "os-held": ("OS update failed", ""),
+    "self-unlock-stuck": ("Self-unlock still on", "Its TPM still unlocks the disk"),
     "reboot-waits": ("Reboot overdue", ""),
     "image-waits": ("Update overdue", ""),
     "image-failed": ("OS update failed", ""),
@@ -1056,8 +1069,13 @@ WORDS = {
     "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
     "erased": ("Erased", "Remove it to finish"),        # (wipe.shown: an erase that was cut off)
     "erase-sent": ("Erase not confirmed", "Erase it again"),
+    "erase-part": ("Erase not finished", "Erase it again"),
     "rebuilt": ("Being installed", ""),             # (lifecycle.story's own words)
 }
+
+
+IPV6_BESIDE = ("Devices without the VPN send IPv6 by the site's router, not through the gateway: switch off IPv6 router "
+               "advertisement on that router.")
 
 
 def update_waits(f):
@@ -1265,6 +1283,11 @@ def assess(f, quiet=(), now=None):
     elif held and f.get("reboot"):      # never silent: who held its window's restart back, while the update still waits
         problems.append(warn("its reboot in the maintenance window was held back until the window's end by %s: the update "
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
+    self_on = f.get("self_unlock") or {}
+    if self_on.get("stuck"):
+        problems.append(bad("Self-unlock is still on: its TPM's key slot was not removed", "self-unlock-stuck"))
+    elif self_on:
+        notes.append(Note("Self-unlock until %s" % util.at(self_on["until"]), "Self-unlock", "Until %s" % util.at(self_on["until"]), selfunlock.INFO))
     if f.get("os_held"):
         problems.append(warn("an OS update failed: the image before it runs again, and OS updates wait until %s"
                              % util.at(f["os_held"] + 7 * 86400, "%d %b"), "os-held",
@@ -1293,6 +1316,9 @@ def assess(f, quiet=(), now=None):
     if f.get("vip"):
         notes.append(Note("%s the virtual IP %s" % ("holds" if f["vip"]["holds"] else "waits for", f["vip"]["address"]),
                           "Virtual IP", "%s %s" % ("Holds" if f["vip"]["holds"] else "Waits for", f["vip"]["address"])))
+    if f.get("ipv6_beside"):        # (a note: the site's router is a person's to set, and some have no switch for it)
+        notes.append(Note("IPv6 bypasses the VPN at its site: the site's router advertises IPv6, and devices without the VPN use it",
+                          "IPv6 bypasses VPN", "The site's router advertises IPv6", IPV6_BESIDE))
     if f.get("near"):               # the machines at its site: reached directly, or through a master while the LAN does not carry it
         direct = sorted(n for n, way in f["near"].items() if way == "direct")
         through = sorted(n for n, way in f["near"].items() if way != "direct")

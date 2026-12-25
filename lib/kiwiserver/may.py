@@ -73,7 +73,8 @@ JOBS = {
     # an apply goes to the machine as the network's data names it; to an address the asker names instead: settings
     "apply": {"": "jobs", "*": "settings"},
     "backup": "jobs", "save": "jobs",                                   # back up now: the network's data, a machine
-    "unlock": "jobs", "wake": "jobs", "reboot": {"": "jobs", "*": "settings"}, "poweroff": "jobs", "vps-restart": "jobs", "vps-snapshot": "jobs",
+    # a reboot: with Self-unlock (`self`) or anything else named, settings; without "Unlock it too" it is the safer act, as before
+    "unlock": "jobs", "wake": "jobs", "reboot": {"": "jobs", "no-unlock": "jobs", "*": "settings"}, "poweroff": "jobs", "vps-restart": "jobs", "vps-snapshot": "jobs",
     "mtu": "jobs",
     # a container restarted, stopped, started, its log; back to the image before an update, or that note let go
     "service": {"": "jobs", "go-back": "updates", "forget": "updates"},
@@ -192,6 +193,8 @@ ROUTES.update(_routes(
     "POST:/api/act POST:/api/watch DELETE:/api/watch"))
 ROUTES.update(_routes(
     "jobs", "POST:/refresh POST:/api/check POST:/ack POST:/api/v1/ack POST:/hosts/{name}/again",
+    # Unlock all: what Unlock disk is for each of them (the job's own rule, JOBS["unlock"]; the outside review, 6.2)
+    "POST:/unlock/all",
     # a job's log: what a machine printed (kept in memory only for that reason). Its state and summary: read
     "GET:/api/jobs/{jid}/log"))
 ROUTES.update(_routes("updates", "POST:/hosts/{name}/now"))
@@ -214,7 +217,7 @@ ROUTES.update(_routes(
     "POST:/api/machines/{name}/keep-ready POST:/hosts/{name}/netboot POST:/hosts/{name}/netboot/cancel",
     "POST:/api/hosts/{name}/netboot DELETE:/api/hosts/{name}/netboot POST:/api/machines/{name}/netboot",
     "DELETE:/api/machines/{name}/netboot POST:/hosts/{name}/media/{what} POST:/api/machines/{name}/media",
-    "POST:/api/desktops/{name}/media POST:/unlock/pause POST:/unlock/at-boot POST:/unlock/all",
+    "POST:/api/desktops/{name}/media POST:/unlock/pause POST:/unlock/at-boot",
     # devices and desktops (a new one's VPN configuration or enrolment code is shown once to who made it)
     "GET:/add POST:/add/{what} GET:/api/add POST:/api/add POST:/devices/{what} GET:/devices/{name}/group",
     "POST:/api/devices PUT:/api/devices/{name} DELETE:/api/devices/{name} DELETE:/api/desktops/{name}",

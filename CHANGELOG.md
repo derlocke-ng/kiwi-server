@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.434.0 — Start an app on its warm standby; a reported disk becomes a data disk
+
+- **Start an app on its warm standby while its machine is dead:** *Start on NAME*, or `kiwi-server switchover NETWORK APP --gone`, with the replica that is there. It says first how old it is and what is lost. The machine that comes back does not start the app again and becomes the warm standby. **An app with a warm standby waits after a reboot** until its standby or the control node says that it runs nowhere else, normally less than a minute. *Start anyway…* starts it when neither can be asked. **The same switchover given twice at once** is done once. The second one could start the app on the old machine again. **An older copy of the network cannot undo a switchover:** its apply is refused on both machines and says which app runs where, since when. **A switchover that was cut off** begins again from its stop as soon as the machine it leaves answers. **A replica's age counts from when its copying began.** It counted from the end, which made it look newer than it was. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- **Data disks:** *Use for data…* makes a disk a machine reported its data disk: an empty one gets a filesystem, one with data is kept as it is or erased after you typed its name. A data disk of a machine that opens with Tang servers is bound to them, with the machine's LUKS password as the second way in; `unlock --data` opens it while they are away. A machine installed anew keeps its data disk. **Security:** no data disk key is in a role script, and a machine whose system disk is not encrypted keeps none. **Fixed:** a Debian 12 machine showed no disks; a data disk stays set up when a change does not apply on its machine. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- The Use for data windows say what happens in one short line; how the disk opens is behind an ⓘ. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
 ## 2.433.0 — The offsite host alone brings a network back; a spare control node proven
 
 - **Offsite copy and network backups (kiwi-modules 0.235.0, kiwi-stack 0.9.96):** the copy to the offsite host runs within a nightly window, stops before the offsite host is full and says how it ended; the LAN cache serves images and packages to its site.

@@ -262,7 +262,7 @@ applied there and the log shows here (on by default).
 The menu holds what is about a network as a whole and about Kiwi Server:
 *Open fleet file…*, *Start a new network…*, *Join as controller…*,
 *Restore network…*, *Recent*, *Sync now*, *Preferences*, *Help*,
-*About Kiwi Server* and, by itself at the end, *Delete network…*
+*About Kiwi Server* and, in a section of its own at the end, *Delete network…*
 ([Delete a network](machines-reference.md#delete-a-network)).
 
 ## How it talks to the machines

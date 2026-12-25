@@ -29,7 +29,7 @@ V="virsh -c qemu:///system"
 ALL="sorbet plum pear"
 declare -A IP=([build]=10.84.0.9 [sorbet]=203.0.113.10 [plum]=10.84.0.20 [pear]=10.84.0.21)
 declare -A MAC=([build]=52:54:00:84:00:09 [sorbet]=52:54:00:84:00:10 [plum]=52:54:00:84:00:20 [pear]=52:54:00:84:00:21)
-[ "${LAB:-}" != two ] || IP[plum]=203.0.113.11
+[ "${LAB:-}" != two ] || { IP[plum]=203.0.113.11; for n in build sorbet plum pear; do MAC[$n]=${MAC[$n]/84:00/84:01}; done; }
 LOGS=${LOGS:-$HOME/kiwi-dev/$N/logs}; mkdir -p "$LOGS"
 fails=0
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
@@ -66,6 +66,8 @@ while True:
         s.send(d) if x is t else f.write(d)' $1 >/dev/null 2>&1 </dev/null &"; }
 asks_for_it() { vh "grep -aq 'unlock disk' $D/$1.console"; }
 type_at() { vh "{ tr -d '\n' < $2; printf '\r'; } | timeout 10 sh -c 'cat > $D/$1.type'"; }     # NAME FILE-THERE: typed on its console
+typed() {       # NAME: it asks for its LUKS password, which is typed (again when the first one came too early for its boot system)
+    wait_for 120 asks_for_it $1; sleep 10; type_at $1 $R/keys/$1.password; wait_for 120 runs $1 || { type_at $1 $R/keys/$1.password; wait_for 200 runs $1; }; }
 runs() { on "$1" 'findmnt -no SOURCE /' 2>/dev/null | grep -q /dev/mapper; }
 is_off() { [ "$(vh "$V domstate $N-$1" | head -1)" = "shut off" ]; }
 
@@ -197,7 +199,8 @@ two_masters() {
     : > "$LOGS/two.log"
     step "sorbet is set up" next $F sorbet --set-up --yes
     k device add $F pear </dev/null >> "$LOGS/two.log" 2>&1
-    step "plum is set up as its standby master" next $F plum --set-up --yes
+    # (with its address: without it the step goes to the master in use, 25 Dec 2026)
+    step "plum is set up as its standby master" next $F plum --set-up --yes --address ${IP[plum]}
     step "plum is a second master in use" masters $F plum --in-use --yes
     step "plum is applied" apply $F plum; step "sorbet is applied" apply $F sorbet
     step "every machine has a place on both" masters $F plum --places
@@ -209,17 +212,19 @@ peers_of_pear() {       # MASTER: how many WireGuard peers pear has there now, a
     local key n=0 f=0 have; have=$(in_vpn $1)
     for key in $KEYS; do n=$((n + $(grep -cF -- "$key" <<< "$have")))
         f=$((f + $(on $1 "grep -rlsF -- '$key' /etc /home /var/lib/kiwi-server /opt 2>/dev/null | wc -l"))); done; echo "$n in use, $f in files"; }
+both_run() { local m; for m in sorbet plum; do wait_for 300 on $m 'podman exec km-vpn-server wg show all allowed-ips | grep -q /'; check $? "the VPN server of $m runs"; done
+    wait_for 120 on pear 'wg show all latest-handshakes | awk "\$3 > 0" | grep -c . | grep -q 2'; check $? "pear is connected to both"; }
 t_peers() {
-    local log=$LOGS/peers.log m; say "peers: pear is erased and removed; both masters answer"
+    local log=$LOGS/peers.log m; say "peers: pear is erased and removed; both masters answer"; both_run
     KEYS=$(pears_keys); say "    pear has $(wc -w <<< "$KEYS") WireGuard key(s)"
     for m in sorbet plum; do say "    before, on $m: $(peers_of_pear $m)"; done
     question; erase_pear > "$log" 2>&1 </dev/null; is 0 $? "Remove and erase ends well"; sed 's/^/      /' "$log"; all_off pear
     for m in sorbet plum; do is "0 in use, 0 in files" "$(peers_of_pear $m)" "after, on $m"; done; is "sorbet plum" "$(machines_left)" "pear is out of the network"; }
 t_peersoff() {
-    local log=$LOGS/peersoff.log m; say "peersoff: the same while plum, the second master, is off"
+    local log=$LOGS/peersoff.log m; say "peersoff: the same while plum, the second master, is off"; both_run
     KEYS=$(pears_keys); question; off plum; erase_pear > "$log" 2>&1 </dev/null; say "    ends with $?"; sed 's/^/      /' "$log"
     is "0 in use, 0 in files" "$(peers_of_pear sorbet)" "after, on sorbet"
-    start plum; wait_for 400 runs plum || { type_at plum $R/keys/plum.password; wait_for 200 runs plum; }; check $? "plum runs again"; sleep 30
+    start plum; typed plum; check $? "plum runs again"; sleep 30
     say "    on plum, before its next apply: $(peers_of_pear plum)"
     k apply $F plum > "$log.2" 2>&1 </dev/null; check $? "plum is applied"; is "0 in use, 0 in files" "$(peers_of_pear plum)" "after, on plum"; }
 
@@ -341,7 +346,7 @@ t_cuts() {
     on sorbet "wg show all allowed-ips 2>/dev/null; podman exec km-vpn-server wg show all allowed-ips 2>/dev/null; grep -rl pear /etc/kiwi-server /home/*/.ssh /etc/ssh 2>/dev/null; true" > "$LOGS/master-holds.txt" 2>&1; sed 's/^/      /' "$LOGS/master-holds.txt" | head -n 20
     # the control node: before its keys go
     hold plum before; cut_at plum "$log.3" --name home --no-backup; closed sorbet; still plum
-    start plum; wait_for 120 asks_for_it plum; sleep 3; type_at plum $R/keys/plum.password; wait_for 200 runs plum; check $? "plum runs again, its LUKS password typed: its Tang server is gone"
+    start plum; typed plum; check $? "plum runs again, its LUKS password typed: its Tang server is gone"
     gone --name home --no-backup > "$log.4" 2>&1 </dev/null; is 0 $? "the same command ends it"; tail -n 4 "$log.4" | sed 's/^/      /'
     all_off $ALL; closed $ALL; }
 
@@ -455,7 +460,7 @@ down) down ;;
 code) code ;;
 on) shift; on "$@" ;;
 kiwi) shift; k "$@" ;;
-start|off|network|two_masters|first_push|keys|still|closed|opens|freeze|fresh) "$@" ;;
+start|off|network|two_masters|copy_passwords|first_push|keys|still|closed|opens|freeze|fresh) "$@" ;;
 *) echo "all | up | trial [NAME...] | down | code | on NAME COMMAND | kiwi ARGS" >&2; exit 2 ;;
 esac
 say "$fails failed"; [ $fails = 0 ]; exit

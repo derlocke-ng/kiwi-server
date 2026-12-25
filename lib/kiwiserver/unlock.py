@@ -1625,7 +1625,8 @@ while read -r at way key <&3; do
             if ! same "$d/kf" "$kf"; then
                 [ -s "$kf" ] && cp "$kf" "$d/kf.old"
                 install -d -m 0700 /etc/kiwi-server/disks
-                (umask 077; cat "$d/kf" > "$kf.new" && sync "$kf.new" && mv "$kf.new" "$kf") || { echo "data $at failed its key file was not written"; continue; }
+                # (in its place for good before a slot goes: after a power cut the file could be the old one again, and open nothing)
+                (umask 077; cat "$d/kf" > "$kf.new" && sync "$kf.new" && mv "$kf.new" "$kf" && sync /etc/kiwi-server/disks) || { echo "data $at failed its key file was not written"; continue; }
                 # the key the file held before goes from the disk: never the one that is in the file now
                 if [ -s "$d/kf.old" ] && ! same "$d/kf.old" "$d/kf" && opens "$d/kf.old"; then cryptsetup luksRemoveKey --batch-mode "$dev" "$d/kf.old" || true; fi
                 echo "data $at key changed"

@@ -361,8 +361,13 @@ class TestTheKeySlots(OnTheMachine):
         self.put(a={"slots": ["key-from-the-old-seed", PW]})
         kf = self.key_file(self.p("data"), "key-from-the-old-seed")
         self.table((self.p("data"), "uuid-a", "file"))
+        write(os.path.join(self.t, "bin", "sync"), "#!/bin/sh\necho \"sync $*\" >> %s.log\nexec %s \"$@\"\n" % (self.state, shutil.which("sync")))
+        os.chmod(os.path.join(self.t, "bin", "sync"), 0o755)
         said = self.run_slots([(self.p("data"), "file", util.b64("key-from-the-new-seed"))], tree=None)
         self.assertEqual(said[self.p("data")], ["key changed", "file"])
+        # the new name of the file is on the disk for good before the old key's slot goes (a power cut between the two)
+        did = ["slot removed" if "luksRemoveKey" in c else "synced" for c in self.calls() if "luksRemoveKey" in c or c == "sync " + os.path.dirname(kf)]
+        self.assertEqual(did[:2], ["synced", "slot removed"])
         self.assertEqual(util.read_text(kf), "key-from-the-new-seed")
         self.assertEqual(oct(os.stat(kf).st_mode & 0o777), "0o600")
         self.assertTrue(self.opens("a", "key-from-the-new-seed") and not self.opens("a", "key-from-the-old-seed"))

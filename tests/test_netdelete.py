@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -69,9 +70,10 @@ class TestDeleteNetwork(Base):
         cli.config.Fleet.load(path).seed()              # (made at the first use: its line would stand beside the JSON)
         return path
 
-    def cli(self, *args):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", io.StringIO("")):
+    def cli(self, *args, stdin="", tty=False):
+        out, err, given = io.StringIO(), io.StringIO(), io.StringIO(stdin)
+        given.isatty = lambda: tty
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", given):
             try:
                 rc = cli.main(["delete-network"] + list(args))
             except SystemExit as e:
@@ -82,7 +84,8 @@ class TestDeleteNetwork(Base):
         path = self.net()
         for words, said in ((["--name", "orchard"], "--no-backup"), (["--no-backup"], "not confirmed"), (["--no-backup", "--yes"], "not confirmed"),
                             (["--no-backup", "--name", "kiwi"], "not confirmed"),
-                            (["--backup", self.net_dir, "--name", "orchard"], "own folder"), (["--backup", "/nowhere", "--name", "orchard"], "no folder")):
+                            (["--backup", self.net_dir, "--skip-key", "--name", "orchard"], "own folder"),
+                            (["--backup", "/nowhere", "--skip-key", "--name", "orchard"], "no folder")):
             rc, out = self.cli(path, *words)
             self.assertEqual(rc, 1, out)
             self.assertIn(said, out)
@@ -90,7 +93,7 @@ class TestDeleteNetwork(Base):
 
     def test_all_of_them_after_the_backup_is_kept(self):
         path = self.net()
-        rc, out = self.cli(path, "--backup", self.keep, "--name", "orchard")
+        rc, out = self.cli(path, "--backup", self.keep, "--skip-key", "--name", "orchard")
         self.assertEqual(rc, 0, out)
         self.assertEqual(sorted(self.gone), ["fig", "plum", "quince"])
         self.assertEqual(len(os.listdir(self.keep)), 1)
@@ -98,10 +101,192 @@ class TestDeleteNetwork(Base):
         self.assertIn("the network orchard is deleted", out)
         self.assertTrue(os.path.isfile(path))               # the folder is the person's
 
+    # ---- the recovery key opens the network backup before the first machine goes (the owner, 25 Dec 2026) ----
+    KEY = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+
+    def keyed(self, right=True, opens=True):
+        """The store's comparison and the opening of the file, as stand-ins: [(path, key)] that it was opened with. `opens`: True, False
+        (not its recovery key) or what opening it raises."""
+        tried = []
+
+        def opened(path, key):
+            tried.append((path, key))
+            if opens is False:
+                raise netdelete._not_the_key()          # (as open_kept says it)
+            if opens is not True:
+                raise opens
+        for name, new in (("is_the_key", lambda f, k: right and k == self.KEY), ("open_kept", opened)):
+            p = mock.patch.object(netdelete, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+        return tried
+
+    def nowhere(self, path, key):
+        """The key is in no file of the network's folder or of the backup's, its state and secret store included."""
+        for top in (os.path.dirname(path), self.keep):
+            for d, _s, files in os.walk(top):
+                for x in files:
+                    with open(os.path.join(d, x), "rb") as fh:
+                        self.assertNotIn(key.encode(), fh.read(), x)
+
+    def test_the_right_key_opens_the_backup_before_the_first_machine(self):
+        path, tried = self.net(), self.keyed()
+        order = []
+        with mock.patch.object(wipe, "erase", lambda h, *a, **k: order.append(h.name) or {"gone": ["1111-22"], "left": [], "unsure": []}):
+            rc, out = self.cli(path, "--backup", self.keep, "--key-stdin", "--name", "orchard", stdin=self.KEY.lower() + "\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sorted(order), ["fig", "plum", "quince"])
+        kept = os.path.join(os.path.realpath(self.keep), os.listdir(self.keep)[0])
+        self.assertEqual(tried, [(kept, self.KEY)])                 # (once, the file as written, the key as pasted in one piece)
+        self.assertIn("It was checked with the recovery key", out)
+        self.assertEqual(out.splitlines()[-1], ":: the network backup is in %s: checked with the recovery key" % kept)       # (the last line too)
+        self.assertNotIn("not checked", out)
+        self.assertNotIn(self.KEY, out.upper())
+        self.assertTrue(cli.fleet_state(cli.config.Fleet.load(path))["delete"]["opened"])
+        self.nowhere(path, self.KEY)
+
+    def test_the_key_is_read_before_anything_runs_that_could_read_stdin(self):
+        """The lab, 25 Dec 2026: ssh of the sync and of the look took the key from stdin before it was read, and the run said there was none.
+        The outside review the same day: loading the network starts ssh-keygen, git and systemd-run, before the sync."""
+        path, tried = self.net(), self.keyed()
+        load = cli.load
+
+        def eats(*a, **k):
+            sys.stdin.read()            # (as a child process that inherits stdin does)
+            return load(*a, **k)
+        with mock.patch.object(cli, "load", eats):
+            rc, out = self.cli(path, "--backup", self.keep, "--key-stdin", "--name", "orchard", stdin=self.KEY + "\n")
+        self.assertEqual((rc, len(tried)), (0, 1), out)
+
+    def test_with_a_wrong_key_nothing_is_started_or_contacted(self):
+        """The outside review, 25 Dec 2026: a wrong key was found after the network was loaded, a newer copy sent to the control node
+        and every machine asked. Now nothing of that has happened: no child process, no sync, no machine, no file, no store sealed."""
+        path, pushed, asked, sealed = self.net(), mock.Mock(), [], []
+        self.joined(["fig", "plum", "quince"], pulled=lambda d, n: None, pushed=pushed)
+        self.keyed(right=False)
+        with mock.patch.object(cli, "load", side_effect=AssertionError("loaded")) as loaded, \
+                mock.patch.object(wipe, "ask", lambda *a, **k: asked.append(a)), \
+                mock.patch.object(netdelete, "_sealed", lambda f: sealed.append(f) or "key"):
+            rc, out = self.cli(path, "--backup", self.keep, "--key-stdin", "--name", "orchard", stdin="AGE-SECRET-KEY-1OTHER\n")
+        self.assertEqual((rc, loaded.call_count, pushed.call_count, asked, sealed, os.listdir(self.keep)), (1, 0, 0, [], [], []), out)
+        self.assertIn("that is not this network's recovery key: nothing was erased", out)
+
+    def test_a_dry_run_asks_for_no_key(self):
+        path = self.net()
+        self.keyed()
+        rc, out = self.cli(path, "--backup", self.keep, "--dry-run")
+        self.assertEqual((rc, self.gone), (0, []), out)
+
+    def test_a_wrong_key_erases_nothing(self):
+        path = self.net()
+        tried = self.keyed(right=False)
+        rc, out = self.cli(path, "--backup", self.keep, "--key-stdin", "--name", "orchard", stdin="AGE-SECRET-KEY-1OTHER\n")
+        self.assertEqual((rc, self.gone, tried, os.listdir(self.keep)), (1, [], [], []), out)       # (before the file is even written)
+        self.assertIn("that is not this network's recovery key: nothing was erased. Give it again, or --skip-key", out)
+        self.assertNotIn("delete", cli.fleet_state(cli.config.Fleet.load(path)))
+        self.assertNotIn("OTHER", out)
+
+    def test_a_file_the_key_does_not_open_is_not_left_as_a_backup(self):
+        """The outside review, 25 Dec 2026: a network backup written and then not opened stayed in the folder, as if it were one. It is
+        removed, as anything else this run wrote and could not check; stopped (Ctrl+C, Stop in Kiwi Server) the same."""
+        path = self.net()
+        for opens, said in ((False, "not this network's recovery key: nothing was erased"), (KeyboardInterrupt, ""),
+                            (util.KiwiError("the network backup does not open"), "does not open")):
+            with self.subTest(opens=opens):
+                tried = self.keyed(opens=opens)
+                rc, out = self.cli(path, "--backup", self.keep, "--key-stdin", "--name", "orchard", stdin=self.KEY + "\n")
+                self.assertEqual((rc, self.gone, len(tried), os.listdir(self.keep)), (130 if opens is KeyboardInterrupt else 1, [], 1, []), out)
+                self.assertIn(said, out)
+                self.assertNotIn("delete", cli.fleet_state(cli.config.Fleet.load(path)))
+                self.nowhere(path, self.KEY)
+
+    def test_skipped_it_goes_on_and_says_so(self):
+        path = self.net()
+        tried = self.keyed()
+        rc, out = self.cli(path, "--backup", self.keep, "--skip-key", "--name", "orchard")
+        self.assertEqual((rc, sorted(self.gone), tried), (0, ["fig", "plum", "quince"], []), out)
+        self.assertIn("It was not checked with the recovery key: this computer does not have it", out)
+        self.assertTrue(out.splitlines()[-1].endswith(": not checked with the recovery key: this computer does not have it"), out)
+        self.assertFalse(cli.fleet_state(cli.config.Fleet.load(path))["delete"]["opened"])
+
+    def test_without_a_terminal_a_script_says_which(self):
+        path = self.net()
+        self.keyed()
+        for words, said in (([], "--key-stdin gives it on stdin, --skip-key leaves that out"), (["--key-stdin"], "no recovery key on stdin"),
+                            (["--key-stdin", "--skip-key"], "either --key-stdin or --skip-key")):
+            with self.subTest(words):
+                rc, out = self.cli(path, "--backup", self.keep, "--name", "orchard", *words)
+                self.assertEqual((rc, self.gone, os.listdir(self.keep)), (1, [], []), out)
+                self.assertIn(said, out)
+        rc, out = self.cli(path, "--no-backup", "--skip-key", "--name", "orchard")
+        self.assertEqual((rc, self.gone), (1, []), out)
+        self.assertIn("go with --backup", out)
+
+    def test_at_a_terminal_it_is_asked_first_and_again_until_it_is_right_or_enter_alone(self):
+        """Asked before anything starts, again after a wrong one; only Enter alone leaves it out. Spaces (pasted by mistake, unseen
+        without echo) are no key: the outside review, 25 Dec 2026, saw them taken as Enter."""
+        for answers, opened in ((["AGE-SECRET-KEY-1OTHER", " \t ", self.KEY], True), (["   ", ""], False)):
+            with self.subTest(opened=opened):
+                self.gone, path = [], self.net()
+                for n in os.listdir(self.keep):
+                    os.unlink(os.path.join(self.keep, n))
+                tried, given, events, load = self.keyed(), list(answers), [], cli.load
+                with mock.patch.object(netdelete.getpass, "getpass", lambda prompt: events.append(prompt) or given.pop(0)), \
+                        mock.patch.object(cli, "load", lambda *a, **k: events.append("load") or load(*a, **k)):
+                    rc, out = self.cli(path, "--backup", self.keep, "--name", "orchard", tty=True)
+                self.assertEqual((rc, sorted(self.gone)), (0, ["fig", "plum", "quince"]), out)
+                prompts = [e for e in events if e != "load"]
+                self.assertEqual(events[:len(answers)], prompts)            # (every question before the network is even loaded)
+                self.assertEqual(len(prompts), len(answers))
+                self.assertIn("Enter alone skips", prompts[0])
+                self.assertIn("that is not this network's recovery key. Type it again, or press Enter alone to go on without it", out)
+                self.assertEqual([k for _p, k in tried], [self.KEY] if opened else [])
+                self.assertIn("It was checked with the recovery key" if opened else "It was not checked with the recovery key", out)
+                self.assertNotIn(self.KEY, out)
+
+    def test_at_a_terminal_the_end_of_input_erases_nothing(self):
+        path = self.net()
+        self.keyed()
+        for stop, code, said in ((EOFError, 1, "no recovery key given: nothing was erased"), (KeyboardInterrupt, 130, "")):
+            with self.subTest(stop=stop), mock.patch.object(netdelete.getpass, "getpass", side_effect=stop):
+                rc, out = self.cli(path, "--backup", self.keep, "--name", "orchard", tty=True)
+                self.assertEqual((rc, self.gone, os.listdir(self.keep)), (code, [], []), out)
+                self.assertIn(said, out)
+                self.assertNotIn("Traceback", out)
+
+    def test_a_network_without_a_secret_store_is_refused_plainly(self):
+        """The outside review, 25 Dec 2026: the key was compared with a list of keys that is not there, and Python's error came out."""
+        path = self.net()           # (its secrets are files: no secret store, no recovery key)
+        for words, tty in ((["--key-stdin"], False), ([], True)):
+            with self.subTest(tty=tty), mock.patch.object(netdelete.getpass, "getpass", side_effect=AssertionError("asked")):
+                rc, out = self.cli(path, "--backup", self.keep, "--name", "orchard", *words, stdin=self.KEY + "\n", tty=tty)
+                self.assertEqual((rc, self.gone, os.listdir(self.keep)), (1, [], []), out)
+                self.assertIn("this network has no secret store", out)
+
+    def test_its_window_asks_for_the_key_and_says_whether_it_was_checked(self):
+        place = ui.delete_key_place({"name": "orchard"})
+        form = next(p for p in place["parts"] if p["kind"] == "form")
+        self.assertEqual([(f["name"], f["kind"]) for f in form["fields"]], [("recovery", "password")])
+        self.assertEqual((form["title"], form["desc"], form["submit"]["label"], form["submit"]["do"]),
+                         ("Check recovery key", "Proves it opens the network backup first", "Check", "delete-key:"))
+        self.assertIn("only way back", form["info"])
+        self.assertIn(("Skip", "delete-key-skip:"), [x for p in place["parts"] for x in p.get("links") or []])
+        self.assertIn("Without it, the network backup stays unchecked.", [p.get("text") for p in place["parts"]])
+        # (a wrong key: an error where it happened, as docs/design/look.md says them, not a grey note)
+        wrong = ui.delete_key_place({"name": "orchard"}, ui.DELETE_KEY_WRONG)["parts"][0]
+        self.assertEqual(wrong["kind"], "group")
+        self.assertEqual((wrong["rows"][0]["title"], wrong["rows"][0]["sub"], wrong["rows"][0]["icon"][1]),
+                         ("Wrong recovery key", "Not this network's key. Nothing was erased.", "bad"))
+        q = {"name": "orchard", "rows": [], "folder": "~/orchard", "rented": []}
+        for opened, info in ((True, ui.DELETE_OPENED), (False, ui.DELETE_KEPT)):
+            rows = {r["title"]: r for p in ui.delete_progress(q, {}, ended="done", kept="/k/orchard.tar", opened=opened)["parts"] for r in p.get("rows") or []}
+            self.assertEqual((rows["Network backup"]["sub"], rows["Network backup"]["info"]), ("/k/orchard.tar", info))
+            self.assertEqual(rows["Recovery key"]["sub"], "Checked: it opens the network backup" if opened else "Not checked")
+
     def test_a_backup_that_is_not_whole_erases_nothing(self):
         path = self.net()
         with mock.patch.object(backup, "shortfalls", lambda f, d: ["a file is missing"]):
-            self.assertEqual(self.cli(path, "--backup", self.keep, "--name", "orchard")[0], 1)
+            self.assertEqual(self.cli(path, "--backup", self.keep, "--skip-key", "--name", "orchard")[0], 1)
         self.assertEqual(self.gone, [])
 
     def test_a_silent_or_plain_machine_stops_it_before_the_first(self):
@@ -129,17 +314,17 @@ class TestDeleteNetwork(Base):
         rc, out = self.cli(path, "--name", "orchard")       # what stays is asked anew on every run
         self.assertEqual((rc, self.gone), (1, ["fig"]), out)
         self.assertIn("--no-backup", out)
-        rc, out = self.cli(path, "--name", "orchard", "--backup", self.keep)        # and done on that run
+        rc, out = self.cli(path, "--name", "orchard", "--backup", self.keep, "--skip-key")        # and done on that run
         self.assertEqual((rc, self.gone, len(os.listdir(self.keep))), (0, ["fig", "plum", "quince"], 1), out)
 
     def test_a_kept_file_that_went_away_counts_for_nothing(self):
         path = self.net()
         self.stuck = "plum"
-        self.assertEqual(self.cli(path, "--backup", self.keep, "--name", "orchard")[0], 1)
+        self.assertEqual(self.cli(path, "--backup", self.keep, "--skip-key", "--name", "orchard")[0], 1)
         for n in os.listdir(self.keep):
             os.unlink(os.path.join(self.keep, n))
         self.stuck = None
-        rc, out = self.cli(path, "--backup", self.keep, "--name", "orchard")
+        rc, out = self.cli(path, "--backup", self.keep, "--skip-key", "--name", "orchard")
         self.assertEqual((rc, len(os.listdir(self.keep))), (0, 1), out)
 
     def test_a_backup_that_reads_back_otherwise_erases_nothing(self):
@@ -151,11 +336,11 @@ class TestDeleteNetwork(Base):
                 fh.write(data[:-3])
             return p
         with mock.patch.object(backup, "store_local", broken):
-            rc, out = self.cli(path, "--backup", self.keep, "--name", "orchard")
+            rc, out = self.cli(path, "--backup", self.keep, "--skip-key", "--name", "orchard")
         self.assertEqual((rc, self.gone), (1, []))
         self.assertIn("does not hold what was written", out)
         with mock.patch.object(backup, "read_copy", side_effect=util.KiwiError("does not open")):
-            self.assertEqual((self.cli(path, "--backup", self.keep, "--name", "orchard")[0], self.gone), (1, []))
+            self.assertEqual((self.cli(path, "--backup", self.keep, "--skip-key", "--name", "orchard")[0], self.gone), (1, []))
 
     # ---- the network as it is now ----
     def joined(self, there, pulled=0, pushed=None):
@@ -324,7 +509,7 @@ class TestDeleteNetwork(Base):
         self.stuck, self.lost["plum"] = "fig", [{"what": "disk-mnt-films", "why": "x"}]
         self.assertEqual(self.cli(path, "--no-backup", "--name", "orchar")[0], 1)
         self.assertNotIn("delete", cli.fleet_state(cli.config.Fleet.load(path)))
-        self.assertEqual(self.cli(path, "--backup", self.keep, "--name", "orchard")[0], 1)
+        self.assertEqual(self.cli(path, "--backup", self.keep, "--skip-key", "--name", "orchard")[0], 1)
         rec = cli.fleet_state(cli.config.Fleet.load(path))["delete"]
         self.assertEqual(sorted(rec["shown"]), ["fig", "plum", "quince"])
         self.assertRegex(rec["shown"]["fig"]["seen"], "^[0-9a-f]{16}$")
@@ -724,6 +909,31 @@ class TestTheNetworkBackup(StoreBase):
         self.assertEqual(name, os.path.basename(self.f.path))
         self.assertIn(name, plain)
 
+    def test_the_recovery_key_opens_the_kept_file_and_nothing_of_it_reaches_a_disk(self):
+        path = netdelete.keep_backup(self.network(), self.keep)
+        run = tempfile.TemporaryDirectory()
+        self.addCleanup(run.cleanup)
+        typed = " ".join(self.recovery.lower()[i:i + 20] for i in range(0, len(self.recovery), 20))     # (pasted in pieces, small letters)
+        self.assertTrue(netdelete.is_the_key(self.f.path, netdelete._clean(typed)))
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": run.name}):
+            netdelete.open_kept(path, netdelete._clean(typed))
+        self.assertEqual(os.listdir(run.name), [])          # (what age read was staged there, and is gone)
+        for top in (self.keep, os.path.dirname(self.f.path)):
+            for d, _s, files in os.walk(top):
+                for x in files:
+                    with open(os.path.join(d, x), "rb") as fh:
+                        self.assertNotIn(self.recovery.encode(), fh.read(), x)
+
+    def test_another_key_does_not_open_it(self):
+        from kiwiserver import store
+        path = netdelete.keep_backup(self.network(), self.keep)
+        other = store.keygen(store.is_pq(self.recovery))[0]
+        for key in (other, "", "not a key"):
+            with self.subTest(key=key[:12]):
+                self.assertFalse(netdelete.is_the_key(self.f.path, key))
+                with self.assertRaises(netdelete.NotTheKey):
+                    netdelete.open_kept(path, key)
+
     def test_a_store_file_older_than_its_list_is_encrypted_anew(self):
         """secrets.age as it was saved last, for other keys than the list names now: the sync saw no change in the open store."""
         from kiwiserver import store
@@ -745,7 +955,7 @@ class TestTheNetworkBackup(StoreBase):
             netdelete.keep_backup(fleet, self.keep)
         util.write_text(copy_key, "a-key\n")
         pack = backup.pack
-        with mock.patch.object(backup, "pack", lambda n, files, when=None, key=None, without=(): pack(n, files, when, None, without)), \
+        with mock.patch.object(backup, "pack", lambda n, files, when=None, key=None, without=(), second=None: pack(n, files, when, None, without)), \
                 self.assertRaisesRegex(util.KiwiError, "not signed with this network's copy key"):
             netdelete.keep_backup(fleet, self.keep)
         self.assertTrue(netdelete.keep_backup(fleet, self.keep))
@@ -753,6 +963,82 @@ class TestTheNetworkBackup(StoreBase):
         util.write_text(st.recipients, listed.replace("# recovery", "# kept by someone"))
         with self.assertRaisesRegex(util.KiwiError, "names no recovery key"):
             netdelete.keep_backup(fleet, self.keep)
+
+    def test_a_key_of_the_other_kind_is_not_it_and_an_age_too_old_says_so(self):
+        """Classic against a hybrid store or the other way round: another key. An age that cannot read a hybrid key says that, and is
+        not taken for a wrong key."""
+        from kiwiserver import store
+        path = netdelete.keep_backup(self.network(), self.keep)
+        try:
+            other = store.keygen(not store.is_pq(self.recovery))[0]
+        except store.AgeTooOld:
+            other = None            # (this computer's age makes no hybrid key)
+        if other:
+            self.assertFalse(netdelete.is_the_key(self.f.path, other))
+            with self.assertRaises(netdelete.NotTheKey):
+                netdelete.open_kept(path, other)
+        with mock.patch.object(store, "public_of", side_effect=store.AgeTooOld("age too old")):
+            with self.assertRaises(store.AgeTooOld):
+                netdelete.is_the_key(self.f.path, self.recovery)
+            with self.assertRaises(store.AgeTooOld):
+                netdelete.open_kept(path, self.recovery)
+
+    def test_a_controller_key_is_not_the_recovery_key(self):
+        """A controller's own key is on the store's list and opens the store, but only the recovery key is the way back."""
+        from kiwiserver import store
+        own = store.keyring_get(store.Store.for_fleet(self.f.path).store_id()) or ""
+        self.assertTrue(store.is_identity(own))
+        path = netdelete.keep_backup(self.network(), self.keep)
+        self.assertFalse(netdelete.is_the_key(self.f.path, own))
+        with self.assertRaises(netdelete.NotTheKey):
+            netdelete.open_kept(path, own)
+
+    def test_a_file_the_recovery_key_does_not_open_is_removed(self):
+        """The recovery key is on the list, but the file it is checked with does not open with it (here: signed with another copy key):
+        it is not left in the folder as a network backup. The outside review, 25 Dec 2026."""
+        fleet = self.network()
+        util.write_text(fleet.resolve_path("secrets/" + __import__("kiwiserver.store").store.COPY_KEY), "ab" * 32 + "\n")
+        self.assertTrue(netdelete.is_the_key(self.f.path, self.recovery))
+        with self.assertRaisesRegex(util.KiwiError, "does not open with the recovery key"):
+            netdelete.keep_backup(fleet, self.keep, self.recovery)
+        self.assertEqual(os.listdir(self.keep), [])
+
+    STOPPED = """if True:
+        import os, signal, sys
+        sys.path.insert(0, sys.argv[1])
+        from kiwiserver import backup, cli, netdelete, store
+        netdelete._mount_of, netdelete._synced = (lambda p: ("ext4", "/dev/vda4")), (lambda d: "")
+        real = store.decrypt_file
+
+        def stopped(identity, path):            # (Stop in Kiwi Server: SIGTERM to the command, while age reads)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return real(identity, path)
+        key = sys.stdin.readline().strip()
+        if sys.argv[3] == "open":
+            data = open(netdelete.keep_backup(cli.config.Fleet.load(sys.argv[2]), sys.argv[4]), "rb").read()
+            store.decrypt_file = stopped
+            backup.open_copy(data, key)
+        else:
+            store.decrypt_file = stopped
+            netdelete.keep_backup(cli.config.Fleet.load(sys.argv[2]), sys.argv[4], key)
+        """
+
+    def test_stopped_while_it_is_opened_nothing_stays(self):
+        """SIGTERM (Stop in Kiwi Server, a shutdown) while age reads the network backup: what it was reading was staged in
+        XDG_RUNTIME_DIR and stayed there, and the file stayed in the folder (the outside review, 25 Dec 2026). SIGKILL cannot be
+        caught: the staged parts, encrypted, are in memory and go with the session."""
+        for how in ("open", "kept"):
+            with self.subTest(how):
+                for n in os.listdir(self.keep):
+                    os.unlink(os.path.join(self.keep, n))
+                before = set(os.listdir(self.run_dir))
+                r = subprocess.run([sys.executable, "-c", self.STOPPED, os.path.join(ROOT, "lib"), self.f.path, how, self.keep],
+                                   input=self.recovery + "\n", capture_output=True, text=True, timeout=120)
+                self.assertNotEqual(r.returncode, 0, r.stderr[-2000:])
+                self.assertEqual([x for x in set(os.listdir(self.run_dir)) - before if x.startswith("kiwi-copy-")], [], r.stderr[-2000:])
+                self.assertEqual(os.listdir(self.keep) if how == "kept" else [], [], r.stderr[-2000:])
+                self.assertNotIn(self.recovery, r.stdout + r.stderr)
+
 
     def test_not_where_it_goes_with_the_network(self):
         fleet = self.network()
@@ -775,6 +1061,50 @@ class TestTheNetworkBackup(StoreBase):
             self.assertEqual(netdelete._mount_of("/run/user/1000/kept"), ("tmpfs", "tmpfs"))
             self.assertEqual(netdelete._mount_of("/mnt/my share/x"), ("cifs", "//quince.home/b"))
             self.assertEqual(netdelete._mount_of("/home/x"), ("ext4", "/dev/vda4"))
+
+
+
+@unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+class TestTryTheRecoveryKey(StoreBase):
+    """`recovery --try`, which Delete network's window and the Recovery plan's Try… ask first, the key on its stdin."""
+    def tried(self, key):
+        out, given = io.StringIO(), io.StringIO(key + "\n")
+        given.isatty = lambda: False
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), mock.patch.object(sys, "stdin", given):
+            try:
+                rc = cli.main(["recovery", self.f.path, "--try"])
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue()
+
+    def test_the_key_is_read_before_the_network_is_loaded(self):
+        """Loading the network starts ssh-keygen, git and systemd-run, which had stdin with the key still in it (the outside review)."""
+        recovery, load = self.init(), cli.load
+
+        def eats(*a, **k):
+            sys.stdin.read()
+            return load(*a, **k)
+        with mock.patch.object(cli, "load", eats):
+            rc, out = self.tried(recovery)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("this is the network's recovery key", out)
+
+    def test_a_mistyped_key_is_not_this_networks_recovery_key(self):
+        """Backlog 503: the Recovery plan's Try… showed age-keygen's 'did not take the key' for a typo."""
+        recovery = self.init()
+        typo = recovery[:-4] + ("Q" if recovery[-4] != "Q" else "P") + recovery[-3:]
+        rc, out = self.tried(typo)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("that is not this network's recovery key", out)
+        self.assertNotIn("age-keygen", out)
+        self.assertNotIn(typo, out)
+
+    def test_without_a_secret_store_it_says_so(self):
+        from kiwiserver import store
+        rc, out = self.tried(store.keygen(False)[0])        # (a key age takes: the list of keys is looked at)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("this network has no secret store", out)
+        self.assertNotIn("Traceback", out)
 
 
 if __name__ == "__main__":

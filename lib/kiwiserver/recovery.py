@@ -848,7 +848,7 @@ def ways_check(fleet, fleet_arg):
     if not st.exists():
         return _check("keys", False, ("Secret store", "None: secrets are plain files"), "The network's secrets are plain files in its folder: there is no secret store and no recovery key.",
                       "Protect puts them in a secret store, one encrypted file, and gives you a recovery key.", (("Protect", "protect"),))
-    others = [n for n, _k in st.ways() if n != "recovery"]
+    others = [n for n, _k in st.ways() if n not in ("recovery", storemod.EMERGENCY)]
     fix = "Add a second controller, or set up a control node: it opens it too."
     do = (("Add controller…", "add-controller"), ("Set up control node…", "control-setup"))
     if not others:
@@ -879,7 +879,10 @@ def try_key(fleet_dir, store, typed, now=None):
     """The recovery key typed in to try it: True and the day is kept (its public half with it, nothing secret), or
     False. Nothing is opened and nothing else changes (docs/design/ways-in.md)."""
     from . import fleetstate
-    if not store.is_recovery(typed):
+    try:
+        if not store.is_recovery(typed):
+            return False
+    except storemod.NotAKey:                # (a typo: age-keygen takes no such key. Backlog 503)
         return False
     public = dict(store.ways())["recovery"]
     fleetstate.change(fleet_dir, lambda state: state.update(recovery_tried={"key": public, "at": int(now or time.time())}))
@@ -909,7 +912,7 @@ def ways_in(fleet, roles, hosts):
                     "info": "Keep it on paper or in a password manager that does not run on this network. "
                             + ("Lost: the network password sets a new one." if any(n == "control" for n, _k in st.ways()) else
                                "Lost: a controller sets a new one.")})
-        names_ = [n for n, _k in st.ways() if n not in ("recovery", "control")]
+        names_ = [n for n, _k in st.ways() if n not in storemod.OWN_WAYS]
         if any(n == "control" for n, _k in st.ways()):
             out.append({"id": "password", "title": "Network password", "line": "The control page and its secret store",
                         "info": "Forgotten: the recovery key sets a new one."})
@@ -989,7 +992,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     ring_hosts = [h.name for h in there if (h.cfg.get("unlock") or {}).get("rings")]
     st = storemod.Store.for_fleet(fleet.path)
     ways = [n for n, _k in st.ways()] if st.exists() else []
-    computers = [n for n in ways if n not in ("recovery", "control")]
+    computers = [n for n in ways if n not in storemod.OWN_WAYS]
     rec = state.get("copy") or {}
     kept = sorted(((t, n) for n, t in (rec.get("hosts") or {}).items() if n in fleet.hosts), reverse=True)
     out = []
@@ -1157,7 +1160,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                         "Until then the lost one can still fetch that copy and read it.") for n in offsite]})
 
     # the network itself
-    holders = [WAY_WORDS.get(n, n) for n in ways if n != "recovery"]
+    holders = [WAY_WORDS.get(n, n) for n in ways if n not in ("recovery", storemod.EMERGENCY)]
     fetch = fetch_from(fleet, state)
     out.append({"id": "network", "title": "Network data lost", "auto": "Machines keep running and backing up",
                 "more": "%s can open it too." % names(holders) if len(holders) > 1 else "",
@@ -1293,13 +1296,18 @@ def read_status(path):
 def cmd(args):
     """`kiwi-server recovery <fleet> [--status FILE] [--porcelain] [--try]`."""
     from . import cli
-    fleet, roles, ms = cli.load(args)
     if args.try_key:
+        # (read before the network is loaded: that starts ssh-keygen, git and systemd-run, which would get stdin with the key in it)
         typed = getpass.getpass("recovery key: ") if sys.stdin.isatty() else sys.stdin.readline()
-        if not try_key(fleet.dir, storemod.Store.for_fleet(fleet.path), typed):
+        fleet = cli.load(args)[0]
+        st = storemod.Store.for_fleet(fleet.path)
+        if not st.exists():
+            raise KiwiError("this network has no secret store, so it has no recovery key")
+        if not try_key(fleet.dir, st, typed):
             raise util.NamedError("not-the-recovery-key", "that is not this network's recovery key")
         util.say("this is the network's recovery key: nothing was changed")
         return
+    fleet, roles, ms = cli.load(args)
     status = read_status(args.status) if args.status else None
     rep = report(fleet, roles, ms, status, args.fleet, new=cli.not_installed(fleet, status))
     if args.porcelain:

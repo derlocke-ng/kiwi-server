@@ -472,9 +472,12 @@ while read -r part from dir here kind; do
     if [[ $kind == frozen ]]; then
         more=()
         # beside it, unless that cannot be: a folder that is a disk of its own, or a disk without room for a second copy
-        # (all of it may have changed, and the disk's other apps need some, too)
-        free=$(df --output=avail -k "$here" 2>/dev/null | tail -1 | tr -dc 0-9); size=$(du -sk "$here" 2>/dev/null | cut -f1)
-        if ! mountpoint -q "$here" && (( ${free:-0} > ${size:-0} + 1048576 )); then
+        # (all of it may have changed, and the disk's other apps need some, too). What a copy that broke off left beside it is
+        # room for this one: counted as used, the next copy went in place on a tight disk, with no whole replica while it ran
+        free=$(df --output=avail -k "$here" 2>/dev/null | tail -1 | tr -dc 0-9); size=$(du -sk "$here" 2>/dev/null | cut -f1) left=0
+        # (in one du: what is linked to the replica counts once, for the replica)
+        [[ ! -d $here.kiwi-next ]] || left=$(du -sk "$here" "$here.kiwi-next" 2>/dev/null | sed -n '2s/\t.*//p')
+        if ! mountpoint -q "$here" && (( ${free:-0} + ${left:-0} > ${size:-0} + 1048576 )); then
             to=$here.kiwi-next more=(--link-dest="$here")
             if [[ ! -d $to ]]; then mkdir "$to"; chcon --reference="$here" "$to" 2>/dev/null || true; fi
             swaps[$part]+=$here$'\n'

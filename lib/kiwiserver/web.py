@@ -1742,7 +1742,7 @@ the secrets it saw: <a href="/controllers/lost">Rotate keys</a>.</p>{% endif %}
 <button class="primary" onclick="navigator.clipboard.writeText(document.getElementById('inv').textContent);this.textContent='Copied'">Copy controller invite</button>
 <p class="muted small">It works once, for fifteen minutes. The controller must be on your VPN.</p></div>{% endif %}
 <div class="card list">{% for name, key in ways %}<div class="li"><span><b>{{ name }}</b><small>{{ controller_words(name, kinds.get(name)) }}</small></span>
-{% if name not in ("control", "recovery") %}{% call dots("More for " ~ name, "controller") %}<form method="post" action="/controllers/remove"
+{% if name not in ("control", "recovery", "emergency") %}{% call dots("More for " ~ name, "controller") %}<form method="post" action="/controllers/remove"
 onsubmit="return confirm('Remove {{ name }}? It can no longer open the secret store.')">{{ tok }}
 <input type="hidden" name="name" value="{{ name }}"><button class="mi" role="menuitem">{{ item("Remove…", "It can no longer open the secret store") }}</button></form>{% endcall %}
 {% else %}<span class="pmgap"></span>{% endif %}</div>{% endfor %}
@@ -8334,7 +8334,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "there is no computer called %s" % name}, status_code=404)
         if name == who:
             return JSONResponse({"error": "that is the computer asking: remove it from another one"}, status_code=409)
-        if name in ("control", "recovery"):
+        if name in storemod.OWN_WAYS:
             return JSONResponse({"error": "%s is %s: it is not removed here" % (name, CONTROLLER_WORDS[name])}, status_code=400)
         try:
             control.cred_reset().remove(name, who)

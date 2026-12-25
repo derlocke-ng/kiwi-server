@@ -356,7 +356,7 @@ def gather(fleet, roles, ms, now=None, hosts=None):
     b = fleet.defaults.get("backup") or {}
     st = storemod.Store.for_fleet(fleet.path)
     store_exists = st.exists()
-    computers = [n for n, _k in st.ways() if n != "recovery"] if store_exists else []
+    computers = [n for n, _k in st.ways() if n not in ("recovery", storemod.EMERGENCY)] if store_exists else []
     copy = {"hosts": [str(x) for x in b.get("hosts") or []], "keep": int(b.get("keep") or 10),
             "last": util.at(max(times), "%Y-%m-%d") if times else "",
             "store": store_exists, "computers": len(computers), "control": "control" in computers,

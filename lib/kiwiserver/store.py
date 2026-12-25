@@ -45,6 +45,10 @@ def _tool(name):
 
 
 COPY_KEY = "copy-auth.key"     # in secrets/: what signs the network's copies (backup.py)
+COPY_KEY_FOR = "copy-auth.for"     # in secrets/ beside it: the recovery key it is for (key_sum), written with it by every writer
+EMERGENCY = "emergency"        # the emergency key's name on the list of keys: its parts are on paper (emergency.py)
+OWN_WAYS = ("control", "recovery", EMERGENCY)       # the keys on the list that are no controller of their own
+EMERGENCY_COPY_KEY = "copy-auth-emergency.json"     # in secrets/: the second signature's key, and the emergency key it is for
 
 
 def copy_key_from(identity):
@@ -52,6 +56,30 @@ def copy_key_from(identity):
     key can check a copy is the network's own, and a computer that opens the store can sign."""
     # as age reads it: one key in capitals or in small letters (bech32), around it nothing
     return hashlib.sha256(b"kiwi-server copy key 1\0" + str(identity).strip().upper().encode()).hexdigest()
+
+
+def emergency_copy_key(data, public):
+    """The key of a network backup's second signature in EMERGENCY_COPY_KEY's content, when it is for the emergency key
+    `public`; else None. One that is for another key is left from parts made before: a power cut after the list of keys, or a
+    controller that did not have it yet."""
+    try:
+        got = json.loads(data or b"{}")
+    except (ValueError, TypeError):
+        return None
+    key = got.get("key") if isinstance(got, dict) else None
+    if not public or not re.fullmatch(r"[0-9a-f]{64}", str(key)) or got.get("for") != key_sum(public):
+        return None
+    return key
+
+
+def copy_key_names_another(for_data, recipients_text):
+    """Whether COPY_KEY_FOR names another recovery key than the list: the copy key is left from the recovery key of before (a
+    power cut after the list of keys, before the store had the new copy key) and signs nothing. One without it signs."""
+    if for_data is None:
+        return False
+    named = str(for_data.decode(errors="replace") if isinstance(for_data, bytes) else for_data).strip()
+    # (any recovery key on it: a network backup can bring a list with two, Store.one_key_each)
+    return named not in {key_sum(k) for n, k in list_ways(str(recipients_text)) if n == "recovery"}
 
 
 def recovery_public(recipients_text):
@@ -152,6 +180,10 @@ def too_old_to_move():
 
 class AgeTooOld(KiwiError):
     """Post-quantum keys, and no age here that knows them: neither this computer's nor one in a container image."""
+
+
+class NotAKey(KiwiError):
+    """age-keygen does not take what was typed as a key (a typo: its checksum does not match)."""
 
 
 class KindError(KiwiError):
@@ -325,7 +357,7 @@ def password_identity(password, salt_hex, pq=False):
 def public_of(identity):
     r = _age(["age-keygen", "-y"], is_pq(identity), identity + "\n", text=True)
     if r.returncode != 0 or not r.stdout.startswith("age1"):
-        raise KiwiError("age-keygen did not take the key")
+        raise NotAKey("age-keygen did not take the key")
     return r.stdout.strip()
 
 
@@ -668,6 +700,7 @@ class Store:
         for name, key in ways:
             note = "its secret key is in the keyring" if name == "desktop" else (
                 "kept by the owner" if name == "recovery" else
+                "its secret key is in parts on paper, nowhere whole" if name == EMERGENCY else
                 "the network password makes its secret key" if name == "control" else
                 "its secret key is in that controller's keyring")
             lines += ["# %s (%s)" % (name, note), key]
@@ -694,9 +727,23 @@ class Store:
         if not self.is_open():
             raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first", page=util.STORE_CLOSED)
         self._unchanged_on_disk()
+        signs = os.path.join(self._tree(), FOLDER_KEYS)
+        try:
+            had = util.read_bytes(signs)
+        except FileNotFoundError:
+            had = None
         self._folder_keys(self._tree(), util.read_text(self.recipients))
         data = snapshot(self._tree())
-        self._encrypt(data)
+        try:
+            self._encrypt(data)
+        except BaseException:
+            # (age refused the list, and the caller puts the one of before back: no key stays for removals not made)
+            if had is None:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(signs)
+            else:
+                util.write_bytes(signs, had, 0o600)
+            raise
         with open(self._digest_file(), "w") as f:
             f.write(hashlib.sha256(data).hexdigest())
 
@@ -732,6 +779,8 @@ class Store:
         other = kind_error(public, self.pq())
         if other:
             raise KindError(other)
+        if name == EMERGENCY:           # (its parts are on paper: new parts replace it, take_emergency)
+            raise KiwiError("emergency is the name of the secret store's emergency key: take another name, e.g. laptop")
         ways = self.ways()
         if any(n == name for n, _k in ways):
             raise KiwiError("%s can open the secret store already" % name)
@@ -783,30 +832,103 @@ class Store:
         from . import answers
         if not self.is_open():      # (closed while the key was being kept)
             raise util.NamedError("store-locked", "the secret store is closed: nothing changed, the old recovery key is still the one", page=util.STORE_CLOSED)
-        path = os.path.join(self._tree(), COPY_KEY)
-        try:
-            before = util.read_bytes(path)
-        except OSError:
-            before = None
-        self._write_copy_key(path, (copy_key + "\n").encode())
+        paths = [os.path.join(self._tree(), n) for n in (COPY_KEY, COPY_KEY_FOR)]
+        before = []
+        for path in paths:
+            try:
+                before.append(util.read_bytes(path))
+            except OSError:
+                before.append(None)
+        if before[0] is not None and before[1] is None:
+            # a store from before COPY_KEY_FOR: its copy key is the listed recovery key's. That is said on the disk first,
+            # else a power cut after the new list left the copy key of before signing for a key nobody restores with
+            self._write_copy_key(paths[1], (key_sum(dict(self.ways()).get("recovery", "")) + "\n").encode())
+            try:
+                self._reencrypt()
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.remove(paths[1])
+                raise
+            before[1] = util.read_bytes(paths[1])
         ways = [(n, k) for n, k in self.ways() if n != "recovery"] + [("recovery", public)]
         try:
+            # (first the copy key and what it is for, then the list: cut off in between, what is beside it names another key
+            # than the list, and no network backup is signed with it, copy_key_names_another)
+            self._write_copy_keys(self._tree(), copy_key, public)
             answers.Answers(self).write_for(public)
             self._set_ways(ways, self.store_id())
         except Exception:
             # not put in place: the tree keeps the old copy key, so no copy is signed for a key nobody holds
-            if before is None:
-                os.remove(path)
-            else:
-                self._write_copy_key(path, before)
+            for path, was in zip(paths, before):
+                if was is None:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(path)
+                else:
+                    self._write_copy_key(path, was)
             raise
+
+    def take_emergency(self, public, copy_key):
+        """The emergency key's public half and the copy key made from it on the list, in place of an older one
+        (docs/design/emergency-recovery.md): its secret half was made, split and forgotten where the parts were printed.
+        The parts of before open only the network backups made before."""
+        if not is_public(public) or not re.fullmatch(r"[0-9a-f]{64}", str(copy_key or "")):
+            raise KiwiError("that is not an emergency key's public half and its copy key")
+        other = kind_error(public, self.pq())
+        if other:
+            raise KindError(other)
+        if public in {k for _n, k in self.ways()}:
+            raise KiwiError("that key opens the secret store already")
+        with self.alone():
+            if not self.is_open():
+                raise util.NamedError("store-locked", "the secret store is closed: nothing changed, the parts of before are still "
+                                      "the ones", page=util.STORE_CLOSED)
+            path = os.path.join(self._tree(), EMERGENCY_COPY_KEY)
+            try:
+                before = util.read_bytes(path)
+            except OSError:
+                before = None
+            # (first the copy key, then the list: cut off in between, the copy key names a key that is not listed, and no
+            # network backup is signed for it, emergency_copy_key)
+            self._write_copy_key(path, (json.dumps({"for": key_sum(public), "key": copy_key}) + "\n").encode())
+            try:
+                self._set_ways([(n, k) for n, k in self.ways() if n != EMERGENCY] + [(EMERGENCY, public)], self.store_id())
+            except Exception:
+                if before is None:
+                    os.remove(path)
+                else:
+                    self._write_copy_key(path, before)
+                raise
+
+    def emergency_signs(self):
+        """The key of the second signature, when the store is open and it is for the emergency key on the list; else None."""
+        public = dict(self.ways()).get(EMERGENCY)
+        if not public or not self.is_open():
+            return None
+        try:
+            return emergency_copy_key(util.read_bytes(os.path.join(self._tree(), EMERGENCY_COPY_KEY)), public)
+        except OSError:
+            return None
+
+    @classmethod
+    def _write_copy_keys(cls, tree, copy_key, recovery):
+        """The copy key into a tree, and beside it the recovery key it is for (its public half's key_sum). First what is beside
+        it names no key: cut off at any of the three writes, the copy key there signs nothing (copy_key_names_another), the old
+        one or the new one."""
+        cls._write_copy_key(os.path.join(tree, COPY_KEY_FOR), b"\n")
+        cls._write_copy_key(os.path.join(tree, COPY_KEY), (copy_key + "\n").encode())
+        cls._write_copy_key(os.path.join(tree, COPY_KEY_FOR), (key_sum(recovery) + "\n").encode())
 
     @staticmethod
     def _write_copy_key(path, data):
         fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        util.settle(path + ".new", path)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            util.settle(path + ".new", path)
+        except BaseException:           # (a full disk: no half key beside it, which the next sync would put in the store)
+            with contextlib.suppress(OSError):
+                os.remove(path + ".new")
+            raise
 
     # ---- a classic store moved to combined keys (docs/design/engine.md, Cryptography) ------
     # A choice a person makes per network, never asked for. age encrypts a file for one kind of
@@ -867,6 +989,8 @@ class Store:
         ways = self.ways()
         names = [n for n, _k in ways]
         for name in stay:
+            if name == EMERGENCY:
+                raise KiwiError("the emergency key does not move: its parts are on paper, and new parts make a hybrid one")
             if name == "recovery" or name not in names:
                 raise KiwiError("%s is not one of the keys that open this secret store (%s)" % (name, ", ".join(names)))
         if self.old_files():
@@ -910,7 +1034,7 @@ class Store:
                 "# hybrid key for this secret store, added by kiwi-server's rekey (%s)\n%s\n" % (time.strftime("%Y-%m-%d"), knew.strip())
             keyfile = (os.path.realpath(kpath), text)
         kept = [(n, new[n]) for n, _k in ways if n in new] + [("recovery", rec_public)]
-        dropped = [n for n in names if n not in new and n != "recovery"]
+        dropped = [n for n in names if n not in new and n not in ("recovery", EMERGENCY)]     # (new parts make a hybrid emergency key)
         ram = self.runtime()
         _MOVING.add(self.dir)
         try:
@@ -932,7 +1056,9 @@ class Store:
         try:
             copy, signs = os.path.join(work, "secrets"), None
             extract(snapshot(tree), copy)           # (all of it, also while something writes into the open one)
-            self._write_copy_key(os.path.join(copy, COPY_KEY), (copy_key + "\n").encode())
+            self._write_copy_keys(copy, copy_key, dict(kept)["recovery"])
+            with contextlib.suppress(FileNotFoundError):        # (the emergency key stays behind: new parts make one)
+                os.remove(os.path.join(copy, EMERGENCY_COPY_KEY))
             self._folder_keys(copy, text)
             if os.path.isfile(os.path.join(copy, FOLDER_KEYS)):
                 signs = util.read_bytes(os.path.join(copy, FOLDER_KEYS))
@@ -992,7 +1118,9 @@ class Store:
             self._move_undo(j)
             raise
         # the open tree takes the new copy key: it is the store on disk again
-        self._write_copy_key(os.path.join(tree, COPY_KEY), (copy_key + "\n").encode())
+        self._write_copy_keys(tree, copy_key, dict(kept)["recovery"])
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(tree, EMERGENCY_COPY_KEY))
         if signs:
             util.write_bytes(os.path.join(tree, FOLDER_KEYS), signs, 0o600)
         with open(self._digest_file(), "w") as f:
@@ -1192,7 +1320,7 @@ class Store:
             try:
                 copy, listed, made = [os.path.join(work, n) for n in ("secrets", "recipients", "made")]
                 extract(snapshot(self._tree()), copy)
-                self._write_copy_key(os.path.join(copy, COPY_KEY), (copy_key + "\n").encode())
+                self._write_copy_keys(copy, copy_key, dict(ways).get("recovery", ""))
                 for name, data in (inside or {}).items():
                     util.write_bytes(os.path.join(copy, name), data, 0o600)
                 data, text = snapshot(copy), self._next_text(ways, self.store_id())
@@ -1213,7 +1341,7 @@ class Store:
             finally:
                 shutil.rmtree(work, ignore_errors=True)
             # the open tree is the store on the disk again
-            self._write_copy_key(os.path.join(self._tree(), COPY_KEY), (copy_key + "\n").encode())
+            self._write_copy_keys(self._tree(), copy_key, dict(ways).get("recovery", ""))
             for name, b in (inside or {}).items():
                 util.write_bytes(os.path.join(self._tree(), name), b, 0o600)
             util.write_text(self._digest_file(), hashlib.sha256(data).hexdigest())
@@ -1433,9 +1561,7 @@ class Store:
         with os.fdopen(fd, "w") as f:
             f.write("# who can open secrets.age: one public key per way of opening it\n"
                     "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
-        fd = os.open(os.path.join(self.link, COPY_KEY), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:       # the copies' signature, checked with the recovery key
-            f.write(copy_key_from(recovery[0]) + "\n")
+        self._write_copy_keys(self.link, copy_key_from(recovery[0]), recovery[1])     # the copies' signature, checked with the recovery key
         data = snapshot(self.link)
         try:
             self._encrypt(data)
@@ -1443,7 +1569,7 @@ class Store:
                 if self._decrypt(secret) != data:
                     raise KiwiError("the secret store did not decrypt to what went in; nothing was removed")
         except KiwiError:
-            for leftover in (self.file, self.recipients):
+            for leftover in (self.file, self.recipients, os.path.join(self.link, COPY_KEY), os.path.join(self.link, COPY_KEY_FOR)):
                 if os.path.exists(leftover):
                     os.remove(leftover)
             raise

@@ -116,7 +116,7 @@ MACHINE_SUBMENUS = (("media", "Install media", "Its ISO or disk image", 3,
                      (("script", "Role script"), ("stack", "Compose file"), ("status", "Full status"), ("render", "Render"))))
 # what the list of controllers (Controllers, on the page and in Kiwi Server) says each one is: the keys that are not a
 # controller of their own, the first controller, and the others by what they joined as
-CONTROLLER_WORDS = {"control": "Network password", "recovery": "Recovery key (paper)",
+CONTROLLER_WORDS = {"control": "Network password", "recovery": "Recovery key (paper)", "emergency": "Emergency key (parts)",
                     "desktop": "Kiwi Server, first controller"}
 CONTROLLER_KINDS = {"computer": "Kiwi Server", "phone": "Kiwi app"}
 
@@ -125,7 +125,7 @@ def controller_words(name, kind=None):
     """What the list of controllers says a controller is (a subtitle that is always there)."""
     return CONTROLLER_WORDS.get(name) or CONTROLLER_KINDS.get(kind or "") or "Kiwi Server or the Kiwi app"
 
-NOT_REMOVED = ("control", "recovery")   # removed nowhere: the control node's own key, the recovery key
+NOT_REMOVED = ("control", "recovery", "emergency")   # removed nowhere: the control node's own key, the recovery key, the emergency key
 # line drawings, 24 by 24, drawn here: nothing is fetched from anywhere
 ICONS = {
     "home": '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',

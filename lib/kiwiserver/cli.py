@@ -4838,7 +4838,7 @@ def this_way(st, fleet_dir, key=None):
         mine = store.public_of(key)
     except KiwiError:
         return None
-    return next((n for n, k in st.ways() if k == mine and n not in ("control", "recovery")), None)
+    return next((n for n, k in st.ways() if k == mine and n not in store.OWN_WAYS), None)
 
 
 def keys_plan(path, st, key=None, ask_node=False):
@@ -4851,7 +4851,7 @@ def keys_plan(path, st, key=None, ask_node=False):
     this = this_way(st, fleet_dir, key)
     plan = {"keys": "combined" if st.pq() else "classic", "can": True, "why": "",
             "through": "control node" if joined else "here", "this": this,
-            "join_again": [n for n in names if n not in ("control", "recovery", this)],
+            "join_again": [n for n in names if n not in store.OWN_WAYS + (this,)],
             "control_password": "control" in names or joined,
             "key_password": store.is_wrapped(store.keyring_get(st.store_id())),
             "sync": None if joined else "folder" if controlsync.folder_of(fleet_dir) else
@@ -5252,8 +5252,7 @@ def secrets_store(args):
             raise KiwiError("that is not this secret store's recovery key: the key that signs network backups comes from the recovery key only")
         if not st.is_open():
             st.unlock(identity)
-        path = os.path.join(st.runtime(), "secrets", store.COPY_KEY)
-        util.write_text(path, store.copy_key_from(identity) + "\n", 0o600)
+        store.Store._write_copy_keys(os.path.join(st.runtime(), "secrets"), store.copy_key_from(identity), store.public_of(identity))
         st.sync()
         util.say("network backups are signed from now on; a restore checks them with the recovery key")
     elif args.action == "join":
@@ -5272,6 +5271,9 @@ def secrets_store(args):
         if args.host == "recovery":
             raise util.Worded("the recovery key cannot be removed: make a new one, which replaces it (kiwi-server secrets recovery %s)"
                               % typed_path(args.fleet), "the recovery key cannot be removed: make a new one, which replaces it")
+        if args.host == store.EMERGENCY:
+            raise util.Worded("the emergency key is not removed here: new parts replace it (kiwi-server secrets emergency %s)"
+                              % typed_path(args.fleet), "the emergency key is not removed here: new parts replace it")
         if args.host == "control" and has_control_node(args.fleet):
             raise util.Worded("that is the network password's key, which opens the control node: a new password replaces it "
                               "(control page, Controllers; forgotten: kiwi-server control new-password %s)" % typed_path(args.fleet),

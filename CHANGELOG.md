@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.436.0 — 2.436.0: Delete network checks the recovery key before it erases
+
+- Changed: Delete network asks for the recovery key when a network backup is kept (Check recovery key), first of all, and checks the file with it before the first machine goes. A wrong key stops it before anything is started. Skip (`--skip-key`) goes on without it; `--key-stdin` takes it on stdin.
+- A warm standby's copy that broke off no longer makes the next copy of a database go in place on a tight disk; the docs say how long a big database stands still at each copy (45 to 59 s with 5.9 GB).
+- Fixed: a power cut while a new recovery key was written could leave the old signing key for network backups in the secret store; every network backup after that was refused by the new recovery key. The signing key now names the recovery key it belongs to; one that names another signs nothing, and that is said.
+
 ## 2.435.0 — Maintenance windows by role, Delete network, the LAN cache with DHCP addresses
 
 - A machine that runs an app with a warm standby starts its maintenance window after the windows of its standbys' machines and the control node, and the standby's machine does not restart in the app's window; a time of its own is kept, with "Maintenance windows overlap" beside it on its page and in Kiwi Server; on Fedora CoreOS such a machine stages its updates and reboots in its window instead of Zincati (backlog 481).

@@ -1136,6 +1136,7 @@ class TestAController(Net):
         self.net(quince={"role": "node", "network": {"dhcp": False, "address": "192.168.1.40/24"},
                          "node": self.node("10.8.0.40", "control-spare")})
         write(os.path.join(self.tmp, controlsync.REMOTE), json.dumps({"url": "https://control.kiwi", "name": "desk", "store": "s1"}))
+        write(os.path.join(self.tmp, controlsync.CA), "-----BEGIN CERTIFICATE-----\n")         # (written at the join)
         self.enterContext(mock.patch.object(storemod, "keyring_key", return_value="KEY"))
         self.asked = []
 
@@ -1645,11 +1646,13 @@ class TestAReplacedControlNode(Two):
         still = {k: mine[k] for k in ("role", "number", "name")}
         self.assertEqual(said, {"role": charge.SPARE, "number": 1, "name": "quince", "acts": False, "unsent": [], "version": VERSION, "ending": still,
                                 "url": "https://control-spare.kiwi"})
+        ca = os.path.join(self.tmp, "ca.pem")
+        write(ca, "-----BEGIN CERTIFICATE-----\n")
         with mock.patch.object(controlsync.Api, "call", lambda *a, **k: (200, said)):
-            heard = charge.ask(["https://control.kiwi"], [], None)
+            heard = charge.ask(["https://control.kiwi"], [], ca)
         self.assertEqual({k: heard[k] for k in still}, still)
         with mock.patch.object(controlsync.Api, "call", lambda *a, **k: (200, dict(said, ending="x"))):
-            self.assertIsNone(charge.ask(["https://control.kiwi"], [], None))
+            self.assertIsNone(charge.ask(["https://control.kiwi"], [], ca))
 
     def test_a_person_can_still_say_that_the_other_one_is_gone(self):
         self.replaced()

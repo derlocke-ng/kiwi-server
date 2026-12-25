@@ -1832,7 +1832,8 @@ class DisksDialog(Adw.Dialog):
         its name typed (the command refuses without it too). `disks … --use` writes its line; Apply does the rest."""
         words = {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}
         dlg = Adw.AlertDialog(heading="Use for data", body="%s\n%s\nOn it: %s." % (d.get("title"), d.get("id"), d.get("what")))
-        says = Gtk.Label(wrap=True, xalign=0, hexpand=True, css_classes=["dim-label"])     # what the chosen way does: a line
+        says = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0, hexpand=True,     # what the chosen way does: a line
+                         css_classes=["dim-label"])
         why = Gtk.Box()                                                         # and its ⓘ: how the disk opens
         line = Gtk.Box(spacing=6)
         line.append(says)
@@ -1865,7 +1866,7 @@ class DisksDialog(Adw.Dialog):
         def valid(*_):
             erase = how() == "erase"
             said = (d.get("lines") or {}).get(how()) or {}
-            says.set_text(said.get("text", ""))
+            says.set_text(said.get("text", "").replace("/", "/\u2060"))     # (no line break inside the place: "/ mnt/data2")
             while why.get_first_child() is not None:
                 why.remove(why.get_first_child())
             if said.get("info"):

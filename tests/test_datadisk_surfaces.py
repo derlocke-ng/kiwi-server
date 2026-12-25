@@ -193,6 +193,7 @@ class TestTheOverviewRow(unittest.TestCase):
         self.assertIn('"disks": lambda: DisksDialog(self, host, None).present(self)', app)     # Kiwi Server's way for it
         self.assertIn('["--erase", entry.get_text().strip(), "--mark", d.get("mark") or ""]', app)    # what was typed, for what it showed
         self.assertIn('said = (d.get("lines") or {}).get(how()) or {}', app)    # the same short line as the page, and its ⓘ
+        self.assertIn('.replace("/", "/\\u2060")', app)                       # no line break inside the place
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
@@ -308,6 +309,22 @@ class TestTheControlNode(test_api_node_writes.NodeApi):
         st, out = self.call("POST", "/api/settings", {"host": self.host, "values": {"mounts": ["LABEL=media /mnt/media"]}})
         self.assertEqual(st, 200, out)                                          # an ordinary line: as before
 
+    def test_the_button_before_an_erase_is_red(self):
+        """look.md, Buttons: red only in the question before something is erased, as the app has it. The page's button
+        is red where Erase it is the only way, and in the Keep window while Erase it is picked (a CSS rule, no script)."""
+        red = "button.danger,form:has(input[name=how][value=erase]:checked) button.primary{background:var(--badfill)"
+        st, text, _to = self.page("/hosts/%s/disks/use?disk=%s" % (self.host, SSD))
+        self.assertEqual(st, 200)
+        self.assertIn(red, text)
+        self.assertIn('<button class="danger">Use for data</button>', text)
+        archive = datadisk.name_of(DRIVES["sdc"])
+        st, text, _to = self.page("/hosts/%s/disks/use?disk=%s" % (self.host, archive))
+        self.assertEqual(st, 200)
+        self.assertIn(red, text)
+        self.assertIn('<input type="radio" name="how" value="erase">', text)
+        self.assertIn('<button class="primary">Use for data</button>', text)        # blue while Keep its data is picked
+        self.assertRegex(text, r"--badfill:#[0-9a-f]{6}")
+
     def test_the_page_says_what_is_on_it_and_wants_the_name(self):
         st, text, _to = self.page("/hosts/%s/disks" % self.host)
         self.assertEqual(st, 200)
@@ -320,6 +337,7 @@ class TestTheControlNode(test_api_node_writes.NodeApi):
         self.assertIn("Its name, to erase it", text)
         self.assertIn("Erased now. At the next apply: xfs, mounted at /mnt/data, not encrypted.", text)
         self.assertIn("Erasing cannot be undone.", text)
+        self.assertIn('<button class="danger">Use for data</button>', text)
         self.assertIn("serial number S5Y1NX0R", text)                           # model, size and serial beside the name
         self.assertIn('data-tip="Not encrypted: this machine&#39;s system disk is not."', text)     # said before, behind its ⓘ
         # backlog 498: each fact once (the disk, what is on it, where it goes)

@@ -312,7 +312,7 @@ a{color:var(--accent)}.muted{color:var(--muted)}.small{font-size:.88em}
 .state{font-weight:600}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad,.down,.failed{color:var(--bad)}
 button,.btn{font:inherit;font-weight:700;padding:6px 14px;border-radius:6px;border:0;background:var(--btn);
 color:var(--fg);cursor:pointer;text-decoration:none;display:inline-block;line-height:1.45}button:hover,.btn:hover{background:var(--btnh)}
-button.primary,.btn.primary{background:var(--accentbg);color:var(--onaccent)}button.primary:hover,.btn.primary:hover{background:color-mix(in srgb,var(--accentbg) 88%,#000)}
+button.primary,.btn.primary{background:var(--accentbg);color:var(--onaccent)}button.danger,form:has(input[name=how][value=erase]:checked) button.primary{background:var(--badfill);color:#fff}button.danger:hover,form:has(input[name=how][value=erase]:checked) button.primary:hover{background:color-mix(in srgb,var(--badfill) 88%,#000)}button.primary:hover,.btn.primary:hover{background:color-mix(in srgb,var(--accentbg) 88%,#000)}
 button:disabled{opacity:.45;cursor:not-allowed}
 form.inline{display:inline}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}

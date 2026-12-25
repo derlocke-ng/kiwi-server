@@ -4797,8 +4797,14 @@ def make_app(control: Control):
         """To the step of Add a machine the form was on, with why it was not added."""
         return went(request, "/machines/add?" + urllib.parse.urlencode({"kind": kind, "way": way}), error=error)
 
-    def added(request, name, said=()):
-        """To a new machine's page, which shows its next step. `said`: what else changed with it."""
+    def added(request, name, said=(), at_boot=""):
+        """To a new machine's page, which shows its next step. `said`: what else changed with it. `at_boot`: its At boot, when the
+        form gave one (docs/design/unlock.md: settable wherever a machine is added), as the control node's job."""
+        if at_boot in ("automatic", "planned", "on-demand"):
+            try:
+                control.start("at-boot", [name], user=user(request) or "admin", at=at_boot)
+            except KiwiError as e:
+                said = list(said) + ["At boot was not set: %s" % e]
         return went(request, "/hosts/" + name, " ".join(["%s is added: its next step is below." % name] + ["%s." % x for x in said]))
 
     @app.post("/machines/take-in")
@@ -4816,7 +4822,7 @@ def make_app(control: Control):
 
     @app.post("/machines/add")
     async def machines_add(request: Request, preset: str = Form("cloud"), address: str = Form(""), name: str = Form(""),
-                     target: str = Form("ucore"), gateway: str = Form(""), then: str = Form("media"), csrf: str = Form("")):
+                     target: str = Form("ucore"), gateway: str = Form(""), then: str = Form("media"), at_boot: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -4827,7 +4833,7 @@ def make_app(control: Control):
                                            user=u, gateway=gateway, modules=modules)
         except KiwiError as e:
             return back_to_add(request, "home", then, e)
-        return added(request, made)
+        return added(request, made, at_boot=at_boot)
 
     @app.post("/machines/hoster")
     async def machines_hoster(request: Request):
@@ -4872,7 +4878,7 @@ def make_app(control: Control):
 
     @app.post("/machines/board")
     async def machines_board(request: Request, board: str = Form(""), preset: str = Form("cloud"), name: str = Form(""),
-                             address: str = Form(""), gateway: str = Form(""), plain: str = Form(""), csrf: str = Form("")):
+                             address: str = Form(""), gateway: str = Form(""), plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
         """A board: Armbian for it, made here (its page's next steps: VPN, image, set-up)."""
         u = posted(request, csrf)
         if not u:
@@ -4883,7 +4889,7 @@ def make_app(control: Control):
                                            modules=modules, board=board.strip().lower(), accept_plain=bool(plain))
         except KiwiError as e:
             return back_to_add(request, "board", "image", e)
-        return added(request, made)
+        return added(request, made, at_boot=at_boot)
 
     @app.post("/machines/router")
     def machines_router(request: Request, name: str = Form("router"), address: str = Form(""), password: str = Form(""),
@@ -4899,7 +4905,7 @@ def make_app(control: Control):
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
 
     @app.post("/machines/standby")
-    def machines_standby(request: Request, address: str = Form(""), name: str = Form(""), csrf: str = Form("")):
+    def machines_standby(request: Request, address: str = Form(""), name: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -4907,10 +4913,10 @@ def make_app(control: Control):
             made = control.add_standby(address, name, user=u)
         except KiwiError as e:
             return back_to_add(request, "rented", "standby", e)
-        return added(request, made)
+        return added(request, made, at_boot=at_boot)
 
     @app.post("/machines/bare")
-    def machines_bare(request: Request, name: str = Form(""), target: str = Form("ucore"), csrf: str = Form("")):
+    def machines_bare(request: Request, name: str = Form(""), target: str = Form("ucore"), at_boot: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -4918,10 +4924,10 @@ def make_app(control: Control):
             made = control.add_bare(name, target, user=u)
         except KiwiError as e:
             return back_to_add(request, "home", "bare", e)
-        return added(request, made)
+        return added(request, made, at_boot=at_boot)
 
     @app.post("/machines/add-master")
-    def machines_add_master(request: Request, address: str = Form(""), name: str = Form(""), csrf: str = Form(""),
+    def machines_add_master(request: Request, address: str = Form(""), name: str = Form(""), at_boot: str = Form(""), csrf: str = Form(""),
                             hoster: str = Form(""), provider_server: str = Form(""), way: str = Form("")):
         u = posted(request, csrf)
         if not u:
@@ -4930,7 +4936,7 @@ def make_app(control: Control):
             made, _moved, said = control.add_master(address, name, user=u, hoster=hoster, server=provider_server)
         except KiwiError as e:
             return back_to_add(request, "rented", way if way in ("netcup", "elsewhere") else "elsewhere", e)
-        return added(request, made, said)
+        return added(request, made, said, at_boot=at_boot)
 
     MEDIA_GONE = "The install media of %s are deleted."
 

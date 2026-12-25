@@ -745,6 +745,7 @@ def questions(found=None):
     """The steps of a new fleet: what the terminal asks and what the app shows. A question
     marked `advanced` has an answer that works; it is asked only on request (`init --all`,
     the app's More settings). `check()` says what is wrong with an answer."""
+    from . import unlock as unlock_words
     found = found or detect()
     groups, starts = apps_catalogue()
     have_lan = bool(found["subnet"] and found["gateway"])
@@ -860,7 +861,11 @@ def questions(found=None):
                                      {"value": "debian", "label": "Debian 13"}]},
                         {"id": "disk", "label": "Its disk", "default": "auto", "advanced": True,
                          "help": "auto: the install finds the machine's one disk. A device like /dev/nvme0n1 when it has "
-                                 "several. Everything on it is erased."}]}]},
+                                 "several. Everything on it is erased."}]},
+            # When the machines unlock their disks without a person (docs/design/unlock.md): the network's default
+            {"id": "at_boot", "label": "At boot", "type": "choice", "default": "automatic",
+             "options": [{"value": v, "label": label, "sub": line} for v, label, line in unlock_words.AT_BOOT],
+             "help": "First machine here: you unlock it in Kiwi. A second machine here adds Tang for this one."}]},
         {"step": "Backups", "id": "backups",
          "intro": "Your files need a second place. Every night each machine that keeps files sends what is new there, encrypted.",
          "questions": [
@@ -948,6 +953,8 @@ def check(a):
         adv = config.domain_advice(d)
         if adv and adv[0] == "error":
             bad["domain"] = adv[1]
+    if a.get("at_boot") not in (None, "", "automatic", "planned", "on-demand"):
+        bad["at_boot"] = "At boot is Automatic, Planned restarts or On demand."
     mesh = str(a.get("mesh") or "").strip()
     if mesh:
         m = re.fullmatch(r"10\.(\d{1,3})\.0\.0/16", mesh)
@@ -1208,6 +1215,8 @@ def make(answers, fleet_dir):
     # encrypted, as every machine (docs/design/encryption.md): its first start waits for the one-time
     # key of its media, which `next` gives it over SSH in its initramfs; the first apply puts its own
     # key in place, and the control node gives it that key after a restart
+    if a.get("at_boot") in ("planned", "on-demand"):       # (automatic: as kiwi-server has it)
+        defaults["unlock"] = dict(defaults.get("unlock") or {}, at_boot=a["at_boot"])
     hosts = {} if alone else {m: {"role": "master", "target": "debian", "disk": a.get("master_disk") or "auto", "master": master,
                                   "debian": {"encrypt": True}, "unlock": {"ssh": True}}}
     if a.get("master_where") in providers.PROVIDERS:

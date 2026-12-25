@@ -255,7 +255,7 @@ ARGUMENTS = {
     "container": {"name": "restart stop start logs go-back forget"},
     "sshca": {"key": "sign"},
     "rotate": {"hosts": "ssh seed machine-key ring wireguard vpn-key luks"},
-    "ring": {"ring": "off on window"},
+    "ring": {"ring": "off on"},
 }
 ACTION_WORD = ("action", "what", "state")       # the parser's names for the action word
 

@@ -2186,6 +2186,10 @@ def picture(fleet, roles, ms, new=()):
     return rows
 
 
+def capital(text):
+    return text[:1].upper() + text[1:]
+
+
 def _either(names, word="or"):
     names = list(names)
     return names[0] if len(names) == 1 else "%s %s %s" % (", ".join(names[:-1]), word, names[-1])
@@ -2265,14 +2269,15 @@ def restart_words(rows):
     sent = [r["name"] for r in there if r.get("power_cut") == "opens" and not r["rings"]]
     you = [r["name"] for r in there if (r.get("power_cut") == "you" or r["name"] in first or
                                         (r.get("power_cut") == "waits" and not r.get("first"))) and r["name"] not in follow]
-    said = []
-    if tang:
-        said.append("Tang unlocks %d." % len(tang))
-    if sent:
-        senders = sorted({r.get("refill") or "" for r in there if r["name"] in sent} - {""})
-        said.append("%s unlocks %d." % (senders[0] if len(senders) == 1 else "The control node", len(sent)))
+    senders = sorted({r.get("refill") or "" for r in there if r["name"] in sent} - {""})
+    sender = senders[0] if len(senders) == 1 else "the control node"
+    unlocks = ("Tang unlocks %d%s." % (len(tang), ", %s %d" % (sender, len(sent)) if sent else "") if tang else
+               "%s unlocks %d." % (capital(sender), len(sent)) if sent else "")
+    said = [x for x in (unlocks,) if x]
     if you:
         said.append("%s wait%s for you." % (_either(you, "and") if len(you) < 3 else "%d machines" % len(you), s(you)))
+        if len(" ".join(said)) > 50:            # (a line under a title: 50 characters at most)
+            said[-1] = "%d machines wait for you." % len(you) if len(you) > 1 else said[-1]
     if not said:
         said.append("Nothing to unlock.")
     return " ".join(said), ("Then %s unlock%s by Tang." % (_either(follow, "and"), s(follow)) if follow else "")

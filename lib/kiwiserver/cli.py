@@ -1755,6 +1755,30 @@ def add_on_node(args):
 
 
 def cmd_add(args):
+    """A new host in the fleet file, with At boot when it was given (--at-boot)."""
+    return with_at_boot(args, _cmd_add)
+
+
+def with_at_boot(args, add):
+    """An Add (add, take-in) and then its At boot (docs/design/unlock.md: settable wherever a machine is added): written for the
+    machine it added, here or, where the control node did the adding, as its job."""
+    import yaml
+    value = getattr(args, "at_boot", None)
+    if not value:
+        return add(args)
+    before = set((yaml.safe_load(util.read_text(args.fleet)) or {}).get("hosts") or {})
+    got = add(args)
+    after = set((yaml.safe_load(util.read_text(args.fleet)) or {}).get("hosts") or {})
+    new = sorted(after - before)
+    if new:
+        fleet = config.Fleet.load(args.fleet)
+        set_at_boot(fleet, {}, new, value)
+    elif getattr(args, "name", None):
+        forward_to_control(config.Fleet.load(args.fleet), "at-boot", [args.name], "", at=value)
+    return got
+
+
+def _cmd_add(args):
     """A new host in the fleet file, named after a fruit (a node) or a fruit dish (a master)
     unless a name is given."""
     import yaml
@@ -6371,6 +6395,10 @@ def cmd_adopt(args):
 
 
 def cmd_take_in(args):
+    return with_at_boot(args, _cmd_take_in)
+
+
+def _cmd_take_in(args):
     """A machine started from the starter stick, waiting on the local network, taken into this
     network from here, as the control page's "Take in a machine" does:
     the code from its screen, the network's key told to it, the machine added to the fleet file with
@@ -13521,6 +13549,7 @@ def build_parser():
     s = sub("add", cmd_add); s.add_argument("fleet", metavar="network"); s.add_argument("role", choices=["master", "node", "bare", "standby"],
                                                                      help="standby: a standby master")
     s.add_argument("name", nargs="?", help="default: a free fruit (a node) or fruit dish (a master)")
+    s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"), help="At boot: when it unlocks without a person (default: the network's)")
     s.add_argument("--preset", choices=["gateway", "cloud", "minimal"], help="a node's preset: gateway (Gateway), cloud (Files and passwords), minimal (VPN only; the default)")
     s.add_argument("--os", "--target", dest="target", choices=["ucore", "coreos", "debian", "armbian"],
                    help="its operating system (default: the network's); --target is its old name")
@@ -13823,6 +13852,7 @@ def build_parser():
     from . import setup as _setupmod
     adopt = s
     s = sub("take-in", cmd_take_in); s.add_argument("fleet", metavar="network"); s.add_argument("address", help="the IP address the waiting machine shows")
+    s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"), help="At boot: when it unlocks without a person (default: the network's)")
     for t in (adopt, s):            # adopt --code: the new name of take-in
         t.add_argument("--code", required=t is s, help="the setup code on its screen" + (" (adopts a machine the starter stick runs)" if t is adopt else ""))
         t.add_argument("--preset", required=t is s, choices=sorted(_setupmod.PRESETS), help="with --code: its preset, as the first-run setup offers them")

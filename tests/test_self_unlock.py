@@ -756,31 +756,38 @@ class TestItsButtons(unittest.TestCase):
     """What the control page and Kiwi Server both draw (ui.py, areas.py)."""
 
     def rows(self, updates=False, **facts_):
+        """Its one row (Self-unlock), opening to Self-unlock once and Self-unlock for updates (the owner's two names, 25 Dec 2026)."""
         m = dict(name="quince", way="by itself", self_unlock={"updates": updates, "hours": 8})
         return ui.self_unlock_rows(dict(m, self_unlock=selfunlock.shown(m, dict({"tpm2": True, "encryption": "bound"}, **facts_))))
 
+    def two(self, **kw):
+        row, = self.rows(**kw)
+        return row, row.get("expand") or []
+
     def test_its_switch_says_until_when_and_asks_first(self):
-        once, for_updates = self.rows()
-        self.assertEqual((once["title"], once["switch"]["on"], once["switch"]["do"]), ("TPM, next reboot", False, "run:self-unlock-on:quince"))
+        row, (once, for_updates) = self.two()
+        self.assertEqual((row["title"], row["sub"]), ("Self-unlock", "Off. TPM: once, or for updates"))
+        self.assertIn("Not safe if the machine is stolen", row["info"])
+        self.assertEqual((once["title"], once["switch"]["on"], once["switch"]["do"]), ("Self-unlock once", False, "run:self-unlock-on:quince"))
         self.assertIn(selfunlock.THEFT, once["switch"]["ask"][1])
-        self.assertEqual((for_updates["title"], for_updates["value"]), ("TPM, update reboots", "Off"))
+        self.assertEqual((for_updates["title"], for_updates["value"]), ("Self-unlock for updates", "Off"))
         self.assertIn("Disk%20unlock", for_updates["go"])
-        once, for_updates = self.rows(updates=True, self_unlock={"until": 1800000000, "why": "restart"})
-        self.assertRegex(once["sub"], r"^On for the next reboot, until .*\d\d:\d\d$")
+        row, (once, for_updates) = self.two(updates=True, self_unlock={"until": 1800000000, "why": "restart"})
+        self.assertRegex(row["sub"], r"^On for the next reboot, until .*\d\d:\d\d$")
         self.assertEqual((once["switch"]["on"], once["switch"]["do"], "ask" in once["switch"], for_updates["value"]), (True, "run:self-unlock-off:quince", False, "On"))
-        self.assertIn("On for its update", self.rows(self_unlock={"until": 1800000000, "why": "update"})[0]["sub"])
-        stuck = self.rows(self_unlock={"stuck": True})[0]
-        self.assertEqual((stuck["switch"]["on"], stuck["sub"]), (True, "Still on: its key slot was not removed"))
+        self.assertIn("On for its update", self.two(self_unlock={"until": 1800000000, "why": "update"})[0]["sub"])
+        stuck, (once, _u) = self.two(self_unlock={"stuck": True})
+        self.assertEqual((once["switch"]["on"], stuck["sub"]), (True, "Still on: its key slot was not removed"))
 
     def test_without_a_tpm_it_says_why(self):
         row, = self.rows(tpm2=False)
-        self.assertEqual((row["sub"], row.get("switch")), ("It has no TPM 2.0.", None))
+        self.assertEqual((row["sub"], row.get("switch"), row.get("expand")), ("It has no TPM 2.0.", None, None))
 
     def test_after_new_secure_boot_keys_it_says_why_and_can_still_be_turned_off(self):
-        once, for_updates = self.rows(updates=True, firmware_waits=True)
-        self.assertEqual((once["sub"], once.get("switch"), for_updates["value"]), (selfunlock.WHY_NOT["firmware"], None, "On"))
+        row, (for_updates,) = self.two(updates=True, firmware_waits=True)
+        self.assertEqual((row["sub"], row.get("switch"), for_updates["value"]), (selfunlock.WHY_NOT["firmware"], None, "On"))
         for was in ({"until": 1800000000, "why": "restart"}, {"stuck": True}):
-            self.assertEqual(self.rows(firmware_waits=True, self_unlock=was)[0]["switch"]["do"], "run:self-unlock-off:quince")
+            self.assertEqual(self.two(firmware_waits=True, self_unlock=was)[1][0]["switch"]["do"], "run:self-unlock-off:quince")
 
     def test_each_way_to_turn_it_on_says_what_a_theft_means(self):
         self.assertIn(selfunlock.THEFT, power.words("restart", opens="by itself", self_unlock=True)[-1])
@@ -790,7 +797,7 @@ class TestItsButtons(unittest.TestCase):
 
     def test_titles_have_three_words_at_most(self):
         menu = next(e for e in areas.MACHINE_MENU if e[0] == "reboot-self")
-        for title in [menu[1].rstrip("…")] + [r["title"] for r in self.rows()]:
+        for title in [menu[1].rstrip("…")] + [r["title"] for r in self.rows() + self.rows()[0]["expand"]]:
             self.assertLessEqual(len(title.split()), 3, title)
 
 

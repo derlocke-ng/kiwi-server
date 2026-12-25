@@ -159,8 +159,11 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         asks=$(timeout 10 "$rt" logs --since 3m --tail 300 "$c" 2>&1 | awk '{ s = $0; while (match(s, /POST \/rec\/[A-Za-z0-9_-]+/)) {
             t = substr(s, RSTART + 10, RLENGTH - 10); s = substr(s, RSTART + RLENGTH)
             if (s ~ /^ load JSON file/) t = substr(t, 1, length(t) - 6)       # (its "Cannot load JSON file" right after it)
-            if (length(t) >= 20) print t } }' | sort -u | head -n 20)
-        [ -z "$asks" ] || asks=$(timeout 10 "$rt" exec "$c" sh -c 'for t; do [ -e "/db/.$t.jwk" ] || echo "$t"; done' sh $asks 2>/dev/null)
+            if (length(t) >= 20) print t } }' | sort -u | head -n 300)
+        # the keys of no machine go before the 20 are counted: requests for keys nobody has hid the real ones (the outside
+        # review, 7.2). Anyone on the LAN can ask for a machine's key: a machine that is off shows as waiting then, and so does
+        # one that asked within these 3 minutes and went off again; Unlock disk is a person's look at it first
+        [ -z "$asks" ] || asks=$(timeout 10 "$rt" exec "$c" sh -c 'cd /db/machines && for t; do [ -e "/db/.$t.jwk" ] || ! grep -qsx "$t" *.thp || echo "$t"; done' sh $asks 2>/dev/null | head -n 20)
         [ -z "$asks" ] || [ ! -x /usr/local/sbin/kiwi-tang-keys ] || kv tang_asks "${c#k?-tang-} $(timeout 10 /usr/local/sbin/kiwi-tang-keys "$rt" "$c" 0 whose $asks 2>/dev/null | head -n 1 | cut -c1-1000)"
 """ + bootopen.TANG + r"""    done
     # the seed its files are of and the ones before it, by their ids (seedline.py): a network restored from an older backup

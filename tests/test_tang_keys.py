@@ -587,23 +587,32 @@ esac
         from kiwiserver import facts
         lines = facts.PROBE.splitlines()
         i = next(n for n, ln in enumerate(lines) if ln.strip().startswith("asks=$("))
-        block = "\n".join(lines[i:i + 5])
-        self.assertIn("exec", lines[i + 4])
+        j = next(n for n in range(i + 1, len(lines)) if "exec" in lines[n])
+        block = "\n".join(lines[i:j + 1])
         d = tempfile.mkdtemp(prefix="tang-asks-")
         self.addCleanup(shutil.rmtree, d, True)
-        os.makedirs(os.path.join(d, "db"))
+        os.makedirs(os.path.join(d, "db", "machines"))
         with open(os.path.join(d, "db", ".%s.jwk" % self.T1), "w") as f:
             f.write("{}")                                                   # T1 is in the memory: answered
-        with open(os.path.join(d, "log"), "w") as f:
-            f.write(self.LOG % {"a": self.T1, "b": self.T2, "c": self.T3})
+        for n, t in (("papaya", self.T1), ("quince", self.T2)):
+            with open(os.path.join(d, "db", "machines", n + ".thp"), "w") as f:
+                f.write(t + "\n")
         rt = os.path.join(d, "rt")
         with open(rt, "w") as f:
             f.write(self.RT % {"log": os.path.join(d, "log"), "db": os.path.join(d, "db")})
         os.chmod(rt, 0o755)
-        got = subprocess.run(["sh", "-c", 'rt=%s; c=kn-tang-t1\n%s\nprintf "%%s\\n" "$asks"' % (rt, block)],
-                             capture_output=True, text=True, timeout=30)
-        self.assertEqual(got.returncode, 0, got.stderr)
-        self.assertEqual(got.stdout.split(), sorted([self.T2, self.T3]))
+
+        def asks(log):
+            with open(os.path.join(d, "log"), "w") as f:
+                f.write(log)
+            got = subprocess.run(["sh", "-c", 'rt=%s; c=kn-tang-t1\n%s\nprintf "%%s\\n" "$asks"' % (rt, block)],
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            return got.stdout.split()
+        self.assertEqual(asks(self.LOG % {"a": self.T1, "b": self.T2, "c": self.T3}), [self.T2])     # (T3: no machine's key)
+        # requests for 25 keys nobody has, sorted before quince's: they no longer hide it (the outside review, 7.2)
+        flood = "".join("<unknown> POST /rec/0000000000000000000%02d => 404 (x)\n" % n for n in range(25))
+        self.assertEqual(asks(flood + self.LOG % {"a": self.T1, "b": self.T2, "c": self.T3}), [self.T2])
 
     def test_whose_names_a_machine_by_its_own_key_only(self):
         s = Sandbox(self)

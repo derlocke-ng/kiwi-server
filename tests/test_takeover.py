@@ -215,8 +215,9 @@ class TestTakingOver(Two):
         # once stopped, it asks quince while it waits, at quince's own addresses (backlog 465)
         soon = next(i for i, x in enumerate(did) if x.startswith("systemd-run --quiet --collect --unit=kiwi-control-soon sh -c"))
         self.assertLess(did.index("systemctl stop kn-control.service"), soon)
-        self.assertTrue(did[soon - 1 + len(takeover.SOON.splitlines())].endswith(
-            "sh control-spare.kiwi:443:192.168.1.40 control-spare.kiwi:443:10.8.0.40"), did[soon:soon + 30])
+        self.assertEqual(did[soon - 1 + len(takeover.SOON.splitlines())].rpartition("/kn-control/")[2], "control/ca.pem "
+                         "control-spare.kiwi:443:192.168.1.40 control-spare.kiwi:443:10.8.0.40 control.kiwi:443:192.168.1.40 "
+                         "control.kiwi:443:10.8.0.40")      # (its CA, then both names: on the way back the other name has it)
         self.assertTrue(os.path.exists(self.at("papaya", "runs")))      # it runs again, as the spare
         self.assertFalse(os.path.exists(self.at("papaya", "back")))     # and its way back is not needed any more
         self.assertFalse(os.path.exists(os.path.join(self.new, takeover.TAKING)))

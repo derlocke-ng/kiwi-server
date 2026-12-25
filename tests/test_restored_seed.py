@@ -554,7 +554,7 @@ class TestRestoredSeed(World):
         os.remove(os.path.join(self.tmp, "secrets", "seed"))
         self.now().seed()
         self.assertEqual(self.apply("plum"), 0, self.said)
-        self.assertIn("does not open the data disk LABEL=data: this machine keeps the key it has", self.said)
+        self.assertIn("the network has another key for the data disk LABEL=data: the key here stays", self.said)
         self.assertEqual(self.m["plum"]["has"]["disk"], self.m["plum"]["data"]["disk"])
         self.off = {"fig"}                              # the only one that answers cannot say it: the network knows
         self.assertEqual(self.turn_all(), 1, self.out)
@@ -562,7 +562,7 @@ class TestRestoredSeed(World):
         self.off = set()
         shutil.copy(os.path.join(self.tmp, "backup", "seed"), os.path.join(self.tmp, "secrets", "seed"))
         self.assertEqual(self.apply("plum"), 0, self.said)
-        self.assertNotIn("this machine keeps the key it has", self.said)
+        self.assertNotIn("the key here stays", self.said)
         self.assertEqual(self.turn_all(), 0, self.out)
         self.assertEqual(self.wrong(), [], self.out)
 

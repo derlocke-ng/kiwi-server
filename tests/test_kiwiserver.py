@@ -6681,6 +6681,13 @@ class TestLocalTime(Base):
 
 
 class TestLocalCache(Base):
+    def test_a_reported_lan_address_is_a_private_ipv4_address_or_nothing(self):
+        """What a machine says its LAN address is reaches other machines' settings (the site's cache): only an IPv4 address
+        of a private network is taken."""
+        for said, kept in (("192.168.1.20", "192.168.1.20"), ("10.9.8.7", "10.9.8.7"), ("172.31.0.5", "172.31.0.5"), (" 192.168.1.20 ", "192.168.1.20"),
+                           ("172.32.0.5", ""), ("8.8.8.8", ""), ("example.org", ""), ("192.168.1.20;x", ""), ("fd00::1", ""), ("", ""), ("192.168.1", "")):
+            self.assertEqual(facts._private(said), kept, said)
+
     def test_nodes_on_the_caches_lan_use_it_and_nobody_else(self):
         node = {"vpn-client": {"wireguard_config": "secrets/wg.conf"}}
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
@@ -6709,7 +6716,9 @@ class TestLocalCache(Base):
         # (the owner, 13 Dec 2026: Docker Hub away for a minute failed crumble-b's update)
         copy = {"docker.io": cli.IMAGE_MIRROR}
         self.assertEqual(got["near"], ({"docker.io": "cache.store.kiwi/docker.io " + cli.IMAGE_MIRROR,
-                                        "ghcr.io": "cache.store.kiwi/ghcr.io"}, "http://192.168.7.30:3142"))
+                                        "ghcr.io": "cache.store.kiwi/ghcr.io"}, "http://cache.store.kiwi:3142"))
+        self.assertEqual(f.hosts["near"].role_settings["cache_at"], ["cache.store.kiwi 192.168.7.30"])     # (before its VPN is up)
+        self.assertNotIn("cache_at", f.hosts["far"].role_settings)
         self.assertEqual(got["store"][0]["docker.io"], "cache.store.kiwi/docker.io " + cli.IMAGE_MIRROR)   # its own too
         self.assertEqual(got["far"], (copy, "http://10.44.0.9:3142"))                     # another LAN; its own setting stays
         self.assertEqual(got["gate"], (copy, ""))                                         # a master: the copy only
@@ -6726,6 +6735,46 @@ class TestLocalCache(Base):
         self.assertIn("sed -i '/^Acquire::http::Proxy /d' $T/etc/apt/apt.conf", debian_t.late_script(f.hosts["near"]))
         self.assertNotIn("http_proxy", debian_t.preseed(f.hosts["far"], "test"))
         self.assertNotIn("Acquire::http::Proxy", debian_t.late_script(f.hosts["far"]))
+
+
+    def test_with_addresses_from_dhcp_the_nodes_of_the_caches_site_look_for_it_themselves(self):
+        """kiwi2 (25 Dec 2026): the cache on a laptop with an address from DHCP, and nobody used it."""
+        node = {"vpn-client": {"wireguard_config": "secrets/wg.conf"}}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": self.master()},
+            "store": {"role": "node", "network": {"dhcp": True},
+                      "node": dict(node, vpn_ip="10.8.0.9", modules=["vpn-client", "reverse-proxy", "cache"], cache={"registries": ["docker.io"]})},
+            "near": {"role": "node", "target": "debian", "network": {"dhcp": True}, "node": dict(node, vpn_ip="10.8.0.10", preset="minimal")},
+            "fixed": {"role": "node", "target": "debian", "network": {"dhcp": False, "address": "10.44.0.5/24", "gateway": "10.44.0.1"},
+                      "node": dict(node, vpn_ip="10.8.0.11", preset="minimal")},
+            "friend": {"role": "node", "target": "debian", "network": {"dhcp": True, "site": "friend"},
+                       "node": dict(node, vpn_ip="10.8.0.12", preset="minimal")}}})
+        r = cli.Renderer(f, rolesmod.discover(), self.tmp, None, modmod.discover())
+
+        def told(name):
+            h = f.hosts[name]
+            h.role_settings.clear()
+            r.use_cache(h, r.prepare(h))
+            rs = h.role_settings
+            return ("cache.store.kiwi/docker.io" in (rs.get("registry_mirrors") or {}).get("docker.io", ""), rs.get("apt_proxy") or "",
+                    rs.get("cache_at") or [], h.install_cache)
+        proxy = "http://cache.store.kiwi:3142"
+        for name in ("near", "fixed"):          # (whether it is on their LAN they find out: kiwi-stack cache-near)
+            self.assertEqual(told(name), (True, proxy, [], None))
+        self.assertEqual(told("friend"), (False, "", [], None))
+        self.assertEqual(told("gate"), (False, "", [], None))
+        # its address reported once: the machine's first pull, before its VPN is up, and its installer know where to look
+        from kiwiserver import fleetstate
+        fleetstate.change(f.dir, lambda s: s.update(stands={"store": {"place": "a1", "here": "", "lan": "192.168.2.170", "since": 5}}))
+        r = cli.Renderer(f, rolesmod.discover(), self.tmp, None, modmod.discover())
+        self.assertEqual(told("near"), (True, proxy, ["cache.store.kiwi 192.168.2.170"], "http://192.168.2.170:3142"))
+        script = r.script(f.hosts["near"])[0]
+        script = script.decode() if isinstance(script, bytes) else script
+        self.assertIn("KS_ROLE_CACHE_AT=('cache.store.kiwi 192.168.2.170')", script)
+        # another address from DHCP: no machine waits for an apply because of it
+        moved = script.replace("192.168.2.170", "192.168.2.99")
+        self.assertNotEqual(moved, script)
+        self.assertEqual(cli._fingerprint(moved), cli._fingerprint(script))
 
 
 class TestGatewayNodes(Base):
@@ -22192,9 +22241,9 @@ if args[0] == "enroll":
         os.makedirs(self.c.run, exist_ok=True)
         with mock.patch.object(self.c, "controller", lambda t: "pc" if t == "tok-pc" else None):
             marks = api.events()
-            self.assertEqual(next(marks), self.c.changes())                        # at once: as it is
+            self.assertEqual(next(marks), ("change", self.c.changes()))            # at once: as it is
             self.c._put(os.path.join(self.c.run, "status.json"), json.dumps({"time": 2, "hosts": []}))
-            self.assertEqual(next(marks), self.c.changes())                        # a new look
+            self.assertEqual(next(marks), ("change", self.c.changes()))            # a new look
             marks.close()
 
     def test_a_controller_reads_the_status_and_the_machines(self):

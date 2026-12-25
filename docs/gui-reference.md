@@ -275,7 +275,9 @@ node's own status check: it watches the machines all the time, and they report
 to it automatically, so nothing is asked of the machines from here. Kiwi Server
 also follows the control node's changes (`kiwi-server control watch`): when a
 status check, a job or an apply there changes something, it asks within ten
-seconds instead of at the next minute. Without a
+seconds instead of at the next minute. A machine that somebody restarts or switches
+off is *Restarting* or *Switched off* there, not *Unreachable*; while the control node
+itself restarts, a line above every page says who planned it and since when. Without a
 control node, or when its word on a machine is older than 15 minutes, the
 machines are asked from here, over SSH and read-only. A machine is reached at
 its name, or at another address of it that an apply has met before, so `.home`

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 372" font-family="system-ui, sans-serif" font-size="13">
+  <rect width="760" height="372" fill="#fff"/>
+  <text x="380" y="26" text-anchor="middle" font-size="16" font-weight="700">From the top, the first that fits counts</text>
+  <g font-weight="700" text-anchor="middle" font-size="12" fill="#2f6db5">
+    <text x="640" y="50">annas-laptop opens</text>
+    <text x="588" y="68" font-weight="400">bank.example</text><text x="692" y="68" font-weight="400">forum.example</text>
+  </g>
+  <g stroke="#2f6db5" stroke-width="2">
+    <line x1="588" y1="76" x2="588" y2="253"/><line x1="692" y1="76" x2="692" y2="307"/>
+  </g>
+  <!-- the lists -->
+  <g fill="none" stroke="#9aa7b5" stroke-width="1.5">
+    <rect x="24" y="80" width="500" height="44" rx="8"/><rect x="24" y="134" width="500" height="44" rx="8"/><rect x="24" y="188" width="500" height="38" rx="8"/>
+    <rect x="24" y="236" width="500" height="54" rx="8"/><rect x="24" y="300" width="500" height="34" rx="8"/>
+  </g>
+  <g font-weight="700">
+    <text x="40" y="107">1. Always open</text><text x="40" y="161">2. Everybody</text><text x="40" y="212">3. The device</text>
+    <text x="40" y="268">4. Its group: staff</text><text x="40" y="322">5. No rule fits</text>
+  </g>
+  <text x="190" y="99" fill="#555" font-size="12">names, the control page, the admins' SSH, updates</text>
+  <text x="190" y="115" fill="#555" font-size="12">of the machines: no rule can close them</text>
+  <g font-size="12.5">
+    <text x="190" y="161"><tspan fill="#b3261e" font-weight="700">Block</tspan> Known attackers (a list)</text>
+    <text x="190" y="212"><tspan fill="#2f6db5" font-weight="700">Allow</tspan> 198.51.100.20, port 22, until 18:00</text>
+    <text x="190" y="257"><tspan fill="#2f6db5" font-weight="700">Allow</tspan> Every app</text>
+    <text x="190" y="279"><tspan fill="#2f6db5" font-weight="700">Allow</tspan> bank.example</text>
+    <text x="190" y="322"><tspan fill="#b3261e" font-weight="700">Blocked</tspan>, inside and outside</text>
+  </g>
+  <!-- what the two examples meet -->
+  <g fill="#fff" stroke="#2f6db5" stroke-width="2">
+    <circle cx="588" cy="102" r="6"/><circle cx="588" cy="156" r="6"/><circle cx="588" cy="207" r="6"/>
+    <circle cx="692" cy="102" r="6"/><circle cx="692" cy="156" r="6"/><circle cx="692" cy="207" r="6"/><circle cx="692" cy="263" r="6"/>
+  </g>
+  <rect x="548" y="252" width="80" height="24" rx="12" fill="#2f6db5"/><text x="588" y="268" text-anchor="middle" fill="#fff" font-weight="700">allowed</text>
+  <rect x="650" y="305" width="84" height="24" rx="12" fill="#b3261e"/><text x="692" y="321" text-anchor="middle" fill="#fff" font-weight="700">blocked</text>
+  <text x="736" y="358" text-anchor="end" fill="#777" font-size="11">Proposal, 22 December 2026</text>
+</svg>

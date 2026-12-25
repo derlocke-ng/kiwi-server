@@ -312,7 +312,8 @@ question says what will happen on that machine:
   later maintenance window.
 - A machine whose disk unlocks only with its LUKS password does not reboot
   automatically, because its disk would then wait for the LUKS password. The update is
-  finished at its next reboot.
+  finished at its next reboot. With [Self-unlock for updates](security-reference.md#self-unlock) its TPM
+  unlocks the disk, and it reboots in its maintenance window; for a firmware update it does not.
 - Fedora CoreOS (`target: coreos`) reboots in its maintenance window for a new OS
   image only, so the firmware is finished at its next reboot.
 

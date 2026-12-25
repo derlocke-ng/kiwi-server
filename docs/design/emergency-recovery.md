@@ -80,6 +80,9 @@ that one name means one thing.
 (`backup._signature`, `copy_key_from`), and the restore checks it with the key it is given. The emergency key cannot check
 that signature, so every network backup gets a second one, with a copy key made from the emergency key in the same way. A
 network backup without it is opened by the stick only after a warning.
+*(25 Dec, built)* Each copy key lies in the store with the key it is for. One that names another key (a power cut
+after the list of keys changed, before the store had the new copy key) signs nothing, and the network backup says so. The
+recovery key's copy key names its key the same way.
 
 ## What each person gets
 
@@ -246,7 +249,7 @@ turn over the years: parts 1 and 2, then 2 and 3, then 3 and 1.
 | Decided | Why |
 |---|---|
 | A key of its own, not the recovery key in parts | parts can be replaced without a new recovery key |
-| 20 words (128 bits), not 33 (256 bits) | nobody can guess either; fewer words are fewer mistakes |
+| 33 words (256 bits), not 20 (128 bits) *(25 Dec: was the other way round)* | the parts keep the store's post-quantum level; the QR code and the 4-letter prefixes make up for the length (Why 256 bits) |
 | A stick, not a program to install | it works on any PC, and leaves nothing behind there |
 | The sheet does not name the others | one sheet found must not lead to the next |
 | Read-only on the network's disks | a mistake must not cost what is left |
@@ -266,3 +269,14 @@ turn over the years: parts 1 and 2, then 2 and 3, then 3 and 1.
 
 1. How many parts, and how many are needed? Answered 23 December: 3, any 2.
 2. Does the sheet name the other holders? Decided 25 December: no.
+
+Decided 25 December, for the flow that makes parts:
+
+3. *Make parts* comes with the stick (piece 4): no sheet is printed before its five steps can be followed. The emergency
+   key, its place on the store's list and the second signature are in earlier, with nothing a person can reach.
+4. The check: the step of *New parts* where two of the new parts are typed back from the sheets. The key that goes on the
+   list is the one they give back; wrong ones change nothing. No later *Try parts* on the control page or in the apps.
+5. The sheets are one HTML document for the control page, Kiwi Server and the command line. The page serves it never cached;
+   the app's file lies in RAM and is deleted when the flow closes; Save is on purpose.
+6. The sheet's personal lines (whose network, who can help) are asked each time and kept nowhere.
+7. The offer in the first-run setup follows after the flow, in a change of its own.

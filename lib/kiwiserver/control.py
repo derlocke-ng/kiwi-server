@@ -203,8 +203,8 @@ def join_mac(code, *parts):
     return hmac.new((code or "").strip().lower().encode(), msg, hashlib.sha256).hexdigest()
 
 
-FIRST_RESERVED = ("control", "recovery", "desktop")      # the store's own ways: no controller is called so
-OWN_USERS = ("admin", "control", "recovery", "scim", "starter", "?",     # who the audit log names that is no controller
+FIRST_RESERVED = storemod.OWN_WAYS + ("desktop",)      # the store's own ways: no controller is called so
+OWN_USERS = ("admin", "control", "recovery", storemod.EMERGENCY, "scim", "starter", "?",     # who the audit log names that is no controller
              "riseup", "certificate", "runbook")                         # (and who starts a job without a person: AUTOMATIC)
 
 
@@ -1923,7 +1923,7 @@ class Control:
         ways = [n for n, _k in self.controllers()]
         pq = self.store.exists() and self.store.pq()
         plan = {"keys": "combined" if pq else "classic", "can": not pq, "why": "", "old": self.store.old_files(),
-                "join_again": [n for n in ways if n not in ("control", "recovery")]}
+                "join_again": [n for n in ways if n not in storemod.OWN_WAYS]}
         if pq:
             plan["why"] = "this network's secret store has hybrid keys already"
         elif not storemod.pq_possible():
@@ -2160,7 +2160,7 @@ class Control:
             # meanwhile (a computer's, say) is never taken for this one
             if not was and mine and self._moved_with(dict(pub, recovery=mine)):
                 now = {n for n, _k in self.store.ways()}
-                got = {"dropped": [n for n in before if n not in now and n != "recovery"], "old": self.store.old_files()}
+                got = {"dropped": [n for n in before if n not in now and n not in ("recovery", storemod.EMERGENCY)], "old": self.store.old_files()}
                 self._move_state(move_id, state="done", dropped=got["dropped"])
                 util.warn("the secret store was rekeyed to hybrid keys; after that: %s" % e)
                 return got
@@ -2186,7 +2186,7 @@ class Control:
         elif not recovery:                  # one made here would be known to nobody
             raise KiwiError("the new recovery key is missing: nothing changed")
         stay = dict(stay or {})
-        if set(stay) & {"control", "recovery"}:
+        if set(stay) & set(storemod.OWN_WAYS):
             raise KiwiError("only a controller's own controller key moves with it")
         now = self.clock()
         recent = [t for t in self.failures.get(address, []) if now - t < 600]
@@ -3305,7 +3305,7 @@ class Control:
         names, keys, pq = {n for n, _k in ways}, {k for _n, k in ways}, any(storemod.is_pq(k) for _n, k in ways)
         # (one of the other kind is from before a rekey: it joins again, as the recipients that did not come along)
         return ways + [(n, str(e["key"])) for n, e in sorted(((whose or {}).get("controllers") or {}).items())
-                       if e.get("key") and n not in names and n not in ("control", "recovery") and e["key"] not in keys and storemod.is_public(str(e["key"]))
+                       if e.get("key") and n not in names and n not in storemod.OWN_WAYS and e["key"] not in keys and storemod.is_public(str(e["key"]))
                        and storemod.is_pq(str(e["key"])) == pq]
 
     # ---- a controller's watch (backlog 74): which machines wait for their unlock, read with a token of its own --------
@@ -3628,7 +3628,7 @@ class Control:
     def _should_open(self, name, whose):
         """Is this controller a recipient of the network's data? None: not known now, it stays what it is."""
         from . import may
-        if name in ("control", "recovery"):
+        if name in storemod.OWN_WAYS:
             return True
         if whose is None:
             return None
@@ -3761,7 +3761,7 @@ class Control:
         if self.locked():
             return False
         whose = self._whose()
-        return self.roles_on(whose) and any(n not in ("control", "recovery") for n, _k in self.controllers()) \
+        return self.roles_on(whose) and any(n not in storemod.OWN_WAYS for n, _k in self.controllers()) \
             and not (whose and self.controller_persons(whose))
 
     def set_roles(self, on, user="admin", by_controller=False):
@@ -3775,7 +3775,7 @@ class Control:
             whose = self._whose()
             if whose is not None and whose.get("roles") is bool(on):
                 return
-            if on and by_controller and user not in ("control", "recovery"):
+            if on and by_controller and user not in storemod.OWN_WAYS:
                 self._stays_admin(user, self.controller_persons(whose).get(user))
             self._whose_put(lambda got: got.update(roles=bool(on)))
         self._roles_said_on(user, on)
@@ -3847,7 +3847,7 @@ class Control:
             mine = "" if whose is None else self.controller_persons(whose).get(controller) or ""
             if user == controller or (mine not in ("", self.SHARED, self.NOBODY) and mine in (who, str(user)[8:] if str(user).startswith("account:") else "")):
                 raise KiwiError("This is your own controller: another admin sets whose it is.")
-            if first and by_controller and user not in ("control", "recovery"):
+            if first and by_controller and user not in storemod.OWN_WAYS:
                 self._stays_admin(user, None)
             if whose is not None and mine == person and not first:
                 return
@@ -3885,7 +3885,7 @@ class Control:
         """"Admin here" of a shared controller. On: the account it names has its own role in full; off: operator at
         most (may.SHARED_MOST). `asked_by`: the controller whose token the request came with (None: the page's login
         alone); never the one it is for, which would say so of itself."""
-        if controller not in dict(self.controllers()) or controller in ("control", "recovery"):
+        if controller not in dict(self.controllers()) or controller in storemod.OWN_WAYS:
             raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
         if self.controller_persons().get(controller) != self.SHARED:
             raise KiwiError("%s is not a shared controller: its person's role counts there" % controller)
@@ -4280,6 +4280,8 @@ class Control:
             raise KiwiError("that is the control node's own key in the secret store: a new password replaces it (Controllers)")
         if name == "recovery":          # (the page hides it and /api refused it; the form's address took it: scan of 20 Dec 2026)
             raise KiwiError("the recovery key cannot be removed: make a new one, which replaces it")
+        if name == storemod.EMERGENCY:
+            raise KiwiError("the emergency key is not removed here: new parts replace it (Recovery plan, Emergency recovery)")
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         with self.lock:
@@ -4302,7 +4304,7 @@ class Control:
         """A token only that controller can read: encrypted to its key. None when there is no
         such controller."""
         key = dict(self.controllers()).get(name)
-        if not key or name in self.barred()[0]:
+        if not key or name in self.barred()[0] or name == storemod.EMERGENCY:     # (parts are typed on the stick only, no login)
             return None
         return storemod.encrypt_to(key, self._controller_token(name).encode())
 
@@ -4318,7 +4320,8 @@ class Control:
         try:
             body = base64.urlsafe_b64decode((token or "") + "=" * (-len(token or "") % 4)).decode().rsplit("|", 1)[0]
             name, expires, _nonce = body.split("|")
-            good = int(expires) >= self.clock() and name in dict(self.controllers()) and name not in self.barred()[0]
+            good = int(expires) >= self.clock() and name in dict(self.controllers()) and name not in self.barred()[0] \
+                and name != storemod.EMERGENCY
         except ValueError:                  # (no token of ours; binascii.Error and UnicodeDecodeError are ValueErrors)
             return None
         return name if good and hmac.compare_digest(self._controller_token(name, body), token) else None
@@ -4407,8 +4410,9 @@ class Control:
 
     def _push_checked(self, recipients):
         """([names with a new key], [names that are gone]) of a push's list of who opens the store. KiwiError, and nothing is
-        taken: a name twice, or another key for the control node or the recovery key. Those two open the store and log in as an
-        admin whatever anybody's role is, so each changes on its own way only, with the network password."""
+        taken: a name twice, or another key for the control node, the recovery key or the emergency key. Those open the store,
+        the first two log in as an admin whatever anybody's role is, so each changes on its own way only, with the network
+        password."""
         try:
             text = recipients.decode()
         except UnicodeDecodeError:
@@ -4420,6 +4424,9 @@ class Control:
         if new.get("recovery") != here.get("recovery"):
             raise util.NamedError("push-recovery-key", "the pushed network data has another recovery key: nothing was taken. A new recovery key goes "
                                                        "through the control node: %s" % util.do("Controllers, New recovery key", "kiwi-server secrets recovery"))
+        if new.get(storemod.EMERGENCY) != here.get(storemod.EMERGENCY):     # (it opens the store too, and the vaults' key: on paper only)
+            raise util.NamedError("push-emergency-key", "the pushed network data has another emergency key, or none: nothing was taken. "
+                                                        "New parts go through the control node")
         return sorted(n for n, k in new.items() if here.get(n) != k), sorted(set(here) - set(new))
 
     # ---- roles (may.py; docs/design/controllers.md, Roles) ----------------------------------------------------------
@@ -6946,7 +6953,7 @@ class Control:
         from . import config, unlock
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        if name not in dict(self.controllers()):
+        if name not in dict(self.controllers()) or name == storemod.EMERGENCY:
             raise KiwiError("no such controller: %s" % name)
         return unlock.kit(config.Fleet.load(self.fleet_path), name)
 
@@ -6998,7 +7005,7 @@ class Control:
         from . import cli, config, unlock
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        if public is not None and name not in dict(self.controllers()):
+        if public is not None and (name not in dict(self.controllers()) or name == storemod.EMERGENCY):
             raise KiwiError("no such controller: %s" % name)
         with self.lock:
             changed = unlock.set_controller_key(config.Fleet.load(self.fleet_path), name, public)
@@ -10723,7 +10730,7 @@ class Control:
             keys = self._ssh_keys()
         except (KiwiError, OSError, ValueError):
             keys = {}               # (the fleet file cannot be read just now: named by certificate and address alone)
-        controllers = {n for n, _k in self.controllers()} - {"control", "recovery"}
+        controllers = {n for n, _k in self.controllers()} - set(storemod.OWN_WAYS)
         persons, devices = self.controller_persons(), {}
         for d in self.device_rows():
             for a in [d.get("address")] + [p.get("address") for p in d.get("places") or []]:

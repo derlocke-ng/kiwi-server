@@ -15,7 +15,7 @@ AGE = have("age") and have("age-keygen")
 class TestNetworkBackup(StoreBase):
     def setUp(self):
         super().setUp()
-        self.init()
+        self.recovery = self.init()
         with open(os.path.join(os.path.dirname(self.f.path), "notes.txt"), "w") as f:
             f.write("mine\n")
 
@@ -79,6 +79,130 @@ class TestNetworkBackup(StoreBase):
         st = backup.storemod.Store.for_fleet(fleet.path)
         secret, public = backup.storemod.keygen(st.pq())
         st.take_recovery(public, backup.storemod.copy_key_from(secret))
+
+    def test_a_power_cut_between_the_list_and_the_copy_key_signs_nothing_and_says_so(self):
+        """The new recovery key on the list, the store still with the copy key of the old one (the cut in _put_recovery before
+        the store had it, finished at the next open): no network backup is signed with the old key's copy key, which the new
+        recovery key would refuse as another network's; it is made unsigned and said."""
+        fleet = self.fleet_with()
+        sm = backup.storemod
+        st = sm.Store.for_fleet(fleet.path)
+        secret, public = sm.keygen(st.pq())
+        st._set_ways([(n, k) for n, k in st.ways() if n != "recovery"] + [("recovery", public)], st.store_id())
+        with mock.patch.object(util, "warn") as warned:
+            data = backup.create_copy(fleet)
+        self.assertIn("signing key is still the one of the recovery key before", warned.call_args[0][0])
+        self.assertNotIn("signature", backup.read_copy(data)[0])
+        with self.assertRaises(util.NamedError) as said:          # said as unsigned, not as another network's
+            backup.open_copy(data, secret)
+        self.assertEqual(said.exception.name, "unsigned-copy")
+        rc, _out, err = self.run_cli("secrets", "copy-key", fleet.path, "--identity", self.key_file(secret))
+        self.assertEqual(rc, 0, err)
+        with mock.patch.object(util, "warn") as warned:
+            data = backup.create_copy(fleet)
+        warned.assert_not_called()
+        backup.open_copy(data, secret)
+
+    def key_file(self, secret):
+        path = os.path.join(self.tmp, "recovery.txt")
+        util.write_text(path, secret + "\n", 0o600)
+        return path
+
+    def test_the_copy_key_names_its_recovery_key_wherever_it_is_written(self):
+        sm = backup.storemod
+        st = sm.Store.for_fleet(self.f.path)
+
+        def named():
+            return util.read_text(os.path.join(st._tree(), sm.COPY_KEY_FOR)).strip()
+        self.assertEqual(named(), sm.key_sum(sm.recovery_public(util.read_text(st.recipients))))     # (init)
+        secret, public = sm.keygen(st.pq())
+        with mock.patch.object(st, "_reencrypt", side_effect=KiwiError("age refused")), self.assertRaises(KiwiError):
+            st.take_recovery(public, sm.copy_key_from(secret))
+        self.assertNotEqual(named(), sm.key_sum(public))        # (not put in place: both files as they were)
+        st.take_recovery(public, sm.copy_key_from(secret))
+        self.assertEqual(named(), sm.key_sum(public))
+        self.assertEqual(util.read_text(os.path.join(st._tree(), sm.COPY_KEY)).strip(), sm.copy_key_from(secret))
+        self.assertFalse(sm.copy_key_names_another(None, util.read_text(st.recipients)))      # (none beside it: it signs)
+
+    def test_a_copy_key_cut_off_at_any_write_signs_for_its_recovery_key_or_not_at_all(self):
+        """Every write of the copy key and what it is for, cut off one by one: the network backup is signed with a copy key
+        that the listed recovery key checks, or not signed and said; never for a key nobody restores with."""
+        sm = backup.storemod
+        st = sm.Store.for_fleet(self.f.path)
+        secret, public = sm.keygen(st.pq())
+        real, tree = sm.Store._write_copy_key, st._tree()
+        kept = {n: util.read_bytes(os.path.join(tree, n)) for n in (sm.COPY_KEY, sm.COPY_KEY_FOR)}
+        for listed, key in ((self.recovery, secret), (secret, secret)):     # (before take_recovery's list; copy-key's mending)
+            if listed is secret:
+                st._set_ways([(n, k) for n, k in st.ways() if n != "recovery"] + [("recovery", public)], st.store_id())
+            for cut in (1, 2, 3):
+                for n, data in kept.items():
+                    util.write_bytes(os.path.join(tree, n), data, 0o600)
+                calls = []
+
+                def write(path, data):
+                    calls.append(path)
+                    if len(calls) == cut:
+                        raise OSError("the power went")
+                    return real(path, data)
+                with mock.patch.object(sm.Store, "_write_copy_key", side_effect=write), self.assertRaises(OSError):
+                    sm.Store._write_copy_keys(tree, sm.copy_key_from(key), public)
+                with mock.patch.object(util, "warn") as warned:
+                    manifest = backup.read_copy(backup.create_copy(self.fleet_with()))[0]
+                if "signature" in manifest:
+                    self.assertTrue(backup.signed_with(manifest, sm.copy_key_from(listed)), (listed is secret, cut))
+                    warned.assert_not_called()
+                else:
+                    self.assertIn("no signature for the recovery key", warned.call_args[0][0])
+
+    def test_a_failed_write_of_the_new_copy_key_leaves_the_old_one(self):
+        sm = backup.storemod
+        st = sm.Store.for_fleet(self.f.path)
+        secret, public = sm.keygen(st.pq())
+        real, failed = sm.Store._write_copy_key, []
+
+        def full(path, data):           # (once: what puts the old one back has room again)
+            if path.endswith(sm.COPY_KEY_FOR) and data.strip() and not failed:
+                failed.append(path)
+                raise OSError("No space left on device")
+            return real(path, data)
+        with mock.patch.object(sm.Store, "_write_copy_key", side_effect=full), self.assertRaises(OSError):
+            st.take_recovery(public, sm.copy_key_from(secret))
+        with mock.patch.object(util, "warn") as warned:
+            data = backup.create_copy(self.fleet_with())
+        warned.assert_not_called()
+        backup.open_copy(data, self.recovery)
+
+    def test_a_power_cut_in_a_new_recovery_key_of_a_store_from_before_signs_nothing(self):
+        """A store from before copy-auth.for: a new recovery key on the list, its secrets.age not written yet when the power
+        went. The next open does not sign on with the copy key of the recovery key of before."""
+        import shutil
+        sm = backup.storemod
+        st = sm.Store.for_fleet(self.f.path)
+        os.remove(os.path.join(st._tree(), sm.COPY_KEY_FOR))
+        st.sync()
+        secret, public = sm.keygen(st.pq())
+        with mock.patch.object(st, "_set_ways", side_effect=SystemExit("the power went")), self.assertRaises(SystemExit):
+            st.take_recovery(public, sm.copy_key_from(secret))      # (the list's own cut: as Store._set_ways_alone writes it)
+        st._write_ways([(n, k) for n, k in st.ways() if n != "recovery"] + [("recovery", public)], st.store_id())
+        util.write_text(st.changing, "", 0o600)
+        ram = st.runtime()
+        os.remove(st.link)
+        shutil.rmtree(ram)                      # (RAM is gone, nothing was synced)
+        st.unlock(sm.keyring_get(st.store_id()))
+        with mock.patch.object(util, "warn") as warned:
+            data = backup.create_copy(self.fleet_with())
+        self.assertIn("no signature for the recovery key", warned.call_args[0][0])
+        self.assertEqual(backup.check_signature(backup.read_copy(data)[0], secret, unsigned_ok=True), backup.UNSIGNED)
+
+    def test_a_failed_init_leaves_no_copy_key_beside_the_plain_secrets(self):
+        sm = backup.storemod
+        other = os.path.join(self.tmp, "second")
+        os.makedirs(os.path.join(other, "secrets"))
+        util.write_text(os.path.join(other, "secrets", "seed"), "x")
+        with mock.patch.object(sm.Store, "_encrypt", side_effect=KiwiError("age refused")), self.assertRaises(KiwiError):
+            sm.Store(other).init()
+        self.assertEqual(os.listdir(os.path.join(other, "secrets")), ["seed"])
 
     def check(self, fleet):
         from kiwiserver import cli

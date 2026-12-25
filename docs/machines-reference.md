@@ -166,7 +166,7 @@ machines).
 | operating system | installs updates | reboots |
 |---|---|---|
 | coreos | Zincati, continuously | only inside the maintenance window (`strategy = "periodic"`, local time) |
-| coreos whose disk opens through Tang servers | `rpm-ostreed-automatic.timer` stages them; Zincati is off | as ucore: in the maintenance window, and only while its Tang servers answer |
+| coreos whose disk opens through Tang servers, with Self-unlock for updates, one of two masters, or with an app that has a warm standby | `rpm-ostreed-automatic.timer` stages them; Zincati is off | as ucore: in the maintenance window, and only while its Tang servers, the other master, or its warm standby or the control node answer |
 | ucore | `rpm-ostreed-automatic.timer` stages them (the OS image's default) | `kiwi-staged-reboot.timer` reboots into a staged deployment in the maintenance window |
 | debian | unattended-upgrades, daily | `kiwi-reboot-if-required.timer` reboots in the maintenance window when `/var/run/reboot-required` exists |
 | coreos-ram | the control node makes a new OS image and puts it into the hosting provider's storage ([below](#a-newer-os-image)) | the same job restarts the master from it in the maintenance window and applies its role again; **Update network** does it at once |
@@ -251,7 +251,10 @@ What keeps a reboot from taking a machine away:
   the app from 05:30; the length stays the same. The control node moves only for
   its own reasons. An `updates.time` of its own is kept, with the same warning:
   the machine's page and Kiwi Server show it beside its maintenance window as
-  "Maintenance windows overlap" and who restarts then too. Two machines that keep
+  "Maintenance windows overlap" and who restarts then too. Where the machine
+  with the app keeps its window, the machine with its warm standby starts when
+  that window ends, unless it has an `updates.time` of its own or is the control
+  node: then it has the warning. Two machines that keep
   each other's apps' warm standbys: the one named first in the fleet file keeps
   its time, the other starts after it. Where that meets a Tang server's order,
   the Tang server's order wins.

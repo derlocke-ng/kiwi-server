@@ -203,15 +203,16 @@ def _ways(facts, holder):
 
 def _intervals(rings, tz):
     """The ring machines' windows in this machine's local minutes of the week: [(start, length with AFTER, machine)],
-    each as it falls in every week of YEAR (a machine in another time zone)."""
+    each as it falls in every week of YEAR (a machine in another time zone). (name, window, time zone[, minutes after]):
+    without AFTER where this machine only keeps a warm standby of that one's apps (it may begin where that window ends)."""
     mine = _offsets(tz)
     out = []
-    for name, w, rtz in rings:
+    for name, w, rtz, *after in rings:
         if w is None:
             continue
         days, start, length = w
         for shift in sorted({a - b for a, b in zip(mine, _offsets(rtz))}):
-            out += [((d * DAY + start + shift) % WEEK, length + AFTER, name) for d in days]
+            out += [((d * DAY + start + shift) % WEEK, length + (after[0] if after else AFTER), name) for d in days]
     return out
 
 
@@ -326,7 +327,7 @@ def plan(hosts):
     window = {name: parse(x["updates"]) for name, x in facts.items()}
     movable = {name for name, x in facts.items() if not x["own"] and window[name] is not None and (tang_near[name] or role_on[name])}
     live = {name: [m for m in role_on[name]] for name in facts}     # the app reasons that count; dropped ones leave
-    dropped = {name: {} for name in facts}                         # name -> {machine: "tang" or "pair"}
+    dropped = {name: {} for name in facts}             # name -> {machine: "tang", "pair" or "control"}
 
     def near_of(name):
         return list(dict.fromkeys(tang_near[name] + live[name]))
@@ -347,30 +348,43 @@ def plan(hosts):
 
     def drop(a, b, why):
         """a keeps its time for b; b, which keeps a warm standby of a's apps, does not restart in a's window either
-        (neither of the two may): it waits for a instead, where it did not yet and moves."""
+        (neither of the two may): it waits for a instead, where it moves. Also where a runs a Tang server of b's: that
+        reason need not move b, with enough of its other Tang servers up. What b had for a stays (added to, not replaced)."""
         live[a] = [m for m in live[a] if m != b]
-        dropped[a][b] = why
+        dropped[a][b] = why if why != "pair" or any(k == "standby" for k, _p in role_on[a][b]) else "control"
         apps = [("app", p) for k, p in role_on[a][b] if k == "standby"]
-        if apps and (a, b) not in flipped and b in movable and a not in live[b] and a not in tang_near[b]:
+        if apps and (a, b) not in flipped and b in movable and a not in live[b]:
             flipped.add((b, a))
-            role_on[b][a] = apps
+            got = role_on[b].setdefault(a, [])
+            got += [r for r in apps if r not in got]
             live[b].append(a)
-    # a cycle with a Tang server's reason in it: the Tang server's order wins, the app's reason a->b is dropped
-    # (a -> b, on from b to a Tang reason u -> v, and on from v back to a)
-    R = {n: reach(n) for n in movable}
-    tangs = [(u, v) for u in sorted(movable) for v in tang_near[u] if v in movable]
-    for a in sorted(movable):
-        for b in list(live[a]):
-            if b in movable and any(u in R[b] and a in R[v] for u, v in tangs):
-                drop(a, b, "tang")
-    # cycles of app reasons alone (two machines that keep each other's apps): the one named first keeps its time
-    while True:
+
+    def first_on_cycle(tang):
+        """The first app reason a -> b, a and b as the fleet file names them, on a cycle as the reasons are now: with a Tang
+        server's reason u -> v in it (on from b to u, and from v back to a), or (`tang` False) of app reasons alone. With a
+        Tang server's reason, the first one whose drop has b wait for a instead (a warm standby of a's apps on b), where one
+        is: a dropped control node's word leaves the two in one window."""
         R = {n: reach(n) for n in movable}
-        on_cycle = [a for a in movable for b in live[a] if b in movable and a in R[b]]
-        if not on_cycle:
+        tangs = [(u, v) for u in order if u in movable for v in tang_near[u] if v in movable]
+        found = [(a, b) for a in order if a in movable for b in sorted(live[a], key=order.index)
+                 if b in movable and (any(u in R[b] and a in R[v] for u, v in tangs) if tang else a in R[b])]
+        turns = [(a, b) for a, b in found if any(k == "standby" for k, _p in role_on[a][b])] if tang else []
+        return (turns or found or [None])[0]
+    # a cycle with a Tang server's reason in it: the Tang server's order wins, the app's reason a->b is dropped. One at a time,
+    # each looked for again after the drop before it: one drop may have broken another cycle already
+    for _ in range(len(order) ** 2 + 1):
+        got = first_on_cycle(True)
+        if not got:
             break
-        first = min(on_cycle, key=order.index)
-        for b in [b for b in live[first] if b in movable and first in R[b]]:
+        drop(*got, "tang")
+    # cycles of app reasons alone (two machines that keep each other's apps): the one named first keeps its time
+    for _ in range(len(order) ** 2 + 1):
+        got = first_on_cycle(False)
+        if not got:
+            break
+        first = got[0]
+        R = {n: reach(n) for n in movable}
+        for b in [b for b in sorted(live[first], key=order.index) if b in movable and first in R[b]]:
             drop(first, b, "pair")
     near = {name: near_of(name) for name in facts}
 
@@ -401,21 +415,40 @@ def plan(hosts):
                     todo.append(m)
         return False
     cyclic = {n for n in movable if reaches(n, n)}      # (Tang servers' reasons alone by now: as before)
+    # neither of the two restarts in the app's window: where an app's machine keeps its time (a time of its own, machines that
+    # unlock each other's disks), its warm standbys' machines wait for it, where they move (no time of their own, not the
+    # control node). Every other one says where they meet (below). Not where it waits for that machine already
+    for a in order:
+        for b, rs in list(role_on[a].items()):
+            apps = [("app", p) for k, p in rs if k == "standby"]
+            if not apps or b == a or a in role_on[b]:
+                continue
+            role_on[b][a] = apps
+            if (a not in movable or a in cyclic) and window[a] is not None and window[b] is not None and not facts[b]["own"] \
+                    and b != control and b not in cyclic:
+                movable.add(b)
+                live[b].append(a)
+                near[b] = near_of(b)
     out, done = {}, {}
 
-    def ring_windows(names, pick):
-        return [(m, parse(pick(m)["updates"]), facts[m]["tz"]) for m in names]
+    def ring_windows(name, names, pick, roles):
+        """[(machine, its window, its time zone, minutes after it)]: none after the window of a machine whose apps' warm
+        standbys this one keeps and nothing else (`roles`: its reasons there)"""
+        return [(m, parse(pick(m)["updates"]), facts[m]["tz"],
+                 0 if m not in tang_near[name] and roles.get(m) and all(k == "app" for k, _p in roles[m]) else AFTER) for m in names]
 
     def resolve(name):
         if name in done:
             return done[name]
         x = facts[name]
         e = {"updates": dict(x["updates"]), "after": [], "warnings": [], "overlap": None, "rings": ring_on[name],
-             "ways": way_on[name], "roles": {m: role_on[name][m] for m in live[name]}, "kept": ""}
+             "ways": way_on[name], "kept": "",
+             # (a reason dropped and the other one's added: only that)
+             "roles": {m: [r for r in role_on[name][m] if m not in dropped[name] or r[0] == "app"] for m in live[name]}}
         done[name] = e
         if name not in movable or name in cyclic:
             return e
-        delta, causes = _later(window[name], _intervals(ring_windows(near[name], resolve), x["tz"]),
+        delta, causes = _later(window[name], _intervals(ring_windows(name, near[name], resolve, e["roles"]), x["tz"]),
                                opens(name, live[name]), x["tz"])
         if delta is None:
             e["kept"] = "full"
@@ -430,7 +463,7 @@ def plan(hosts):
         every = list(dict.fromkeys(tang_near[name] + list(role_on[name])))
         if window[name] is None or not every or (e["after"] and not dropped[name]):
             continue
-        bad = _blocked(parse(e["updates"]), 0, _intervals(ring_windows(every, lambda m: out[m]), facts[name]["tz"]),
+        bad = _blocked(parse(e["updates"]), 0, _intervals(ring_windows(name, every, lambda m: out[m], role_on[name]), facts[name]["tz"]),
                        opens(name, list(role_on[name])))
         who = []
         for names in bad.values():
@@ -474,6 +507,7 @@ def clash_words(machines, ring_on, kind="own", ways=None, roles=None):
             "cycle": "their maintenance windows overlap, and they unlock each other's disks (updates.time on one of them)",
             "full": "their maintenance windows overlap, and no later time is free (updates.time)",
             "pair": "their maintenance windows overlap, and they keep each other's warm standbys (updates.time on one of them)",
+            "control": "their maintenance windows overlap, and the control node waits for it too (updates.time on one of them)",
             "tang": "their maintenance windows overlap, and the order of the Tang servers comes first (updates.time)"}[kind]
     return "restarts while %s may restart, %s: %s" % (_and(machines), where, tail)
 
@@ -533,7 +567,8 @@ def why(entry):
 
 
 def _key(hosts):
-    return json.dumps({n: _facts(h) for n, h in hosts.items()}, sort_keys=True, default=str)
+    # (the fleet file's order counts: the machine named first keeps its time in a cycle)
+    return json.dumps([[n, _facts(h)] for n, h in hosts.items()], sort_keys=True, default=str)
 
 
 def of(host):

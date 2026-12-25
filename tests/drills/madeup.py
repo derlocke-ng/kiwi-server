@@ -78,7 +78,8 @@ MACHINES = [
 ]
 ASLEEP = "off: on demand"       # as cli.py's status says it
 UPDATES = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}  # each one's update window, as listed
-# KIWI_PREVIEW_STANDBY: apps with a warm standby; =overlap: quince keeps a time of its own that meets lychee's and papaya's
+# KIWI_PREVIEW_STANDBY: apps with a warm standby; =overlap: quince keeps a time of its own that meets papaya's (the control node);
+# lychee, which keeps its vault ready, starts when quince's window ends
 READY = {"medlar": {"git": "kumquat", "onion": "kumquat"}, "quince": {"vault": "lychee"}}
 
 

@@ -172,8 +172,8 @@ apply, its agent runs the ones before again. Those can be older than the disk, s
 out (`KS_WAY_BACK`).
 
 **Remove and erase** erases the key slots of the data disks too, by the LUKS UUIDs in the role's table. A
-data disk that was not there keeps its keys, so the machine's LUKS passwords are set aside then, not
-deleted.
+data disk that was not there keeps its keys, and so does a LUKS disk that no settings name (it can be a
+data disk that was taken out of them). The machine's LUKS passwords are set aside then, not deleted.
 
 ## Open while building
 

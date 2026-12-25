@@ -19,7 +19,7 @@ in [the appendix](#appendix-where-ipv4-is-assumed-today), with file and line.
 
   | Client | IPv6 to the Internet |
   |---|---|
-  | A desktop, the connection kiwi-server makes (`ipv6.method disabled`) | leaves on the place's own line, beside the tunnel (measured with the same routes). With kiwi-killswitch it is refused at once (read) |
+  | A desktop, the connection kiwi-server makes (`ipv6.method disabled`) | left on the place's own line, beside the tunnel, up to machine agent 41 (measured). Refused at once since, with kiwi-killswitch too (read) |
   | The same config brought up with `wg-quick` (`AllowedIPs` has `::/0`, no IPv6 address) | goes into the tunnel and the master drops it: a program waited 3.0 s before it took IPv4 (measured) |
   | A phone with Kiwi | does not leave beside a full tunnel (`Engine.kt:200-208`; read, not tried) |
   | A device at a site, without a VPN | follows the site's router, beside the VPN, while its IPv4 goes through the master (measured) |
@@ -183,10 +183,9 @@ with netavark 2.1.0.
 | A published port, stack network with IPv4 only | answers over IPv4, no answer over IPv6 |
 | A published port, stack network with both | answers over both |
 
-Not tried: real machines, a real DS-Lite line, Android, Windows, Apple systems, NetworkManager (its
-connection was modelled as routes), the VPN client (gluetun) with IPv6, a VPN provider's IPv6, Pi-hole
-sending the advertisement (the trial used dnsmasq 2.93 directly), a home router's switch for its
-advertisement.
+Not tried: real machines, a real DS-Lite line, Android, Windows, Apple systems, the VPN client
+(gluetun) with IPv6, a VPN provider's IPv6, Pi-hole sending the advertisement (the trial used dnsmasq
+2.93 directly), a home router's switch for its advertisement.
 
 ## What gets worse
 
@@ -221,7 +220,8 @@ goes by the router, beside the VPN (measured, "A device at a site today"). Devic
 | A machine of the network, the gateway too | takes anybody's router advertisement: its own IPv6 leaves by that router, and any device on the LAN can be that router | kiwi-stack#130: a machine takes none |
 | A desktop with kiwi-killswitch, `full` | 0.4.4 lets IPv6 out only through a router with the gateway's MAC address and refuses the rest at once (`daemon/kiwi-killswitchd:2355-2376`; read). Up to 0.4.3 everything on that card was let out (its changelog) | kiwi-killswitch 0.4.4 |
 | A desktop with kiwi-killswitch, `network` | by the site's router; its IPv4 goes through the gateway. In this mode the Internet is the place's own line | no: the mode says so |
-| A desktop with the network's connection and no kill switch, everything through the VPN | beside the tunnel, at every place that has IPv6 (`ipv6.method disabled`; measured with the same routes) | no: to try with NetworkManager on a desktop |
+| A desktop with the network's connection and no kill switch, everything through the VPN | beside the tunnel, at every place that has IPv6, up to machine agent 41 (measured on NetworkManager) | the machine agent: two policy rules in the connection's own profile, the LAN's routes first, then no way. Refused after 0.00 s, gone with the connection, also after NetworkManager was restarted (`tests/drills/desktop-ipv6.py`) |
+| A computer with a full-tunnel config imported into NetworkManager by hand | beside the tunnel, though the config names `::/0` (measured). With an IPv6 address in the file, as in step 1, it goes into the tunnel | by hand: the line in [Joining the VPN](../network-reference.md#joining-the-vpn) |
 | A phone with everything through the VPN | routed into the tunnel, which carries none: nothing leaves beside it (read, not tried) | nothing to close |
 | A phone or computer with only the network through the VPN | by the site's router; its IPv4 goes through the gateway | no |
 | A device without a VPN | by the site's router, with the site's own prefix, while its IPv4 goes through the master (measured). The router's name server answers it too, past Pi-hole (not tried) | no: step 4 |

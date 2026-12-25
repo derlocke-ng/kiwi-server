@@ -94,6 +94,7 @@ WORDS = (
     (r"the pushed network data no longer has the controller (.+)", "Controller {0} removed", "By pushed network data"),
     (r"the (?:network backup|secret store) had two keys for (.+?): .*", "Second key removed", "One is left for {0}"),
     (r"pushed the network data", "Network data pushed", ""), (r"took the pushed network data", "Network data taken", ""),
+    (r"the changes that were not saved are saved now", "Changes saved", "The disk had not taken them before"),
     (r"another key for the answers to desktops: not taken", "Signing key refused", "For the desktops: not this control node's"),
     (r"fetched the fleet", "Network data fetched", ""),
     (r"a controller's network data is taken in; .*", "Controller's data taken", "Unsaved changes from here are kept beside it"),

@@ -55,6 +55,10 @@ dev=$(ip -o route get 1.1.1.1 2>/dev/null | grep -o 'dev [^ ]*' | cut -d' ' -f2)
 # at the same place; a machine whose router is a gateway node stands where that node stands. The
 # main table: a VPN that takes all traffic routes it by rules, the site's router stays there.
 gw=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" && $2 == "via" {print $3; exit}')
+# its address on that LAN, when it is a private one: where the site's cache is found (cli.lan_seen)
+ld=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" {for (i = 2; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+la=$([ -n "$ld" ] && ip -4 -o address show dev "$ld" scope global 2>/dev/null | awk '{sub("/.*", "", $4); print $4; exit}')
+case $la in 10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) kv lan "$la" ;; esac
 gm=$([ -n "$gw" ] && ip neigh show "$gw" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
 if [ -r /etc/kiwi-server/agent/salt ]; then
     [ -n "$gm" ] && kv place "$(printf '%s\n%s' "$(cat /etc/kiwi-server/agent/salt)" "$gm" | sha256sum | cut -c1-16)"
@@ -710,6 +714,7 @@ def parse(data, local_now=None):
         **({"masters_away": masters_away} if masters_away else {}),
         **({"masters_link": masters_link} if masters_link else {}),
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
+        "lan": raw.get("lan", "")[:15],         # its address on its LAN, a private one (cli.lan_seen)
         "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
         # (and its router's card unsummed, from a machine without the agent: place_from_raw sums it and drops it)
         **({"gwmac": raw["gwmac"][:17]} if raw.get("gwmac") else {}),

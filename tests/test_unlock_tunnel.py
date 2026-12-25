@@ -1323,6 +1323,14 @@ class TestAllowOnce(Tunnel):
         ms[1]["facts"] = {"place": "b2"}
         self.assertEqual(machtable.stands(ms, got, 4000), {"damson": {"place": "b2", "here": "", "since": 4000}})
         self.assertEqual(machtable.stands(ms[2:], got, 5000), {})              # gone from the network
+        # its LAN address, for the site's cache: the last one it said, until it stands behind another router
+        ms[1]["facts"] = {"place": "a1", "lan": "192.168.2.170"}
+        got = machtable.stands(ms, {}, 6000)
+        self.assertEqual(got["damson"]["lan"], "192.168.2.170")
+        ms[1]["facts"] = {"place": "a1"}
+        self.assertEqual(machtable.stands(ms, got, 7000)["damson"]["lan"], "192.168.2.170")
+        ms[1]["facts"] = {"place": "b2"}
+        self.assertNotIn("lan", machtable.stands(ms, got, 8000)["damson"])
 
     def test_two_addresses_at_once_are_a_warning(self):
         f = self.carried()

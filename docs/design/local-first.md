@@ -26,8 +26,22 @@ One node per home keeps what every machine there would fetch again:
   cache that is down would then take them away for all, so that is a choice, not yet built.
 
 Only machines on the cache's own LAN use it: over the VPN every byte would cross the master.
-The network knows the LAN addresses, so nothing is set per machine. Nothing breaks when the cache
-is off: every machine falls back.
+Nothing is set per machine, and no fixed address is needed (since 25 December 2026; before, both sides
+needed one, and on a network with DHCP nobody used the cache). kiwi-server names the cache to every node of
+its site. The cache says its machine's LAN address at `https://cache.<hostname>/lan`; it is looked at every
+minute. `kiwi-stack cache-near` asks for it right before images are fetched, and before the system's own
+updates. It uses the address only when the way there is the node's own LAN card and the certificate for the
+cache's name is valid there. The name then leads to that address in the hosts file, and the cache is podman's
+first mirror and apt's proxy. Whether two machines have the same router does not decide it: VMs behind their
+host's NAT reach the LAN and stand behind another router.
+
+Nothing breaks when the cache is off: it is left out before the fetch, which costs a few seconds once. When it
+disappears in the middle of a pull, podman alone waits about 16 minutes on the dead connection;
+`kiwi-stack cache-watch` closes it after about 30 seconds, and the image comes from its registry. rpm-ostree has no
+such watch: its download then waits for the kernel's time limit, in the background.
+
+Measured on the test network with python:3.14 (416 MB packed, 1150 MB unpacked): 46 to 61 s from the
+internet, 17 to 20 s from the cache, 123 s when the cache is switched off three seconds into the pull.
 
 Images of our own (the phoenix uCore OS image, later a control node image) are built locally into
 a registry on the same node and installed from it; the upstream registries are only the source

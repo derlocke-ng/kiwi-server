@@ -153,12 +153,14 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         # whom it answers for: its list's number, and the machines open now (tangkeys.PATH, SCRIPT's `said`)
         [ ! -x /usr/local/sbin/kiwi-tang-keys ] || kv tang_said "${c#k?-tang-} $(timeout 10 /usr/local/sbin/kiwi-tang-keys "$rt" "$c" 0 said 2>/dev/null | head -n 1 | cut -c1-2000)"
         # ...and the machines whose boot system asked in the last minutes and got no answer: they wait for unlock now
-        # (tangd's line for a key whose link leads nowhere is cut by jose's error in between: "POST /rec/T", the error, " => 404" on
-        # a line of its own; seen in the lab, 25 Dec 2026. So: each key's last request, and not answered with 200)
-        asks=$(timeout 10 "$rt" logs --since 3m --tail 300 "$c" 2>&1 | awk '{ while (match($0, /POST \/rec\/[A-Za-z0-9_-]+/)) {
-            t = substr($0, RSTART + 10, RLENGTH - 10); $0 = substr($0, RSTART + RLENGTH)
-            if ($0 ~ /^ load JSON file/) t = substr(t, 1, length(t) - 6)          # (its "Cannot load JSON file" right after it)
-            if ($0 ~ /^ => 200/) delete asked[t]; else if (length(t) >= 20) asked[t] = 1 } } END { for (t in asked) print t }' | sort | head -n 20)
+        # tangd's log cannot say which request got which answer: its lines are cut by jose's errors and by other requests (seen
+        # in the lab, 25 Dec 2026), and every request names every key whose link leads nowhere. So: the keys asked for in these
+        # minutes whose link leads nowhere now (not in the memory: tangkeys.py), as the container sees them
+        asks=$(timeout 10 "$rt" logs --since 3m --tail 300 "$c" 2>&1 | awk '{ s = $0; while (match(s, /POST \/rec\/[A-Za-z0-9_-]+/)) {
+            t = substr(s, RSTART + 10, RLENGTH - 10); s = substr(s, RSTART + RLENGTH)
+            if (s ~ /^ load JSON file/) t = substr(t, 1, length(t) - 6)       # (its "Cannot load JSON file" right after it)
+            if (length(t) >= 20) print t } }' | sort -u | head -n 20)
+        [ -z "$asks" ] || asks=$(timeout 10 "$rt" exec "$c" sh -c 'for t; do [ -e "/db/.$t.jwk" ] || echo "$t"; done' sh $asks 2>/dev/null)
         [ -z "$asks" ] || [ ! -x /usr/local/sbin/kiwi-tang-keys ] || kv tang_asks "${c#k?-tang-} $(timeout 10 /usr/local/sbin/kiwi-tang-keys "$rt" "$c" 0 whose $asks 2>/dev/null | head -n 1 | cut -c1-1000)"
 """ + bootopen.TANG + r"""    done
     # the seed its files are of and the ones before it, by their ids (seedline.py): a network restored from an older backup

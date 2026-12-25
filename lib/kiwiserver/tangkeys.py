@@ -120,10 +120,12 @@ said)   # for its machine's report: whom it answers for always, whom now, and it
     now=; for f in /dev/shm/kiwi/*.jwk; do if [ -e "$f" ]; then f=${f##*/}; now="$now${f%.jwk},"; fi; done
     n=$(cat machines/may.n 2>/dev/null || true)
     if [ -e /dev/shm/kiwi/may ]; then echo "always:$(tr '\n' ',' < /dev/shm/kiwi/may) now:$now n:${n:-0}"; else echo "silent now:$now n:${n:-0}"; fi ;;
-whose) # THUMBPRINT...: the machines whose keys these are (a boot system that asked and got no answer: it waits)
+whose) # THUMBPRINT...: the machines whose own keys these are (a boot system that asked and got no answer: it waits). Its emergency
+    # key and an old one are left out: a boot system asks for every key it is bound to, and those are out after every Automatic start
     out=; for f in machines/*.thp; do
+        case $f in *.now.thp|*.old.thp) continue ;; esac
         [ -e "$f" ] || continue
-        t=$(cat "$f"); for x in "$@"; do [ "$x" != "$t" ] || { n=${f#machines/}; n=${n%.thp}; n=${n%.old}; n=${n%.now}; out="$out$n,"; }; done
+        t=$(cat "$f"); for x in "$@"; do [ "$x" != "$t" ] || { n=${f#machines/}; n=${n%.thp}; out="$out$n,"; }; done
     done
     echo "$out" ;;
 *) echo "keys, may, fill, open, close, new, done, gone, said or whose" >&2; exit 2 ;;

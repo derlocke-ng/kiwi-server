@@ -366,33 +366,52 @@ if __name__ == "__main__":
 
 
 class TestAskedInVain(unittest.TestCase):
-    """The Tang host's report names the machines whose boot system asked for their key and got none (facts.PROBE's `asks`),
-    from tangd's log as it really is (the lab, 25 Dec 2026)."""
-    T1, T2, T3 = "3XaJhSEMAs9W0a229dBraOcFWQ02k0EPdCTdp-iyQz4", "fUPWKUYY_BYhVbY8OoacFNo3VH6elscCDcCvyG5-wqA", "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
-    # a key whose link in /db leads nowhere (out of the memory): jose's error stands between the request and its answer
+    """The Tang host's report names the machines whose boot system asked for their own key and got none (facts.PROBE's `asks`).
+    tangd's log cannot say which request got which answer (the lab, 25 Dec 2026: lines cut by jose's errors and by other
+    requests), so: the keys asked for in these minutes whose link leads nowhere now."""
+    T1, T2, T3 = "3XaJhSEMAs9W0a229dBraOcFWQ02k0EPdCTdp-iyQz4", "bZsi-MRVyXepG9nxoNFRv_8AGVgL5ViJRn7DlvYUMPU", "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+    # as tangd wrote it in the lab: two requests at once, one for a key in memory (T1), one for a key out of it (T2)
     LOG = ("<unknown> GET /adv => 200 (../src/tangd.c:101)\n"
-           "<unknown> POST /rec/%(a)sCannot load JSON file (/db/.%(a)s.jwk); skipping\n"
-           "error text unable to open /db/.%(a)s.jwk: No such file or directory, line -1, col -1, pos 0\n"
+           "<unknown> POST /rec/%(a)s<unknown> POST /rec/%(b)sCannot load JSON file (/db/.%(b)s.jwk); skipping\n"
+           "error text unable to open /db/.%(b)s.jwk: No such file or directory, line -1, col -1, pos 0\n"
            " => 404 (../src/tangd.c:157)\n"
-           "<unknown> POST /rec/%(b)s => 404 (../src/tangd.c:157)\n"        # a key it never had
-           "<unknown> POST /rec/%(b)s => 200 (../src/tangd.c:185)\n"        # ...it asked again and got its key: not waiting
-           "<unknown> POST /rec/%(c)s => 200 (../src/tangd.c:185)\n"
-           "<unknown> POST /rec/%(c)s => 404 (../src/tangd.c:157)\n")      # opened before, and waits again now
+           " => 200 (../src/tangd.c:185)\n"
+           "<unknown> POST /rec/%(c)s => 404 (../src/tangd.c:157)\n")      # a key it never had
+    RT = """#!/bin/sh
+case $1 in
+logs) cat "%(log)s" ;;
+exec) shift 4; s=$(printf %%s "$1" | sed "s|/db/|%(db)s/|g"); shift; sh -c "$s" "$@" ;;
+esac
+"""
 
-    def test_the_last_request_of_each_key_counts(self):
+    def test_the_keys_asked_for_that_are_out_of_the_memory(self):
         from kiwiserver import facts
-        line = next(ln for ln in facts.PROBE.splitlines() if ln.strip().startswith("asks=$("))
-        i = facts.PROBE.splitlines().index(line)
-        block = "\n".join(facts.PROBE.splitlines()[i:i + 4])
+        lines = facts.PROBE.splitlines()
+        i = next(n for n, ln in enumerate(lines) if ln.strip().startswith("asks=$("))
+        block = "\n".join(lines[i:i + 5])
+        self.assertIn("exec", lines[i + 4])
         d = tempfile.mkdtemp(prefix="tang-asks-")
         self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "db"))
+        with open(os.path.join(d, "db", ".%s.jwk" % self.T1), "w") as f:
+            f.write("{}")                                                   # T1 is in the memory: answered
         with open(os.path.join(d, "log"), "w") as f:
             f.write(self.LOG % {"a": self.T1, "b": self.T2, "c": self.T3})
         rt = os.path.join(d, "rt")
         with open(rt, "w") as f:
-            f.write('#!/bin/sh\ncat "%s"\n' % os.path.join(d, "log"))
+            f.write(self.RT % {"log": os.path.join(d, "log"), "db": os.path.join(d, "db")})
         os.chmod(rt, 0o755)
         got = subprocess.run(["sh", "-c", 'rt=%s; c=kn-tang-t1\n%s\nprintf "%%s\\n" "$asks"' % (rt, block)],
                              capture_output=True, text=True, timeout=30)
         self.assertEqual(got.returncode, 0, got.stderr)
-        self.assertEqual(got.stdout.split(), sorted([self.T1, self.T3]))
+        self.assertEqual(got.stdout.split(), sorted([self.T2, self.T3]))
+
+    def test_whose_names_a_machine_by_its_own_key_only(self):
+        s = Sandbox(self)
+        s.t("keys", "quince", "quince.now", "papaya")
+        thp = {}
+        for n in ("quince", "quince.now", "papaya"):
+            with open(os.path.join(s.db(), "machines", n + ".thp")) as f:
+                thp[n] = f.read().strip()
+        self.assertEqual(s.t("whose", thp["quince.now"]).stdout.strip(), "")            # (out after every Automatic start)
+        self.assertEqual(s.t("whose", thp["quince"], thp["quince.now"], thp["papaya"]).stdout.strip(), "papaya,quince,")

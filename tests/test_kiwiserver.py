@@ -18185,7 +18185,7 @@ class TestControlSync(StoreBase):
         controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
         write(os.path.join(self.node, "fleet.yaml"), "an older layout left this\n")
         self.assertEqual(controlsync.push(self.f, self.h, "t", force=True), 4)
-        self.assertEqual(sorted(os.listdir(self.node)), ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
+        self.assertEqual(sorted(os.listdir(self.node)), [".push.lock", "control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])     # (the lock holds nothing)
         self.assertEqual(sorted(os.listdir(os.path.join(self.node, "control"))), ["revisions", "salt"])
         for root, _d, files in os.walk(self.node):
             for f in files:
@@ -18195,6 +18195,73 @@ class TestControlSync(StoreBase):
                 self.assertNotIn(b"Europe/Berlin", data)         # the fleet file
         self.assertEqual(controlsync.remote_state("t", self.node)[0], controlsync.node_digest(self.node))     # python's and the shell's
         controlsync.push(self.f, self.h, "t")                    # nothing changed there: again is fine
+
+    def test_a_push_whose_files_are_gone_meanwhile_deletes_nothing_there(self):
+        """Only a push that holds the network's files replaces anything there (a review, 25 Dec 2026)."""
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        had = {n: util.read_bytes(os.path.join(self.node, n)) for n in ("fleet.yaml.age", "secrets.age")}
+        real = remote.run
+
+        def emptied(tgt, script, data=None, **kw):
+            return real(tgt, script.replace('cd "$d"; ', 'rm -rf "$d"/.incoming/*; cd "$d"; ', 1), data, **kw)
+        with open(self.f.path, "a") as fh:
+            fh.write("# changed here\n")
+        with mock.patch.object(remote, "run", emptied), self.assertRaises(KiwiError):
+            controlsync.push(self.f, self.h, "t")
+        self.assertEqual({n: util.read_bytes(os.path.join(self.node, n)) for n in had}, had)
+
+    def test_one_push_at_a_time_on_the_node(self):
+        import fcntl
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        with open(self.f.path, "a") as fh:
+            fh.write("# changed here\n")
+        done = []
+        with open(os.path.join(self.node, ".push.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)            # another push holds it
+            t = threading.Thread(target=lambda: done.append(controlsync.push(self.f, self.h, "t")), daemon=True)
+            t.start()
+            t.join(1.5)
+            self.assertEqual(done, [])
+        t.join(60)
+        self.assertEqual(len(done), 1)
+
+    def test_a_pull_whose_store_does_not_open_replaces_nothing_here(self):
+        """The store that comes is opened before anything here is replaced (a review, 25 Dec 2026)."""
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        here = {n: util.read_bytes(os.path.join(os.path.dirname(self.f.path), n)) for n in ("secrets.age", "fleet.yaml")}
+        st = store.Store.for_fleet(self.f.path)
+        changed = util.read_bytes(self.f.path) + b"# changed on the control node\n"
+        util.write_bytes(os.path.join(self.node, "fleet.yaml.age"), store.encrypt_bytes(st.recipients, changed), 0o600)
+        blob = util.read_bytes(os.path.join(self.node, "secrets.age"))
+        util.write_bytes(os.path.join(self.node, "secrets.age"), blob[:len(blob) // 2], 0o600)
+        with self.assertRaises(KiwiError):
+            controlsync.pull(self.f, self.h, "t")
+        self.assertEqual({n: util.read_bytes(os.path.join(os.path.dirname(self.f.path), n)) for n in here}, here)
+
+    def test_a_save_right_after_a_pull_goes_with_the_next_push(self):
+        """The record of the sync is what was put in place: a save right after it goes with the next push (a review, 25 Dec 2026)."""
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        st = store.Store.for_fleet(self.f.path)
+        changed = util.read_bytes(self.f.path) + b"# changed on the control node\n"
+        util.write_bytes(os.path.join(self.node, "fleet.yaml.age"), store.encrypt_bytes(st.recipients, changed), 0o600)
+        real = controlsync._take
+
+        def then_saved(*a, **kw):
+            out = real(*a, **kw)
+            with open(self.f.path, "a") as fh:
+                fh.write("# saved here meanwhile\n")
+            return out
+        with mock.patch.object(controlsync, "_take", then_saved):
+            controlsync.pull(self.f, self.h, "t")
+        self.assertNotEqual(controlsync._stamp(os.path.dirname(self.f.path))[0], controlsync.here_digest(os.path.dirname(self.f.path), "fleet.yaml"))
 
     def test_the_node_opens_it_into_ram_and_saves_what_a_job_changed(self):
         self.init()
@@ -24153,6 +24220,22 @@ class TestNetworkCopy(StoreBase):
             self.assertEqual(backup.list_remote("core@x", runner=node), [])
         self.init()
         self.assertTrue(backup.archive_name(self.f, 0).endswith("Z.tar"))
+
+    def test_a_network_backup_that_came_cut_short_replaces_none(self):
+        """A network backup takes its name only when all of it came, and only then an older one goes (a review, 25 Dec 2026)."""
+        d = os.path.join(self.tmp, "on-the-node")
+        write(os.path.join(d, "fleet-x-1.tar"), "old")
+
+        def node(argv, input=None, capture_output=True):
+            return subprocess.run(shlex.split(argv[-1])[1:], input=input, capture_output=True)
+
+        def cut(argv, input=None, capture_output=True):
+            return node(argv, input[:len(input) // 2], capture_output)
+        with mock.patch.object(backup, "REMOTE_DIR", d):
+            with self.assertRaisesRegex(KiwiError, "cut short"):
+                backup.store_remote(b"NEW and whole", "core@x", "fleet-x-2.tar", keep=1, runner=cut)
+            self.assertEqual(sorted(os.listdir(d)), ["fleet-x-1.tar"])
+            self.assertEqual(backup.store_remote(b"NEW and whole", "core@x", "fleet-x-2.tar", keep=1, runner=node), ["fleet-x-2.tar"])
 
     def test_a_copy_with_no_place_named_goes_to_every_machine_that_is_set_up(self):
         self.init()

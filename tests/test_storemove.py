@@ -824,6 +824,22 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         self.assertIn("the old recovery key is still the one", out + err)
         self.assertEqual(self.one_key_opens_all(self.recovery, new, "refused", reset=False), self.recovery)
 
+    def test_a_proxys_error_after_a_new_recovery_key_keeps_both(self):
+        """Only a clear no of the control node says that the old recovery key is still the one (a review, 25 Dec 2026)."""
+        real = controlsync.Api.call
+
+        def proxy(api, method, path, body=None, timeout=None):
+            out = real(api, method, path, body, timeout)
+            return (502, {}) if path == "/api/store/recovery" else out
+        old, new = self.recovery, store.keygen(False)[0]
+        with mock.patch.object(controlsync.Api, "call", proxy):
+            rc, out, err = self.cli_in(new + "\n" + PW + "\n", "secrets", "recovery", self.pc_fleet, "--key-stdin")
+        self.assertEqual(rc, 1)
+        self.assertIn("keep both recovery keys: ", out + err)
+        self.assertNotIn("the old recovery key is still the one", out + err)
+        self.recovery = self.one_key_opens_all(old, new, "proxy", reset=False)
+        self.assertEqual(self.recovery, new)
+
     def test_the_power_cut_at_every_write_on_the_control_nodes_command_line(self):
         old, took = self.recovery, set()
         for n in range(1, 30):
@@ -1052,6 +1068,27 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         rec = store.keygen(True)[0]
         rc, out, err = self.move(rec)
         self.assertEqual(rc, 0, err)
+        self.assert_moved(rec)
+
+    def test_a_move_whose_fetch_fails_keeps_the_key_of_before_until_it_comes(self):
+        """The key of before stays until this copy is the node's (a review, 25 Dec 2026)."""
+        real, left = controlsync._pull_api, [1]
+
+        def once(*a, **kw):
+            if (a[2] if len(a) > 2 else kw.get("force")) and left:
+                left.pop()
+                raise KiwiError("no answer")
+            return real(*a, **kw)
+        rec = store.keygen(True)[0]
+        with mock.patch.object(controlsync, "_pull_api", once):
+            rc, out, err = self.move(rec)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(store.keyring_get(self.sid + store.BEFORE), self.held)
+            self.assertTrue(controlsync.move_pending(self.pc))
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc, out, err = self.run_cli("control", "pull", self.pc_fleet)       # the next sync ends it
+            self.assertEqual(rc, 0, err)
+        self.assertEqual(left, [])
         self.assert_moved(rec)
 
     def test_asking_how_a_move_ended_needs_the_computer_and_survives_a_restart(self):

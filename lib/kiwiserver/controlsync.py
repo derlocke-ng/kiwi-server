@@ -198,11 +198,13 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
     d = blobs_digest(blobs)
     now = "" if force else ("if [ \"$(%s)\" != %s ]; then rm -rf \"$d/.incoming\"; echo changed; exit 0; fi; "
                             % (REMOTE_DIGEST % {"dir": shlex.quote(rdir)}, shlex.quote(there)))
-    script = ("set -e; d=%(d)s; install -d -m 0700 \"$d\" \"$d/control\"; rm -rf \"$d/.incoming\"; "
-              "install -d -m 0700 \"$d/.incoming\"; tar -xz -C \"$d/.incoming\"; "
+    # one push at a time there, and only one that holds the network's files replaces anything (a review, 25 Dec 2026)
+    script = ("set -e; d=%(d)s; install -d -m 0700 \"$d\" \"$d/control\"; exec 9>\"$d/.push.lock\"; flock -w 600 9; "
+              "rm -rf \"$d/.incoming\"; install -d -m 0700 \"$d/.incoming\"; tar -xz -C \"$d/.incoming\"; "
               # forced to the disk before a file takes its name, and the folder after: a power cut
               # a moment after a push left every file here empty
               "find \"$d/.incoming\" -type f -exec sync {} + 2>/dev/null || sync; %(now)scd \"$d\"; "
+              "[ -s .incoming/fleet.yaml.age ] && [ -s .incoming/secrets.age ] || { rm -rf .incoming; echo 'the push came incomplete' >&2; exit 1; }; "
               "for f in %(files)s; do if [ -f \".incoming/$f\" ]; then mv -f \".incoming/$f\" \"$f\"; else rm -f \"$f\"; fi; done; "
               # nothing of an older layout stays in the clear: a plain fleet file, job logs on disk
               "for f in %(plain)s; do if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then rm -f \"$f\"; fi; done; "
@@ -237,8 +239,8 @@ def pull(fleet, host, tgt, force=False, identity=None, keep=None):
     got = _fetch(tgt, rdir)
     if changed_here or not force and (then and not knows or _older_list(st, got) or _written(fleet_dir, fleet_name, st)):      # both changed: push makes one copy of the two and sends it
         return push(fleet, host, tgt, identity=key, keep=keep)
-    n = _take(fleet_dir, fleet_name, st, got, key)
-    _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there)
+    n, put = _take(fleet_dir, fleet_name, st, got, key)
+    _set_stamp(fleet_dir, put, there)
     _save_base(fleet_dir, fleet_name, st)
     return n
 
@@ -1052,7 +1054,7 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP):
     tmp = util.tmp_name(os.path.join(fleet_dir, "control", ".pull.age"))
     os.makedirs(os.path.dirname(tmp), mode=0o700, exist_ok=True)
     plain = {}
-    try:                    # everything is opened before anything here is replaced
+    try:                    # everything is opened before anything here is replaced: the store too (a review, 25 Dec 2026)
         for name in PLAIN:
             if name + ".age" in got:
                 util.write_bytes(tmp, got[name + ".age"], 0o600)
@@ -1060,6 +1062,9 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP):
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+    if "secrets.age" in got:
+        from . import merge
+        merge.store_tree(got["secrets.age"], key)
     was_open, had = st.is_open(), st.exists()
     before = _tree(fleet_dir, fleet_name, key) if had and way == FOLDER_STAMP and remote_of(fleet_dir) else None
     _unfinished(fleet_dir, way)
@@ -1073,7 +1078,20 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP):
         st.unlock(key)
     if before is not None:
         _brought(fleet_dir, way, _tree(fleet_dir, fleet_name, key), before)
-    return len(plain) + len([n for n in AS_IS if n in got])
+    return len(plain) + len([n for n in AS_IS if n in got]), _digest_of(fleet_dir, fleet_name, dict(plain, **{n: got[n] for n in AS_IS if n in got}))
+
+
+def _digest_of(fleet_dir, fleet_name, put):
+    """here_digest of this copy with `put` ({name: bytes}) as it was put in place: a save right after it goes with the next sync
+    (a review, 25 Dec 2026)."""
+    h = hashlib.sha256()
+    for name in PLAIN + AS_IS:
+        path = _local(fleet_dir, fleet_name, name)
+        if name in put:
+            h.update(("%s  %s\n" % (hashlib.sha256(put[name]).hexdigest(), name)).encode())
+        elif os.path.isfile(path):
+            h.update(("%s  %s\n" % (util.sha256_file(path), name)).encode())
+    return h.hexdigest()
 
 
 def _tree(fleet_dir, fleet_name, key=None):
@@ -1605,27 +1623,35 @@ def settle_pending(fleet_dir, fleet_name):
 
 
 def _moved(fleet_dir, fleet_name, sid, key, dropped, recovery=None):
-    held = storemod.keyring_get(sid)
-    if not storemod.held_pq(held):          # the new key is not where it should be: the old one stays beside it
+    held, p = storemod.keyring_get(sid), move_pending(fleet_dir)
+    if not storemod.held_pq(held) or key and p and storemod.public_of(key) != p["key"]:      # the new key is not where it should be: the old one stays beside it
         raise KiwiError("the control node rekeyed the secret store, but this controller's keyring does not hold its new controller key: "
                         "its controller key of before stays beside it. Join as controller again with a controller invite if this controller cannot sync")
-    storemod.keyring_clear(sid + storemod.BEFORE)
     pending = os.path.join(fleet_dir, MOVE_PENDING)
-    if os.path.exists(pending):
-        os.remove(pending)
     st = storemod.Store(fleet_dir)
     here, _then = _stamp(fleet_dir)
     if here and os.path.isfile(_local(fleet_dir, fleet_name, "fleet.yaml")) and here_digest(fleet_dir, fleet_name) != here:
         util.warn("the network data here changed while the control node's answer was awaited: those changes give way to the "
                   "control node's network data, which has the new keys")
     if key:
+        # the key of before and the note stay until this copy is the node's: the store here opens with that key alone until then,
+        # and the next sync settles it again (a review, 25 Dec 2026)
         try:
-            pull_api(fleet_dir, fleet_name, force=True, key=key)
+            with one_sync(fleet_dir):
+                trade_state(fleet_dir, _pull_api(fleet_dir, fleet_name, force=True, key=key)[1])
         except KiwiError as e:
-            util.warn("the control node's secret store has hybrid keys now; this controller's network data follows with the next sync (%s)" % e)
+            util.warn("the control node's secret store has hybrid keys now; this controller's network data follows with the next sync, "
+                      "and it keeps its controller key of before until then (%s)" % e)
+            return {"dropped": [n for n in dropped or [] if isinstance(n, str)]}
+        storemod.keyring_clear(sid + storemod.BEFORE)
+        if os.path.exists(pending):
+            os.remove(pending)
         if storemod.is_wrapped(held) and st.is_open():
             storemod.remember_key(sid, key)         # the open store's copy of this computer's key: the new one
     else:                                           # its password is needed for the new key: asked at the next sync
+        storemod.keyring_clear(sid + storemod.BEFORE)
+        if os.path.exists(pending):
+            os.remove(pending)
         cached = storemod._cached_key(sid)
         if os.path.exists(cached):
             os.remove(cached)
@@ -1999,6 +2025,9 @@ def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
         raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node did not say whether it took the new one (%s)" % e)
     if status != 200 and out.get("both"):
         raise util.NamedError("recovery-not-sent", str(out.get("error") or "keep both recovery keys"))
+    if status != 200 and (status not in (400, 401, 403, 409, 423) or not out.get("error")):     # (a proxy's word, or a crash: not
+        raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node did not say whether it took the "  # what became
+                              "new one (%d)" % status)                                                                         # of it)
     if status != 200:
         raise KiwiError("%s: the old recovery key is still the one" % _said(status, out))
     try:
@@ -2166,8 +2195,8 @@ def _pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
     got = {n: base64.b64decode(b) for n, b in out["files"].items() if n in ON_NODE}
     if changed_here or not force and (_older_list(st, got) or _written(fleet_dir, fleet_name, st)):      # both changed: push_api makes one copy of the two and sends it
         return _push_api(fleet_dir, fleet_name, key=key, keep=keep, api=api)
-    n = _take(fleet_dir, fleet_name, st, got, key)
-    _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), out["revision"])
+    n, put = _take(fleet_dir, fleet_name, st, got, key)
+    _set_stamp(fleet_dir, put, out["revision"])
     _save_base(fleet_dir, fleet_name, st, key)
     return n, api
 
@@ -2488,7 +2517,7 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
         if not had:
             _first(fleet_dir, folder, manifest, came, key, force)
         _note_came(fleet_dir, st, merge.came(mine, came, _came(fleet_dir, key, mine)))
-        n = _take(fleet_dir, fleet_name, st, got, key, FOLDER_STAMP)
+        n, put = _take(fleet_dir, fleet_name, st, got, key, FOLDER_STAMP)
     except util.NamedError:
         raise
     except KiwiError:
@@ -2496,7 +2525,7 @@ def _pull_dir(fleet_dir, fleet_name, folder, force=False, key=None, keep=None):
     if had:
         _say_who(fleet_dir, now, was)
     _note_had(fleet_dir, there)
-    _set_stamp(fleet_dir, here_digest(fleet_dir, fleet_name), there, FOLDER_STAMP, before)
+    _set_stamp(fleet_dir, put, there, FOLDER_STAMP, before)
     _remember_folder(fleet_dir, folder)
     _save_base(fleet_dir, fleet_name, st, key, FOLDER_STAMP)
     return n

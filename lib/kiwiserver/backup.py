@@ -384,9 +384,11 @@ def create_copy(fleet, when=None):
             files[name + ".age"] = storemod.encrypt_bytes(st.recipients, data)
         try:
             key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
-        except OSError:
+        except FileNotFoundError:
             key = ""            # a store made before 2.170.0: unsigned until `secrets copy-key`
-    return pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet) + left)
+    data = pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet) + left)
+    read_copy(data)             # read back before it counts: it holds the fleet file and the store (a review, 25 Dec 2026)
+    return data
 
 
 UNSIGNED = ("this network backup has no signature. Network backups are signed since 2.170.0, once the secret store has "
@@ -569,7 +571,12 @@ def _with_accounts(fleet_path):
             if "accounts" in (h.modules or []) or "accounts" in ((h.role_settings_raw or {}).get("modules") or []):
                 return True
         return unsure
-    except (KiwiError, OSError, ValueError, AttributeError, TypeError, yaml.YAMLError) as e:
+    except yaml.YAMLError as e:         # (its message quotes the line, and a line of a fleet file may hold a secret)
+        mark = getattr(e, "problem_mark", None)
+        util.warn("restore: whether this network has the accounts app could not be told: the fleet file is no YAML%s"
+                  % (" (line %d)" % (mark.line + 1) if mark else ""))
+        return True
+    except (KiwiError, OSError, ValueError, AttributeError, TypeError) as e:
         util.warn("restore: whether this network has the accounts app could not be told: %s" % e)
         return True
 
@@ -678,11 +685,15 @@ _LIST = "ls -1t %s/fleet-*" + SUFFIX + " %s/fleet-*" + OLD_SUFFIX + " 2>/dev/nul
 
 def store_remote(data, target, name, keep=10, runner=subprocess.run):
     """Into REMOTE_DIR on the node (root, 0700); the newest `keep` stay.
-    Returns what the node keeps afterwards."""
+    Returns what the node keeps afterwards. It takes its name only when all of it came, as long and with the sum it had here, and is
+    on the disk before an older one goes (a review, 25 Dec 2026)."""
     d, n = REMOTE_DIR, shlex.quote(name)
-    script = ("set -e; d=%s; install -d -m 0700 \"$d\"; cat > \"$d\"/%s.tmp; chmod 0600 \"$d\"/%s.tmp; "
-              "mv -f \"$d\"/%s.tmp \"$d\"/%s; %s | tail -n +%d | xargs -r rm -f; "
-              "ls -1t \"$d\"" % (d, n, n, n, n, _LIST % ('"$d"', '"$d"'), int(keep) + 1))
+    script = ("set -e; d=%s; install -d -m 0700 \"$d\"; find \"$d\" -maxdepth 1 -name '.incoming.*' -mtime +0 -exec rm -f {} + 2>/dev/null || true; t=$(mktemp \"$d\"/.incoming.XXXXXX); cat > \"$t\"; "
+              "if [ \"$(wc -c < \"$t\")\" -ne %d ] || [ \"$(sha256sum < \"$t\" | cut -c1-64)\" != %s ]; then "
+              "rm -f \"$t\"; echo 'the network backup came cut short or changed: nothing was replaced' >&2; exit 1; fi; "
+              "chmod 0600 \"$t\"; sync \"$t\" 2>/dev/null || sync; mv -f \"$t\" \"$d\"/%s; sync -f \"$d\" 2>/dev/null || sync; "
+              "%s | tail -n +%d | xargs -r rm -f; "
+              "ls -1t \"$d\"" % (d, len(data), hashlib.sha256(data).hexdigest(), n, _LIST % ('"$d"', '"$d"'), int(keep) + 1))
     return _ssh(target, script, data, runner).decode(errors="replace").split()
 
 

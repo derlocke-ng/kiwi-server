@@ -18,6 +18,7 @@ Two parts:
   rotate or device.
 """
 import getpass
+import hashlib
 import json
 import os
 import sys
@@ -42,8 +43,12 @@ def record_copy(fleet, hosts=(), local=None, fetched=False, now=None):
     A note that cannot be written costs the copy nothing."""
     from . import cli
     now = int(now if now is not None else time.time())
+    key = recovery_public(fleet)
+
     def note(state):
         rec = state.setdefault("copy", {})
+        if key:
+            rec["recovery"] = key       # (the newest one opens with this recovery key; copy_check)
         for name in hosts:
             rec.setdefault("hosts", {})[name] = now
         if local:
@@ -54,6 +59,16 @@ def record_copy(fleet, hosts=(), local=None, fetched=False, now=None):
         cli.change_state(fleet, note)
     except OSError as e:
         util.warn("where the network backup went is not noted (%s): kiwi-server recovery will not know it" % e)
+
+
+def recovery_public(fleet):
+    """Which recovery key opens the store now (a sum of its public half), or None."""
+    st = storemod.Store.for_fleet(fleet.path)
+    try:
+        key = dict(st.ways()).get("recovery") if st.exists() else None
+    except OSError:
+        return None
+    return hashlib.sha256(key.encode()).hexdigest()[:16] if key else None
 
 
 def age(seconds):
@@ -205,6 +220,9 @@ def copy_check(fleet, state, applied, fleet_arg, now):
         where += ". Every network backup is on your own machines: keep one somewhere else too"
     if now - newest > COPY_LATE:
         return _check("copy", False, ago, "The newest network backup is %s old (%s)." % (age(now - newest), where), fix, do)
+    if rec.get("recovery") and recovery_public(fleet) not in (None, rec["recovery"]):        # (a review, 25 Dec 2026)
+        return _check("copy", False, ("Network backup", "For the old recovery key"), "The newest network backup opens with the old "
+                      "recovery key only. Back up now, and keep the old one until then.", fix, do)
     gone = backupmod.missing(fleet)
     if gone:
         return _check("copy", False, ("Network backup", "Incomplete: %s missing" % factsmod.listed(gone, 30)),

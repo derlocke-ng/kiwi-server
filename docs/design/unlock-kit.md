@@ -260,9 +260,9 @@ What is refused comes as `{error}`, with exit status 1. Kiwi shows the sentences
   and nothing that opens a disk.
 - **Two masters.** The phone's master alone allows, since the phone's way to the boot system goes
   through it. It asks the other masters for their lists first and judges by all of them. One that let the
-  machine in from another address has to end that before. After it allowed the address, it looks once
-  more: when somebody else allowed another one meanwhile, it takes its own back and says so. A master
-  that does not answer is named (`silent`) and stops nobody, except when another address was allowed here
+  machine in from another address has to end that before, once this one has checked that it would allow
+  the new address. After it allowed the address, it looks once more: when somebody else allowed another
+  one meanwhile, it takes its own back and says so. A master that does not answer is named (`silent`) and stops nobody, except when another address was allowed here
   in the last 30 minutes: that one may still count there. The masters ask each other over their public
   SSH, each with a key of its own, from its own address, for two things: the list, and that a
   machine is let in from nowhere any more. A master cannot allow anything at another one.

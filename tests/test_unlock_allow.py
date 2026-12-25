@@ -210,6 +210,12 @@ class TestTheProgram(Login):
         self.assertEqual((ok, got), (False, {"error": "damson: not allowed, the address allowed before stays: damson does not dial from this address now"}))
         self.assertEqual((set(self.asked("-b")), self.kept()), ({"list"}, []))
 
+    def test_a_masters_own_address_and_the_asked_master_itself_are_no_question(self):
+        self.other = ["allowed damson 203.0.113.20 %d %d" % (self.now + 440, self.now + 2000)]          # (whatever the other one let in)
+        for request in ("allow damson 203.0.113.20", "allow crumble " + self.NEW):                      # (crumble answers: it does not wait)
+            self.assertEqual(self.ask(request), (False, {"error": "%s: its masters know this address already" % request.split()[1]}))
+        self.assertEqual((set(self.asked()), set(self.asked("-b")), self.kept()), ({"list"}, {"list"}, []))
+
     def test_two_at_the_same_time_and_neither_counts(self):
         self.other = []
         write(self.at("meanwhile"), "allowed damson %s %d %d\n" % (self.THIEF, self.now + 499, self.now + 2200))

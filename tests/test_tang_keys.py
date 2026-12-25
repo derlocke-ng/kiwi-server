@@ -770,3 +770,21 @@ class TestTheNewBindingFirst(unittest.TestCase):
     def test_without_room_it_says_so_before_the_old_one_goes(self):
         got, log = self.run_bind(passes=True, room=False)
         self.assertIn(b"no room beside the old binding", got.stdout)
+
+
+class TestWhenATangServerOpened(unittest.TestCase):
+    """The outside review of 25 Dec 2026 (7.3): bootopen.TANG read only `POST /rec/... => 200` on one line, and tangd's
+    lines are cut by jose's errors and by other requests: such an answer was lost, and the machine counted as opened by
+    its TPM."""
+
+    def test_an_answer_on_a_line_of_its_own_counts(self):
+        import re
+        from kiwiserver import bootopen
+        awk = re.search(r"awk '([^']*)'", bootopen.TANG).group(1)
+        log = ("2026-12-25T10:00:01Z <unknown> GET /adv => 200 (../src/tangd.c:101)\n"
+               "2026-12-25T10:00:02Z <unknown> POST /rec/abc<unknown> POST /rec/defCannot load JSON file (/db/.def.jwk); skipping\n"
+               "2026-12-25T10:00:02Z  => 404 (../src/tangd.c:157)\n"
+               "2026-12-25T10:00:03Z  => 200 (../src/tangd.c:185)\n"
+               "2026-12-25T10:00:09Z <unknown> POST /rec/ghi => 200 (../src/tangd.c:185)\n")
+        got = subprocess.run(["awk", awk], input=log, capture_output=True, text=True, timeout=10).stdout.split()
+        self.assertEqual(got, ["2026-12-25T10:00:03Z", "2026-12-25T10:00:09Z"])

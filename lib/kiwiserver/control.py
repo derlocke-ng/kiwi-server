@@ -7630,7 +7630,7 @@ class Control:
     def _opening(self, name):
         """Who opened this machine's disk at the start its last report came from: kept, into the audit log, and into the job
         that restarted it. Asked at a report with another boot, and until the report of the Tang server that did it is here."""
-        from . import bootopen, config, facts, remote, timeline
+        from . import bootopen, config, facts, remote, timeline, unlock as unlockmod
         path, boot_id = os.path.join(self.reports_dir, name + ".txt"), self._boots.get(name)
         said = facts.parse(util.read_text(path), local_now=os.path.getmtime(path))
         boot, was = said.get("boot"), self.opened().get(name) or {}
@@ -7653,7 +7653,10 @@ class Control:
                 if "\ntang_opened=" in text:
                     answers += [(n, x["ring"], x["at"]) for x in facts.parse(text, local_now=os.path.getmtime(p)).get("tang_opened") or []]
         got = bootopen.resolve(boot, bootopen.keys(fleet), bound=[str(r) for r in cfg.get("rings") or []] if bound else (),
-                               threshold=int(cfg.get("threshold") or 1), tpm=itself or bound and not said.get("tang_urls"), answers=answers,
+                               # (with an emergency key one Tang server's answer opens it, after a person's Unlock disk: the
+                               # outside review, 7.3, took that for its TPM)
+                               threshold=1 if cfg.get("rings") and unlockmod.emergency(host) else int(cfg.get("threshold") or 1),
+                               tpm=itself or bound and not said.get("tang_urls"), answers=answers,
                                machines={str(a): h.name for h in fleet.hosts.values() for a in remote.addresses(h)},
                                told=self._unlock_told.get(name), waited=self.clock() >= until)
         if got is None:

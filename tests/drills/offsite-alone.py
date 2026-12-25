@@ -176,7 +176,7 @@ def render(net, stack, nets):
             shutil.copy(b + "/kn-backup-server/" + n, stack + "/kn-backup-server/" + n)
     text = open(b + "/kiwi/backup-offsite.sh").read()
     text = re.sub(r"^dir=.*$", "dir=%s/kn-backup-server" % stack, text, flags=re.M)
-    text = re.sub(r"^data=.*$", "data=%s/store" % W, text, flags=re.M)
+    text = re.sub(r"^data=[^;\n]*", "data=%s/store" % W, text, flags=re.M)
     text = re.sub(r"^nets=.*$", "nets=%s" % nets, text, flags=re.M)
     text = re.sub(r"^rt=.*$", "rt=%s/rt" % W, text, flags=re.M)
     script = stack + "/backup-offsite.sh"
@@ -342,7 +342,7 @@ check(rc == 0 and state.get("network") == "ok" and open(there + "/network/" + na
 os.symlink(W + "/store", W + "/store-link")
 text = open(script).read()
 with open(script, "w") as f:
-    f.write(re.sub(r"^data=[^;]*", "data=%s/store-link/" % W, text, count=1, flags=re.M))
+    f.write(re.sub(r"^data=[^;\n]*", "data=%s/store-link/" % W, text, count=1, flags=re.M))
 gone = lambda: {n for n in files_of(there) if n.startswith(".gone/")}      # noqa: E731
 held = gone()
 rc, said, state = night(script)

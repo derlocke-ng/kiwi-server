@@ -1319,4 +1319,5 @@ listed is left alone and named, and the others go on. The last master and the co
 can still be reached.
 
 When it was cut off, the same command goes on with the machines that are left. `--keep-rest` ends it there instead: they
-stay a network. The folder of the network on your controllers stays; delete it there.
+stay a network. A machine that was told to erase its disks and has not answered since stops it too: start it, or name it with
+`--leave`. The end then says that its erase is not confirmed. If it was erased, its disk refuses its LUKS password at the next start. The folder of the network on your controllers stays; delete it there.

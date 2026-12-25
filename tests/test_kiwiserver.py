@@ -27128,6 +27128,7 @@ class TestFirstRunPage(StoreBase):
         os.remove(txt)                                                          # none of it here yet: the same
         self.assertEqual(self.c.coming_back(), [b])
         util.write_text(txt, "now=1\n", 0o600)                                 # back
+        os.utime(txt, (time.time() + 1,) * 2)       # (later than its last one: both written within one tick of the clock have one time)
         self.assertEqual(self.c.coming_back(), [])
         self.assertIsNotNone(agentmod.fresh_report_at(self.c.reports_dir, b))
         os.utime(txt, (before, before))
@@ -29000,7 +29001,7 @@ class TestRecovery(Base):
             rc, out, err = self.run_cli("power", f.path, "quince", "restart", "--yes")
             self.assertEqual(rc, 0, err)
             self.assertEqual(len(told), 1)
-            self.assertTrue(told[0].endswith("systemctl reboot --no-block; echo ok"), told)
+            self.assertTrue(told[0].endswith("systemctl reboot --no-block || { rm -f /run/kiwi-server/going-down; exit 1; }; echo ok"), told)
             self.assertIn("/run/kiwi-server/going-down", told[0])          # its last report says why (machineagent.py)
             rc, out, err = self.run_cli("power", f.path, "sorbet", "off", "--porcelain")
             self.assertIn("It is the master", " ".join(json.loads(out)["what"]))

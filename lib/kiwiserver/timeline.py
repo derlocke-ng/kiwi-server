@@ -36,6 +36,7 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
          "nbde-tang": "Set up network unlock",
          "nbde-off": "Turned network unlock off:", "nbde-on": "Turned network unlock on:",
          "ring-on": "Turned network unlock on:", "ring-window": "Opened an unlock window:",
+         "self-unlock-on": "Turned self-unlock on:", "self-unlock-off": "Turned self-unlock off:", "self-unlock over": "Self-unlock ended:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data",
          "ai-load": "Loaded a model on", "ssh login": "Logged in by SSH", "ssh sudo": "Ran with sudo",
@@ -48,6 +49,7 @@ FAILED = {"update": "Update failed", "self-update": "Control node update failed"
           "rotate-ring": "Tang key rotation failed", "rotate-luks": "New LUKS password failed", "rotate-machine-key": "WireGuard key rotation not finished", "unlock": "Unlock failed", "address-allow": "Address not allowed", "boot-key-accept": "Boot key not accepted", "router": "Router setup failed",
           "rotate-ca": "CA rotation failed", "rotate-wireguard": "WireGuard key rotation failed",
           "vps-revert": "Server snapshot not put back", "vps-rescue": "Rescue system not switched", "reboot": "Reboot failed",
+          "self-unlock-on": "Self-unlock not on", "self-unlock-off": "Self-unlock still on",
           "remove-erase": "Erase not finished", "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
           "firmware-now": "Firmware update failed", "netboot": "Reinstall failed"}
 # while it runs or waits (the control page's words since 2.200)
@@ -64,6 +66,7 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "rotate-machine-key": "Rotating the machines' WireGuard keys",
         "window": "Opening an unlock window:",
         "nbde-tang": "Setting up network unlock",
+        "self-unlock-on": "Turning self-unlock on:", "self-unlock-off": "Turning self-unlock off:",
         "nbde-off": "Turning network unlock off:", "nbde-on": "Turning network unlock on:",
         "ring-off": "Turning network unlock off:", "ring-on": "Turning network unlock on:",
         "ring-window": "Opening an unlock window:",
@@ -81,7 +84,7 @@ KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "c
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "rotate-luks": "change", "rotate-machine-key": "change", "update": "update",
            "self-update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "start-anyway": "start", "backup-to": "change", "reboot": "start", "wake": "start",
-           "poweroff": "start", "unlock": "start", "address-allow": "change", "boot-key-accept": "change", "router": "change", "rotate-ca": "change", "rotate-wireguard": "change", "vps-revert": "change", "vps-rescue": "change", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
+           "poweroff": "start", "self-unlock-on": "change", "self-unlock-off": "change", "self-unlock over": "change", "unlock": "start", "address-allow": "change", "boot-key-accept": "change", "router": "change", "rotate-ca": "change", "rotate-wireguard": "change", "vps-revert": "change", "vps-rescue": "change", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
            "netboot": "change", "netboot-cancel": "change", "ai-load": "change",
            "ssh login": "task", "ssh sudo": "task"}     # (somebody at a machine: no change of the network's own)
 # what a machine told of who logged in there (Control.ssh_logins): folded in a list for people (fold), and with what is

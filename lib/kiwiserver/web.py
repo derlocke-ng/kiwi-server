@@ -6468,10 +6468,11 @@ def make_app(control: Control):
         from_page = "/hosts/" + hosts[0] if len(hosts) == 1 and HOST.match(hosts[0]) else "/machines"
         if action not in ACTIONS:
             return went(request, from_page, error="unknown action")
+        at, module = at.strip(), module.strip()         # (once, before the role is asked: " self" is "self" to the job)
         need_job(request, action, at)
         if len(hosts) > 1 and action not in MANY:       # (the last one was taken alone, without a word: Kiwi's session, 20 Dec 2026)
             return went(request, from_page, error="%s takes one machine at a time, not %d" % (action, len(hosts)))
-        why_not = not_taken(action, hosts, at.strip(), module.strip(), bool(only))
+        why_not = not_taken(action, hosts, at, module, bool(only))
         if why_not:
             return went(request, from_page, error=why_not)
         try:
@@ -6699,12 +6700,12 @@ def make_app(control: Control):
         hosts = [str(h) for h in hosts]
         if action not in ACTIONS:
             return JSONResponse({"error": "unknown action"}, status_code=400)
-        at, module = str(body.get("at") or ""), str(body.get("module") or "")
+        at, module = str(body.get("at") or "").strip(), str(body.get("module") or "").strip()     # (before the role is asked, as in /run)
         need_job(request, action, at)
         if action in ("adopt-debian", "router"):        # each needs a password, which only these routes carry
             route = "/api/routers" if action == "router" else "/api/machines/adopt"
             return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
-        why_not = not_taken(action, hosts, at.strip(), module.strip(), bool(body.get("only")))
+        why_not = not_taken(action, hosts, at, module, bool(body.get("only")))
         if why_not:
             return JSONResponse({"error": why_not}, status_code=400)
         try:

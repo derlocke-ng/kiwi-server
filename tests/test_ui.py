@@ -919,28 +919,39 @@ class PlacesTest(unittest.TestCase):
 
     def test_nbde_as_kiwi_server(self):
         place = ui.nbde(*made_up_nbde())
-        top, who, each = [p for p in place["parts"] if p["kind"] == "group"]
-        self.assertEqual([r["title"] for r in who["rows"]], ["lychee", "lime"])      # the Tang servers, each with its switch
-        self.assertEqual([r["switch"]["on"] for r in who["rows"]], [True, False])
+        top, each, who = [p for p in place["parts"] if p["kind"] == "group"]
+        # the Tang servers and the control node behind one row, each with its switch
+        self.assertEqual(who["rows"][0]["sub"], "papaya, lychee, lime and medlar. 1 of 5 off")
+        self.assertEqual([(r["title"], r["tag"], r["switch"]["on"]) for r in who["rows"][0]["expand"]],
+                         [("papaya", "control node", True), ("lychee", "lychee-tang", True), ("lime", "lime-tang", True),
+                          ("lime", "quince-own", False), ("medlar", "medlar-tang", True)])
         self.assertEqual(top["rows"][0]["title"], "After a restart")
         self.assertEqual(top["rows"][0]["icon"][1], "warn")          # quince waits after a restart
         rows = {r["title"]: r for r in each["rows"]}
-        self.assertEqual(rows["quince"]["switch"]["do"], "ring:on:quince-own")
+        # each with its method, and who does it (the owner, 25 Dec 2026: "how does it do it? Tang? SSH, we push the key? TPM?")
+        self.assertEqual([(r["title"], r["pills"][0][0], r["sub"]) for r in each["rows"]], [
+            ("papaya", "Tang", "lychee or lime, over the LAN"), ("lychee", "Tang", "lime and medlar, both needed, over the LAN"),
+            ("quince", "Tang, on demand", "lychee and lime, both needed. lime is stopped"),
+            ("medlar", "Boot SSH", "papaya sends the LUKS password at boot")])
+        self.assertIn("Nothing to unlock: sorbet (runs in RAM), lime (not encrypted)", [p.get("text") for p in place["parts"]])
         self.assertEqual(rows["quince"]["icon"][2], "After a restart it waits for you")
-        self.assertEqual([b["do"] for b in rows["quince"]["buttons"]], ["ring:window:quince-own"])
-        self.assertEqual(rows["papaya"]["switch"]["do"], "ring:off:papaya-own")
-        self.assertNotIn("buttons", rows["papaya"])                 # (its unlock window only while it is off)
-        self.assertIn("Tang server lychee-tang on lychee", [r["title"] for r in rows["papaya"]["expand"]])
-        self.assertNotIn("expand", rows["lime"])                    # not encrypted: nothing inside
+        ways = {n: {x["title"]: x for x in r["expand"]} for n, r in rows.items()}
+        self.assertEqual(list(ways["quince"]), ["Tang", "Boot SSH", "TPM, next reboot", "LUKS password"])
+        self.assertEqual(ways["quince"]["Tang"]["sub"], "lychee (running) and lime (stopped), both needed")
+        self.assertEqual(ways["quince"]["Tang"]["switch"]["do"], "ring:on:quince-own")
+        self.assertEqual([(b["label"], b["do"]) for b in ways["quince"]["Tang"]["buttons"]], [("Start for 10 min", "ring:window:quince-own")])
+        self.assertEqual(ways["papaya"]["Tang"]["switch"]["do"], "run:nbde-off:papaya")
+        self.assertNotIn("buttons", ways["papaya"]["Tang"])
+        self.assertNotIn("Tang", ways["medlar"])
         self.assertEqual(ui.nbde([], None)["parts"][0]["kind"], "status")
         # automated unlocking off and no Tang server of its own: its unlock window (unlock --window), as a button
         rows, said = made_up_nbde()
         rows = [dict(r, can_window=True, switch=None, window=7) if r["name"] == "papaya" else r for r in rows]
-        r = {x["title"]: x for x in [p for p in ui.nbde(rows, said)["parts"] if p["kind"] == "group"][2]["rows"]}["papaya"]
-        self.assertEqual([(b["label"], b["do"]) for b in r["buttons"]], [("Unlock window: 7 min", "run:window:papaya")])
+        r = {x["title"]: x for x in [p for p in ui.nbde(rows, said)["parts"] if p["kind"] == "group"][1]["rows"]}["papaya"]
+        self.assertEqual([(b["label"], b["do"]) for x in r["expand"] for b in x.get("buttons") or []], [("Allow for 7 min", "run:window:papaya")])
         rows, said = made_up_nbde()             # (a machine that waits now: Unlock disk beside it, as on its page)
-        waits = ui.nbde(rows, said, "", [rows[0]["name"]])["parts"][2]["rows"][0]
-        self.assertEqual([b["do"] for b in waits["buttons"]], ["run:unlock:%s" % rows[0]["name"]])
+        waits = ui.nbde(rows, said, "", ["papaya"])["parts"][1]["rows"][0]
+        self.assertEqual([b["do"] for b in waits["buttons"]], ["run:unlock:papaya"])
 
     def test_devices_as_tables(self):
         net = made_up_devices(made_up_net())

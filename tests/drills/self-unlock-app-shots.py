@@ -98,6 +98,10 @@ def script(win):
     yield from shot("05-no-tpm", win)
     yield from opened(win, "papaya")
     yield from shot("06-control-node", win)
+    yield from opened(win, "")
+    yield from shot("13-each-machine", win)
+    yield from opened(win, "Tang servers and control node")
+    yield from shot("14-servers", win)
     for number, name in (("11", "quince"), ("12", "papaya")):
         win.open_settings(name, "")
         yield from settled(900)

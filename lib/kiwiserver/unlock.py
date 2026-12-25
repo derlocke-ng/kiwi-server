@@ -2137,6 +2137,7 @@ def picture(fleet, roles, ms, new=()):
                      "can_window": waits_for_a_person(h) and bool(cfg.get("ssh")),
                      "self_unlock": selfunlock.settings(h),
                      "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
+                     "luks_kept": _password_on_record(h),
                      "threshold": int(cfg.get("threshold") or 1) if rings else 0,
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),
                      "power_cut": after, "refill": control.name if control is not None else ""})
@@ -2177,7 +2178,8 @@ def picture(fleet, roles, ms, new=()):
             r.pop("sends", None)
         by = [x["server"] for x in r["rings"] if x["server"]] or ([r["refill"]] if r["by_control"] else [])
         if by and r["auto"] and all(n in new for n in by):          # (the machine that will unlock it is not there yet)
-            r["line"], r["more"] = "Manual until %s is installed" % _either(list(dict.fromkeys(by))), ""
+            r["later"] = list(dict.fromkeys(by))
+            r["line"], r["more"] = line(r), ""
     return rows
 
 
@@ -2186,31 +2188,57 @@ def _either(names, word="or"):
     return names[0] if len(names) == 1 else "%s %s %s" % (", ".join(names[:-1]), word, names[-1])
 
 
-def line(r):
-    """How a machine's disk opens, in one sentence a person reads: the machines, not the rings (the
-    owner, 23 Nov 2026: "by itself, with 1 of… dafuq is this trying to tell me?")."""
+TANG, SSH, PASSWORD, ON_DEMAND = "Tang", "Boot SSH", "LUKS password", ", on demand"
+
+
+def by(r):
+    """How a machine's disk is unlocked at boot: (method, who does it). The method by its own name (the owner, 25 Dec 2026:
+    "automatic unlock, but how does it do it? Tang? SSH, we push the key? TPM?"), `, on demand` where a person starts it; the
+    machines, not their Tang servers' names (23 Nov 2026). ("", why) when there is nothing to unlock."""
     way = r["way"]
     if way == "not encrypted":
-        return "Not encrypted"
+        return "", "Not encrypted"
     if way == "in RAM":
-        return "Runs in memory: nothing to unlock"
+        return "", "Runs in RAM"
+    if r.get("later"):                              # (the machines that will unlock it are not there yet)
+        return TANG if r["rings"] else SSH, "Once %s installed" % ("%s is" % r["later"][0] if len(r["later"]) == 1 else "%s are" % _either(r["later"], "and"))
+    control = r.get("refill") or "The control node"
     if r.get("by_control"):
-        return "Unlocked by %s, over the LAN" % (r.get("refill") or "the control node")
-    if not r["rings"]:
-        return "Manual: Unlock disk or LUKS password"
-    if not r.get("auto", True):
-        off = [x["server"] for x in r["rings"] if x.get("on") is False and x["server"]]
-        if off:
-            return "Manual: the Tang server on %s is off" % _either(off, "and")
-        return "Manual: " + ("Unlock disk or LUKS password" if r.get("over_ssh", True) else "LUKS password at the console")
-    if r.get("switch") and not r.get("switch_on", True):
-        return "Manual: Unlock disk or LUKS password"
-    who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in r["rings"] if x["server"]))
+        return SSH, "%s sends the LUKS password at boot" % control
+    person = (SSH + ON_DEMAND, "Unlock disk sends the LUKS password") if r.get("over_ssh", True) else (PASSWORD, "Typed at the console")
+    rings = [x for x in r["rings"] if x["server"]]
+    who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in rings))
     n = int(r.get("threshold") or 1)
-    if sum(1 for x in r["rings"] if x["server"]) < n:       # (not enough of its Tang servers have a machine, or none has)
-        return "Manual: no machine runs its Tang server" if not who else "Manual: too few of its Tang servers run"
-    return ("Unlocked by %s" % _either(who) if n <= 1 or len(who) == 1
-            else "Unlocked by %d of %s together" % (n, _either(who, "and")))
+    off = [x["server"] for x in rings if x.get("on") is False]
+    own = r.get("switch_server") or "" if r.get("switch") and r["switch"] not in [x["ring"] for x in rings] else ""
+    if own and not r.get("switch_on", True) and (r.get("auto", True) or not off):
+        return TANG + ON_DEMAND, "%s. %s is stopped" % (needed(who, n, own), own)
+    if not r["rings"]:
+        return person
+    if not r.get("auto", True):
+        return (TANG + ON_DEMAND, "The Tang server%s on %s %s stopped" % (("", _either(off), "is") if len(off) == 1 else ("s", _either(off, "and"), "are"))) if off else person
+    if len(rings) < n:                              # (not enough of its Tang servers have a machine, or none has)
+        return person[0], "Too few machines run its Tang servers" if who else "No machine runs its Tang server"
+    paths = {x["path"] for x in rings}
+    return TANG, needed(who, n, own) + (", over the LAN" if paths == {"the LAN"} and not own else "")
+
+
+def needed(who, n, own=""):
+    """The Tang servers that unlock a disk, and how many of them it takes. `own`: its dedicated one's machine, needed in any case."""
+    if own and own in who and n <= 1:       # (that machine runs one of the others too: it alone is enough)
+        return own
+    some = n > 1 and len(who) > 1
+    words = _either(who, "and" if some else "or") if who else ""
+    count = ("both" if len(who) == 2 else "all") if n >= len(who) else "%d" % n
+    if not own or not who:
+        return own or (words + ", %s needed" % count if some else words)
+    return "%s and %s, both needed" % (words, own) if len(who) == 1 else "%s, and %s of %s" % (own, count if some else "one", _either(who, "and"))
+
+
+def line(r):
+    """The same in one line: "Tang: lychee or lime, over the LAN"."""
+    method, who = by(r)
+    return "%s: %s" % (method, who) if method else who
 
 
 def more(r):

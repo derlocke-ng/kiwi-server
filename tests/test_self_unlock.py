@@ -761,9 +761,9 @@ class TestItsButtons(unittest.TestCase):
 
     def test_its_switch_says_until_when_and_asks_first(self):
         once, for_updates = self.rows()
-        self.assertEqual((once["title"], once["switch"]["on"], once["switch"]["do"]), ("Self-unlock once", False, "run:self-unlock-on:quince"))
+        self.assertEqual((once["title"], once["switch"]["on"], once["switch"]["do"]), ("TPM, next reboot", False, "run:self-unlock-on:quince"))
         self.assertIn(selfunlock.THEFT, once["switch"]["ask"][1])
-        self.assertEqual((for_updates["title"], for_updates["value"]), ("Self-unlock for updates", "Off"))
+        self.assertEqual((for_updates["title"], for_updates["value"]), ("TPM, update reboots", "Off"))
         self.assertIn("Disk%20unlock", for_updates["go"])
         once, for_updates = self.rows(updates=True, self_unlock={"until": 1800000000, "why": "restart"})
         self.assertRegex(once["sub"], r"^On for the next reboot, until .*\d\d:\d\d$")

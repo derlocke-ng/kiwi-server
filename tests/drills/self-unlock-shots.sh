@@ -63,6 +63,8 @@ row = unlock[unlock.index(">quince<", unlock.index("Each machine")):]
 write("04-once-question", asked(opened(unlock, "quince"), "Turn on Self-unlock for quince"))
 write("05-no-tpm", opened(unlock, "lychee"))
 write("06-control-node", opened(unlock, "papaya"))
+write("13-each-machine", unlock)
+write("14-servers", opened(unlock, "Tang servers and control node"))
 write("07-once-on", opened(read("on", 2, "unlock"), "quince"))
 write("08-machine-while-on", read("on", 1, "quince"))
 write("09-stuck", opened(read("stuck", 2, "unlock"), "quince"))

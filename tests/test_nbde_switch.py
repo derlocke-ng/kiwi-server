@@ -60,14 +60,13 @@ class TestWhatIsShown(unittest.TestCase):
         return next(r for p in place["parts"] if p.get("title") == "Each machine" for r in p["rows"])
 
     def test_the_switch_on_its_row_and_its_tang_server_once(self):
-        r = self.row(True)
+        r = self.row(True)["expand"][0]
         self.assertEqual((r["switch"]["on"], r["switch"]["do"]), (True, "ring:off:away"))
-        self.assertEqual(len(r["expand"]), 1)                                    # (not a second time as "its own")
-        self.assertIn("running", str(r["expand"][0]))
-        r = self.row(False)
+        self.assertEqual((r["title"], r["sub"]), ("Tang", "crumble (running)"))  # (not a second time as "its own")
+        r = self.row(False)["expand"][0]
         self.assertEqual((r["switch"]["on"], r["switch"]["do"]), (False, "ring:on:away"))
         self.assertIn("ring:window:away", str(r["buttons"]))                      # for five minutes
-        self.assertIn("stopped", str(r["expand"][0]))
+        self.assertEqual(r["sub"], "crumble (stopped)")
 
     def test_a_tang_server_switched_off_is_no_trouble(self):
         f = facts.parse("now=1800000000\napplied=2026-12-16T00:00:00Z with kiwi-server 2.370.0\nservice=km-tang-away switched-off\n"

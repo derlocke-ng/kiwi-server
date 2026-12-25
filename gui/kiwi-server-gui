@@ -11481,6 +11481,7 @@ class Window(Adw.ApplicationWindow):
             "access-save": lambda: self.area_do("access", lambda a: a.save()),
             "federation-save": lambda: self.area_do("federation", lambda a: a.save()),
             "ring": lambda: self.ring(rest.split(":")[0], host),
+            "control-unlock": lambda: self.control_unlock(rest == "on"),
             "restore-all": lambda: self.spawn(["backups", path, host, "--restore"], "Restoring %s…" % host),
             "start-new": lambda: self.spawn(["backups", path, host, "--new"], "Backing up %s…" % host),
             "restore-app": lambda: self.spawn(["backups", path, host, rest.split(":")[0], "--restore"],
@@ -11519,6 +11520,31 @@ class Window(Adw.ApplicationWindow):
         self.spawn(["control", "run", self.doc.path, "ring-" + state, "--part", ring],
                    {"on": "Network unlock on…", "off": "Network unlock off…", "window": "Opening the unlock window…"}[state])
         self.areas_stale.add("unlock")
+
+    def control_unlock(self, on):
+        """The control node sends waiting machines their LUKS password, or does not (`recovery.unlock`): its switch on Disk unlock,
+        saved at once, as the control page does (web.unlock_by_control). Not saved: the place is drawn again, with the switch as it was."""
+        busy = "Save your other changes first" if self.doc.dirty else "Saving on the control node…" if self.saving else \
+            "The fleet file is being changed (%s). Try again when that is done." % self.writing() if self.writing() else ""
+        self.areas_stale.add("unlock")
+        if busy:
+            self.toast(busy)
+            self.render_current()
+            return
+        self.doc.set("defaults", ("recovery", "unlock"), bool(on))
+        self.undo_discard = None
+        said = "The control node %s to waiting machines now." % ("sends the LUKS password" if on else "sends no LUKS password")
+        where, done = self.save_on_node(said)       # (the network has a control node: there, as a change)
+        if where == "file":
+            try:
+                self.doc.save()
+            except OSError as e:
+                self.alert("Save failed", str(e))
+                return
+            self.toast(said, "ok")
+            self.sync(after_save=True)
+        self.mark_dirty()
+        self.render_current()
 
     # (what asks by itself before it does anything: the model's question is that one)
     UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",

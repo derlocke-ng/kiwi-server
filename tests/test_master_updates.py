@@ -458,14 +458,14 @@ class TestTheSwitch(Base):
     def test_its_row(self):
         m = {"name": "sorbet", "way": "by itself", "auto": True, "line": "Unlocked by papaya", "switch": "",
              "rings": [{"ring": "home", "server": "papaya", "path": "forwarded"}]}
-        row = lambda m: [r for p in ui.nbde([m], None)["parts"] for r in p.get("rows") or [] if r["title"] == "sorbet"][0]      # noqa: E731
+        row = lambda m: [r for p in ui.nbde([m], None)["parts"] for r in p.get("rows") or [] if r["title"] == "sorbet"][0]["expand"][0]     # noqa: E731
         self.assertEqual((row(m)["switch"]["on"], row(m)["switch"]["do"]), (True, "run:nbde-off:sorbet"))
         self.assertEqual((row(dict(m, auto=False))["switch"]["on"], row(dict(m, auto=False))["switch"]["do"]), (False, "run:nbde-on:sorbet"))
         self.assertNotIn("switch", row(dict(m, rings=[])))
         # no SSH in its boot system: Unlock disk would not help, and neither the switch nor its line says so
-        self.assertIn("at its screen", row(dict(m, over_ssh=False))["switch"]["tip"])
+        self.assertIn("at the console", row(dict(m, over_ssh=False))["switch"]["tip"])
         off = {"way": "by a person", "rings": m["rings"], "auto": False}
-        self.assertIn("LUKS password at the console", unlock.line(dict(off, over_ssh=False)))
+        self.assertEqual(unlock.line(dict(off, over_ssh=False)), "LUKS password: Typed at the console")
         self.assertIn("Unlock disk", unlock.line(dict(off, over_ssh=True)))
         c = controlmod.Control(self.fleet().path, kiwi_cmd=["kiwi-server"], run_dir=os.path.join(self.tmp, "ram"))
         self.assertEqual(c.argv("nbde-off", ["sorbet"])[-4:], ["unlock", c.fleet_path, "sorbet", "--automated", "off"][-4:])

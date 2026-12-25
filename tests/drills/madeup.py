@@ -225,14 +225,19 @@ def nbde():
     rows = [
         dict(name="sorbet", way="in RAM", rings=[], needs=[], power_cut=""),
         dict(name="papaya", way="by itself", rings=[tang("lychee-tang", "lychee"), tang("lime-tang", "lime")], threshold=1,
-             needs=[], power_cut="opens", switch="papaya-own", switch_on=True, switch_server="lychee", window=5),
+             needs=[], power_cut="opens", window=5),
         dict(name="lychee", way="by itself", rings=[tang("lime-tang", "lime"), tang("medlar-tang", "medlar")], threshold=2,
              needs=[], power_cut="opens"),
         dict(name="quince", way="by itself", rings=[tang("lychee-tang", "lychee", "the VPN")], threshold=1, needs=["lychee"],
              power_cut="waits", switch="quince-own", switch_on=False, switch_server="lime", window=10),
         dict(name="lime", way="not encrypted", rings=[], needs=[], power_cut="",
-             serves=[dict(ring="quince-own", on=False, unlocks=["quince"], alone=["quince"], rented=False)]),
+             serves=[dict(ring="lime-tang", on=True, unlocks=["papaya", "lychee"], alone=["lychee"], rented=False),
+                     dict(ring="quince-own", on=False, unlocks=["quince"], alone=["quince"], rented=False)]),
+        # medlar has no Tang server: the control node sends its LUKS password to its boot system
+        dict(name="medlar", way="by a person", rings=[], needs=["papaya"], power_cut="opens", auto=False, by_control=True, refill="papaya",
+             serves=[dict(ring="medlar-tang", on=True, unlocks=["lychee"], alone=["lychee"], rented=False)]),
     ]
+    rows[1]["sends"] = dict(on=True, unlocks=["medlar"])
     rows[2]["serves"] = [dict(ring="lychee-tang", on=True, unlocks=["papaya", "quince"], alone=["quince"], rented=False)]
     if os.environ.get("KIWI_PREVIEW_TANG"):     # one Tang server for every machine, on a rented master (=off: turned off)
         on, all_ = os.environ["KIWI_PREVIEW_TANG"] != "off", ["lychee", "medlar", "papaya", "quince"]
@@ -261,7 +266,7 @@ def nbde_settings():
     Kiwi Server: tests/drills/settings-section-files.py, settings-section-app-shots.py)."""
     return {"quince": {"rings": ["lychee-tang"], "switch": "quince-own", "window": 10,
                        "via": {"lychee-tang": "http://10.9.0.4:7501"}, "ssh": True},
-            "papaya": {"rings": ["lychee-tang", "lime-tang"], "switch": "papaya-own", "control": ["lime-tang"], "leash": 15, "self": "updates"}}
+            "papaya": {"rings": ["lychee-tang", "lime-tang"], "control": ["lime-tang"], "leash": 15, "self": "updates"}}
 
 
 def move_plan(part, src, dst):

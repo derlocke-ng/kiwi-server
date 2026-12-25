@@ -104,7 +104,7 @@ class TheNames(unittest.TestCase):
     def test_the_network_unlock_place(self):
         place = ui.nbde(*test_ui.made_up_nbde())
         self.assertEqual((place["key"], place["title"]), ("unlock", "Disk unlock"))
-        self.assertIn("Network unlock (NBDE)", [p.get("title") for p in place["parts"]])
+        self.assertIn("Tang servers and control node", [r["title"] for p in place["parts"] for r in p.get("rows") or []])
         self.assertEqual(ui.recovery(test_ui.made_up_recovery(True))["title"], "Recovery plan")
         net = test_ui.made_up_net()
         self.assertEqual(ui.home(net)["title"], "Overview")

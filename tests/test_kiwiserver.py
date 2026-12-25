@@ -29001,14 +29001,14 @@ class TestRecovery(Base):
         self.assertEqual(rows["quince"]["way"], "not encrypted")
         rc, out, err = self.run_cli("unlock", self.network().path)
         self.assertEqual(rc, 0, err)
-        self.assertIn("papaya  Unlocked by lychee", out)                          # the machines, not the rings
+        self.assertIn("papaya  Tang: lychee, over the LAN", out)                  # the machines, not the rings
         self.assertIn("After a restart everything comes back unlocked by itself, as long as lychee starts", out)
         self.assertEqual(unlock.line({"way": "by itself", "rings": [{"ring": "a", "server": "x", "path": "the LAN"},
                                       {"ring": "b", "server": "y", "path": "the LAN"}], "threshold": 2, "auto": True}),
-                         "Unlocked by 2 of x and y together")
+                         "Tang: x and y, both needed, over the LAN")
         self.assertEqual(unlock.line({"way": "by a person (auto-unlock off)", "auto": False,
                                       "rings": [{"ring": "a", "server": "x", "path": "the LAN"}]}),
-                         "Manual: Unlock disk or LUKS password")
+                         "Boot SSH, on demand: Unlock disk sends the LUKS password")
         rc, out, err = self.run_cli("unlock", self.network().path, "--porcelain")
         self.assertEqual(sorted(m["name"] for m in json.loads(out)["machines"]), ["lychee", "papaya", "quince", "sorbet"])
 

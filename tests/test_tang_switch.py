@@ -50,22 +50,27 @@ class TestOneSwitch(unittest.TestCase):
 
     def test_the_page_has_it_first_with_the_machines_it_unlocks(self):
         place = ui.nbde(self.rows(True), ("ok", ""))
-        self.assertEqual([p.get("title") for p in place["parts"][:3]], ["", "Network unlock (NBDE)", "Each machine"])
-        row = place["parts"][1]["rows"][0]
+        self.assertEqual([(p["kind"], p.get("title")) for p in place["parts"][:4]], [("group", ""), ("group", "Each machine"), ("note", None), ("group", "")])
+        self.assertEqual(place["parts"][2]["text"], "Nothing to unlock: crumble (runs in RAM)")
+        servers = place["parts"][3]["rows"][0]
+        self.assertEqual((servers["title"], servers["sub"]), ("Tang servers", "crumble"))
+        row = servers["expand"][0]
         self.assertEqual((row["title"], row["sub"], row["switch"]["on"], row["switch"]["do"]), ("crumble", "Unlocks damson and kumquat. Its provider could too", True, "ring:off:away"))
         self.assertEqual(row["switch"]["ask"][:2], ["Turn off the Tang server on crumble?",
                                                     "Damson and kumquat then wait for a person after a restart. The machines go on running."])
         self.assertIn("its provider too needs no password", row["info"])
-        self.assertTrue(all(r["switch"]["do"].startswith("run:nbde-off:") for r in place["parts"][2]["rows"] if r["title"] != "crumble"))
+        self.assertEqual([(r["title"], r["pills"], r["expand"][0]["switch"]["do"]) for r in place["parts"][1]["rows"]],
+                         [(n, [("Tang", "acc")], "run:nbde-off:" + n) for n in ("damson", "kumquat")])
 
     def test_off_it_says_who_waits_and_why(self):
         place = ui.nbde(self.rows(False), ("warn", ""))
-        row = place["parts"][1]["rows"][0]
+        self.assertEqual(place["parts"][3]["rows"][0]["sub"], "crumble, off")
+        row = place["parts"][3]["rows"][0]["expand"][0]
         self.assertEqual((row["sub"], row["switch"]["do"]), ("Off: damson and kumquat wait for a person", "ring:on:away"))
         self.assertNotIn("ask", row["switch"])                                           # turning it on asks nothing
-        damson = next(r for r in place["parts"][2]["rows"] if r["title"] == "damson")
-        self.assertEqual(damson["sub"], "Manual: the Tang server on crumble is off")
-        self.assertFalse(damson.get("switch"))                                           # the one above is the switch
+        damson = next(r for r in place["parts"][1]["rows"] if r["title"] == "damson")
+        self.assertEqual((damson["pills"], damson["sub"]), ([("Tang, on demand", "warn")], "The Tang server on crumble is stopped"))
+        self.assertFalse(damson["expand"][0].get("switch"))                              # the one in the list of them is the switch
 
 
 class TestTheControlNode(unittest.TestCase):
@@ -81,17 +86,19 @@ class TestTheControlNode(unittest.TestCase):
 
     def test_it_is_there_with_its_switch(self):
         place = ui.nbde(self.rows(True), unlock.summary(self.rows(True)))
-        row = place["parts"][1]["rows"][0]
+        row = place["parts"][2]["rows"][0]["expand"][0]
         self.assertEqual((row["title"], row["tag"], row["sub"], row["switch"]["do"]), ("damson", "control node", "Unlocks kumquat and nashi", "control-unlock:off"))
         self.assertIn("on the same LAN only", row["info"])
-        self.assertEqual(place["parts"][2]["rows"][1]["sub"], "Unlocked by damson, over the LAN")
+        kumquat = place["parts"][1]["rows"][1]
+        self.assertEqual((kumquat["pills"], kumquat["sub"]), ([("Boot SSH", "acc")], "damson sends the LUKS password at boot"))
         self.assertIn("damson waits for its LUKS password; then kumquat and nashi unlock automatically", unlock.summary(self.rows(True))[1])
 
     def test_off_they_wait(self):
         place = ui.nbde(self.rows(False), ("warn", ""))
-        row = place["parts"][1]["rows"][0]
+        row = place["parts"][2]["rows"][0]["expand"][0]
         self.assertEqual((row["sub"], row["switch"]["do"]), ("Off: kumquat and nashi wait for a person", "control-unlock:on"))
-        self.assertEqual(place["parts"][2]["rows"][1]["sub"], "Manual: Unlock disk or LUKS password")
+        kumquat = place["parts"][1]["rows"][1]
+        self.assertEqual((kumquat["pills"], kumquat["sub"]), ([("Boot SSH, on demand", "warn")], "Unlock disk sends the LUKS password"))
 
     def test_only_where_it_can_reach_the_machine_at_boot(self):
         """nashi, behind another router, was counted on: the page said "Unlocked by damson", its maintenance window would have

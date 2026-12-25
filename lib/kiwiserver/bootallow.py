@@ -134,13 +134,19 @@ if [ -z "$until" ] || [ -n "$(elsewhere)" ]; then       # (allowed already, here
     [ -z "$control" ] || no "the control node ($control) is on the VPN, or was a moment ago: allow it there. If it is off now, try again in three minutes"
     rows="$rows
 typed $name $address"
-    why=$(judge -v only=typed) || no "$me could not judge what it knows"
+    why=$(judge -v only=typed -v self="$me") || no "$me could not judge what it knows"
     [ -z "$why" ] || no "$name: $why"
     # one address at a time, over all masters. One that is silent now may let it in from the address allowed before
     before=$(printf '%s\n' "$said" | awk -v n="$name" -v a="$address" -v now="$now" \
         '$1 == "allowed" && $2 "" == n "" && $3 "" != a "" { s = int(($5 - now + 59) / 60); print "in " s " minute" (s == 1 ? "" : "s"); exit }')
     if [ -n "$silent" ] && [ -n "$before" ]; then
         no "$(echo $silent | sed 's/ /, /g') does not answer and may let $name in from the address allowed before: allow another one $before"
+    fi
+    keys=$(awk -v n="$name" 'FILENAME ~ /facts$/ { if ($1 == "speaks" && $2 "" == n "") w[$3] = 1; next } ($1 in w) { print $2 }' $d/facts $machines | paste -sd, -)
+    plain() { printf '%s\n' "$1" | tail -n 1 | tr -cd 'A-Za-z0-9 .,:/()-' | cut -c1-160; }
+    # (one that this master would not allow takes nothing away)
+    if [ -n "$(elsewhere)" ]; then
+        would=$(timeout -k 2 60 $gate check "$name" "$address" "${keys:--}" 2>&1) || no "$name: not allowed, the address allowed before stays: $(plain "$would")"
     fi
     for m in $(elsewhere | awk '{ print $1 }' | sort -u); do
         at_peer "$m" "end $name" > /dev/null || no "$m lets $name in from another address and did not end that: try again"
@@ -149,13 +155,12 @@ typed $name $address"
     if [ -e $kept ] && [ "$(wc -l < $kept)" -ge @KEPT@ ]; then no "$me holds @KEPT@ entries for the audit log: the control node has to take them first"; fi
     line="$now $who $name $address"
     { printf '%s\n' "$line" >> $kept && sync $kept; } 2>/dev/null || no "$me cannot write down who allowed it"
-    keys=$(awk -v n="$name" 'FILENAME ~ /facts$/ { if ($1 == "speaks" && $2 "" == n "") w[$3] = 1; next } ($1 in w) { print $2 }' $d/facts $machines | paste -sd, -)
     said=$(timeout -k 2 60 $gate allow "$name" "$address" "${keys:--}" 2>&1)
     until=$(let_until)
     not_told() { awk -v l="$line" '$0 != l' $kept > $kept.new && mv -f $kept.new $kept; }
     if [ -z "$until" ]; then        # (nothing to tell then)
         not_told
-        no "$name: $(printf '%s\n' "$said" | tail -n 1 | tr -cd 'A-Za-z0-9 .,:/()-' | cut -c1-160)"
+        no "$name: $(plain "$said")"
     fi
     # another master may have allowed another address meanwhile, for somebody else: then neither counts
     lists

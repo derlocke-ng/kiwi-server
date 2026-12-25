@@ -97,6 +97,8 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-vault", type: dir, required: true }
     - { host: "${DOCKERDIR}/{{ container_prefix }}-vault/x", type: dir, when: x_enabled }   # when: as above
     - { each: shared_folders, type: dir }   # one directory per value of a list or map setting
+                                 # required: a folder outside the stack's directory whose disk is not
+                                 # mounted keeps the containers with it down (so does one in `backup:`)
 
 backup:                          # what the backup module keeps; a module without this block has nothing worth keeping
   frozen:                        # read with these containers paused: a database's files, a consistent copy without a dump

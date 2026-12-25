@@ -63,6 +63,7 @@ services:
     depends_on:
     - nextcloud-aio-nextcloud
     - nextcloud-aio-notify-push
+    - kn-nginx
     - nextcloud-aio-collabora
     - nextcloud-aio-talk
     environment:

@@ -296,8 +296,11 @@ def in_use(fleet, name, subnet=""):
     from . import wgplain
     text, after, done = _change(fleet, name, subnet)
     util.write_text(os.path.realpath(fleet.path), text, 0o600)
-    if _peers(fleet, name) is not None and os.path.isfile(wgplain.conf_path(fleet, name)):
-        wgplain.write_confs(after, after.hosts[name])
+    if os.path.isfile(wgplain.conf_path(fleet, name)):      # (until now its first master's: the pieces its agent fetches carry it)
+        if _peers(fleet, name) is None:
+            wgplain.Peers(after, after.hosts[name]).save()      # its own key and address, no peer yet
+        else:
+            wgplain.write_confs(after, after.hosts[name])
     return done
 
 

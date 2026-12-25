@@ -624,14 +624,12 @@ class Renderer:
         its vpn-server ships (server_config), and a master that never ran wg-easy gets its own key here. Before any
         setting is read: a conf first written while a machine rendered made its first script one without it, and the
         master counted as changed at once (backlog 181)."""
-        done = set()
-        for host in self.fleet.hosts.values():
-            if not wgplain.plain(host):
+        for master in self.fleet.masters():
+            if not master.modules:          # (what it runs is known once its settings were read; they are read again after this)
+                with reachmod.unwatched(), contextlib.suppress(KiwiError):
+                    self.prepare(master)
+            if not wgplain.plain(master):
                 continue
-            master = self.fleet.hosts.get(wgplain.owner(host)) or host
-            if master.name in done:
-                continue
-            done.add(master.name)
             if not os.path.isfile(wgplain.state_path(self.fleet, master.name)):
                 wgplain.Peers(self.fleet, master).save()
             wgplain.write_confs(self.fleet, master)
@@ -1214,6 +1212,7 @@ class Renderer:
         secret. None for a machine without a stack. `extra`: more files for its folder ({path: (bytes, mode)}),
         what its agent takes from there (its SSH host certificate)."""
         from . import machineagent
+        self.scan()             # (before its settings are read: it writes a master's wg0.conf, _plain_confs)
         seen = set()
         with reachmod.reading(host.name, seen):
             role = self.prepare(host)
@@ -8033,12 +8032,15 @@ def cmd_status(args):
             human, data = facts.split(said)
         except KiwiError as e:
             place = unlock.waiting_place(h)     # (first: a machine that is off on demand and was switched on waits too)
-            if place is None and asleepmod.now_asleep(h):       # sleeping, as it should by its window: no problem, no message
+            # (it may dial its masters from an address they do not know, and then it is neither asleep nor off)
+            here = place is not None or ((asleepmod.now_asleep(h) or h.cfg.get("on_demand"))
+                                         and h.name in relaymod.participants(fleet) and any(dials_from(h)))
+            if not here and asleepmod.now_asleep(h):       # sleeping, as it should by its window: no problem, no message
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["suspended until %s (by its clock; Wake-on-LAN wakes it earlier)"
                                                   % asleepmod.window(h)[1]], "facts": {},
                         "details": [{"title": "Suspended", "line": "Until %s" % asleepmod.window(h)[1], "info": "Wake-on-LAN wakes it earlier."}]}
-            if place is None and h.cfg.get("on_demand"):        # off unless someone wants it (a workstation's AI): its normal state
+            if not here and h.cfg.get("on_demand"):        # off unless someone wants it (a workstation's AI): its normal state
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["off: on demand"], "facts": {},
                         "details": [{"title": "Off", "line": "Runs on demand", "info": ""}]}
@@ -12157,7 +12159,8 @@ def cmd_unlock(args):
         if got["silent"]:
             util.warn("%s could not be asked: what it knows is missing here" % ", ".join(got["silent"]))
         if not got["asks"] and not got["allowed"]:
-            print("no machine dials a master from an unknown address")
+            print("not known: does a machine dial a master from an unknown address?" if got["silent"]
+                  else "no machine dials a master from an unknown address")
         elif any(not x["site"] and not x["wait"] for x in got["asks"]):
             print("%s Then: kiwi-server unlock %s <machine> --allow-address ADDRESS" % (relaymod.COMPARE, args.fleet))
         return 0
@@ -12262,7 +12265,7 @@ def cmd_unlock(args):
         # no Tang server could be brought to it (its Tang server's machine is gone): its LUKS password opens it, where
         # the boot system takes it over SSH. The button ended with "type the LUKS password at its console" (the
         # research of 13 Dec 2026)
-        if args.ring or not unlock.password_over_ssh(h):
+        if args.ring or not unlock.password_over_ssh(h) or isinstance(e, unlock.NotKnown):
             raise
         if isinstance(e, unlock.NotForwarded):      # its Tang servers are elsewhere or switched off: nothing went wrong
             util.say("%s: no Tang server of it can be brought to it from here: its LUKS password opens it" % h.name)

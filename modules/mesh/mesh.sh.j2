@@ -229,9 +229,18 @@ N
     # A master that this machine does not reach is asked for at its own address through the other one, which sends it on over
     # the link between the two (vpn-server's masters.sh). The packet a second still goes into the master's own tunnel
     declare -A by=([a]=a [b]=b)
+    one_way() {     # TABLE ADDRESS LETTER [src ADDRESS]: through that tunnel and not the other. systemd-networkd puts a route of
+        # its own behind one that is there (it adds, it does not replace) when it sets an interface up again. The kernel then
+        # refuses to replace the first with what the second is already, and everything went the first one's way for good:
+        # the second master through the first one, 50 ms instead of 0.5, its pages closed (kiwi2, 24 Dec 2026)
+        local t=$1 to=$2 x=$3 o=a; shift 3; if [ "$x" = a ]; then o=b; fi
+        ip route replace table "$t" "$to" dev "kiwi-mesh-$x" proto static "$@" 2>/dev/null && return
+        ip route del table "$t" "$to" dev "kiwi-mesh-$o" 2>/dev/null || true
+        ip route replace table "$t" "$to" dev "kiwi-mesh-$x" proto static "$@" 2>/dev/null
+    }
     master_by() {   # LETTER LETTER: the first one's own address goes through the second one's tunnel
-        if ip route replace "${MASTER[$1]}/32" dev "kiwi-mesh-$2" proto static src "$own" 2>/dev/null; then by[$1]=$2; fi
-        [ -z "$CARRIES" ] || ip route replace table "${WAY[out]}" "${MASTER[$1]}/32" dev "kiwi-mesh-$2" proto static 2>/dev/null || true
+        if one_way main "${MASTER[$1]}/32" "$2" src "$own"; then by[$1]=$2; fi
+        [ -z "$CARRIES" ] || one_way "${WAY[out]}" "${MASTER[$1]}/32" "$2" || true
     }
     # ---- where the masters are -----------------------------------------------------------------------------------------
     # A finding lies in its file of $looks until it is read; an empty file is none

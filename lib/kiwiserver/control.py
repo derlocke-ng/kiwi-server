@@ -117,7 +117,7 @@ CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snaps
            "ring-off", "ring-on", "ring-window", "nbde-off", "nbde-on", "nbde-tang", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
            "old-data",
-           "netboot", "mtu-write", "ai-load", "address-allow",
+           "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "router",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
@@ -4745,6 +4745,8 @@ class Control:
                 more = {"part": "ai: %s" % at.strip()}
             if action == "address-allow":   # which address got past the masters' gate
                 more = {"allowed_address": at.strip()}
+            if action == "boot-key-accept":     # which key counts as this machine's boot system from now on (public)
+                more = {"key": at.strip()}
             if action == "netboot" and module.strip():
                 more = {"netboot": module.strip()}
             if action == "service":
@@ -7007,8 +7009,11 @@ class Control:
         --addresses`): {asks, allowed, silent}, or {error}."""
         if self.locked():
             return {"error": "the secret store is closed: log in"}
-        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--addresses", "--porcelain"], capture_output=True,
-                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
+        try:
+            r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--addresses", "--porcelain"], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
+        except subprocess.TimeoutExpired:
+            return {"error": "The masters took too long to answer."}
         if r.returncode != 0:
             return {"error": str(util.failed(r.stderr or r.stdout, "no master answered"))}
         try:
@@ -7021,9 +7026,12 @@ class Control:
         for a controller that sends it itself; `master`: the one its VPN goes through."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--tunnel", "--porcelain"]
-                           + (["--through", master] if master else []), capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                           cwd=self.fleet_dir, env=self._env(), timeout=90)
+        try:
+            r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--tunnel", "--porcelain"]
+                               + (["--through", master] if master else []), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               cwd=self.fleet_dir, env=self._env(), timeout=90)
+        except subprocess.TimeoutExpired:
+            raise KiwiError("the masters took too long to answer")
         if r.returncode != 0:
             raise KiwiError(str(util.failed(r.stderr or r.stdout, "no master answered")))
         got = json.loads(r.stdout or "{}")
@@ -7033,8 +7041,9 @@ class Control:
         """The same of the machines that wait so as the last look had it, out of the masters' reports: {addresses, allowed,
         silent} (bootrelay.dials; GET /api/unlock, for who may allow one)."""
         from . import bootrelay, config, machineagent as agent
+        # (locked: one that this node reaches through one master may be unknown to the one a phone comes over)
         names = {h.get("host") for h in (self.status() or {}).get("hosts") or []
-                 if any(p.get("key") in ("new-address", "new-addresses", "elsewhere") for p in h.get("problems") or [])}
+                 if any(p.get("key") in ("new-address", "new-addresses", "elsewhere", "locked") for p in h.get("problems") or [])}
         if not names:
             return {"addresses": [], "allowed": [], "silent": []}
         fleet = config.Fleet.load(self.fleet_path)

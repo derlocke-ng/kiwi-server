@@ -137,7 +137,7 @@ class TestTheProgram(Login):
         self.lines[-1] = "seen plain %s %d" % (self.OLD, self.now - 100)
         no("a moment ago: allow it in 2 minutes")
         self.lines[-1] = "open damson %s" % self.NEW
-        no("its masters know this address already")
+        no("damson: crumble lets it in from there already")
 
     def test_the_control_node_is_the_one_that_allows_while_it_is_on_the_vpn(self):
         """The master sees it, whatever the phone believes. The control node (plain) may even be at the new address."""
@@ -186,7 +186,29 @@ class TestTheProgram(Login):
         before = len(self.kept())
         ok, got = self.ask("allow damson " + self.NEW)
         self.assertEqual((ok, got), (False, {"error": "crumble-b lets damson in from another address and did not end that: try again"}))
-        self.assertEqual((len(self.kept()), self.asked()[-1]), (before, "list"))
+        self.assertEqual((len(self.kept()), self.asked()[-1].split()[0]), (before, "check"))        # (would it be allowed here: no more than that)
+
+    def test_an_address_the_other_master_knows_is_allowed_here(self):
+        """The phone's VPN goes through this one: through the other one it does not reach damson."""
+        self.other = ["open damson " + self.NEW]
+        x = self.ask("dials")[1]["addresses"][0]
+        self.assertEqual((x["masters"], x["let"]), (["crumble"], ["crumble-b"]))
+        self.assertIn("crumble-b lets it in from there already: allowed here, it answers through crumble too.", x["words"])
+        ok, got = self.ask("allow damson " + self.NEW)
+        self.assertEqual((ok, got["master"]), (True, "crumble"), got)
+        self.lines = ["open damson " + self.NEW]                                         # and where this one knows it: nothing to allow
+        self.assertEqual(self.ask("dials")[1]["addresses"], [])
+        # typed, on no list here: the gate looks whether its key comes from there
+        self.lines = []
+        self.other = ["open damson " + self.THIEF]
+        self.assertTrue(self.ask("allow damson " + self.THIEF)[0])
+
+    def test_one_that_is_not_allowed_takes_nothing_away_at_the_other_master(self):
+        self.other = ["allowed damson %s %d %d" % (self.THIEF, self.now + 440, self.now + 2000)]
+        write(self.at("refuses"), "damson does not dial from this address now\n")
+        ok, got = self.ask("allow damson " + self.NEW)
+        self.assertEqual((ok, got), (False, {"error": "damson: not allowed, the address allowed before stays: damson does not dial from this address now"}))
+        self.assertEqual((set(self.asked("-b")), self.kept()), ({"list"}, []))
 
     def test_two_at_the_same_time_and_neither_counts(self):
         self.other = []

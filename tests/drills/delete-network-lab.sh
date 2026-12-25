@@ -139,7 +139,7 @@ PY
 disks() {
     vh "set -e; cd $D; cp $IMAGES/debian-13.qcow2 build.qcow2; qemu-img resize build.qcow2 8G >/dev/null; for n in $ALL; do truncate -s 16G \$n.img; done; truncate -s 2G pear-data.img; rm -rf seed; mkdir seed; cd seed
         printf 'instance-id: $N-build\nlocal-hostname: build\n' > meta-data
-        { printf '#cloud-config\nusers: [{name: core, shell: /bin/bash, sudo: \"ALL=(ALL) NOPASSWD:ALL\", ssh_authorized_keys: [\"%s\"]}]\npackage_update: true\npackages: [cryptsetup, cryptsetup-initramfs, rsync, gdisk, dosfstools, grub-efi-amd64-bin]\n' \"\$(ssh-keygen -y -f $R/admin)\"; } > user-data
+        { printf '#cloud-config\nusers: [{name: core, shell: /bin/bash, sudo: \"ALL=(ALL) NOPASSWD:ALL\", ssh_authorized_keys: [\"%s\"]}]\npackage_update: true\npackages: [cryptsetup, cryptsetup-initramfs, systemd-cryptsetup, rsync, gdisk, dosfstools, grub-efi-amd64-bin]\n' \"\$(ssh-keygen -y -f $R/admin)\"; } > user-data
         printf 'version: 2\nethernets:\n  lan:\n    match: {name: \"e*\"}\n    addresses: [${IP[build]}/24]\n    routes: [{to: default, via: 10.84.0.1}]\n    nameservers: {addresses: [10.84.0.1]}\n' > network-config
         xorriso -as mkisofs -quiet -output ../seed.iso -volid cidata -joliet -rock user-data meta-data network-config" || { say "FAIL the build VM's files"; exit 1; }
     vm build 2048 --disk path=$D/build.qcow2,bus=virtio $(for n in $ALL; do echo "--disk path=$D/$n.img,format=raw,bus=virtio,serial=$n"; done) --disk path=$D/seed.iso,device=cdrom
@@ -297,10 +297,10 @@ fresh() {       # the network as it was when it was set up, everything on
     off $ALL; vh "set -e; cd $D; rm -f *.img; cp --sparse=always kept/*.img .; rm -rf ctl/net; tar xf $R.net.tar -C ctl; find $R -mindepth 1 -delete; tar xf $R.ram.tar -C $R" || { say "FAIL the kept state"; exit 1; }
     start $ALL; [ "${LAB:-}" != two ] || { local n; for n in $ALL; do wait_for 120 asks_for_it $n; sleep 3; runs $n || type_at $n $R/keys/$n.password; wait_for 200 runs $n || { say "FAIL $n does not start"; exit 1; }; done; return; }
     power_back plum sorbet pear
-    # (pear's data disk is in /etc/crypttab, and its Debian has no systemd-cryptsetup: nothing opens it at boot, something later
-    # does. A disk that comes between the look and pear's turn stops the deletion, as it should: two runs of `backupskip` stopped
-    # so on 25 Dec 2026. Opened here as crypttab says, the trials see it as a machine that has been up a while)
-    on pear 'findmnt -n /mnt/data >/dev/null || { cryptdisks_start kiwi-data-mnt-data >/dev/null && mount /mnt/data; }'
+    # (pear's data disk opens at boot by its line in /etc/crypttab, as on a Debian from install media: Debian 13 reads that file
+    # with systemd-cryptsetup, which the Debian installer brings and the build VM above installs. Without it the disk opened only
+    # later, and one that comes between the look and pear's turn stops the deletion: two runs of `backupskip` on 25 Dec 2026)
+    wait_for 60 on pear 'findmnt -n /mnt/data'
     check $? "pear's data disk is open"; ours; }
 power_back() {  # NAME...: they were started: the first one's LUKS password is typed (the Tang servers wait for each other), the rest open by themselves
     local n first=$1; wait_for 120 asks_for_it $first; sleep 3; runs $first || type_at $first $R/keys/$first.password

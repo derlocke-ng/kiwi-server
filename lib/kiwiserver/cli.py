@@ -9899,7 +9899,7 @@ def cmd_rotate(args):
         return
     if args.action == "tang":       # a machine's disk was copied: a new key for it alone (a stolen one: remove it, forget_tang_keys)
         if not args.hosts:
-            raise KiwiError("which machine? kiwi-server rotate %s tang <machine>" % args.fleet)
+            raise util.Worded("which machine? kiwi-server rotate %s tang <machine>" % args.fleet, "which machine?")
         hosts = fleet.select(args.hosts)
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
         left = []

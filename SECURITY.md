@@ -50,7 +50,7 @@ older releases do not get one. Update to the newest release to get it.
 |---|---|
 | The newest release ([Releases](https://github.com/derlocke-ng/kiwi-server/releases/latest)) | yes |
 | Every older release | no: update to the newest release |
-| The control image `ghcr.io/derlocke-ng/kiwi-server-control:2` | yes: it holds the newest release, and is rebuilt every Saturday with the newest Debian packages |
+| The control image `ghcr.io/derlocke-ng/kiwi-server-control:2` | yes: it holds the newest release, and is rebuilt every Saturday with the newest Fedora packages |
 
 Security fixes are made for as long as the project is maintained. If that
 ends, this file says so at least 12 months before the last fix.

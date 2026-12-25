@@ -2784,6 +2784,97 @@ def remove_place(q):
         parts.append({"kind": "form", "title": "Remove and erase", "do": do, "key": "erase", "complete": True,
                       "info": ERASE_RENTED_INFO if q["rented"] else ERASE_INFO, "fields": erase_fields(q),
                       "submit": button("Remove and erase", do, "destructive")})
+    parts.append({"kind": "note", "text": REMOVE_NETWORK, "links": [], "where": "page"})
+    return place
+
+
+REMOVE_NETWORK = "The whole network: Kiwi Server, menu, Delete network."        # (the control node goes with it: no button here)
+DELETE_INFO = "Permanent: every machine loses its LUKS keys, the control node last. No LUKS password opens their disks again."
+DELETE_ASKING = "Asking every machine for its disks and backups. This takes a few minutes."
+DELETE_OWN = "The backups on this network's own machines go with it."
+DELETE_KEPT = "Signed, encrypted for the recovery key, read back and compared. Not opened with the recovery key: this computer does not have it."
+DELETE_OUTSIDE = "Backups outside the network need its secrets: keep a network backup."
+DELETE_STATES = {"waits": "Waiting", "begins": "Being erased…", "done": "Erased", "left": "Not erased", "unsure": "Not confirmed", "stays": "Left as it is, with its data"}
+
+
+def _stays_rows(q, leave=()):
+    """What is still readable or in one piece somewhere when the network is gone: (machine and disk, why)."""
+    rows = [row(r["host"], DELETE_STATES["unsure" if r.get("unsure") else "stays"]) for r in q["rows"] if r["host"] in leave]
+    return rows + [row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
+                   for (a, b), d in zip(disk_rows(r), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"]
+
+
+def delete_place(q):
+    """Delete network, Kiwi Server's window (netdelete.look; {"name", "asking"} while the machines are asked): what goes, which machines
+    stop it, what is nowhere else, what stays; then a network backup or none, and the network's name. `began`: an earlier run was cut off."""
+    parts, began = [], q.get("began") or {}
+    place = {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
+    if began.get("done"):
+        parts.append({"kind": "note", "text": "This network is deleted. Its folder is still on this controller.", "links": []})
+        return place
+    if began:
+        parts.append({"kind": "banner", "title": "Deletion not finished", "level": "warn", "button": button("Keep the rest", "keep-rest:", ask=[
+            "Keep the rest?", "No other machine is erased. The ones that are left stay a network.", "Keep the rest"])})
+    if q.get("asking"):
+        parts.append({"kind": "note", "text": DELETE_ASKING, "links": []})
+        return place
+    if q.get("error"):
+        parts.append({"kind": "note", "text": "Not now: %s" % q["error"], "links": []})
+        return place
+
+    def line(r):
+        if r["erased"]:
+            return DELETE_STATES["done"]
+        if r["why"]:
+            return r["why"]
+        n = sum(1 for d in r["disks"] if d["fate"] == "goes")
+        return "Formatted at its hosting provider" if r["rented"] else "%s LUKS keys" % (
+            "Its disk loses its" if n == 1 else "%d disks lose their" % n)
+    parts.append(group("Machines", [row(r["host"], line(r)) for r in q["rows"]]))
+    lost = {}
+    for r in q["rows"]:
+        for x in r["lost"]:
+            lost.setdefault((r["host"], x["why"]), []).append(lost_label(x["what"], r))
+    if lost:
+        parts.append(group("Lost for good", [row("%s: %s" % (host, ", ".join(whats)), why) for (host, why), whats in lost.items()]))
+    parts.append({"kind": "note", "text": DELETE_OWN, "links": []})
+    if q["outside"]:
+        parts.append({"kind": "note", "text": DELETE_OUTSIDE, "links": []})
+    if _stays_rows(q):
+        parts.append(group("Not erased", _stays_rows(q)))
+    if q["desktops"]:
+        parts.append(group("Desktops", [row(n, "Opens with its LUKS password alone: note it first") for n in q["desktops"]]))
+    stops = [r for r in q["rows"] if r["why"]]
+    fields = [{"name": "leave:" + r["host"], "kind": "check", "label": "Leave " + r["host"], "required": True,
+               "hint": "Its erase is not confirmed" if r.get("unsure") else "As it is, with its data"} for r in stops]
+    fields.append({"name": "backup", "kind": "choice", "label": "Network backup", "required": True, "pattern": "keep|none",
+                   "options": [("", "Choose…"), ("keep", "Keep a file"), ("none", "Keep none")]})
+    fields.append({"name": "typed", "label": "Type " + q["name"], "required": True, "pattern": re.escape(q["name"])})
+    parts.append({"kind": "form", "title": "Delete network", "do": "delete-network:", "key": "delete", "complete": True, "info": DELETE_INFO, "fields": fields,
+                  "submit": button("Delete network", "delete-network:", "destructive")})
+    return place
+
+
+def delete_progress(q, states, leave=(), ended="", kept="", said=""):
+    """The same window while it runs and when it has ended. `states`: {machine: begins, done, left}; `ended`: "" (it runs), "done", "stopped"
+    (`said`: why); `kept`: the file of the network backup."""
+    left = {r["host"]: ("unsure" if r.get("unsure") else "stays") if r["host"] in leave else "done" if r["erased"] else "waits" for r in q["rows"]}
+    now = {n: states.get(n, s) for n, s in left.items()}
+    if ended == "stopped":
+        now = {n: {"waits": "left", "begins": "unsure"}.get(s, s) for n, s in now.items()}
+    parts = [group("Machines", [row(n, DELETE_STATES[s], dot={"done": "ok", "left": "bad", "unsure": "bad", "begins": "warn"}.get(s, "dim")) for n, s in now.items()])]
+    place = {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
+    if not ended:
+        parts.append({"kind": "note", "text": "This window can be closed. Delete network goes on where it stopped.", "links": []})
+        return place
+    if ended == "stopped":
+        parts.insert(0, {"kind": "note", "text": "Stopped: %s" % said if said else "Stopped.", "links": []})
+        parts.append({"kind": "note", "text": "The machines that are left still work. Delete network goes on from here.", "links": []})
+        return place
+    parts.insert(0, {"kind": "note", "text": "%s is deleted." % q["name"], "links": []})
+    parts.append(group("Left", ([row("Network backup", kept, info=DELETE_KEPT)] if kept else []) + [row("Network folder", q["folder"])] +
+                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave) +
+                       [row(n, "Rented: cancel it at its hosting provider") for n in q["rented"]]))
     return place
 
 

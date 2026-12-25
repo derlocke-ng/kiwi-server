@@ -344,6 +344,20 @@ def places():
     yield ui.remove_place(dict(q, part=True, rented=True, server="v2202612", answers=False, disks=[], can="quince is erased, its server at the provider is not",
                                instead=["The provider does not answer. Try it again later."])), ("page",)
     yield ui.remove_place({"host": "quince", "asking": True}), ("page",)
+    # Delete network… (Kiwi Server's alone: a network is deleted from a controller), before, while and after
+    net = {"name": "orchard", "outside": True, "desktops": ["office-pc"], "began": None, "shown": "fig=0123456789abcdef", "folder": "~/orchard", "rented": ["plum"],
+           "rows": [dict(q, why="", lost=[{"what": "cloud", "why": "No backup outside the network"}, {"what": "chat", "why": "No backup outside the network"},
+                                           {"what": "disk-mnt-data", "why": "/mnt/data: files no app keeps are in no backup"}]),
+                    dict(q, host="lime", why="", rented=True, server="v2202612", lost=[{"what": "mail", "why": "In the offsite copy of fig, age not known"}]),
+                    dict(q, host="fig", why="fig does not answer", disks=[], lost=[]), dict(q, host="plum", why="", erased=True, disks=[], lost=[])]}
+    yield ui.delete_place(net), ("app",)
+    yield ui.delete_place(dict(net, began={"at": 1, "shown": {}})), ("app",)
+    yield ui.delete_place({"name": "orchard", "asking": True}), ("app",)
+    yield ui.delete_place({"name": "orchard", "error": "the control node does not answer"}), ("app",)
+    yield ui.delete_place({"name": "orchard", "began": {"at": 1, "done": 2}}), ("app",)
+    yield ui.delete_progress(net, {"quince": "done", "lime": "begins"}, ["fig"]), ("app",)
+    yield ui.delete_progress(net, {"quince": "left", "lime": "done"}, ["fig"], "stopped", "", "Not erased: quince"), ("app",)
+    yield ui.delete_progress(net, {"quince": "done", "lime": "done"}, ["fig"], "done", "~/Documents/fleet.tar"), ("app",)
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
     steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},

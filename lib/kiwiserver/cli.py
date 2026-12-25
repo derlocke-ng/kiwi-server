@@ -14229,6 +14229,8 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server runbook <network> [--dry-run]     unreachable machines and what their runbook allows done (old name: gone)
   kiwi-server remove <network> <machine> [--yes] [--erase]
                                                 a machine leaves for good: off the VPN, out of the fleet file
+  kiwi-server delete-network <network> [--dry-run]
+                                                every machine of it erased, the control node last; asks for its name
   kiwi-server connect <network> [--name N] [--remove]
                                                 this computer on the network: VPN connection, names, certificates
   kiwi-server desktop add|invite|install|iso|list|remove|policy <network> [name] [--vpn] [--here|--ssh U@A]
@@ -14348,7 +14350,7 @@ COMMON = {
     "cache": "adopt apply build desktop netboot ram-watch render take-in update",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
                  "take-in toolchain update",
-    "porcelain": "access ai apply backups ca control desktop device disks doctor firmware history list logins masters modules "
+    "porcelain": "access ai apply backups ca control delete-network desktop device disks doctor firmware history list logins masters modules "
                  "move mtu nbde netboot network notify onion parts power preview recovery remove renumber roles rotate runbook "
                  "secrets show sources status targets toolchain unlock update validate vps warm-standby",
     "verbose": "modules roles",     # (and where --toolchain means something: the build tools' command lines)
@@ -14431,6 +14433,9 @@ def build_parser():
                    help="its disk is not encrypted (an adopted machine, a board's plain disk image) and that is accepted; "
                         "without, such a machine gets no secret")
     s.add_argument("--board", metavar="NAME", help="with --os armbian: the board's name at dl.armbian.com")
+    from . import netdelete
+    s = sub("delete-network", netdelete.run); s.add_argument("fleet", metavar="network")
+    netdelete.options(s)
     s = sub("remove", cmd_remove); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--yes", action="store_true", help="do not ask")
     s.add_argument("--erase", nargs="?", const="", metavar="NAME",

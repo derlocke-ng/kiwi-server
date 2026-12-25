@@ -30,9 +30,11 @@ from .util import KiwiError
 # the record's steps: told to erase and no answer yet | its disks are, its server at the provider is not | nothing is left to do
 SENT, PART, ERASED = "sent", "provider", "erased"
 OFF_SECONDS = 120                       # how long a rented server gets to power off, before its provider does it
+ERASE_SECONDS = 600                     # for the whole erase there: a disk whose I/O hangs does not hold it up for good
 
-# Both scripts begin with it. Stdin's first line: this machine's mark; it answers whether that is its own.
+# Both scripts begin with it. Stdin's first line: this machine's mark; it answers whether that is its own, and which start it is in.
 #   whose ours | whose none (no apply since Kiwi writes it) | whose other
+#   booted BOOT-ID               (the record keeps it: a report from the start that is erased is no apply, Control._note_runs)
 # (a LUKS device by asking cryptsetup, not lsblk's FSTYPE, which is empty where udev does not run)
 _WHOSE = r'''
 IFS= read -r want
@@ -40,6 +42,7 @@ have=$(head -n 1 @WHOSE@ 2>/dev/null)
 [ -n "$have" ] || { echo "whose none"; exit 0; }
 [ -n "$want" ] && [ "$have" = "$want" ] || { echo "whose other"; exit 0; }
 echo "whose ours"
+echo "booted $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
 uuid() { cryptsetup luksUUID "$1" 2>/dev/null; }
 # how many key slots; "?" where its header does not say
 slots() {
@@ -264,7 +267,7 @@ for r in "$at"/*/config; do [ -s "$r" ] && { echo left; echo asked; exit 0; }; d
 
 
 # ---- asked now, before the question -----------------------------------------------------------------------------
-def ask(fleet, roles, ms, name, ssh=None, say=None, state=None):
+def ask(fleet, roles, ms, name, ssh=None, say=None, state=None, options=None):
     """Everything the question stands on, asked now and at once: the machine for its disks and its apps' copies, each place
     that is supposed to hold a copy for what it has, its hosting provider for its server. Changes nothing.
     {"tgt", "found" (look, or None), "why" (it said something and no disks), "snaps" ({(server, app): seconds since its last copy, None: only
@@ -275,7 +278,7 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None):
     h = hosts.get(name)
     if h is None:
         raise KiwiError("what %s keeps cannot be worked out: its settings are not valid" % name)
-    ssh, state = ssh or {}, fleet_state(fleet) if state is None else state
+    ssh, state, opts = ssh or {}, fleet_state(fleet) if state is None else state, options or {}       # (opts: ssh's, for a target in ssh)
     mine = [s for s in _places(fleet, h) if s != name]
     clients = [x for x in hosts.values() if x.name != name and name in _places(fleet, x) and len(_places(fleet, x)) > 1]
     others = {s for x in clients for s in _places(fleet, x)} - {name}
@@ -287,7 +290,7 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None):
 
     def said(n, script, seconds=60):
         tgt = ssh.get(n) or remote.answering(fleet.hosts[n])
-        out = remote.run(tgt, script, timeout=seconds).decode(errors="replace").splitlines() if tgt else []
+        out = remote.run(tgt, script, timeout=seconds, options=opts.get(n, ())).decode(errors="replace").splitlines() if tgt else []
         return out[:-1] if out[-1:] == ["asked"] else None
 
     def store(n):
@@ -300,24 +303,28 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None):
         if got is None:
             return None
         tgt = ssh.get(n) or remote.answering(fleet.hosts[n])
-        return _copy_of(n, [x for x in got if _is_copy(fleet, x)], lambda x: remote.run(tgt, "cat %s/%s" % (backup.REMOTE_DIR, x), timeout=60))
+        return _copy_of(n, [x for x in got if _is_copy(fleet, x)], lambda x: remote.run(tgt, "cat %s/%s" % (backup.REMOTE_DIR, x), timeout=60, options=opts.get(n, ())))
 
     def machine():
         tgt = ssh.get(name) or remote.answering(fleet.hosts[name])
         if not tgt:
             return {}
         try:
-            return {"tgt": tgt, "found": look(h, tgt, fleet.machine_mark(h), record(state, h))}
+            return {"tgt": tgt, "found": look(h, tgt, fleet.machine_mark(h), record(state, h), opts.get(name, ()))}
         except KiwiError as e:
             return {"tgt": tgt, "why": str(e)}
 
     def snaps(x):
         from . import cli
-        tgt = "backup" in x.modules and [s for s in _places(fleet, x) if s != x.name] and (ssh.get(x.name) or remote.answering(fleet.hosts[x.name]))
-        if not tgt:
+        servers = [s for s in _places(fleet, x) if s != x.name]
+        tgt = "backup" in x.modules and servers and (ssh.get(x.name) or remote.answering(fleet.hosts[x.name]))
+        # (restic there tries a silent backup server for many minutes: where each one is a machine of this network that is silent, or a
+        # name that leads nowhere from here, as one of a machine removed meanwhile, nothing is known. Else the listing ends itself before
+        # it is cut off here, and nothing of it stays behind. The lab, 25 Dec 2026)
+        if not tgt or all(not (ssh.get(s) or remote.answering(fleet.hosts[s])) if s in fleet.hosts else remote.leads_nowhere(s) for s in servers):
             return None
         out = {}
-        for sv in cli.parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json", timeout=180).decode(errors="replace")):
+        for sv in cli.parse_snapshots(remote.run(tgt, "timeout 170 kiwi-stack snapshots --json", timeout=180, options=opts.get(x.name, ())).decode(errors="replace")):
             for sn in sv["snapshots"]:
                 key = (recovery._server_host(fleet, "https://" + sv["server"].split("//")[-1]), sn["module"])
                 kinds = out.setdefault(key, {})
@@ -436,15 +443,6 @@ def only_here(fleet, roles, ms, name, seen, state=None):
             return "%s has no copy" % server
         return "" if there[client] <= late else "%s: its last copy is %s old" % (server, recovery.age(there[client]))
 
-    def listed(snaps, s, m):
-        """The same of one app: which ones are in it only its machine lists, now (the age of the repository is that of its newest one)."""
-        if snaps is None:
-            return "Which apps %s has is not known" % s
-        if (s, m) not in snaps:
-            return "%s has no copy" % s
-        age = snaps[s, m]
-        return "%s has only a part of it" % s if age is None else "" if age <= late else "%s: its last copy is %s old" % (s, recovery.age(age))
-
     def app(m):
         servers = _places(fleet, h)
         if "backup" not in h.modules or not servers:
@@ -492,6 +490,22 @@ def only_here(fleet, roles, ms, name, seen, state=None):
             why = [w for w in list(seen["copies"].values()) + [folder] if w and not w.endswith(" has none")]
             out.append({"what": "network-backup", "why": "; ".join(why) or "No other place has one now"})
     return out
+
+
+def listed(snaps, s, m):
+    """"" when that backup server has a fresh copy of this app, else why not: which ones are in it only its machine lists, now (the age
+    of the repository is that of its newest one)."""
+    if snaps is None:
+        return "Which apps %s has is not known" % s
+    if (s, m) not in snaps:
+        return "%s has no copy" % s
+    age = snaps[s, m]
+    return "%s has only a part of it" % s if age is None else "" if age <= recovery.DATA_LATE else "%s: its last copy is %s old" % (s, recovery.age(age))
+
+
+def outside(fleet, h, apps, snaps):
+    """Which of these apps a backup server that is no machine of this network has a fresh copy of."""
+    return [m for m in apps if any(s not in fleet.hosts and not listed(snaps, s, m) for s in _places(fleet, h))]
 
 
 def disk_name(at):
@@ -608,9 +622,11 @@ def fates(found, provider=False):
 def shown_as(fleet, host, seen):
     """A mark of what the person is shown: which machine (a name is given again to another one), its disks by their LUKS ids, the other
     volumes on them, its server at the provider with that one's disks and snapshots, whether it answers. It goes along with the typed name: another one by then is not erased."""
-    f = seen["found"]
+    f, rented = seen["found"], seen["server"] is not None
+    # (on a rented server its provider formats every disk: what else is on them goes too, so it is in the mark. A review, 25 Dec 2026)
+    others = [sorted([d["dev"], d.get("uuid") or ""] for d in f["other"]), sorted([d["dev"], d["at"]] for d in f["plain"] + f["open"])] if rented and f is not None else []
     text = json.dumps([fleet.machine_mark(host), bool(seen["tgt"]), None if f is None else [f["ram"], sorted(d["uuid"] for d in f["system"]),
-                       sorted(d["uuid"] for d in f["data"]), sorted(f["also"])], _inventory(seen["server"]) if seen["server"] is not None else ""])
+                       sorted(d["uuid"] for d in f["data"]), sorted(f["also"])] + others, _inventory(seen["server"]) if rented else ""])
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -628,29 +644,31 @@ def same_as_shown(name, was, now):
                         "any more. Nothing was erased: look at it again" % name)
 
 
-def question(fleet, roles, ms, name, seen):
+def question(fleet, roles, ms, name, seen, last=False):
     """What a person is asked before, on every surface: stands_against's, and {"host", "disks": fates, "others", "lost": only_here,
     "rented": its provider formats its disks ("server": what it is called there, "provider": provider_rows), "answers", "apps" and "opens": what stays on its disk if it
     is not erased, and how that disk opens, "erased": it was, and is still in the network, "part": all but its provider's part, "seen":
-    shown_as}."""
+    shown_as, "outside": its apps with a copy that is on no machine of this network, "offsite": whose backups are in its offsite copy}."""
     lost = only_here(fleet, roles, ms, name, seen)              # (it resolves the machine's settings)
     h = fleet.hosts[name]
+    apps = [m for m in h.modules if recovery.keeps_data(ms.get(m))]
     rec = {} if seen["tgt"] else record(fleet_state(fleet), h, seen["server"])
-    return dict(stands_against(fleet, ms, h, seen), **{
+    return dict(stands_against(fleet, ms, h, seen, last), **{
         "host": name, "disks": fates(seen["found"], seen["server"] is not None),
-        "others": others(fleet, roles, ms, name), "lost": lost, "rented": seen["server"] is not None, "provider": provider_rows(seen["server"]), "answers": bool(seen["tgt"]),
-        "apps": [m for m in h.modules if recovery.keeps_data(ms.get(m))], "opens": opens(h), "erased": rec.get("step") == ERASED,
+        "others": others(fleet, roles, ms, name), "lost": lost, "rented": seen["server"] is not None, "answers": bool(seen["tgt"]),
+        "provider": provider_rows(seen["server"]), "apps": apps, "opens": opens(h), "erased": rec.get("step") == ERASED,
+        "outside": outside(fleet, h, apps, seen["snaps"]), "offsite": sorted(seen["offsite"]),
         "part": rec.get("step") == PART, "seen": shown_as(fleet, h, seen),
         "server": str((seen["server"] or {}).get("name") or (seen["server"] or {}).get("id") or "")})
 
 
-def stands_against(fleet, ms, host, seen):
+def stands_against(fleet, ms, host, seen, last=False):
     """{"can": why this machine cannot be erased now, or "", "instead": [what is possible then], "stays": [what is on its disk],
-    "unsure": True where it may be erased all the same}."""
+    "unsure": True where it may be erased all the same}. `last`: the whole network goes (netdelete.py), its control node too."""
     def no(why, more=(), unsure=False, on_disk=()):
         return {"can": why, "instead": list(more), "stays": list(on_disk), "unsure": unsure}
     name, rec = host.name, {} if seen["tgt"] else record(fleet_state(fleet), host, seen["server"])
-    if never(host):
+    if never(host) and not last:
         return no(never(host))
     if seen["tgt"]:
         if seen["found"] is None and not (seen["server"] is not None and seen["why"].endswith(UNMARKED)):
@@ -693,19 +711,24 @@ def _whose(host, said):
                                                           if "whose other" in said else "did not say which one it is"))
 
 
-def look(host, tgt, mark, was=None):
+def look(host, tgt, mark, was=None, options=()):
     """Its disks, as the machine says them; nothing is changed: {"tool", "ram", "system", "open", "data", "plain", "missing", "twice",
-    "also", "other", "boot"}. `was`: the record of an erase that was cut off, with the data disks it had."""
+    "also", "other", "boot"}. `was`: the record of an erase that was cut off, with the data disks it had. `options`: more for ssh,
+    for an address that has no host key on record under its own name (netdelete.near)."""
     before = {at: u for at, u in ((was or {}).get("data") or {}).items() if re.fullmatch(r"[0-9a-fA-F-]{8,64}", str(u))}
     lines = mark + "\n" + "".join("%s\t%s\t%s\n" % (at, dev, before.get(at, "")) for dev, at, _f, _e in config.mounts_of(host.cfg))
-    said = remote.run(tgt, LOOK, lines.encode(), timeout=120, strict=True).decode(errors="replace").splitlines()
+    said = remote.run(tgt, LOOK, lines.encode(), timeout=120, options=options, strict=True).decode(errors="replace").splitlines()
     _whose(host, said)
     if "looked" not in said:
         raise KiwiError("%s did not say which disks it has" % host.name)
-    out = {"tool": "tool" in said, "ram": "ram" in said, "system": [], "open": [], "data": [], "plain": [], "missing": [], "twice": [], "also": [], "other": [], "boot": []}
+    out = {"booted": next((w[7:].strip() for w in said if w.startswith("booted ") and re.fullmatch(r"[0-9a-f-]{8,64}", w[7:].strip())), ""),
+           "tool": "tool" in said, "ram": "ram" in said, "system": [], "open": [], "data": [], "plain": [], "missing": [], "twice": [], "also": [], "other": [], "boot": []}
     for line in said:
         w = line.split()
-        kind, n = w[0] if w else "", len(w)
+        kind = w[0] if w else ""
+        # (the last field is a folder, which may have a space: a STACK_DIR, a data disk's mount point. A review, 25 Dec 2026)
+        w = line.split(None, {"system": 4, "data": 5, "open": 2, "plain": 3, "other": 4, "missing": 1, "twice": 1, "also": 1}.get(kind, -1))
+        n = len(w)
         if kind in ("system", "data"):
             if n < 4 or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", w[2]) or not w[3].isdigit():
                 raise KiwiError("%s: %s does not say its LUKS id or its key slots" % (host.name, w[1] if n > 1 else "a disk"))
@@ -714,12 +737,15 @@ def look(host, tgt, mark, was=None):
             out["open"].append({"dev": w[1], "at": w[2]})
         elif kind == "plain" and n == 4:
             out["plain"].append({"dev": w[1], "size": w[2], "at": "" if w[3] == "-" else w[3]})
-        elif kind == "other" and n > 3:
-            out["other"].append({"dev": w[1], "size": w[-2], "at": "" if w[-1] == "-" else w[-1]})
+        elif kind == "other" and n in (4, 5):        # (a header that does not say its LUKS id: no id)
+            out["other"].append({"dev": w[1], "uuid": w[2] if n == 5 else "", "size": w[-2], "at": "" if w[-1] == "-" else w[-1]})
         elif kind in ("missing", "twice", "also") and n == 2:
             out[kind].append(w[1])
-        elif kind == "boot" and n == 2 and w[1] not in out["boot"]:
-            out["boot"].append(w[1])
+        elif kind == "boot" and n == 2:
+            out["boot"] += [] if w[1] in out["boot"] else [w[1]]
+        elif kind in ("open", "plain", "other", "missing", "twice", "also", "boot"):
+            # (one left out in silence could be a disk in the clear that nobody is told of)
+            raise KiwiError("%s: what it said of a disk does not read (%s)" % (host.name, line.strip()[:120]))
     return out
 
 
@@ -744,13 +770,13 @@ def instead(host, why_not=""):
     return ["Remove it without erasing, then %s." % BY_HAND]
 
 
-def erase(host, tgt, found, mark):
+def erase(host, tgt, found, mark, options=()):
     """The LUKS key slots of its disks, the system's last, then it powers off: {"gone", "left", "unsure": [uuid]}. Nothing is raised
     when nothing was erased for sure."""
     disks = [("data", d) for d in found["data"]] + [("system", d) for d in found["system"]]
     system = {d["uuid"] for d in found["system"]}
     lines = mark + "\n" + "".join("%s\t%s\t%s\n" % (k, d["uuid"], d["dev"]) for k, d in disks)
-    said = remote.run(tgt, ERASE, lines.encode(), strict=True).decode(errors="replace").splitlines()
+    said = remote.run(tgt, ERASE, lines.encode(), options=options, timeout=ERASE_SECONDS, strict=True).decode(errors="replace").splitlines()
     if said:            # (none at all: the connection ended, and nobody knows)
         _whose(host, said)
     rows = [line.split() for line in said if line.strip()]
@@ -775,6 +801,42 @@ def erase(host, tgt, found, mark):
 
 class Nothing(KiwiError):
     """The machine said it itself: nothing was erased."""
+
+
+class NotReached(KiwiError):
+    """No connection to it opened: nothing was sent, its record is as it was before."""
+
+
+def reached(host, tgt, options=()):
+    """A login there, right before anything is noted as sent: where none opens, nothing is sent and nothing follows (not its
+    provider's part either)."""
+    try:
+        remote.run(tgt, "true", options=options, timeout=60, strict=True)
+    except KiwiError as e:
+        raise NotReached("%s was not reached (%s). Nothing was sent to it: it is as it was" % (host.name, str(e).splitlines()[-1][:160]))
+
+
+def _as_it_is(fleet, name):
+    """Its record and its off mark as the state has them now, for _put_back."""
+    state = fleet_state(fleet)
+    return (state.get("erase") or {}).get(name), (state.get("off") or {}).get(name)
+
+
+def _put_back(fleet, name, before):
+    """Nothing reached it after all: its record and its off mark as they were."""
+    from . import cli
+    rec, off = before
+
+    def do(state):
+        for key, value in (("erase", rec), ("off", off)):
+            marks = state.setdefault(key, {})
+            if value is None:
+                marks.pop(name, None)
+            else:
+                marks[name] = value
+            if not marks:
+                state.pop(key)
+    cli.change_state(fleet, do)
 
 
 BY_HAND = "overwrite its disk from a Linux live system, or install over it"
@@ -813,7 +875,8 @@ def when_silent(host):
 def record(state, host, server=None):
     """What an erase that was cut off left of this machine. One from before its last apply is none: it was installed anew
     since, and has data again. Nor is one of another machine that had the name (its mark), or that was another server at the provider: by
-    the id in its settings, and by the server that is there now (`server`), where that is known."""
+    the id in its settings, and by the server that is there now (`server`), where that is known. A report of the start that was erased
+    is no apply (Control._note_runs: it applied pieces in the seconds before it powered off, the lab, 25 Dec 2026)."""
     r = (state.get("erase") or {}).get(host.name)
     if not isinstance(r, dict) or float((state.get("applied") or {}).get(host.name) or 0) > float(r.get("at") or 0):
         return {}
@@ -894,7 +957,7 @@ def remains(found, rented=False, why_not="", had=()):
     return out
 
 
-def run(fleet, ms, host, ssh=None, say=util.say, asked=""):
+def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=False):
     """Erase it: [what is left somewhere, in sentences] when it is erased. A KiwiError says what stands instead: nothing was
     erased and it works on, or it was told to and did not confirm it, or its provider's part is still to do. The same
     command goes on from there. `asked`: what the person was shown (shown_as)."""
@@ -912,24 +975,27 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked=""):
     if tgt:                     # it runs: whatever the record says, its disks are looked at (it may be installed anew)
         rec = {}
         try:
-            seen["found"] = look(host, tgt, mark, was)
+            seen["found"] = look(host, tgt, mark, was, options)
         except KiwiError as e:
             seen["why"] = str(e)
-    against = stands_against(fleet, ms, host, seen)
+    against = stands_against(fleet, ms, host, seen, last)
     if against["can"]:
         raise KiwiError(refusal(against))
     same_as_shown(name, asked, shown_as(fleet, host, seen))
     found, server = seen["found"], seen["server"]
     rest = remains(found, server is not None, seen["why_not"], luks.data_ids(host))
     done = rec.get("step") in (PART, ERASED)
+    boot = (found or {}).get("booted") or was.get("boot") or ""         # (the start it is in, kept with the record)
     if found is not None and (found["ram"] or not cannot(host, found)):
         # how many key slots each disk had before the first try: with all of them it lost nothing
         slots = {d["uuid"]: d["slots"] for d in found["system"] + found["data"]}
         had = was["had"] if was.get("step") == SENT and isinstance(was.get("had"), dict) else slots
-        note(fleet, host, SENT, server, had=had, data=dict(was.get("data") or {}, **{d["at"]: d["uuid"] for d in found["data"]}))
+        reached(host, tgt, options)             # (only what was really sent counts as told: the lab, 25 Dec 2026)
+        before = _as_it_is(fleet, name)
+        note(fleet, host, SENT, server, had=had, data=dict(was.get("data") or {}, **{d["at"]: d["uuid"] for d in found["data"]}), boot=boot)
         cli.mark_off(fleet, name, True)         # (its silence is asked for: the watchdog restarts nothing and moves nothing)
         try:
-            got = erase(host, tgt, found, mark)
+            got = erase(host, tgt, found, mark, options)
         except Nothing as e:
             if was.get("step") == SENT and had != slots:        # (nothing now: an earlier one took some, and that stands)
                 raise KiwiError("%s. An earlier erase of it was not confirmed: whether it starts again is not known" % (
@@ -938,6 +1004,9 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked=""):
             cli.mark_off(fleet, name, False)
             raise
         except KiwiError as e:
+            if remote.never_opened(e):          # (no connection opened: nothing follows, a rented server's provider is not asked)
+                _put_back(fleet, name, before)
+                raise NotReached("%s was not reached (%s). Nothing was sent to it: it is as it was" % (name, str(e).splitlines()[-1][:160]))
             if server is None:
                 raise KiwiError("%s was told to erase its disks and did not confirm it (%s). It is still in the network: "
                                 "Remove and erase it again" % (name, str(e).splitlines()[-1][:120]))
@@ -947,7 +1016,7 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked=""):
                      for d in found["data"] if d["uuid"] in got["left"]]
             rest += ["Not known whether its LUKS keys are gone: the data disk at %s. Erase it yourself." % (d["at"] or d["dev"])
                      for d in found["data"] if d["uuid"] in got["unsure"]]
-            note(fleet, host, ERASED if server is None else PART, server, rest=rest)
+            note(fleet, host, ERASED if server is None else PART, server, rest=rest, boot=boot)
             done = True
             say("%s: the LUKS keys of %s are gone, it was told to power off" % (name, util.count(len(got["gone"]), "disk"))
                 if got["gone"] else "%s runs in RAM: it was told to power off" % name)
@@ -955,14 +1024,14 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked=""):
         rest = list(rec.get("rest") or rest)
     if server is not None and rec.get("step") != ERASED:
         if not done:
-            note(fleet, host, SENT, server)
+            note(fleet, host, SENT, server, boot=boot)
             cli.mark_off(fleet, name, True)
         try:
             at_provider(host, client, server, say, wait=done)
         except KiwiError as e:
             raise KiwiError("%s. %s, and it is still in the network: Remove and erase it again" % (
                 e, "%s itself is erased, its server at the provider is not" % name if done else "%s is not confirmed as erased" % name))
-        note(fleet, host, ERASED, server, provider=True, rest=rest)
+        note(fleet, host, ERASED, server, provider=True, rest=rest, boot=boot)
     return rest
 
 

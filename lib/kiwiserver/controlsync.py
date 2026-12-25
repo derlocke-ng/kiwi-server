@@ -588,6 +588,9 @@ def api_for(fleet_dir, key=None, timeout=None, again=False):
                 api.login(r["name"], key, os.path.join(fleet_dir, "control"))
             except KiwiError:
                 continue
+            if address in _NAMED:       # (said once: a command that asks for every machine comes here for each)
+                return api, key
+            _NAMED.add(address)
             if util.named(e, "control-node-silent", "does not answer") and address == home_address(fleet_dir):
                 util.note("the control node answers at its LAN address (%s): this controller is not on the VPN" % address)
             else:
@@ -596,6 +599,9 @@ def api_for(fleet_dir, key=None, timeout=None, again=False):
         raise
     follow_page(fleet_dir, r, api.page)
     return api, key
+
+
+_NAMED = set()          # the addresses the control node was reached at, said by this process
 
 
 NEXT_EVERY = 600        # seconds until a new address that did not answer yet is tried again

@@ -1087,12 +1087,24 @@ def offers(m, others, now=None):
     return out
 
 
-GATE_LINE = re.compile(r"^gate=([a-z0-9-]+) (open|closed)\b", re.M)
+GATE_LINE = re.compile(r"^gate=([a-z0-9-]+) (open|closed)\b ?([A-Za-z0-9.-]*)", re.M)
 
 
 def gates(text):
-    """{part: "open" or "closed"} as a machine's report says it (facts.SCRIPT)."""
-    return dict(GATE_LINE.findall(text or ""))
+    """{part: ("open" or "closed", its standby)} as a machine's report says it (facts.SCRIPT)."""
+    return {part: (how, standby) for part, how, standby in GATE_LINE.findall(text or "")}
+
+
+def runs_on(raw, state, machine, part, standby):
+    """Where the part that `machine` had runs now, as the network has it ("": nothing says it). Not simply the next machine that lists
+    it: two machines can each have an app of that name. `standby`: the one its gate names."""
+    lists = lambda n: may_run(raw, {}, n, part)                                   # noqa: E731
+    if (taken(state, machine, part) or {}).get("to"):
+        return taken(state, machine, part)["to"]
+    if lists(machine) or lists(standby):    # (still this machine's in the fleet file: only its standby can have said that it took it)
+        return standby
+    moves = [m.get("to") for _at, m in sorted(((state.get("moved") or {}).get(part) or {}).items(), key=lambda x: int(x[0])) if m.get("from") == machine]
+    return next((n for n in moves[:-2:-1] + sorted((raw or {}).get("hosts") or {}) if n != machine and lists(n)), "")
 
 
 def may_run(raw, state, machine, part):

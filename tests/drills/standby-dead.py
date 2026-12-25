@@ -293,7 +293,7 @@ class Lab:
                                 continue
                             part, how, standby = line.split()[:3]
                             may = ps.may_run(f.raw, state, name, part) and has != f.hosts[name].hostname
-                            where = (rec or {}).get("to") or next((n for n in f.hosts if n != name and part in ps._listed(f.hosts[n])), "")
+                            where = ps.runs_on(f.raw, state, name, part, standby)
                             if may and how == "closed":
                                 on(name, "/usr/local/sbin/kiwi-standby open vault 'the control node'")
                             elif not may and (how == "open" or where not in ("", standby)):

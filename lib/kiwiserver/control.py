@@ -2632,7 +2632,7 @@ class Control:
         for part, was in sorted(stale.items()):
             if not any(h.get("hostname") == was and h["keep_ready"].get(part) == name for h in rows):
                 out.append("standby %s leave:%s %d %s" % (part, was, now, agent.standby_signature(key, name, part, "leave:" + was, now)))
-        for part, how in sorted(got.items()):
+        for part, (how, standby) in sorted(got.items()):
             rec = partstandby.taken(state, name, part) or {}
             if rec and not partstandby.there(rec):
                 continue                    # (a start that was cut off before its standby said that it took the app: that one knows,
@@ -2645,10 +2645,8 @@ class Control:
             if may and (how == "open" or own):
                 continue
             # (since when, and where it runs now: its standby's word ends that only when it went to the standby)
-            hosts = raw.get("hosts") or {}
-            where = rec.get("to") or next((n for n in hosts if n != name and partstandby.may_run(raw, {}, n, part)), "")
-            if not may and how == "closed" and (not where or re.search(r"^gate=%s closed %s\b" % (re.escape(part), re.escape(where)),
-                                                                       body.decode(errors="replace"), re.M)):
+            where = partstandby.runs_on(raw, state, name, part, standby)
+            if not may and how == "closed" and where in ("", standby):
                 continue                    # (it waits, and goes on waiting: its apply comes. One that went elsewhere hears it all the same:
                 #                              its standby was away then, perhaps, and says that it may run)
             what = "may" if may else "no:%s:%s" % (rec.get("when") or (state.get(partstandby.KNOWN) or {}).get(part) or "", where)

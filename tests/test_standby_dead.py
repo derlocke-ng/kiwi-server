@@ -1377,6 +1377,27 @@ class TestControlNode(Base):
         self.c._standby_ended({"action": "move-gone", "hosts": ["quince", "lychee"], "module": "vault"}, True)
         self.assertIn("medlar", self.c.waiting())                       # its copying ends with an apply over SSH
 
+    def test_another_machines_own_app_of_that_name_is_not_where_it_went(self):
+        """lychee has a vault of its own. quince heard "it went to lychee" while medlar had it, and after that medlar's word did not
+        start it on quince any more: nothing ran it (the drill, 25 Dec 2026)."""
+        data = yaml.safe_load(util.read_text(self.f.path))
+        data["hosts"]["lychee"] = {"role": "node", "node": {"modules": ["vault"]}}
+        write(self.f.path, yaml.safe_dump(data))
+        with mock.patch.object(self.c, "_standby_has", lambda *a: True):
+            self.assertEqual([x[2] for x in self.answer(how="open")], ["no::medlar"])
+            self.assertEqual(self.answer(), [])
+        # moved to papaya: there, not on the first machine that has one
+        data["hosts"]["papaya"] = {"role": "node", "node": {"modules": ["vault"]}}
+        data["hosts"]["quince"]["node"]["modules"] = ["git"]
+        del data["hosts"]["quince"]["keep_ready"]
+        write(self.f.path, yaml.safe_dump(data))
+        fleetstate.change(self.c.fleet_dir, lambda s: partmove.note_move(s, "vault", "quince", "papaya", 99))
+        self.assertEqual([x[2] for x in self.answer()], ["no::papaya"])
+        # an ordinary switchover to medlar
+        data["hosts"]["medlar"]["node"]["modules"] = ["vault"]
+        write(self.f.path, yaml.safe_dump(data))
+        self.assertEqual([x[2] for x in self.answer(how="open")], ["no::medlar"])
+
     def test_no_order_starts_an_app_that_went_to_its_standby(self):
         """`kiwi-server service` refuses it; the API's order for the machine's agent did not (a review)."""
         self.remember(units=["kn-vault"], sealed=None)

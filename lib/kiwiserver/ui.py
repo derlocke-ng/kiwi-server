@@ -1284,11 +1284,11 @@ def counts(net):
     """The machines by state, once for every summary that counts them (the UX review of 8 Dec 2026: Overview's tiles, its
     first line, the sidebar's foot and Machines' counts said four different numbers): machtable's states (Critical,
     Unreachable, Waiting for unlock, Warning, Being installed, Not installed, Pending, Suspended, OK) over what the
-    Machines table lists. {total, by: {state: n}, list: [{key, words, n, level}], reachable}."""
+    Machines table lists. {all, total: all but those away on purpose, by: {state: n}, list: [{key, words, n, level}], reachable}."""
     t = machtable.table(table_input(net), "", net.get("titles") or {})
     by = {c["key"]: c["n"] for c in t["counts"]}
     # (one that restarts or was switched off on purpose is no "5 of 6": left out while it is)
-    return {"total": t["all"] - by.get("restarting", 0) - by.get("off", 0), "by": by, "list": [] if net.get("locked") else t["counts"],
+    return {"all": t["all"], "total": t["all"] - by.get("restarting", 0) - by.get("off", 0), "by": by, "list": [] if net.get("locked") else t["counts"],
             "reachable": sum(by.get(k, 0) for k in ("ok", "warn", "bad", "unlock"))}
 
 
@@ -4530,7 +4530,7 @@ def sidebar(net):
     the foot (a line leads to them), and the secret store's line with its one button."""
     ms, locked = net["machines"], net.get("locked")
     c = counts(net)                     # (the same numbers as Overview's and Machines')
-    states, total = c["list"], c["total"]
+    states, total = c["list"], c["all"]
     s = net.get("store") or {}
     if not s:
         store = None

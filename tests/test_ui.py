@@ -649,6 +649,9 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(table[0]["label"], "%d machines" % sum(side.values()))
         self.assertEqual({c["label"].split(" ", 1)[1]: int(c["label"].split(" ")[0]) for c in table[1:]}, side)
         self.assertEqual(ui.sidebar(net)["counts"]["machines"], ("n", sum(side.values())))
+        # one that restarts as planned is no "8 of 9", and there are nine machines all the same
+        net["machines"][0].update(table_state="restarting", ok=False)
+        self.assertEqual((ui.counts(net)["total"], ui.sidebar(net)["counts"]["machines"]), (sum(side.values()) - 1, ("n", sum(side.values()))))
         self.assertEqual(tiles[2]["value"], str(side.get("warnings", 0) + side.get("critical", 0)))
         groups = [p.get("title") for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual(groups, ["", "Not on VPN", "Not applied yet", "Incident", "Problems", "Network",

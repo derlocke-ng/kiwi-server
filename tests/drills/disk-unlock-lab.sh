@@ -347,7 +347,7 @@ closed_again() { # SECONDS: its minutes are over within, and no key of it is in 
     while [ $(($(date +%s) - t0)) -lt "$1" ]; do now_open || return 0; sleep 5; done; return 1
 }
 
-STEPS="bound automatic on_demand unlock_disk twice tang_cut tang_alone lists planned pause person fallback not_sent two"
+STEPS="bound automatic on_demand unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two"
 
 step_bound() {
     say "== its disk bound to a key of its own on its Tang server (unlock.bind, as apply binds it)"
@@ -466,6 +466,36 @@ util.write_text(os.path.join(os.path.dirname(fleet.path), 'take.txt'), tangkeys.
     check $? "the control node's list again: settle counted on above the number t1 had"
 }
 
+step_peers() {
+    say "== A Tang host that starts while the control node is away takes its newest list from the other Tang host of its site"
+    on $T1 "systemctl is-active -q kiwi-tang-lists.socket" && on $T2 "systemctl is-active -q kiwi-tang-lists.socket"
+    check $? "each Tang host gives out the lists it holds for the other one (kiwi-tang-lists.socket)"
+    on $T2 "grep -qx 'peers=\"$T1\"' /etc/kiwi-server/tang-keys.conf"; check $? "...to $P-tang alone (t2's settings name its address)"
+    ! host "timeout 5 bash -c 'exec 3<>/dev/tcp/$T2/7591; head -c 64 <&3' 2>/dev/null" | grep -q .
+    check $? "...and the VM host, no Tang host of the site, gets nothing there"
+    kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet; unlocked
+    always; check $? "t1 answers for $P-m after every restart ($(said))"
+    host "$V destroy $P-tang >/dev/null 2>&1"
+    # a change while t1 is off. The control node numbers t1's new list, and with every answer to t2's report gives it to t2
+    # (control.tang_lines): the drill has no control node, so it gives t2 that answer as the agent there hands it on
+    kiwi unlock "$L/fleet.yaml" --at-boot on-demand $P-m --quiet 2>&1 | sed 's/^/    /'
+    kpy "
+key = open('$L/secrets/agent-tang.key').read().strip()
+names = tangkeys.allowed(fleet, 't1', False)
+print(tangkeys.line(key, h('tang').name, 'kn-tang-t1', tangkeys.numbered(fleet, h('tang'), 't1', names), names))" > "$L/t1.line"
+    local n; n=$(awk '{ print $4 }' "$L/t1.line")          # (not cut: that is this drill's power cut)
+    on $T2 "cat > /run/kiwi-answer; /usr/local/sbin/kiwi-tang-keys take /run/kiwi-answer; rm -f /run/kiwi-answer
+        grep -c '^tang $P-tang kn-tang-t1 $n ' /var/lib/kiwi-tang-lists/lists" < "$L/t1.line" | grep -qx 1
+    check $? "t2 keeps t1's new list (number $n), as the control node's answer gives it"
+    host "$V start $P-tang >/dev/null"; local t0 i s; t0=$(date +%s)
+    answers $T1 300 >/dev/null
+    for i in $(seq 40); do s=$(said); case $s in always:*) break ;; esac; sleep 2; done
+    echo "$s" | grep -q " n:$n\$" && ! always
+    check $? "t1 started and took it from t2 ($(($(date +%s) - t0)) s after its start, its own list would have come after 90 s): it does not answer for $P-m ($s)"
+    cut m; local w; w=$(waits 75); check $? "a power cut of $P-m: it waits ($w), as its newest setting says"
+    kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet
+}
+
 step_planned() {
     say "== Planned restarts: an update's restart unlocks, a power cut waits"
     kiwi unlock "$L/fleet.yaml" --at-boot planned $P-m --quiet
@@ -474,9 +504,8 @@ step_planned() {
     b=$(boot_id); kpy "print('planned_open:', cli.planned_open(fleet, roles, ms, h('m')))" | grep -q True; check $? "before an update's restart the control node opens its key (cli.planned_open, no emergency key)"
     on $M "systemctl reboot" >/dev/null 2>&1
     o=$(opens 150 "$b"); check $? "the update's restart: it unlocked by itself ($o)"
-    # nothing of the network closes a planned restart's minutes (15) when the machine is up yet (docs/design/unlock.md says it
-    # does): the drill closes them as that step would, else the power cut below came inside them
-    say "   (the drill closes its planned minutes: nothing does that yet once it is up)"; kpy "tangkeys.shut(fleet, servers, [P + '-m'])"
+    kpy "cli.planned_over(fleet, roles, ms, h('m'))"        # (as the update does once it runs again)
+    ! now_open; check $? "it runs: the control node took its planned minutes back (cli.planned_over), t1 no longer answers for it"
     cut m; w=$(waits 75); check $? "a power cut: it waits ($w)"
 }
 
@@ -489,7 +518,7 @@ step_pause() {
     unlocked
     b=$(boot_id); kpy "print(cli.planned_open(fleet, roles, ms, h('m')))" | grep -q True; on $M "systemctl reboot" >/dev/null 2>&1
     o=$(opens 150 "$b"); check $? "paused, an update's restart: it unlocked by itself ($o)"
-    kpy "tangkeys.shut(fleet, servers, [P + '-m'])"         # (as in step_planned)
+    kpy "cli.planned_over(fleet, roles, ms, h('m'))"        # (as in step_planned)
     kiwi unlock "$L/fleet.yaml" --pause off --quiet
     always; check $? "the pause off: t1 answers for it after every restart again"
 }

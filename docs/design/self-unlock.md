@@ -72,7 +72,7 @@ TPM opens, tried at that moment. Any other disk its boot waits for is asked as b
 
 | What | Then |
 |---|---|
-| Somebody has the machine in their hands while it is on, stolen or for a few minutes | They can start it with its disk unlocked, past any login, and read out the disk's own key. That key opens the disk for good, also after the slot is gone and the machine is given back |
+| Somebody has the machine in their hands while it is on, stolen or for a few minutes | They can start it with its disk unlocked, past any login, and read out the disk's own key. That key opens the disk from then on, also after the slot is gone and the machine is given back |
 | Somebody has a copy of its disk or its header from while it was on (a snapshot, an image) | With the machine's TPM it opens later too: removing the slot does not reach the copy, and nothing in the TPM is revoked |
 | It is switched off while it is on | The hours count on a running machine only. It unlocks its disk once when it is started, however late, then the slot goes |
 | Its disk alone is stolen | Nothing: without this TPM the slot opens nothing |

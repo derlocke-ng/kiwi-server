@@ -373,7 +373,7 @@ kiwi-server power fleet.yaml lychee restart --self-unlock --yes   # turned on, t
 ```
 
 - **Not secure if somebody gets the machine while it is on**, also if it was switched off meanwhile. A few minutes are enough
-  to keep the disk's key, which opens the disk for good, also when they give the machine back. The disk alone opens nothing.
+  to keep the disk's key, which opens it from then on, also when they give the machine back. The disk alone opens nothing.
 - The TPM checks PCR 7: whether Secure Boot is on, the firmware's keys, and who signed the boot loader. It does not check which
   system starts: a USB stick of the same distribution gets the key too, and with Secure Boot off any system does.
 - A copy of the disk made while it is on (a snapshot, an image) opens later too, for whoever also has the machine's TPM.

@@ -32,7 +32,7 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml
-from . import VERSION, charge as chargemod, credreset, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
+from . import VERSION, charge as chargemod, credreset, firmware as firmwaremod, form as formmod, health as healthmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
@@ -1242,8 +1242,11 @@ nothing is done.{% else %}In every case you are told, and nothing is done.{% end
 {% if m.phase not in fresh and (targets or standby) %}<h2 id="move">Move app · Warm standby</h2>
 <p class="muted small">An app moves to another machine with its data, its secrets and its name. An app in warm standby has its
 data copied to a second machine every minute (its replica): a switchover moves it there while this machine runs, with nothing lost.
-Nothing switches over by itself; a machine that is lost gets its data back from its backups once it is rebuilt.</p>
-{% for l in standby %}<div class="card row"><div><b>{{ ptitle(l.part) }}</b> has a warm standby on <a href="/hosts/{{ l.ready_on }}">{{ l.ready_on }}</a>:
+While this machine does not answer you start it there with the last replica. Nothing switches over automatically.</p>
+{% for x in starts %}<div class="card row"><div><b>{{ ptitle(x.part) }}</b> {{ x.line }}</div>{% if x.can %}
+<form class="inline" method="post" action="/hosts/{{ m.name }}/switch" onsubmit="return confirm(this.dataset.ask)" data-ask="{{ x.ask }}">{{ tok }}
+<input type="hidden" name="part" value="{{ x.part }}"><input type="hidden" name="gone" value="1"><button class="primary">Start on {{ x.to }}</button></form>{% endif %}</div>{% endfor %}
+{% for l in standby if not starts %}<div class="card row"><div><b>{{ ptitle(l.part) }}</b> has a warm standby on <a href="/hosts/{{ l.ready_on }}">{{ l.ready_on }}</a>:
 {% if l.age is none %}no replica there yet{% elif l.age < 90 %}its replica is current{% else %}its replica is {{ age(l.age) }} old{% endif %}.</div>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/switch"
 onsubmit="return confirm('Switch over {{ l.part }} to {{ l.ready_on }} now? It stops on {{ m.name }}, {{ l.ready_on }} fetches the last of its data and starts it.')">{{ tok }}
@@ -2802,8 +2805,8 @@ def wants_json(request):
 # what the page hands ui.machine of a machine's listing, as the app hands it all of `list`'s (a key missing here is a
 # field the page shows empty while the app shows it: At boot on the Overview, 25 Dec 2026)
 LISTED = ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip",
-          "applied", "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "address",
-          "at_boot")
+          "applied", "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "keep_ready",
+          "standby", "address", "at_boot")
 
 
 def make_app(control: Control):
@@ -3508,7 +3511,7 @@ def make_app(control: Control):
                         "over_vpn": bool(h.get("over_vpn")) and h.get("role") != "master", "control_url": h.get("control_url") or "",
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
-                        "keep_ready": h.get("keep_ready") or {}, "applied": h.get("applied") or 0,
+                        "keep_ready": h.get("keep_ready") or {}, "standby": h.get("standby"), "applied": h.get("applied") or 0,
                         "offsite": h.get("offsite"),    # a backup server's copy at another place: {place, time}
                         "unbacked": h.get("unbacked") or [],     # what it keeps while nobody turned its backups on
                         "ai": h.get("ai"),      # its local AI: engine, ai.model, whether it has Studio's key (backlog 41)
@@ -5762,6 +5765,7 @@ def make_app(control: Control):
         tab = tab if tab in ("overview", "services", "history", "backups") else "overview"
         mine, jobs = history_sources(name)
         standby = standby_on(m) if tab == "services" else []
+        starts = shown_starts(name) if tab == "services" and classic(request) else []
         own = control.own_history(name) if tab == "history" else None     # what the machine itself remembers
         show = request.query_params.get("show", "all")
         show = show if show in dict(timeline.FILTERS) else "all"
@@ -5809,7 +5813,7 @@ def make_app(control: Control):
                                                                           if tab == "history" else "/hosts/" + name))
                               if tab in ("overview", "services", "backups", "history") else "")
         return page("host.html", request, "/machines", live=True, m=m, **shared, tiles=tiles([m]), logins=logins_of(_info, name), tab=tab,
-                    chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, own=own,
+                    chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, starts=starts, own=own,
                     days=days, show=show, show_filters=timeline.FILTERS, badge=timeline.badge, clock=timeline.clock,
                     targets=same_kind(m, ms) if tab == "services" else [], fresh=machtable.FRESH,
                     pending=name in to_apply(ms, _info) or (bool(m.get("phase")) and m["phase"] not in ("applied",) + machtable.FRESH
@@ -5825,6 +5829,14 @@ def make_app(control: Control):
     def standby_on(m):
         """The parts of this machine another one keeps ready, with how old each copy is: [{part, on, ready_on, age}]."""
         return [l for l in control.standby() if l.get("on") == m["name"]] if m.get("keep_ready") else []
+
+    def shown_starts(name):
+        """The apps of a machine that does not answer which a person may start on their warm standby, or why not
+        (partstandby.offers), with the question first: [{part, to, copied, heard, backup, can, why, line, ask}]."""
+        m = next((x for x in page_net()[0]["machines"] if x["name"] == name), None) or {}
+        return [dict({k: x[k] for k in ("part", "to", "copied", "heard", "backup", "can", "why")},
+                     line=uimod.replica_line(x) if x["can"] else x["why"],
+                     ask=uimod.start_there(x)["ask"][1] if x["can"] else "") for x in m.get("starts") or []]
 
     def plan_of(name, part, to, gone):
         """What moving a part of this machine to another would do (the Move page): what stands in its way
@@ -5971,12 +5983,13 @@ def make_app(control: Control):
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
     @app.post("/hosts/{name}/switch")
-    def switch_do(request: Request, name: str, part: str = Form(""), csrf: str = Form("")):
+    def switch_do(request: Request, name: str, part: str = Form(""), gone: str = Form(""), csrf: str = Form("")):
+        """An app over to its warm standby; `gone`: its machine does not answer, a person starts it there with the copy it has."""
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            jid = control.start("switch", [name], user=u, module=part)
+            jid = control.start("switch-gone" if gone else "switch", [name], user=u, module=part)
         except KiwiError as e:
             return went(request, "/hosts/%s?tab=services" % name, error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -6047,7 +6060,9 @@ def make_app(control: Control):
         """Move a part and Keep it ready, for the Android app's Services tab: what the page shows, from the
         same functions. Without `part`: {parts, targets, standby}: the machine's parts, the machines a part can
         go to (set up, of its kind), and its parts another machine keeps ready ({part, ready_on, age}: seconds,
-        null while there is no copy). With `part` and `to` (gone=1: the machine is dead, the part comes from
+        null while there is no copy). `starts`: while the machine does not answer, each of those and whether it may be
+        started there with the copy it has: {part, to, copied, heard, backup (times), can, why, line, ask: the question
+        that comes first}; the start: {action: switch-gone, hosts: [name], module: part}. With `part` and `to` (gone=1: the machine is dead, the part comes from
         its newest backup): the plan as the Move page shows it, {part, name, steps, notes, stops, targets,
         standby}; nothing is done. `stops` not empty: it cannot be done as things are. The move itself: POST
         /api/jobs {action: move or move-gone, hosts: [name, to], module: part}; the switch: {action: switch,
@@ -6058,7 +6073,7 @@ def make_app(control: Control):
         if why:
             return why
         out = {"targets": same_kind(m, ms) if m["phase"] not in machtable.FRESH else [],      # the page offers none either
-               "standby": [{k: l.get(k) for k in STANDBY_SHOWN} for l in standby_on(m)]}
+               "standby": [{k: l.get(k) for k in STANDBY_SHOWN} for l in standby_on(m)], "starts": shown_starts(name)}
         if not part:
             return dict(out, parts=[str(p) for p in m["modules"]])
         plan = plan_of(name, part, to, gone not in ("", "0", "false"))
@@ -9285,6 +9300,9 @@ def make_app(control: Control):
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
             x["logins"] = logins_of(info, m["name"])
             out.append(x)
+        others = {x["name"]: x for x in out}
+        for x in out:                       # (its apps that a person may start on their warm standby while it does not answer)
+            x["starts"] = partstandby.offers(x, others)
         net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
                "store": {"kind": "age", "open": not locked}, "here": {}, "emergencies": control.emergencies() or [],
                "release": control.release_state(),
@@ -9524,6 +9542,7 @@ def make_app(control: Control):
                 "media-drop": {"post": "/hosts/%s/media/drop" % host, "fields": {"back": "media"}},
                 "move-plan": {"get": "/hosts/%s/move" % host},
                 "switch": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0]}},
+                "switch-gone": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0], "gone": "1"}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
                                                          "at": rest.split(":")[0]}},
                 "unlock-pause": {"post": "/unlock/pause", "fields": {"on": "1" if rest == "on" else ""}},

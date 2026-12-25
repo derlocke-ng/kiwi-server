@@ -92,6 +92,7 @@ ACTIONS = {
     "move": ("move", True),             # a part to another machine (partmove.py): hosts [from, to], module: the part
     "move-gone": ("move", True),        # the same from a machine that is dead: the part from its newest backup
     "switch": ("switch", True),         # a part to the machine that keeps it ready: hosts [where it runs], module: the part
+    "switch-gone": ("switch", True),    # the same while the machine it runs on does not answer: a person starts it there
     "old-data": ("old-data", True),     # what a move left on the machine it left, removed: hosts [it], module: the part;
                                         # the record on stdin (old_data_tick, partmove.py)
     "desk-joined": ("client", True),    # a desktop installed over the VPN is in: its one-time VPN key goes: hosts [it]
@@ -105,7 +106,7 @@ ACTIONS = {
 }
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
-ORDERED = {"move", "move-gone", "switch", "keep-ready"}
+ORDERED = {"move", "move-gone", "switch", "switch-gone", "keep-ready"}
 MANY = ("apply", "update", "status", "plan", "reboot")      # what several machines may be asked for in one job
 HOSTS_MOST = 1000                                   # ...so many at most: more is refused, never cut
 # What an action may be asked with (POST /run, POST /api/jobs) besides its machines: `at`, `module`; and those that are the whole
@@ -114,7 +115,7 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
            "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase"}
 WITH_MODULE = {"remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
-               "ring-on", "ring-off", "netboot"}
+               "switch-gone", "ring-on", "ring-off", "netboot"}
 WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "at-boot", "unlock-pause",
          "erase", "export"}
 # What a job's Retry may run again, as it was asked (Control.retry). Not: what needs a password once more (adopt-debian, router,
@@ -125,7 +126,7 @@ AGAIN_BARE = {"apply", "update", "status", "plan", "check", "backup", "save", "u
               "tell-test"}        # ...of these also a job from before it was kept what else was asked: there is nothing else
 CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snapshot", "vps-revert", "vps-rescue", "save", "rotate", "rotate-seed", "rotate-machine-key", "rotate-ring", "rotate-luks", "rotate-ca", "rotate-wireguard", "setup", "build", "desk-build", "desk-joined", "restore", "unlock", "window",
            "ring-off", "ring-on", "at-boot", "unlock-pause", "nbde-bind", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
-           "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "erase",
+           "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "switch-gone", "erase",
            "old-data",
            "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "router",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
@@ -543,6 +544,7 @@ class Control:
         self._pieces_stamp = None             # the network as it was when they were made last
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
         self._orders_lock = threading.Lock()  # orders.json
+        self._kept_seen = {}                  # machine -> what it said it keeps of an app's data from before (_note_kept)
         self._down_lock = threading.Lock()    # _down
         self._down_from_jobs()
         self._coming = set()                  # machines a look after their report is under way for
@@ -2623,6 +2625,136 @@ class Control:
                "containers": [str(x) for x in got.get("containers") or []],
                "outside": [[str(x[0]), str(x[1])] for x in got.get("outside") or [] if isinstance(x, list) and len(x) == 2]}
         return self._moved_change("%s@%s" % (part, src), rec)
+
+    # ---- an app that changed to its warm standby (partstandby.py, "Never twice") ---------------------------------
+    STANDBY_AGAIN = 300     # seconds before a start on the standby that was cut off goes on by itself
+
+    def _standby_ended(self, meta, ok):
+        """A switchover's job ended, and the fleet file it changed is on the disk (save_fleet, before this): what was
+        remembered against a restart in its middle has done its work. The machine the app left has its apply waiting: it
+        becomes the standby when it answers."""
+        from . import fleetstate, partstandby
+        machine, part = (meta.get("hosts") or [""])[0], meta.get("module") or (meta.get("ask") or {}).get("module") or ""
+        left = fleetstate.read(self.fleet_dir).get(partstandby.LEFT) or {}
+        if left:        # (a start that was undone, and its standby went away in the middle of it: its apply lets go of the app)
+            fleetstate.change(self.fleet_dir, lambda state: state.pop(partstandby.LEFT, None))
+            data = self.waiting()
+            for name in left:
+                data.setdefault(name, {"since": int(self.clock()), "tries": 0, "user": "control"})
+            self._write_waiting(data)
+        # (an app that went elsewhere while its standby was away: that one still says that it may run where it was)
+        stale = [n for n in fleetstate.read(self.fleet_dir).get(partstandby.STALE) or {} if n not in self.waiting()]
+        if stale:
+            self._write_waiting(dict(self.waiting(), **{n: {"since": int(self.clock()), "tries": 0, "user": "control"} for n in stale}))
+        rec = partstandby.taken(fleetstate.read(self.fleet_dir), machine, part)
+        if rec is None:
+            return
+        raw = yaml.safe_load(util.read_text(self.fleet_path)) or {}
+        there = partstandby.may_run(raw, {}, str(rec.get("to")), part)
+        if ok and there:
+            fleetstate.change(self.fleet_dir, lambda state: partstandby.mark(state, machine, part, "done"))
+        if there and not rec.get("settled"):
+            data = self.waiting()
+            data.setdefault(machine, {"since": int(self.clock()), "tries": 0, "user": "control"})
+            self._write_waiting(data)
+
+    def standby_start_tick(self):
+        """A start on the standby that a restart of this node or a failure cut off goes on: the person's yes stands, and
+        nothing else may run the app meanwhile. partstandby.TRIES times, then it is a person's again (its page offers it).
+        An ordinary switchover goes on only while the machine it leaves reports: it has to stop the app there first.
+        The job, or None."""
+        from . import fleetstate, machineagent as agent, partstandby
+        if self.locked() or self.restored() is not None:
+            return None
+        for machine, part, rec in partstandby.takes(fleetstate.read(self.fleet_dir)):
+            if rec.get("done") or int(rec.get("tries") or 0) >= partstandby.TRIES \
+                    or self.clock() - float(rec.get("tried") or 0) < self.STANDBY_AGAIN:
+                continue
+            if any(j.get("action") in ("switch", "switch-gone") and j.get("hosts") == [machine] and j.get("state") in ("waiting", "running")
+                   for j in self.jobs(20)):
+                continue
+            if not rec.get("gone") and agent.fresh_report_at(self.reports_dir, machine) is None:
+                continue
+            return self.start("switch-gone" if rec.get("gone") else "switch", [machine], user="control", module=part)
+        return None
+
+    def standby_answer(self, name, body):
+        """For a machine whose report says that an app of its own waits after a boot, or runs here (gate=APP closed, open):
+        whether the app is still this machine's: may, or no. Nothing where this node cannot know. Its own machine: the app
+        may have been started on its standby from elsewhere while this node was away with it, so only a node whose spare or
+        masters confirmed it (charge) says so; else its standby does."""
+        from . import fleetstate, machineagent as agent, partstandby
+        got, state = partstandby.gates(body.decode(errors="replace")), fleetstate.read(self.fleet_dir)
+        stale = (state.get(partstandby.STALE) or {}).get(name) or {}
+        if not (got or stale) or self.locked() or self.restored() is not None or self.charge.holds():
+            return []
+        raw = yaml.safe_load(util.read_text(self.fleet_path)) or {}
+        own = name == os.environ.get("KIWI_CONTROL_HOST") and not self.charge.asks()
+        key, now, out = self._agent_keys().get(name), int(self.clock()), []
+        # the warm standby of an app that went to another machine while this one was away: before it says once more that it may run where it
+        # was. (Not when it is that machine's warm standby again: its apply is under way)
+        rows = [h for h in (self.fleet_info() or {}).get("hosts") or [] if (h.get("keep_ready") or {}) and name in h["keep_ready"].values()]
+        for part, was in sorted(stale.items()):
+            if not any(h.get("hostname") == was and h["keep_ready"].get(part) == name for h in rows):
+                out.append("standby %s leave:%s %d %s" % (part, was, now, agent.standby_signature(key, name, part, "leave:" + was, now)))
+        for part, (how, standby) in sorted(got.items()):
+            rec = partstandby.taken(state, name, part) or {}
+            if rec and not partstandby.there(rec):
+                continue                    # (a start that was cut off before its standby said that it took the app: that one knows,
+                #                              and says it. With both saying it, one yes and one no, the app started and stopped in turn)
+            if how == "closed" and rec.get("ran_on") and not rec.get("stopped"):
+                # (closed: nothing of it runs there any more, as that machine says itself: kiwi-standby lines)
+                fleetstate.change(self.fleet_dir, lambda s, part=part: partstandby.mark(s, name, part, "stopped"))
+                self.audit("control", "%s stopped %s: it had run there and on %s" % (name, part, rec.get("to")), host=name)
+            may = partstandby.may_run(raw, state, name, part) and not self._standby_has(name, part)
+            if may and (how == "open" or own):
+                continue
+            # (since when, and where it runs now: its standby's word ends that only when it went to the standby)
+            where = partstandby.runs_on(raw, state, name, part, standby)
+            if not may and how == "closed" and where in ("", standby):
+                continue                    # (it waits, and goes on waiting: its apply comes. One that went elsewhere hears it all the same:
+                #                              its standby was away then, perhaps, and says that it may run)
+            what = "may" if may else "no:%s:%s" % (rec.get("when") or (state.get(partstandby.KNOWN) or {}).get(part) or "", where)
+            if not may and rec.get("gone") and not rec.get("ran_on"):
+                # (a machine that only lost its connection: nothing could tell it. Said, since both sides wrote)
+                fleetstate.change(self.fleet_dir, lambda s, part=part: partstandby.mark(s, name, part, "ran_on"))
+                self.audit("control", "%s still runs %s, which runs on %s now: told to stop it" % (name, part, rec.get("to")), host=name)
+            out.append("standby %s %s %d %s" % (part, what, now, agent.standby_signature(key, name, part, what, now)))
+        return out
+
+    def _standby_has(self, machine, part):
+        """Does the standby say in its last report that it took the app over from this machine? More recent than any network
+        backup this node may have been restored from."""
+        row = next((h for h in (self.fleet_info() or {}).get("hosts") or [] if h.get("name") == machine), {})
+        standby = (row.get("keep_ready") or {}).get(part)
+        said = next((h for h in (self.status() or {}).get("hosts") or [] if h.get("host") == standby), {}) if standby else {}
+        return any(x.get("part") == part and x.get("from") == row.get("hostname") for x in (said.get("facts") or {}).get("standby_has") or [])
+
+    KEPT_LINE = re.compile(rb"^standby_kept=([a-z0-9-]+) (\d+) (/[^\r\n]{1,300})$", re.M)
+
+    def _note_kept(self, name, body):
+        """A machine that became the standby kept what it held of the app beside the copy (partstandby.PULL): where, once, in
+        the audit log. It is there for 14 days, and nowhere else."""
+        from . import fleetstate
+        found = sorted({(p.decode(), path.decode(errors="replace").strip()) for p, _at, path in self.KEPT_LINE.findall(body)})
+        if self._kept_seen.get(name) == found or (not found and name not in self._kept_seen):
+            return
+        had = (fleetstate.read(self.fleet_dir).get("standby_kept") or {}).get(name) or []
+        paths = [path for _p, path in found]
+        if sorted(had) != sorted(paths):
+            def note(state):
+                book = state.setdefault("standby_kept", {})
+                if paths:
+                    book[name] = sorted(paths)
+                else:
+                    book.pop(name, None)
+                if not book:
+                    state.pop("standby_kept")
+            fleetstate.change(self.fleet_dir, note)
+        for part, path in found:
+            if path not in had:
+                self.audit("control", "%s keeps its own data of %s from before in %s" % (name, part, path), host=name)
+        self._kept_seen[name] = found
 
     def old_data_tick(self, now=None):
         """What moves left behind, when its days are up (recovery.old_data_days; 0 keeps it): said on the timeline
@@ -4752,10 +4884,11 @@ class Control:
                 raise KiwiError("which app, from which machine, to which?")
             return list(self.kiwi) + ["move", self.fleet_path, module, hosts[0], hosts[1], "--yes"] + (
                 ["--gone"] if action == "move-gone" else [])
-        if action == "switch":              # module: the part; hosts: the machine it runs on
+        if action in ("switch", "switch-gone"):     # module: the part; hosts: the machine it runs on
             if len(hosts) != 1 or not MODULE.match(module or ""):
                 raise KiwiError("which app, on which machine?")
-            return list(self.kiwi) + ["switch", self.fleet_path, module, hosts[0], "--yes"]
+            return list(self.kiwi) + ["switch", self.fleet_path, module, hosts[0], "--yes"] + (
+                ["--gone"] if action == "switch-gone" else [])
         if action == "old-data":            # module: the part; hosts: the machine it left
             if len(hosts) != 1 or not MODULE.match(module or ""):
                 raise KiwiError("which app, on which machine?")
@@ -5080,7 +5213,7 @@ class Control:
                 more = {"part": "with self-unlock"}
             if action == "service":
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
-            if action in ("move", "move-gone", "switch", "old-data"):
+            if action in ("move", "move-gone", "switch", "switch-gone", "old-data"):
                 more = {"part": module.strip()}
             if action == "self-update":     # from which release to which
                 more = {"part": "%s to %s" % (VERSION, at.strip())}
@@ -5452,6 +5585,11 @@ class Control:
                         self._note_applied(meta)
                     except (OSError, ValueError) as e:
                         util.warn("control: what waits for its apply was not written: %s" % e)
+                if meta["action"] in ("switch", "switch-gone", "move", "move-gone"):
+                    try:
+                        self._standby_ended(meta, rc == 0)
+                    except (OSError, ValueError) as e:
+                        util.warn("control: what the switchover left to do was not written: %s" % e)
                 if meta["action"] == "erase":
                     self._accounts_kept = {}        # the Accounts page asks anew
                     with contextlib.suppress(OSError, ValueError, KiwiError):
@@ -8242,7 +8380,7 @@ class Control:
     QUIET_LIMIT = 3600      # seconds a job may say nothing before it counts as hung and is stopped
     QUIET_TICK = 30         # seconds between two looks at a job's log
     # jobs that copy data or wait on a copy: quiet for hours by right (restic says nothing until it is done); Stop is theirs
-    QUIET_FREE = ("backup", "restore", "save", "move", "switch", "prune")
+    QUIET_FREE = ("backup", "restore", "save", "move", "switch", "switch-gone", "prune")
 
     def _wait(self, proc, meta, log):
         """The job's exit code. One that said nothing for QUIET_LIMIT seconds hangs (the research of 13 Dec 2026: a hung
@@ -10237,6 +10375,11 @@ class Control:
         target = "-" if client or what in ("update", "held", "again") else str(target or "")
         if target != "-" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$", target):
             raise KiwiError("which container? (one of the machine's, like kn-vault)")
+        if not client and what in ("start", "restart"):         # (as `kiwi-server service` refuses it)
+            from . import fleetstate, partstandby
+            for machine, part, rec in partstandby.takes(fleetstate.read(self.fleet_dir)):
+                if machine == host and target in (rec.get("units") or []):
+                    raise KiwiError("%s went to %s: it does not start on %s" % (part, rec.get("to"), host))
         o = {"id": "%x-%s" % (int(self.clock()), pysecrets.token_hex(4)), "host": host, "what": what, "target": target,
              "at": int(self.clock()), "by": str(user)[:64], "state": "waiting"}
         if client:
@@ -10270,6 +10413,10 @@ class Control:
         except (KiwiError, OSError, ValueError) as e:       # the report stays taken; the orders wait
             util.warn("control: the jobs for %s: %s" % (name, e))
             out = []
+        try:
+            out += self.standby_answer(name, body)
+        except (KiwiError, OSError, ValueError) as e:
+            util.warn("control: the apps of %s that wait: %s" % (name, e))
         try:
             out += self.netboot_answer(name, body)
         except (KiwiError, OSError, ValueError) as e:
@@ -10510,6 +10657,8 @@ class Control:
         self._host_key_seen(name, body)
         self._names_seen(name, engine)
         self._links_heard(name, body)
+        with contextlib.suppress(OSError, ValueError):
+            self._note_kept(name, body)
         before = self._boots.get(name)
         try:            # (its last words before it went: any of them, also an update's)
             said_so = self.clock() - os.path.getmtime(os.path.join(self.reports_dir, name + ".last")) < 7200
@@ -12187,6 +12336,10 @@ class Control:
                     self.join_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the install media's one-time VPN keys: %s" % e)
+                try:                            # a start on a warm standby that was cut off goes on
+                    self.standby_start_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the start on a warm standby: %s" % e)
                 try:                            # what a move left on the machine it left, when its days are up
                     self.old_data_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

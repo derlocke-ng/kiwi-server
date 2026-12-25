@@ -12967,7 +12967,7 @@ class TestManage(Base):
     def luks_apply(self, f, state="swapped /dev/vda5\n", reencrypt_fails=False, pending=True, flags=(), disks="uuid-of-the-old-disk", seeds=""):
         if pending:
             write(self.luks_file("once"), self.ONCE)
-        calls = []
+        calls, asked = [], []
 
         def fake_run(tgt, script, data=None, runner=None, **kw):
             if wakemod.LEARN in script or script in (unlock.BOUND_SCRIPT, unlock.UNBIND_SCRIPT) or "kiwi-asleep" in script \
@@ -12976,8 +12976,12 @@ class TestManage(Base):
             if script == luks.DISKS_SCRIPT:
                 return (disks + "\n").encode()
             if "STACK_SEED_ID" in script:           # (asked first, and changes nothing: seedline.look)
-                self.assertEqual(calls, [])
+                self.assertEqual((calls, asked), ([], []))
                 return seeds.encode()
+            if "kiwi-record" in script:             # (asked next: what this apply may end on the machine, no refusal comes after it)
+                self.assertEqual(calls, [])
+                asked.append(tgt)
+                return b""
             calls.append((script, data))
             if "luksChangeKey" in script:
                 return state.encode()
@@ -15809,7 +15813,7 @@ peers=4 3
         state, problems, notes = facts.assess(facts.parse(base + "standby_pause=cloud 26000\nstandby=cloud 1400 \n", local_now=1000))
         self.assertEqual((state, problems), ("ok", []))
         self.assertIn("its replica of cloud (warm standby) is fetched every 21 minutes: cloud stands still for 26 seconds each time", notes)
-        self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 26000\nstandby=cloud 1700 \n", local_now=1000))[0], "warn")
+        self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 26000\nstandby=cloud 2300 \n", local_now=1000))[0], "warn")
         self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 900\nstandby=cloud 50 \n", local_now=1000)), ("ok", [], []))
 
     def test_a_healthy_machine_has_nothing_to_say_but_its_disks(self):
@@ -26464,7 +26468,7 @@ class TestFirstRunPage(StoreBase):
             self.assertEqual(api("GET", move, token="nope")[0], 401)
             # no part: the machine's parts, where one can go (set up, of its kind), what is kept ready of it
             code, got = api("GET", move)
-            self.assertEqual((code, got), (200, {"parts": [part, "backup"], "targets": [b],
+            self.assertEqual((code, got), (200, {"parts": [part, "backup"], "targets": [b], "starts": [],
                                                  "standby": [{"part": "cloud", "ready_on": b, "age": 42}]}))
             self.assertEqual(api("GET", move, token=None, cookie=cookie), (200, got))          # the page's login too
             self.assertEqual(api("GET", "/api/v1/hosts/%s/move" % a), (200, got))
@@ -26473,7 +26477,7 @@ class TestFirstRunPage(StoreBase):
             code, got = api("GET", move + "?part=%s&to=%s" % (part, b))
             self.assertEqual(code, 200)
             self.assertEqual(got, {"part": part, "name": plan["name"], "steps": plan["steps"], "notes": plan["notes"],
-                                   "stops": [], "targets": [b], "standby": [{"part": "cloud", "ready_on": b, "age": 42}]})
+                                   "stops": [], "targets": [b], "starts": [], "standby": [{"part": "cloud", "ready_on": b, "age": 42}]})
             self.assertIn("makes one last backup", self.ask("/hosts/%s/move?part=%s&to=%s" % (a, part, b), cookie=cookie)[1])
             got = api("GET", move + "?part=%s&to=%s&gone=1" % (part, b))[1]
             self.assertEqual(got["notes"][-1], "from its newest backup")
@@ -27532,6 +27536,7 @@ class TestFirstRunPage(StoreBase):
         os.remove(txt)                                                          # none of it here yet: the same
         self.assertEqual(self.c.coming_back(), [b])
         util.write_text(txt, "now=1\n", 0o600)                                 # back
+        os.utime(txt, (time.time() + 1,) * 2)       # (later than its last one: both written within one tick of the clock have one time)
         self.assertEqual(self.c.coming_back(), [])
         self.assertIsNotNone(agentmod.fresh_report_at(self.c.reports_dir, b))
         os.utime(txt, (before, before))
@@ -28756,7 +28761,7 @@ class TestRecovery(Base):
             with self.assertRaises(SystemExit):
                 cli.main(["switch", f.path, "vault", "papaya", "--yes"])
             self.assertIn("papaya is unreachable", buf.getvalue())
-            self.assertIn("install it anew under its name", buf.getvalue())
+            self.assertIn("With --gone it starts on lychee with the replica there", buf.getvalue())
             self.assertFalse(any("stop" in sc for _t, sc in ran if _t == "core@papaya"))
             away, ran[:] = False, []
             err = io.StringIO()
@@ -28780,15 +28785,14 @@ class TestRecovery(Base):
             ran.append((tgt, script))
             if script == partstandby.AGE:
                 return b"vault 20\n"
-            if tgt == "core@lychee" and "pull.conf" in script and "sed -i" in script:
-                self.assertIn("sed -i '/^vault /d' /etc/kiwi-server/standby/pull.conf", script)     # nothing fetches over it later
+            if tgt == "core@lychee" and ".taken.new" in script:         # (it takes it: nothing fetches over it from then on)
                 raise KiwiError("ssh: connection reset by peer")
             return b""
         err = io.StringIO()
         with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", breaks), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             self.assertNotEqual(cli.main(["switch", f.path, "vault", "papaya", "--yes"]) or 0, 0)
-        self.assertIn("lychee: nothing was switched over, vault runs on papaya again", err.getvalue())
+        self.assertIn("vault runs on papaya again, nothing was switched over", err.getvalue())
         self.assertIn("connection reset by peer", err.getvalue())
         self.assertEqual(util.read_text(f.path), before)
         last = next(i for i, (_t, sc) in enumerate(ran) if "--last vault" in sc)
@@ -28797,6 +28801,19 @@ class TestRecovery(Base):
         wait = next(i for i, (t, sc) in enumerate(ran) if t == "core@lychee" and "flock -w 900 /run/kiwi-standby.lock" in sc)
         stop = next(i for i, (t, sc) in enumerate(ran) if t == "core@papaya" and "systemctl stop" in sc)
         self.assertLess(wait, stop)
+        # ...the last copy failed because another controller's switchover ended meanwhile: it runs on lychee, and not here as well
+        ran[:] = []
+
+        def ended(tgt, script, data=None):
+            if script == partstandby.STILL_FETCHES % {"part": "vault", "dir": partstandby.DIR}:
+                return b"kiwi-not-ready\n"
+            return run(tgt, script, data)
+        with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", ended), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertNotEqual(cli.main(["switch", f.path, "vault", "papaya", "--yes"]) or 0, 0)
+        self.assertIn("vault runs on lychee already", err.getvalue())
+        stop = next(i for i, (t, sc) in enumerate(ran) if t == "core@papaya" and "systemctl stop" in sc)
+        self.assertFalse([sc for t, sc in ran[stop + 1:] if t == "core@papaya" and "start" in sc])
         # one that cannot be held: nothing stops, and the other one goes on
         ran[:] = []
         plain = run
@@ -29879,10 +29896,11 @@ class TestRecovery(Base):
         papaya = f.raw["hosts"]["papaya"]
         kept = self.network(papaya=dict(papaya, keep_ready={"vault": "lychee"}))
         machine = next(k for k in self.report(kept)[0]["cases"] if k["id"] == "machine")
-        self.assertIn("Warm standby on a second machine: vault of papaya on lychee. That replica is for a switchover while its "
-                      "machine runs", machine["by_itself"])
-        self.assertFalse(any("switch" in (h["command"] or "") for h in machine["how"]))     # not from a dead machine
-        gone = next(h for h in ways(machine) if h["command"].endswith("--gone"))   # per machine with backups: a button
+        self.assertIn("Warm standby on a second machine: vault of papaya on lychee. You start the app there; what was written after "
+                      "its last replica, a minute old normally, is lost.", machine["by_itself"])
+        there = [h["command"] for h in machine["how"] if "switchover" in (h["command"] or "")]
+        self.assertEqual(there, ["kiwi-server switchover fleet.yaml vault papaya --gone"])      # a person's, with what is lost
+        gone = next(h for h in ways(machine) if re.search(r" move .*--gone$", h["command"]))    # per machine with backups: a button
         self.assertRegex(gone["command"], r"^kiwi-server move fleet\.yaml <app> [a-z]+ <other machine> --gone$")
         self.assertRegex(gone["page"], r"^/hosts/[a-z]+\?tab=services#move$")
         self.assertTrue(gone["app"].startswith("move:"))

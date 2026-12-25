@@ -369,6 +369,41 @@ t_answer() {
     gone --name home --no-backup --leave plum > "$log.3" 2>&1 </dev/null; is 0 $? "with --leave plum it ends"; tail -n 3 "$log.3" | sed 's/^/      /'
     says "$log.3" "The erase of plum is not confirmed"; }
 
+cut_ssh() {     # NAME N SECONDS: from its Nth look on (the list of its disks, blkid), new SSH connections to it are dropped for SECONDS; open ones go on
+    on $1 "mkdir -p /usr/local/sbin; echo $2 > /run/looks-left; rm -f /run/ssh-cut; cat > /usr/local/sbin/blkid; chmod 755 /usr/local/sbin/blkid" <<SH
+#!/bin/sh
+if [ "\$*" = "-c /dev/null -o device" ] && [ -s /run/looks-left ]; then
+    n=\$((\$(cat /run/looks-left) - 1)); echo \$n > /run/looks-left
+    [ \$n != 0 ] || { rm -f /run/looks-left; setsid sh -c 'printf "%s\n" "table inet cutlab { chain cut { type filter hook input priority -10; tcp dport 22 ct state new drop; }; }" | nft -f - && touch /run/ssh-cut
+        sleep $3; nft delete table inet cutlab; rm -f /run/ssh-cut' </dev/null >/dev/null 2>&1 & }
+fi
+exec /usr/sbin/blkid "\$@"
+SH
+}
+state_of() { vh "cd $D/ctl && $ENV python3 -c 'import json; s = json.load(open(\"net/.kiwi-state.json\")); print(\"erase\", sorted((s.get(\"erase\") or {}).items()), \"off\", sorted(s.get(\"off\") or {}))'"; }
+
+t_unreached() {
+    local log=$LOGS/unreached.log; say "unreached: no SSH connection to the control node opens right before its erase; nothing is noted as told, the same command goes on"
+    cut_ssh plum 3 240        # (its looks: the first question, the one right before the last ones, and the erase's own)
+    gone --name home --no-backup > "$log.1" 2>&1 </dev/null; is 1 $? "the command stops at plum"; grep -E "not reached|Asked again|plum" "$log.1" | tail -n 6 | sed 's/^/      /'
+    says "$log.1" "plum was not reached"; ! grep -q "plum was told to erase" "$log.1"; check $? "it does not say that plum was told"
+    state_of | sed 's/^/      /'; ! state_of | grep -q "'plum'"; check $? "no record and no off mark of plum"
+    closed sorbet pear; still plum
+    sleep 200; wait_for 120 runs plum; check $? "plum answers again"
+    gone --name home --no-backup > "$log.2" 2>&1 </dev/null; is 0 $? "the same command ends it"; tail -n 4 "$log.2" | sed 's/^/      /'
+    says "$log.2" "the last master is erased: nothing joins the network any more"
+    all_off $ALL; closed $ALL; }
+
+dash_heredoc() {        # the outside review's claim 6.1, on a Debian machine of the lab: a value put into a here-doc is not run
+    on pear 'rm -f /tmp/p1 /tmp/p2; cat > /tmp/dh.sh; dash /tmp/dh.sh; ls /tmp/p1 /tmp/p2 2>&1; readlink -f /bin/sh; rm -f /tmp/dh.sh' <<'X'
+mounts='/dev/vda1 /media/$(touch /tmp/p1)
+/dev/vdb1 /x/`touch /tmp/p2`'
+while read -r src at; do echo "[$src] [$at]"; done <<EOF
+$mounts
+EOF
+X
+}
+
 t_left() {
     local log=$LOGS/left.log; say "left: a machine that is off, named to be left out"
     off pear; gone --name home --no-backup --leave pear > "$log" 2>&1 </dev/null; is 0 $? "the rest is deleted"; sed 's/^/      /' "$log"
@@ -473,7 +508,7 @@ down) down ;;
 code) code ;;
 on) shift; on "$@" ;;
 kiwi) shift; k "$@" ;;
-start|off|network|two_masters|copy_passwords|first_push|keys|still|closed|opens|freeze|fresh) "$@" ;;
+start|off|network|two_masters|copy_passwords|first_push|keys|still|closed|opens|freeze|fresh|dash_heredoc) "$@" ;;
 *) echo "all | up | trial [NAME...] | down | code | on NAME COMMAND | kiwi ARGS" >&2; exit 2 ;;
 esac
 say "$fails failed"; [ $fails = 0 ]; exit

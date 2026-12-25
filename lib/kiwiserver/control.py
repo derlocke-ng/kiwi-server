@@ -10233,7 +10233,7 @@ class Control:
             return None
         self._engine_said[name] = engine
         self._reported_at[name] = self.clock()
-        self._note_runs(name, engine)
+        self._note_runs(name, engine, boot)
         self._note_role_failed(name, body)
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
         path = os.path.join(self.reports_dir, name + ".txt")
@@ -10246,6 +10246,8 @@ class Control:
         self._names_seen(name, engine)
         self._links_heard(name, body)
         before = self._boots.get(name)
+        if boot and before != boot:
+            self._erase_outlived(name, boot)
         try:            # (its last words before it went: any of them, also an update's)
             said_so = self.clock() - os.path.getmtime(os.path.join(self.reports_dir, name + ".last")) < 7200
         except OSError:
@@ -10573,10 +10575,29 @@ class Control:
         except (OSError, ValueError, KeyError):
             pass                    # tried again with its next report
 
-    def _note_runs(self, name, engine):
+    def _erase_outlived(self, name, boot):
+        """It reports from another start than the one whose disks were erased: an erased machine does not start, so it was installed
+        anew, and its record goes (wipe.record). One that was told and did not confirm it keeps its record: its data disks may be
+        gone while its system started again."""
+        from . import fleetstate
+
+        def drop(state):
+            r = (state.get("erase") or {}).get(name)
+            if isinstance(r, dict) and r.get("step") == "erased" and r.get("boot") and r["boot"] != boot:
+                state["erase"].pop(name)
+                if not state["erase"]:
+                    state.pop("erase")
+        try:
+            if isinstance(((fleetstate.read(self.fleet_dir).get("erase") or {}).get(name)), dict):
+                fleetstate.change(self.fleet_dir, drop)
+        except (OSError, ValueError) as e:
+            util.warn("control: whether %s was installed anew since its erase could not be noted: %s" % (name, e))
+
+    def _note_runs(self, name, engine, boot=None):
         """A machine says it runs the pieces made for it, its whole role among them: it has what an apply of
         that role script would have given it, and the network remembers so (when, and the script's
-        fingerprints: `list` no longer counts it as changed, and a later apply knows what it has)."""
+        fingerprints: `list` no longer counts it as changed, and a later apply knows what it has). Not from the start of it that
+        is being erased (`boot`, wipe.record): those pieces go with its disks."""
         from . import config, fleetstate, machineagent, names, pieces
         runs = (engine or {}).get("runs")
         if not runs or (engine.get("agent") or 0) < pieces.WHOLE_AGENT or self._noted.get(name) == tuple(runs):
@@ -10596,6 +10617,9 @@ class Control:
             pass                    # (it cannot be read just now: the next apply notes it)
 
         def note(state):
+            erasing = (state.get("erase") or {}).get(name)
+            if boot and isinstance(erasing, dict) and erasing.get("boot") == boot:
+                return "erasing"
             if url:             # with the name before among the former ones, or the next pieces leave it out and its desktops stay behind
                 names.applied(state, fleet, names.host_in(url))
             if (state.get("rendered") or {}).get(name) == sums["print"] and name in (state.get("applied") or {}) \
@@ -10609,7 +10633,8 @@ class Control:
                 (state.get("rendered_data") or {}).pop(name, None)
             state.setdefault("applied", {})[name] = int(self.clock())
         try:
-            fleetstate.change(self.fleet_dir, note)
+            if fleetstate.change(self.fleet_dir, note) == "erasing":
+                return                      # (not noted as said: the same pieces from its next start count)
             self._noted[name] = tuple(runs)
             try:                    # what the fleet remembers is another: the page's list of machines is read anew
                 os.remove(os.path.join(self.run, "fleet.json"))

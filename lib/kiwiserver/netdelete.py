@@ -111,17 +111,17 @@ def _direct(address):
     return not tunnel and ("via" not in said or wipe._public(address))
 
 
-def near(host, tgt):
+def near(host, tgt, options=()):
     """(where this machine is reached when the VPN is gone, ssh's options for it), or None. Its LAN address may be a DHCP server's:
     the machine says which ones it has now. Its host key is the one on record for the address that answers now."""
-    return reach(host, tgt)[0]
+    return reach(host, tgt, options=options)[0]
 
 
-def reach(host, tgt, tries=3):
+def reach(host, tgt, tries=3, options=()):
     """(near's answer, and where it is None: why). A machine that started a few minutes ago may be away from its LAN for some seconds
     while its pieces are applied (the lab, 25 Dec 2026: "No route to host" between two questions): asked again then."""
     for n in range(tries):
-        way, why = _reach(host, tgt)
+        way, why = _reach(host, tgt, options)
         if way is not None or why == NO_KEY or n == tries - 1:
             return way, why
         wait(10)
@@ -130,17 +130,21 @@ def reach(host, tgt, tries=3):
 NO_KEY = "no host key of it is on record"
 
 
-def _reach(host, tgt):
+def _reach(host, tgt, options=()):
+    """One try: the machine is asked for its addresses over a connection to its host key on record, and the way is proven by a login
+    as the erase makes it (ssh's HostKeyAlias takes the name as it is on record)."""
     port, said, asked = remote.ssh_port(host), [], ""
     try:
-        said = remote.run(tgt, _LANS, timeout=30).decode(errors="replace").split()
+        if not tgt:
+            raise KiwiError("it does not answer")
+        said = remote.run(tgt, _LANS, timeout=30, options=options, strict=True).decode(errors="replace").split()
     except KiwiError as e:
         asked = "it did not say its addresses (%s)" % str(e).splitlines()[0][:120]
     raw = host.role_settings_raw or {}
     said = [str((host.cfg.get("network") or {}).get("address") or "").split("/")[0], (raw.get("vpn-server") or {}).get("wg_host")] + said
     mesh = [ipaddress.ip_network(host.fleet.mesh_of(m), strict=False) for m in host.fleet.masters()]
-    known = next((a for a in remote.addresses(host) if remote._on_record(a, port)), "")
-    if not known:
+    alias = next((x for x in (remote.recorded_as(a, port) for a in remote.addresses(host)) if x), "")
+    if not alias:
         return None, NO_KEY
     tried = []
     for a in dict.fromkeys(ip for w in said if w for ip in wipe._ips(w)):
@@ -151,24 +155,35 @@ def _reach(host, tgt):
         elif not remote.speaks_ssh(a, port):
             tried.append("%s has no SSH answer" % a)
         else:
-            alias = known if port == 22 else "[%s]:%d" % (known, port)
-            return (remote.with_port("%s@%s" % (host.admin["user"], a), port), ("-o", "HostKeyAlias=" + alias)), ""
+            way = (remote.with_port("%s@%s" % (host.admin["user"], a), port), ("-o", "HostKeyAlias=" + alias))
+            try:
+                remote.run(way[0], "true", timeout=30, options=way[1], strict=True)
+            except KiwiError as e:
+                tried.append("%s: %s" % (a, str(e).splitlines()[0][:120]))
+                continue
+            return way, ""
     return None, "; ".join(([asked] if asked else []) + tried) or "it has no address outside the VPN"
 
 
-def _asked(fleet, roles, ms, h, end, say=None):
-    """The question of one machine, asked now (wipe.question), as it is in a network that goes as a whole."""
+def _asked(fleet, roles, ms, h, end, say=None, near_kept=None):
+    """The question of one machine, asked now (wipe.question), as it is in a network that goes as a whole. For the ones after the last
+    master, "way": where it is reached without the VPN (near), found now. `near_kept`: {machine: (target, options)} found before the last
+    master went, for the ones that are silent on their other addresses."""
     from . import cli
     if h not in end:
         q = cli.erase_question(argparse.Namespace(master=None, ssh=None, api=None), fleet, roles, ms, h.name, say)
         if "offsite" not in q or "seen" not in q:       # (it does not say all that has to be known before)
             raise KiwiError("the control node runs another release of Kiwi Server than this controller: update the network first")
         return q
-    seen = wipe.ask(fleet, roles, ms, h.name, say=say)          # (from here: who is asked for the others goes itself)
+    kept = (near_kept or {}).get(h.name)
+    tgt, opts = (kept[0], tuple(kept[1])) if kept and not remote.answering(h) else (None, ())
+    seen = wipe.ask(fleet, roles, ms, h.name, ssh={h.name: tgt} if tgt else None, options={h.name: opts} if tgt else None, say=say)
     q = wipe.question(fleet, roles, ms, h.name, seen, last=True)
-    way, why = reach(h, seen["tgt"]) if not q["can"] and h in end[1:] and not q["rented"] else (True, "")
-    if way is None:
-        q["can"] = "%s answers only over the VPN, and the last master goes before it. Be in its LAN (%s)" % (h.name, why)
+    q["way"] = None
+    if not q["can"] and h in end[1:] and not q["rented"]:
+        q["way"], why = reach(h, seen["tgt"], options=opts if seen["tgt"] == tgt else ())
+        if q["way"] is None:
+            q["can"] = "%s answers only over the VPN, and the last master goes before it. Be in its LAN (%s)" % (h.name, why)
     return q
 
 
@@ -190,7 +205,7 @@ def _row(h, q, end, offsite):
             "rented": q["rented"], "server": q["server"], "answers": q["answers"], "seen": q["seen"]}
 
 
-def look(fleet, roles, ms, say=None):
+def look(fleet, roles, ms, say=None, near_kept=None):
     """{"rows": [{"host", "why": what stops it, or "", "disks", "lost": nowhere, "seen": wipe.shown_as, "end", "erased"}], "desktops": the
     ones whose disks open with this network's Tang servers, "outside": a backup outside the network has some of it, "name"}: nothing is
     changed."""
@@ -198,7 +213,7 @@ def look(fleet, roles, ms, say=None):
     state, asked = wipe.fleet_state(fleet), {}
     for h in first + end:
         if wipe.record(state, h).get("step") != wipe.ERASED or remote.answering(h):
-            asked[h.name] = _asked(fleet, roles, ms, h, end, say)
+            asked[h.name] = _asked(fleet, roles, ms, h, end, say, near_kept)
     offsite = {x: n for n, q in asked.items() for x in q["offsite"]}
     rows = [_row(h, asked[h.name], end, offsite) if h.name in asked else
             {"host": h.name, "why": "", "disks": [], "lost": [], "end": h in end, "erased": True} for h in first + end]
@@ -249,17 +264,99 @@ def differs(row, shown):
     return "it has what was not shown: %s" % ", ".join(more) if more else ""
 
 
+# what is checked of the network backup before the first machine goes, and what is not
+KEPT_CHECKED = "signed, encrypted for the recovery key, read back and compared"
+KEPT_NOT = "not opened with the recovery key: this computer does not have it"
+_NET_FS = ("nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "sshfs", "davfs", "fuse.davfs2", "fuse.rclone", "9p", "ceph", "glusterfs",
+           "fuse.glusterfs")
+
+
+def _mount_of(path):
+    """(file system type, source) of the mount that `path` is on, from /proc/self/mountinfo; ("", "") where it does not say."""
+    best = ("", "", "")
+    try:
+        lines = util.read_text("/proc/self/mountinfo").splitlines()
+    except OSError:
+        return "", ""
+    for line in lines:
+        head, _s, tail = line.partition(" - ")
+        f, t = head.split(), tail.split()
+        if len(f) < 5 or len(t) < 2:
+            continue
+        at = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f[4])
+        if (path == at or path.startswith(at.rstrip("/") + "/")) and len(at) >= len(best[0]):
+            best = (at, t[0], t[1])
+    return best[1], best[2]
+
+
+def _goes_with(fleet, kind, source):
+    """The machine of this network that a network file system's source names, or ""."""
+    if kind not in _NET_FS:
+        return ""
+    words = {w.lower() for w in re.split(r"[/:@\\\s\[\]]+", source) if w}
+    domain = str(fleet.defaults.get("domain") or "").lower()
+    for h in fleet.hosts.values():
+        if words & {str(x).lower() for x in [h.name, h.hostname] + remote.addresses(h) if x}:
+            return h.name
+    return next((w for w in words if domain and w.endswith("." + domain)), "")
+
+
+def place_for_backup(fleet, folder):
+    """Where the network backup may go: on this controller, nowhere that goes with the network. Its real path, or a KiwiError."""
+    folder = os.path.realpath(os.path.expanduser(folder))
+    inside = lambda d: bool(d) and (folder == os.path.realpath(d) or folder.startswith(os.path.realpath(d) + os.sep))   # noqa: E731
+    if inside(fleet.dir):
+        raise KiwiError("not into the network's own folder: it is the one that goes")
+    if inside(_synced(fleet.dir)):
+        raise KiwiError("not into the synced folder: it goes with the network")
+    if not os.path.isdir(folder):
+        raise KiwiError("%s is no folder" % folder)
+    kind, source = _mount_of(folder)
+    if kind in ("tmpfs", "ramfs"):
+        raise KiwiError("%s is in memory (%s): it is gone at the next start. Keep the network backup on a disk" % (folder, kind))
+    there = _goes_with(fleet, kind, source)
+    if there:
+        raise KiwiError("%s is on %s (%s), which goes with the network: keep the network backup somewhere else" % (folder, there, source))
+    return folder
+
+
+def _sealed(fleet):
+    """The secret store ready for the network backup: a recovery key on its list, a copy key to sign with, and encrypted anew for
+    the keys on its list now (secrets.age as it was last saved can be older than the list). The copy key."""
+    from . import store as storemod
+    st = storemod.Store.for_fleet(fleet.path)
+    if not storemod.recovery_public(util.read_text(st.recipients)):
+        raise KiwiError("the secret store names no recovery key: nothing would open the network backup once the network is gone. Nothing was erased")
+    try:
+        key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
+    except FileNotFoundError:
+        key = ""
+    if not key:
+        raise util.Worded("the secret store has no signing key for its network backup (kiwi-server secrets copy-key NETWORK --identity "
+                          "RECOVERY-KEY-FILE): nothing was erased",
+                          "the secret store has no signing key for its network backup: nothing was erased")
+    st.seal()
+    return key
+
+
+def _for_recovery(fleet, path, manifest, files, key):
+    """The network backup as read back: signed with the network's copy key, for the recovery key on the store's list."""
+    from . import store as storemod
+    if not backup.signed_with(manifest, key):
+        raise KiwiError("the network backup in %s is not signed with this network's copy key: nothing was erased" % path)
+    ours = storemod.recovery_public(util.read_text(storemod.Store.for_fleet(fleet.path).recipients))
+    if storemod.recovery_public(files.get(storemod.RECIPIENTS, b"").decode(errors="replace")) != ours:
+        raise KiwiError("the network backup in %s is not encrypted for this network's recovery key: nothing was erased" % path)
+
+
 def keep_backup(fleet, folder):
-    """The network backup into `folder` on this controller, read back from there and opened: its path."""
+    """The network backup into `folder` on this controller, checked as KEPT_CHECKED says: its path."""
     if not backup.has_store(fleet):
         raise util.Worded("this network has no secret store: make its network backup with its passphrase first (kiwi-server "
                           "backup --local), then --no-backup",
                           "this network has no secret store: make its network backup with its backup passphrase first")
-    folder = os.path.realpath(os.path.expanduser(folder))
-    if folder == os.path.realpath(fleet.dir) or folder.startswith(os.path.realpath(fleet.dir) + os.sep):
-        raise KiwiError("not into the network's own folder: it is the one that goes")
-    if not os.path.isdir(folder):
-        raise KiwiError("%s is no folder" % folder)
+    folder = place_for_backup(fleet, folder)
+    key = _sealed(fleet)
     data = backup.create_copy(fleet)
     short = backup.shortfalls(fleet, data)
     if short:
@@ -270,8 +367,24 @@ def keep_backup(fleet, folder):
         kept = fh.read()
     if kept != data:
         raise KiwiError("%s does not hold what was written: nothing was erased" % path)
-    backup.read_copy(kept)
+    _for_recovery(fleet, path, *backup.read_copy(kept), key)
     return path
+
+
+def _command(argv):
+    """A command of kiwi-server, as its exit status: one that the control node did and that failed there ends with sys.exit
+    (cli.forward_to_control), which would end this one too, before the others go on."""
+    from . import cli
+    try:
+        return cli.main(argv)
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+
+
+def vpn_gone(fleet, roles, state):
+    """Is the last master erased? Then nothing joins the network any more, and nothing reaches its control node over the VPN."""
+    end = order(fleet, roles)[1]
+    return any(not wipe.never(h) and wipe.record(state, h).get("step") == wipe.ERASED for h in end)
 
 
 def run(args):
@@ -284,22 +397,34 @@ def run(args):
         if not began or began.get("done"):
             raise KiwiError("no deletion of this network is under way")
         cli.change_state(fleet, lambda state: state.pop("delete", None) and None)
-        return util.say("the rest of the network stays: %s" % ", ".join(fleet.hosts))
+        cli.state_told(fleet)                   # (the control node and the other controllers hear of it now, not at the next sync)
+        state = wipe.fleet_state(fleet)
+        told = [n for n, h in fleet.hosts.items() if wipe.record(state, h).get("step") in (wipe.SENT, wipe.PART)]
+        util.say("the rest of the network stays: %s" % ", ".join(fleet.hosts))
+        if told:            # (what stands of them is true: status says it until they answer)
+            one = len(told) == 1
+            util.warn("%s %s told to erase %s disks and did not confirm it: Remove and erase %s again" % (
+                ", ".join(told), "was" if one else "were", "its" if one else "their", "it" if one else "them"))
+        return None
     say = None if args.porcelain else util.say
     state = wipe.fleet_state(fleet)
+    gone = vpn_gone(fleet, roles, state)
     # (a control node that was told to erase its disks and is silent since: nothing is added through it any more. The lab, 25 Dec 2026)
-    if not any(wipe.never(h) and (wipe.record(state, h).get("step") == wipe.ERASED or wipe.record(state, h).get("step") in (wipe.SENT, wipe.PART)
-                                  and not remote.answering(h)) for h in fleet.hosts.values()):
+    if not gone and not any(wipe.never(h) and (wipe.record(state, h).get("step") == wipe.ERASED or wipe.record(state, h).get("step") in (wipe.SENT, wipe.PART)
+                                               and not remote.answering(h)) for h in fleet.hosts.values()):
         if say:
             say("syncing this copy of the network")
-        sync(args.fleet)
+        sync(args.fleet, "nothing more was erased" if state.get("delete") else "nothing was erased")
         fleet, roles, ms = cli.load(args)
         same(fleet)
+    elif gone and say:
+        say("the last master is erased: nothing joins the network any more, so this copy is not synced")
     leave = [x for x in str(args.leave or "").split(",") if x]
     unknown = [x for x in leave if x not in fleet.hosts]
     if unknown:
         raise KiwiError("no such machine: %s" % ", ".join(unknown))
-    seen = look(fleet, roles, ms, say)
+    kept_ways = ((state.get("delete") or {}).get("near") or {}) if gone else {}
+    seen = look(fleet, roles, ms, say, kept_ways)
     name, rows = seen["name"], seen["rows"]
     if args.porcelain:
         print(json.dumps(seen))
@@ -336,7 +461,7 @@ def run(args):
     shown = read_shown(args.shown) if args.shown else shown_of(rows)
     kept = keep_backup(fleet, args.backup) if args.backup else ""
     if kept:
-        say("the network backup is in %s: only the recovery key opens it" % kept)
+        say("the network backup is in %s: %s. It was %s" % (kept, KEPT_CHECKED, KEPT_NOT))
     cli.change_state(fleet, lambda state: state.__setitem__("delete", {"at": int(time.time()), "shown": shown, "leave": leave, "backup": kept}))
     own = ["backups-of-" + x for x in fleet.hosts] + ["backups-before-move", "network-backup", *ITS_OWN]          # (ui.DELETE_OWN)
     alone = {}
@@ -344,12 +469,12 @@ def run(args):
         n = r["host"]
         util.tell("erase-begins:" + n)
         if r["erased"]:                         # (cut off after it said its keys are gone, before it was out of the fleet file)
-            if cli.main(["remove", args.fleet, n, "--yes"]):
+            if _command(["remove", args.fleet, n, "--yes"]):
                 raise KiwiError("%s is erased, and could not be taken out of the network: the same command goes on from here" % n)
             util.tell("erase-done:" + n)
             continue
         why = differs(r, shown.get(n))          # (Kiwi Server's: between what it showed and this look)
-        if not why and cli.main(["remove", args.fleet, n, "--erase", n, "--seen", shown[n]["seen"], "--lose", ",".join(shown[n]["lost"] + own)]):
+        if not why and _command(["remove", args.fleet, n, "--erase", n, "--seen", shown[n]["seen"], "--lose", ",".join(shown[n]["lost"] + own)]):
             fleet, roles, ms = cli.load(args)
             if n in fleet.hosts and wipe.record(wipe.fleet_state(fleet), fleet.hosts[n]).get("step") not in (wipe.SENT, wipe.PART, wipe.ERASED):
                 first, end = order(fleet, roles)
@@ -366,19 +491,23 @@ def run(args):
         raise KiwiError("Not erased: %s. The last master and the control node stay with %s: look again with the same command, or leave %s out with "
                         "the data: --leave %s" % ("; ".join("%s (%s)" % x for x in alone.items()), "it" if len(alone) == 1 else "them",
                                                   "it" if len(alone) == 1 else "them", ",".join(leave + list(alone))))
-    if any(r["end"] and not r["erased"] and r["host"] not in leave for r in rows):
+    if not gone and any(r["end"] and not r["erased"] and r["host"] not in leave for r in rows):
         sync(args.fleet, "the rest of the network stays")       # (one added meanwhile would lose its master)
     fleet, roles, ms = cli.load(args)           # (without the ones that are gone)
     last = [r["host"] for r in rows if r["end"] and r["host"] not in leave and r["host"] in fleet.hosts and not r["erased"]]
-    if last:
+    if last and not gone:
         same(fleet, leave + [r["host"] for r in rows if r["end"]])
-    end = order(fleet, roles)[1]
+    end, ways = order(fleet, roles)[1], {}
     for n in last:                              # (all of them, before the first of them goes: afterwards nobody can be asked for copies)
-        why = differs(_row(fleet.hosts[n], _asked(fleet, roles, ms, fleet.hosts[n], end), end, seen["offsite"]), shown.get(n))
+        q = _asked(fleet, roles, ms, fleet.hosts[n], end, near_kept=kept_ways)
+        why = differs(_row(fleet.hosts[n], q, end, seen["offsite"]), shown.get(n))
         if why:
             raise KiwiError("Not erased: %s (%s), so %s. Look again with the same command" % (n, why, "the last master and the control node stay"
                                                                                                if len(last) > 1 else "it stays"))
-    ways = {n: near(fleet.hosts[n], remote.answering(fleet.hosts[n])) for n in last[1:]}      # (while the VPN is there to ask)
+        if q.get("way"):            # (the way it was found by just now, while the VPN is there to ask; kept for a run after a cut)
+            ways[n] = q["way"]
+    if ways:
+        cli.change_state(fleet, lambda state: state.setdefault("delete", {}).__setitem__("near", {n: [w[0], list(w[1])] for n, w in ways.items()}))
     for n in last:
         util.tell("erase-begins:" + n)
         tgt, options = ways.get(n) or (None, ())

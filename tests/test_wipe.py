@@ -120,9 +120,11 @@ class Machine:
             os.chmod(p, 0o755)
         write(os.path.join(tmp, "swaps"), "Filename Type Size Used Priority\n")
         self.cut = ""           # the connection ends before this script's answer came
+        self.unreached = ""     # no connection opens for this one ("true": the login before the erase, "erase")
         self.asked = []         # (which script, over a strict connection of its own?)
         self.between = None     # what happens between the look and the erase
         self.ostree = False     # a CoreOS machine
+        self.boot = "0b0b0b0b-1111"     # the start it is in
 
     def set(self, state):
         write(self.path, json.dumps(state))
@@ -136,16 +138,21 @@ class Machine:
         write(os.path.join(self.tmp, "crypttab"), state["crypttab"])
 
     def run(self, tgt, script, data=None, strict=False, **_k):
+        kind = "erase" if script == wipe.ERASE else "look" if script == wipe.LOOK else script
+        if self.unreached == kind:
+            e = KiwiError("core@x: ssh: connect to host 10.84.0.20 port 22: Connection timed out")
+            e.unopened = True
+            raise e
         if script not in (wipe.LOOK, wipe.ERASE):
             return b""
-        kind = "erase" if script == wipe.ERASE else "look"
         self.asked.append((kind, strict))
         if kind == "erase" and self.between:
             self.between()
         write(os.path.join(self.tmp, "whose"), self.whose + "\n" if self.whose else "")
         if self.ostree:
             write(os.path.join(self.tmp, "ostree"), "")
-        for a, b in (("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
+        write(os.path.join(self.tmp, "boot_id"), self.boot + "\n")
+        for a, b in (("/proc/sys/kernel/random/boot_id", "boot_id"), ("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
                      ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose")):
             script = script.replace(a, os.path.join(self.tmp, b))
         r = subprocess.run(["sh", "-c", script], input=data, capture_output=True,
@@ -324,6 +331,31 @@ class OnMachine(unittest.TestCase):
         with self.assertRaisesRegex(wipe.Nothing, "works as before"):
             self.erase()
         self.assertEqual((m.slots(), m.ran("systemd-run")), ({SYS: 2, DATA: 1, USB: 1}, []))
+
+    def test_a_folder_with_a_space_on_a_disk_in_the_clear_is_not_missed(self):
+        """A review, 25 Dec 2026: "open /dev/vdc1 /srv/my stack" has four words, and such a line was left out in silence."""
+        state = disks()
+        state["mounts"]["/srv/my stack"] = "/dev/vdc1"
+        state["types"]["/dev/vdc1"] = "ext4"
+        self.machine(**state)
+        write(os.path.join(self.tmp, "stack.env"), "STACK_DIR='/srv/my stack'\n")
+        found = self.look()
+        self.assertEqual(found["open"], [{"dev": "/dev/vdc1", "at": "/srv/my stack"}])
+        self.assertIn("is on a disk that is not encrypted", wipe.cannot(self.host, found))
+
+    def test_a_line_of_a_disk_that_does_not_read_stops_the_look(self):
+        with mock.patch.object(remote, "run", lambda *a, **k: b"whose ours\nopen /dev/vdc1\nlooked\n"), self.assertRaisesRegex(KiwiError, "does not read"):
+            self.look()
+        with mock.patch.object(remote, "run", lambda *a, **k: b"whose ours\nboot /dev/vda2\nboot /dev/vda2\nlooked\n"):
+            self.assertEqual(self.look()["boot"], ["/dev/vda2"])          # (named twice: once)
+
+    def test_the_erase_has_an_end(self):
+        seen = []
+        m = self.machine()
+        found = self.look()
+        with mock.patch.object(remote, "run", lambda *a, **k: seen.append(k.get("timeout")) or m.run(*a, **k)):
+            self.erase(found)
+        self.assertEqual(seen, [wipe.ERASE_SECONDS])
 
     def test_a_disk_that_went_away_since_the_look_stops_it_before_the_first(self):
         m = self.machine()
@@ -535,6 +567,40 @@ class TestRemoveAndErase(Base):
         self.assertEqual(rc, 0, said)
         self.assertFalse(self.there(f))
 
+    def test_a_connection_that_never_opens_sends_nothing_and_the_same_command_tries_again(self):
+        """The lab, 25 Dec 2026: the control node's LAN address timed out right before its erase. It was noted as told, and the run
+        said "erase not confirmed" for a disk that was as before."""
+        for where in ("true", "erase"):
+            f = self.net()
+            cli.mark_off(f, "quince", False)
+            self.m.unreached = where
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+            self.assertEqual(rc, 1, said)
+            self.assertIn("quince was not reached (core@x: ssh: connect to host 10.84.0.20 port 22: Connection timed out). Nothing was sent to it", said)
+            self.assertNotIn("did not confirm", said)
+            self.assertEqual((self.rec(f), (cli.fleet_state(f).get("off") or {}).get("quince"), self.m.slots()[SYS]), ({}, None, 2))
+            self.assertTrue(self.there(f))
+            self.m.unreached = ""
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+            self.assertEqual((rc, self.m.slots()[SYS]), (0, 0), said)
+            self.m.set(disks())
+
+    def test_a_connection_that_never_opens_leaves_an_earlier_record_as_it_was(self):
+        f = self.net()
+        self.m.cut = "erase"
+        self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
+        was, off = cli.fleet_state(f)["erase"]["quince"], cli.fleet_state(f)["off"]["quince"]
+        self.m.cut, self.m.unreached = "", "erase"
+        self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
+        self.assertEqual((cli.fleet_state(f)["erase"]["quince"], cli.fleet_state(f)["off"]["quince"]), (was, off))
+
+    def test_a_cut_once_the_connection_is_open_is_told_still(self):
+        f = self.net()
+        self.m.cut = "erase"
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertIn("was told to erase its disks and did not confirm it", said)
+        self.assertEqual(self.rec(f)["step"], wipe.SENT)
+
     def test_a_data_disk_that_an_earlier_try_erased_is_known_by_its_record(self):
         """25 Dec 2026, the lab: after the restart the machine's own apply could not open the disk and took its line out of the crypttab. The
         second try called it "Not attached", and the same disk one that Kiwi did not set up."""
@@ -583,15 +649,27 @@ class TestRemoveAndErase(Base):
         f = self.net()
         self.cut_after_its_answer(f)
         self.installed_anew()
+        self.assertEqual(self.rec(f)["boot"], "0b0b0b0b-1111")         # (the start that was erased: its reports are no apply, Control)
         cli.change_state(f, lambda s: s.setdefault("applied", {}).__setitem__("quince", time.time() + 1))
-        self.assertNotEqual(self.rec(f), {})        # its agent's last report, in the seconds before it powered off (the lab, 25 Dec 2026)
-        cli.change_state(f, lambda s: s.setdefault("applied", {}).__setitem__("quince", time.time() + wipe.AGENT_LATE + 5))
         self.assertEqual(self.rec(f), {})
         self.up = False
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 1)
         self.assertIn("Nothing was erased", said)
         self.assertTrue(os.path.exists(f.resolve_path("secrets/luks/quince.key")))
+
+    def test_an_apply_soon_after_the_record_drops_it_and_one_of_its_erased_start_never_comes(self):
+        """A review, 25 Dec 2026: with five minutes of grace a machine installed anew within them looked erased, and remove
+        dropped its LUKS password; one erased in part lost its record after them."""
+        f = self.net()
+        self.cut_after_its_answer(f)
+        at = self.rec(f)["at"]
+        cli.change_state(f, lambda s: s.setdefault("applied", {}).__setitem__("quince", at + 60))
+        self.assertEqual(self.rec(f), {})
+        self.up = False
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertTrue(os.listdir(f.resolve_path("secrets/luks/removed")))     # set aside, not dropped
 
     def test_remove_alone_keeps_the_password_of_one_that_was_installed_anew(self):
         f = self.net()
@@ -736,6 +814,27 @@ class TestRemoveAndErase(Base):
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertEqual((self.m.slots()[SYS], api.snaps, api.formatted), (0, [], 1))
+
+    def test_a_rented_server_whose_connection_never_opens_is_not_touched_at_its_provider(self):
+        f, api = self.rented()
+        for where in ("true", "erase"):
+            self.m.unreached = where
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+            self.assertEqual(rc, 1, said)
+            self.assertIn("Nothing was sent to it", said)
+            self.assertNotIn("its provider formats them", said)
+            self.assertEqual((api.state, len(api.snaps), api.formatted, self.rec(f)), ("RUNNING", 1, 0, {}))
+
+    def test_on_a_rented_server_what_else_is_on_its_disks_is_in_the_mark(self):
+        """A review, 25 Dec 2026: its provider formats every disk, so a partition in the clear made after the look goes too."""
+        f = self.net()
+        server = {"id": 7, "disks": [{"name": "sda", "size": 1024}], "snapshots": []}
+        found = {"ram": False, "system": [{"uuid": SYS}], "data": [], "also": [], "other": [], "plain": [], "open": []}
+        more = dict(found, plain=[{"dev": "/dev/sda5", "size": "1G", "at": ""}])
+        mark = lambda f_, server: wipe.shown_as(f, f.hosts["quince"], {"tgt": "x", "found": f_, "server": server})      # noqa: E731
+        self.assertNotEqual(mark(found, server), mark(more, server))
+        self.assertNotEqual(mark(found, server), mark(dict(found, other=[{"dev": "/dev/sda6", "uuid": USB, "size": "1G", "at": ""}]), server))
+        self.assertEqual(mark(found, None), mark(more, None))         # (at home such a disk stays as it is, and is named)
 
     def test_a_provider_that_fails_leaves_it_in_the_network_and_goes_on(self):
         f, api = self.rented()

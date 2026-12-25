@@ -1309,8 +1309,10 @@ it, so an app counts as lost unless it has a copy outside. It names the desktops
 servers: note their LUKS passwords first.
 
 It asks for the name of the network (`--name NAME` gives it on the command line), and on every run for one of two:
-`--backup FOLDER` keeps a network backup on the controller, written, read again and opened before the first machine is
-erased; `--no-backup` keeps none. A network backup holds the settings and secrets, not the data of the apps.
+`--backup FOLDER` keeps a network backup on the controller before the first machine is erased: its secret store is encrypted
+anew for the recovery key, the file is signed, written, read back and compared. It is not opened with the recovery key: the
+controller does not have it. The folder may not be the network's own, the synced folder, a folder in memory (tmpfs), or a share
+of a machine of the network. `--no-backup` keeps none. A network backup holds the settings and secrets, not the data of the apps.
 
 A machine that does not answer or whose disk is not encrypted stops it before anything is erased. `--leave quince`
 leaves that machine as it is, with its data. What was listed is written down with the name you type, and each machine is

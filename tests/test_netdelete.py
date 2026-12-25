@@ -5,14 +5,16 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 from kiwiserver import backup, cli, controlsync, netdelete, remote, ui, util, wipe  # noqa: E402
-from test_kiwiserver import Base  # noqa: E402
+from test_kiwiserver import Base, StoreBase, have  # noqa: E402
 
+MOUNT_OF = getattr(netdelete, "_mount_of", None)
 FOUND = {"tool": True, "ram": False, "system": [{"dev": "/dev/vda4", "uuid": "1111-22", "slots": 1, "at": ""}], "open": [], "data": [],
          "plain": [], "missing": [], "twice": [], "also": [], "other": [], "boot": []}
 
@@ -37,7 +39,8 @@ class TestDeleteNetwork(Base):
                 (wipe, "look", lambda h, tgt, mark, was=None, options=(): self.disks(h.name)), (wipe, "erase", erase), (wipe, "ask", self.asked),
                 (wipe, "only_here", lambda f, r, m, name, seen, state=None: self.lost.get(name, [])),
                 (backup, "has_store", lambda f: True), (backup, "create_copy", lambda f: b"a network backup"),
-                (backup, "shortfalls", lambda f, d: []), (backup, "read_copy", self.opened)):
+                (backup, "shortfalls", lambda f, d: []), (backup, "read_copy", self.opened), (netdelete, "_sealed", lambda f: "key"),
+                (netdelete, "_for_recovery", lambda *a: None), (netdelete, "_mount_of", lambda p: ("ext4", "/dev/vda4"))):
             p = mock.patch.object(target, name, new)
             p.start()
             self.addCleanup(p.stop)
@@ -52,9 +55,10 @@ class TestDeleteNetwork(Base):
             return dict(FOUND, system=[dict(FOUND["system"][0], uuid="9999-99")])
         return dict(FOUND, system=[], open=[{"dev": "/dev/vda1", "at": "/"}]) if name in self.plain else FOUND
 
-    def asked(self, fleet, roles, ms, name, ssh=None, say=None, state=None):
-        up = name not in self.down | set(self.gone)
-        return {"tgt": "core@" + name if up else None, "found": self.disks(name) if up else None, "why": "", "snaps": None, "stores": {},
+    def asked(self, fleet, roles, ms, name, ssh=None, say=None, state=None, options=None):
+        given = (ssh or {}).get(name)           # (a way kept from before the last master went: it answers there)
+        up = bool(given) or name not in self.down | set(self.gone)
+        return {"tgt": (given or "core@" + name) if up else None, "found": self.disks(name) if up else None, "why": "", "snaps": None, "stores": {},
                 "offsite": set(), "copies": {}, "server": self.server, "why_not": "", "theirs": {}, "moved": False}
 
     def net(self, names=("fig", "plum", "quince")):
@@ -431,6 +435,53 @@ class TestDeleteNetwork(Base):
         self.assertIn("the rest of the network stays: plum, quince", out)
         self.assertNotIn("delete", cli.fleet_state(cli.config.Fleet.load(path)))
 
+    def test_with_a_control_node_one_that_fails_there_is_left_and_the_others_go_on(self):
+        """A review, 25 Dec 2026: a removal that failed as the control node's job ended this command too (sys.exit)."""
+        path = self.net()
+
+        def forward(fleet, action, hosts, part, at=""):
+            if hosts == ["fig"]:
+                self.other.add("fig")           # (it has another disk by now: the control node's look said so)
+                sys.exit(1)
+            return False
+        with mock.patch.object(cli, "forward_to_control", forward):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone), (1, ["plum"]), out)
+        self.assertIn("Not erased: fig (another machine or other disks than shown", out)
+
+    def test_after_the_last_master_is_erased_it_is_not_synced_and_the_kept_way_is_taken(self):
+        """A review, 25 Dec 2026: cut after the last master went, the same command synced (without the VPN that fails, and it said
+        "nothing was erased"), and a control node with a DHCP address was not found again."""
+        path, way = self.net(("plum", "quince")), ("core@192.168.2.77", ("-o", "HostKeyAlias=quince.home"))
+        self.ending(way)
+        self.joined(["plum", "quince"])
+        def run(fleet, ms, host, **k):
+            if host.name == "quince":
+                raise util.KiwiError("cut off")
+            return []
+        with mock.patch.object(wipe, "run", run):
+            self.assertEqual(self.cli(path, "--no-backup", "--name", "orchard")[0], 1)
+        fleet = cli.config.Fleet.load(path)
+        self.assertEqual(cli.fleet_state(fleet)["delete"]["near"], {"quince": [way[0], list(way[1])]})
+        wipe.note(fleet, fleet.hosts["plum"], wipe.ERASED)
+        self.down |= {"plum", "quince"}             # (silent over the VPN; its LAN address is the one kept)
+        pulled = mock.Mock(side_effect=util.KiwiError("the control node does not answer"))
+        with mock.patch.object(controlsync, "pull_api", pulled):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone, self.ways[-1], pulled.call_count), (0, ["quince"], way, 0), out)
+        self.assertIn("the last master is erased: nothing joins the network any more", out)
+
+    def test_after_a_cut_the_rest_that_stays_is_told_and_the_unconfirmed_are_named(self):
+        path = self.net()
+        self.stuck = "plum"
+        self.cli(path, "--no-backup", "--name", "orchard")
+        fleet = cli.config.Fleet.load(path)
+        wipe.note(fleet, fleet.hosts["plum"], wipe.SENT)
+        with mock.patch.object(cli, "state_told") as told:
+            rc, out = self.cli(path, "--keep-rest")
+        self.assertEqual((rc, told.call_count), (0, 1), out)
+        self.assertIn("plum was told to erase its disks and did not confirm it: Remove and erase it again", out)
+
     # ---- what is said before, and what is given up ----
     def test_the_disks_and_the_desktops_are_named(self):
         path = self.net()
@@ -482,7 +533,7 @@ class TestDeleteNetwork(Base):
     def ending(self, way):
         """fig goes first, then plum as the last master, then quince as the control node, reached without the VPN by `way`."""
         never = wipe.never
-        for target, name, new in ((wipe, "never", lambda h: "control" if h.name == "quince" else never(h)), (netdelete, "near", lambda h, tgt: way), (netdelete, "reach", lambda h, tgt: (way, "" if way else "10.0.0.7 has no SSH answer")),
+        for target, name, new in ((wipe, "never", lambda h: "control" if h.name == "quince" else never(h)), (netdelete, "near", lambda h, tgt: way), (netdelete, "reach", lambda h, tgt, tries=3, options=(): (way, "" if way else "10.0.0.7 has no SSH answer")),
                                   (netdelete, "order", lambda f, r: ([f.hosts["fig"]] if "fig" in f.hosts else [], [f.hosts["plum"], f.hosts["quince"]]))):
             p = mock.patch.object(target, name, new)
             p.start()
@@ -534,6 +585,23 @@ class TestDeleteNetwork(Base):
             rc, out = self.cli(path, "--no-backup", "--name", "orchard")
         self.assertEqual((rc, self.gone, slept.call_count), (0, ["fig", "plum", "quince"], 2), out)
 
+    def test_a_control_node_whose_connection_never_opened_is_asked_again(self):
+        """The lab, 25 Dec 2026: noted as told before the SSH opened, the control node was not asked again, and the run said "not confirmed"."""
+        path, erase, tries = self.net(), wipe.erase, []
+        self.ending(("core@192.168.2.77", ()))
+
+        def away(host, tgt, found, mark, options=()):
+            if host.name == "quince" and not tries:
+                tries.append(1)
+                e = util.KiwiError("core@192.168.2.77: ssh: connect to host 192.168.2.77 port 22: Connection timed out")
+                e.unopened = True
+                raise e
+            return erase(host, tgt, found, mark, options)
+        with mock.patch.object(wipe, "erase", away), mock.patch.object(netdelete, "wait") as slept:
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone, slept.call_count), (0, ["fig", "plum", "quince"], 1), out)
+        self.assertNotIn("not confirmed", out)
+
     def test_what_failed_after_the_erase_was_sent_is_not_asked_again(self):
         path, self.stuck = self.net(), "quince"
         self.ending(("core@192.168.2.77", ()))
@@ -549,19 +617,56 @@ class TestDeleteNetwork(Base):
         self.assertIn("only over the VPN, and the last master goes before it. Be in its LAN (10.0.0.7 has no SSH answer)", out)
 
     # ---- where the control node is reached without the VPN ----
-    def way(self, address="192.168.2.77", route="{a} dev enp3s0 src 192.168.2.10 uid 1000", tunnel=False, known=("quince.home",), port=22, dhcp=True, ssh=True, why=False):
+    def way(self, address="192.168.2.77", route="{a} dev enp3s0 src 192.168.2.10 uid 1000", tunnel=False, known=("quince.home",), port=22, dhcp=True, ssh=True, why=False,
+            bare=False, login=True, tgt="core@10.8.0.2", calls=None):
         h = mock.Mock(cfg={"network": {"dhcp": dhcp}}, role_settings_raw={}, admin={"user": "core", "ssh_port": port}, standby_of="", hostname="quince.home")
         h.fleet.mesh_of, h.fleet.masters = lambda m: "10.8.0.0/16", lambda: [1]
-        said = mock.Mock(stdout=route.format(a=address))
-        with mock.patch.object(remote, "run", lambda *a, **k: ("10.8.0.2\n%s\n" % address).encode()), mock.patch.object(remote, "addresses", lambda x: ["quince.home", "10.8.0.2"]), \
-                mock.patch.object(remote, "_on_record", lambda a, p=22: a in known), mock.patch.object(remote, "speaks_ssh", lambda a, p=22, timeout=4: ssh), \
+        said, calls = mock.Mock(stdout=route.format(a=address)), [] if calls is None else calls
+
+        def run(t, script, *a, **k):
+            calls.append((t, script, k))
+            if script == "true" and not login:
+                raise util.KiwiError("%s: Host key verification failed." % t)
+            return ("10.8.0.2\n%s\n" % address).encode()
+        on_record = lambda a, p=22: (a if p == 22 or bare else "[%s]:%d" % (a, p)) if a in known else ""       # noqa: E731
+        with mock.patch.object(remote, "run", run), mock.patch.object(remote, "addresses", lambda x: ["quince.home", "10.8.0.2"]), \
+                mock.patch.object(remote, "recorded_as", on_record), mock.patch.object(remote, "speaks_ssh", lambda a, p=22, timeout=4: ssh), \
                 mock.patch.object(netdelete.subprocess, "run", lambda *a, **k: said), mock.patch.object(netdelete.os.path, "exists", lambda p: tunnel), \
                 mock.patch.object(util, "read_text", lambda p: "INTERFACE=enp3s0\n"):
-            return netdelete._reach(h, "core@10.8.0.2")[1 if why else 0]        # (once: reach asks again after some seconds)
+            return netdelete._reach(h, tgt)[1 if why else 0]        # (once: reach asks again after some seconds)
 
     def test_a_dhcp_control_node_in_this_lan_is_found(self):
         self.assertEqual(self.way(), ("core@192.168.2.77", ("-o", "HostKeyAlias=quince.home")))
         self.assertEqual(self.way(port=2222), ("ssh://core@192.168.2.77:2222", ("-o", "HostKeyAlias=[quince.home]:2222")))
+
+    def test_the_alias_is_the_name_its_key_is_on_record_under_and_the_way_is_logged_in_once(self):
+        """A review, 25 Dec 2026, tried with OpenSSH 10.6: HostKeyAlias is looked for as it is written, so "[a]:2222" does not
+        find a key on record for "a". And a way was only knocked at (an SSH greeting) before the last master went."""
+        self.assertEqual(self.way(port=2222, bare=True), ("ssh://core@192.168.2.77:2222", ("-o", "HostKeyAlias=quince.home")))
+        calls = []
+        self.assertIsNone(self.way(login=False, calls=calls))
+        self.assertEqual([(t, s, k["strict"]) for t, s, k in calls], [("core@10.8.0.2", netdelete._LANS, True), ("core@192.168.2.77", "true", True)])
+        self.assertEqual(calls[1][2]["options"], ("-o", "HostKeyAlias=quince.home"))
+        self.assertEqual(self.way(login=False, why=True), "192.168.2.77: core@192.168.2.77: Host key verification failed.")
+
+    def test_a_control_node_that_does_not_answer_is_said_and_nothing_is_run_at_none(self):
+        calls = []
+        self.assertIsNone(self.way(tgt=None, address="10.8.0.3", calls=calls))
+        self.assertEqual(calls, [])
+        self.assertEqual(self.way(tgt=None, address="10.8.0.3", why=True), "it did not say its addresses (it does not answer)")
+
+    def test_the_way_that_was_checked_is_the_one_that_is_used(self):
+        """A review, 25 Dec 2026: the way was worked out a second time after the check; when that one found none, the last
+        master went all the same, and the control node was then out of reach."""
+        path, found = self.net(), [("core@192.168.2.77", ("-o", "HostKeyAlias=quince.home"))]
+        self.ending(None)
+        with mock.patch.object(netdelete, "reach", lambda h, tgt, tries=3, options=(): (found.pop(0), "") if found else (None, "flapped")):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+            self.assertEqual((rc, self.gone), (1, ["fig"]), out)        # (the second look, right before the last ones, found none: they stay)
+            self.assertIn("Not erased: quince", out)
+            found[:] = [("core@192.168.2.77", ("-o", "HostKeyAlias=quince.home"))] * 2
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone[-2:], self.ways[-1]), (0, ["plum", "quince"], ("core@192.168.2.77", ("-o", "HostKeyAlias=quince.home"))), out)
 
     def test_a_way_that_goes_through_the_vpn_is_none(self):
         self.assertIsNone(self.way(tunnel=True))                                                       # its interface is a tunnel
@@ -572,10 +677,10 @@ class TestDeleteNetwork(Base):
 
     def test_a_control_node_away_for_some_seconds_is_asked_again(self):
         answers = [None, None, ("core@192.168.2.77", ())]
-        with mock.patch.object(netdelete, "_reach", lambda h, t: (answers.pop(0), "x")), mock.patch.object(netdelete, "wait") as slept:
+        with mock.patch.object(netdelete, "_reach", lambda h, t, o=(): (answers.pop(0), "x")), mock.patch.object(netdelete, "wait") as slept:
             self.assertEqual(netdelete.reach(None, "core@x"), (("core@192.168.2.77", ()), "x"))
         self.assertEqual(slept.call_count, 2)
-        with mock.patch.object(netdelete, "_reach", lambda h, t: (None, netdelete.NO_KEY)), mock.patch.object(netdelete, "wait") as slept:
+        with mock.patch.object(netdelete, "_reach", lambda h, t, o=(): (None, netdelete.NO_KEY)), mock.patch.object(netdelete, "wait") as slept:
             self.assertEqual(netdelete.reach(None, "core@x")[0], None)
         self.assertEqual(slept.call_count, 0)                   # (that does not come by itself)
 
@@ -583,6 +688,87 @@ class TestDeleteNetwork(Base):
         self.assertEqual(self.way(tunnel=True, why=True), "192.168.2.77 only through a gateway or a tunnel")
         self.assertEqual(self.way(ssh=False, why=True), "192.168.2.77 has no SSH answer")
         self.assertEqual(self.way(known=(), why=True), "no host key of it is on record")
+
+
+@unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+class TestTheNetworkBackup(StoreBase):
+    """What the network backup is checked for before the first machine goes, with a real secret store (the outside review, 25 Dec
+    2026: it was only read back, never checked for whom it is encrypted or whether it is signed)."""
+    def setUp(self):
+        super().setUp()
+        self.recovery = self.init()
+        d = tempfile.TemporaryDirectory()           # (beside the network's folder, not in it)
+        self.addCleanup(d.cleanup)
+        self.keep = d.name
+        for target, name, new in ((netdelete, "_mount_of", lambda p: ("ext4", "/dev/vda4")), (netdelete, "_synced", lambda d: "")):
+            p = mock.patch.object(target, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def network(self):
+        return cli.config.Fleet.load(self.f.path)
+
+    def kept(self):
+        path = netdelete.keep_backup(self.network(), self.keep)
+        with open(path, "rb") as fh:
+            return fh.read()
+
+    def test_the_recovery_key_opens_it(self):
+        name, plain, _st = backup.open_copy(self.kept(), self.recovery)
+        self.assertEqual(name, os.path.basename(self.f.path))
+        self.assertIn(name, plain)
+
+    def test_a_store_file_older_than_its_list_is_encrypted_anew(self):
+        """secrets.age as it was saved last, for other keys than the list names now: the sync saw no change in the open store."""
+        from kiwiserver import store
+        st = store.Store.for_fleet(self.f.path)
+        other = store.keygen(False)
+        util.write_bytes(st.file, store.encrypt_to(other[1], b"not this network's"), 0o600)
+        st._remember_file()
+        backup.open_copy(self.kept(), self.recovery)
+
+    def test_without_a_recovery_key_on_the_list_or_a_signing_key_nothing_is_kept(self):
+        from kiwiserver import store
+        st, fleet = store.Store.for_fleet(self.f.path), self.network()
+        copy_key = fleet.resolve_path("secrets/" + store.COPY_KEY)
+        os.remove(copy_key)
+        with self.assertRaisesRegex(util.KiwiError, "no signing key"):
+            netdelete.keep_backup(fleet, self.keep)
+        util.write_text(copy_key, "\n")
+        with self.assertRaisesRegex(util.KiwiError, "no signing key"):
+            netdelete.keep_backup(fleet, self.keep)
+        util.write_text(copy_key, "a-key\n")
+        pack = backup.pack
+        with mock.patch.object(backup, "pack", lambda n, files, when=None, key=None, without=(): pack(n, files, when, None, without)), \
+                self.assertRaisesRegex(util.KiwiError, "not signed with this network's copy key"):
+            netdelete.keep_backup(fleet, self.keep)
+        self.assertTrue(netdelete.keep_backup(fleet, self.keep))
+        listed = util.read_text(st.recipients)
+        util.write_text(st.recipients, listed.replace("# recovery", "# kept by someone"))
+        with self.assertRaisesRegex(util.KiwiError, "names no recovery key"):
+            netdelete.keep_backup(fleet, self.keep)
+
+    def test_not_where_it_goes_with_the_network(self):
+        fleet = self.network()
+        with mock.patch.object(netdelete, "_synced", lambda d: self.keep):
+            with self.assertRaisesRegex(util.KiwiError, "not into the synced folder"):
+                netdelete.place_for_backup(fleet, os.path.join(self.keep))
+        for kind, source, said in (("tmpfs", "tmpfs", "is in memory"), ("ramfs", "none", "is in memory"),
+                                   ("cifs", "//%s/backup" % fleet.hosts["a"].hostname, "which goes with the network"),
+                                   ("fuse.sshfs", "core@a:/srv", "which goes with the network")):
+            with mock.patch.object(netdelete, "_mount_of", lambda p: (kind, source)), self.assertRaisesRegex(util.KiwiError, said):
+                netdelete.place_for_backup(fleet, self.keep)
+        with mock.patch.object(netdelete, "_mount_of", lambda p: ("nfs4", "nas.example.org:/backup")):
+            self.assertEqual(netdelete.place_for_backup(fleet, self.keep), os.path.realpath(self.keep))      # a share outside it
+
+    def test_the_mount_of_a_folder_is_read_as_the_kernel_says_it(self):
+        info = ("22 1 0:21 / / rw - ext4 /dev/vda4 rw\n"
+                "30 22 0:30 / /run/user/1000 rw - tmpfs tmpfs rw\n"
+                "31 22 0:31 / /mnt/my\\040share rw - cifs //quince.home/b rw\n")
+        with mock.patch.object(util, "read_text", lambda p: info), mock.patch.object(netdelete, "_mount_of", MOUNT_OF):
+            self.assertEqual(netdelete._mount_of("/run/user/1000/kept"), ("tmpfs", "tmpfs"))
+            self.assertEqual(netdelete._mount_of("/mnt/my share/x"), ("cifs", "//quince.home/b"))
+            self.assertEqual(netdelete._mount_of("/home/x"), ("ext4", "/dev/vda4"))
 
 
 if __name__ == "__main__":

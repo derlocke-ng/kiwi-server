@@ -351,6 +351,11 @@ def _signature(key, manifest):
     return hmac.new(str(key).encode(), body, hashlib.sha256).hexdigest()
 
 
+def signed_with(manifest, key):
+    """Is the copy's list signed with this copy key (the network's own, from its recovery key)?"""
+    return bool(key) and "signature" in manifest and hmac.compare_digest(str(manifest["signature"]), _signature(key, manifest))
+
+
 def pack(fleet_name, files, when=None, key=None, without=()):
     """The copy from {name: bytes}, its list in front, signed with the copy key when there is one. `without`: what it was
     told to take and could not (missing), in the list too."""

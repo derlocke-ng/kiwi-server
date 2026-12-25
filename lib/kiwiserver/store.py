@@ -1497,6 +1497,20 @@ class Store:
                 f.write(digest)
             return True
 
+    def seal(self):
+        """secrets.age encrypted anew for the keys on its list now, whether something changed or not: a network backup that is
+        all that is left of a network takes it so (netdelete.keep_backup). The store has to be open."""
+        self.recover_move()
+        if not self.is_open():
+            raise util.NamedError("store-locked", "the secret store is closed: nothing was encrypted", page=util.STORE_CLOSED)
+        with util.dir_lock(self.runtime()):
+            self._finish()
+            data = snapshot(self._tree())
+            self._unchanged_on_disk()
+            self._encrypt(data)
+            with open(self._digest_file(), "w") as f:
+                f.write(hashlib.sha256(data).hexdigest())
+
     def lock(self):
         self.recover_move()
         ram = self.runtime()            # taken while the link still says where it is

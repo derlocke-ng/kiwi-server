@@ -162,18 +162,24 @@ def run_ok(tgt, timeout=30):
 
 def _on_record(address, port=22):
     """Has this fleet met the machine at that address? ssh-keygen also reads hashed entries."""
+    return bool(recorded_as(address, port))
+
+
+def recorded_as(address, port=22):
+    """The name its host key is on record under: "[address]:port", or the address itself, which ssh takes on another port too.
+    "" for none. A HostKeyAlias is looked for as it is written, so it has to be this one (OpenSSH 10.6, 25 Dec 2026: an alias
+    "[a]:2222" does not match a key on record for "a")."""
     if not KNOWN_HOSTS or not os.path.isfile(KNOWN_HOSTS):
-        return False
-    # as ssh does: on another port, a key on record for the address itself counts too
+        return ""
     names = [address] if int(port) == 22 else ["[%s]:%d" % (address, int(port)), address]
     for name in names:
         try:
             r = subprocess.run(["ssh-keygen", "-F", name, "-f", KNOWN_HOSTS], capture_output=True)
         except FileNotFoundError:
-            return False
+            return ""
         if r.returncode == 0 and r.stdout.strip():
-            return True
-    return False
+            return name
+    return ""
 
 
 def own_key(host):
@@ -418,7 +424,28 @@ def shows_key_from(address, port, known_hosts, runner=subprocess.run):
     return bool(r and pinned & _key_blobs((r.stdout or b"").decode(errors="replace").splitlines()))
 
 
+# what ssh says when it did not get as far as a session (stdout empty): it was not connected, the host key was not the one, the
+# login was refused. Once a session ran, a cut reads otherwise ("Connection to X closed by remote host", "client_loop: ...")
+_UNOPENED = re.compile(r"ssh: connect to host |ssh: Could not resolve hostname |Host key verification failed|Permission denied \(|"
+                       r"kex_exchange_identification|Connection (closed|reset) by \S+ port \d+|Connection timed out during banner exchange|"
+                       r"stdio forwarding failed|REMOTE HOST IDENTIFICATION HAS CHANGED")
+
+
+def never_opened(e):
+    """Did the call that failed so (run's KiwiError) not open a connection at all, so that nothing was run there?"""
+    return bool(getattr(e, "unopened", False))
+
+
 def _fail(where, r):
+    try:
+        _fail_as(where, r)
+    except KiwiError as e:
+        text = (r.stderr or b"").decode(errors="replace")
+        e.unopened = r.returncode == 255 and not (r.stdout or b"").strip() and bool(_UNOPENED.search(text))
+        raise
+
+
+def _fail_as(where, r):
     text = (r.stderr or b"").decode(errors="replace")
     # ssh itself fails with 255; anything else is the command there, which may stop without a word
     lines = text.strip().splitlines() or ["ssh failed" if r.returncode == 255 else

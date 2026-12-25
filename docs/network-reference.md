@@ -590,6 +590,12 @@ A machine that gets no answer from one of the two masters for five minutes, whil
 answers elsewhere, has the warning *NAME unreachable*, and Overview says so beside that master.
 Its VPN goes through the other one meanwhile. The cause is often the router at that machine.
 
+A second master whose `vpn-server.wg_host` is a LAN address (its standby address at home)
+can be reached only from that LAN. A machine at another site has the warning *Only through
+NAME* at once. It reaches that master through the other master, and is cut off while that
+one is down. `validate` names the master. The fix is an address the Internet reaches, with
+the UDP port forwarded to the master.
+
 The two masters have a WireGuard link to each other. A machine or device that only one of them
 hears is reached through the other one as well, over that link and by the same VPN groups:
 nothing has to be set. The link uses UDP 51823 (`vpn-server.masters_port`), which has to be open at

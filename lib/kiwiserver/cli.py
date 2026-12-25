@@ -1511,6 +1511,23 @@ def warn_gateway_on_one(h):
         h.warnings.append(msg)
 
 
+def warn_master_at_lan(h):
+    """Two masters in use, and this one's VPN server is a LAN address (lan_endpoint): machines at other sites, a guest network and
+    phones on mobile data reach it only through the other master. A warning, once, on that master: nothing is refused."""
+    every = h.fleet.masters() if h.fleet else []
+    if len(every) < 2 or h not in every:
+        return
+    lan, port = lan_endpoint(h)
+    if not lan:
+        return
+    other = next(m.name for m in every if m is not h)
+    msg = ("its public endpoint %s (vpn-server.wg_host) is a LAN address: machines at other sites and phones on mobile data reach "
+           "it only through %s, and lose the VPN when %s is down. Give it an address the Internet reaches, with UDP %d forwarded "
+           "to it" % (lan, other, other, port))
+    if msg not in h.warnings:
+        h.warnings.append(msg)
+
+
 def warn_provider_key_shared(h):
     """A second master in use starts with the settings the first one has, the key at the VPN provider too. Providers give one per
     device (Mullvad: "generate a separate key for each device. You will otherwise likely run into connectivity issues"). A
@@ -1551,6 +1568,7 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
         warn_data_on_master(h, roles, ms)
         warn_control_on_one(h)
         warn_gateway_on_one(h)
+        warn_master_at_lan(h)
         warn_provider_key_shared(h)
     if errs and any(k in e for e in errs for k in NOT_KNOWN_HERE):
         # a setting or module this release does not know: most often the fleet was saved by a newer
@@ -2138,6 +2156,7 @@ def cmd_list(args):
             errs = settings_errors(roles, ms, h)
         warn_control_on_one(h)          # the app shows a machine's warnings on its Settings
         warn_gateway_on_one(h)
+        warn_master_at_lan(h)
         warn_provider_key_shared(h)
         o = Outputs(out_dir, h, media_dir_for(args, fleet))
         mesh_ip = (h.role_settings or {}).get("vpn_ip") or own_ip.get(h.name) or (
@@ -8078,8 +8097,11 @@ def name_masters_away(fleet, measured, now, answers):
     for x in measured.pop("masters_away"):
         name = names.get(x["address"])
         other = next((n for a, n in names.items() if a != x["address"]), "")
-        if name and other and now - x["at"] >= facts.MASTER_AWAY and answers(name):
-            named.append(dict(x, name=name, other=other))
+        lan, port = lan_endpoint(fleet.hosts[name]) if name else ("", 0)
+        # (a master at a LAN address is out of reach from other sites for good: said at once, without a time, so that a few
+        # seconds in which it answered are no news, kiwi2 25 Dec 2026)
+        if name and other and (lan or now - x["at"] >= facts.MASTER_AWAY) and answers(name):
+            named.append(dict(x, name=name, other=other, **({"lan": lan, "port": port} if lan else {})))
     if named:
         measured["masters_away"] = named
 
@@ -8299,6 +8321,26 @@ def master_asked(fleet, master):
     not the VPN subnet. "" while the master has no address."""
     own = master_address(fleet, master)
     return records_for_master(fleet, master, [(own, "")])[0][0] if own else ""
+
+
+def lan_endpoint(master):
+    """(address, UDP port) where a master's VPN server is a LAN address (vpn-server.wg_host, its standby address when a standby
+    master was made a second master in use): only machines on that LAN reach it, the others through the other master and
+    with it alone. ("", 0) for a name or a public address."""
+    vs = (getattr(master, "module_settings", None) or {}).get("vpn-server")
+    vs = vs if isinstance(vs, dict) else ((getattr(master, "role_settings_raw", None) or {}).get("vpn-server") or {})
+    host = str(vs.get("wg_host") or "")
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return "", 0
+    if not ip.is_private or ip.is_loopback or ip.is_link_local:
+        return "", 0
+    try:
+        port = int(vs.get("wg_port") or 51820)
+    except (TypeError, ValueError):
+        port = 51820
+    return host, port
 
 
 def masters_seen(fleet):

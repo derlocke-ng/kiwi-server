@@ -35,6 +35,12 @@ esac
 kv swap "$kiwi_swap"
 """
 
+# a machine's whole disks with what is on each (disks_of reads it). UUID and PTUUID: what datadisk.mark_of marks.
+# No ID-LINK: that column came with util-linux 2.39, and with an older lsblk (Debian 12) the whole answer was an
+# error and the machine showed no disk at all. The by-id names are read from /dev/disk/by-id (DRIVES_BYID).
+DRIVES_LSBLK = "lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,MODEL,SERIAL,WWN,FSTYPE,LABEL,MOUNTPOINTS,UUID,PTUUID"
+DRIVES_BYID = 'for p in /dev/disk/by-id/*; do [ -e "$p" ] && %s "${p##*/} $(readlink -f "$p")"; done 2>/dev/null'
+
 PROBE = r"""
 kv() { printf '%s=%s\n' "$1" "$2"; }
 kv now "$(date +%s)"
@@ -65,6 +71,11 @@ else
     # no agent (a network without a control node): asked over SSH by kiwi-server, which sums it with the
     # network's salt itself and keeps only the sum (place_from_raw)
     [ -n "$gm" ] && kv gwmac "$gm"
+fi
+# a site's gateway that hears an IPv6 router beside itself (docs/design/ipv6.md, "Until it is built"): a default route learnt
+# from a router advertisement. The gateway carries IPv4 only: what has no VPN there sends its IPv6 by that router
+if systemctl is-active -q kn-gateway.service 2>/dev/null && [ -n "$(ip -6 route show default table main proto ra 2>/dev/null)" ]; then
+    kv ipv6_beside yes
 fi
 uuid=$(cat /sys/class/dmi/id/product_uuid 2>/dev/null | tr -d ' \n' | grep -viE '^[0-]*$|^[f-]*$')
 if [ -r /etc/kiwi-server/agent/salt ] && [ -n "$uuid" ]; then
@@ -132,12 +143,27 @@ kv secureboot_ca "$(systemctl is-failed -q bootloader-update.service 2>/dev/null
 """ + firmware.PROBE + osimage.PROBE + r"""kv kiwi_units "$(systemctl list-units --all --no-legend --plain --type=service 'kiwi-*' 2>/dev/null | awk '{print $1":"$3":"$4}' | tr '\n' ' ')"
 """ + DISK + selfunlock.PROBE + bootopen.PROBE + r"""# the data disks kiwi-server mounts (fleet.yaml mounts) that are not in LUKS
 kv plaindata "$(sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/p' /etc/fstab 2>/dev/null | grep -v '^#' | grep -vc '^/dev/mapper/kiwi-data')"
-# its machine agent could not bind its disk to the Tang servers its pieces name (machineagent: rings)
+# its data disks as the role set them up (roles.mount_lines: NAME LUKS-UUID PLACE WAY a line), each as it is now:
+# "PLACE STATE WAY", "|" between them. STATE: ok (mounted), missing (not plugged in), locked (in LUKS and not opened) or
+# unmounted. WAY: plain, file, tang, or tang-file (to be bound to its Tang servers: a key file still opens it)
+if [ -s /etc/kiwi-server/disks/table ]; then
+    kv datadisks "$(head -n 20 /etc/kiwi-server/disks/table | tr -cd '[:print:]\n' | tr -d '|' | while read -r name uuid at way; do
+        [ -n "$way" ] || continue
+        if findmnt -rn "$at" >/dev/null 2>&1; then st=ok
+        elif [ "$uuid" != - ] && ! blkid -c /dev/null -U "$uuid" >/dev/null 2>&1; then st=missing
+        elif [ "$uuid" != - ] && [ ! -e "/dev/mapper/$name" ]; then st=locked
+        elif [ "$uuid" = - ]; then st=missing
+        else st=unmounted; fi
+        if [ "$way" = tang ] && [ -s "/etc/kiwi-server/disks/$name.key" ]; then way=tang-file; fi
+        printf '%s %s %s|' "$at" "$st" "$way"
+    done)"
+fi
 # its disks, as data (docs/design/disks.md): each whole disk with what is on it, and the name of it that does not change
 # (by-id, else by-path: a virtual disk without a serial)
 if command -v lsblk >/dev/null 2>&1; then
-    kv blockdevs "$(lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,MODEL,FSTYPE,LABEL,MOUNTPOINTS,ID-LINK 2>/dev/null | tr -d '\n' | tr -s ' ')"
+    kv blockdevs "$(""" + DRIVES_LSBLK + r""" 2>/dev/null | tr -d '\n' | tr -s ' ')"
     for p in /dev/disk/by-path/*; do [ -e "$p" ] && kv bypath "${p##*/} $(readlink -f "$p")"; done 2>/dev/null
+    """ + DRIVES_BYID % "kv byid" + r"""
 fi
 if [ -s /var/lib/kiwi-server/engine/rings ]; then kv engine_rings "$(head -c 300 /var/lib/kiwi-server/engine/rings | tr '\n' ' ')"; fi
 if [ -f /etc/kiwi-server/stack.env ]; then
@@ -189,6 +215,8 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         df -kP "$store" | awk 'NR>1{print "disk=" $6, $2, $3; print "backup_store=" $6, $4}'
         # when its offsite copy was last brought up to date (0: never), where one is set up
         [ -f "$STACK_DIR/kiwi/backup-offsite.sh" ] && kv backup_offsite "$(stat -c %Y "$STACK_DIR/${STACK_PREFIX:-km}-backup-server/offsite-last" 2>/dev/null || echo 0)"
+        # how its last run ended (done, clock, full, failed), what of the store is there, how full the offsite host is
+        [ -f "$STACK_DIR/kiwi/backup-offsite.sh" ] && kv backup_offsite_state "$(head -c 400 "$STACK_DIR/${STACK_PREFIX:-km}-backup-server/offsite-state" 2>/dev/null | head -n 1)"
         for repo in "$store"/*/; do
             [ -d "$repo/snapshots" ] || continue
             kv backup_repo "$(basename "$repo") $(du -sk "$repo" | cut -f1) $(ls "$repo/snapshots" | wc -l) $(find "$repo/data" -type f -mtime -7 -printf '%s\n' 2>/dev/null | awk '{s+=$1} END {print int(s/1024)}')"
@@ -202,6 +230,7 @@ if [ -f /etc/kiwi-server/stack.env ]; then
             [ -n "$ok" ] && age=$(( $(date +%s) - ok ))
             kv standby_pause "$p $(cat "/etc/kiwi-server/standby/state/$p.pause" 2>/dev/null || echo 0) $(cat "/etc/kiwi-server/standby/state/$p.every" 2>/dev/null || echo 0)"
             [ ! -s "/etc/kiwi-server/standby/state/$p.half" ] || kv standby_half "$p"
+            [ ! -s "/etc/kiwi-server/standby/state/$p.files" ] || kv standby_files "$p $(head -c 40 "/etc/kiwi-server/standby/state/$p.files")"
             kv standby "$p $age $(head -c 160 "/etc/kiwi-server/standby/state/$p.said" 2>/dev/null | tr '\n' ' ')"
         done
         # what this machine held itself when it began to keep a part ready, beside the copy for 14 days (partstandby.PULL)
@@ -380,6 +409,25 @@ def human(kib):
     return "%d KB" % kib
 
 
+OFFSITE_ENDS = ("done", "clock", "full", "failed")
+OFFSITE_FULL = .9           # the offsite host this full: a word on the page and one notification
+OFFSITE_BEHIND = 7 * 86400  # no complete copy for this long (a store that grows faster than its window): a warning
+
+
+def offsite_run(line):
+    """The last offsite copy's run, from its offsite-state line (backup-offsite.sh's tell): {result, at, copied, total, used,
+    size, networks, complete, begun}, a number or None each (complete: when a run last brought everything there; begun: the
+    first run), and network: ok, missing (the newest network backup is not there), none (none here yet); None without a
+    line it wrote."""
+    pairs = dict(x.split("=", 1) for x in str(line or "").split() if "=" in x)
+    if pairs.get("result") not in OFFSITE_ENDS:
+        return None
+    num = lambda k: int(pairs[k]) if pairs.get(k, "").isdigit() else None       # noqa: E731
+    return {"result": pairs["result"], "at": num("at"), "copied": num("copied"), "total": num("total"), "used": num("used"),
+            "size": num("size"), "networks": num("networks"), "complete": num("complete"), "begun": num("begun"),
+            "network": pairs.get("network") if pairs.get("network") in ("ok", "missing", "none") else None}
+
+
 def lasts(days):
     return util.count(days, "day") if days < 60 else util.count(days / 7, "week") if days < 730 else "years"
 
@@ -438,12 +486,43 @@ SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi", "/efi", "/sysroot", "/usr", "/var", 
                  "/home/user", "[SWAP]")
 
 
-def disks_of(text, bypath=None):
-    """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model, tran,
-    usb, is}. `is`: system (it carries what the machine runs on), data (a filesystem of it is mounted elsewhere: a data
-    disk), empty (no partition, no filesystem), has-data (a filesystem or partitions, not mounted), or usb (a stick: not
-    offered). `id`: /dev/disk/by-id/… or /dev/disk/by-path/…, the name that stays; "" when it has none. Not loop,
-    zram, CD drives or device-mapper devices themselves."""
+DATA_STATES = ("ok", "missing", "locked", "unmounted")
+DATA_WAYS = ("plain", "file", "tang", "tang-file")
+
+
+def data_disks_of(text):
+    """A machine's data disks as it reported them ("PLACE STATE WAY|…"): [{at, state, way}], at most 20; what is not
+    a place and two words this knows is left out (nothing of a report is trusted)."""
+    out = []
+    for part in str(text or "").split("|")[:20]:
+        words = part.split()
+        if len(words) == 3 and re.fullmatch(r"/[A-Za-z0-9._/-]{1,200}", words[0]) and words[1] in DATA_STATES and words[2] in DATA_WAYS:
+            out.append({"at": words[0], "state": words[1], "way": words[2]})
+    return out
+
+
+def by_id(pairs):
+    """{/dev/NAME: its by-id name} from (name, device) pairs of /dev/disk/by-id: for each whole disk the shortest
+    name, as lsblk's ID-LINK picks it (of two as short, the first in the alphabet). No partition's name."""
+    out = {}
+    for name, dev in pairs:
+        if name and dev.startswith("/dev/") and "-part" not in name and (
+                dev not in out or (len(name), name) < (len(out[dev]), out[dev])):
+            out[dev] = name
+    return out
+
+
+def disks_of(text, bypath=None, signs=None, byid=None):
+    """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model,
+    serial, wwn, tran, usb, is, mounts, parts, holds, mark}. `is`: system (it carries what the machine runs on), data (a
+    filesystem of it is mounted elsewhere: a data disk), empty (no partition, no filesystem, no partition table:
+    nothing with a UUID; and, where the disk itself was read, `signs`: {path: what datadisk.LOOK_SH said of it}, no
+    signature and nothing in what is read of it), has-data (anything else that is not mounted), unreadable (it gives
+    read errors, or was not read where the others were: never offered), or usb (a stick: not offered). `id`:
+    /dev/disk/by-id/… or /dev/disk/by-path/…, the name that stays; "" when it has none. `holds`: its partitions and
+    filesystems, [{name, type, fstype, label, size, uuid}]; `table`: it has a partition table; `mark`: the mark of what
+    is on it (datadisk.mark_of). Not loop, zram, CD drives or device-mapper devices themselves."""
+    from . import datadisk
     try:
         devs = json.loads(text).get("blockdevices") or []
     except (ValueError, AttributeError):
@@ -460,23 +539,34 @@ def disks_of(text, bypath=None):
         all_ = list(walk(d))
         mounts = [m for x in all_ for m in (x.get("mountpoints") or []) if m]
         fs = [x.get("fstype") for x in all_ if x.get("fstype")]
+        ids = [v for x in all_ for v in (x.get("uuid"), x.get("ptuuid")) if v]
+        path = str(d.get("path") or "/dev/" + str(d.get("name") or ""))
         usb = d.get("tran") == "usb" or bool(d.get("rm"))
+        look = datadisk.look_of((signs or {}).get(path))
         if any(m in SYSTEM_MOUNTS or m.startswith("/sysroot") for m in mounts):
             is_ = "system"
         elif usb:
             is_ = "usb"
         elif mounts:
             is_ = "data"
-        elif len(all_) == 1 and not fs:
-            is_ = "empty"
+        elif signs is not None and look is None:
+            is_ = "unreadable"      # (it gives read errors, and then shows nothing, as an empty one does)
+        elif len(all_) == 1 and not fs and not ids and look in (None, (0, "")):
+            is_ = "empty"           # (as the role tells an empty disk; look None: the report does not read the disk)
         else:
             is_ = "has-data"
-        path = str(d.get("path") or "/dev/" + str(d.get("name") or ""))
-        ident = ("/dev/disk/by-id/" + d["id-link"]) if d.get("id-link") else (
+        ident = ("/dev/disk/by-id/" + byid[path]) if path in (byid or {}) else (
             "/dev/disk/by-path/" + (bypath or {})[path]) if path in (bypath or {}) else ""
         out.append({"name": d.get("name") or "", "path": path, "id": ident, "size": int(d.get("size") or 0),
                     "model": str(d.get("model") or "").strip(), "tran": d.get("tran") or "", "usb": usb, "is": is_,
-                    "mounts": [m for m in mounts if m != "[SWAP]"][:6]})
+                    "serial": str(d.get("serial") or "").strip(), "wwn": str(d.get("wwn") or "").strip(),
+                    "mounts": [m for m in mounts if m != "[SWAP]"][:6],
+                    "parts": len([x for x in all_ if x.get("type") == "part"]),     # (all of them: `holds` is cut at 32)
+                    "holds": [{"name": str(x.get("name") or ""), "type": str(x.get("type") or ""),
+                               "fstype": str(x.get("fstype") or ""), "label": str(x.get("label") or ""),
+                               "size": int(x.get("size") or 0), "uuid": str(x.get("uuid") or "")}
+                              for x in all_ if x is not d or x.get("fstype")][:32],
+                    "table": bool(d.get("ptuuid")), "mark": datadisk.mark_of(ids, look)})
     return out
 
 
@@ -582,10 +672,11 @@ def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
     kept, stood, acted, restarts, out_extra, tests, firmware_found = [], {}, [], {}, {}, [], []
-    half, own_data, took, gate = set(), [], [], []       # the parts another machine keeps ready, and those kept ready here
+    half, files, own_data, took, gate = set(), {}, [], [], []       # the parts another machine keeps ready, and those kept ready here
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     bypath = {}                     # /dev/NAME -> its by-path name
+    byid_pairs = []                 # (a by-id name, its device): by_id picks one for each disk
     boot_lines, tang_opened = [], []        # the logins to its boot system; when its Tang servers opened a disk (bootopen.py)
     near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
     masters_away = []               # the master in use it does not reach: [{address, at}] (named by cli.name_masters_away)
@@ -610,6 +701,9 @@ def parse(data, local_now=None):
         elif key == "service":
             name, _, state = value.partition(" ")
             units.append((name, state.strip() or "unknown"))
+        elif key == "byid":
+            name, _, dev = value.partition(" ")
+            byid_pairs.append((name, dev))
         elif key == "bypath":
             name, _, dev = value.partition(" ")
             if name and dev.startswith("/dev/") and dev not in bypath and "-part" not in name:
@@ -695,6 +789,10 @@ def parse(data, local_now=None):
                 stood[p[0]] = (int(p[1]), int(p[2]))
         elif key == "standby_half":             # (before the part's own line) its database was cut off while it was written
             half.add(value.strip())
+        elif key == "standby_files":            # (before the part's own line) PART WHEN [database]: a copy of its files was cut off
+            p = value.split()
+            if len(p) in (2, 3) and p[1].isdigit():
+                files[p[0]] = (int(p[1]), len(p) == 3)
         elif key == "standby_kept":             # PART WHEN PATH: what it held itself before it kept the part ready
             p = value.split(" ", 2)
             if len(p) == 3 and p[1].isdigit() and p[2].startswith("/") and len(own_data) < 20:
@@ -711,7 +809,8 @@ def parse(data, local_now=None):
             p = value.split(" ", 2)
             if len(p) >= 2 and p[1].lstrip("-").isdigit():
                 kept.append({"part": p[0], "age": int(p[1]) if int(p[1]) >= 0 else None, "said": (p[2] if len(p) > 2 else "").strip(),
-                             "pause": stood.get(p[0], (0, 0))[0], "every": stood.get(p[0], (0, 0))[1], **({"half": True} if p[0] in half else {})})
+                             "pause": stood.get(p[0], (0, 0))[0], "every": stood.get(p[0], (0, 0))[1], **({"half": True} if p[0] in half else {}),
+                             **({"files": files[p[0]][0], "newer": files[p[0]][1]} if p[0] in files else {})})
         else:
             raw[key] = value.strip()
     services = []
@@ -807,12 +906,16 @@ def parse(data, local_now=None):
         if raw.get("backup_offsite", "").isdigit():
             last = int(raw["backup_offsite"])
             out["backup_store"]["offsite"] = {"last": last, "age": remote_now - last if last and remote_now else None}
+            run = offsite_run(raw.get("backup_offsite_state", ""))
+            if run:
+                out["backup_store"]["offsite"]["run"] = run
     if onion:
         out["onion"] = onion
     if certificates:
         out["certificates"] = [dict(c, left=c["expires"] - remote_now) for c in certificates if c["expires"] and remote_now]
     if kept:            # (copied: when its copying began, by the clock here, as every other time it is compared with)
-        out["standby"] = [dict(k, copied=here_now - k["age"]) if remote_now and k["age"] is not None else k for k in kept]
+        out["standby"] = [dict(k, **({"copied": here_now - k["age"]} if remote_now and k["age"] is not None else {}),
+                               **({"files": here_now - (remote_now - k["files"])} if remote_now and k.get("files") else {})) for k in kept]
     if gate:
         out["gate"] = gate
     if took:
@@ -838,6 +941,8 @@ def parse(data, local_now=None):
         out["firmware"] = firmware_found
         # what restarts it after an install: its window (and only while its rings answer), its key, or nothing
         out["firmware_restart"] = raw.get("firmware_restart", "")[:20]
+    if raw.get("ipv6_beside") == "yes":     # a site's gateway: the site's router advertises IPv6
+        out["ipv6_beside"] = True
     if _int(raw.get("plaindata")):
         out["plain_data_disks"] = _int(raw["plaindata"])
     if raw.get("luks"):
@@ -853,8 +958,10 @@ def parse(data, local_now=None):
     out.update(selfunlock.said(raw, remote_now, int(local_now if local_now is not None else time.time())))
     if "luks_tang" in raw:              # the Tang servers it is bound to, as its boot system asks them (Control.bind_tick)
         out["tang_urls"] = raw["luks_tang"].split()[:20]
+    if raw.get("datadisks"):            # its data disks as it has them now: [{at, state, way}]
+        out["data_disks"] = data_disks_of(raw["datadisks"])
     if raw.get("blockdevs"):            # (not "disks": that is its filesystems and how full they are)
-        out["drives"] = disks_of(raw["blockdevs"], bypath)
+        out["drives"] = disks_of(raw["blockdevs"], bypath, None, by_id(byid_pairs))
     if raw.get("engine_rings"):         # ok, bound AT, or waits WHY: its agent and the Tang servers its pieces name
         out["rings_bind"] = raw["engine_rings"].strip()[:300]
     if raw.get("swap"):                 # ok, or "plain WHERE": memory can land on a disk in the clear there
@@ -901,6 +1008,7 @@ HINTS = {
     "restart-held": "It reboots in its next maintenance window, or sooner with Reboot once the firmware update is written.",
     "restart-held-backup": "Its next maintenance window reboots it without waiting for the backup jobs; Reboot does it now.",
     "restart-held-master": "One of two masters stays up. It reboots in its next window, also without the other one once that is away for two days.",
+    "restart-held-standby": "Each window waits for an answer of its warm standby's machine or the control node. Reboot does it now; its apps then wait for that word.",
     "os-held": "Apps that ran before the update did not run in the new OS image: its runbook went back by itself (its Log says which). "
                "It takes OS updates again on that day.",
     "self-unlock-stuck": "It tries again every minute. Off removes the key slot; the machine's log says why it stays.",
@@ -917,6 +1025,10 @@ HINTS = {
     "kernel-stuck": "Reboot it. If it does not come back, switch it off and on. Its kernel log (dmesg) names the fault.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
     "backup-store-full": "Prune removes old backups; or give the backup server more space.",
+    "offsite-full": "More space at the offsite host, or a larger Offsite space: the next night goes on.",
+    "offsite-nearly-full": "More space at the offsite host, or a larger Offsite space, before the copy stops.",
+    "offsite-behind": "A later Copy until or a higher Bandwidth limit, so that a night brings it all there.",
+    "offsite-network": "It is tried again at the next copy. Its log says why it did not get there.",
     "memory": "Fewer apps on it, or more memory.",
     "clock": "Apply the machine: its time service is set up again.",
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
@@ -938,6 +1050,7 @@ HINTS = {
     "swap-plain": "Put its swap on the encrypted disk, use zram, or turn swap off; or mute this warning.",
     "erased": "Its disks have no LUKS keys any more. It is still in the network: Remove takes it out.",
     "erase-sent": "It was told to erase its disks, and did not confirm it.",
+    "erase-part": "Its disks are erased. Its server snapshots at the provider can still hold them as they were.",
     "rings-bind": "Apply it: the control node binds its disk with its LUKS password. Until then it opens with the Tang "
                   "servers it is bound to now.",
 }
@@ -959,6 +1072,7 @@ SECUREBOOT_OFFERED = ("fwupd, the firmware updater, offers the certificate: its 
 # entry with `do` only is the shared places' alone
 _BACK_UP = {"label": "Back up now", "do": "backup-now:{host}"}
 _ITS_BACKUPS = {"label": "Its backups", "do": "/hosts/{host}?tab=backups"}
+_OFFSITE_SET = {"label": "Offsite copy", "do": "/hosts/{host}?tab=settings&section=mod:backup-server"}
 _CONTAINERS = {"label": "Containers", "do": "/hosts/{host}?tab=services#containers"}
 ACTIONS = {
     # an app kept down on half of its data ({target}: the app): from its backup again, or on what is there (backlog 251)
@@ -997,6 +1111,7 @@ ACTIONS = {
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-master": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
+    "restart-held-standby": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "reboot-waits": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "image-failed": [{"label": "Update…", "do": "machine:update:{host}"}],     # (image-waits too, where Update can: renew.told)
     "kernel-stuck": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
@@ -1007,6 +1122,7 @@ ACTIONS = {
     "elsewhere": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
     "erased": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "erase-sent": [{"label": "Remove…", "do": "machine:remove:{host}"}],
+    "erase-part": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],
@@ -1016,6 +1132,7 @@ ACTIONS = {
     "certificate": [{"label": "Apply", "run": "apply"}],
     "backups-held": [_ITS_BACKUPS, _BACKUPS], "backup-none": [_BACK_UP, _BACKUPS], "backup-old": [_BACK_UP, _BACKUPS],
     "backup-store-full": [{"label": "Prune now…", "do": "prune:{host}"}, _BACKUPS], "copy-old": [_BACK_UP],
+    "offsite-full": [_OFFSITE_SET], "offsite-nearly-full": [_OFFSITE_SET], "offsite-behind": [_OFFSITE_SET], "offsite-network": [_OFFSITE_SET],
     "restore-test": [_BREAKS, _BACKUPS],
 }
 
@@ -1071,12 +1188,17 @@ WORDS = {
     "kernel-stuck": ("Kernel stuck", ""),
     "disk-full": ("Disk almost full", ""),
     "backup-store-full": ("Backup space low", ""),
+    "offsite-full": ("Offsite host full", ""),
+    "offsite-nearly-full": ("Offsite host almost full", ""),
+    "offsite-behind": ("Offsite copy behind", ""),
+    "offsite-network": ("Network backup not offsite", ""),
     "memory": ("Memory low", ""),
     "clock": ("Clock not synchronised", "Its time service gets no answer"),
     "clock-back": ("Clock set back", ""),
     "restart-held": ("Reboot postponed", "It waits for the next maintenance window"),
     "restart-held-backup": ("Reboot postponed", ""),
     "restart-held-master": ("Reboot postponed", ""),
+    "restart-held-standby": ("Reboot postponed", "Warm standby and control node silent"),
     "os-held": ("OS update failed", ""),
     "self-unlock-stuck": ("Self-unlock still on", "Its TPM still unlocks the disk"),
     "reboot-waits": ("Reboot overdue", ""),
@@ -1100,8 +1222,13 @@ WORDS = {
     "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
     "erased": ("Erased", "Remove it to finish"),        # (wipe.shown: an erase that was cut off)
     "erase-sent": ("Erase not confirmed", "Erase it again"),
+    "erase-part": ("Erase not finished", "Erase it again"),
     "rebuilt": ("Being installed", ""),             # (lifecycle.story's own words)
 }
+
+
+IPV6_BESIDE = ("Devices without the VPN send IPv6 by the site's router, not through the gateway: switch off IPv6 router "
+               "advertisement on that router.")
 
 
 def update_waits(f):
@@ -1109,6 +1236,28 @@ def update_waits(f):
     than the one the machine starts from (in RAM). 0: none waits."""
     image = f.get("image") or {}
     return max(f.get("reboot_age") or 0 if f.get("reboot") else 0, image.get("waits") or 0 if image.get("newer") else 0)
+
+
+def _left_out(who):
+    """(how many windows in a row, [(app, its standby's machine)], the check's exit status where it failed, else "") of a
+    restart-held "standby N BEGIN APP:STANDBY..." or "standby N BEGIN failed STATUS" line (targets.WINDOW_RESTART)."""
+    words = str(who).split()
+    n = int(words[1]) if len(words) > 1 and words[1].isdigit() else 1
+    if len(words) > 3 and words[3] == "failed":
+        return n, [], words[4] if len(words) > 4 else "?"
+    return n, [tuple(w.split(":", 1)) for w in words[3:] if ":" in w], ""
+
+
+def _and_words(items):
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1] if items else ""
+
+
+def _for(seconds):
+    """How long, in the largest whole unit: "3 days", "5 hours", ""."""
+    if not isinstance(seconds, (int, float)) or seconds < 60:
+        return ""
+    s = int(seconds)
+    return util.count(s // 86400, "day") if s >= 172800 else util.count(s // 3600, "hour") if s >= 5400 else util.count(s // 60, "minute")
 
 
 def problem(level, text, key, line=None, who="", title=None, **more):
@@ -1191,7 +1340,13 @@ def assess(f, quiet=(), now=None):
             problems.append(bad("the VPN client %s does not forward: the machines and devices behind it have no internet" % t["container"], "tunnel",
                                 "No internet for what is behind it", title="VPN not forwarding"))
     for x in f.get("masters_away") or []:
-        if x.get("name"):           # (named: it answers elsewhere, and has not here for a while; cli.name_masters_away)
+        if x.get("lan"):            # (its VPN server is a LAN address this machine's site does not reach: the cause, no time)
+            problems.append(warn("%s is reached through %s only: its address %s is a LAN address this machine's site cannot reach. "
+                                 "With %s off, this machine is cut off from the VPN" % (x["name"], x["other"], x["lan"], x["other"]),
+                                 "master-away", "%s is a LAN address" % x["lan"], who=x["name"],
+                                 title="Only through %s" % x["other"],
+                                 hint="Give %s an address the Internet reaches, with UDP %d forwarded to it." % (x["name"], x["port"])))
+        elif x.get("name"):         # (named: it answers elsewhere, and has not here for a while; cli.name_masters_away)
             problems.append(warn("no answer from the master %s since %s: its VPN goes through %s" % (
                                      x["name"], util.at(x["at"], "%d %b %H:%M"), x["other"]),
                                  "master-away", "The VPN goes through %s" % x["other"], who=x["name"]))
@@ -1285,6 +1440,21 @@ def assess(f, quiet=(), now=None):
             problems.append((bad if days < 7 else warn)(
                 "the backups fill %s in about %s at last week's rate" % (st["mount"], lasts(days)), "backup-store-full",
                 "Full in about %s" % lasts(days)))
+    run = ((st or {}).get("offsite") or {}).get("run") or {}
+    if run.get("result") == "full":         # a person has to act: more room there, or less here
+        problems.append(bad("its offsite host is full: the offsite copy stopped, and what is new is not there", "offsite-full",
+                            "Offsite host full: copy stopped"))
+    elif run.get("used") and run.get("size") and run["used"] >= OFFSITE_FULL * run["size"]:
+        problems.append(warn("its offsite host is %d%% full: the offsite copy stops before it is full" % (100 * run["used"] // run["size"]),
+                             "offsite-nearly-full", "Offsite host %d %% full" % (100 * run["used"] // run["size"])))
+    if run.get("network") == "missing":     # the offsite host alone does not bring the network back then
+        problems.append(warn("the newest network backup is not at its offsite host: the offsite host alone does not bring the network back",
+                             "offsite-network", "Network backup not there"))
+    since = run.get("complete") or run.get("begun")
+    late = int(now if now is not None else time.time()) - since if since and run.get("result") != "full" else 0
+    if late > OFFSITE_BEHIND:               # every night "rest next night": what is new never gets there
+        problems.append(warn("its offsite copy was not complete for %d days: what is new is not at the offsite host" % (late // 86400),
+                             "offsite-behind", "Not complete for %d days" % (late // 86400)))
     m = f.get("memory") or {}
     if m.get("total") and m["available"] / m["total"] < .05:
         problems.append(warn("only %d MiB of memory free" % (m["available"] / 1024), "memory", "%d MiB free" % (m["available"] / 1024)))
@@ -1319,6 +1489,28 @@ def assess(f, quiet=(), now=None):
         why = held["who"][len("master: "):]
         problems.append(warn("its reboot in the maintenance window was held back: %s, and it carries the network alone" % why,
                              "restart-held-master", why[:1].upper() + why[1:] if why.split(" ")[0] in ("the", "not", "its") else why))
+    elif held and f.get("reboot") and str(held.get("who") or "").startswith("standby "):
+        # an app with a warm standby: neither its standby's machine nor the control node answered, or the check failed
+        # (targets.WINDOW_RESTART). Said after the window, gone with the next boot or an answer; from the second window in a
+        # row with how long since the first window was left out, also where the check failed (nobody stays without updates
+        # unseen)
+        n, apps, failed = _left_out(held["who"])
+        by = {}
+        for a, s in apps:
+            by.setdefault(s, []).append(a)
+        who = _and_words(["%s, the warm standby of %s," % (s, _and_words(a)) for s, a in by.items()]) or "its warm standby"
+        if failed:
+            text = "its reboot in the maintenance window was left out: the check whether its warm standby or the control node " \
+                   "answers failed (kiwi-standby heard: exit %s)" % failed
+            line = "Warm standby check failed"
+        else:
+            text = "its reboot in the maintenance window was left out: neither %s nor the control node answered" % who
+            line = None
+        if n >= 2:
+            since = _for(held.get("age"))
+            text += " (%d windows in a row%s)" % (n, ", for " + since if since else "")
+            line = "%s%d windows left out%s" % ("Check failed: " if failed else "", n, ", for " + since if since else "")
+        problems.append(warn(text, "restart-held-standby", line))
     elif held and f.get("reboot"):      # never silent: who held its window's restart back, while the update still waits
         problems.append(warn("its reboot in the maintenance window was held back until the window's end by %s: the update "
                              "waits for the next window" % (held.get("who") or "a lock"), "restart-held"))
@@ -1355,6 +1547,9 @@ def assess(f, quiet=(), now=None):
     if f.get("vip"):
         notes.append(Note("%s the virtual IP %s" % ("holds" if f["vip"]["holds"] else "waits for", f["vip"]["address"]),
                           "Virtual IP", "%s %s" % ("Holds" if f["vip"]["holds"] else "Waits for", f["vip"]["address"])))
+    if f.get("ipv6_beside"):        # (a note: the site's router is a person's to set, and some have no switch for it)
+        notes.append(Note("IPv6 bypasses the VPN at its site: the site's router advertises IPv6, and devices without the VPN use it",
+                          "IPv6 bypasses VPN", "The site's router advertises IPv6", IPV6_BESIDE))
     if f.get("near"):               # the machines at its site: reached directly, or through a master while the LAN does not carry it
         direct = sorted(n for n, way in f["near"].items() if way == "direct")
         through = sorted(n for n, way in f["near"].items() if way != "direct")
@@ -1423,7 +1618,7 @@ def assess(f, quiet=(), now=None):
             problems.append(warn("the certificate of %s expires in %s: it should have been renewed" % (c["name"], util.count(days, "day")), "certificate",
                                  name_line(c["name"], ", in %s" % util.count(days, "day"))))
     for k in f.get("standby") or []:
-        # (partstandby.PULL: fifty times the pause, an hour at most)
+        # (partstandby.PULL: fifty times the pause or five times what the copy took, an hour at most)
         every, still = min(3600, k.get("every", 0)), k.get("pause", 0) // 1000
         if every > 60:
             still = "%s stands still for %s each time" % (k["part"], lasts_s(still) if still else "less than a second")
@@ -1434,7 +1629,8 @@ def assess(f, quiet=(), now=None):
         if k["age"] is None:
             problems.append(warn("no replica yet of %s, its warm standby%s" % (k["part"], ": " + k["said"] if k["said"] else ""), "standby-old",
                                  "Warm standby of %s" % k["part"], title="No replica yet"))
-        elif k["age"] > max(STANDBY_LATE, every + every // 5 + 300):       # (a fifth: what a copy itself takes, at most)
+        elif k["age"] > max(STANDBY_LATE, every + max(900, every * 2 // 5)):
+            # (its age counts from the start of a copy, which takes minutes for a big one, up to a fifth of the time between two)
             problems.append(warn("its replica of %s (warm standby) is %s old%s" % (
                 k["part"], lasts_s(k["age"]), ": " + k["said"] if k["said"] else ""), "standby-old",
                 "%s, fetched %s ago" % (k["part"], lasts_s(k["age"]))))

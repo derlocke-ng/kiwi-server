@@ -1,7 +1,9 @@
 """A standby for a part (lib/kiwiserver/partstandby.py): what the sender lets a key do, what the
 fetcher does, what an apply installs. The scripts run here, with stand-ins for rsync and podman."""
+import contextlib
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,6 +29,197 @@ BULK[paste]="privatebin_data:/volume/privatebin_data"
 
 def bundle(text=BACKUP_SH):
     return types.SimpleNamespace(files={"kiwi/backup.sh": (text, 0o755)})
+
+
+def sender(conf):
+    """The sender script with its settings, its note and its list of folders that could not be cloned in the test's own folder."""
+    return ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf).replace("/run/kiwi-standby-read.", conf + ".read.") \
+        .replace("/run/kiwi-standby-clones-not", conf + ".cannot")
+
+
+class TestPause(unittest.TestCase):
+    """The app is let go on every way out of the read (25 Dec 2026: the standby lost its power in the middle of one, and the app
+    stood still for more than a quarter of an hour)."""
+    ASK = "rsync --server --sender -logDtpre.iLsfxCIvu --timeout=120 --numeric-ids . /srv/db/"
+    PODMAN = """#!/bin/bash
+f=%(tmp)s/is.$2
+case $1 in
+pause) [ "$(cat "$f")" = running ] || exit 1; echo paused > "$f"; date +%%s%%N >> "$f.log" ;;
+unpause) [ "$(cat "$f")" = paused ] || exit 1; echo running > "$f"; date +%%s%%N >> "$f.log" ;;
+inspect) cat "%(tmp)s/is.${@: -1}" ;;
+esac
+"""
+    # how the read goes: `hangs`, its other side gone: it writes the few bytes for the connection alone; `waits`: the other side is slow
+    # and alive, nothing but its signs of life comes in; `moves`: some of the data every moment
+    RSYNC = """#!%(python)s
+import os, sys, time
+open("%(tmp)s/reads.new", "w").write(str(os.getpid())); os.rename("%(tmp)s/reads.new", "%(tmp)s/reads")
+how, end = os.environ["HOW"], time.time() + float(os.environ.get("FOR") or 40)
+if how == "fails":
+    sys.exit(12)
+while time.time() < end:
+    if how == "waits":
+        os.read(0, 4)
+    else:
+        os.write(1, b"1234" if how == "hangs" else bytes(4096))
+        time.sleep(0.1)
+open("%(tmp)s/done", "w").close()
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.tmp])
+        conf = os.path.join(self.tmp, "send.conf")
+        with open(conf, "w") as fh:
+            fh.write("runtime podman\n/srv/db frozen kn-db kn-web\n")
+        os.makedirs(os.path.join(self.tmp, "bin"))
+        for n, text in (("podman", self.PODMAN), ("rsync", self.RSYNC), ("logger", '#!/bin/bash\necho "$*" >> %(tmp)s/logged\n')):
+            p = os.path.join(self.tmp, "bin", n)
+            with open(p, "w") as fh:
+                fh.write(text % {"tmp": self.tmp, "python": sys.executable})
+            os.chmod(p, 0o755)
+        self.script = sender(conf).replace("still=120", "still=2")
+        for x in ("kn-db", "kn-web"):
+            self.put(x, "running")
+
+    def put(self, name, state):
+        with open(os.path.join(self.tmp, "is." + name), "w") as fh:
+            fh.write(state + "\n")
+
+    def states(self):
+        return [open(os.path.join(self.tmp, "is." + x)).read().strip() for x in ("kn-db", "kn-web")]
+
+    def read(self, how, script=None, **env):
+        """A read that goes like `how`, under way: every container of the app paused."""
+        p = subprocess.Popen(["bash", "-c", script or self.script], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                             env=dict({"PATH": self.tmp + "/bin:/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": self.ASK, "HOW": how}, **env))
+        self.addCleanup(p.stdin.close)
+        self.addCleanup(p.stderr.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def until(self, what, seconds, why):
+        end = time.time() + seconds
+        while not what():
+            self.assertLess(time.time(), end, why)
+            time.sleep(0.02)
+
+    def stood(self):
+        """Seconds that the app stood still."""
+        a, b = [int(x) for x in open(os.path.join(self.tmp, "is.kn-db.log")).read().split()][:2]       # (let go twice, at the end: once is enough)
+        return (b - a) / 1e9
+
+    def logged(self, line):
+        """The guard says it once it has let the app go, a moment after the sender has ended."""
+        p = os.path.join(self.tmp, "logged")
+        self.until(lambda: os.path.exists(p) and "\n" in open(p).read(), 6, "nothing in the journal")
+        self.assertIn(line, open(p).read())
+
+    def nothing_is_left(self):
+        self.until(lambda: not [x for x in os.listdir(self.tmp) if ".read." in x], 6, "the note of the read is still there")
+        self.assertEqual(self.states(), ["running", "running"])
+
+    def test_the_other_side_is_gone(self):
+        p = self.read("hangs")
+        _out, err = p.communicate(timeout=20)
+        self.assertEqual((p.returncode, self.states()), (1, ["running", "running"]))
+        self.assertLess(self.stood(), 7)
+        self.assertIn("the copy was ended, the app goes on: nothing moved for 2 seconds", err)
+        self.logged("the copy of kn-db kn-web for the warm standby was ended, the app goes on: nothing moved for 2 seconds")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "done")))
+        self.nothing_is_left()
+
+    def test_a_long_read_that_moves_comes_to_its_end(self):
+        p = self.read("moves", FOR="5")
+        _out, err = p.communicate(timeout=30)
+        self.assertEqual((p.returncode, err), (0, ""))
+        self.assertGreater(self.stood(), 4.5)
+        self.nothing_is_left()
+
+    def test_a_slow_standby_is_waited_for(self):
+        """It builds a file of a gigabyte on its own disk, and nothing comes from it but its signs of life."""
+        p = self.read("waits", FOR="6")
+        while p.poll() is None:
+            with contextlib.suppress(BrokenPipeError):
+                p.stdin.write("1234")
+                p.stdin.flush()
+            time.sleep(0.5)
+        self.assertEqual((p.returncode, p.stderr.read()), (0, ""))
+        self.assertGreater(self.stood(), 5.5)
+        self.nothing_is_left()
+
+    def test_there_is_a_limit_however_it_moves(self):
+        script = self.script.replace("$(( 120 + size / 2048 ))", "3")
+        self.assertNotEqual(script, self.script)
+        p = self.read("moves", script)
+        p.communicate(timeout=20)
+        self.assertEqual((p.returncode, self.states()), (1, ["running", "running"]))
+        self.assertLess(self.stood(), 8)
+        self.logged("the copy of kn-db kn-web for the warm standby was ended, the app goes on: it took longer than 3 seconds")
+        self.nothing_is_left()
+
+    def test_the_limit_leaves_room_for_a_big_database(self):
+        """5.9 GB took 59 seconds at 400 Mbit/s: it has most of an hour."""
+        line = next(x for x in ps.SEND.splitlines() if "size=$(timeout 60 du" in x)
+        for kb, limit in (("6186598", 3140), ("1024", 120), ("x", 3704)):
+            r = subprocess.run(["bash", "-c", "du() { echo '%s\t/srv/db'; }; timeout() { shift; \"$@\"; }; path=/srv/db\n%s\necho $(( 120 + size / 2048 ))" % (kb, line)],
+                               capture_output=True, text=True)
+            self.assertEqual(int(r.stdout), limit)
+
+    def ended_by(self, sig):
+        """The read ends with the sender: what came after that would be of no one moment."""
+        p = self.read("moves")
+        self.until(lambda: os.path.exists(os.path.join(self.tmp, "reads")), 10, "it did not begin")
+        self.assertEqual(self.states(), ["paused", "paused"])
+        pid = int(open(os.path.join(self.tmp, "reads")).read())
+        time.sleep(0.2)
+        p.send_signal(sig)
+        self.until(lambda: self.states() == ["running", "running"], 6, "the app still stands still")
+        self.until(lambda: not self.runs(pid), 6, "the read goes on")
+        p.wait(10)
+        self.nothing_is_left()
+
+    # (each by itself: what one leaves behind is not the next one's)
+    def test_sigkill_ends_the_sender(self):
+        self.ended_by(signal.SIGKILL)
+
+    def test_sigterm_ends_the_sender(self):
+        self.ended_by(signal.SIGTERM)
+
+    def test_sighup_ends_the_sender(self):
+        self.ended_by(signal.SIGHUP)
+
+    def test_sigint_ends_the_sender(self):
+        self.ended_by(signal.SIGINT)
+
+    def test_sshd_asks_whether_the_standby_is_there(self):
+        """For root alone, in less than rsync's own keepalives, which kept it from asking. What follows in other files is for everybody."""
+        self.assertEqual(ps.SSHD_CONF.splitlines()[-4:], ["Match User root", "    ClientAliveInterval 15", "    ClientAliveCountMax 3", "Match all"])
+        text = ps.INSTALL_SEND % {"dir": self.tmp, "conf": "", "send": self.tmp + "/send", "script": "", "mark": ps.MARK, "sshd": self.tmp + "/sshd.conf",
+                                  "sshd_conf": ps.SSHD_CONF, "gate_set": ""}
+        line = next(x for x in text.splitlines() if x.strip().startswith("printf") and "sshd.conf" not in x)
+        rest = text[text.index(line):text.index("sshd.conf")] + "sshd.conf"
+        subprocess.run(["bash", "-c", rest], check=True)
+        self.assertEqual(open(self.tmp + "/sshd.conf").read(), ps.SSHD_CONF)
+
+    @staticmethod
+    def runs(pid):
+        try:
+            return open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+
+    def test_a_read_that_fails_and_one_beside_the_backup(self):
+        p = self.read("fails")
+        p.communicate(timeout=20)
+        self.assertEqual(p.returncode, 12)
+        self.nothing_is_left()
+        self.put("kn-web", "paused")            # (the backup's pause: not this script's to end)
+        p = self.read("moves", FOR="0.3")
+        _out, err = p.communicate(timeout=20)
+        self.assertEqual((p.returncode, self.states()), (1, ["running", "paused"]))
+        self.assertIn("kn-web could not be paused now", err)
 
 
 class TestStandby(unittest.TestCase):
@@ -64,7 +257,7 @@ class TestStandby(unittest.TestCase):
         with open(os.path.join(bindir, "logger"), "w") as fh:        # (what it refuses goes to the journal)
             fh.write("#!/bin/bash\nexit 0\n")
         os.chmod(os.path.join(bindir, "logger"), 0o755)
-        script = ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf)
+        script = sender(conf)
 
         def run(cmd):
             if os.path.exists(log):
@@ -97,7 +290,8 @@ class TestStandby(unittest.TestCase):
             self.assertIn("kiwi-standby:", err)
 
     def sender(self, cp, state="paused"):
-        """(run, the folder kept ready): SEND over a real folder, with a made-up podman and rsync; `cp`: what it does."""
+        """(run, the folder kept ready): SEND over a real folder, with a made-up podman and rsync; `cp`: what it does; the file system
+        that stat names: $FS, xfs if not set."""
         db, log = os.path.join(self.tmp, "db"), os.path.join(self.tmp, "log")
         os.makedirs(db)
         with open(os.path.join(db, "one"), "w") as fh:
@@ -106,11 +300,12 @@ class TestStandby(unittest.TestCase):
             fh.write("runtime podman\n%s frozen kn-db\n/srv/files bulk\n" % db)
         os.makedirs(os.path.join(self.tmp, "bin"))
         for n, text in {"podman": '[ "$1" != inspect ] || { echo %s; exit 0; }\necho "podman $*" >> %s' % (state, log), "logger": "exit 0", "cp": cp,
-                        "rsync": 'echo "rsync ${@: -1} $(cat "${@: -1}/one")" >> %s; exit ${RC:-0}' % log}.items():
+                        "rsync": 'echo "rsync ${@: -1} $(cat "${@: -1}/one")" >> %s; exit ${RC:-0}' % log,
+                        "stat": '[[ $1 != -f ]] || { echo "${FS:-xfs}"; exit 0; }; exec /usr/bin/stat "$@"'}.items():
             with open(os.path.join(self.tmp, "bin", n), "w") as fh:
                 fh.write("#!/bin/bash\n" + text + "\n")
             os.chmod(os.path.join(self.tmp, "bin", n), 0o755)
-        script = ps.SEND.replace("/etc/kiwi-server/standby/send.conf", self.tmp + "/send.conf")
+        script = sender(self.tmp + "/send.conf")
 
         def run(cmd="rsync --server --sender -logDtpre.iLsfxCIvu --timeout=30 --numeric-ids . %s/" % db, **env):
             if os.path.exists(log):
@@ -137,6 +332,9 @@ class TestStandby(unittest.TestCase):
         self.assertFalse(os.path.exists(db + ".kiwi-read"))
         # asked for: does its disk do it? Of a folder kept ready only, and one with a database
         self.assertEqual([run("clones %s/" % x)[0] for x in (db, "/srv/files", "/etc", db + "/.." + db)], [0, 1, 1, 1])
+        # XFS and btrfs alone, also where another file system could clone the trial's file
+        self.assertEqual([run("clones %s/" % db, FS=x)[0] for x in ("btrfs", "ext2/ext3", "zfs", "bcachefs", "tmpfs")], [0, 1, 1, 1, 1])
+        self.assertEqual(run(FS="zfs")[1], ["podman pause kn-db", "rsync %s/ 1" % db, "podman unpause kn-db"])
 
     def test_a_disk_that_cannot_clone_is_read_while_the_app_is_paused(self):
         run, db = self.sender('[[ "$*" != *--reflink=always* ]] || exit 1; exec /usr/bin/cp "$@"')
@@ -145,10 +343,18 @@ class TestStandby(unittest.TestCase):
         self.assertEqual(os.listdir(self.tmp).count("db.kiwi-read"), 0)
 
     def test_a_clone_that_breaks_off_is_not_read(self):
-        """The trial went well, and the clone of all of it did not: as on a disk that cannot."""
+        """The trial went well, and the clone of all of it did not (a file of the folder that cannot be cloned): this copy is given up,
+        read with the app paused it would stand still for all of it with no first read before. The next ones are read as on a disk that
+        cannot, until a boot."""
         run, db = self.sender('[[ $1 != -a ]] || { mkdir "${@: -1}"; exit 1; }\n' + self.CLONES)
-        self.assertEqual(run()[1], ["podman pause kn-db", "rsync %s/ 1" % db, "podman unpause kn-db"])
+        rc, said, err = run()
+        self.assertEqual((rc, said), (1, ["podman pause kn-db", "podman unpause kn-db"]))
+        self.assertIn("could not be cloned; the next copy reads it with its app paused", err)
         self.assertFalse(os.path.exists(db + ".kiwi-read"))
+        self.assertEqual(run("clones %s/" % db)[0], 1)                         # (the standby reads it twice from now on)
+        self.assertEqual(run()[:2], (0, ["podman pause kn-db", "rsync %s/ 1" % db, "podman unpause kn-db"]))
+        os.remove(self.tmp + "/send.conf.cannot")                               # (/run: after a boot it is tried again)
+        self.assertEqual(run("clones %s/" % db)[0], 0)
 
     def test_a_clone_of_an_app_that_ran_on_is_not_read(self):
         run, db = self.sender(self.CLONES, state="running")
@@ -165,7 +371,7 @@ class TestStandby(unittest.TestCase):
         self.assertEqual(run(CLONES="0", PAUSED="40", SLOW="1.3").returncode, 0)
         said = open(log).read().splitlines()
         self.assertEqual([x.split()[0] for x in said], ["root@quince.home:/srv/db/"])        # one read is enough
-        self.assertIn("--timeout=30", said[0])              # its standby's power goes: the app stands still for half a minute at most
+        self.assertIn("--timeout=120", said[0])             # (a power cut in the middle: partstandby.ALIVE and the sender's guard)
         mark = lambda n: int(open(os.path.join(state, "cloud." + n)).read())                 # noqa: E731
         self.assertEqual((mark("pause"), mark("every")), (40, 6))           # five times what it took
         self.assertLessEqual(mark("ok"), time.time() - 1)                   # the replica is from when it was read, not from the end
@@ -214,6 +420,7 @@ class TestStandby(unittest.TestCase):
         calls = open(os.path.join(self.tmp, "rsync.log")).read()
         self.assertIn("root@quince.home:%s/a/ %s/a/" % (self.tmp, self.tmp), calls)
         self.assertIn("--delete --numeric-ids", calls)
+        self.assertIn("-o ServerAliveInterval=15 -o ServerAliveCountMax=3", calls)              # (a machine that went without a word)
         said = open(os.path.join(self.tmp, "logger.log")).read().splitlines()
         self.assertEqual(len(said), 1)                                                         # the same reason is said once
         self.assertIn("cloud from papaya.home: rsync: connection refused", said[0])
@@ -390,6 +597,28 @@ class TestStandby(unittest.TestCase):
         run()
         self.assertFalse(os.path.exists(log))
 
+    def test_what_a_copy_that_broke_off_left_is_room_for_the_next_one(self):
+        """A copy that broke off left FOLDER.kiwi-next, and its room counted as used: on a tight disk the next copy went in place, with
+        no whole replica while it ran. What is linked to the replica in it frees nothing."""
+        log, db, left = self.tmp + "/log", self.tmp + "/db", self.tmp + "/db.kiwi-next"
+        for x in (db, left):
+            os.makedirs(x)
+        with open(db + "/base", "wb") as fh:
+            fh.write(os.urandom(400 * 1024))
+        os.link(db + "/base", left + "/base")
+        # (1 GB beside it, for the disk's other apps; 100 kB less here)
+        run, _state = self.fetcher("cloud quince.home /srv/db %s frozen\n" % db, 'echo "${@: -1}" >> %s' % log,
+                                   df='echo Avail; echo $(( 1048576 + $(du -sk %s | cut -f1) - 100 ))' % db)
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(open(log).read().splitlines(), ["%s/" % db])                       # linked only: in place
+        os.remove(log)
+        os.makedirs(left)
+        os.link(db + "/base", left + "/base")
+        with open(left + "/new", "wb") as fh:
+            fh.write(os.urandom(300 * 1024))
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(open(log).read().splitlines(), ["%s/" % left] * 2)                 # beside it, and the live read first
+
     def test_a_file_that_went_is_a_fault_in_a_database_only_and_an_absent_machine_paused_nothing(self):
         run, state = self.fetcher("cloud quince.home /srv/files %s/files bulk\ncloud quince.home /srv/db %s/db frozen\n" % (self.tmp, self.tmp),
                                   'case "${@: -2:1}" in */files/) exit ${BULK:-0} ;; */./) exit 0 ;; *) sleep ${SLOW:-0}; exit ${DB:-0} ;; esac')
@@ -419,7 +648,7 @@ class TestStandby(unittest.TestCase):
             os.chmod(os.path.join(bindir, n), 0o755)
 
         def ask(**env):
-            r = subprocess.run(["bash", "-c", ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf)], capture_output=True, text=True, env=dict(
+            r = subprocess.run(["bash", "-c", sender(conf)], capture_output=True, text=True, env=dict(
                 {"PATH": bindir + ":/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": "rsync --server --sender -logDtpre.iLsfxCIvu --numeric-ids . /srv/db/"}, **env))
             return r.returncode, r.stdout.strip()
         self.assertEqual(ask(), (0, "read"))
@@ -439,12 +668,12 @@ class TestStandby(unittest.TestCase):
         conf = os.path.join(self.tmp, "send.conf")
         with open(conf, "w") as fh:
             fh.write("runtime podman\n%s bulk\n" % there)
-        send = ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf)
+        send = sender(conf)
         gone = "[[ $2 != ${GONE:-none}* ]] || { echo \"kiwi-stack: the disk of $GONE (LABEL=data) is not mounted\" >&2; exit 1; }"
         # (the sender for real: what it lets through is a copy with --delete)
         run, state = self.fetcher("cloud quince.home %s %s bulk\n" % (there, here),
                                   'echo asked >> %s; SSH_ORIGINAL_COMMAND="rsync --server --sender -logDtpr . %s/" bash -c %s >&2 || exit 1\n'
-                                  '[[ $1 == --server ]] || rm -f %s/*' % (log, there, shlex.quote(send.replace('"${cmd[@]}"\n', "true\n", 1)), here),
+                                  '[[ $1 == --server ]] || rm -f %s/*' % (log, there, shlex.quote(send.replace('"${cmd[@]}" <&0 &\n', "true &\n", 1)), here),
                                   **{"kiwi-stack": gone, "logger": "echo \"$*\" >> %s.logged" % log})
         for _ in range(2):
             self.assertEqual(run(GONE=there).returncode, 0)

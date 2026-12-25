@@ -19,7 +19,7 @@ import yaml  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import cli, control, controlsync, masking, remote, ui, util, wipe  # noqa: E402
+from kiwiserver import backup, cli, control, controlsync, luks, masking, netcup, remote, ui, util, wipe  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, FakeNetcup, WebBase, _have_web, have, write  # noqa: E402
 
@@ -56,7 +56,13 @@ if me == "cryptsetup":
         if a[-1] in s.get("refuse", []):
             sys.exit(5)
         x["slots"] = s.get("after", [])
+        s["luks"].update(s.get("swap", {}).get(a[-1], {}))
         json.dump(s, open(path, "w"))
+elif me == "lvs":
+    for on, group, name, on_what in s.get("lvs", []):
+        print("  %s|%s|%s|%s" % (on, group, name, on_what))
+elif me == "pvs":
+    print("\n".join("  " + d for d in s.get("pvs", {}).get(a[-1].split("=")[1], [])))
 elif me == "readlink":
     print(real(a[-1]))
 elif me == "lsblk":
@@ -108,14 +114,17 @@ class Machine:
         self.tmp, self.path, self.whose = tmp, os.path.join(tmp, "disks.json"), whose
         self.set(state)
         os.makedirs(os.path.join(tmp, "bin"), exist_ok=True)
-        for name in ("cryptsetup", "lsblk", "findmnt", "blkid", "readlink", "systemd-run", "systemctl"):
+        for name in ("cryptsetup", "lsblk", "findmnt", "blkid", "readlink", "systemd-run", "systemctl", "lvs", "pvs"):
             p = os.path.join(tmp, "bin", name)
             write(p, TOOL.replace("@PY@", sys.executable))
             os.chmod(p, 0o755)
         write(os.path.join(tmp, "swaps"), "Filename Type Size Used Priority\n")
         self.cut = ""           # the connection ends before this script's answer came
+        self.unreached = ""     # no connection opens for this one ("true": the login before the erase, "erase")
         self.asked = []         # (which script, over a strict connection of its own?)
         self.between = None     # what happens between the look and the erase
+        self.ostree = False     # a CoreOS machine
+        self.boot = "0b0b0b0b-1111"     # the start it is in
 
     def set(self, state):
         write(self.path, json.dumps(state))
@@ -129,15 +138,24 @@ class Machine:
         write(os.path.join(self.tmp, "crypttab"), state["crypttab"])
 
     def run(self, tgt, script, data=None, strict=False, **_k):
+        kind = "erase" if script == wipe.ERASE else "look" if script == wipe.LOOK else script
+        if self.unreached == kind:
+            e = KiwiError("core@x: ssh: connect to host 10.84.0.20 port 22: Connection timed out")
+            e.unopened = True
+            raise e
         if script not in (wipe.LOOK, wipe.ERASE):
             return b""
-        kind = "erase" if script == wipe.ERASE else "look"
         self.asked.append((kind, strict))
         if kind == "erase" and self.between:
             self.between()
         write(os.path.join(self.tmp, "whose"), self.whose + "\n" if self.whose else "")
-        for a, b in (("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
-                     ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose")):
+        write(os.path.join(self.tmp, "table"), self.state.get("table", ""))
+        if self.ostree:
+            write(os.path.join(self.tmp, "ostree"), "")
+        write(os.path.join(self.tmp, "boot_id"), self.boot + "\n")
+        for a, b in (("/proc/sys/kernel/random/boot_id", "boot_id"), ("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
+                     ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose"),
+                     ("/etc/kiwi-server/disks/table", "table")):
             script = script.replace(a, os.path.join(self.tmp, b))
         r = subprocess.run(["sh", "-c", script], input=data, capture_output=True,
                            env={"PATH": os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"], "FAKE_DISKS": self.path})
@@ -179,8 +197,8 @@ class OnMachine(unittest.TestCase):
         self.addCleanup(p.stop)
         return m
 
-    def look(self):
-        return wipe.look(self.host, "x", MARK)
+    def look(self, was=None):
+        return wipe.look(self.host, "x", MARK, was)
 
     def erase(self, found=None):
         return wipe.erase(self.host, "x", found or self.look(), MARK)
@@ -198,12 +216,27 @@ class OnMachine(unittest.TestCase):
                          (["/dev/sdc1"], [], [], [], ["/dev/vda3"]))
         self.assertEqual(m.slots(), {SYS: 2, DATA: 1, USB: 1})
 
-    def test_the_erase_takes_kiwis_disks_the_system_first_and_no_other(self):
+    def test_the_erase_takes_kiwis_disks_the_system_last_and_no_other(self):
+        """The system last: 25 Dec 2026, a machine in the lab lost its power between the two disks. It did not start any more, which is what an
+        erased one does, and its data disk still had its key."""
         m = self.machine()
-        self.assertEqual(self.erase(), {"gone": [SYS, DATA], "left": []})
+        self.assertEqual(self.erase(), {"gone": [DATA, SYS], "left": [], "unsure": []})
         self.assertEqual(m.slots(), {SYS: 0, DATA: 0, USB: 1})
-        self.assertEqual([w[-1] for w in m.ran("cryptsetup") if w[1] == "luksErase"], ["/dev/vda4", "/dev/sdb1"])
+        self.assertEqual([w[-1] for w in m.ran("cryptsetup") if w[1] == "luksErase"], ["/dev/sdb1", "/dev/vda4"])
         self.assertIn("poweroff", m.ran("systemd-run")[0])
+
+    def test_after_a_cut_between_its_disks_it_goes_on(self):
+        m = self.machine()
+        now = m.state
+        now["luks"]["/dev/sdb1"]["slots"] = []          # (the data disk is erased, and the machine started again: it is not open)
+        now["mounts"].pop("/mnt/data")
+        now["crypttab"] = ""                            # (the machine's own apply could not open it, and took its line out)
+        m.set(now)
+        self.assertEqual(self.look()["missing"], ["/mnt/data"])
+        found = self.look({"data": {"/mnt/data": DATA}})
+        self.assertEqual([(d["dev"], d["slots"]) for d in found["data"]], [("/dev/sdb1", 0)])
+        self.assertEqual(self.erase(found), {"gone": [DATA, SYS], "left": [], "unsure": []})
+        self.assertEqual(m.slots(), {SYS: 0, DATA: 0, USB: 1})
 
     # ---- which machine it is ----
     def test_both_go_over_a_strict_connection_of_their_own(self):
@@ -242,6 +275,17 @@ class OnMachine(unittest.TestCase):
             self.erase(found)
         self.assertEqual((m.slots()[SYS], m.ran("systemd-run")), (2, []))
 
+    def test_a_data_disk_that_opens_with_tang_servers_goes_too(self):
+        """It has no line in crypttab: the role's table has its LUKS UUID (data disks bound to Tang servers, #1003)."""
+        got = self.fates(crypttab="", table="kiwi-data-mnt-data %s /mnt/data tang\n" % DATA)
+        self.assertEqual([got[d] for d in ("/dev/vda4", "/dev/sdb1", "/dev/sdc1")], [("goes", "system"), ("goes", "data"), ("stays", "other")])
+        luks = {k: v for k, v in disks()["luks"].items() if k != "/dev/sdb1"}
+        got = self.fates(crypttab="", table="kiwi-data-mnt-data %s /mnt/data tang\n" % DATA, luks=luks, mounts={"/": "/dev/mapper/luks-root"})
+        self.assertEqual(got["/mnt/data"], ("stays", "missing"))
+        plain = self.fates(crypttab="", table="kiwi-data-mnt-data - /mnt/data plain\n", types={"/dev/sdb1": "xfs"}, slaves={"dm-0": ["vda4"]},
+                           mounts={"/": "/dev/mapper/luks-root", "/mnt/data": "/dev/sdb1"}, luks={k: v for k, v in luks.items()})
+        self.assertEqual(plain["/dev/sdb1"], ("readable", "plain"))
+
     # ---- what the system is, and what is not ----
     def test_a_persons_luks_disk_at_home_is_named_and_stays(self):
         at_home = disks()["luks"]
@@ -267,7 +311,8 @@ class OnMachine(unittest.TestCase):
         self.assertIn("/dev/vdb1", wipe.cannot(self.host, self.look()))
 
     def test_coreos_keeps_its_system_at_sysroot(self):
-        got = self.fates(mounts={"/": "composefs", "/sysroot": "/dev/mapper/luks-root", "/boot": "/dev/vda3"})
+        self.machine(mounts={"/": "composefs", "/sysroot": "/dev/mapper/luks-root", "/boot": "/dev/vda3"}).ostree = True
+        got = {d["dev"] or d["at"]: (d["fate"], d["what"]) for d in wipe.fates(self.look())}
         self.assertEqual(got["/dev/vda4"], ("goes", "system"))
         self.assertEqual(wipe.cannot(self.host, self.look()), "")
 
@@ -289,12 +334,41 @@ class OnMachine(unittest.TestCase):
         self.assertEqual((got["/dev/sdb1"], got["/dev/sdf1"]), (("stays", "other"), ("goes", "data")))
 
     # ---- the erase, when something does not go as it should ----
-    def test_a_system_disk_that_does_not_go_leaves_a_machine_that_works(self):
+    def test_a_system_disk_that_does_not_go_is_said_with_what_went_before_it(self):
         m = self.machine(refuse=["/dev/vda4"])
+        with self.assertRaisesRegex(KiwiError, "its system disk still has its LUKS keys, its data disks were erased") as e:
+            self.erase()
+        self.assertNotIsInstance(e.exception, wipe.Nothing)
+        self.assertEqual((m.slots(), m.ran("systemd-run")), ({SYS: 2, DATA: 0, USB: 1}, []))
+        m = self.machine(refuse=["/dev/vda4", "/dev/sdb1"])         # and where nothing went, that is said
         with self.assertRaisesRegex(wipe.Nothing, "works as before"):
             self.erase()
-        self.assertEqual(m.slots(), {SYS: 2, DATA: 1, USB: 1})
-        self.assertEqual(m.ran("systemd-run"), [])
+        self.assertEqual((m.slots(), m.ran("systemd-run")), ({SYS: 2, DATA: 1, USB: 1}, []))
+
+    def test_a_folder_with_a_space_on_a_disk_in_the_clear_is_not_missed(self):
+        """A review, 25 Dec 2026: "open /dev/vdc1 /srv/my stack" has four words, and such a line was left out in silence."""
+        state = disks()
+        state["mounts"]["/srv/my stack"] = "/dev/vdc1"
+        state["types"]["/dev/vdc1"] = "ext4"
+        self.machine(**state)
+        write(os.path.join(self.tmp, "stack.env"), "STACK_DIR='/srv/my stack'\n")
+        found = self.look()
+        self.assertEqual(found["open"], [{"dev": "/dev/vdc1", "at": "/srv/my stack"}])
+        self.assertIn("is on a disk that is not encrypted", wipe.cannot(self.host, found))
+
+    def test_a_line_of_a_disk_that_does_not_read_stops_the_look(self):
+        with mock.patch.object(remote, "run", lambda *a, **k: b"whose ours\nopen /dev/vdc1\nlooked\n"), self.assertRaisesRegex(KiwiError, "does not read"):
+            self.look()
+        with mock.patch.object(remote, "run", lambda *a, **k: b"whose ours\nboot /dev/vda2\nboot /dev/vda2\nlooked\n"):
+            self.assertEqual(self.look()["boot"], ["/dev/vda2"])          # (named twice: once)
+
+    def test_the_erase_has_an_end(self):
+        seen = []
+        m = self.machine()
+        found = self.look()
+        with mock.patch.object(remote, "run", lambda *a, **k: seen.append(k.get("timeout")) or m.run(*a, **k)):
+            self.erase(found)
+        self.assertEqual(seen, [wipe.ERASE_SECONDS])
 
     def test_a_disk_that_went_away_since_the_look_stops_it_before_the_first(self):
         m = self.machine()
@@ -307,7 +381,7 @@ class OnMachine(unittest.TestCase):
 
     def test_a_data_disk_that_does_not_go_is_said(self):
         m = self.machine(refuse=["/dev/sdb1"])
-        self.assertEqual(self.erase(), {"gone": [SYS], "left": [DATA]})
+        self.assertEqual(self.erase(), {"gone": [SYS], "left": [DATA], "unsure": []})
         self.assertEqual(len(m.ran("systemd-run")), 1)
 
     def test_a_header_that_does_not_read_is_never_taken_for_an_erased_one(self):
@@ -319,20 +393,81 @@ class OnMachine(unittest.TestCase):
             self.erase(found)
         with self.assertRaisesRegex(KiwiError, "key slots"):
             self.look()
-        m.set(disks(after="?"))             # and one that stops reading while it is erased
-        with self.assertRaises(wipe.Nothing):
+        m.set(disks(after="?"))             # and one that stops reading while it is erased: its keys may be gone
+        with self.assertRaisesRegex(KiwiError, "is not known") as e:
             self.erase()
+        self.assertNotIsInstance(e.exception, wipe.Nothing)
         self.assertEqual(m.ran("systemd-run"), [])
 
     def test_a_connection_that_ends_does_not_stop_it_halfway(self):
         m = self.machine(hangup=True)
-        self.assertEqual(self.erase(), {"gone": [SYS, DATA], "left": []})
+        self.assertEqual(self.erase(), {"gone": [DATA, SYS], "left": [], "unsure": []})
         self.assertEqual(len(m.ran("systemd-run")), 1)
 
     def test_a_machine_in_ram_whose_data_disk_does_not_go_powers_off_all_the_same(self):
         m = self.machine(ram=True, mounts={"/": "tmpfs", "/mnt/data": "/dev/mapper/luks-data"}, refuse=["/dev/sdb1"])
-        self.assertEqual(self.erase(), {"gone": [], "left": [DATA]})
+        self.assertEqual(self.erase(), {"gone": [], "left": [DATA], "unsure": []})
         self.assertEqual(len(m.ran("systemd-run")), 1)
+
+    def test_a_copy_of_the_data_disk_is_not_taken_for_it(self):
+        luks = disks()["luks"]
+        m = self.machine(luks=dict({"/dev/sda1": {"uuid": DATA, "slots": [0]}}, **luks))       # (the copy is named first)
+        got = self.look()
+        self.assertEqual([d["dev"] for d in got["data"]], ["/dev/sdb1"])
+        self.assertIn("/dev/sda1", [d["dev"] for d in got["other"]])
+        self.erase(got)
+        self.assertEqual((m.state["luks"]["/dev/sda1"]["slots"], m.state["luks"]["/dev/sdb1"]["slots"]), ([0], []))
+
+    def test_two_with_its_id_and_none_open_are_both_left(self):
+        s = disks()
+        luks = dict({"/dev/sda1": {"uuid": DATA, "slots": [0]}}, **s["luks"])
+        slaves, mounts = {"dm-0": ["vda4"]}, {k: v for k, v in s["mounts"].items() if k != "/mnt/data"}
+        m = self.machine(luks=luks, slaves=slaves, mounts=mounts)
+        got = self.look()
+        self.assertEqual((got["data"], got["twice"]), ([], ["/mnt/data"]))
+        self.erase(got)
+        self.assertEqual((m.state["luks"]["/dev/sda1"]["slots"], m.state["luks"]["/dev/sdb1"]["slots"]), ([0], [0]))
+
+    def test_a_disk_that_is_another_one_by_its_turn_is_left(self):
+        m = self.machine(swap={"/dev/sdb1": {"/dev/vda4": {"uuid": "77777777-eeee", "slots": [0]}}})       # as soon as the data disk's went
+        with self.assertRaisesRegex(KiwiError, "its system disk still has its LUKS keys"):
+            self.erase()
+        self.assertEqual((m.state["luks"]["/dev/vda4"]["slots"], m.ran("systemd-run")), ([0], []))
+
+    def test_sysroot_counts_only_where_the_system_lives_there(self):
+        s = disks()
+        other = {"/dev/mapper/luks-old": "/dev/dm-5"}
+        more = {"mounts": dict(s["mounts"], **{"/sysroot": "/dev/mapper/luks-old"}), "links": dict(s["links"], **other),
+                "slaves": dict(s["slaves"], **{"dm-5": ["sdd1"]}),
+                "luks": dict(s["luks"], **{"/dev/sdd1": {"uuid": "55555555-ffff", "slots": [0]}})}
+        m = self.machine(**more)
+        self.assertEqual([d["dev"] for d in self.look()["system"]], ["/dev/vda4"])
+        m.ostree = True
+        self.assertEqual([d["dev"] for d in self.look()["system"]], ["/dev/sdd1"])
+
+    def test_a_volume_that_is_not_active_is_named_too(self):
+        """LVM on the system's LUKS disk: no device says it, only lvs."""
+        lvm = [("active", "vg", "root", "/dev/mapper/luks-root(0)"), ("", "vg", "archive", "/dev/mapper/luks-root(2560)"),
+               ("", "usb", "films", "/dev/sdc1(0)"), ("", "vg", "thin", "")]
+        self.machine(lvs=lvm, pvs={"vg": ["/dev/mapper/luks-root"], "usb": ["/dev/sdc1"]})
+        found = self.look()
+        self.assertEqual(found["also"], ["/dev/vg/archive", "/dev/vg/thin"])
+        q = {"tgt": "x", "found": found, "server": None}
+        fleet = mock.Mock(machine_mark=lambda h: "m")
+        self.assertNotEqual(wipe.shown_as(fleet, None, q), wipe.shown_as(fleet, None, dict(q, found=dict(found, also=["/dev/vg/thin"]))))
+
+    def test_what_else_is_on_the_systems_disk_is_named(self):
+        s = disks()
+        vg = {"dm-0": ["dm-9"], "dm-3": ["dm-9"], "dm-4": ["dm-9"], "dm-9": ["vda4"], "dm-1": ["sdb1"]}        # LVM in LUKS
+        links = dict(s["links"], **{"/dev/mapper/vg-films": "/dev/dm-3", "/dev/mapper/vg-home": "/dev/dm-4"})
+        self.machine(slaves=vg, links=links, mounts=dict(s["mounts"], **{"/srv/films": "/dev/mapper/vg-films", "/home": "/dev/mapper/vg-home"}))
+        self.assertEqual(self.look()["also"], ["/srv/films"])
+
+    def test_a_folder_of_the_system_mounted_again_is_no_volume_of_its_own(self):
+        """25 Dec 2026, the first real machines: podman mounts its own folder onto itself, and each of them asked for a tick to lose it."""
+        overlay = "/srv/containers/overlay"         # (not below /var/lib: that is left out here for another reason, without a stack.env)
+        self.machine(mounts=dict(disks()["mounts"], **{overlay: "/dev/mapper/luks-root[/root%s]" % overlay}))
+        self.assertEqual(self.look()["also"], [])
 
 
 class TestRemoveAndErase(Base):
@@ -371,7 +506,7 @@ class TestRemoveAndErase(Base):
         return "quince" in util.read_text(f.path)
 
     def rec(self, f):
-        return wipe.record(cli.fleet_state(f), "quince")
+        return wipe.record(cli.fleet_state(f), f.hosts["quince"])
 
     def first_problem(self, f):
         """What `status` says of it first, on every surface, while it does not answer."""
@@ -390,7 +525,7 @@ class TestRemoveAndErase(Base):
         self.assertEqual(self.m.slots()[SYS], 2)
         self.assertTrue(self.there(f))
 
-    def test_erased_then_out_of_the_network_and_its_password_gone(self):
+    def test_erased_then_out_of_the_network(self):
         f = self.net()
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
@@ -399,8 +534,7 @@ class TestRemoveAndErase(Base):
         self.assertIn("/dev/sdc1", said)
         self.assertFalse(self.there(f))
         self.assertEqual(self.rec(f), {})
-        self.assertFalse(os.path.exists(f.resolve_path("secrets/luks/quince.key")))
-        self.assertFalse(os.path.exists(f.resolve_path("secrets/luks/removed")))
+        self.assertEqual(self.passwords(f), {"aside": ["its-password"]})        # (/dev/sdc1 stays: test_the_password_goes_only_with_…)
 
     def test_its_tunnel_key_is_taken_back_and_a_silent_master_is_said(self):
         for words in (["--yes"], ["--erase", "quince", *self.LOSE]):
@@ -439,14 +573,67 @@ class TestRemoveAndErase(Base):
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 1)
         self.assertIn("has not answered since: not confirmed", said)
+        self.assertIn("Its data disks go before it: that each one did is not confirmed", said)
         self.up, self.m.cut = True, ""
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertFalse(self.there(f))
 
+    def test_a_connection_that_never_opens_sends_nothing_and_the_same_command_tries_again(self):
+        """The lab, 25 Dec 2026: the control node's LAN address timed out right before its erase. It was noted as told, and the run
+        said "erase not confirmed" for a disk that was as before."""
+        for where in ("true", "erase"):
+            f = self.net()
+            cli.mark_off(f, "quince", False)
+            self.m.unreached = where
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+            self.assertEqual(rc, 1, said)
+            self.assertIn("quince was not reached (core@x: ssh: connect to host 10.84.0.20 port 22: Connection timed out). Nothing was sent to it", said)
+            self.assertNotIn("did not confirm", said)
+            self.assertEqual((self.rec(f), (cli.fleet_state(f).get("off") or {}).get("quince"), self.m.slots()[SYS]), ({}, None, 2))
+            self.assertTrue(self.there(f))
+            self.m.unreached = ""
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+            self.assertEqual((rc, self.m.slots()[SYS]), (0, 0), said)
+            self.m.set(disks())
+
+    def test_a_connection_that_never_opens_leaves_an_earlier_record_as_it_was(self):
+        f = self.net()
+        self.m.cut = "erase"
+        self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
+        was, off = cli.fleet_state(f)["erase"]["quince"], cli.fleet_state(f)["off"]["quince"]
+        self.m.cut, self.m.unreached = "", "erase"
+        self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
+        self.assertEqual((cli.fleet_state(f)["erase"]["quince"], cli.fleet_state(f)["off"]["quince"]), (was, off))
+
+    def test_a_cut_once_the_connection_is_open_is_told_still(self):
+        f = self.net()
+        self.m.cut = "erase"
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertIn("was told to erase its disks and did not confirm it", said)
+        self.assertEqual(self.rec(f)["step"], wipe.SENT)
+
+    def test_a_data_disk_that_an_earlier_try_erased_is_known_by_its_record(self):
+        """25 Dec 2026, the lab: after the restart the machine's own apply could not open the disk and took its line out of the crypttab. The
+        second try called it "Not attached", and the same disk one that Kiwi did not set up."""
+        f = self.net()
+        self.m.cut = "erase"
+        self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
+        self.assertEqual(self.rec(f)["data"], {"/mnt/data": DATA})
+        self.m.cut, now = "", disks(crypttab="")
+        now["luks"]["/dev/sdb1"]["slots"] = []
+        now["mounts"].pop("/mnt/data")
+        self.m.set(now)
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("/dev/sdb1, /mnt/data: Data disk", said)
+        self.assertNotIn("Not attached", said)
+        self.assertIn("the LUKS keys of 2 disks are gone", said)
+
     def test_cut_off_after_its_answer_it_is_shown_as_erased_and_not_asked_again(self):
         f = self.net()
-        with mock.patch.object(cli.luks, "drop", side_effect=KiwiError("cut off")):
+        cut = KiwiError("cut off")
+        with mock.patch.object(cli.luks, "drop", side_effect=cut), mock.patch.object(cli.luks, "set_aside", side_effect=cut):
             self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
         self.assertTrue(self.there(f))
         self.assertEqual(self.first_problem(f), "Erased")
@@ -456,7 +643,8 @@ class TestRemoveAndErase(Base):
         self.assertFalse(self.there(f))
 
     def cut_after_its_answer(self, f):
-        with mock.patch.object(cli.luks, "drop", side_effect=KiwiError("cut off")):
+        cut = KiwiError("cut off")
+        with mock.patch.object(cli.luks, "drop", side_effect=cut), mock.patch.object(cli.luks, "set_aside", side_effect=cut):
             self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
         self.assertEqual(self.rec(f)["step"], wipe.ERASED)
 
@@ -475,13 +663,106 @@ class TestRemoveAndErase(Base):
         f = self.net()
         self.cut_after_its_answer(f)
         self.installed_anew()
-        cli.change_state(f, lambda s: s.setdefault("applied", {}).__setitem__("quince", time.time() + 5))
+        self.assertEqual(self.rec(f)["boot"], "0b0b0b0b-1111")         # (the start that was erased: its reports are no apply, Control)
+        cli.change_state(f, lambda s: s.setdefault("applied", {}).__setitem__("quince", time.time() + 1))
         self.assertEqual(self.rec(f), {})
         self.up = False
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 1)
         self.assertIn("Nothing was erased", said)
         self.assertTrue(os.path.exists(f.resolve_path("secrets/luks/quince.key")))
+
+    def test_an_apply_soon_after_the_record_drops_it_and_one_of_its_erased_start_never_comes(self):
+        """A review, 25 Dec 2026: with five minutes of grace a machine installed anew within them looked erased, and remove
+        dropped its LUKS password; one erased in part lost its record after them."""
+        f = self.net()
+        self.cut_after_its_answer(f)
+        at = self.rec(f)["at"]
+        cli.change_state(f, lambda s: s.setdefault("applied", {}).__setitem__("quince", at + 60))
+        self.assertEqual(self.rec(f), {})
+        self.up = False
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertTrue(os.listdir(f.resolve_path("secrets/luks/removed")))     # set aside, not dropped
+
+    def test_the_password_of_a_data_disk_that_was_not_there_is_set_aside(self):
+        """It opens with the machine's LUKS password (#1003), and nothing else is left that opens it."""
+        f = self.net()
+        self.m.set(disks(crypttab="", table="kiwi-data-mnt-data %s /mnt/data tang\n" % DATA, mounts={"/": "/dev/mapper/luks-root"},
+                         luks={k: v for k, v in disks()["luks"].items() if k != "/dev/sdb1"}))
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("Not attached, so not erased: the data disk at /mnt/data", said)
+        self.assertFalse(os.path.exists(f.resolve_path("secrets/luks/quince.key")))
+        kept = [os.path.join(d, x) for d, _s, files in os.walk(f.resolve_path("secrets/luks/removed")) for x in files]
+        self.assertEqual([open(x).read() for x in kept if x.endswith("quince.key")], ["its-password"], kept)
+
+    def passwords(self, f):
+        """The LUKS passwords of quince that are still on record, under its name or set aside: {where: [password]}."""
+        top, out = f.resolve_path("secrets/luks"), {}
+        for d, _s, files in os.walk(top):
+            for x in files:
+                if x.endswith("quince.key"):
+                    out.setdefault("aside" if os.sep + "removed" in d else "its own", []).append(util.read_text(os.path.join(d, x)).strip())
+        return out
+
+    def test_the_password_goes_only_with_every_disk_it_opens(self):
+        """Each way a LUKS disk stays: its password is set aside, not deleted. (#1003 with #1190: a data disk opens with it)"""
+        own = "/dev/sdc1"                                                       # (a LUKS disk that no settings name)
+        def of(luks, **more):
+            return disks(**dict({"luks": luks, "table": "kiwi-data-mnt-data %s /mnt/data tang\n" % DATA, "crypttab": ""}, **more))
+        luks = {k: v for k, v in disks()["luks"].items() if k != own}
+        root, two = {"/": "/dev/mapper/luks-root"}, dict(luks, **{"/dev/sda1": {"uuid": DATA, "slots": [0]}})
+        for words, now, stays in (("every disk of it went", of(luks), ""),
+                                  ("not attached", of({k: v for k, v in luks.items() if k != "/dev/sdb1"}, mounts=root), "Not attached, so not erased: the data disk at /mnt/data"),
+                                  ("a copy of it beside it", of(two, mounts=root, slaves={"dm-0": ["vda4"]}), "Two disks have its LUKS id"),
+                                  ("a data disk taken out of the settings", of(dict(luks, **{own: {"uuid": USB, "slots": [0]}})), "the LUKS disk /dev/sdc1")):
+            for cut in (False, True):
+                with self.subTest(words, cut=cut):
+                    f = self.net()
+                    self.up = True
+                    self.m.set(now)
+                    if cut:             # (this computer stopped after the machine's answer: the next try goes by the record)
+                        self.cut_after_its_answer(f)
+                        self.up = False
+                    rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+                    self.assertEqual(rc, 0, said)
+                    self.assertFalse(self.there(f))
+                    if stays:
+                        self.assertIn(stays, said)
+                        self.assertIn("a LUKS disk that was not erased may still unlock with them", said)
+                    self.assertEqual(self.passwords(f), {"aside": ["its-password"]} if stays else {}, said)
+
+    def test_a_data_disk_in_a_drawer_keeps_the_password(self):
+        """Taken out of the machine and out of its settings: no disk there says that it exists, and the password that opens it went."""
+        gone = "0b5fd1f2-1111-4222-8333-444455556666"
+        there, table = {k: v for k, v in disks()["luks"].items() if k != "/dev/sdc1"}, "kiwi-data-mnt-data %s /mnt/data tang\n" % DATA
+        for ids, stays in (([DATA], False), ([DATA, gone], True)):
+            for cut in (False, True):
+                with self.subTest(ids=ids, cut=cut):
+                    f = self.net()
+                    luks.note_data(f.hosts["quince"], ids)
+                    self.up = True
+                    self.m.set(disks(luks=there, table=table, crypttab=""))
+                    if cut:
+                        self.cut_after_its_answer(f)
+                        self.up = False
+                    rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+                    self.assertEqual(rc, 0, said)
+                    self.assertEqual("Not erased: the data disk with LUKS UUID %s, which was this machine's." % gone in said, stays, said)
+                    self.assertEqual(self.passwords(f), {"aside": ["its-password"]} if stays else {}, said)
+        self.assertEqual([wipe.luks_stays([x]) for x in wipe.remains(None, rented=True, had=[gone])], [True])      # (its provider erased it, and it did not answer)
+
+    def test_every_word_for_a_luks_disk_that_stays_is_known(self):
+        found = {"missing": ["/mnt/a"], "twice": ["/mnt/b"], "other": [{"dev": "/dev/sdc1", "at": ""}, {"dev": "/dev/sdd1", "at": "/srv"}],
+                 "plain": [{"dev": "/dev/sde1", "at": ""}], "boot": ["/dev/vda3"]}
+        said = wipe.remains(found, why_not="its token is missing")
+        self.assertEqual([wipe.luks_stays([x]) for x in said], [False, True, True, True, True, False, False], said)
+        src = util.read_text(wipe.__file__)
+        for x in ("Still opens with its LUKS key: the data disk at %s.", "Not known whether its LUKS keys are gone: the data disk at %s."):      # (run's own)
+            self.assertIn(x, src)
+            self.assertTrue(wipe.luks_stays([x % "/mnt/data"]))
+        self.assertFalse(wipe.luks_stays([]))
 
     def test_remove_alone_keeps_the_password_of_one_that_was_installed_anew(self):
         f = self.net()
@@ -559,7 +840,7 @@ class TestRemoveAndErase(Base):
         self.assertEqual(seen, [True])
         self.assertIn("quince", cli.fleet_state(f)["off"])
         self.m.cut = ""
-        self.m.set(disks(refuse=["/dev/vda4"]))         # it says that nothing was erased: it is a machine as any other
+        self.m.set(disks(refuse=["/dev/vda4", "/dev/sdb1"]))        # it says that nothing was erased: it is a machine as any other
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertIn("works as before", said)
         self.assertEqual((cli.fleet_state(f).get("off") or {}, self.rec(f)), ({}, {}))
@@ -614,6 +895,9 @@ class TestRemoveAndErase(Base):
     def test_a_rented_server_that_is_silent_is_erased_by_its_provider(self):
         (f, api), self.up = self.rented(), False
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, len(api.snaps), api.formatted), (1, 1, 0), said)
+        self.assertIn("content not known", said)
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", "--lose", "disk-mnt-data,server")
         self.assertEqual(rc, 0, said)
         self.assertEqual((api.state, api.snaps, api.formatted), ("SHUTOFF", [], 1))
         self.assertFalse(self.there(f))
@@ -623,6 +907,27 @@ class TestRemoveAndErase(Base):
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertEqual((self.m.slots()[SYS], api.snaps, api.formatted), (0, [], 1))
+
+    def test_a_rented_server_whose_connection_never_opens_is_not_touched_at_its_provider(self):
+        f, api = self.rented()
+        for where in ("true", "erase"):
+            self.m.unreached = where
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+            self.assertEqual(rc, 1, said)
+            self.assertIn("Nothing was sent to it", said)
+            self.assertNotIn("its provider formats them", said)
+            self.assertEqual((api.state, len(api.snaps), api.formatted, self.rec(f)), ("RUNNING", 1, 0, {}))
+
+    def test_on_a_rented_server_what_else_is_on_its_disks_is_in_the_mark(self):
+        """A review, 25 Dec 2026: its provider formats every disk, so a partition in the clear made after the look goes too."""
+        f = self.net()
+        server = {"id": 7, "disks": [{"name": "sda", "size": 1024}], "snapshots": []}
+        found = {"ram": False, "system": [{"uuid": SYS}], "data": [], "also": [], "other": [], "plain": [], "open": []}
+        more = dict(found, plain=[{"dev": "/dev/sda5", "size": "1G", "at": ""}])
+        mark = lambda f_, server: wipe.shown_as(f, f.hosts["quince"], {"tgt": "x", "found": f_, "server": server})      # noqa: E731
+        self.assertNotEqual(mark(found, server), mark(more, server))
+        self.assertNotEqual(mark(found, server), mark(dict(found, other=[{"dev": "/dev/sda6", "uuid": USB, "size": "1G", "at": ""}]), server))
+        self.assertEqual(mark(found, None), mark(more, None))         # (at home such a disk stays as it is, and is named)
 
     def test_a_provider_that_fails_leaves_it_in_the_network_and_goes_on(self):
         f, api = self.rented()
@@ -697,15 +1002,262 @@ class TestRemoveAndErase(Base):
             self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
         self.assertEqual((api.state, len(api.snaps)), ("RUNNING", 1))
 
+    # ---- what an erase could do without saying it ----
+    def question(self, f):
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "--dry-run", "--porcelain")
+        self.assertEqual(rc, 0, said)
+        return json.loads(said)
+
+    # ---- a provider that has not done its part ----
+    def half(self):
+        f, api = self.rented()
+        api.fail_task = True
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 1, said)
+        self.up = False
+        return f, api
+
+    def test_a_server_whose_provider_has_not_done_its_part_is_not_erased(self):
+        f, api = self.half()
+        q = self.question(f)
+        self.assertEqual((q["erased"], q["can"], q["rented"]), (False, "", True))
+        self.assertIn("Remove and erase", [p.get("title") for p in ui.remove_place(q)["parts"]])
+        self.assertNotIn(ui.ERASE_DONE, [p.get("text") for p in ui.remove_place(q)["parts"]])
+        self.assertEqual(self.first_problem(f), "Erase not finished")
+        api.fail_task = False
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, api.formatted, self.there(f)), (0, 1, False), said)
+
+    def test_remove_alone_keeps_the_password_while_the_providers_part_is_open(self):
+        f, _api = self.half()
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertNotIn("quince is erased", said)
+        self.assertIn(wipe.PART_STAYS, said)
+        kept = f.resolve_path("secrets/luks/removed")
+        self.assertTrue(os.path.isdir(kept) and any("quince.key" in n for _d, _s, names in os.walk(kept) for n in names))
+
+    def test_a_provider_that_is_away_then_is_said_and_nothing_counts_as_erased(self):
+        f, _api = self.half()
+        with mock.patch.object(wipe, "rented", side_effect=KiwiError("netcup does not answer")):
+            q = self.question(f)
+        self.assertFalse(q["erased"])
+        self.assertIn("its server at the provider is not", q["can"])
+
+    # ---- a header that does not read after the keys went ----
+    def test_a_header_that_does_not_read_after_the_erase_is_not_nothing(self):
+        f = self.net()
+        self.m.set(dict(self.m.state, after="?"))
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 1)
+        self.assertNotIn("Nothing was erased", said)
+        self.assertNotIn("works as before", said)
+        self.assertIn("did not confirm", said)
+        self.assertEqual(self.rec(f).get("step"), wipe.SENT)
+        # again: its disk still does not read. The machine itself did nothing this time, and the earlier one stays on record
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, self.rec(f).get("step")), (1, wipe.SENT), said)
+        self.assertNotIn("works as before", said)
+
+    def test_a_disk_that_lost_only_some_of_its_keys_is_not_nothing(self):
+        f = self.net()
+        self.m.set(dict(self.m.state, after=[1]))
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, self.rec(f).get("step")), (1, wipe.SENT), said)
+        self.assertNotIn("works as before", said)
+        # again, and nothing goes this time: what the first one took stays on record, and is said
+        self.m.set(dict(self.m.state, refuse=["/dev/vda4"]))
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, self.rec(f).get("step"), self.m.slots()[SYS]), (1, wipe.SENT, 1), said)
+        self.assertIn("An earlier erase of it was not confirmed", said)
+        self.assertNotIn("works as before", said)
+
+    # ---- the last master in use ----
+    def test_a_standby_is_no_other_master(self):
+        d = self.base_defaults()
+        master = {"role": "master", "mounts": ["LABEL=data /mnt/data"], "standby": {"fig": {"network": {"address": "203.0.113.8/24"}}}}
+        f = self.fleet({"defaults": d, "hosts": {"a": {}, "quince": master}})
+        self.m.whose = f.machine_mark(f.hosts["quince"])
+        for args in (("--yes",), ("--erase", "quince", *self.LOSE)):
+            rc, said = self.cli("remove", f.path, "quince", *args)
+            self.assertEqual(rc, 1, said)
+            self.assertIn("is the master", said)
+            self.assertIn("fig", said)
+        self.assertEqual((self.m.slots()[SYS], self.there(f)), (2, True))
+
+    def test_a_standby_leaves_and_its_master_keeps_what_is_its_own(self):
+        """It has its master's host name: the secrets kept under that are the master's."""
+        master = {"role": "master", "disk": "/dev/vda", "standby": {"fig": {"network": {"address": "203.0.113.8/24"}, "disk": "/dev/vda"}}}
+        for args in (("--yes",), ("--erase", "fig")):
+            f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}, "quince": master}})
+            host, mark = f.hosts["quince"], f.machine_mark(f.hosts["quince"])
+            f.change_pins(lambda pins: pins.update({host.hostname + "/cloud/db": "the-masters"}))
+            self.m.whose = f.machine_mark(f.hosts["fig"])
+            self.m.set(dict(disks(), crypttab="", mounts={"/": "/dev/mapper/luks-root", "/boot": "/dev/vda3"}))
+            rc, said = self.cli("remove", f.path, "fig", *args)
+            self.assertEqual(rc, 0, said)
+            self.assertEqual(self.m.slots()[SYS], 2 if args == ("--yes",) else 0)
+            now = cli.config.Fleet.load(f.path)
+            self.assertEqual(sorted(now.hosts), ["a", "quince"])
+            self.assertEqual((now.pins().get(host.hostname + "/cloud/db"), now.machine_mark(now.hosts["quince"])), ("the-masters", mark))
+
+    # ---- a record is of one machine, and of one server ----
+    def test_a_record_of_another_server_at_the_provider_counts_for_nothing(self):
+        """Cut off after the disks, before the provider: then its settings name another server, which nobody was shown."""
+        f, api = self.rented()
+        with mock.patch.object(wipe, "at_provider", side_effect=KiwiError("the provider is down")):
+            self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
+        self.assertEqual(self.rec(f)["step"], wipe.PART)
+        self.up = False
+        util.write_text(f.path, util.read_text(f.path).replace("server: 7", "server: 8"))
+        f = cli.config.Fleet.load(f.path)
+        self.assertEqual(self.rec(f), {})
+        with mock.patch.object(wipe, "rented", lambda fleet, host, client: dict(client.server(7), id=7, nickname="another")):
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, api.snaps != [], api.formatted), (1, True, 0), said)
+        self.assertIn("content not known", said)                # its own yes, as for any server that nobody could look at
+        # the same id in its settings, another server there: its record says which one it was
+        state = cli.fleet_state(f)
+        rec = dict(state["erase"]["quince"], vps="8")
+        self.assertEqual(wipe.record({"erase": {"quince": rec}}, f.hosts["quince"], {"id": 9}), {})
+        self.assertEqual(wipe.record({"erase": {"quince": rec}}, f.hosts["quince"], {"id": 7}), rec)
+
+    def test_a_record_of_a_machine_that_had_the_name_before_counts_for_nothing(self):
+        f = self.net()
+        self.up = True
+        with mock.patch.object(cli, "off_every_vpn", side_effect=SystemExit):
+            self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(self.rec(f)["step"], wipe.ERASED)
+        f.name_is_free("machine", f.hosts["quince"].hostname)   # it left; the next one has its name
+        self.up = False
+        self.assertEqual(self.rec(f), {})
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertIn("the disk still unlocks with them", said)     # its LUKS password is set aside, not dropped
+
+    def test_the_record_goes_when_the_name_is_given_again(self):
+        f = self.net()
+        cli.change_state(f, lambda state: state.update(erase={"fig": {"step": wipe.ERASED, "at": 1}, "quince": {"step": wipe.SENT, "at": 1}}))
+        cli.setupmod.add_host(f.path, "fig", "node")
+        self.assertEqual(list(cli.fleet_state(f)["erase"]), ["quince"])
+
+    # ---- what the provider has of it is shown first, and nothing else goes there ----
+    def test_what_goes_at_the_provider_is_shown_first(self):
+        f, api = self.rented()
+        api.disks = ["sda", "sdb"]
+        for self.up in (True, False):           # one that is silent too
+            q = json.loads(self.cli("remove", f.path, "quince", "--erase", "--dry-run", "--porcelain")[1])
+            self.assertEqual(q["provider"], [{"what": "disk", "name": "sda", "size": "40 GB"}, {"what": "disk", "name": "sdb", "size": "40 GB"},
+                                             {"what": "snapshot", "name": "before", "at": "2026-12-01"}])
+            rows = ui.disk_rows(q)
+            self.assertIn(("Disk sdb, 40 GB", "At its hosting provider: formatted"), rows)
+            self.assertIn(("Server snapshot before", "At its hosting provider: deleted, of 2026-12-01"), rows)
+
+    def test_a_disk_or_a_snapshot_that_came_since_keeps_all_of_it(self):
+        for more in ("disk", "snapshot"):
+            f, api = self.rented()
+
+            def comes(api=api, more=more):
+                if more == "disk":
+                    api.disks.append("sdb")
+                else:
+                    api.snaps.append({"name": "mine", "creationTime": "2026-12-20"})
+            # between the question and the command
+            self.up = False
+            q = json.loads(self.cli("remove", f.path, "quince", "--erase", "--dry-run", "--porcelain")[1])
+            comes()
+            snaps = list(api.snaps)
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", "--seen", q["seen"], "--lose", "disk-mnt-data,server")
+            self.assertEqual((rc, api.snaps, api.formatted), (1, snaps, 0), said)
+            self.assertIn("not as it was shown", said)
+            # and while the server powers off
+            f, api = self.rented()
+            real = api.disks, api.snaps
+            with mock.patch.object(netcup.Netcup, "power", lambda c, sid, on, api=api: (setattr(api, "state", "SHUTOFF"), comes(api))):
+                rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", "--lose", "disk-mnt-data,server")
+            self.assertEqual((rc, len(api.snaps), api.formatted), (1, 1 if more == "disk" else 2, 0), said)
+            self.assertIn("other disks or server snapshots at the provider than were shown", said)
+            self.assertTrue(real)
+            self.m.set(disks())
+
+    def test_no_snapshot_goes_where_the_provider_names_no_disk(self):
+        f, api = self.rented()
+        api.disks, self.up = [], False
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", "--lose", "disk-mnt-data,server")
+        self.assertEqual((rc, len(api.snaps)), (1, 1), said)
+        self.assertIn("names no disk", said)
+
+    # ---- a disk without an answer ----
+    def test_a_disk_that_has_no_answer_is_not_erased(self):
+        """The script ended well and says nothing of one of the disks it was given."""
+        f, run = self.net(), self.m.run
+
+        def cut(tgt, script, *a, **k):
+            out = run(tgt, script, *a, **k)
+            return b"\n".join(x for x in out.split(b"\n") if x != b"gone " + DATA.encode()) if script == wipe.ERASE else out
+        with mock.patch.object(remote, "run", cut):
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, self.rec(f)["step"], self.there(f)), (1, wipe.SENT, True), said)
+        self.assertIn("did not say whether the LUKS keys of /dev/sdb1 are gone", said)
+
+    # ---- another machine than the one that was shown ----
+    def test_another_machine_than_the_one_that_was_shown_is_not_erased(self):
+        f = self.net()
+        seen = self.question(f)["seen"]
+        s = self.m.state
+        s["luks"]["/dev/vda4"]["uuid"] = "99999999-dddd"            # installed anew since, under the same name
+        self.m.set(s)
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", "--seen", seen, *self.LOSE)
+        self.assertEqual(rc, 1, said)
+        self.assertIn("Nothing was erased", said)
+        self.assertEqual(self.m.slots()["99999999-dddd"], 2)
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", "--seen", self.question(f)["seen"], *self.LOSE)
+        self.assertEqual((rc, self.m.slots()["99999999-dddd"]), (0, 0), said)
+
+    def test_one_that_changes_between_its_question_and_the_erase_is_not_erased(self):
+        f = self.net()
+        look, n = wipe.look, []
+
+        def later(*a, **k):
+            n.append(1)
+            if len(n) == 2:
+                s = self.m.state
+                s["luks"]["/dev/vda4"]["uuid"] = "99999999-dddd"
+                self.m.set(s)
+            return look(*a, **k)
+        with mock.patch.object(wipe, "look", later):
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, self.m.slots()["99999999-dddd"]), (1, 2), said)
+
+    def test_a_silent_server_that_answers_by_now_is_asked_again(self):
+        f, api = self.rented()
+        self.up = False
+        seen = self.question(f)["seen"]
+        self.up = True
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", "--seen", seen, *self.LOSE)
+        self.assertEqual((rc, self.m.slots()[SYS], len(api.snaps)), (1, 2, 1), said)
+
+    def test_the_page_and_the_app_send_what_they_showed(self):
+        q = self.question(self.net())
+        form = next(p for p in ui.remove_place(q)["parts"] if p.get("key") == "erase")
+        self.assertEqual((form["do"], form["submit"]["do"]), ("remove-erase:quince:" + q["seen"],) * 2)
+
 
 class TestOnlyHere(Base):
     HOUR = 3600
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(backup, "_check_recipients", lambda blob: None)       # (made-up keys)
+        p.start()
+        self.addCleanup(p.stop)
 
     def lost(self, h, others=(), state=None, **seen):
         """What is only on `h`, by what the places said a moment ago."""
         hosts = {x.name: x for x in (h,) + tuple(others)}
         fleet = mock.Mock(path="/n/fleet.yaml", hosts=hosts)
-        said = dict({"tgt": "core@x", "found": None, "why": "", "snaps": {}, "offsite": set(), "stores": {}, "copies": {}, "server": None, "why_not": ""}, **seen)
+        said = dict({"tgt": "core@x", "found": None, "why": "", "snaps": {}, "offsite": set(), "stores": {}, "copies": {}, "server": None, "why_not": "",
+                     "theirs": {}, "moved": False}, **seen)
         with mock.patch.object(wipe.recovery, "_resolved", return_value=hosts), \
                 mock.patch.object(wipe.recovery, "keeps_data", lambda mod: mod in ("cloud", "photos")):
             ms = mock.Mock()
@@ -735,7 +1287,8 @@ class TestOnlyHere(Base):
 
     def test_a_silent_machine_is_judged_by_its_backup_server(self):
         h, s = self.host("quince", ["cloud", "backup"], ["store"]), self.host("store", ["backup-server"])
-        self.assertEqual(self.lost(h, [s], tgt=None, snaps=None, stores={"store": {"quince.home": self.HOUR}}), {})
+        self.assertEqual(self.lost(h, [s], tgt=None, snaps=None, stores={"store": {"quince.home": self.HOUR}}),
+                         {"cloud": "Which apps store has is not known"})
         self.assertEqual(self.lost(h, [s], tgt=None, snaps=None, stores={"store": None}), {"cloud": "store does not answer"})
 
     def test_one_place_that_has_it_is_enough(self):
@@ -762,16 +1315,56 @@ class TestOnlyHere(Base):
     def test_the_backups_of_others_that_no_other_place_has_now(self):
         h, fig = self.host("store", ["backup-server"]), self.host("fig", ["backup-server"])
         one, two = self.host("lime", ["cloud", "backup"], ["store"]), self.host("plum", ["cloud", "backup"], ["store", "fig"])
-        fresh = {"lime.home": 60, "plum.home": 60}
-        self.assertEqual(self.lost(h, [fig, one, two], stores={"fig": fresh}), {"backups-of-lime": "Kept only here"})
+        fresh, theirs = {"lime.home": 60, "plum.home": 60}, {"plum": {("fig", "cloud"): 60}}
+        self.assertEqual(self.lost(h, [fig, one, two], stores={"fig": fresh}, theirs=theirs), {"backups-of-lime": "Kept only here"})
         for has, why in ((None, "fig does not answer"), ({}, "fig has no copy"), ({"plum.home": 9 * 86400}, "fig: its last copy is 9 days old")):
-            self.assertEqual(self.lost(h, [fig, one, two], stores={"fig": has}), {"backups-of-lime": "Kept only here", "backups-of-plum": why})
-        self.assertEqual(self.lost(h, [fig, one, two], stores={"fig": fresh}, offsite={"lime.home"}),
+            self.assertEqual(self.lost(h, [fig, one, two], stores={"fig": has}, theirs=theirs), {"backups-of-lime": "Kept only here", "backups-of-plum": why})
+        self.assertEqual(self.lost(h, [fig, one, two], stores={"fig": fresh}, theirs=theirs, offsite={"lime.home"}),
                          {"backups-of-lime": "Its offsite copy has them too"})
+
+    def test_a_fresh_copy_of_one_app_is_none_of_another(self):
+        """The age of a client's repository is that of its newest snapshot, whichever app's it is."""
+        h, fig = self.host("store", ["backup-server"]), self.host("fig", ["backup-server"])
+        two = self.host("plum", ["cloud", "photos", "backup"], ["store", "fig"])
+        has = {"stores": {"fig": {"plum.home": 60}}}
+        for theirs, why in (({("fig", "cloud"): 60}, "photos: fig has no copy"), (None, "Which apps fig has is not known"),
+                            ({("fig", "cloud"): 60, ("fig", "photos"): None}, "photos: fig has only a part of it"),
+                            ({("fig", "cloud"): 60, ("fig", "photos"): 9 * 86400}, "photos: fig: its last copy is 9 days old")):
+            self.assertEqual(self.lost(h, [fig, two], theirs={"plum": theirs}, **has), {"backups-of-plum": why})
+        self.assertEqual(self.lost(h, [fig, two], theirs={"plum": {("fig", "cloud"): 60, ("fig", "photos"): 60}}, **has), {})
+        q = self.host("quince", ["cloud", "backup"], ["fig"])
+        self.assertEqual(self.lost(q, [fig], stores={"fig": {"quince.home": 60}}, snaps={("fig", "cloud"): None}), {"cloud": "fig has only a part of it"})
+
+    def test_what_a_backup_server_kept_before_it_moved_is_named(self):
+        h, fig = self.host("quince", []), self.host("fig", ["backup-server"])
+        state = {"moved": {"backup-server": {"1000": {"from": "quince", "to": "fig"}}}}
+        self.assertEqual(self.lost(h, [fig], state=state, moved=True), {"backups-before-move": "From before backup-server moved to fig"})
+        self.assertIn("not known", self.lost(h, [fig], state=state, moved=None)["backups-before-move"])
+        self.assertEqual(self.lost(h, [fig], state=state, moved=False), {})                 # (its old data was removed since)
+        self.assertEqual(self.lost(fig, [h], state=state), {})
+        self.assertEqual(ui.lost_label("backups-before-move"), "Old backups")
+
+    def test_a_server_that_nobody_looked_at_is_named(self):
+        h, server = self.host("quince", []), {"id": 7, "name": "v2202"}
+        self.assertEqual(self.lost(h, tgt=None, server=server), {"server": "Does not answer, content not known"})
+        self.assertIn("no mark of this network", self.lost(h, server=server)["server"])
+        found = {"ram": False, "also": []}
+        self.assertEqual(self.lost(h, server=server, found=found), {})
+        self.assertEqual(self.lost(h, tgt=None, server=server, state={"erase": {"quince": {
+            "step": wipe.PART, "at": 1, "mark": h.fleet.machine_mark(h), "vps": "", "server": "7"}}}), {})      # (it was looked at)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": d}):
+            write(os.path.join(d, "quince.txt"), "x")
+            os.utime(os.path.join(d, "quince.txt"), (time.time() - 3 * 86400,) * 2)
+            self.assertIn("Last report 3 days ago", self.lost(h, tgt=None, server=server)["server"])
+        self.assertEqual(ui.lost_label("server", {"host": "quince", "server": "v2202"}), "quince (v2202)")
+
+    def test_another_volume_on_the_systems_disk_is_named(self):
+        self.assertEqual(self.lost(self.host("quince", []), found={"ram": False, "also": ["/srv/films"]}),
+                         {"disk-srv-films": "/srv/films goes with the system's LUKS disk"})
 
     def test_the_network_backup_that_is_only_there(self):
         h, fig = self.host("quince", []), self.host("fig", [])
-        for copies, lost in (({"fig": True}, False), ({"fig": False}, True), ({"fig": None}, True), ({}, True)):
+        for copies, lost in (({"fig": ""}, False), ({"fig": "fig has none"}, True), ({"fig": None}, True), ({}, True)):
             got = self.lost(h, [fig], state={"copy": {"hosts": {"quince": 1, "fig": 1}}}, copies=copies)
             self.assertEqual("network-backup" in got, lost, copies)
         self.assertEqual(self.lost(h, [fig], state={"copy": {"hosts": {"fig": 1}}}), {})
@@ -780,8 +1373,28 @@ class TestOnlyHere(Base):
             self.assertIn("network-backup", self.lost(h, [fig], state=state))           # a folder that has none any more
             write(os.path.join(d, "fleet-other-20261224T010203Z.tar"), "x")
             self.assertIn("network-backup", self.lost(h, [fig], state=state))
-            write(os.path.join(d, "fleet-fleet-20261224T010203Z.tar"), "x")
+            name = os.path.join(d, "fleet-fleet-%sT010203Z.tar")
+            for days, data, why in ((0, b"x", "damaged"), (0, self.archive(0)[:-3000], "damaged"), (40, self.archive(40), "40 days old")):
+                for old in os.listdir(d):
+                    os.remove(os.path.join(d, old))
+                with open(name % "20261224", "wb") as fh:
+                    fh.write(data)
+                self.assertIn(why, self.lost(h, [fig], state=state)["network-backup"])
+            with open(name % "20261223", "wb") as fh:           # (the one before it is whole)
+                fh.write(self.archive(1))
+            with open(name % "20261224", "wb") as fh:
+                fh.write(b"x")
             self.assertEqual(self.lost(h, [fig], state=state), {})
+            self.assertIn("fig: its newest one is damaged", self.lost(h, [fig], state={"copy": {"hosts": {"quince": 1}}},
+                                                                      copies={"fig": "fig: its newest one is damaged"})["network-backup"])
+
+    @staticmethod
+    def archive(days):
+        """A network backup, that many days old: whole, as far as its list says."""
+        keys = b"# store: 0123456789abcdef\nage1" + b"q" * 58 + b"\n"
+        with mock.patch.object(backup, "_check_recipients", lambda blob: None):
+            return backup.pack("fleet.yaml", {"secrets.age": os.urandom(4000), "secrets.recipients": keys, "fleet.yaml.age": b"y"},
+                               when=time.time() - days * 86400)
 
 
 class TestAsked(Base):
@@ -840,10 +1453,32 @@ class TestAsked(Base):
         got = self.ask(run, answering=lambda h: None)
         self.assertEqual((got["tgt"], got["stores"]), (None, {"store": None}))
 
+    def test_with_its_backup_server_silent_its_list_of_copies_is_not_asked(self):
+        """The lab, 25 Dec 2026: restic on the machine tries a silent backup server for many minutes. A look at the network took 200 s for
+        that, and the listing stayed behind on the machine. Nothing is known then: its apps count as having no copy there."""
+        asked = []
+
+        def run(_tgt, script, *_a, **k):
+            asked.append((script, k.get("timeout")))
+            return b"asked\n"
+        got = self.ask(run, answering=lambda h: None if h.name == "store" else "core@" + h.name)
+        self.assertIsNone(got["snaps"])
+        self.assertFalse([x for x, _t in asked if "kiwi-stack snapshots" in x])
+        asked.clear()
+        self.ask(run)
+        self.assertEqual([t for x, t in asked if "kiwi-stack snapshots" in x], [180])
+        self.assertTrue([x for x, _t in asked if x.startswith("timeout 170 kiwi-stack snapshots")])     # (it ends itself before it is cut off)
+        for nowhere, times in ((True, 0), (False, 1)):          # a server outside the network: a name that leads nowhere from here is not asked
+            asked.clear()
+            with mock.patch.object(wipe, "_places", lambda f, x: ["backup.gone.home"] if x.name == "quince" else []), \
+                    mock.patch.object(remote, "leads_nowhere", lambda a: nowhere):
+                self.ask(run)
+            self.assertEqual(len([x for x, _t in asked if "kiwi-stack snapshots" in x]), times)
+
 
 class TestThePlace(unittest.TestCase):
     Q = {"host": "quince", "can": "", "lost": [{"what": "cloud", "why": "No backup"}, {"what": "backups-of-fig", "why": "Kept only here"}],
-         "rented": False, "answers": True, "apps": ["cloud"], "opens": "by itself", "instead": [], "stays": [], "unsure": False, "erased": False,
+         "rented": False, "answers": True, "apps": ["cloud"], "opens": "by itself", "instead": [], "stays": [], "unsure": False, "erased": False, "seen": "0123456789abcdef",
          "disks": [{"dev": "/dev/vda4", "at": "/", "size": "", "fate": "goes", "what": "system"},
                    {"dev": "/dev/sdc1", "at": "", "size": "931.5G", "fate": "stays", "what": "other"}],
          "others": [{"who": "papaya", "what": "Its disk needs its LUKS password at boot"}]}
@@ -934,6 +1569,9 @@ class TestThePage(WebBase):
             for words in ("Remove and erase", "Type quince", 'name="typed"', 'name="lose:cloud"', 'action="/hosts/quince/remove"'):
                 self.assertIn(words, body)
             form = {"csrf": re.search(r'name="csrf" value="([^"]+)"', body).group(1), "lose:cloud": "1"}
+            self.assertFalse(self.ask("/hosts/quince/remove", dict(form, typed="quince"))[1].startswith("/jobs/"))       # not what was shown
+            self.assertIn('name="seen" value="0123456789abcdef"', body)
+            form["seen"] = "0123456789abcdef"
             for typed in ("", "quinc"):
                 status, where = self.ask("/hosts/quince/remove", dict(form, typed=typed))
                 self.assertFalse(where.startswith("/jobs/"), where)
@@ -947,7 +1585,7 @@ class TestThePage(WebBase):
             if self.c.job(job)["state"] not in ("waiting", "running"):
                 break
             time.sleep(0.05)
-        self.assertIn("--erase quince --lose cloud", str(self.c.log(job)))
+        self.assertIn("--erase quince --seen 0123456789abcdef --lose cloud", str(self.c.log(job)))
 
 
     def test_the_api_gives_it_to_who_is_logged_in(self):
@@ -964,9 +1602,12 @@ class TestTheJob(unittest.TestCase):
         return control.Control.argv(c, "remove-erase", k.get("hosts", ["quince"]), k.get("at", ""), k.get("module", ""), False)
 
     def test_the_name_is_typed_there_too(self):
-        self.assertEqual(self.argv(at="quince", module="cloud,photos"),
-                         ["kiwi-server", "remove", "/n/fleet.yaml", "quince", "--erase", "quince", "--lose", "cloud,photos"])
-        for bad in ({}, {"at": "quinc"}, {"at": "quince", "module": "--yes"}):
+        seen = "seen-0123456789abcdef"
+        self.assertEqual(self.argv(at="quince", module="cloud,photos," + seen),
+                         ["kiwi-server", "remove", "/n/fleet.yaml", "quince", "--erase", "quince", "--seen", seen[5:], "--lose", "cloud,photos"])
+        self.assertNotIn("--lose", self.argv(at="quince", module=seen))
+        for bad in ({}, {"at": "quinc", "module": seen}, {"at": "quince", "module": "--yes," + seen}, {"at": "quince", "module": "cloud"},
+                    {"at": "quince", "module": "seen-"}):       # (the last two: nobody was shown anything)
             with self.assertRaises(KiwiError):
                 self.argv(**bad)
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "quince"}), self.assertRaises(KiwiError):

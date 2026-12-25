@@ -1131,7 +1131,9 @@ ks_local_cache() {
     # What the cache node on this LAN keeps is asked there first (kiwi-server's cache module,
     # docs/design/local-first.md): podman's registry mirrors, which fall back to the registry
     # by themselves, and apt's proxy through a script that says DIRECT when the cache is away.
-    local conf=/etc/containers/registries.conf.d/50-kiwi-mirrors.conf reg
+    # Every mirror stands in KS_MIRRORS_FULL; the file podman reads is made of it by `kiwi-stack cache-near`, which leaves a
+    # cache out that is not on this machine's LAN now (ks_cache_near, and before every update).
+    local conf=/etc/containers/registries.conf.d/50-kiwi-mirrors.conf reg at
     local sigs=/etc/containers/registries.d/50-kiwi-mirrors.yaml
     if [[ $KS_STACK_RUNTIME == podman ]] && declare -p KS_ROLE_REGISTRY_MIRRORS >/dev/null 2>&1 \
        && (( ${#KS_ROLE_REGISTRY_MIRRORS[@]} )); then
@@ -1140,6 +1142,8 @@ ks_local_cache() {
             # (several mirrors of one registry, space-separated, asked in that order: the LAN's cache, then the network's
             # copy of the image elsewhere; the registry itself last)
             echo "# kiwi-server: the cache on this LAN first, then a copy elsewhere, the registry itself when none answers"
+            # (where kiwi-server saw the cache last, "NAME ADDRESS": for a machine whose VPN is not there yet)
+            for at in "${KS_ROLE_CACHE_AT[@]}"; do [[ ! $at =~ ^cache\.[A-Za-z0-9.-]+\ [0-9.]+$ ]] || echo "# cache $at"; done
             local m
             while IFS= read -r reg; do
                 printf '\n[[registry]]\nprefix = "%s"\nlocation = "%s"\n' "$reg" "$reg"
@@ -1147,7 +1151,7 @@ ks_local_cache() {
                     printf '\n[[registry.mirror]]\nlocation = "%s"\n' "$m"
                 done
             done < <(printf '%s\n' "${!KS_ROLE_REGISTRY_MIRRORS[@]}" | sort)
-        } | ks_write "$conf" 0644
+        } | ks_write "$KS_MIRRORS_FULL" 0644
         # A signed image (the system's own, checked at every update) is checked where it is
         # fetched: without this the cache counts as a place without signatures, the check
         # fails and the registry itself is never asked.
@@ -1163,9 +1167,24 @@ ks_local_cache() {
         fi
         ks_say "images come from a mirror first (${!KS_ROLE_REGISTRY_MIRRORS[*]})"
     else
-        rm -f "$conf" "$sigs"
+        rm -f "$conf" "$sigs" "$KS_MIRRORS_FULL"
     fi
+    # the system's own updates come through it too: where it is now is looked at before each of them
+    local unit drop
+    for unit in rpm-ostreed-automatic apt-daily apt-daily-upgrade; do
+        drop=$KS_UNIT_DIR/$unit.service.d/60-kiwi-cache.conf
+        if [[ " ${KS_ROLE_REGISTRY_MIRRORS[*]:-} " == *" cache."* ]]; then
+            printf '# kiwi-stack: is the cache on this LAN there now?\n[Service]\nExecStartPre=-/usr/local/bin/kiwi-stack cache-near\n' | ks_write "$drop" 0644
+        else rm -f "$drop"; fi
+    done
     ks_apt_proxy
+}
+KS_UNIT_DIR=/etc/systemd/system
+KS_MIRRORS_FULL=/etc/kiwi-server/mirrors.conf
+declare -p KS_ROLE_CACHE_AT >/dev/null 2>&1 || KS_ROLE_CACHE_AT=()
+ks_cache_near() { # (once this run's kiwi-stack is there)
+    [[ $KS_STACK_RUNTIME == podman ]] || return 0
+    /usr/local/bin/kiwi-stack cache-near || ks_warn "whether the cache is on this LAN could not be looked at"
 }
 
 ks_apt_proxy() {
@@ -1181,8 +1200,11 @@ ks_apt_proxy() {
             echo "# the cache keeps Debian only and refuses the rest, which stopped every install on an Armbian board."
             # shellcheck disable=SC2016
             printf '%s\n' 'case "$1" in' '    http://deb.debian.org/*|http://security.debian.org/*) ;;' '    *) echo DIRECT; exit 0 ;;' 'esac'
-            printf 'if timeout 2 bash -c "</dev/tcp/%s/%s" 2>/dev/null; then echo "%s"; else echo DIRECT; fi\n' \
-                "${at%:*}" "${at##*:}" "$KS_ROLE_APT_PROXY"
+            # (named: at the LAN address where `kiwi-stack cache-near` found it last; none: direct)
+            if [[ ${at%:*} == cache.* ]]; then
+                printf 'at=$(awk -v n="%s" '"'"'$1 == n && $3 == "near" { print $2; exit }'"'"' /var/lib/kiwi-stack/cache-near 2>/dev/null)\n' "${at%:*}"
+            else printf 'at=%s\n' "${at%:*}"; fi
+            printf 'if [ -n "$at" ] && timeout 2 bash -c "</dev/tcp/$at/%s" 2>/dev/null; then echo "http://$at:%s"; else echo DIRECT; fi\n' "${at##*:}" "${at##*:}"
         } | ks_write "$detect" 0755
         printf 'Acquire::http::Proxy-Auto-Detect "%s";\n' "$detect" | ks_write "$aptconf" 0644
         [[ ${1:-} == quiet ]] || ks_say "packages come through the LAN's cache first ($KS_ROLE_APT_PROXY)"
@@ -3151,6 +3173,8 @@ ks_stack_pull() {
     else
         ks_say "pulling ${#want[@]} images (auto_update is off: the apply brings the newer ones)"
     fi
+    # (a cache on the LAN that goes in the middle holds no pull up: kiwi-stack cache-watch)
+    [[ ! -x /usr/local/bin/kiwi-stack ]] || ( /usr/local/bin/kiwi-stack cache-watch $$ </dev/null >/dev/null 2>&1 7>&- 8>&- & )
     for img in "${want[@]}"; do
         if ! ks_pull_image "$img"; then
             # a registry that is down must not stop an apply that has the image already
@@ -3594,7 +3618,7 @@ ks_stack_apply() {
     fi
     ks_took "the user and the container runtime"
     ks_app_tools; ks_took ks_app_tools
-    for step in ks_stack_host_prep ks_stack_hosts ks_local_cache ks_stack_unpack ks_stack_install_cli \
+    for step in ks_stack_host_prep ks_stack_hosts ks_local_cache ks_stack_unpack ks_stack_install_cli ks_cache_near \
                 ks_firewall_trust_stack ks_firewall_trust_mesh ks_firewall_lan ks_firewall_ra ks_vlans ks_time_service ks_time_sync_at_boot ks_time_servers; do
         "$step"; ks_took "$step"
     done

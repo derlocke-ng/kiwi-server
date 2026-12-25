@@ -254,7 +254,7 @@ class TestAnApplyLeavesIt(unittest.TestCase):
         for script in (unlock.LIST_SCRIPT, unlock.DROP_TPM_SCRIPT, facts.PROBE):
             self.assertIn(selfunlock.BINDINGS, script)
         self.assertNotIn("clevis luks list", unlock.LIST_SCRIPT.replace(selfunlock.BINDINGS, ""))
-        self.assertIn("grep -v", agent.SCRIPT.split("\nrings() {")[1].split("\n}")[0])
+        self.assertIn("grep -v", agent.SCRIPT.split("\nring_bind() {")[1].split("\n}")[0])
 
     def test_no_room_for_the_tang_servers_it_gives_its_own_up_first(self):
         self.bindings("31")

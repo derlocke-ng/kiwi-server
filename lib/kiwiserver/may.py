@@ -133,7 +133,7 @@ ROUTES.update(_routes(
     OPEN,
     # the login, the first run, a network brought back
     "GET:/login POST:/login GET:/login/account GET:/login/back GET:/recover POST:/recover",
-    "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
+    "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/offsite POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
     "GET:/api/setup POST:/api/setup POST:/api/setup/code POST:/api/setup/restore POST:/api/setup/hoster GET:/api/setup/hoster/{handle}",
     # (store/open: a controller with the network password, an admin's login, also while nobody can say whose it is)
     "POST:/api/join-me POST:/api/adopt POST:/api/recover POST:/api/store/open",
@@ -207,6 +207,8 @@ ROUTES.update(_routes(
     "POST:/machines/board POST:/machines/hoster GET:/machines/hoster/{handle} POST:/machines/router POST:/machines/standby",
     "POST:/machines/take-in GET:/api/machines/add POST:/api/machines/add POST:/api/machines/adopt POST:/api/machines/take-in",
     "POST:/api/routers POST:/api/masters POST:/api/hosters/{provider}/login GET:/api/hosters/{provider}/login/{handle}",
+    # (Use for data… can erase a disk; listing them logs in to the machine)
+    "GET:/hosts/{name}/disks/use POST:/hosts/{name}/disks/use GET:/api/machines/{name}/disks POST:/api/machines/{name}/disks",
     "GET:/hosts/{name}/disks POST:/hosts/{name}/disks GET:/hosts/{name}/move POST:/hosts/{name}/move",
     "GET:/hosts/{name}/remove POST:/hosts/{name}/remove GET:/api/hosts/{name}/erase",
     "POST:/hosts/{name}/switch POST:/hosts/{name}/keep-ready POST:/api/hosts/{name}/keep-ready",

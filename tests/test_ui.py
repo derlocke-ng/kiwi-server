@@ -323,9 +323,10 @@ def places():
     # Remove… of a machine (Kiwi Server draws it as its dialog, with the same fields)
     disk = {"at": "", "size": "", "fate": "goes"}
     q = {"host": "quince", "can": "", "instead": [], "stays": [], "unsure": False, "erased": False, "rented": False, "answers": True,
-         "apps": ["cloud"], "opens": "by a person", "lost": [{"what": "cloud", "why": "store does not answer"}],
+         "seen": "0123456789abcdef", "server": "", "part": False, "apps": ["cloud"], "opens": "by a person", "lost": [{"what": "cloud", "why": "store does not answer"}],
          "disks": [dict(disk, dev="/dev/vda4", what="system"), dict(disk, dev="/dev/sdb1", at="/mnt/data", what="data"),
                    dict(disk, dev="/dev/sdc1", size="931.5G", fate="stays", what="other"), dict(disk, dev="", at="/mnt/old", fate="stays", what="missing"),
+                   dict(disk, dev="", at="/mnt/copied", fate="stays", what="twice"),
                    dict(disk, dev="/dev/sdd1", size="20G", fate="readable", what="plain"), dict(disk, dev="/dev/vda3", fate="readable", what="boot")],
          "others": [{"who": "papaya", "what": "Its disk needs its LUKS password at boot"}]}
     yield ui.remove_place(q), ("page",)
@@ -334,7 +335,29 @@ def places():
     yield ui.remove_place(dict(q, can="The system disk of quince is not encrypted (/dev/vda1)",
                                disks=[dict(disk, dev="/dev/vda1", at="/", fate="readable", what="system")])), ("page",)
     yield ui.remove_place(dict(q, erased=True, answers=False, disks=[])), ("page",)
+    # a rented server that is silent, whose other losses are what nobody could look at
+    yield ui.remove_place(dict(q, rented=True, server="v2202612", answers=False, disks=[], provider=[
+        {"what": "disk", "name": "vda", "size": "256 GB"}, {"what": "snapshot", "name": "before-update", "at": "2026-12-01"}], lost=[
+        {"what": "server", "why": "Last report 3 days ago, content not known"},
+        {"what": "backups-before-move", "why": "Moved to fig; whether still here is not known"},
+        {"what": "disk-srv-films", "why": "/srv/films goes with the system's LUKS disk"}])), ("page",)
+    yield ui.remove_place(dict(q, part=True, rented=True, server="v2202612", answers=False, disks=[], can="quince is erased, its server at the provider is not",
+                               instead=["The provider does not answer. Try it again later."])), ("page",)
     yield ui.remove_place({"host": "quince", "asking": True}), ("page",)
+    # Delete network… (Kiwi Server's alone: a network is deleted from a controller), before, while and after
+    net = {"name": "orchard", "outside": True, "desktops": ["office-pc"], "began": None, "shown": "fig=0123456789abcdef", "folder": "~/orchard", "rented": ["plum"],
+           "rows": [dict(q, why="", lost=[{"what": "cloud", "why": "No backup outside the network"}, {"what": "chat", "why": "No backup outside the network"},
+                                           {"what": "disk-mnt-data", "why": "/mnt/data: files no app keeps are in no backup"}]),
+                    dict(q, host="lime", why="", rented=True, server="v2202612", lost=[{"what": "mail", "why": "In the offsite copy of fig, age not known"}]),
+                    dict(q, host="fig", why="fig does not answer", disks=[], lost=[]), dict(q, host="plum", why="", erased=True, disks=[], lost=[])]}
+    yield ui.delete_place(net), ("app",)
+    yield ui.delete_place(dict(net, began={"at": 1, "shown": {}})), ("app",)
+    yield ui.delete_place({"name": "orchard", "asking": True}), ("app",)
+    yield ui.delete_place({"name": "orchard", "error": "the control node does not answer"}), ("app",)
+    yield ui.delete_place({"name": "orchard", "began": {"at": 1, "done": 2}}), ("app",)
+    yield ui.delete_progress(net, {"quince": "done", "lime": "begins"}, ["fig"]), ("app",)
+    yield ui.delete_progress(net, {"quince": "left", "lime": "done"}, ["fig"], "stopped", "", "Not erased: quince"), ("app",)
+    yield ui.delete_progress(net, {"quince": "done", "lime": "done"}, ["fig"], "done", "~/Documents/fleet.tar"), ("app",)
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
     steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},
@@ -1176,7 +1199,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([(r["title"], r["sub"], r["pills"][0][0]) for r in g["rows"]],
                          [("Samsung SSD 980 250GB", "250 GB · NVMe · nvme0n1", "system"),
                           ("ST2000DM008", "2.0 TB · SATA · sda", "data disk"),
-                          ("sdb", "4.0 TB · SATA", "empty")])
+                          ("sdb", "4.0 TB · SATA", "no filesystem")])
         self.assertEqual(g["rows"][1]["info"], "Mounted at /var/mnt/data.")
         self.assertEqual(ui.disks_group([])["rows"][0]["title"], "No disk reported yet")
 
@@ -1378,9 +1401,10 @@ class PlacesTest(unittest.TestCase):
         from kiwiserver import cli
         h = lambda apps, **a: types.SimpleNamespace(modules=apps, module_settings={"backup-server": a})     # noqa: E731
         self.assertIsNone(cli.offsite_listed(h(["cloud"], offsite_url="https://dav.example/kiwi")))
-        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30"})
+        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30", "until": ""})
         self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="sftp://u1:pw@box.example:23/kiwi", offsite_time="06:00",
-                                              offsite_user="u1", offsite_password="pw")), {"place": "box.example", "time": "06:00"})
+                                              offsite_until="07:30", offsite_user="u1", offsite_password="pw")),
+                         {"place": "box.example", "time": "06:00", "until": "07:30"})
         self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="https://[broken/"))["place"], "")
 
     def test_no_text_says_snapshot_for_a_backup(self):

@@ -318,6 +318,10 @@ The one way such an app starts with an older replica: a person says so, and know
   ordinary switchover writes the same two. Without them, an apply from an old copy on another computer started the app a second time.
 - **"Stopped" is what the machine says**, not that it was told: the warm standby says no every minute until nothing of the app runs there.
   An ordinary switchover that was cut off therefore begins again from its stop, and waits for a machine that does not answer.
+- **An app that went to a third machine** (a move while its machine is dead) has no warm standby any more. The standby drops the app before
+  it starts elsewhere; one that is away is remembered (`standby_stale`), counts as changed until an apply over SSH, and hears it in the
+  answer to its first report. After its own boot a standby says nothing until its agent has heard the control node, or for 90 seconds
+  without it: the rule of the Tang hosts. The old machine's record names where the app went, and only that machine's word ends it.
 - **A permission is short.** The control node's word counts for 60 seconds after the machine asked, by that machine's uptime; a take waits
   for 180 seconds of silence.
 - **What is refused**: Docker (it starts its containers at a boot before anybody is asked), a machine not applied since it has the

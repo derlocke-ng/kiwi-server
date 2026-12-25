@@ -312,6 +312,27 @@ class TestTheNodesSide(Net):
         self.assertEqual(moves(), "")
         self.assertEqual(cli.fleet_state(f)["rendered"]["papaya"], "P")
 
+    def test_a_report_of_the_start_that_is_being_erased_is_no_apply(self):
+        """The lab, 25 Dec 2026: a master applied pieces in the seconds before it powered off erased, and that apply dropped its erase
+        record (wipe.record). A report from another start: it was installed anew."""
+        f = self.net()
+        fleetstate.change(f.dir, lambda st: st.setdefault("erase", {}).__setitem__("papaya", {"step": "erased", "at": 1, "boot": "b-1"}))
+        c, _now = self.node_of(f)
+        sums = {"plain": "p", "secret": "s", "print": "P", "system": "S", "data": "D"}
+        with mock.patch.object(pieces, "read_sums", lambda *a: sums), mock.patch.object(c, "_modules", lambda: self.ms):
+            c._note_runs("papaya", {"runs": ("p", "s"), "agent": 9}, "b-1")
+            self.assertNotIn("papaya", fleetstate.read(f.dir).get("applied") or {})
+            c._erase_outlived("papaya", "b-1")
+            self.assertIn("papaya", fleetstate.read(f.dir)["erase"])
+            c._note_runs("papaya", {"runs": ("p", "s"), "agent": 9}, "b-2")
+            self.assertIn("papaya", fleetstate.read(f.dir)["applied"])
+        fleetstate.change(f.dir, lambda st: st.update(applied={}))
+        c._erase_outlived("papaya", "b-2")
+        self.assertNotIn("erase", fleetstate.read(f.dir))
+        fleetstate.change(f.dir, lambda st: st.setdefault("erase", {}).__setitem__("papaya", {"step": "sent", "at": 1, "boot": "b-1"}))
+        c._erase_outlived("papaya", "b-2")          # (told, not confirmed: its data disks may be gone while it started again)
+        self.assertIn("papaya", fleetstate.read(f.dir)["erase"])
+
     def test_a_desktop_keeps_its_way_in_when_the_control_node_takes_the_new_name_itself(self):
         """23 Dec 2026: the machine's report noted the new address and forgot the one before, so the next pieces no longer
         served it, and every desktop that had not moved by then was cut off."""
@@ -334,7 +355,7 @@ class TestTheNodesSide(Net):
             # the name given away once no desktop needs it: a late report there does not take it back
             fleetstate.change(f.dir, lambda st: st.update(desktop_at={"desk": "page.kiwi"}))
             with mock.patch.object(names, "taken", lambda _f, _ms, name: name == "control.kiwi"):
-                c._desk_at.clear()
+                c._seen_at.clear()
                 c.client_at("desk", "control.kiwi")
             self.assertEqual(fleetstate.read(f.dir)["desktop_at"], {"desk": "page.kiwi"})
             c.client_at("desk", "control.kiwi")
@@ -345,6 +366,7 @@ class TestControllers(Net):
     def test_a_controller_without_the_vpn_asks_at_the_lan_address(self):
         self.net()
         write(os.path.join(self.tmp, controlsync.REMOTE), json.dumps({"url": "https://control.kiwi", "name": "laptop"}))
+        write(os.path.join(self.tmp, controlsync.CA), "-----BEGIN CERTIFICATE-----\n")         # (written at the join)
         self.assertEqual(controlsync.home_address(self.tmp), "192.168.1.30")
         asked, answers = [], {"192.168.1.30"}
 
@@ -367,6 +389,56 @@ class TestControllers(Net):
             answers.clear()
             with self.assertRaisesRegex(KiwiError, "does not answer"):
                 controlsync.api_for(self.tmp, "key")
+
+    def test_a_controller_takes_the_present_address(self):
+        """Backlog 312: it kept the one it joined at. The control node says its page's address at each login; the controller goes
+        there once it answers there, and while it does not, knows it for when the one before is silent."""
+        self.net()
+        old, new = "https://control.papaya.kiwi", "https://control.kiwi"
+        path = os.path.join(self.tmp, controlsync.REMOTE)
+        write(path, json.dumps({"url": old, "name": "laptop", "store": "s"}))
+        write(os.path.join(self.tmp, controlsync.CA), "-----BEGIN CERTIFICATE-----\n")         # (written at the join)
+        kept, served, said, asked = (lambda: json.loads(util.read_text(path))), {old: "acting"}, [new], []
+
+        class Api:
+            def __init__(self, url, ca=None, address=None):
+                self.url, self.address, self.timeout, self.page = url, address, 60, ""
+
+            def login(self, name, key, folder):
+                self.call("POST", "")
+                self.page = said[0]
+
+            def call(self, method, path, body=None, timeout=None):
+                asked.append(self.url)
+                if self.address or self.url not in served:
+                    raise util.NamedError("control-node-silent", "%s does not answer" % self.url)
+                return 200, {"role": served[self.url]}
+
+        def sync():
+            asked.clear()
+            return controlsync.api_for(self.tmp, "key")[0].url
+        with mock.patch.object(controlsync, "Api", Api), mock.patch.object(util, "note", lambda *a, **k: None):
+            for not_an_address in ("", "http://control.kiwi", "https://control.kiwi/x", "https://a@control.kiwi", "file:///etc/x", old):
+                said[0] = not_an_address
+                self.assertEqual((sync(), asked), (old, [old]))
+                self.assertEqual(kept(), {"url": old, "name": "laptop", "store": "s"})
+            said[0] = new
+            self.assertEqual((sync(), asked), (old, [old, new]))                    # its machine is not applied yet
+            self.assertEqual((kept()["url"], kept()["next"]), (old, new))
+            self.assertEqual((sync(), asked), (old, [old]))                         # (not at every call)
+            served[new] = "spare"                                                   # another machine that is not in charge
+            with mock.patch.object(controlsync, "NEXT_EVERY", 0):
+                self.assertEqual(sync(), old)
+            self.assertEqual(kept()["url"], old)
+            served.clear()                                                          # the one before is gone at that moment
+            served[new] = "acting"
+            self.assertEqual(sync(), new)
+            self.assertEqual(kept(), {"url": new, "name": "laptop", "store": "s"})
+            served[old] = "acting"                                                  # while both are served: the new one at once
+            write(path, json.dumps({"url": old, "name": "laptop", "store": "s"}))
+            self.assertEqual(sync(), old)
+            self.assertEqual(kept(), {"url": new, "name": "laptop", "store": "s"})
+            self.assertEqual((sync(), asked), (new, [new]))
 
 
 if __name__ == "__main__":

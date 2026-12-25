@@ -394,20 +394,24 @@ def problem_menu(host, p):
     return out
 
 
+def still_runs(part, on):
+    return "If %s still runs on %s, switch %s off first: nobody can see that from here, and what it writes is lost." % (part, on, on)
+
+
 def start_there(x, label=""):
-    """Start on NAME: an app of a machine that does not answer, on its warm standby (partstandby.offers). Asked first: how old
-    the copy is, what is lost, and that the machine must not run it again."""
-    on, part, behind = x["on"], x["part"], max(0, x["heard"] - x["copied"]) if x.get("heard") else None
-    said = ["Its replica there is from %s%s." % (partstandby.clock_words(x["copied"]), "" if behind is None else ", %s before %s was last heard" % (
-        "less than a minute" if behind < 60 else short(behind), on)),
-            "Lost: what was written on %s after that (%s)." % (on, "kept there for 14 days" if x.get("pair") else "it stays there")]
-    if x.get("backup"):
-        said.append("Its newest backup is from %s." % partstandby.clock_words(x["backup"]))
-    said += ["%s must not run %s again: when it answers, it %s." % (on, part, "becomes the warm standby" if x.get("pair") else "no longer has it"),
-             "%s may still run on %s: nobody can see that from here. What is written there meanwhile is lost: switch %s off first if you can."
-             % (part, on, on)]
+    """Start on NAME: an app of a machine that does not answer, on its warm standby (partstandby.offers). Asked first, in three
+    sentences: how old the replica is and what is lost, the app that may still run, what becomes of the machine."""
+    on, part, pair = x["on"], x["part"], x.get("pair")
     return button(label or "Start on %s" % x["to"], "switch-gone:%s:%s" % (part, on), "suggested",
-                  ["Start %s on %s?" % (part, x["to"]), " ".join(said), "Start"])
+                  ["Start %s on %s?" % (part, x["to"]), "Its replica is from %s: what %s wrote after that is lost (%s). %s%s When %s answers, it %s." % (
+                      partstandby.clock_words(x["copied"]), on, "kept there for 14 days" if pair else "it stays there",
+                      partstandby.files_words(x["files"], x.get("newer")) + ". " if x.get("files") else "", still_runs(part, on), on,
+                      "becomes the warm standby" if pair else "no longer runs %s" % part), "Start"])
+
+
+def replica_line(x):
+    return "Replica from %s on %s%s" % (partstandby.clock_words(x["copied"]), x["to"],
+                                        ", files in part from %s" % partstandby.clock_words(x["files"]) if x.get("files") else "")
 
 
 def standby_app_rows(m, move=True):
@@ -419,8 +423,8 @@ def standby_app_rows(m, move=True):
             if not x.get("gone") and not m["ok"]:       # (an ordinary switchover: it goes on once this machine can stop the app)
                 rows.append(row("%s: switchover cut off" % x["part"], "Goes on when %s answers" % name, dot="warn", buttons=[button(
                     "Start on %s" % x["to"], "switch-gone:%s:%s" % (x["part"], name), "suggested",
-                    ["Start %s on %s?" % (x["part"], x["to"]), "Its switchover was cut off, and %s does not answer. %s may still run there: nobody can see "
-                     "that from here. What is written there meanwhile is lost: switch %s off first if you can." % (name, x["part"], name), "Start"])]))
+                    ["Start %s on %s?" % (x["part"], x["to"]), "Its switchover was cut off, and what %s wrote after the last copy is lost. %s" % (
+                        name, still_runs(x["part"], name)), "Start"])]))
                 continue
             # (with its button from the start: a network without a control node has nobody that tries it again)
             what, label, do = ("start", "Start on %s" % x["to"], "switch-gone") if x.get("gone") else ("switchover", "Switch over", "switch")
@@ -432,7 +436,7 @@ def standby_app_rows(m, move=True):
                 go="/hosts/%s" % x["to"], info="%s does not start it again. What it wrote after the replica stays there, for 14 days at least." % name))
     starts = m.get("starts") or []
     for x in starts:
-        rows.append(row(x["part"], "Replica from %s on %s" % (partstandby.clock_words(x["copied"]), x["to"]), buttons=[start_there(x)]) if x["can"] else
+        rows.append(row(x["part"], replica_line(x), buttons=[start_there(x)]) if x["can"] else
                     row(x["part"], x["why"], dot="warn", info=STANDBY_WHY))
     if starts:
         at = known.get("backup")
@@ -536,6 +540,8 @@ def home(net):
         tiles.append({"value": str(net["device_count"]), "label": "devices on your VPN", "go": "/devices", "tip": "Devices"})
     tiles += [t for t in [store_tile(net.get("store"), locked)] if t]
     parts = [group("", [failed("Machines not checked", net["error"])], where="page")] if net.get("error") else []
+    if net.get("unsaved"):              # (Control.unsaved)
+        parts.append(group("", [failed(net["unsaved"]["title"], net["unsaved"]["text"])]))
     if (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
     parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
@@ -1187,7 +1193,7 @@ def machine_overview(m, first=""):
         if tiles:
             parts.append({"kind": "tiles", "tiles": tiles, "most": 4})
     if f and f.get("drives"):
-        parts.append(disks_group(f["drives"]))
+        parts.append(disks_group(f["drives"], name))
     # (each action once: the row is its button, the UX review of 8 Dec 2026; its Settings are its tab; Preview only where
     # it can work)
     rows = []
@@ -1214,9 +1220,10 @@ def machine_overview(m, first=""):
     return parts
 
 
-# what each disk is, as a machine reports it (facts.disks_of; docs/design/disks.md): (pill, its colour)
+# what each disk is, as a machine reports it (facts.disks_of; docs/design/disks.md): (pill, its colour). The report does
+# not read the disk: one without a filesystem may hold data all the same, and Use for data… looks (datadisk.LOOK_SH)
 TRAN = {"nvme": "NVMe", "sata": "SATA", "sas": "SAS", "ata": "ATA", "mmc": "eMMC"}
-DISK_IS = {"system": ("system", "dim"), "data": ("data disk", "ok"), "empty": ("empty", "acc"), "has-data": ("has data", "warn")}
+DISK_IS = {"system": ("system", "dim"), "data": ("data disk", "ok"), "empty": ("no filesystem", "acc"), "has-data": ("has data", "warn"), "unreadable": ("unreadable", "bad")}
 
 
 def size_word(n):
@@ -1225,9 +1232,10 @@ def size_word(n):
     return "%.1f TB" % (n / 1e12) if n >= 1e12 else "%.0f GB" % (n / 1e9) if n >= 1e9 else "%.0f MB" % (n / 1e6)
 
 
-def disks_group(drives):
+def disks_group(drives, host=""):
     """A machine's Disks: each whole disk it reported, with its model, size, connection and what it is (system, data
-    disk, empty, has data). USB sticks are not listed: they are no disk for data."""
+    disk, empty, has data). USB sticks are not listed: they are no disk for data. An empty disk and one that has
+    data: Use for data… (docs/design/disks.md), which opens the machine's disks as it has them now (`host`)."""
     rows = []
     for d in drives:
         if d.get("is") == "usb":
@@ -1236,7 +1244,8 @@ def disks_group(drives):
         where = ", ".join(m for m in d.get("mounts") or [] if d.get("is") == "data")
         rows.append(row(d.get("model") or d.get("name") or "Disk", " · ".join(x for x in (
             size_word(d.get("size")), TRAN.get(d.get("tran") or "", (d.get("tran") or "").upper()) if d.get("tran") not in (None, "", "usb") else "",
-            d.get("name") if d.get("model") else "") if x), pills=[pill], lines=0, info=info_of("Mounted at %s" % where if where else "")))
+            d.get("name") if d.get("model") else "") if x), pills=[pill], lines=0, info=info_of("Mounted at %s" % where if where else ""),
+            buttons=[button("Use for data…", "disks:" + host)] if host and d.get("is") in ("empty", "has-data") else []))
     return group("Disks", rows or [row("No disk reported yet")],
                  info="From the last status report. A data disk separates app data from the system.")
 
@@ -1735,13 +1744,55 @@ def backup_rows(m, listed=False, places=()):
     return rows
 
 
-def offsite_row(m, title="Offsite copy"):
+def size_of(part, whole):
+    """Two sizes in bytes in the unit of the larger: "34.0 of 61.2 GiB"."""
+    units, n, k = ("KiB", "MiB", "GiB", "TiB"), 0, 1024
+    while n < 3 and whole >= k * 1024:
+        k, n = k * 1024, n + 1
+    return ("%.0f of %.0f %s" if n == 0 else "%.1f of %.1f %s") % (part / k, whole / k, units[n])
+
+
+OFFSITE_LATE = 36 * 3600     # a complete copy older than this is said in the row (not last night's)
+OFFSITE_HOLDS = "All backups and the newest network backups. Login plus recovery key open them; one alone opens nothing."
+
+
+def offsite_row(m, title="Offsite copy", now=None):
     """A backup server's copy of all its repositories at another place, and the way to its settings (the owner, 19 Dec
-    2026: "where can I set the remote URL?")."""
+    2026: "where can I set the remote URL?"). Its line: how the last run ended, apart from how full the offsite host is
+    (backlog 472): "Copied 34.0 of 61.2 GiB · rest next night", "Up to date · Offsite host: 41.0 of 50.0 GiB used"."""
     o = m.get("offsite") or {}
-    return row(title, "Nightly at %s to %s" % (o.get("time") or "05:30", o["place"]) if o.get("place") else "None yet: it takes a WebDAV or SFTP account",
-               buttons=[button("Change…" if o.get("place") else "Set up…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])],
-               mark=("offsite", m["name"]))
+    if not o.get("place"):
+        return row(title, "None yet: it takes a WebDAV or SFTP account", mark=("offsite", m["name"]),
+                   buttons=[button("Set up…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])])
+    run = ((((m.get("facts") or {}).get("backup_store") or {}).get("offsite") or {}).get("run")) or {}
+    when = "%s–%s" % (o.get("time") or "05:30", o["until"]) if o.get("until") else "at %s" % (o.get("time") or "05:30")
+    used, size = run.get("used"), run.get("size")
+    host = ("Offsite host: %s used" % size_of(used, size) if used is not None and size else
+            "Offsite host: %s used" % size_kib(used // 1024) if used is not None else "")
+    full = bool(used and size and used >= facts.OFFSITE_FULL * size)
+    since = run.get("complete") or run.get("begun")
+    late = int(now if now is not None else time.time()) - since if since and run.get("result") != "done" else 0
+    days = "%d day%s ago" % (late // 86400, "" if late // 86400 == 1 else "s")
+    last = ("Last complete: " + days if run.get("complete") else "Not complete yet") if late > OFFSITE_LATE else ""
+    behind = late > facts.OFFSITE_BEHIND and run.get("result") != "full"
+    copied = "Copied %s" % size_of(run.get("copied") or 0, run.get("total") or 0) if run.get("total") else ""
+    ended = " · ".join(x for x in (copied, last or "rest next night") if x)
+    said, dot = {"done": ("Up to date", "warn" if full else "ok"),
+                 "clock": (ended[:1].upper() + ended[1:], "warn" if full else "ok"),
+                 "full": ("Offsite host full: copy stopped", "bad"),
+                 "failed": ("Last copy failed", "bad")}.get(run.get("result"), ("Nightly %s to %s" % (when, o["place"]), ""))
+    if run.get("network") == "missing" and run.get("result") in ("done", "failed"):
+        said, dot = "Network backup not copied", "warn"      # (the offsite host alone does not bring the network back)
+    shown = run.get("result") in ("done", "failed") and run.get("network") != "missing"      # (else too long: in the ⓘ)
+    sub = " · ".join(x for x in (said, host if shown else "") if x)
+    nets = run.get("networks")
+    info = info_of(OFFSITE_HOLDS if nets != 0 else "All backups. The newest network backups go there at its next copy.",
+                   host + "." if host and not shown else "",
+                   last + "." if last and run.get("result") in ("full", "failed") else "",
+                   "Nightly %s." % when)
+    dot = "warn" if behind and dot == "ok" else dot
+    return row(title, sub, info=info, mark=("offsite", m["name"]), **({"dot": dot} if dot else {}),
+               buttons=[button("Change…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])])
 
 
 def _client(r, net):
@@ -2659,16 +2710,21 @@ def luks_new_place(m):
 
 
 REMOVE_INFO = "Off the VPN and out of the settings. Its disk keeps its data and its secrets."
-ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it powers off. No LUKS password opens them again."
+ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it is told to power off. No LUKS password opens them again."
 ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
 ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies…"
 ERASE_DONE = "Its disks are erased already. Remove takes it out of the network."
+ERASE_PART = "Its disks are erased. Its server snapshots at the provider can still hold them: erase it again."
 ERASE_LOST = "The data below is only on this machine now. Back it up first, or give it up."
 
 
-def lost_label(what):
-    """What is only on a machine (wipe.only_here), as its row: an app by its name, else in words."""
-    return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else "Network backup" if what == "network-backup" else "Data disk" if what.startswith("disk-") else what
+def lost_label(what, q=None):
+    """What is only on a machine (wipe.only_here), as its row: an app by its name, else in words. `q`: the question it is in, for the
+    machine's name and its server's at the provider."""
+    if what == "server" and q:
+        return "%s (%s)" % (q["host"], q["server"]) if q.get("server") else q["host"]
+    words = {"network-backup": "Network backup", "backups-before-move": "Old backups", "server": "Server"}
+    return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else words.get(what) or ("Data disk" if what.startswith("disk-") else what)
 
 
 def disk_rows(q):
@@ -2676,18 +2732,21 @@ def disk_rows(q):
     command line."""
     words = {"system": "System: its LUKS keys go, nothing opens it", "data": "Data disk: its LUKS keys go, nothing opens it",
              "other": "LUKS, not set up by Kiwi: stays as it is", "plain": "Not encrypted: stays readable",
-             "missing": "Not attached: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
+             "missing": "Not attached: stays as it is", "twice": "Two disks have its LUKS id: both stay as they are", "boot": "Boot partition: stays readable, no data on it"}
     out = []
     for d in q["disks"]:
         sub = ("Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
                "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else words[d["what"]])
         out.append((", ".join(x for x in (d["dev"], d["at"] if d["what"] != "system" else "", d["size"] if d["size"] != "-" else "") if x), sub))
+    for x in q.get("provider") or [] if not q.get("can") else []:
+        out.append(("Disk " + ", ".join(w for w in (x["name"], x["size"]) if w), "At its hosting provider: formatted") if x["what"] == "disk" else
+                   ("Server snapshot " + x["name"], "At its hosting provider: deleted" + (", of " + x["at"] if x["at"] else "")))
     return out
 
 
 def erase_fields(q):
     """Remove and erase's fields, on the page and in Kiwi Server: what is lost for good, each ticked, and its name typed."""
-    return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"]), "hint": x["why"], "value": "",
+    return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"], q), "hint": x["why"], "value": "",
              "required": True} for x in q["lost"]] + [{"name": "typed", "label": "Type %s" % q["host"], "required": True, "pattern": re.escape(q["host"])}]
 
 
@@ -2707,7 +2766,9 @@ def remove_place(q):
         parts += [{"kind": "note", "text": t, "links": []} for t in ["Cannot be erased: %s." % q["can"]] + q["instead"]]
     if q["erased"]:
         parts.append({"kind": "note", "text": ERASE_DONE, "links": []})
-    if q["disks"]:
+    if q.get("part") and not q["can"]:
+        parts.append({"kind": "note", "text": ERASE_PART, "links": []})
+    if disk_rows(q):
         parts.append(group("Disks", [row(a, b) for a, b in disk_rows(q)]))
     if q["others"]:
         parts.append(group("Counts on it", [row(x["who"], x["what"]) for x in q["others"]]))
@@ -2719,9 +2780,101 @@ def remove_place(q):
     if not q["can"] and not q["erased"]:
         if q["lost"]:
             parts.append({"kind": "note", "text": ERASE_LOST, "links": []})
-        parts.append({"kind": "form", "title": "Remove and erase", "do": "remove-erase:" + name, "key": "erase", "complete": True,
+        do = "remove-erase:%s:%s" % (name, q["seen"])       # (what is shown here goes along with the typed name: wipe.shown_as)
+        parts.append({"kind": "form", "title": "Remove and erase", "do": do, "key": "erase", "complete": True,
                       "info": ERASE_RENTED_INFO if q["rented"] else ERASE_INFO, "fields": erase_fields(q),
-                      "submit": button("Remove and erase", "remove-erase:" + name, "destructive")})
+                      "submit": button("Remove and erase", do, "destructive")})
+    parts.append({"kind": "note", "text": REMOVE_NETWORK, "links": [], "where": "page"})
+    return place
+
+
+REMOVE_NETWORK = "The whole network: Kiwi Server, menu, Delete network."        # (the control node goes with it: no button here)
+DELETE_INFO = "Permanent: every machine loses its LUKS keys, the control node last. No LUKS password opens their disks again."
+DELETE_ASKING = "Asking every machine for its disks and backups. This takes a few minutes."
+DELETE_OWN = "The backups on this network's own machines go with it."
+DELETE_KEPT = "Signed, encrypted for the recovery key, read back and compared. Not opened with the recovery key: this computer does not have it."
+DELETE_OUTSIDE = "Backups outside the network need its secrets: keep a network backup."
+DELETE_STATES = {"waits": "Waiting", "begins": "Being erased…", "done": "Erased", "left": "Not erased", "unsure": "Not confirmed", "stays": "Left as it is, with its data"}
+
+
+def _stays_rows(q, leave=()):
+    """What is still readable or in one piece somewhere when the network is gone: (machine and disk, why)."""
+    rows = [row(r["host"], DELETE_STATES["unsure" if r.get("unsure") else "stays"]) for r in q["rows"] if r["host"] in leave]
+    return rows + [row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
+                   for (a, b), d in zip(disk_rows(r), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"]
+
+
+def delete_place(q):
+    """Delete network, Kiwi Server's window (netdelete.look; {"name", "asking"} while the machines are asked): what goes, which machines
+    stop it, what is nowhere else, what stays; then a network backup or none, and the network's name. `began`: an earlier run was cut off."""
+    parts, began = [], q.get("began") or {}
+    place = {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
+    if began.get("done"):
+        parts.append({"kind": "note", "text": "This network is deleted. Its folder is still on this controller.", "links": []})
+        return place
+    if began:
+        parts.append({"kind": "banner", "title": "Deletion not finished", "level": "warn", "button": button("Keep the rest", "keep-rest:", ask=[
+            "Keep the rest?", "No other machine is erased. The ones that are left stay a network.", "Keep the rest"])})
+    if q.get("asking"):
+        parts.append({"kind": "note", "text": DELETE_ASKING, "links": []})
+        return place
+    if q.get("error"):
+        parts.append({"kind": "note", "text": "Not now: %s" % q["error"], "links": []})
+        return place
+
+    def line(r):
+        if r["erased"]:
+            return DELETE_STATES["done"]
+        if r["why"]:
+            return r["why"]
+        n = sum(1 for d in r["disks"] if d["fate"] == "goes")
+        return "Formatted at its hosting provider" if r["rented"] else "%s LUKS keys" % (
+            "Its disk loses its" if n == 1 else "%d disks lose their" % n)
+    parts.append(group("Machines", [row(r["host"], line(r)) for r in q["rows"]]))
+    lost = {}
+    for r in q["rows"]:
+        for x in r["lost"]:
+            lost.setdefault((r["host"], x["why"]), []).append(lost_label(x["what"], r))
+    if lost:
+        parts.append(group("Lost for good", [row("%s: %s" % (host, ", ".join(whats)), why) for (host, why), whats in lost.items()]))
+    parts.append({"kind": "note", "text": DELETE_OWN, "links": []})
+    if q["outside"]:
+        parts.append({"kind": "note", "text": DELETE_OUTSIDE, "links": []})
+    if _stays_rows(q):
+        parts.append(group("Not erased", _stays_rows(q)))
+    if q["desktops"]:
+        parts.append(group("Desktops", [row(n, "Opens with its LUKS password alone: note it first") for n in q["desktops"]]))
+    stops = [r for r in q["rows"] if r["why"]]
+    fields = [{"name": "leave:" + r["host"], "kind": "check", "label": "Leave " + r["host"], "required": True,
+               "hint": "Its erase is not confirmed" if r.get("unsure") else "As it is, with its data"} for r in stops]
+    fields.append({"name": "backup", "kind": "choice", "label": "Network backup", "required": True, "pattern": "keep|none",
+                   "options": [("", "Choose…"), ("keep", "Keep a file"), ("none", "Keep none")]})
+    fields.append({"name": "typed", "label": "Type " + q["name"], "required": True, "pattern": re.escape(q["name"])})
+    parts.append({"kind": "form", "title": "Delete network", "do": "delete-network:", "key": "delete", "complete": True, "info": DELETE_INFO, "fields": fields,
+                  "submit": button("Delete network", "delete-network:", "destructive")})
+    return place
+
+
+def delete_progress(q, states, leave=(), ended="", kept="", said=""):
+    """The same window while it runs and when it has ended. `states`: {machine: begins, done, left}; `ended`: "" (it runs), "done", "stopped"
+    (`said`: why); `kept`: the file of the network backup."""
+    left = {r["host"]: ("unsure" if r.get("unsure") else "stays") if r["host"] in leave else "done" if r["erased"] else "waits" for r in q["rows"]}
+    now = {n: states.get(n, s) for n, s in left.items()}
+    if ended == "stopped":
+        now = {n: {"waits": "left", "begins": "unsure"}.get(s, s) for n, s in now.items()}
+    parts = [group("Machines", [row(n, DELETE_STATES[s], dot={"done": "ok", "left": "bad", "unsure": "bad", "begins": "warn"}.get(s, "dim")) for n, s in now.items()])]
+    place = {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
+    if not ended:
+        parts.append({"kind": "note", "text": "This window can be closed. Delete network goes on where it stopped.", "links": []})
+        return place
+    if ended == "stopped":
+        parts.insert(0, {"kind": "note", "text": "Stopped: %s" % said if said else "Stopped.", "links": []})
+        parts.append({"kind": "note", "text": "The machines that are left still work. Delete network goes on from here.", "links": []})
+        return place
+    parts.insert(0, {"kind": "note", "text": "%s is deleted." % q["name"], "links": []})
+    parts.append(group("Left", ([row("Network backup", kept, info=DELETE_KEPT)] if kept else []) + [row("Network folder", q["folder"])] +
+                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave) +
+                       [row(n, "Rented: cancel it at its hosting provider") for n in q["rented"]]))
     return place
 
 
@@ -4176,14 +4329,15 @@ GONE_ASK = ("Is the other machine off?", "Automatic jobs then start here. Only w
 TAKE_INFO = "The spare becomes the control node. The control node before becomes the spare when it is back."
 
 
-FORMER_INFO = "The control page had this name before. It is served until every desktop has reported at the present one."
+FORMER_INFO = "The control page had this name before. It is served until every desktop and controller asks at the present one."
 
 
 def former_parts(rows):
-    """Controllers' Former address: the names the control page had, while desktops know no other (names.former)."""
-    return [group("Former address", [row(x["name"], "Still used by " + ", ".join(x["desktops"]) if x["desktops"] else "Used by no desktop", lines=0,
+    """Controllers' Former address: the names the control page had, while desktops or controllers know no other (names.former)."""
+    return [group("Former address", [row(x["name"], "Still used by " + ", ".join(x["desktops"] + x["controllers"])
+                                         if x["desktops"] or x["controllers"] else "Not used any more", lines=0,
                                          mark=("former", x["name"]), buttons=[button("End…", "former-end:" + x["name"], "", ask=[
-                                             "End %s?" % x["name"], "A desktop that still uses it then needs a new enrolment code.", "End"])])
+                                             "End %s?" % x["name"], "A desktop that still uses it then needs a new enrolment code. A controller joins again.", "End"])])
                                      for x in rows], info=FORMER_INFO)] if rows else []
 
 
@@ -4206,7 +4360,8 @@ def spare_parts(s):
     if now and now not in dict(options):
         options.append((now, now))
     rows = [row(now, s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", now),
-                buttons=[button("Open its page", s["url"])] if s.get("url") else [])] if now else []
+                buttons=([button("Apply", "apply:" + now, "suggested")] if s.get("behind") else [])
+                + ([button("Open its page", s["url"])] if s.get("url") else []))] if now else []
     return held + ([group("Spare control node", rows, info=SPARE_INFO)] if rows else []) + [
         {"kind": "form", "title": "" if rows else "Spare control node", "key": "spare", "do": "spare-set", "info": "" if rows else SPARE_INFO,
          "submit": button("Save", "spare-set"),

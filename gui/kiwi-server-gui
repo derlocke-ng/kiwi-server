@@ -1759,7 +1759,9 @@ class Area(Adw.Bin):
 
 class DisksDialog(Adw.Dialog):
     """The disks a machine has, as it sees them (`disks --porcelain`): a filesystem that is not mounted
-    can become a data disk with one button (its line goes into Data disks; Apply mounts it)."""
+    can become a data disk with one button (its line goes into Data disks; Apply mounts it). A whole disk that is
+    empty or has data: Use for data… (docs/design/disks.md; kiwiserver.datadisk says what can be done with it).
+    `use`: what takes a filesystem's line (Settings' Data disks); None from a machine's Overview."""
 
     def __init__(self, win, host, use):
         super().__init__(title="Disks of %s" % host, content_width=640, content_height=520)
@@ -1790,13 +1792,29 @@ class DisksDialog(Adw.Dialog):
             self.status.set_child(None)
             return False
         set_up = {m[0] for m in got.get("mounts") or []}
-        g = Adw.PreferencesGroup(description="A filesystem that is not mounted can become a data disk: Apply mounts it.")
+        whole = Adw.PreferencesGroup(title="Disks")
+        for d in got.get("drives") or []:
+            if d.get("is") == "usb":
+                continue
+            on_it = d.get("what") if d.get("is") in ("empty", "has-data", "unreadable") else {"system": "the system", "data": "a data disk"}.get(d.get("is"), "")
+            row = long_row(d.get("title") or d.get("name") or "Disk", " · ".join(x for x in (on_it, d.get("type_name") or d.get("path")) if x))
+            if d.get("ways"):
+                b = Gtk.Button(label="Use for data…", valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda _b, dr=d: self.use_for_data(dr))
+                row.add_suffix(b)
+            elif d.get("is") in ("empty", "has-data") and d.get("why"):
+                row.set_subtitle(row.get_subtitle() + " · " + d["why"])
+            whole.add(row)
+        if got.get("drives"):
+            self.page.add(whole)
+        g = Adw.PreferencesGroup(title="Block devices")
+        g.set_header_suffix(info_button(datadiskmod.FREE_INFO))
         for r in got.get("disks") or []:
             what = " · ".join(x for x in (r.get("SIZE"), r.get("TYPE"), r.get("FSTYPE"), r.get("LABEL")) if x)
             at = r.get("MOUNTPOINT")
             row = long_row(r.get("NAME", "?"), what + ((" · at " + at) if at else ""))
             line = r.get("mounts")
-            if line and line.split()[0] not in set_up:
+            if line and line.split()[0] not in set_up and self.use:
                 b = Gtk.Button(label="Data disk", valign=Gtk.Align.CENTER)
                 b.connect("clicked", lambda _b, ln=line: (self.use(ln), self.close(),
                                                           self.win.toast("%s: in Data disks; Apply mounts it" % ln, "ok")))
@@ -1804,9 +1822,76 @@ class DisksDialog(Adw.Dialog):
             elif line:
                 row.set_subtitle(row.get_subtitle() + " · a data disk already")
             g.add(row)
-        self.page.add(g)
+        if got.get("disks"):
+            self.page.add(g)
         self.stack.set_visible_child_name("list")
         return False
+
+    def use_for_data(self, d):
+        """Use for data…: what becomes of the disk, said first. One with data: keep it as it is, or erase it, which takes
+        its name typed (the command refuses without it too). `disks … --use` writes its line; Apply does the rest."""
+        words = {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}
+        dlg = Adw.AlertDialog(heading="Use for data", body="%s\n%s\nOn it: %s." % (d.get("title"), d.get("id"), d.get("what")))
+        says = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0, hexpand=True,     # what the chosen way does: a line
+                         css_classes=["dim-label"])
+        why = Gtk.Box()                                                         # and its ⓘ: how the disk opens
+        line = Gtk.Box(spacing=6)
+        line.append(says)
+        line.append(why)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        picks = {}
+        for w in d["ways"]:
+            c = Gtk.CheckButton(active=not picks)
+            c.set_label(words[w])
+            if picks:
+                c.set_group(next(iter(picks.values())))
+            picks[w] = c
+            c.set_visible(len(d["ways"]) > 1)       # (one way is no choice: its sentence says it)
+            box.append(c)
+        entry = Gtk.Entry(placeholder_text=d.get("type_name") or "")
+        note = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"])
+        note.set_text("Type its name to erase it. Erasing cannot be undone.")
+        box.append(line)
+        box.append(note)
+        box.append(entry)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("use", "Use for data")
+        dlg.set_response_appearance("use", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+
+        def how():
+            return next((w for w, c in picks.items() if c.get_active()), d["ways"][0])
+
+        def valid(*_):
+            erase = how() == "erase"
+            said = (d.get("lines") or {}).get(how()) or {}
+            says.set_text(said.get("text", "").replace("/", "/\u2060"))     # (no line break inside the place: "/ mnt/data2")
+            while why.get_first_child() is not None:
+                why.remove(why.get_first_child())
+            if said.get("info"):
+                why.append(info_button(said["info"]))
+            note.set_visible(erase)
+            entry.set_visible(erase)
+            dlg.set_response_enabled("use", not erase or entry.get_text().strip() == d.get("type_name"))
+            dlg.set_response_appearance("use", Adw.ResponseAppearance.DESTRUCTIVE if erase else Adw.ResponseAppearance.SUGGESTED)
+        entry.connect("changed", valid)
+        for c in picks.values():
+            c.connect("toggled", valid)
+        valid()
+
+        def resp(_d, r):
+            if r != "use":
+                return
+            w = how()
+            args = ["disks", self.win.doc.path, self.host, d["type_name"], "--use"] + (     # (the mark: of what this showed)
+                ["--keep"] if w == "keep" else ["--erase", entry.get_text().strip(), "--mark", d.get("mark") or ""] if w == "erase" else [])
+            path = self.win.doc.path
+            self.win._after_spawn = lambda: self.win.open_path(path, sync=False)       # the fleet file has its line
+            self.close()
+            self.win.spawn(args, "%s: Use for data…" % self.host)
+        dlg.connect("response", resp)
+        dlg.present(self)
 
 
 class SnapshotsDialog(Adw.Dialog):
@@ -4799,7 +4884,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, partstandby, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
-from kiwiserver import bootrelay as relaymod, fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
+from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, people as peoplemod, rotate as rotatemod, ui as uimod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402
@@ -6100,6 +6185,9 @@ class RecoveryKeyDialog(Adw.Dialog):
 
 class CopyDialog(Adw.Dialog):
     """Save a copy of the network (its settings and keys) as one encrypted file, or bring one back."""
+    INTRO = ("For a network whose control node is gone. Its other machines keep the network backup, encrypted.",
+             "For a network whose every machine is gone. The offsite host keeps the network backup. "
+             "Its login plus the recovery key open it; one alone opens nothing.")
 
     def __init__(self, win, restore=False):
         super().__init__(title="Restore network" if restore else "Back up the network to a file",
@@ -6110,22 +6198,30 @@ class CopyDialog(Adw.Dialog):
         self.keyed = not restore and bool(win.store and win.store.get("store"))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
-        box.append(Gtk.Label(label=(
-            "For a network whose control node is gone. Its other machines keep the network backup, encrypted."
-            if restore else
+        self.intro = Gtk.Label(label=(
+            self.INTRO[0] if restore else
             "One encrypted file with the network's settings and keys: for a USB stick in a drawer, or to move to "
             "another controller. It is not a backup of your files and photos; the machines back those up themselves."
             + (" Your recovery key opens it." if self.keyed else "")),
-            wrap=True, xalign=0))
+            wrap=True, xalign=0)
+        box.append(self.intro)
         g = Adw.PreferencesGroup()
-        self.source = self.machine = self.page_pw = None
+        self.source = self.machine = self.page_pw = self.url = self.user = self.offsite_pw = None
+        self.host_key = None                # an SFTP server's host key fingerprint, once a person saw it (restore --offsite)
         if restore:         # (the control page's choice, and its fields)
-            self.source = Adw.ComboRow(title="Restore from", model=Gtk.StringList.new(["One of its machines", "A file"]))
+            self.source = Adw.ComboRow(title="Restore from", model=Gtk.StringList.new(["One of its machines", "A file", "Offsite copy"]))
             self.source.connect("notify::selected", lambda *_: self.pick())
             g.add(self.source)
             self.machine = Adw.EntryRow(title="Address (IP[:port])")
             self.machine.connect("changed", lambda *_: self.check())
             g.add(self.machine)
+            # a backup server's offsite copy holds the newest network backups: its login and the recovery key bring it back
+            self.url = Adw.EntryRow(title="Offsite URL")
+            self.user = Adw.EntryRow(title="Offsite user name")
+            self.offsite_pw = Adw.PasswordEntryRow(title="Offsite password")
+            for w in (self.url, self.user, self.offsite_pw):
+                w.connect("changed", lambda *_: self.forget_key())
+                g.add(w)
         self.where = Adw.ActionRow(title="Network backup" if restore else "Folder", subtitle="Choose…", activatable=True)
         self.where.add_suffix(Gtk.Image(icon_name="folder-open-symbolic"))
         self.where.connect("activated", lambda *_: self.choose())
@@ -6158,15 +6254,30 @@ class CopyDialog(Adw.Dialog):
             self.pick()
 
     def fetches(self):
-        """Is it fetched from a machine (else: a file)?"""
+        """Is it fetched from a machine (else: a file, or the offsite copy)?"""
         return self.source is not None and self.source.get_selected() == 0
 
+    def offsite(self):
+        """Is it fetched from a backup server's offsite host?"""
+        return self.source is not None and self.source.get_selected() == 2
+
+    def forget_key(self):
+        """Another address: its host key is asked again before a password goes there."""
+        if self.host_key:
+            self.host_key = None
+            self.go.set_label("Restore")
+            self.note.set_visible(False)
+        self.check()
+
     def pick(self):
-        there = self.fetches()
+        there, away = self.fetches(), self.offsite()
         self.machine.set_visible(there)
         self.page_pw.set_visible(there)
-        self.where.set_visible(not there)
-        self.pw1.set_title("Recovery key" if there else "Key or passphrase")
+        for w in (self.url, self.user, self.offsite_pw):
+            w.set_visible(away)
+        self.where.set_visible(not there and not away)
+        self.intro.set_label(self.INTRO[1] if away else self.INTRO[0])
+        self.pw1.set_title("Recovery key" if there or away else "Key or passphrase")
         self.check()
 
     def choose(self):
@@ -6193,6 +6304,9 @@ class CopyDialog(Adw.Dialog):
         if self.fetches():
             self.go.set_sensitive(bool(self.machine.get_text().strip() and a.strip() and self.page_pw.get_text()))
             return
+        if self.offsite():
+            self.go.set_sensitive(bool(self.url.get_text().strip() and self.user.get_text().strip() and a.strip() and self.offsite_pw.get_text()))
+            return
         same = self.pw2 is None or a == self.pw2.get_text()
         self.go.set_sensitive(bool(self.file) and len(a) >= (1 if self.restore else 8) and same)
 
@@ -6208,11 +6322,15 @@ class CopyDialog(Adw.Dialog):
             while os.path.exists(into) and os.listdir(into):
                 into, n = os.path.expanduser("~/kiwi-%d" % n), n + 1
             args = (["restore", "--fetch", self.machine.get_text().strip(), "--into", into] if self.fetches()
+                    else ["restore", "--offsite", self.url.get_text().strip(), "--offsite-user", self.user.get_text().strip(), "--into", into]
+                    + (["--offsite-host-key", self.host_key] if self.host_key else []) if self.offsite()
                     else ["restore", self.file, "--into", into] + (["--unsigned"] if getattr(self, "unsigned", False) else []))
         else:
             into, args = self.file, ["backup", win.doc.path, "--local", self.file]
 
-        typed = "%s\n%s\n" % (pw, self.page_pw.get_text()) if self.fetches() else None      # (on its stdin, kept nowhere)
+        # (on its stdin, kept nowhere)
+        typed = ("%s\n%s\n" % (pw, self.page_pw.get_text()) if self.fetches() else "%s\n%s\n" % (pw, self.offsite_pw.get_text())
+                 if self.offsite() else None)
 
         def work():
             if self.keyed or typed is not None:
@@ -6225,6 +6343,16 @@ class CopyDialog(Adw.Dialog):
 
     def done(self, rc, out, into):
         lines = [ln.replace(":: ", "").replace("error: ", "") for ln in out.strip().splitlines() if ln.strip()]
+        if rc != 0 and self.restore and self.offsite() and not self.host_key and told(out, out, "offsite-host-key", "--offsite-host-key"):
+            # an SFTP server: its host key first, then the password goes there (to that one only)
+            keys = re.findall(r"SHA256:[A-Za-z0-9+/=]+(?: \(\w+\))?", out)
+            self.host_key = keys[0].split()[0] if keys else None
+            self.note.set_label("The SFTP server's host key: %s. Is it the one its provider shows?" % (keys[0] if keys else "unknown"))
+            self.note.set_css_classes([])
+            self.note.set_visible(True)
+            self.go.set_label("Trust and restore" if keys else "Restore")
+            self.go.set_sensitive(bool(keys))
+            return False
         if rc != 0:
             unsigned = self.restore and told(out, out, "unsigned-copy", "has no signature") and not getattr(self, "unsigned", False)
             self.note.set_label("This network backup has no signature, so nobody can tell whether it was changed. Network backups carry one "
@@ -7626,6 +7754,7 @@ class Window(Adw.ApplicationWindow):
         self.watching, self.watcher, self.watch_due, self.last_poll = None, None, False, 0     # control watch
         self.following = False    # a fetch after the control node said something changed (follow_there)
         self.writers = []         # the app's own commands that write the network's file right now (writing())
+        self.unsaved = None       # what waits to be saved on the control node (Control.unsaved)
         self.reset = None         # a credential reset as this controller sees it (credreset.py)
         self.emergencies = []     # the control node's emergencies: [{key, text, since, by}]
         self.silent = []          # the control node's services that do not answer: [{host, site, label, since}]
@@ -7678,6 +7807,7 @@ class Window(Adw.ApplicationWindow):
                          ("connect", self.connect_dialog),
                          ("recovery", lambda: self.doc.path and self.select_scope(":recovery")),
                          ("backups", lambda: self.doc.path and self.select_scope(":backups")),
+                         ("delete-network", self.delete_network_dialog),
                          ("unlock-picture", lambda: self.doc.path and self.select_scope(":unlock")),
                          ("rebuild-host", lambda: self.is_host() and RebuildDialog(self, self.current_scope).present(self))):
             act = Gio.SimpleAction(name=name)
@@ -7704,6 +7834,9 @@ class Window(Adw.ApplicationWindow):
         section.append("Preferences", "win.preferences")
         section.append("Help", "win.help")
         section.append("About Kiwi Server", "app.about")
+        menu.append_section(None, section)
+        section = Gio.Menu()                # (last, and by itself: nothing for every day)
+        section.append("Delete network…", "win.delete-network")
         menu.append_section(None, section)
 
         self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
@@ -7755,6 +7888,9 @@ class Window(Adw.ApplicationWindow):
         self.store_banner = Adw.Banner(revealed=False, button_label="Open",
                                        title="The secret store is closed: nothing can be built, applied or asked until it is open")
         self.store_banner.connect("button-clicked", lambda *_: self.toggle_store())
+        # a deletion that was cut off (the app closed, the computer off): said until it is finished, or the rest is kept
+        self.delete_banner = Adw.Banner(revealed=False, button_label="Go on…", title="Deleting this network is not finished")
+        self.delete_banner.connect("button-clicked", lambda *_: self.delete_network_dialog())
         self.empty = Adw.StatusPage(icon_name="network-server-symbolic", title="Welcome",
                                     description="The Kiwi Server app sets up and looks after your own private network: a few "
                                                 "machines, your files, photos and passwords on them, reachable from "
@@ -7830,6 +7966,7 @@ class Window(Adw.ApplicationWindow):
         Adw.StyleManager.get_default().connect("notify::dark", lambda *_: [r.draw() for r in self.rows()])
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content_box.append(self.store_banner)
+        content_box.append(self.delete_banner)
         content_box.append(self.pages)
         content_tb = Adw.ToolbarView(content=content_box)
         self.content_hb = Adw.HeaderBar(show_title=True)
@@ -8455,7 +8592,7 @@ class Window(Adw.ApplicationWindow):
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
             self.saved_at, self.settings_wrong = {}, {}
             self.computer_reports, self.computer_why, self.open_computer = None, "", None
-            self.checked = self.reset = self._last_live = None
+            self.checked = self.reset = self.unsaved = self._last_live = None
             self._control_said = 0
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
             # before. A master's standby is no machine of the file and stays: the listing names it)
@@ -11280,7 +11417,7 @@ class Window(Adw.ApplicationWindow):
                 "asking": self.fleet_info.get("asking") or [], "restored": self.fleet_info.get("restored") if self.doc.path else None,
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
-                "reset": self.reset if self.doc.path else None,
+                "reset": self.reset if self.doc.path else None, "unsaved": self.unsaved if self.doc.path else None,
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
                 **({"admins": self._admins[1]} if getattr(self, "_admins", None) and self._admins[0] == self.doc.path
                    and self._admins[1] else {}),
@@ -11378,6 +11515,7 @@ class Window(Adw.ApplicationWindow):
             "firmware-now": lambda: self.firmware_ask(host),        # (its question offers Install and reboot now)
             "luks": lambda: self.show_luks(host), "master-use": lambda: self.master_use_ask(host),
             "master-places": lambda: self.master_places(host), "standby-use": lambda: self.master_back_ask(host),
+            "disks": lambda: DisksDialog(self, host, None).present(self),
             "ack": lambda: self.spawn(["control", "ack", path, rest], "Acknowledging the emergency…"),
             "protect": self.protect, "connect": self.connect_dialog, "store": self.toggle_store,
             "add-controller": self.move_dialog,
@@ -12009,6 +12147,7 @@ class Window(Adw.ApplicationWindow):
                 r.set_selected(values.index(str(f.get("value") or "")) if str(f.get("value") or "") in values else 0)
                 typed[f["name"]] = lambda r=r, values=values: values[r.get_selected()] if values else ""
                 r.ks_field = f["name"]
+                watched.append(r)
                 g.add(r)
                 continue
             if f.get("kind") == "check":
@@ -12043,7 +12182,7 @@ class Window(Adw.ApplicationWindow):
                 go.set_sensitive(all(re.fullmatch(f.get("pattern") or r"(?s).+", typed[f["name"]]().strip())
                                      for f in p["fields"] if f.get("required")))
             for r in watched:
-                r.connect("notify::active" if isinstance(r, Adw.SwitchRow) else "changed", ready)
+                r.connect("notify::active" if isinstance(r, Adw.SwitchRow) else "notify::selected" if isinstance(r, Adw.ComboRow) else "changed", ready)
             ready()
         go.connect("clicked", lambda *_: self.ui_ask(b["ask"], send) if b.get("ask") else send())
         g.add(go)
@@ -12947,6 +13086,16 @@ class Window(Adw.ApplicationWindow):
             if up.get("enabled", True) and st.get("updates_why"):
                 row.add_suffix(info_button(st["updates_why"]))
             g.add(row)
+            over = st.get("updates_overlap")
+            if up.get("enabled", True) and isinstance(over, dict) and over.get("title"):
+                # (its window stays where another machine it needs restarts too: windows.overlap_words)
+                row = plain_row(over["title"], over.get("line") or "")
+                img = Gtk.Image(icon_name="dialog-warning-symbolic", valign=Gtk.Align.CENTER)
+                img.add_css_class("warning")
+                row.add_prefix(img)
+                if over.get("info"):
+                    row.add_suffix(info_button(over["info"]))
+                g.add(row)
         return g
 
     # ---- the secret store ----
@@ -12958,6 +13107,8 @@ class Window(Adw.ApplicationWindow):
         s = self.store
         known = bool(self.doc.path and s)
         self.store_banner.set_revealed(known and self.locked())
+        rec = (fleetstate.read(self.doc.dir).get("delete") or {}) if self.doc.path else {}
+        self.delete_banner.set_revealed(bool(rec) and not rec.get("done") and not self.busy)
         self.store_icon.set_visible(known)
         self.store_button.set_visible(known)
         if not known:
@@ -13365,6 +13516,7 @@ class Window(Adw.ApplicationWindow):
             if live.get("from") == "control" or now - self._control_said > self.CONTROL_SAID:
                 self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
                 self.silent = live.get("silent") or []                 # its services that do not answer (Overview: Services down)
+                self.unsaved = live.get("unsaved")                     # changes that are not on its disk yet
             if live.get("from") == "control":
                 self._control_said = now
             if self.checked:        # not at the first look: then everything would be new
@@ -13649,9 +13801,10 @@ class Window(Adw.ApplicationWindow):
             self._after_spawn = lambda: self.open_path(path, sync=False)
             self.spawn(["remove", path, name] + argv, said)
 
-        def erase(_name, typed):
+        def erase(rest, typed):         # (NAME:MARK, what is shown here: wipe.shown_as)
             lose = [k[len("lose:"):] for k in typed if k.startswith("lose:") and typed[k]]
-            start(["--erase", typed["typed"].strip()] + (["--lose", ",".join(lose)] if lose else []), "Erasing and removing %s…" % name)
+            start(["--erase", typed["typed"].strip(), "--seen", rest.partition(":")[2]] + (["--lose", ",".join(lose)] if lose else []),
+                  "Erasing and removing %s…" % name)
 
         def draw(place):
             while box.get_first_child() is not None:
@@ -13674,6 +13827,92 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
         return dlg
 
+    def delete_network_dialog(self):
+        """Delete network… (the last entry of the menu; docs: Delete a network): the shared place (uimod.delete_place), then what each
+        machine says (uimod.delete_progress). It is `kiwi-server delete-network` that does it: closed, or the computer started again, the
+        same window goes on with the machines that are left."""
+        from kiwiserver import federation as fedmod
+        path = self.doc.path
+        if not path or not self.ensure_saved():
+            return None
+        dlg = Adw.Dialog(title="Delete network", content_width=620, content_height=760)
+        view, head = Adw.ToolbarView(), Adw.HeaderBar()
+        name = fedmod.network_name(self.doc.dir, self.doc.get("defaults", ("domain",)) or "home")
+        head.set_title_widget(Adw.WindowTitle(title="Delete network", subtitle=name))
+        again = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Ask the machines again")
+        head.pack_start(again)
+        view.add_top_bar(head)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=12, margin_bottom=24, margin_start=18, margin_end=18)
+        view.set_content(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
+        dlg.set_child(view)
+        began = lambda: fleetstate.read(self.doc.dir).get("delete")     # noqa: E731
+
+        def draw(place):
+            while box.get_first_child() is not None:
+                box.remove(box.get_first_child())
+            for w in self.ui_draw(place["parts"], local={"delete-network": chosen, "keep-rest": keep_rest}):
+                box.append(w)
+
+        def keep_rest(*_a):
+            dlg.close()
+            self.spawn(["delete-network", path, "--keep-rest"], "Keeping the rest…")
+
+        def chosen(_rest, typed):
+            if typed["backup"] != "keep":
+                return start(typed, None)
+            files = Gtk.FileDialog(title="Where to put the network backup", accept_label="Keep it here")
+
+            def folder(d, res):
+                try:
+                    where = d.select_folder_finish(res)
+                except GLib.Error:
+                    return                  # closed without choosing: nothing begins
+                start(typed, where.get_path())
+            files.select_folder(self, None, folder)
+
+        def start(typed, folder):
+            q, states = dlg.ks_answer, {}
+            leave = [k[len("leave:"):] for k in typed if k.startswith("leave:") and typed[k]]
+            again.set_sensitive(False)
+            draw(uimod.delete_progress(q, states, leave))
+
+            def on_name(what):              # erase-begins:NAME, erase-done:NAME, erase-left:NAME (netdelete.run)
+                step, _c, machine = what.partition(":")
+                if step in ("erase-begins", "erase-done", "erase-left") and machine:
+                    states[machine] = step[len("erase-"):]
+                    draw(uimod.delete_progress(q, states, leave))
+                return False
+
+            def ended():
+                rec = began() or {}
+                again.set_sensitive(True)
+                draw(uimod.delete_progress(q, states, leave, "done" if rec.get("done") else "stopped", rec.get("backup") or "", self._said_last))
+                self.open_path(path, sync=False)
+            self._after_spawn = ended
+            self.spawn(["delete-network", path, "--name", typed["typed"].strip(), "--shown", q["shown"]] +
+                       (["--backup", folder] if folder else ["--no-backup"]) + (["--leave", ",".join(leave)] if leave else []),
+                       "Deleting %s…" % q["name"], on_name=on_name)
+
+        def asked(rc, out, err):
+            try:
+                dlg.ks_answer = json.loads(out) if rc == 0 else {}
+                place = uimod.delete_place(dlg.ks_answer)
+            except (ValueError, KeyError, TypeError):
+                said = (err.strip().splitlines() or ["no answer"])[-1]
+                place = uimod.delete_place({"name": name, "began": began(), "error": said[len("error: "):] if said.startswith("error: ") else said})
+            again.set_sensitive(True)
+            draw(place)
+            return False
+
+        def ask(*_a):
+            again.set_sensitive(False)
+            draw(uimod.delete_place({"name": name, "asking": True, "began": began()}))
+            threading.Thread(target=lambda: GLib.idle_add(asked, *run_cli(self.cli, ["delete-network", path, "--porcelain"], timeout=900)), daemon=True).start()
+        again.connect("clicked", ask)
+        ask()
+        dlg.present(self)
+        return dlg
+
     # ---- actions ----
     def set_actions_sensitive(self):
         ok = bool(self.doc.path) and not self.busy and not self.locked()
@@ -13687,6 +13926,7 @@ class Window(Adw.ApplicationWindow):
         self.lookup_action("remove-host").set_enabled(host and not self.busy)
         self.lookup_action("refresh").set_enabled(bool(self.doc.path))
         self.lookup_action("recovery").set_enabled(bool(self.doc.path) and not self.locked())
+        self.lookup_action("delete-network").set_enabled(bool(self.doc.path) and not self.busy and not self.locked())
 
     def ensure_saved(self):
         if not self.doc.path:
@@ -14013,7 +14253,7 @@ class Window(Adw.ApplicationWindow):
             return ["control", "run", self.doc.path, "update"] + ([] if ready and set(hosts) >= ready else hosts)
         return ["control", "run", self.doc.path, "apply"] + hosts if hosts else None
 
-    def spawn(self, args, msg, secret=None):
+    def spawn(self, args, msg, secret=None, on_name=None):
         if self.busy:
             # one job at a time. The press was dropped without a word: a button pressed during an
             # apply did nothing and said nothing (the review of 1 Dec 2026)
@@ -14047,6 +14287,8 @@ class Window(Adw.ApplicationWindow):
                     if line.startswith(NAME_LINES):         # a name of what happened: for the app, not the output
                         name = line.split(": ", 1)[1].strip()
                         names.append((len(lines), name))
+                        if on_name is not None:
+                            GLib.idle_add(on_name, name)
                         sign_in_named = sign_in_named or name == "sign-in-page"    # its link is the next https line
                         continue
                     lines.append(line)
@@ -14091,6 +14333,7 @@ class Window(Adw.ApplicationWindow):
     def after_spawn(self, rc, said="", args=()):
         """`said`: what the job said last (a Said: with the names said with it, for told)."""
         self._job_ok = rc == 0
+        self._said_last = next((x[len("error: "):] for x in reversed(str(said).splitlines()) if x.startswith("error: ")), "")
         what = getattr(self, "_busy_msg", "")
         self.set_busy(False, "")
         if rc != 0 and args[:1] == ["apply"] and told(said, said, "host-key-changed", "host key is not the one on record"):

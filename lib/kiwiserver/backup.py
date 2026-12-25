@@ -18,6 +18,13 @@ but tar and age is needed to open one by hand:
 A fleet without a store keeps the older kind: a gzipped tar encrypted by
 openssl (AES-256-CBC, PBKDF2 key from a passphrase):
   openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 -in X | tar xz
+
+A backup server with an offsite copy gets the newest network backups for its offsite host too (backlog 473): each
+one whole, encrypted once more with age for the same keys and named by its time only, for its list and its file names
+say which network it is, its controllers and its version. Its backup-offsite.sh puts them there beside the copy of
+the store, outside that copy's encryption (its key is in them): the offsite host and the recovery key alone bring the
+network back (offsite.py, kiwi-server restore --offsite):
+  age -d -i KEYFILE 20261225T030000Z.age > X
 """
 import datetime
 import io
@@ -41,6 +48,9 @@ from . import VERSION, remote, store as storemod, util
 from .util import KiwiError
 
 REMOTE_DIR = "/var/lib/kiwi-server/backups"
+OFFSITE_DIR = REMOTE_DIR + "/offsite"       # on a backup server with an offsite copy: what goes to its offsite host
+OFFSITE_KEEP = 3                            # the newest network backups kept there, and at the offsite host
+OFFSITE_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z\.age")
 SUFFIX = ".tar"             # a fleet with a store: opened by its recovery key
 OLD_SUFFIX = ".tar.enc"     # a fleet without one: opened by a passphrase
 ENC_ARGS = ["-aes-256-cbc", "-md", "sha256", "-pbkdf2", "-iter", "600000"]
@@ -351,6 +361,11 @@ def _signature(key, manifest):
     return hmac.new(str(key).encode(), body, hashlib.sha256).hexdigest()
 
 
+def signed_with(manifest, key):
+    """Is the copy's list signed with this copy key (the network's own, from its recovery key)?"""
+    return bool(key) and "signature" in manifest and hmac.compare_digest(str(manifest["signature"]), _signature(key, manifest))
+
+
 def pack(fleet_name, files, when=None, key=None, without=()):
     """The copy from {name: bytes}, its list in front, signed with the copy key when there is one. `without`: what it was
     told to take and could not (missing), in the list too."""
@@ -384,9 +399,13 @@ def create_copy(fleet, when=None):
             files[name + ".age"] = storemod.encrypt_bytes(st.recipients, data)
         try:
             key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
-        except OSError:
-            key = ""            # a store made before 2.170.0: unsigned until `secrets copy-key`
-    return pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet) + left)
+        except FileNotFoundError:
+            key = None          # a store made before 2.170.0: unsigned until `secrets copy-key`
+        if key == "":           # (there and empty: a write cut off, not a store without one; a review, 25 Dec 2026)
+            raise KiwiError("the network backup's signing key (secrets/%s) is empty: nothing was made" % storemod.COPY_KEY)
+    data = pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet) + left)
+    read_copy(data)             # read back before it counts: it holds the fleet file and the store (a review, 25 Dec 2026)
+    return data
 
 
 UNSIGNED = ("this network backup has no signature. Network backups are signed since 2.170.0, once the secret store has "
@@ -569,7 +588,12 @@ def _with_accounts(fleet_path):
             if "accounts" in (h.modules or []) or "accounts" in ((h.role_settings_raw or {}).get("modules") or []):
                 return True
         return unsure
-    except (KiwiError, OSError, ValueError, AttributeError, TypeError, yaml.YAMLError) as e:
+    except yaml.YAMLError as e:         # (its message quotes the line, and a line of a fleet file may hold a secret)
+        mark = getattr(e, "problem_mark", None)
+        util.warn("restore: whether this network has the accounts app could not be told: the fleet file is no YAML%s"
+                  % (" (line %d)" % (mark.line + 1) if mark else ""))
+        return True
+    except (KiwiError, OSError, ValueError, AttributeError, TypeError) as e:
         util.warn("restore: whether this network has the accounts app could not be told: %s" % e)
         return True
 
@@ -678,12 +702,18 @@ _LIST = "ls -1t %s/fleet-*" + SUFFIX + " %s/fleet-*" + OLD_SUFFIX + " 2>/dev/nul
 
 def store_remote(data, target, name, keep=10, runner=subprocess.run):
     """Into REMOTE_DIR on the node (root, 0700); the newest `keep` stay.
-    Returns what the node keeps afterwards."""
+    Returns what the node keeps afterwards. It takes its name only when all of it came, as long and with the sum it had here, and is
+    on the disk before an older one goes (a review, 25 Dec 2026)."""
     d, n = REMOTE_DIR, shlex.quote(name)
-    script = ("set -e; d=%s; install -d -m 0700 \"$d\"; cat > \"$d\"/%s.tmp; chmod 0600 \"$d\"/%s.tmp; "
-              "mv -f \"$d\"/%s.tmp \"$d\"/%s; %s | tail -n +%d | xargs -r rm -f; "
-              "ls -1t \"$d\"" % (d, n, n, n, n, _LIST % ('"$d"', '"$d"'), int(keep) + 1))
-    return _ssh(target, script, data, runner).decode(errors="replace").split()
+    # (the one just stored is never pruned, whatever time the others have; one name a line)
+    script = ("set -e; d=%s; install -d -m 0700 \"$d\"; find \"$d\" -maxdepth 1 -name '.incoming.??????' -mtime +0 -exec rm -f {} + 2>/dev/null || true; "
+              "t=$(mktemp \"$d\"/.incoming.XXXXXX); cat > \"$t\"; "
+              "if [ \"$(wc -c < \"$t\")\" -ne %d ] || [ \"$(sha256sum < \"$t\" | cut -c1-64)\" != %s ]; then "
+              "rm -f \"$t\"; echo 'the network backup came cut short or changed: nothing was replaced' >&2; exit 1; fi; "
+              "chmod 0600 \"$t\"; sync \"$t\"; mv -f \"$t\" \"$d\"/%s; sync -f \"$d\"; "
+              "{ %s || true; } | grep -vxF -- \"$d\"/%s | tail -n +%d | while IFS= read -r f; do rm -f -- \"$f\"; done; "
+              "ls -1t \"$d\"" % (d, len(data), hashlib.sha256(data).hexdigest(), n, _LIST % ('"$d"', '"$d"'), n, max(int(keep), 1)))
+    return _ssh(target, script, data, runner).decode(errors="replace").splitlines()
 
 
 def list_remote(target, runner=subprocess.run):
@@ -701,6 +731,58 @@ def fetch_remote(target, name=None, runner=subprocess.run):
     if not is_name(name):
         raise KiwiError("not a network backup name: %r" % name)
     return name, _ssh(target, "cat %s/%s" % (REMOTE_DIR, shlex.quote(name)), None, runner)
+
+
+# ---- the network backups for an offsite copy --------------------------------------
+
+def offsite_name(when=None):
+    """A network backup's name at the offsite host: the time it was made, nothing else."""
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(when)) + ".age"
+
+
+def offsite_hosts(fleet, set_up=None):
+    """The machines whose backup server keeps an offsite copy (backup-server.offsite_url), of those that are set up."""
+    return [h for h in fleet.hosts.values() if "backup-server" in (h.modules or []) and not h.standby_of
+            and str((h.module_settings.get("backup-server") or {}).get("offsite_url") or "")
+            and (set_up is None or h.name in set_up)]
+
+
+def for_offsite(fleet, data):
+    """A network backup (create_copy) as its offsite host gets it: whole, encrypted once more for the secret store's keys.
+    Needs the public keys only."""
+    st = storemod.Store.for_fleet(fleet.path)
+    return storemod.encrypt_bytes(st.recipients, data, " the network backup for the offsite copy")
+
+
+def store_offsite(data, target, name, keep=OFFSITE_KEEP, runner=subprocess.run):
+    """Into OFFSITE_DIR on a backup server (root, 0700); the newest `keep` stay. Returns what it keeps."""
+    if not OFFSITE_NAME.fullmatch(name):
+        raise KiwiError("not a name of a network backup for an offsite copy: %r" % name)
+    d = OFFSITE_DIR
+    script = ("set -e; d=%s; install -d -m 0700 %s \"$d\"; cat > \"$d\"/%s.tmp; chmod 0600 \"$d\"/%s.tmp; mv -f \"$d\"/%s.tmp \"$d\"/%s; "
+              "ls -1 \"$d\" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | sort -r | tail -n +%d | sed \"s|^|$d/|\" | xargs -r rm -f; "
+              "ls -1 \"$d\"" % (d, REMOTE_DIR, name, name, name, name, int(keep) + 1))
+    return _ssh(target, script, data, runner).decode(errors="replace").split()
+
+
+def from_offsite(data, identity):
+    """The network backup inside one from an offsite host, opened with the recovery key (or a controller's key). What it
+    holds is checked as any network backup is (read_copy, its signature in open_copy)."""
+    tmp = tempfile.mkdtemp(prefix="kiwi-offsite-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
+    try:
+        staged = os.path.join(tmp, "one.age")
+        util.write_bytes(staged, data, 0o600)
+        try:
+            inner = storemod.decrypt_file(identity, staged)
+        except storemod.AgeTooOld:
+            raise
+        except KiwiError:
+            raise util.NamedError("copy-key-wrong", "that key does not open the network backup at the offsite host")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if kind(inner) != "store":
+        raise util.NamedError("copy", "what the offsite host holds is no network backup")
+    return inner
 
 
 # ---- old snapshots of the machines' data (the backup and backup-server modules) ----------
@@ -773,16 +855,32 @@ def snapshots_in(tgt, runtime, repo, image, password, host, part, runner=subproc
     return [s for s in _answer(out.splitlines(), tgt, repo) if part in (s.get("tags") or [])]
 
 
-def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), fewer="", runner=subprocess.run):
+BUSY = "kiwi-offsite-busy"
+
+
+def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), fewer="", lock="", runner=subprocess.run):
     """Forget what the rules no longer keep in one machine's repository and free the space.
 
     A machine can only add to its repository, so this happens on the backup node, on the
     files themselves, from the operator's machine: the node does not hold the password. It
     comes in on stdin and lives in the container for as long as this takes.
     `moved`: the apps that left this machine (outlived); `fewer`: the shell line that tells the offsite copy that this
-    repository shrinks on purpose."""
+    repository shrinks on purpose. `lock`: the backup server's offsite.lock, which its offsite copy holds while it runs:
+    what deletes waits for it ten minutes, then leaves its turn out (NamedError offsite-busy, no failure: the next try
+    prunes). A prune during the copy kept that repository's new backups off the offsite host for a night, and the night's
+    run failed (backlog 472)."""
     keep = keep or KEEP
     restic = _restic(runtime, repo, image)
+    held = ("exec 8>>%s && flock -w 600 8 || { echo '%s: the offsite copy of this store runs' >&2; exit 75; }\n" % (shlex.quote(lock), BUSY)
+            if lock and not dry_run else "")
+
+    def run(script):
+        try:
+            return remote.run(tgt, held + script, data, runner=runner)
+        except KiwiError as e:
+            if BUSY in str(e):
+                raise util.NamedError("offsite-busy", "the offsite copy of this store runs: pruned at the next try") from None
+            raise
     rules = " ".join("--keep-%s %d" % (k, n) for k, n in keep.items())
     script = "[ -d %s ] || { echo '[]'; exit 0; }\n%s forget --json --group-by host,tags %s%s" % (
         shlex.quote(repo), restic, rules, " --dry-run" if dry_run else "")
@@ -791,18 +889,18 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
         # A restic killed half way, a power cut say, leaves its lock and this would wait on it
         # for nothing. Only those go: a lock in use is refreshed and is never old enough.
         remote.run(tgt, "[ -d %s ] || exit 0\n%s unlock" % (shlex.quote(repo), restic), data, runner=runner)
-    groups = _answer(remote.run(tgt, script, data, runner=runner).decode(errors="replace").splitlines(), tgt, repo)
+    groups = _answer(run(script).decode(errors="replace").splitlines(), tgt, repo)
     old = outlived(groups, moved, keep) if moved else []
     if old and not dry_run:
         if not all(re.fullmatch(r"[0-9a-f]{64}", i) for i in old):
             raise KiwiError("%s: restic's answer about %s could not be read" % (tgt, repo))
-        remote.run(tgt, "%s%s forget %s" % (fewer + "\n" if fewer else "", restic, " ".join(old)), data, runner=runner)
+        run("%s%s forget %s" % (fewer + "\n" if fewer else "", restic, " ".join(old)))
     result = {"kept": sum(len(g.get("keep") or []) for g in groups) - len(old),
               "removed": sum(len(g.get("remove") or []) for g in groups) + len(old), "freed": ""}
     if moved:
         result["moved"] = len(old)
     if result["removed"] and not dry_run:
-        out = remote.run(tgt, restic + " prune", data, runner=runner).decode(errors="replace")
+        out = run(restic + " prune").decode(errors="replace")
         result["freed"] = " ".join(ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.startswith("total prune:"))
     return result
 

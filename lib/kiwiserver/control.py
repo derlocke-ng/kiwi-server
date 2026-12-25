@@ -5959,11 +5959,12 @@ class Control:
         if self.locked():
             return {"machine": "", "why": "the control node's secret store is closed"}
         name = self.spare_name()
-        for _ in range(2 if name else 0):       # (saved again in that moment: that is sent too)
+        end = time.monotonic() + self.SPARE_FIRST
+        for _ in range(2 if name else 0):       # (saved again in that moment: that is sent too, within the same wait)
             self.spare_first()
             if self._spare_had is not None and self._spare_had == spare.net_files(self.fleet_dir):
                 return {"machine": name, "why": ""}
-            if self._spare.get("why"):
+            if self._spare.get("why") or time.monotonic() >= end:
                 break
         return {"machine": name, "why": self._spare.get("why") or "it does not answer"} if name else {}
 

@@ -225,6 +225,8 @@ class TestTakingOver(Two):
         c._adopt_open()
         self.assertFalse(c.locked())
         self.assertIn("# the last change", util.read_text(c.fleet_path))
+        # (one from an earlier turn here is old: the account login's client may have a new secret since; review of 25 Dec 2026)
+        write(os.path.join(self.new, "secrets", "accounts", "quince-control-page.json"), '{"secret": "from before"}')
         self.assertTrue(c.name_me())
         data = yaml.safe_load(util.read_text(c.fleet_path))["hosts"]
         self.assertIn("control", data["quince"]["node"]["modules"])
@@ -241,7 +243,7 @@ class TestTakingOver(Two):
         self.assertEqual(agent.url(fleet, ms), "https://control.kiwi")
         self.assertEqual(spare.url(fleet, ms), "https://control-spare.kiwi")
         self.assertEqual(data["gate"]["master"]["vpn-server"]["groups"]["phones"]["reach"], ["control.quince"])
-        self.assertTrue(os.path.isfile(os.path.join(self.new, "secrets", "accounts", "quince-control-page.json")))
+        self.assertEqual(util.read_text(os.path.join(self.new, "secrets", "accounts", "quince-control-page.json")), "{}")
         self.assertFalse(c.name_me())                       # once
         self.assertEqual(fleetstate.read(self.new)["control_number"], 1)
         self.assertEqual(c.spare_name(), "papaya")
@@ -1129,6 +1131,18 @@ class TestHowItEnds(Two):
             self.taker().start(PASSWORD, "10.8.6.2").join(120)
         self.assertFalse(self.taker().state()["taking"])
         self.assertEqual(charge.read(self.new, spare=True)["role"], charge.SPARE)
+
+
+class TestSpareKnows(unittest.TestCase):
+    def test_a_spare_that_stalls_is_waited_for_once(self):
+        """Review of 25 Dec 2026 (and the lab's 316 run: 118 s): a spare that took the data and never said so was waited for
+        twice, a minute each time, at every rotation step."""
+        rounds = []
+        me = mock.Mock(SPARE_FIRST=0.2, _spare_had=None, _spare={"machine": "papaya", "why": ""}, fleet_dir=tempfile.gettempdir())
+        me.charge.asks.return_value, me.locked.return_value, me.spare_name.return_value = True, False, "papaya"
+        me.spare_first.side_effect = lambda: rounds.append(time.sleep(0.25))
+        self.assertEqual(controlmod.Control.spare_knows(me), {"machine": "papaya", "why": "it does not answer"})
+        self.assertEqual(len(rounds), 1)
 
 
 class TestBrokenHandOver(Two):

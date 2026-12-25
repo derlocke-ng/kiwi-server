@@ -8504,11 +8504,16 @@ def off_every_vpn(fleet, roles, ms, h, args):
             if wgplain.plain(m):
                 peers = wgplain.Peers(fleet, m)
                 there = [c for c in map(peers.client, names) if c is not None]
+                note_vpn_off(fleet, m, names)       # (its next apply brings it the conf, and not wg-easy's file beside it, for a way back)
                 for c in there:
                     peers.delete(c["id"])
                 if there or had:
                     gone = True
-                    late += wgplain.push_all(fleet, m, ssh, off=h.hostname)
+                    silent = wgplain.push_all(fleet, m, ssh, off=h.hostname)
+                    late += silent
+                    if silent:
+                        continue
+                note_vpn_off(fleet, m, names, done=True)
                 continue
             note_vpn_off(fleet, m, names)
             with contextlib.nullcontext(url) if url else remote.Tunnel(remote.reach(m, ssh), 51821) as at:
@@ -8545,7 +8550,7 @@ def drop_wgeasy(master, url, mine):
 
 
 def note_vpn_off(fleet, master, names, done=False):
-    """state["vpn_off"]: {master with wg-easy: {name: its public key}}, the peers that are to go there and did not yet."""
+    """state["vpn_off"]: {master: {name: its public key}}, the peers that are to go there and did not yet."""
     try:
         clients = (json.loads(util.read_text(wgplain.state_path(fleet, master.name))).get("clients") or {}).values()
     except (OSError, ValueError):
@@ -8566,8 +8571,8 @@ def note_vpn_off(fleet, master, names, done=False):
 
 
 def vpn_off_waiting(fleet, h, tgt):
-    """After the apply of a master with wg-easy: the machines that were removed while it did not answer, off it now, by their keys (a new
-    machine of the same name has another one)."""
+    """After the apply of a master: the machines that were removed while it did not answer, off it now, by their keys (a new machine of the
+    same name has another one)."""
     waits = (fleet_state(fleet).get("vpn_off") or {}).get(h.name)
     if not waits:
         return
@@ -8576,7 +8581,8 @@ def vpn_off_waiting(fleet, h, tgt):
             peers = wgplain.Peers(fleet, h)
             for c in [c for c in peers.clients() if c.get("publicKey") in waits.values()]:
                 peers.delete(c["id"])
-            wgplain.push_all(fleet, h)
+            if wgplain.push_all(fleet, h, tgt):
+                return              # (said there; noted until it, and its standby, have it)
         else:
             with remote.Tunnel(tgt, 51821) as url:
                 drop_wgeasy(h, url, lambda c: c.get("publicKey") in waits.values())

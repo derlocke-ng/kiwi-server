@@ -91,7 +91,7 @@ def run(host, action, ssh=None, runner=None, why=None):
     tgt = remote.reach(host, ssh)
     script = GOING_DOWN % shlex.quote(why) + DO[action] if why else SCRIPT[action]
     try:
-        go(tgt, script + "; echo ok")
+        go(tgt, script + " || { rm -f /run/kiwi-server/going-down; exit 1; }; echo ok")        # (refused: nobody is told it goes)
     except KiwiError as e:
         if "255" not in str(e) and "closed" not in str(e).lower():
             raise

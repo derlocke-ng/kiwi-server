@@ -22,7 +22,7 @@ import threading
 import time
 import urllib.parse
 
-from . import bootopen, luks, remote, selfunlock, unitsh, util
+from . import atrest, bootopen, luks, remote, selfunlock, unitsh, util
 from .util import KiwiError
 
 DEBIAN_PACKAGES = "clevis clevis-luks clevis-initramfs"
@@ -74,34 +74,28 @@ fi
 PREPARE_DEBIAN = PREPARE_DEBIAN.replace("CLEVIS_HOOK_HERE", bootopen.CLEVIS_HOOK)
 
 # stdin: the disk's key, what it opened the last time (luks.known_opens, may be empty). stdout:
-# `device DEV`, `header SUM` and what is bound to it, or none.
-LIST_SCRIPT = luks._PRELUDE + r'''
+# `device DEV`, `header SUM` and what is bound to it, or none; several DEV...: its system is on more than one (atrest.OWN_DISKS).
+LIST_SCRIPT = luks._PRELUDE + atrest.OWN_DISKS + r'''
 IFS= read -r key; IFS= read -r known
 printf %s "$key" > "$d/key"
 ''' + luks.HEADSUM + selfunlock.BINDINGS + r'''
-if still; then
-    echo "device $kdev"; echo "header $ksum"
-    bindings "$kdev"
-    exit 0
-fi
-for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do
-    cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1 || continue
-    echo "device $dev"; echo "header $(headsum "$dev")"
-    bindings "$dev"
-    exit 0
-done
-echo none
+own_disk
+if still; then echo "device $dev"; echo "header $ksum"
+elif cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1; then echo "device $dev"; echo "header $(headsum "$dev")"
+else echo none; exit 0; fi
+bindings "$dev"
+exit 0
 '''
 
 # stdin: the disk's key, the device, the Clevis tree, the slots to free. The new binding
 # is in place before an old one goes, so a run that is cut off still leaves a way in. Where the header has no room for it,
 # Self-unlock gives its up first.
-BIND_SCRIPT = luks._PRELUDE + r'''
+BIND_SCRIPT = luks._PRELUDE + selfunlock.BINDINGS + r'''
 IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old
 printf %s "$key" > "$d/key"
 bound=
 if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1
-elif [ -s SELF_NOTE ] && SELF_PATH off >/dev/null; then
+elif [ -n "$(self_slot "$dev")" ] && SELF_PATH off >/dev/null; then
     echo "self-unlock off"
     if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1; fi
 fi
@@ -115,7 +109,7 @@ if [ -z "$bound" ]; then
     exit 0
 fi
 for slot in $old; do clevis luks unbind -f -d "$dev" -s "$slot" || exit 1; done
-'''.replace("SELF_PATH", selfunlock.PATH).replace("SELF_NOTE", selfunlock.NOTE)
+'''.replace("SELF_PATH", selfunlock.PATH)
 
 
 # An encrypted board (armbian.encrypt): at its first start Armbian grows the partition to the
@@ -141,24 +135,22 @@ echo "grown $(( (room - have) / 1048576 ))"
 
 # On CoreOS Ignition binds the disk at the first boot and nobody ever had a key for it.
 # This adds one a person can type, opened with the ring's own share. stdin: the new key, what it
-# opened the last time (may be empty). stdout: already|added DEV, header SUM; or none.
-ADD_KEY_SCRIPT = luks._PRELUDE + r'''
+# opened the last time (may be empty). stdout: already|added DEV, header SUM; or none, or several DEV... (as LIST_SCRIPT).
+ADD_KEY_SCRIPT = luks._PRELUDE + atrest.OWN_DISKS + r'''
 IFS= read -r key; IFS= read -r known
 printf %s "$key" > "$d/new"
 ''' + luks.HEADSUM + r'''
-if still; then echo "already $kdev"; echo "header $ksum"; exit 0; fi
-for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do
-    if cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1; then
-        echo "already $dev"; echo "header $(headsum "$dev")"; exit 0
-    fi
-    slot=$(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\):.*/\1/p' | head -1)
-    [ -n "$slot" ] || continue
-    clevis luks pass -d "$dev" -s "$slot" > "$d/old" || exit 1
-    cryptsetup luksAddKey --batch-mode --key-file="$d/old" "$dev" "$d/new" || exit 1
-    cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1 || exit 1
-    echo "added $dev"; echo "header $(headsum "$dev")"; exit 0
-done
-echo none
+own_disk
+if still; then echo "already $dev"; echo "header $ksum"; exit 0; fi
+if cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1; then
+    echo "already $dev"; echo "header $(headsum "$dev")"; exit 0
+fi
+slot=$(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\):.*/\1/p' | head -1)
+[ -n "$slot" ] || { echo none; exit 0; }
+clevis luks pass -d "$dev" -s "$slot" > "$d/old" || exit 1
+cryptsetup luksAddKey --batch-mode --key-file="$d/old" "$dev" "$d/new" || exit 1
+cryptsetup open --test-passphrase --key-file="$d/new" "$dev" >/dev/null 2>&1 || exit 1
+echo "added $dev"; echo "header $(headsum "$dev")"
 '''
 
 
@@ -331,27 +323,30 @@ opener_there() {
 '''
 RINGS_ANSWER = r'''#!/bin/sh
 # kiwi-server: can the unlock rings of this machine's disks open them right now?
-# 0: yes, or no disk here opens through a ring. 1: one cannot; a restart would leave it waiting locked.
+# 0: yes, or no disk that opens at its boot does so through a ring (somebody's own LUKS disks here do not count). 1: one cannot; a restart would leave it waiting locked.
 # Proved where clevis can: its rings give the disk's key now (clevis luks pass, the key thrown away at once). A Tang
 # server that only answers proved nothing: one that made new keys after a power cut answers and opens nothing (the
 # research of 13 Dec 2026). Without clevis-luks-pass: as before, enough of them answer.
 # A Tang server someone forwards to it at boot (its address is this machine itself) cannot be asked from here: the control
 # node forwards it, and says with every report's answer that it would do so now (machineagent.py, opener_take). One that
 # said so in the last five minutes is there.
-# Self-unlock is on (selfunlock.py): its TPM opens it at the next restart. With Self-unlock for updates the window's restart
-# has it turned on first and asks this again, so an ExecCondition (the one with an argument) lets it through.
+# Self-unlock is on (selfunlock.py): the disk its TPM opens at the next restart is not asked, every other one is. With
+# Self-unlock for updates the window's restart has it turned on first and asks this again, so an ExecCondition (the one with
+# an argument) lets it through.
 # An argument: for that many seconds it keeps asking, every 30 s, before it says no. The update window's restart asks
 # so: a Tang server whose own machine restarts in the same window is back in minutes, and the restart waited a week.
 KIWI_OPENER_THERE
-if SELF_READY; then exit 0; fi
+KIWI_OWN_DISKS
 if [ "${2:-}" = window ] && SELF_SWITCH; then exit 0; fi
 check() {
-for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); do
-    list=$(clevis luks list -d "/dev/$name" 2>/dev/null | grep tang) || continue
+self=$(SELF_READY) || self=
+for disk in $(boot_disks); do
+    [ "$disk" != "$(readlink -f "${self:-/}")" ] || continue
+    list=$(clevis luks list -d "$disk" 2>/dev/null | grep tang) || continue
     fine=0
     for slot in $(printf '%s\n' "$list" | cut -d: -f1); do
         if command -v clevis-luks-pass >/dev/null 2>&1; then
-            if timeout 40 clevis luks pass -d "/dev/$name" -s "$slot" >/dev/null 2>&1; then fine=1; break; fi
+            if timeout 40 clevis luks pass -d "$disk" -s "$slot" >/dev/null 2>&1; then fine=1; break; fi
         else
             line=$(printf '%s\n' "$list" | grep "^$slot:")
             need=$(printf '%s' "$line" | grep -o '"t":[0-9]*' | head -n 1 | cut -d: -f2)
@@ -364,7 +359,7 @@ for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); 
     done
     case $list in *'"url":"http://127.0.0.1:'*) if [ "$fine" = 0 ] && opener_there; then fine=1; fi ;; esac
     [ "$fine" = 1 ] && continue
-    said="kiwi-server: the unlock rings of /dev/$name cannot open it now: no restart now, it would wait locked"
+    said="kiwi-server: the unlock rings of $disk cannot open it now: no restart now, it would wait locked"
     return 1
 done
 return 0
@@ -376,7 +371,8 @@ until check; do
     sleep 30
 done
 exit 0
-'''.replace("KIWI_OPENER_THERE\n", OPENER).replace("SELF_READY", selfunlock.READY).replace("SELF_SWITCH", selfunlock.SWITCH)
+'''.replace("KIWI_OPENER_THERE\n", OPENER).replace("KIWI_OWN_DISKS\n", atrest.OWN_DISKS) \
+    .replace("SELF_READY", selfunlock.READY).replace("SELF_SWITCH", selfunlock.SWITCH)
 INSTALL_RINGS_ANSWER = ("set -eu\n" + unitsh.PRELUDE + r'''
 install -d /usr/local/sbin
 cat > %(path)s.new
@@ -737,13 +733,13 @@ def _inner_port(server, ring):
     return 7500
 
 
-# stdin: nothing. Every Tang binding of the machine's LUKS disks made again in place with the rings'
+# stdin: nothing. Every Tang binding of the machine's own LUKS disk made again in place with the rings'
 # keys as they are now (a ring's keys were rotated): no extra room in the header needed. Then each is
 # checked: it opens with the new keys. Prints "regen DEV SLOT" per binding, "none" without any.
-REGEN_SCRIPT = r'''
+REGEN_SCRIPT = atrest.OWN_DISKS + r'''
 set -u
 n=0
-for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do
+for dev in $(own_disks); do
     for slot in $(clevis luks list -d "$dev" 2>/dev/null | grep tang | sed -n 's/^\([0-9]*\):.*/\1/p'); do
         clevis luks regen -q -d "$dev" -s "$slot" >/dev/null 2>&1 || { echo "regen failed: $dev slot $slot" >&2; exit 1; }
         clevis luks pass -d "$dev" -s "$slot" >/dev/null 2>&1 || { echo "the new binding of $dev slot $slot does not open" >&2; exit 1; }
@@ -878,8 +874,8 @@ def _bound(listing):
 
 # stdin: nothing. The slots the machine's TPM opens (the starter's stand-in) are removed; the
 # key for the console must be in another slot before (ADD_KEY_SCRIPT)
-DROP_TPM_SCRIPT = luks._PRELUDE + selfunlock.BINDINGS + r'''
-for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do
+DROP_TPM_SCRIPT = luks._PRELUDE + atrest.OWN_DISKS + selfunlock.BINDINGS + r'''
+for dev in $(own_disks); do
     for slot in $(bindings "$dev" | sed -n 's/^\([0-9]*\): \(sss\|tpm2\) .*tpm2.*/\1/p'); do
         clevis luks unbind -f -d "$dev" -s "$slot" </dev/null || exit 1
         echo "dropped $dev $slot"
@@ -901,10 +897,25 @@ cat > %(path)s.new <<'KIWI_EOF'
 #!/bin/sh
 # kiwi-server: may this machine restart by itself? Its disk opens with its LUKS password only: yes while the control node says
 # that it sends it (exit 0), no otherwise (exit 1)
-# or while Self-unlock is on. An argument: its window's restart, which has Self-unlock for updates turned on first
+# or while Self-unlock is on, unless another disk that has to open at boot needs a person. An argument: its window's restart,
+# which has Self-unlock for updates turned on first
 %(opener)sopener_there && exit 0
-if %(ready)s; then exit 0; fi
 if [ "${1:-}" = window ] && %(switch)s; then exit 0; fi
+if self=$(%(ready)s); then
+    while read -r _ disk key how _; do
+        case $disk in '') continue ;; *=*) disk=$(blkid -c /dev/null -t "$disk" -o device | head -n 1) ;; esac
+        case $key in ''|none|-) ;; *) continue ;; esac      # (a key file: on the system's disk)
+        case ",$how," in *,noauto,*|*,nofail,*) continue ;; esac
+        [ "$(readlink -f "$disk")" != "$(readlink -f "$self")" ] || continue
+        for slot in $(clevis luks list -d "$disk" 2>/dev/null </dev/null | cut -d: -f1); do
+            if timeout 40 clevis luks pass -d "$disk" -s "$slot" >/dev/null 2>&1 </dev/null; then continue 2; fi
+        done
+        echo "kiwi-server: $disk needs its LUKS password at boot: no restart for updates by itself"; exit 1
+    done <<X
+$(grep -v '^[[:space:]]*#' /etc/crypttab 2>/dev/null)
+X
+    exit 0
+fi
 echo "kiwi-server: this disk opens with its LUKS password only, and the control node does not say that it sends it: no restart for updates by itself"
 exit 1
 KIWI_EOF
@@ -945,8 +956,7 @@ def drop_standin(host, tgt, servers=None):
     the key for the console goes in (shown nowhere, kept in secrets/luks), then the TPM's slot
     goes. From then on the disk opens with that key only, so the machine no longer restarts by
     itself for updates. True when something changed."""
-    listing = remote.run(tgt, selfunlock.BINDINGS + "d=$(blkid -c /dev/null -t TYPE=crypto_LUKS -o device | head -n1); "
-                              "[ -n \"$d\" ] && { echo \"dev $d\"; bindings \"$d\"; }; true"
+    listing = remote.run(tgt, atrest.OWN_DISKS + selfunlock.BINDINGS + "for d in $(own_disks); do echo \"dev $d\"; bindings \"$d\"; done; true"
                          ).decode(errors="replace")
     if "dev /" not in listing:
         return False
@@ -969,10 +979,10 @@ def drop_standin(host, tgt, servers=None):
 # it does not open keeps what it has, so no disk is left without a way in. A machine whose rings
 # were taken out of the fleet opens with its key only, as the fleet file says (19 Nov 2026: damson
 # kept its binding to a ring on the master after the ring was taken out of its unlock.rings).
-UNBIND_SCRIPT = r'''
+UNBIND_SCRIPT = atrest.OWN_DISKS + r'''
 set -eu
 key=$(cat)
-for d in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do
+for d in $(own_disks); do
     printf '%s' "$key" | cryptsetup open --test-passphrase "$d" --key-file - 2>/dev/null || continue
     for s in $(clevis luks list -d "$d" 2>/dev/null | sed -n 's/^\([0-9]*\): \(sss\|tang\) .*/\1/p'); do
         clevis luks unbind -f -d "$d" -s "$s" >/dev/null 2>&1 && echo "unbound $d $s"
@@ -980,7 +990,7 @@ for d in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do
 done
 true
 '''
-BOUND_SCRIPT = ("for d in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do "
+BOUND_SCRIPT = (atrest.OWN_DISKS + "for d in $(own_disks); do "
                 "clevis luks list -d \"$d\" 2>/dev/null | grep -qE '^[0-9]+: (sss|tang) ' && echo \"bound $d\"; done; true")
 
 
@@ -1224,6 +1234,7 @@ def _coreos_key(host, tgt, servers):
     said = remote.run(tgt, ADD_KEY_SCRIPT, ("%s\n%s\n" % (key, luks.known_opens(host, key))).encode(),
                       options=options).decode(errors="replace")
     luks.keep_opens(host, key, said)
+    luks.several(host, said)
     out = said.split()
     state = out[0] if out else "none"
     if state == "added":
@@ -1436,6 +1447,7 @@ def rings_bound(host, tgt):
 def _listing(host, tgt, key):
     """LIST_SCRIPT's answer, with what the key opened the last time, and kept for the next."""
     listing = remote.run(tgt, LIST_SCRIPT, ("%s\n%s\n" % (key, luks.known_opens(host, key))).encode()).decode(errors="replace")
+    luks.several(host, listing)
     luks.keep_opens(host, key, listing)
     return listing
 

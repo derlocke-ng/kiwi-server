@@ -306,7 +306,7 @@ def unlocks_itself(host, tgt, run=remote.run):
     does not say."""
     from . import selfunlock
     try:
-        return "self-unlock" in run(tgt, "if %s; then echo self-unlock; fi; true" % selfunlock.READY).decode(errors="replace").split()
+        return "self-unlock" in run(tgt, "if %s >/dev/null; then echo self-unlock; fi; true" % selfunlock.READY).decode(errors="replace").split()
     except (KiwiError, OSError):
         return False
 
@@ -324,8 +324,8 @@ def kept_from_restart(host, tgt=None, run=remote.run):
         why = FORWARDED
     elif unlock._way(host).startswith("by a person") and not (unlock.ssh_only(host) and unlock.opened_unasked(host)):
         why = PERSON
-    if why:
-        return "" if tgt is not None and unlocks_itself(host, tgt, run) else why
+    if why and (tgt is None or not unlocks_itself(host, tgt, run)):     # (Self-unlock opens the system's disk; its others below)
+        return why
     if tgt is None:
         return ""
     # and the machine itself: the guards its own maintenance window obeys (unlock.INSTALL_KEY_ONLY: a disk with its
@@ -610,7 +610,7 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
         elif why and h.name != me:
             no = ""                     # (known: it waits, and the question before said so)
         else:
-            no = "" if unlocks_itself(h, tgt, run) else (
+            no = kept_from_restart(h, tgt, run=run) if unlocks_itself(h, tgt, run) else (
                 kept_from_restart(h) or _opener_gone(h, tgt, gone, reach=reach, **how) or kept_from_restart(h, tgt, run=run))
             no = "" if h.name == me and no in (PERSON, FORWARDED) else no
         if no:

@@ -97,11 +97,12 @@ busy() { [ "$jobs" = 1 ] || return 0; systemctl list-units --no-legend --plain -
 # Self-unlock for updates: this machine's report asks, and the control node turns it on. It answers within minutes or not at
 # all (it is away, no TPM, no room): then its Tang servers and its LUKS password count, as without it. Not before a firmware
 # update, which its TPM may take for another machine
-self_on() { [ -x %(unlock)s ] && %(unlock)s ready; }
+self_on() { [ -x %(unlock)s ] && %(unlock)s ready >/dev/null; }
 self_ask() {
     if [ -x %(agent)s ] && [ ! -e %(firmware)s ] && [ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" = 2 ] \
-            && [ -n "$(blkid -c /dev/null -t TYPE=crypto_LUKS -o device)" ] && ! self_on; then
-        mkdir -p /run/kiwi-server && : > %(ask)s
+            && lsblk -n -s -o TYPE "$(findmnt -n -o SOURCE --target /var/lib | sed 's/\[.*//')" 2>/dev/null | grep -qx crypt && ! self_on; then
+        # (a question of its own: turned on for this one alone, not once this window has given up)
+        mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > %(ask)s
         systemctl start --no-block kiwi-agent.service 2>/dev/null
         n=0; while [ $n -lt %(asked)d ] && [ -e %(ask)s ]; do sleep 5; n=$((n + 5)); done
         rm -f %(ask)s
@@ -136,7 +137,10 @@ if [ -x %(key)s ] && ! %(key)s; then echo "$why, but nobody would unlock its dis
 rm -f %(held)s %(skipped)s
 echo "$why, rebooting"
 mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
-systemctl reboot
+systemctl reboot && exit 0
+rm -f /run/kiwi-server/going-down
+echo "$why, but the reboot was refused: the next window"
+stay
 '''
 
 

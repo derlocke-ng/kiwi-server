@@ -44,7 +44,7 @@ def write(n, name, text, was):
         open(os.path.join(d, "%02d-page-%s.html" % (n, name)), "w").write(text)
 home, mach, sets = read(1, "home"), read(3, "machine"), read(4, "settings")
 found = json.load(open(os.path.join(d, "08-page-find.json"))).get("found") or []
-side = home.replace('<html lang="en">', '<html lang="en" class="adw-sideopen">', 1)
+side = home.replace('<html lang="en"', '<html lang="en" class="adw-sideopen"', 1)
 write(10, "sidebar", side, home)
 rows = "".join('<a href="#"%s><span>%s</span><small>%s</small></a>' % (' class="first"' if not i else "", html.escape(h["title"]),
                                                                        html.escape(" · ".join(x for x in (h["kind"], h["where"]) if x)))

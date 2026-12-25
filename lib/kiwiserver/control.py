@@ -109,6 +109,15 @@ ACTIONS = {
 ORDERED = {"move", "move-gone", "switch", "keep-ready"}
 MANY = ("apply", "update", "status", "plan", "reboot")      # what several machines may be asked for in one job
 HOSTS_MOST = 1000                                   # ...so many at most: more is refused, never cut
+# What an action may be asked with (POST /run, POST /api/jobs) besides its machines: `at`, `module`; and those that are the whole
+# network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
+# else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
+WITH_AT = {"reboot", "self-unlock-on", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
+           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase"}
+WITH_MODULE = {"remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
+               "ring-on", "ring-off", "ring-window", "netboot"}
+WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "ring-window",
+         "erase", "export"}
 # What a job's Retry may run again, as it was asked (Control.retry). Not: what needs a password once more (adopt-debian, router,
 # export), a step of something longer (a move, a switchover, a rotation), and what is gone after it ran once
 AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", "check", "backup", "save", "restore", "unlock", "wake", "reboot",
@@ -124,6 +133,18 @@ CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snaps
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
 
+
+
+def not_taken(action, hosts, at="", module="", only=False):
+    """Why a job is not started as it was asked for, or "": more machines, or more besides them, than its action takes."""
+    if len(hosts) > HOSTS_MOST:
+        return "more than %d machines in one job" % HOSTS_MOST
+    if hosts and action in WHOLE:
+        return "%s is not for single machines: name none" % action
+    for what, given in (("at", at and action not in WITH_AT), ("module", module and action not in WITH_MODULE), ("only", only and action != "setup")):
+        if given:
+            return "%s takes no \"%s\"" % (action, what)
+    return ""
 
 
 def starter_handshake(fleet_path, fleet_dir, address, code, preset, name, domain, ask=None):
@@ -449,7 +470,7 @@ class Control:
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self._boots = {}                      # machine -> the boot its last report came from
         self._opened = None                   # who opened each machine's disk at its last start (opened)
-        self._self_asked = {}                 # machine -> when its maintenance window asked for Self-unlock last
+        self._self_asked = {}                 # machine -> its maintenance window's last question for Self-unlock
         self._opened_ask = {}                 # machine -> until when a Tang server's report may still tell it
         self._opened_lock = threading.Lock()
         self._several = {}                    # the last restarts of several machines, by their job's id: its meta (_told_down)
@@ -4410,6 +4431,8 @@ class Control:
         if action == "boot-keys":
             return list(self.kiwi) + ["unlock", self.fleet_path, "--boot-keys"]
         if action == "self-update":         # this node's machine alone, to the newest release: the network's update follows
+            if len(hosts) != 1:             # (none would be every machine)
+                raise KiwiError("which machine?")
             return list(self.kiwi) + ["apply", self.fleet_path, "--update"] + list(hosts)
         if action == "backup":              # the network's own copy: where the fleet file says, else every machine that is set up
             argv = list(self.kiwi) + ["backup", self.fleet_path]
@@ -4456,11 +4479,13 @@ class Control:
             if len(pair) != 2 or pair[0] == pair[1] or not all(HOST.match(x or "") for x in pair):
                 raise KiwiError("which machine backs up, and to which?")
             return list(self.kiwi) + ["backups", self.fleet_path, pair[0], "--to", pair[1]]
-        if action in ("start-new", "prune"):
+        if action == "prune":               # (two backup servers due at once: the control node's own prune asks for both)
+            if not hosts:
+                raise KiwiError("which machine?")
+            return list(self.kiwi) + ["prune", self.fleet_path] + list(hosts)
+        if action == "start-new":
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
-            if action == "prune":
-                return list(self.kiwi) + ["prune", self.fleet_path, hosts[0]]
             return list(self.kiwi) + ["backups", self.fleet_path, hosts[0], "--new"]
         # new SSH keys, or a new seed, on every machine that still has the old ones
         if action in ("move", "move-gone"):     # module: the part; hosts: the machine it is on, the machine it goes to
@@ -4570,10 +4595,12 @@ class Control:
                 raise KiwiError("which machine?")
             if module and not MODULE.match(module):
                 raise KiwiError("not an app's name: %r" % module)
-            if at and not WHEN.match(at):
+            before = at.startswith("before:")   # Retry: the newest there was when it was asked first (Control.asked_again)
+            at = at[len("before:"):] if before else at
+            if (at or before) and not WHEN.match(at):
                 raise KiwiError("not a backup's time: %r" % at)
             return (list(self.kiwi) + ["backups", self.fleet_path, hosts[0]] + ([module] if module else [])
-                    + ["--restore"] + (["--at", at] if at else []))
+                    + ["--restore"] + (["--before" if before else "--at", at] if at else []))
         if action == "start-anyway":
             if len(hosts) != 1 or not MODULE.match(module or ""):
                 raise KiwiError("which app, on which machine?")
@@ -4598,8 +4625,8 @@ class Control:
         if action in ("reboot", "poweroff"):    # the page asked first, with what it means
             if len(hosts) != 1 and (action == "poweroff" or not hosts):
                 raise KiwiError("which machine?")
-            if at == "self" and (action != "reboot" or len(hosts) != 1):
-                raise KiwiError("Restart with self-unlock: one machine at a time")
+            if at and (at != "self" or action != "reboot" or len(hosts) != 1):
+                raise KiwiError("Reboot with self-unlock: one machine at a time")
             # (several restarted: one after the other, careful.reboot)
             return (list(self.kiwi) + ["power", self.fleet_path] + list(hosts) + ["off" if action == "poweroff" else "restart", "--yes"]
                     + (["--self-unlock"] if at == "self" else []))
@@ -4608,8 +4635,11 @@ class Control:
                 raise KiwiError("which machine?")
             if action == "self-unlock-off":
                 return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--self", "off"]
-            if at == "update":
-                return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--self", "update"]
+            if at.startswith("update:"):        # its maintenance window's question: for as long as that waits
+                from . import selfunlock
+                if not re.fullmatch(selfunlock.QUESTION, at[7:]):
+                    raise KiwiError("no question of a maintenance window: %r" % at[7:])
+                return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--self", "update", "--question", at[7:]]
             if at and not re.fullmatch(r"[0-9]{1,3}", at):
                 raise KiwiError("how many hours?")
             return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--self", "on"] + (["--hours", at] if at else [])
@@ -4764,7 +4794,7 @@ class Control:
             if action == "netboot" and module.strip():
                 more = {"netboot": module.strip()}
             if action == "self-unlock-on" and at.strip():
-                more = {"part": "for an update" if at.strip() == "update" else "%s h" % at.strip()}
+                more = {"part": "for an update" if at.strip().startswith("update:") else "%s h" % at.strip()}
             if action == "reboot" and at.strip() == "self":
                 more = {"part": "with self-unlock"}
             if action == "service":
@@ -7735,6 +7765,15 @@ class Control:
                 self.stop(meta["id"], user="control", why="it said nothing for %d minute%s" % (m, "" if m == 1 else "s"))
 
     @staticmethod
+    def asked_again(job):
+        """What else a job was asked for, for its Retry: {at, module, only}. A restore to the newest backup means the newest
+        there was then: a backup made since holds what the person wanted replaced."""
+        ask, asked = dict(job.get("ask") or {}), job.get("asked") or job.get("started")
+        if job.get("action") == "restore" and not ask.get("at") and asked:
+            ask["at"] = "before:" + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(asked))
+        return ask
+
+    @staticmethod
     def retry(job):
         """What Retry runs again of a job that did not end well: {hosts, skip, ask}, or None. `hosts`: the machines that failed or
         were not reached (of one that was cut off, those it was at too); `skip`: those not reached only, where one failed
@@ -7751,13 +7790,16 @@ class Control:
                 skip = [s["name"] for s in steps if s.get("state") == "left"]
             if not hosts:
                 return None
-        if len(hosts) > 1 and action not in MANY:
-            return None
-        ask, said = job.get("ask") or {}, ""
+        if len(hosts) > 1 and action not in MANY or action == "reboot" and (job.get("ask") or {}).get("at"):
+            return None                     # (Reboot with self-unlock: chosen again, with what it means in front of it)
+        ask, said = Control.asked_again(job), ""
         if action == "restore":
             from . import timeline
+            if not ask.get("at"):           # (when it was asked is not known: nor which backup was the newest then)
+                return None
+            before, at = ask["at"].startswith("before:"), timeline.said_at(ask["at"].replace("before:", "", 1))
             said = "Restore %s on %s to %s? What it has now is replaced." % (
-                ask.get("module") or "everything", hosts[0] if hosts else "?", timeline.said_at(ask["at"]) if ask.get("at") else "the newest backup")
+                ask.get("module") or "everything", hosts[0] if hosts else "?", "its newest backup from before %s" % at if before else at)
         elif action == "remove":
             said = "Remove %s from the network for good?" % (hosts[0] if hosts else "?")
         elif action == "reboot" and len(hosts) == 1 and steps:      # (one alone is restarted without a look at the others)
@@ -7777,7 +7819,7 @@ class Control:
                             else "it went through" if job["state"] == "ok" else "it still runs")
         if skip and not what["skip"]:
             raise KiwiError("no machine is left to go on with")
-        ask = job.get("ask") or {}
+        ask = self.asked_again(job)
         return self.start(job["action"], what["skip"] if skip else what["hosts"], user=user, at=ask.get("at") or "",
                           module=ask.get("module") or "", only=bool(ask.get("only")))
 
@@ -7925,10 +7967,14 @@ class Control:
     def _log_gone(self, job):
         clock = self._clock
         lines = ["The log was kept in memory only and is gone."]
+        def story(name, went, by, back):
+            return "%s: restarted %s%s%s." % (name, clock(went), ", unlocked %s by %s" % (clock(by["at"]), by["by"]) if by else "",
+                                              ", back %s" % clock(back) if back else "")
         if job.get("back") and job.get("action") in ("reboot", "firmware-now"):
-            by = job.get("unlocked") or {}
-            lines.append("%s: restarted %s, %sback %s." % (", ".join(job.get("hosts") or []), clock(job["ended"]),
-                                                           "unlocked %s by %s, " % (clock(by["at"]), by["by"]) if by else "", clock(job["back"])))
+            lines.append(story(", ".join(job.get("hosts") or []), job["ended"], job.get("unlocked"), job["back"]))
+        elif job.get("went"):               # (several, one after the other: _told_down)
+            lines += [story(n, job["went"][n], (job.get("unlocks") or {}).get(n), (job.get("came") or {}).get(n))
+                      for n in job["hosts"] if n in job["went"]]
         else:
             lines.append("Began %s, ended %s: %s." % (clock(job.get("started") or job["ended"]), clock(job["ended"]), job.get("state") or "?"))
         return "\n".join(lines) + "\n"
@@ -10138,13 +10184,13 @@ class Control:
         """What a machine's report says of Self-unlock (selfunlock.py): its maintenance window asks for it before the restart of
         an update, turned on as this node's own job while its settings say so; ended without a restart: into the audit log."""
         from . import config, selfunlock
-        when = selfunlock.asked(body)
-        if when and self._self_asked.get(name) != when:
-            self._self_asked[name] = when
+        question = selfunlock.asked(body)
+        if question and self._self_asked.get(name) != question:
+            self._self_asked[name] = question
             try:
                 host = config.Fleet.load(self.fleet_path).hosts.get(name)
                 if host is not None and selfunlock.updates(host):
-                    self.start("self-unlock-on", [name], user="control", at="update")
+                    self.start("self-unlock-on", [name], user="control", at="update:" + question)
             except (KiwiError, OSError, ValueError) as e:       # (its window goes on without it)
                 util.warn("control: Self-unlock for the update of %s: %s" % (name, e))
         try:

@@ -6172,13 +6172,21 @@ def cmd_apply(args):
                 # its system's update waits for a restart: now, and the next machine waits until it is back with
                 # its disk open, its rings answering and its sites and services well (careful.py)
                 needs, boot = carefulmod.needs_restart(h, remote.reach(h))
-                why = carefulmod.kept_from_restart(h, remote.reach(h)) if needs and not self_unlock_for_update(h) else ""
+                itself = needs and self_unlock_for_update(h)
+                why = carefulmod.kept_from_restart(h, remote.reach(h)) if needs else ""
                 if why:
+                    if itself:
+                        self_unlock_over(h)
                     util.say("%s: its OS update waits for a reboot, but %s: not rebooted (Restart on its page when it can "
                              "be unlocked)" % (h.name, why))
                 elif needs:
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
-                    carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
+                    try:
+                        carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
+                    except KiwiError:
+                        if itself:              # (it runs on, or it is away: then the next start ends it)
+                            self_unlock_over(h)
+                        raise
                     ports = carefulmod.ring_ports(h)
                     bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
                     if bad:
@@ -6251,6 +6259,14 @@ def self_unlock_for_update(h, run=remote.run, reach=remote.reach):
         return False
     util.say("%s: Self-unlock is on for its reboot" % h.name)
     return True
+
+
+def self_unlock_over(h, run=remote.run, reach=remote.reach):
+    """Self-unlock for an update that does not restart the machine after all: taken back, a person's own left on."""
+    try:
+        selfunlock.turn_off(h, reach(h), selfunlock.UPDATE, run=run)
+    except KiwiError as e:
+        util.warn(str(e).splitlines()[-1])
 
 
 def renew_boot_ssh(h, tgt, servers):
@@ -9541,7 +9557,11 @@ def cmd_backups(args):
         wait_for_backup(h.name, tgt)
         rc = remote.run_stream(tgt, "kiwi-stack backup" + (" --new" if args.new else ""))
     elif args.restore:
-        parts = list(args.modules)
+        parts, since = list(args.modules), set()
+        if args.before and (args.at or getattr(args, "from_host", None)):
+            raise KiwiError("--before goes without --time and without --from-machine")
+        if args.before and not timeline._ts(args.before):
+            raise KiwiError("--before: not a time: %s" % args.before)
         if getattr(args, "from_host", None) and not args.modules:
             raise KiwiError("which app? kiwi-server backups <network> %s <app> --restore --from-machine %s" % (h.name, args.from_host))
         if not args.modules:            # everything there is a snapshot of, of the parts it runs now
@@ -9565,6 +9585,17 @@ def cmd_backups(args):
             sys.stdout.write(out)
             return
         wait_for_backup(h.name, tgt)
+        if args.before:                 # only the apps that were backed up since need the time: the others' newest is what it was
+            t = timeline._ts(args.before)
+            snaps = [(sn["module"], timeline._ts(sn["time"]) <= t) for sv in
+                     parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json").decode(errors="replace")) for sn in sv["snapshots"]]
+            since = {m for m, then in snaps if not then}
+            first = [m for m in parts if m in since and (m, True) not in snaps]
+            if first:                   # (their first backup came after it: nothing was there to go back to)
+                util.say("%s: not restored: %s (no backup from %s or before)" % (h.name, ", ".join(first), timeline.said_at(args.before)))
+                parts = [m for m in parts if m not in first]
+            if not parts:
+                raise KiwiError("%s: no backup from %s or before" % (h.name, timeline.said_at(args.before)))
         moved = {} if args.at else broke_off_from(h, parts, tgt)
         for src in sorted(set(moved.values())):     # (it moved here and its data did not: this machine's own copy of it is the older one)
             s = next((x for x in fleet.hosts.values() if x.hostname == src), None)
@@ -9572,8 +9603,11 @@ def cmd_backups(args):
                 raise KiwiError("the data of %s is in the backups of %s, which is not in the network any more" % (
                     ", ".join(m for m in parts if moved.get(m) == src), src))
             sys.stdout.write(restore_from(fleet, roles, ms, h, s, [m for m in parts if moved.get(m) == src], tgt=tgt))
-        mods = " ".join(shlex.quote(m) for m in parts if m not in moved)
-        rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (at, mods)) if mods else 0
+        rc = 0
+        for when, some in ((at, [m for m in parts if m not in moved and m not in since]),
+                           (" --at %s" % shlex.quote(args.before or ""), [m for m in parts if m not in moved and m in since])):
+            if some:
+                rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (when, " ".join(shlex.quote(m) for m in some))) or rc
     elif getattr(args, "start_anyway", False):
         if len(args.modules) != 1:
             raise KiwiError("which app? kiwi-server backups <network> %s <app> --start-anyway" % h.name)
@@ -12014,7 +12048,12 @@ def cmd_power(args):
     if self_on:                     # tried before the reboot: without it nothing is rebooted
         selfunlock.turn_on(host, remote.reach(host, args.ssh), 1)
         util.say("%s: Self-unlock is on" % host.name)
-    powermod.run(host, args.action, args.ssh)
+    try:
+        powermod.run(host, args.action, args.ssh)
+    except KiwiError:
+        if self_on:                 # refused: it runs on, and nothing of it is left on
+            selfunlock.turn_off(host, remote.reach(host, args.ssh))
+        raise
 
 
 def cmd_firmware(args):
@@ -12109,6 +12148,8 @@ def self_unlock(args, fleet):
     h, state = fleet.select([args.host])[0], args.self_unlock or "on"
     if args.hours is not None and state != "on":
         raise KiwiError("--hours goes with --self on")
+    if (state == "update") != bool(args.question):
+        raise KiwiError("--self update goes with --question: what its maintenance window asks with")
     hours = selfunlock.hours(h, args.hours)
     if state != "update" and forward_to_control(fleet, "self-unlock-%s" % state, [h.name], "", at=str(hours) if state == "on" else ""):
         return
@@ -12116,15 +12157,17 @@ def self_unlock(args, fleet):
         selfunlock.turn_off(h, remote.reach(h))
         util.say("%s: Self-unlock is off" % h.name)
         return
-    until = selfunlock.turn_on(h, remote.reach(h), hours, selfunlock.UPDATE if state == "update" else selfunlock.RESTART)
+    until = selfunlock.turn_on(h, remote.reach(h), hours, selfunlock.UPDATE if state == "update" else selfunlock.RESTART, args.question or "")
     util.say("%s: Self-unlock until %s, for one reboot. %s" % (h.name, util.at(until), selfunlock.INFO))
 
 
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
-    if getattr(args, "self_unlock", None) or getattr(args, "hours", None) is not None:
+    if getattr(args, "self_unlock", None):
         return self_unlock(args, fleet)
+    if getattr(args, "hours", None) is not None or getattr(args, "question", None):
+        raise KiwiError("--hours goes with --self on, --question with --self update")
     if getattr(args, "boot_key", False) or getattr(args, "accept_boot_key", None):
         # a boot system that shows a key not on record (installed anew): its fingerprint, and on the person's yes
         # that key on record (the research of 13 Dec 2026: "boot key not on record" had no button)
@@ -13629,6 +13672,8 @@ def build_parser():
     s.add_argument("--restore", action="store_true", help="restore these apps from their backups (none named: all of them)")
     s.add_argument("--time", "--at", dest="at", metavar="TIME",
                    help="with --restore: the newest backup from then or before, e.g. '2026-11-10 19:00'; --at is its old name")
+    s.add_argument("--before", metavar="TIME",
+                   help="with --restore: the newest backup as it was then, for a restore that is run again: what was backed up since is left out")
     s.add_argument("--from-machine", "--from", dest="from_host", metavar="MACHINE",
                    help="with --restore: the backups MACHINE made of these apps (an app that moved here from it); "
                         "--from is its old name")
@@ -13823,6 +13868,7 @@ def build_parser():
     s.add_argument("--self", dest="self_unlock", nargs="?", const="on", choices=("on", "off", "update"),
                    help="Self-unlock: its TPM unlocks its disk at its next reboot, once; off takes it back "
                         "(update: for the update that waits)")
+    s.add_argument("--question", metavar="WORD", help="with --self update: what its maintenance window asks with (the control node's)")
     s.add_argument("--hours", type=int, metavar="N", help="with --self: how long it waits for that reboot, 1 to 168 (default: unlock.self_hours, 8)")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")
     s.add_argument("--manual", action="store_true", help="type its LUKS password instead of forwarding a Tang server")

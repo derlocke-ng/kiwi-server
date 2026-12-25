@@ -1,5 +1,5 @@
 """Self-unlock (selfunlock.py, docs/design/self-unlock.md): a machine's TPM unlocks its own disk at its next restart, once. What a
-real TPM, LUKS header and power cut do with it: tests/drills/self-unlock.sh."""
+real TPM, LUKS header and power cut do with it: tests/drills/self-unlock.py."""
 import os
 import re
 import shutil
@@ -11,9 +11,10 @@ import types
 import unittest
 from unittest import mock
 
-from kiwiserver import bootopen, careful, cli, config, control as controlmod, facts, machineagent as agent, may, power, selfunlock, targets, timeline, unlock, util
+from kiwiserver import atrest, bootopen, careful, cli, config, control as controlmod, facts, machineagent as agent, may, power, selfunlock, targets, timeline, unlock, util
 from kiwiserver.targets import coreos
 from kiwiserver.util import KiwiError
+import fake_luks
 from test_kiwiserver import Base, StoreBase, have
 
 AGE = have("age") and have("age-keygen")
@@ -21,6 +22,9 @@ WINDOW = {"time": "04:15", "length_minutes": 90, "days": ["Sun"], "enabled": Tru
 OURS = "2: tpm2 '{\"hash\":\"sha256\",\"key\":\"ecc\",\"pcr_bank\":\"sha256\",\"pcr_ids\":\"7\"}'"
 TANG = "1: sss '{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"http://192.0.2.61:7500\"}]}}'"
 STANDIN = "3: sss '{\"t\":1,\"pins\":{\"tpm2\":[{\"hash\":\"sha256\",\"key\":\"ecc\"}]}}'"
+
+
+QUESTION = "11111111-2222-3333-4444-555555555555"
 
 
 def machine(target="debian", **cfg):
@@ -59,7 +63,7 @@ class Fakes(unittest.TestCase):
 
     def here(self, text):
         return (text.replace("/usr/local/sbin/", self.tmp + "/sbin/").replace("/run/", self.tmp + "/run/")
-                .replace("/var/lib/kiwi-server", self.tmp + "/lib").replace("/sys/class/tpm", self.tmp + "/tpm"))
+                .replace("/var/lib/kiwi-server", self.tmp + "/lib").replace("/sys/class/tpm", self.tmp + "/tpm").replace("/etc/crypttab", self.tmp + "/crypttab"))
 
     def sh(self, text, *args):
         return subprocess.run(["sh", "-c", self.here(text), "x"] + list(args), capture_output=True, text=True, stdin=subprocess.DEVNULL,
@@ -83,7 +87,8 @@ class TestTheWindow(Fakes):
         self.fake("sleep", 'n=$(cat %s/now); echo $((n + $1)) > %s/now' % (t, t))
         self.fake("busctl", "")
         self.fake("rpm-ostree", "echo '{}'")
-        self.fake("blkid", "echo /dev/sda2")
+        self.fake("findmnt", "echo /dev/mapper/root")
+        self.fake("lsblk", "echo crypt")
         self.fake("systemctl", 'case "$*" in\nshow*) echo "{ OnCalendar=Sun *-*-* 04:15:00 ; next_elapse=x }" ;;\n'
                                '*kiwi-agent*) [ -e %s/run/kiwi-server/self-unlock.ask ] && echo asked >> %s/asked.log; %s ;;\nesac\nexit 0' % (t, t, answers))
         self.fake("kiwi-agent", "", "sbin")
@@ -138,6 +143,13 @@ class TestTheWindow(Fakes):
         self.assertFalse(restarted, said)
         self.assertEqual(self.log("unlock")[-1], "off update")
 
+    def test_a_reboot_that_is_refused_leaves_nothing_on(self):
+        with mock.patch.object(targets, "WINDOW_RESTART", targets.WINDOW_RESTART.replace("systemctl reboot &&", "systemctl reboot; false &&")):
+            said, _ = self.window(machine(self="updates"), self.on(), rings=0)
+        self.assertIn("the reboot was refused", said)
+        self.assertEqual(self.log("unlock")[-1], "off update")
+        self.assertFalse(self.there("run/kiwi-server/going-down"))      # (its Tang clients' reports: it does not go)
+
     def test_coreos_with_the_switch_reboots_in_its_window_not_zincati(self):
         self.assertFalse(coreos.stages(machine("coreos", rings=[])))
         self.assertTrue(coreos.stages(machine("coreos", rings=[], self="updates")))
@@ -145,10 +157,12 @@ class TestTheWindow(Fakes):
 
 class TestTheGuards(Fakes):
     """May it restart by itself (unlock.RINGS_ANSWER, INSTALL_KEY_ONLY)?"""
+    opens = ("exit 0",)
 
     def ask(self, script, *args):
-        self.fake("lsblk", "echo 'sda2 crypto_LUKS'")
-        self.fake("clevis", "[ \"$2\" = list ] && cat <<'X'\n%s\nX\nexit 0" % TANG)
+        self.fake("findmnt", "echo /dev/mapper/root")
+        self.fake("lsblk", "printf '%s\\n' '/dev/mapper/root crypt' '/dev/sda2 part'")
+        self.fake("clevis", "[ \"$2\" = list ] && cat <<'X'\n%s\nX\n%s" % (TANG, self.opens[0]))
         self.fake("curl", "exit 7")
         shutil.rmtree(os.path.join(self.tmp, "luks-pass"), True)
         return self.sh(script.replace("command -v clevis-luks-pass", "false"), *args).returncode
@@ -159,10 +173,21 @@ class TestTheGuards(Fakes):
     def test_yes_while_it_is_on(self):
         for script in (unlock.RINGS_ANSWER, self.key_only()):
             self.assertEqual(self.ask(script), 1)
-            self.fake("kiwi-self-unlock", '[ "$1" = ready ]', "sbin")
+            self.fake("kiwi-self-unlock", '[ "$1" = ready ] && echo /dev/sda2', "sbin")
             self.assertEqual(self.ask(script), 0)
             self.fake("kiwi-self-unlock", "exit 1", "sbin")             # off, or a firmware update comes with it
             self.assertEqual(self.ask(script), 1)
+
+    def test_only_the_disk_its_tpm_opens_is_not_asked(self):
+        """Another disk its boot waits for is asked as before: a Tang server that does not answer, a password nobody types."""
+        self.fake("kiwi-self-unlock", '[ "$1" = ready ] && echo /dev/sda2', "sbin")
+        for script in (unlock.RINGS_ANSWER, self.key_only()):
+            for line, rc in (("data /dev/sdb1 none luks", 1), ("data /dev/sdb1 none luks,nofail", 0), ("root /dev/sda2 none luks", 0), ("# data /dev/sdb1 none luks", 0)):
+                self.put("crypttab", line + "\n")
+                with mock.patch.object(self, "opens", ("[ \"$2\" != pass ]",)):
+                    self.assertEqual(self.ask(script), rc, line)
+        self.put("crypttab", "data /dev/sdb1 /etc/keys/data luks\n")
+        self.assertEqual(self.ask(self.key_only()), 0)                  # (a key file opens it)
 
     def test_the_window_that_has_it_turned_on_is_let_through_and_no_other(self):
         for script, args in ((unlock.RINGS_ANSWER, ("0", "window")), (self.key_only(), ("window",))):
@@ -174,18 +199,25 @@ class TestTheGuards(Fakes):
             self.assertRegex(unit, r"ExecCondition=\S+( 1800)? window")
 
 
-class TestAnApplyLeavesIt(Fakes):
-    def bindings(self, note):
-        self.fake("clevis", "cat <<'X'\n%s\n%s\n%s\nX" % (TANG, OURS, STANDIN))
-        if note:
-            self.put("lib/self-unlock", note)
-        return [ln[0] for ln in self.sh(selfunlock.BINDINGS + "bindings /dev/sda2").stdout.splitlines()]
+class TestAnApplyLeavesIt(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-self-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.m = fake_luks.Disks(self.tmp)
 
-    def test_only_the_slot_its_note_names_is_left_out(self):
-        self.assertEqual(self.bindings(""), ["1", "2", "3"])            # another TPM binding goes with an apply, as before
-        self.assertEqual(self.bindings("state=on\nslot=2\n"), ["1", "3"])
-        self.assertEqual(self.bindings("state=on\nslot=1\n"), ["1", "2", "3"])      # (a note that names another's slot hides nothing)
-        self.assertEqual(self.bindings("state=on\nslot=2 3\n"), ["1", "2", "3"])
+    def bindings(self, named):
+        h = self.m.head()
+        h["slots"].update({"31": {"key": "a", "rounds": 1000}, "3": {"key": "b", "rounds": 1000}})
+        h["tokens"].update({"1": {"type": "clevis", "keyslots": ["31"], "pin": "tpm2"}, "2": {"type": "clevis", "keyslots": ["3"], "pin": "tpm2"}})
+        if named:
+            h["tokens"]["3"] = {"type": selfunlock.TOKEN, "keyslots": [], "slot": named}
+        self.m.set_head(h)
+        return [ln.split(":")[0] for ln in self.m.sh(selfunlock.BINDINGS + "bindings %s" % self.m.own).stdout.splitlines()]
+
+    def test_only_the_slot_its_header_names_is_left_out(self):
+        self.assertEqual(self.bindings(""), ["1", "31", "3"])           # another TPM binding goes with an apply, as before
+        self.assertEqual(self.bindings("31"), ["1", "3"])
+        self.assertEqual(self.bindings("1"), ["1", "31", "3"])          # (one that names a Tang binding hides nothing)
 
     def test_what_lists_a_disks_bindings_asks_so(self):
         for script in (unlock.LIST_SCRIPT, unlock.DROP_TPM_SCRIPT, facts.PROBE):
@@ -194,82 +226,266 @@ class TestAnApplyLeavesIt(Fakes):
         self.assertIn("grep -v", agent.SCRIPT.split("\nrings() {")[1].split("\n}")[0])
 
     def test_no_room_for_the_tang_servers_it_gives_its_own_up_first(self):
-        self.fake("clevis", 'case "$*" in *bind*) [ -e %s/room ] ;; esac' % self.tmp)
-        self.fake("kiwi-self-unlock", '[ "$1" != off ] || : > %s/room' % self.tmp, "sbin")
-        self.put("lib/self-unlock", "state=on\nslot=2\n")
-        script = unlock.BIND_SCRIPT.replace("mktemp -d /run/", "mktemp -d %s/run/" % self.tmp)
-        r = subprocess.run(["sh", "-c", script.replace("/usr/local/sbin/", self.tmp + "/sbin/").replace("/var/lib/kiwi-server", self.tmp + "/lib")], input="key\n/dev/sda2\n{}\n1\n", capture_output=True, text=True,
-                           env={"PATH": self.bin + ":" + os.environ["PATH"]})
+        self.bindings("31")
+        self.m.put("no-bind")
+        self.m.script("kiwi-self-unlock", 'echo "self $*" >> %s/log; [ "$1" != off ] || rm -f %s/no-bind' % (self.tmp, self.tmp), "sbin")
+        r = self.m.sh(unlock.BIND_SCRIPT, data="%s\n%s\n%s\n1\n" % (self.m.PASSWORD, self.m.own, fake_luks.TANG))
         self.assertEqual((r.returncode, r.stdout.split("\n")[0]), (0, "self-unlock off"), r.stderr)
-        done = [ln.split()[1] for ln in self.log("clevis")]
-        self.assertEqual(done, ["bind", "bind", "unbind"])              # (the old Tang binding goes after the new one is there)
+        self.assertEqual([ln.split()[2] for ln in self.m.log("clevis")], ["bind", "bind", "unbind"])     # (the old one goes last)
 
     def test_the_leash_takes_it_back_before_it_locks_the_machine(self):
         text = unlock.LEASH_SCRIPT
         self.assertLess(text.index(selfunlock.PATH + " off"), text.index("systemctl reboot"))
 
 
-class TestTheMachinesScript(Fakes):
-    """What it says without touching a disk."""
+class TestTheMachinesScript(unittest.TestCase):
+    """The machine's side over a header stood in for (fake_luks.py): what a real one, a real TPM and a real power cut do with it
+    is tests/drills/self-unlock.py."""
+    OTHERS = ("nvme0n1p3", "nvme1n1p3")
 
     def setUp(self):
-        super().setUp()
-        with open("/proc/sys/kernel/random/boot_id") as fh:
-            self.boot = fh.read().strip()
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-self-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.m = fake_luks.Disks(self.tmp, self.OTHERS)
+        self.was = self.m.head()
 
-    def note(self, state="on", boot=None, until=3600, why="restart"):
-        self.put("lib/self-unlock", "state=%s\nuuid=x\nslot=2\nuntil=%d\nboot=%s\nwhy=%s\n" % (state, time.time() + until, boot or self.boot, why))
+    def run_it(self, *args, data=""):
+        return self.m.sh(selfunlock.SCRIPT, *args, data=data)
 
-    def run_it(self, *args):
-        return self.sh(selfunlock.SCRIPT, *args)
+    def on(self, *args):
+        return self.run_it("on", *(args or ("3600", "restart")), data=self.m.PASSWORD + "\n")
 
-    def test_state_and_ready(self):
-        self.assertEqual((self.run_it("state").stdout, self.run_it("ready").returncode), ("", 1))
-        self.note()
+    def named(self):
+        return [t["slot"] for t in self.m.head()["tokens"].values() if t["type"] == selfunlock.TOKEN]
+
+    def nothing_left(self, what=""):
+        """The header as it was before, and every other disk's too."""
+        self.assertEqual(self.m.head(), self.was, what)
+        for d in self.m.others:
+            self.assertEqual(self.m.head(d), self.was, what)
+
+    def test_on_for_one_restart(self):
+        r = self.on()
+        self.assertRegex(r.stdout, r"^on \d+\n$", r.stderr)
+        self.assertEqual((sorted(self.m.head()["slots"], key=int), self.named()), (["0", "1", "31"], ["31"]))      # (no binding of its own takes one from the top)
         self.assertRegex(self.run_it("state").stdout, r"^on \d+ restart\n$")
-        self.assertEqual(self.run_it("ready").returncode, 0)
-        self.put("run/kiwi-server/firmware-waits")
-        self.assertEqual(self.run_it("ready").returncode, 1)
-        for left in ({"boot": "another"}, {"until": -600}, {"state": "binding", "until": -600}):
-            self.note(**left)
-            self.assertEqual((self.run_it("state").stdout, self.run_it("ready").returncode), ("stuck\n", 1), left)
-        self.note(until=-30)                                            # its timer is at it
+        self.assertEqual((self.run_it("ready").returncode, self.run_it("ready").stdout), (0, self.m.own + "\n"))
+        self.assertEqual(self.m.timers(), ["kiwi-self-unlock-over.timer"])
+        self.assertEqual(self.run_it("start").returncode, 0)            # (before its restart its unit does nothing)
+        self.assertEqual(self.named(), ["31"])
+        self.m.boot()
+        self.assertEqual((self.run_it("state").stdout, self.run_it("ready").returncode), ("stuck\n", 1))
+        self.assertEqual(self.run_it("start").returncode, 0)
+        self.nothing_left()
+        self.assertTrue(self.m.there("run/kiwi-server/self-unlock.start"))
         self.assertEqual(self.run_it("state").stdout, "")
+        self.m.boot()
+        self.assertEqual(self.run_it("start").returncode, 0)            # each start looks
+        self.assertFalse(self.m.there("run/kiwi-server/self-unlock.start"))
+
+    def test_other_peoples_disks_are_not_touched_and_not_asked(self):
+        """Two foreign LUKS2 disks listed first, which open with the same password."""
+        for args, data in ((("on", "3600", "restart"), self.m.PASSWORD), (("ready",), ""), (("state",), ""), (("off",), ""), (("start",), "")):
+            r = self.run_it(*args, data=data)
+            self.assertFalse([ln for ln in self.m.log() + [r.stdout, r.stderr] for n in self.OTHERS if n in ln], args)
+        self.nothing_left()
+
+    def test_which_disk_is_not_guessed(self):
+        self.m.on([self.m.own, self.m.others[0]])
+        self.assertEqual(self.on().stdout, "no several\n")
+        self.m.on([])
+        self.assertEqual(self.on().stdout, "no system\n")
+        self.assertEqual(self.run_it("off").returncode, 1)              # (none found: what its header has is not known to be gone)
+        self.nothing_left()
+
+    def test_a_header_that_cannot_be_read_is_not_empty(self):
+        """cryptsetup fails once at each place where the header is read: nothing of anybody else's goes, no success is claimed
+        while something is left, and once it can be read again it is all gone."""
+        seen = set()
+        for first in ("on", "off", "start", "over"):
+            for n in range(1, 14):
+                self.m.set_head(self.was)
+                self.m.boot()
+                if first != "on":
+                    self.assertEqual(self.on().returncode, 0)
+                    if first == "start":
+                        self.m.boot()
+                self.m.gone("dumps")
+                self.m.put("unread", str(n))
+                r = self.on() if first == "on" else self.run_it(first)
+                hit, at = int(open(self.tmp + "/dumps").read()) >= n, "%s, read %d: %s%s" % (first, n, r.stdout, r.stderr)
+                self.m.gone("unread")
+                h = self.m.head()
+                for k in ("0", "1"):
+                    self.assertEqual(h["slots"].get(k), self.was["slots"][k], at)
+                self.assertEqual(h["tokens"]["0"], self.was["tokens"]["0"], at)
+                if hit:
+                    seen.add((first, n))
+                if first != "on" and h != self.was:
+                    self.assertNotEqual(r.returncode, 0, at)
+                if first == "on" and r.returncode:
+                    self.assertRegex(r.stdout, r"^no [a-z0-9]+( left)?\n$")
+                    self.assertEqual(" left" in r.stdout, h != self.was, at)
+                if "on" in r.stdout.split():
+                    self.assertEqual(self.run_it("ready").returncode, 0, at)
+                self.assertEqual(self.run_it("off").returncode, 0, at)
+                self.nothing_left(at)
+        self.assertEqual({f for f, _n in seen}, {"on", "off", "start", "over"})
+        self.assertGreater(len(seen), 12)
+
+    def test_the_power_goes_after_each_change(self):
+        for what in ("on", "off", "start"):
+            for n in range(1, 9):
+                self.m.set_head(self.was)
+                self.m.boot()
+                if what != "on":
+                    self.on()
+                    if what == "start":
+                        self.m.boot()
+                self.m.gone("writes")
+                self.m.put("cut", str(n))
+                r = self.on() if what == "on" else self.run_it(what)
+                at = "%s, change %d" % (what, n)
+                h = self.m.head()
+                extra = [s for s in h["slots"] if s not in self.was["slots"]]
+                self.assertLessEqual(set(extra), set(self.named()), at)      # no slot in it that its header does not name
+                self.assertEqual({k: h["slots"][k] for k in ("0", "1")}, self.was["slots"], at)
+                self.m.boot()
+                self.assertEqual(self.run_it("start").returncode, 0, at)
+                self.nothing_left(at)
+                if r.returncode != -9:
+                    self.assertGreater(n, 3 if what == "on" else 2, at)
+                    break
+
+    def test_a_slot_not_proven_ours_stays(self):
+        self.on()
+        mine = self.m.head()
+        for what, slot, token in (("a password", {"key": "x"}, None), ("another tool's", {"key": "x", "rounds": 1000}, {"type": "systemd-tpm2", "keyslots": ["31"]}),
+                                  ("Tang's", {"key": "x", "rounds": 1000}, {"type": "clevis", "keyslots": ["31"], "pin": "sss"})):
+            h = dict(mine, slots=dict(mine["slots"], **{"31": slot}), tokens={k: v for k, v in mine["tokens"].items() if v["keyslots"] != ["31"]})
+            if token:
+                h["tokens"]["7"] = token
+            self.m.set_head(h)
+            self.assertEqual(self.run_it("off").returncode, 0, what)
+            self.assertEqual((self.m.head()["slots"].get("31"), self.m.head()["tokens"].get("7"), self.named()), (slot, token, []), what)
+        only = dict(mine, slots={"31": mine["slots"]["31"]})
+        self.m.set_head(only)
+        self.assertEqual(self.run_it("off").returncode, 1)              # the last way in
+        self.assertEqual(self.m.head()["slots"], only["slots"])
+
+    def test_a_slot_that_is_gone_lets_nothing_restart(self):
+        self.on()
+        named = next(t for t in self.m.head()["tokens"].values() if t["type"] == selfunlock.TOKEN)
+        for why, change in (("its slot", lambda: self.m.set_head(dict(self.was, tokens=dict(self.was["tokens"], **{"1": named})))), ("its TPM", lambda: self.m.put("no-tpm")),
+                            ("locked", lambda: self.m.put("lockout", "  inLockout:   1")), ("firmware", lambda: self.m.put("run/kiwi-server/firmware-waits")),
+                            ("its header", lambda: self.m.put("unread", " ".join(str(i) for i in range(1, 99))))):
+            self.assertEqual(self.run_it("ready").returncode, 0)
+            change()
+            self.assertEqual((self.run_it("ready").returncode, self.run_it("ready").stdout), (1, ""), why)
+            if why in ("its slot", "its TPM"):                          # and an update does not take it for on
+                r = self.on("3600", "update")
+                self.assertEqual("on" in r.stdout.split(), why == "its slot", why)      # (that one is made anew, and tried)
+            self.m.gone("no-tpm", "lockout", "unread", "dumps", "run/kiwi-server/firmware-waits")
+            self.run_it("off")
+            self.on()
+
+    def test_a_question_that_is_over_turns_nothing_on(self):
+        ask, q = "run/kiwi-server/self-unlock.ask", "11111111-2222-3333-4444-555555555555"
+        self.assertEqual(self.on("3600", "update", q).stdout, "no asked\n")         # it gave up
+        self.m.put(ask, q.replace("1", "9") + "\n")
+        self.assertEqual(self.on("3600", "update", q).stdout, "no asked\n")         # the next window's
+        self.assertTrue(self.m.there(ask))
+        self.m.put(ask, q + "\n")
+        os.utime(os.path.join(self.tmp, ask), (time.time() - 700,) * 2)
+        self.assertEqual(self.on("3600", "update", q).stdout, "no asked\n")
+        self.nothing_left()
+        self.m.put(ask, q + "\n")
+        self.m.put("meanwhile", "rm -f %s/%s" % (self.tmp, ask))                    # it gives up while the TPM takes its seconds
+        self.assertEqual(self.on("3600", "update", q).stdout, "no asked\n")
+        self.nothing_left()
+        self.m.gone("meanwhile")
+        self.m.put(ask, q + "\n")
+        self.assertEqual(self.run_it("off").returncode, 0)                          # a person's Off answers it too
+        self.assertEqual(self.on("3600", "update", q).stdout, "no asked\n")
+        self.m.put(ask, q + "\n")
+        self.assertRegex(self.on("3600", "update", q).stdout, r"^on \d+\n$")
+        self.assertFalse(self.m.there(ask))
 
     def test_taken_back_for_an_update_leaves_a_persons(self):
-        self.note()
+        self.on()
         self.assertEqual(self.run_it("off", "update").returncode, 0)
-        self.assertTrue(self.there("lib/self-unlock"))
+        self.assertEqual(self.named(), ["31"])
+        self.assertRegex(self.on("3600", "update").stdout, r"^on \d+\n$")           # (a person's own is on: the update uses it)
+        self.assertIn("restart", self.run_it("state").stdout)
+        self.run_it("off")
+        self.on("3600", "update")
+        self.assertEqual(self.run_it("off", "update").returncode, 0)
+        self.nothing_left()
+        self.assertEqual(self.m.timers(), [])
 
-    def test_before_its_restart_the_start_unit_does_nothing(self):
-        self.note()
-        self.assertEqual(self.run_it("start").returncode, 0)
-        self.assertTrue(self.there("lib/self-unlock"))
-        self.assertFalse(self.there("run/kiwi-server/self-unlock.start"))
+    def test_what_breaks_off_is_gone_or_said(self):
+        self.m.put("no-tpm")
+        self.assertEqual(self.on().stdout, "no tried\n")
+        self.nothing_left()
+        self.m.gone("no-tpm")
+        self.m.put("no-bind")
+        self.assertEqual(self.on().stdout, "no bind\n")
+        self.nothing_left()
+        self.m.gone("no-bind")
+        self.m.put("no-timer")
+        self.assertEqual(self.on().stdout, "no timer\n")
+        self.nothing_left()
+        self.m.gone("no-timer")
+        # what it made cannot be removed now: said, reported at once, and tried again
+        self.m.put("no-tpm")
+        self.m.put("meanwhile", "echo %s > %s/unread" % (" ".join(str(i) for i in range(1, 99)), self.tmp))
+        self.m.gone("dumps")
+        self.assertEqual(self.on().stdout, "no tried left\n")
+        self.assertTrue([ln for ln in self.m.log("systemd-run") if "kiwi-self-unlock-left" in ln and "--on-active=60" in ln], self.m.log("systemd-run"))
+        self.m.gone("meanwhile", "unread", "no-tpm")
+        self.assertEqual(self.run_it("state").stdout, "stuck\n")
+        self.assertEqual(self.run_it("left").returncode, 0)
+        self.nothing_left()
 
-    def test_the_disk_not_found_is_no_success(self):
-        """The note stays, the unit tries again, and the machine reports it."""
-        self.note(boot="another")
-        self.fake("blkid", "exit 2")
-        self.assertEqual(self.run_it("start").returncode, 1)
-        self.assertTrue(self.there("lib/self-unlock"))
-        self.assertIn("Restart=on-failure", selfunlock.SERVICE)
+    def test_why_not_before_anything_is_written(self):
+        def why(*args):
+            out = self.on(*args).stdout
+            self.nothing_left(out)
+            return out
+        self.assertEqual(self.run_it("on", "3600", "restart", data="wrong\n").stdout, "no disk\n")
+        self.assertEqual(self.run_it("on", "3600", "restart").stdout, "no password\n")
+        self.m.put("lockout", "  inLockout:                 1\n")
+        self.assertEqual(why(), "no locked\n")
+        self.m.gone("lockout")
+        self.m.put("tpm/tpm0/tpm_version_major", "1\n")
+        self.assertEqual(why(), "no tpm\n")
+        self.m.put("tpm/tpm0/tpm_version_major", "2\n")
+        with open(self.m.own, "r+b") as fh:
+            fh.seek(4096)
+            fh.write(b"x" * (12288 - 1600))
+        self.assertEqual(why(), "no room\n")
+        self.m.set_head({"version": 1, "slots": {"0": {"key": self.m.PASSWORD}}, "tokens": {}})
+        self.assertEqual(self.on().stdout, "no luks1\n")
 
-    def test_a_locked_tpm_is_said_before_anything_is_written(self):
-        os.makedirs(os.path.join(self.tmp, "tpm", "tpm0"))
-        self.put("tpm/tpm0/tpm_version_major", "2\n")
-        self.fake("tpm2_getcap", "echo '  inLockout:                 1'")
-        r = subprocess.run(["sh", "-c", self.here(selfunlock.SCRIPT), "x", "on", "3600", "restart"], input="pw\n", capture_output=True, text=True,
-                           env={"PATH": self.bin + ":" + os.environ["PATH"]})
-        self.assertEqual((r.returncode, r.stdout), (1, "no locked\n"))
-        self.assertFalse(self.there("lib/self-unlock"))
+    def test_the_files_put_back_without_the_header(self):
+        """A snapshot from before: no script, no unit, and the slot still in the header."""
+        self.on()
+        probe = atrest.OWN_DISKS + selfunlock.BINDINGS + "kv() { echo \"$1=$2\"; }\nkiwi_disk=%s\n" % self.m.own + selfunlock.PROBE
+        self.assertIn("self_unlock=stuck\n", self.m.sh(probe).stdout)
+        ran = []
+        selfunlock.turn_off(machine(), "t", run=lambda tgt, script: ran.append(script) or b"off\n")
+        self.assertLess(ran[0].index("kiwi_put " + selfunlock.PATH), ran[0].index(selfunlock.PATH + " off"))
+        self.run_it("off")
+        self.assertNotIn("stuck", self.m.sh(probe).stdout)
 
     def test_every_reason_has_words(self):
-        said = set(re.findall(r"\bno ([a-z0-9]+)(?=[;}\n ]|$)", selfunlock.SCRIPT.split("case ${1:-} in\non)")[1].split("off|over)")[0]))
+        body = selfunlock.SCRIPT.split("\non)\n")[1].split("\noff)\n")[0]
+        said = set(re.findall(r"\b(?:no|undo) ([a-z0-9]+)(?=[;}\n ]|$)", body))
         said |= {"busy"} | set(re.findall(r'echo "no ([a-z0-9]+)"', selfunlock.INSTALL + selfunlock.PREPARE_DEBIAN))
-        self.assertGreater(len(said), 10)
+        self.assertGreater(len(said), 15)
         self.assertEqual(said - set(selfunlock.WHY_NOT), set())
-        for w in list(selfunlock.WHY_NOT.values()) + [selfunlock.INFO, selfunlock.FIRMWARE_WAITS]:
+        self.assertEqual(set(selfunlock.WHY_NOT) - said, {"ram"})
+        for w in list(selfunlock.WHY_NOT.values()) + [selfunlock.LEFT, selfunlock.INFO, selfunlock.FIRMWARE_WAITS]:
             self.assertLessEqual(len(w), 140)
 
 
@@ -328,6 +544,39 @@ class TestTurnedOn(unittest.TestCase):
 
 
 class TestAPersonsReboot(unittest.TestCase):
+    def test_a_refused_reboot_is_an_error_and_takes_it_back(self):
+        """systemctl's answer counts; a connection that ends with the machine is no refusal (255)."""
+        for rc, want in ((1, False), (0, True)):
+            d = tempfile.mkdtemp(prefix="kiwi-self-")
+            self.addCleanup(shutil.rmtree, d, True)
+            with open(d + "/systemctl", "w") as fh:
+                fh.write("#!/bin/sh\nexit %d\n" % rc)
+            os.chmod(d + "/systemctl", 0o755)
+            ran = []
+
+            def go(tgt, script, d=d, ran=ran):
+                r = subprocess.run(["sh", "-c", script.replace("/run/", d + "/")], capture_output=True, text=True, env={"PATH": d + ":" + os.environ["PATH"]})
+                ran.append(r)
+                if r.returncode:
+                    raise KiwiError("exit status %d" % r.returncode)
+            with mock.patch.object(power.remote, "reach", return_value="t"), mock.patch.object(util, "say"):
+                if want:
+                    power.run(machine(), "restart", runner=go)
+                else:
+                    self.assertRaises(KiwiError, power.run, machine(), "restart", runner=go)
+            self.assertEqual("ok" in ran[0].stdout, want)
+            self.assertEqual(os.path.exists(d + "/kiwi-server/going-down"), want)
+
+    def test_hours_alone_turn_nothing_on(self):
+        for given in (["--hours", "8"], ["--hours", "8", "--manual"], ["--question", "x"], ["--self", "off", "--hours", "8"], ["--self", "update"],
+                      ["--self", "on", "--question", "11111111-2222-3333-4444-555555555555"]):
+            args = cli.build_parser().parse_args(["unlock", "x.yaml", "damson"] + given)
+            fleet = types.SimpleNamespace(select=lambda names: [machine()])
+            with mock.patch.object(cli, "load", return_value=(fleet, {}, {})), mock.patch.object(selfunlock, "turn_on") as on, \
+                    mock.patch.object(cli, "forward_to_control", side_effect=AssertionError):
+                self.assertRaises(KiwiError, cli.cmd_unlock, args)
+                on.assert_not_called()
+
     def test_a_machine_with_it_on_is_not_held_back(self):
         """Its disk opens only when someone unlocks it, says the fleet file; with Self-unlock on it does so itself."""
         h = types.SimpleNamespace(name="x", target="debian", cfg={"unlock": {"rings": [], "threshold": 1}, "debian": {"encrypt": True}})
@@ -419,12 +668,13 @@ class TestTheControlNode(StoreBase):
             self.assertIsNone(self.c.report(name, when, boot, agent.signature(agent.key(self.fl, self.fl.hosts[name]), name, when, boot, body), body))
 
     def test_a_window_that_asks_has_it_turned_on_once_where_the_settings_say_so(self):
-        self.report("damson", "self_ask=1800000000")
-        self.report("damson", "self_ask=1800000000")
-        self.assertEqual(self.jobs, [("self-unlock-on", ["damson"], {"user": "control", "at": "update"})])
-        self.report("crumble", "self_ask=1800000000")                   # its word alone turns nothing on
+        self.report("damson", "self_ask=" + QUESTION)
+        self.report("damson", "self_ask=" + QUESTION)
+        self.assertEqual(self.jobs, [("self-unlock-on", ["damson"], {"user": "control", "at": "update:" + QUESTION})])
+        self.report("damson", "self_ask=1800000000")                    # no question of a window
+        self.report("crumble", "self_ask=" + QUESTION)                   # its word alone turns nothing on
         self.assertEqual(len(self.jobs), 1)
-        self.report("damson", "self_ask=1800600000")                    # the next window
+        self.report("damson", "self_ask=" + QUESTION.replace("1", "2"))                    # the next window
         self.assertEqual(len(self.jobs), 2)
 
     def test_the_end_of_its_hours_is_in_the_audit_log(self):
@@ -448,9 +698,14 @@ class TestTheControlNode(StoreBase):
         self.assertEqual(argv("reboot", ["damson"], "self"), ["power", path, "damson", "restart", "--yes", "--self-unlock"])
         self.assertEqual(argv("reboot", ["damson"], ""), ["power", path, "damson", "restart", "--yes"])
         self.assertEqual(argv("self-unlock-on", ["damson"], "12"), ["unlock", path, "damson", "--self", "on", "--hours", "12"])
-        self.assertEqual(argv("self-unlock-on", ["damson"], "update"), ["unlock", path, "damson", "--self", "update"])
+        self.assertEqual(argv("self-unlock-on", ["damson"], "update:" + QUESTION), ["unlock", path, "damson", "--self", "update", "--question", QUESTION])
         self.assertEqual(argv("self-unlock-off", ["damson"], ""), ["unlock", path, "damson", "--self", "off"])
-        for bad in (("reboot", ["damson", "crumble"], "self"), ("poweroff", ["damson"], "self"), ("self-unlock-on", ["damson"], "8; id"),
+        self.assertEqual([controlmod.not_taken(a, ["damson"], at) for a, at in (("reboot", "self"), ("self-unlock-on", "8"), ("self-unlock-off", ""))], [""] * 3)
+        self.assertTrue(controlmod.not_taken("self-unlock-off", ["damson"], "8"))
+        broke = {"action": "reboot", "state": "failed", "hosts": ["damson"], "summary": {"steps": []}}
+        self.assertIsNotNone(self.c.retry(dict(broke, ask={})))
+        self.assertIsNone(self.c.retry(dict(broke, ask={"at": "self"})))        # chosen again, with its question
+        for bad in (("reboot", ["damson"], "x"), ("reboot", ["damson", "crumble"], "self"), ("poweroff", ["damson"], "self"), ("self-unlock-on", ["damson"], "8; id"), ("self-unlock-on", ["damson"], "update"), ("self-unlock-on", ["damson"], "update:x; id"),
                     ("self-unlock-on", [], ""), ("self-unlock-on", ["damson", "crumble"], "")):
             self.assertRaises(KiwiError, self.c.argv, *bad)
 

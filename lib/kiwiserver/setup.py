@@ -19,7 +19,7 @@ import subprocess
 
 import yaml
 
-from . import config, privacy, providers, util
+from . import config, fleettext, privacy, providers, util
 from .util import KiwiError
 
 # design/control-plane.md, Names: fruit dishes for masters, fruits for nodes (DNS-safe, no "kiwi")
@@ -335,6 +335,15 @@ def remove_host(path, name):
     lines = text.splitlines(keepends=True)
     start = next((i for i, x in enumerate(lines) if x.rstrip() == "  %s:" % name or x.startswith("  %s: " % name)), None)
     data = yaml.safe_load(text) or {}
+    if isinstance(data, dict) and isinstance(data.get("hosts"), dict) and name not in data["hosts"]:
+        for of, block in data["hosts"].items():         # a standby master: in its master's block
+            waits = block.get("standby") if isinstance(block, dict) else None
+            if isinstance(waits, dict) and name in waits:
+                new = fleettext.drop(text, ("hosts", of, "standby") + ((name,) if len(waits) > 1 else ()))
+                if new is None:
+                    raise KiwiError("%s could not be taken out of %s as text: remove it from the standby block of %s by hand" % (name, path, of))
+                util.write_text(path, new, 0o600)
+                return
     if not isinstance(data, dict) or not isinstance(data.get("hosts") or {}, dict) or name not in (data.get("hosts") or {}):
         raise KiwiError("there is no machine called %s in %s" % (name, path))
     if start is None:       # its name in quotes, indented otherwise, or hosts: on one line

@@ -14,7 +14,7 @@ from kiwiserver import backup, cli, controlsync, netdelete, remote, util, wipe  
 from test_kiwiserver import Base  # noqa: E402
 
 FOUND = {"tool": True, "ram": False, "system": [{"dev": "/dev/vda4", "uuid": "1111-22", "slots": 1, "at": ""}], "open": [], "data": [],
-         "plain": [], "missing": [], "other": [], "boot": []}
+         "plain": [], "missing": [], "twice": [], "also": [], "other": [], "boot": []}
 
 
 class TestDeleteNetwork(Base):
@@ -22,7 +22,7 @@ class TestDeleteNetwork(Base):
         super().setUp()
         self.gone, self.down, self.plain, self.stuck, self.ways = [], set(), set(), None, []
         self.keep, self.net_dir = os.path.join(self.tmp, "kept"), os.path.join(self.tmp, "orchard")
-        self.lost, self.server = {}, None
+        self.lost, self.server, self.other = {}, None, set()          # (`other`: these have another disk by now)
         os.makedirs(self.keep)
 
         def erase(host, tgt, found, mark, options=()):
@@ -30,7 +30,7 @@ class TestDeleteNetwork(Base):
                 raise wipe.Nothing("%s: nothing" % host.name)
             self.gone.append(host.name)
             self.ways.append((tgt, options))
-            return {"gone": ["1111-22"], "left": []}
+            return {"gone": ["1111-22"], "left": [], "unsure": []}
         for target, name, new in (
                 (remote, "answering", lambda h: None if h.name in self.down | set(self.gone) else "core@" + h.name),
                 (remote, "run", lambda *a, **k: b""), (cli, "forward_to_control", lambda *a, **k: False),
@@ -48,18 +48,21 @@ class TestDeleteNetwork(Base):
         return {}, {}
 
     def disks(self, name):
+        if name in self.other:
+            return dict(FOUND, system=[dict(FOUND["system"][0], uuid="9999-99")])
         return dict(FOUND, system=[], open=[{"dev": "/dev/vda1", "at": "/"}]) if name in self.plain else FOUND
 
     def asked(self, fleet, roles, ms, name, ssh=None, say=None, state=None):
         up = name not in self.down | set(self.gone)
         return {"tgt": "core@" + name if up else None, "found": self.disks(name) if up else None, "why": "", "snaps": None, "stores": {},
-                "offsite": set(), "copies": {}, "server": self.server, "why_not": ""}
+                "offsite": set(), "copies": {}, "server": self.server, "why_not": "", "theirs": {}, "moved": False}
 
-    def net(self):
+    def net(self, names=("fig", "plum", "quince")):
         os.makedirs(self.net_dir, exist_ok=True)
         path = os.path.join(self.net_dir, "fleet.yaml")
         import yaml
-        util.write_text(path, yaml.safe_dump({"defaults": self.base_defaults(), "hosts": {"fig": {}, "plum": {}, "quince": {}}}, sort_keys=False))
+        util.write_text(path, yaml.safe_dump({"defaults": self.base_defaults(), "hosts": {n: {} for n in names}}, sort_keys=False))
+        cli.config.Fleet.load(path).seed()              # (made at the first use: its line would stand beside the JSON)
         return path
 
     def cli(self, *args):
@@ -238,6 +241,97 @@ class TestDeleteNetwork(Base):
             rc, out = self.cli(path, "--no-backup", "--name", "orchard")
         self.assertEqual((rc, self.gone), (1, []))
         self.assertIn("the folder is not there", out)
+
+    # ---- only what was shown, and nothing of it silently ----
+    def between(self, name, do):
+        """`do` happens once this machine is erased."""
+        real = wipe.erase
+
+        def erase(host, *a, **k):
+            out = real(host, *a, **k)
+            if host.name == name:
+                do()
+            return out
+        p = mock.patch.object(wipe, "erase", erase)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_one_that_is_another_by_its_turn_is_left_and_the_others_go_on(self):
+        path = self.net(("a", "b", "c", "d"))
+        self.between("a", lambda: self.other.add("b"))
+        rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone), (1, ["a", "c"]), out)         # (d is the one the network stands on: it stays with b)
+        self.assertIn("b is left as it is: another machine or other disks than shown", out)
+        self.assertIn("--leave b", out)
+        self.assertNotIn("is deleted", out)
+        rc, out = self.cli(path, "--no-backup", "--name", "orchard")    # looked at again, and its name typed for what is there now
+        self.assertEqual((rc, self.gone), (0, ["a", "c", "b", "d"]), out)
+
+    def test_what_was_not_shown_is_not_given_up(self):
+        path = self.net()
+        self.between("fig", lambda: self.lost.update(plum=[{"what": "disk-mnt-films", "why": "x"}]))
+        rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone), (1, ["fig"]), out)
+        self.assertIn("it has what was not shown: disk-mnt-films", out)
+
+    def test_the_last_one_is_compared_too(self):
+        path = self.net()
+        self.between("plum", lambda: self.other.add("quince"))
+        rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone), (1, ["fig", "plum"]), out)
+        self.assertIn("Not erased: quince (another machine", out)
+
+    def test_what_was_shown_is_written_down_with_the_name(self):
+        path = self.net()
+        self.stuck, self.lost["plum"] = "fig", [{"what": "disk-mnt-films", "why": "x"}]
+        self.assertEqual(self.cli(path, "--no-backup", "--name", "orchar")[0], 1)
+        self.assertNotIn("delete", cli.fleet_state(cli.config.Fleet.load(path)))
+        self.assertEqual(self.cli(path, "--backup", self.keep, "--name", "orchard")[0], 1)
+        rec = cli.fleet_state(cli.config.Fleet.load(path))["delete"]
+        self.assertEqual(sorted(rec["shown"]), ["fig", "plum", "quince"])
+        self.assertRegex(rec["shown"]["fig"]["seen"], "^[0-9a-f]{16}$")
+        self.assertEqual(rec["shown"]["plum"]["lost"], ["disk-mnt-films"])
+        self.assertEqual(rec["backup"], os.path.join(os.path.realpath(self.keep), os.listdir(self.keep)[0]))
+
+    def test_kiwi_server_gives_what_it_showed(self):
+        path = self.net()
+        rows = json.loads(self.cli(path, "--porcelain")[1])["rows"]
+        shown = ",".join("+".join(["%s=%s" % (r["host"], r["seen"])] + [x["what"] for x in r["lost"]]) for r in rows)
+        self.other.add("fig")           # between its window and this command
+        rc, out = self.cli(path, "--no-backup", "--name", "orchard", "--shown", shown)
+        self.assertEqual((rc, self.gone), (1, ["plum"]), out)
+        self.assertIn("fig is left as it is", out)
+        for bad in ("fig", "fig=xyz", "=0123456789abcdef"):
+            self.assertIn("--shown takes", self.cli(path, "--no-backup", "--name", "orchard", "--shown", bad)[1])
+        self.assertEqual(self.gone, ["plum"])
+
+    def test_the_losses_are_named_and_its_own_backups_once(self):
+        path = self.net()
+        q = {"can": "", "disks": [], "rented": False, "server": "", "answers": True, "seen": "0" * 16, "offsite": [], "outside": ["photos"], "apps": ["cloud", "photos"],
+             "lost": [{"what": "backups-of-plum", "why": "Kept only here"}, {"what": "network-backup", "why": "x"}, {"what": "disk-mnt-films", "why": "/mnt/films: x"}]}
+        host = mock.Mock(standby_of="", hostname="fig.example")
+        self.assertEqual(netdelete.nowhere(host, q, {}), [{"what": "cloud", "why": "No backup outside the network"}, q["lost"][2]])
+        self.assertEqual(netdelete.nowhere(host, q, {"fig.example": "plum"})[0]["why"], "In the offsite copy of plum, age not known")
+        host.standby_of = "quince"
+        self.assertEqual([x["what"] for x in netdelete.nowhere(host, q, {})], ["disk-mnt-films"])
+        self.lost = {"fig": q["lost"], "plum": q["lost"]}
+        rc, out = self.cli(path, "--dry-run")
+        self.assertEqual((rc, out.count("lost for good: Data disk"), out.count(netdelete.OWN)), (0, 2, 1), out)
+        self.assertNotIn("backups-of", out)
+
+    def test_backups_outside_need_the_networks_secrets(self):
+        path = self.net()
+        for apps, args, said in (([], ["--dry-run"], False), (["cloud"], ["--dry-run"], True), (["cloud"], ["--dry-run", "--backup", self.keep], False)):
+            with mock.patch.object(wipe, "outside", lambda f, h, a, snaps, apps=apps: apps):
+                self.assertEqual("only with this network's secrets" in self.cli(path, *args)[1], said)
+
+    def test_which_apps_have_a_copy_outside(self):
+        fleet, h = mock.Mock(hosts={"fig": 1}), mock.Mock(modules=["backup"])
+        with mock.patch.object(wipe, "_places", lambda f, x: ["fig", "backup.elsewhere.example"]):
+            snaps = {("fig", "cloud"): 60, ("backup.elsewhere.example", "photos"): 60, ("backup.elsewhere.example", "chat"): 9 * 86400,
+                     ("backup.elsewhere.example", "paste"): None}
+            self.assertEqual(wipe.outside(fleet, h, ["cloud", "photos", "chat", "paste"], snaps), ["photos"])
+            self.assertEqual(wipe.outside(fleet, h, ["photos"], None), [])              # (it does not say: none)
 
     # ---- what is said before, and what is given up ----
     def test_the_disks_and_the_desktops_are_named(self):

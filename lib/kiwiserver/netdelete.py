@@ -4,19 +4,25 @@ controller, which is what is left at the end.
 It works on what the network is now: this copy is synced with the control node (or the synced folder) first, and its machines are
 compared with the control node's; without that nothing is erased. Then everything is looked at, and nothing is touched while a machine
 would be left with its data: one that does not answer, whose disk is not encrypted, or whose server at the provider is not
-surely it, stops it, unless the person names it (--leave). Each run asks what stays of the network: a network backup, which is
-written and read back before the first machine goes, or none. Then, one after the other, each as `remove --erase` does it: cut
-off anywhere, what is left is a smaller network that works, and the same command goes on. The last master and the control node
-are erased at the end, in that order, and stay in the fleet file as erased."""
+surely it, stops it, unless the person names it (--leave). What was shown of each machine, and what of it is nowhere outside the
+network, is written down with the typed name. Each run asks what stays of the network: a network backup, which is written and read
+back before the first machine goes, or none. Then, one after the other, each as `remove --erase` does it: cut off anywhere, what is
+left is a smaller network that works, and the same command goes on. Before its turn each machine is compared with what was shown: one
+that is another one by then is left alone and named, and the others go on. The last master and the control node are erased at the end,
+in that order, and stay in the fleet file as erased; while a machine nobody gave up is still there, they stay with it."""
 import argparse
 import ipaddress
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 
-from . import backup, clientagent, config, federation, recovery, remote, util, wipe
+from . import backup, clientagent, federation, remote, util, wipe
 from .util import KiwiError
+
+OWN = "The backups on this network's own machines go with it."      # (said once, for all of them)
 
 
 def order(fleet, roles):
@@ -115,35 +121,76 @@ def near(host, tgt):
     return None
 
 
-def everything(fleet, roles, ms, name):
-    """Every name `remove --erase` could ask about for this machine: in a network that goes as a whole, all of it is given up."""
-    hosts = recovery._resolved(fleet, roles, ms)
-    h = hosts.get(name) or fleet.hosts[name]
-    return ([m for m in h.modules or [] if recovery.keeps_data(ms.get(m))] + [wipe.disk_name(at) for _d, at, _f, _e in config.mounts_of(h.cfg)] +
-            ["backups-of-" + x for x in fleet.hosts if x != name] + ["network-backup"])
+def _asked(fleet, roles, ms, h, end, say=None):
+    """The question of one machine, asked now (wipe.question), as it is in a network that goes as a whole."""
+    from . import cli
+    if h not in end:
+        return cli.erase_question(argparse.Namespace(master=None, ssh=None, api=None), fleet, roles, ms, h.name, say)
+    seen = wipe.ask(fleet, roles, ms, h.name, say=say)          # (from here: who is asked for the others goes itself)
+    q = wipe.question(fleet, roles, ms, h.name, seen, last=True)
+    if not q["can"] and h in end[1:] and not q["rented"] and near(h, seen["tgt"]) is None:
+        q["can"] = "%s answers only over the VPN, and the last master goes before it. Be in its LAN" % h.name
+    return q
+
+
+def nowhere(h, q, offsite):
+    """[{"what", "why"}]: what of this machine is nowhere outside the network. That its copies on the network's own machines go is said
+    once, for all (OWN). `offsite`: {host name: the backup server whose offsite copy has its backups}."""
+    apps = [] if h.standby_of else [m for m in q["apps"] if m not in q["outside"]]          # (a standby holds copies)
+    why = "In the offsite copy of %s, age not known" % offsite[h.hostname] if h.hostname in offsite else "No backup outside the network"
+    return [{"what": m, "why": why} for m in apps] + [x for x in q["lost"] if x["what"] == "server" or x["what"].startswith("disk-")]
+
+
+def _row(h, q, end, offsite):
+    return {"host": h.name, "why": q["can"], "disks": q["disks"], "lost": nowhere(h, q, offsite), "end": h in end, "erased": False,
+            "rented": q["rented"], "server": q["server"], "answers": q["answers"], "seen": q["seen"]}
 
 
 def look(fleet, roles, ms, say=None):
-    """{"rows": [{"host", "why": what stops it, or "", "disks", "lost", "end", "erased"}], "desktops": the ones whose disks open with
-    this network's Tang servers, "name"}: nothing is changed."""
-    from . import cli
+    """{"rows": [{"host", "why": what stops it, or "", "disks", "lost": nowhere, "seen": wipe.shown_as, "end", "erased"}], "desktops": the
+    ones whose disks open with this network's Tang servers, "outside": a backup outside the network has some of it, "name"}: nothing is
+    changed."""
     first, end = order(fleet, roles)
-    state, rows = wipe.fleet_state(fleet), []
-    plain = argparse.Namespace(master=None, ssh=None, api=None)
+    state, asked = wipe.fleet_state(fleet), {}
     for h in first + end:
-        if wipe.record(state, h.name).get("step") == wipe.ERASED and not remote.answering(h):
-            rows.append({"host": h.name, "why": "", "disks": [], "lost": [], "end": h in end, "erased": True})
-            continue
-        if h in end:            # (from here: who is asked for the others goes itself)
-            seen = wipe.ask(fleet, roles, ms, h.name, say=say)
-            q = wipe.question(fleet, roles, ms, h.name, seen, last=True)
-            if not q["can"] and h in end[1:] and not q["rented"] and near(h, seen["tgt"]) is None:
-                q["can"] = "%s answers only over the VPN, and the last master goes before it. Be in its LAN" % h.name
-        else:
-            q = cli.erase_question(plain, fleet, roles, ms, h.name, say)
-        rows.append({"host": h.name, "why": q["can"], "disks": q["disks"], "lost": q["lost"], "end": h in end, "erased": False, "rented": q["rented"]})
+        if wipe.record(state, h.name).get("step") != wipe.ERASED or remote.answering(h):
+            asked[h.name] = _asked(fleet, roles, ms, h, end, say)
+    offsite = {x: n for n, q in asked.items() for x in q["offsite"]}
+    rows = [_row(h, asked[h.name], end, offsite) if h.name in asked else
+            {"host": h.name, "why": "", "disks": [], "lost": [], "end": h in end, "erased": True} for h in first + end]
     desktops = sorted(n for n, b in clientagent.names(fleet).items() if (b.get("unlock") or {}).get("rings"))
-    return {"name": federation.network_name(fleet.dir, fleet.defaults.get("domain")) or os.path.basename(fleet.dir), "rows": rows, "desktops": desktops}
+    return {"name": federation.network_name(fleet.dir, fleet.defaults.get("domain")) or os.path.basename(fleet.dir), "rows": rows,
+            "desktops": desktops, "outside": bool(offsite) or any(q["outside"] for q in asked.values()), "offsite": offsite}
+
+
+# ---- what the person was shown ----------------------------------------------------------------------------------
+def shown_of(rows):
+    """{machine: {"seen": its mark, "lost": [what is nowhere else]}}: what the typed name stands for."""
+    return {r["host"]: {"seen": r["seen"], "lost": [x["what"] for x in r["lost"]]} for r in rows if not r["erased"]}
+
+
+def read_shown(text):
+    """The same from the command line, as Kiwi Server gives what it showed: MACHINE=MARK or MACHINE=MARK+WHAT+WHAT, with commas."""
+    out = {}
+    for x in str(text or "").split(","):
+        name, _s, rest = x.partition("=")
+        mark, *lost = rest.split("+")
+        if not name or not re.fullmatch(r"[0-9a-f]{16}", mark):
+            raise KiwiError("--shown takes MACHINE=MARK, as delete-network --porcelain says them")
+        out[name] = {"seen": mark, "lost": lost}
+    return out
+
+
+def differs(row, shown):
+    """Why this machine is not what was shown when the name was typed, or ""."""
+    if shown is None:
+        return "nobody was shown it"
+    if row["why"]:
+        return row["why"].rstrip(".")
+    if row["seen"] != shown["seen"]:
+        return "another machine or other disks than shown, or it answers by now, or not any more"
+    more = [x["what"] for x in row["lost"] if x["what"] not in shown["lost"]]
+    return "it has what was not shown: %s" % ", ".join(more) if more else ""
 
 
 def keep_backup(fleet, folder):
@@ -199,7 +246,10 @@ def run(args):
             for title, sub in ui.disk_rows(r):
                 say("   %s: %s" % (title, sub))
             for x in r["lost"]:
-                say("   only there: %s (%s)" % (x["what"], x["why"]))
+                say("   lost for good: %s (%s)" % (ui.lost_label(x["what"], r), x["why"]))
+    say(OWN)
+    if seen["outside"] and not args.backup:
+        util.warn("the backups outside it open only with this network's secrets: keep a network backup (--backup FOLDER)")
     if seen["desktops"]:
         util.warn("these desktops open their disks with this network's Tang servers, then with their LUKS password alone: %s. Note each one first: "
                   "the network keeps them" % ", ".join(seen["desktops"]))
@@ -214,25 +264,49 @@ def run(args):
         raise KiwiError("say what stays of the network: --backup FOLDER keeps a network backup there, --no-backup keeps none")
     typed = args.name
     if typed is None and sys.stdin.isatty():
-        typed = input("All apps, all data and all backups on these machines go. Type the network's name, %s, to go ahead: " % name)
+        typed = input("These machines are erased for good, with their data and backups. Type the network's name, %s, to go ahead: " % name)
     if (typed or "").strip() != name:
         raise KiwiError("not confirmed, nothing touched: --name takes the network's name, %s" % name)
-    if args.backup:
-        say("the network backup is in %s: only the recovery key opens it" % keep_backup(fleet, args.backup))
+    shown = read_shown(args.shown) if args.shown else shown_of(rows)
+    kept = keep_backup(fleet, args.backup) if args.backup else ""
+    if kept:
+        say("the network backup is in %s: only the recovery key opens it" % kept)
+    cli.change_state(fleet, lambda state: state.__setitem__("delete", {"at": int(time.time()), "shown": shown, "leave": leave, "backup": kept}))
+    own = ["backups-of-" + x for x in fleet.hosts] + ["backups-before-move", "network-backup"]          # (OWN)
+    alone = {}
     for r in [r for r in rows if not r["end"] and r["host"] not in leave]:
-        lose = everything(fleet, roles, ms, r["host"])
-        if cli.main(["remove", args.fleet, r["host"], "--erase", r["host"], "--lose", ",".join(lose)]):
-            raise KiwiError("%s is not erased, so the rest of the network stays. The same command goes on from here" % r["host"])
+        n = r["host"]
+        why = differs(r, shown.get(n))          # (Kiwi Server's: between what it showed and this look)
+        if not why and cli.main(["remove", args.fleet, n, "--erase", n, "--seen", shown[n]["seen"], "--lose", ",".join(shown[n]["lost"] + own)]):
+            fleet, roles, ms = cli.load(args)
+            if n in fleet.hosts and wipe.record(wipe.fleet_state(fleet), n).get("step") not in (wipe.SENT, wipe.PART, wipe.ERASED):
+                first, end = order(fleet, roles)
+                why = differs(_row(fleet.hosts[n], _asked(fleet, roles, ms, fleet.hosts[n], end), end, seen["offsite"]), shown[n])
+            if not why:
+                raise KiwiError("%s is not erased, so the rest of the network stays. The same command goes on from here" % n)
+        if why:
+            alone[n] = why
+            util.warn("%s is left as it is: %s" % (n, why))
+    if alone:
+        raise KiwiError("Not erased: %s. The last master and the control node stay with %s: look again with the same command, or leave %s out with "
+                        "the data: --leave %s" % ("; ".join("%s (%s)" % x for x in alone.items()), "it" if len(alone) == 1 else "them",
+                                                  "it" if len(alone) == 1 else "them", ",".join(leave + list(alone))))
     if any(r["end"] and not r["erased"] and r["host"] not in leave for r in rows):
         sync(args.fleet, "the rest of the network stays")       # (one added meanwhile would lose its master)
     fleet, roles, ms = cli.load(args)           # (without the ones that are gone)
     last = [r["host"] for r in rows if r["end"] and r["host"] not in leave and r["host"] in fleet.hosts and not r["erased"]]
     if last:
         same(fleet, leave + [r["host"] for r in rows if r["end"]])
+    end = order(fleet, roles)[1]
+    for n in last:                              # (all of them, before the first of them goes: afterwards nobody can be asked for copies)
+        why = differs(_row(fleet.hosts[n], _asked(fleet, roles, ms, fleet.hosts[n], end), end, seen["offsite"]), shown.get(n))
+        if why:
+            raise KiwiError("Not erased: %s (%s), so %s. Look again with the same command" % (n, why, "the last master and the control node stay"
+                                                                                               if len(last) > 1 else "it stays"))
     ways = {n: near(fleet.hosts[n], remote.answering(fleet.hosts[n])) for n in last[1:]}      # (while the VPN is there to ask)
     for n in last:
         tgt, options = ways.get(n) or (None, ())
-        for x in wipe.run(fleet, ms, fleet.hosts[n], ssh=tgt, options=options, last=True):
+        for x in wipe.run(fleet, ms, fleet.hosts[n], ssh=tgt, options=options, last=True, asked=shown[n]["seen"]):
             util.warn("%s: %s" % (n, x))
         say("%s is erased" % n)
     left = [n for n in fleet.hosts if n in leave]
@@ -247,5 +321,6 @@ def options(s):
     s.add_argument("--backup", metavar="FOLDER", help="keep a network backup in this folder first; asked on every run")
     s.add_argument("--no-backup", action="store_true", help="keep none")
     s.add_argument("--leave", metavar="A,B", help="these machines stay as they are, with their data")
+    s.add_argument("--shown", help=argparse.SUPPRESS)       # (what Kiwi Server showed: read_shown)
     s.add_argument("--dry-run", action="store_true", help="say what would be done, and do nothing")
     s.add_argument("--yes", action="store_true", help=argparse.SUPPRESS)        # (it does not stand for the typed name)

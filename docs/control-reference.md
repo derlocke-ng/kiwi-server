@@ -695,7 +695,10 @@ way: see [SSH logins in the audit log](security-reference.md#ssh-logins-in-the-a
 
 **What a controller asks the control node.** A controller logs in with its controller
 key (`POST /api/controller/hello`: the control node sends a challenge only that key
-opens, and the answer is a token) and then sends `Authorization: Bearer <token>`:
+opens, and the answer is a token) and then sends `Authorization: Bearer <token>`. The answer
+to `hello` also has `page`, the control page's address by the network's settings: a controller
+that knows another one goes there once `GET /api/charge` answers there as `acting`, with a
+certificate of the network's CA.
 
 | Route | What it gives |
 |---|---|
@@ -1384,20 +1387,24 @@ A desktop does the same (desktop agent version 49 and later). Its profile, which
 page's address. The desktop asks at a new one first and keeps the one before until the new one took a report.
 
 A desktop can be off for months while the name changes. The control node therefore goes on serving its former names, with DNS
-records, certificate and access rules, until every desktop has reported at another one. The former name goes with the next
-apply of the whole network after that. *Controllers*, *Former address* names the desktops that still use it, and *End* stops
-serving it; the control node's next apply does that. A desktop that still used it then needs a new enrolment code.
-While a desktop uses a former name, no machine and no app can take it.
+records, certificate and access rules, until every desktop has reported at another one, and every controller (Kiwi Server, a phone
+with Kiwi) that logged in there has logged in at another one. The former name goes with the next
+apply of the whole network after that. *Controllers*, *Former address* names who still uses it, and *End* stops
+serving it; the control node's next apply does that. A desktop that still used it then needs a new enrolment code, a controller
+joins again. While somebody uses a former name, no machine and no app can take it.
 
 Only names in the network's domain are kept. After a change of the domain itself the name before is not served any more: the
 apply names the desktops, and one that was off until then needs a new enrolment code.
 
 ```bash
 kiwi-server control former ~/kiwi/fleet.yaml                                  # the former names, and who uses them
-kiwi-server control former ~/kiwi/fleet.yaml --remove control.old.example     # ends one; asks when a desktop still uses it (--yes: no question)
+kiwi-server control former ~/kiwi/fleet.yaml --remove control.old.example     # ends one; asks when somebody still uses it (--yes: no question)
 ```
 
-A computer with Kiwi Server and a phone with Kiwi keep the address they joined with. After the change they join again.
+A computer with Kiwi Server takes the new address without a person: the control node says it at each login, and the controller goes there
+once the control page answers there with a certificate of the network's CA. Until then it stays with the one before, and asks at
+the new one when that is silent, so a change of the domain reaches each controller that synced between the change and the apply
+of the control node. One that was off for all of that time joins again. Kiwi on a phone keeps the address it joined with.
 
 ## Jobs for the machine agent
 

@@ -132,16 +132,16 @@ def errors(fleet, ms):
                             "name (its setting %s)" % (name, seen[name][1], seen[name][0], module, h.name,
                                                        _named(ms, module)["setting"]))
             seen.setdefault(name, (h.name, module))
-    # a former name of the control page is taken while a desktop still needs it
+    # a former name of the control page is taken while a desktop or a controller still needs it
     page, state = control_page(fleet, ms, given), fleetstate.read(fleet.dir)
     for name in former_in(state, fleet, page) if page else []:
         who = "the machine %s" % machines[name] if name in machines else "%s on %s" % (seen[name][1], seen[name][0]) if name in seen else ""
-        desks = needs(fleet, state, name) if who else []
-        if desks:
+        users = needs(fleet, state, name) + logs_in_at(fleet, state, name) if who else []
+        if users:
             # (before the page's machine is applied the name is no former one yet, and End refuses it)
             end = ", or end the former one (Controllers, Former address)" if name in (state.get("control_names") or []) else ""
             errs.append("the name %s is wanted twice: by %s and as the control page's former name, which %s still use%s. Give it another name%s"
-                        % (name, who, ", ".join(desks), "" if len(desks) > 1 else "s", end))
+                        % (name, who, ", ".join(users), "" if len(users) > 1 else "s", end))
     return errs
 
 

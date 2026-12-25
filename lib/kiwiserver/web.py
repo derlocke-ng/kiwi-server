@@ -9720,7 +9720,7 @@ def make_app(control: Control):
 
     @app.get("/api/control/former")
     def api_former(request: Request):
-        """{former: [{name, desktops}]}: the names this page had before and is still served at, with who knows no other."""
+        """{former: [{name, desktops, controllers}]}: the names this page had before and is still served at, with who knows no other."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         return {"former": control.former_names()}

@@ -2014,6 +2014,7 @@ def cmd_remove(args):
                  "them until it is wiped" % (day, ", ".join(moved)))
     # its report key with it: the machine removed may still run, and a new one of its name gets another (17 Dec 2026)
     fleet.name_is_free("machine", h.hostname)
+    forget_tang_keys(fleet, roles, ms, name)
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     setupmod.remove_host(fleet.path, name)
     # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
@@ -2052,6 +2053,22 @@ def cmd_remove(args):
         util.say("%s is out of %s. The machine itself still has what it had: wipe it, or power it off" % (name, shown_path(fleet.path)))
     if is_master(h):            # (they take its key, and the other master its link, until they have their new files)
         util.say("Now apply the other machines: until then they still take %s for a master" % name)
+
+
+def forget_tang_keys(fleet, roles, ms, name):
+    """A machine or PC removed: its own keys gone from every Tang server (tangkeys.forget_machine); one that is away loses them
+    before it makes a key for that name again."""
+    from . import tangkeys
+    try:
+        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms) if x.role in roles else None)
+        failed = tangkeys.forget_machine(fleet, servers, name)
+    except (KiwiError, OSError) as e:
+        util.warn("%s: its Tang keys could not be taken out now: %s" % (name, str(e).splitlines()[-1][:160]))
+        return
+    for (_ring, machine), why in sorted(failed.items()):
+        util.warn("%s keeps the Tang keys of %s until it is reached again (%s)" % (machine, name, why))
+    if not failed and any(s.name != name for _r, s in tangkeys.servers_of(servers)):
+        util.say("%s: its own Tang keys are gone from every Tang server" % name)
 
 
 def cmd_validate(args):
@@ -9140,6 +9157,7 @@ def cmd_client(args):
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: take %s out of clients: by hand" % name)
         fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own
+        forget_tang_keys(fleet, roles, ms, name)
         store.Store.for_fleet(fleet.path).sync()
         util.write_text(path, text, 0o600)
         if os.path.isfile(fleet.resolve_path("secrets/devices/%s.conf" % name)):   # its place on the VPN goes too

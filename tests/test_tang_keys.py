@@ -10,7 +10,8 @@ import types
 import unittest
 from unittest import mock
 
-from kiwiserver import tangkeys
+from kiwiserver import tangkeys, util
+from kiwiserver.util import KiwiError
 
 JOSE = r'''#!/bin/sh
 # a stand-in for jose: files that look like keys, nothing secret
@@ -342,6 +343,32 @@ class TestWhoMay(unittest.TestCase):
         hs.update({n: host(n, u) for n, u in hosts.items()})
         return types.SimpleNamespace(hosts=hs, defaults=defaults or {}, resolve_path=lambda rel: os.path.join(d, rel),
                                      raw={"clients": {"yuzu": {"unlock": {"rings": ["home"], "at_boot": "on-demand"}}, "fig": {}}})
+
+    def test_a_machine_removed_loses_its_keys_everywhere_and_a_new_one_of_its_name_gets_its_own(self):
+        """The outside review of 25 Dec 2026 (1.3): nothing called `gone`, and a new machine of a removed one's name got the
+        same key on every Tang server, so the stolen and removed machine opened again once the new one was allowed."""
+        f = self.fleet(quince={"rings": ["infra", "home"]})
+        servers = {"infra": (f.hosts["lime"], 7500), "home": (f.hosts["lychee"], 7501)}
+        util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"lychee/home": {"quince": "{}", "sloe": "{}"}}), 0o600)
+        asked, away = [], {"lychee"}
+
+        def ask(server, ring, cmd, names, **_k):
+            if server.name in away:
+                raise KiwiError("unreachable")
+            asked.append((server.name, cmd, list(names)))
+            return "".join("key %s t {}\n" % n for n in names) if cmd == "keys" else ""
+        with mock.patch.object(tangkeys, "ask", ask):
+            failed = tangkeys.forget_machine(f, servers, "quince")
+            self.assertEqual((asked, list(failed)), ([("lime", "gone", ["quince"])], [("home", "lychee")]))
+            self.assertEqual(tangkeys._gone(f), {"lychee/home": ["quince"]})       # noted for the one that was away
+            self.assertEqual(tangkeys._known(f), {"lychee/home": {"sloe": "{}"}})   # its advertisement as heard is gone too
+            with self.assertRaises(KiwiError):                                      # never the old one while it is away
+                tangkeys.advs(f, f.hosts["lychee"], "home", ["quince"])
+            away.clear()
+            del asked[:]
+            tangkeys.advs(f, f.hosts["lychee"], "home", ["quince", "quince.now"])   # a new quince: its old keys go first
+            self.assertEqual(asked, [("lychee", "gone", ["quince"]), ("lychee", "keys", ["quince", "quince.now"])])
+            self.assertEqual(tangkeys._gone(f), {})
 
     def test_the_other_tang_hosts_of_its_site(self):
         def at(name, address, site="home", dhcp=False):

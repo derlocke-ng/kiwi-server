@@ -30,6 +30,7 @@ CONF = "/etc/kiwi-server/tang-keys.conf"   # its runtime and its Tang servers' c
 PEER_PORT = 7591                        # a Tang host serves the lists it holds for the other Tang hosts of its site here (read only)
 PEER_FILE = "/var/lib/kiwi-tang-lists/lists"   # ...those lists, as the control node's last answer had them
 LISTS = "secrets/tang_lists.json"              # {"MACHINE/TANG SERVER": [number, [names]]}: the lists as the control node numbered them
+GONE = "secrets/tang_gone.json"                # {"MACHINE/TANG SERVER": [names]}: keys of removed machines it still has (it was away)
 
 # in the Tang server's container (sh -s -- COMMAND ARG...). Never set -x: it handles private keys. The folder in memory is
 # written out everywhere: nothing here deletes by a name that could be empty
@@ -304,6 +305,11 @@ def advs(fleet, server, ring, names):
     left = [n for n in names if n not in out]
     if not left:
         return out
+    # a machine of this name was removed while this Tang server was away: its keys go first, never to a new one of the name
+    still = sorted({n.split(".")[0] for n in left} & set(_gone(fleet).get(where) or []))
+    if still:
+        ask(server, ring, "gone", still)
+        _gone_done(fleet, where, still)
     try:
         said = ask(server, ring, "keys", left)
     except KiwiError:
@@ -336,6 +342,50 @@ def forget_heard(server=None):
     with _LOCK:
         for k in [k for k in _HEARD if server is None or k[0].startswith(server.name + "/")]:
             del _HEARD[k]
+
+
+def _gone(fleet):
+    return unlock_json(fleet, GONE)
+
+
+def _gone_done(fleet, where, names):
+    with _LOCK:
+        known = _gone(fleet)
+        left = sorted(set(known.get(where) or []) - set(names))
+        if left:
+            known[where] = left
+        else:
+            known.pop(where, None)
+        util.write_text(fleet.resolve_path(GONE), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
+
+
+def forget_machine(fleet, servers, name):
+    """A machine or PC that leaves the network: every key of its own on every Tang server goes (SCRIPT's `gone`), so that a
+    machine stolen and removed never opens again, and a new one of its name gets keys of its own. A Tang server that is away
+    is noted (GONE) and loses them before it makes a key for that name again (advs), or with the next `settle`.
+    {(Tang server, its machine): why it was not reached}."""
+    with _LOCK:
+        known = _gone(fleet)
+        for r, s in servers_of(servers):
+            if s.name != name:
+                where = "%s/%s" % (s.name, r)
+                known[where] = sorted(set(known.get(where) or []) | {name})
+        util.write_text(fleet.resolve_path(GONE), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
+        for k in [k for k in _HEARD if k[1].split(".")[0] == name]:
+            del _HEARD[k]
+        heard = _known(fleet)           # (and its advertisements as heard: never handed to a new one of its name)
+        if any(n.split(".")[0] == name for v in heard.values() for n in v):
+            heard = {w: {n: a for n, a in v.items() if n.split(".")[0] != name} for w, v in heard.items()}
+            util.write_text(fleet.resolve_path(ADVS), json.dumps(heard, indent=1, sort_keys=True) + "\n", 0o600)
+    return _each([(r, s) for r, s in servers_of(servers) if s.name != name], lambda r, s: _gone_on(fleet, s, r))
+
+
+def _gone_on(fleet, server, ring):
+    where = "%s/%s" % (server.name, ring)
+    names = list(_gone(fleet).get(where) or [])
+    if names:
+        ask(server, ring, "gone", names)
+        _gone_done(fleet, where, names)
 
 
 # ---- who may be answered -----------------------------------------------------------------------
@@ -445,6 +495,7 @@ def settle(fleet, servers, only=None, had=None):
     from . import rings
 
     def call(r, s):
+        _gone_on(fleet, s, r)           # (keys of machines removed while it was away)
         names = allowed(fleet, r, r in rings.stopped(s))
         try:
             ask(s, r, "may", names, number=numbered(fleet, s, r, names, (had or {}).get((r, s.name), 0)))

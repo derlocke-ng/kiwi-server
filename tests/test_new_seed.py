@@ -34,6 +34,15 @@ from kiwiserver.util import KiwiError  # noqa: E402
 NAME = "desk"
 
 
+def memory_gone(link):
+    """What the control node had open in RAM goes in one moment, as its power does: the store and what is open beside it. (Deleted
+    file by file, a thread of the control node that still ran put another one in: "Directory not empty", in CI on 25 Dec 2026.)"""
+    ram = os.path.dirname(os.path.realpath(link))
+    os.rename(ram, ram + ".gone")
+    os.remove(link)
+    shutil.rmtree(ram + ".gone")
+
+
 class Cut(BaseException):
     """The power goes out, or the job is killed."""
 
@@ -176,8 +185,7 @@ class TestDesktop(StoreBase):
         starts with the disk it had when that copy was made."""
         link = self.c.store.link
         with self.c.answers.steady():           # (its threads end with it: none is in the middle of writing, none writes after)
-            shutil.rmtree(os.path.dirname(os.path.realpath(link)))      # (the store and what is open beside it)
-            os.remove(link)
+            memory_gone(link)
             if back:
                 shutil.rmtree(self.dir)
                 shutil.copytree(back, self.dir, ignore=shutil.ignore_patterns(os.path.basename(link)))
@@ -656,8 +664,7 @@ class TestDesktop(StoreBase):
 
     def starts_again(self, *passwords):
         """The control node's power goes and comes back: the passwords that open it then."""
-        shutil.rmtree(os.path.dirname(os.path.realpath(self.c.store.link)))
-        os.remove(self.c.store.link)
+        memory_gone(self.c.store.link)
         self.start()
         return [p for p in passwords if self.c.login(p)]
 
@@ -910,8 +917,7 @@ class TestDesktop(StoreBase):
         self.minute()
         after = self.desk.read("agent/answers.pub")
         self.assertEqual(after, answers.public(self.fleet_now()))
-        shutil.rmtree(os.path.dirname(os.path.realpath(self.c.store.link)))
-        os.remove(self.c.store.link)
+        memory_gone(self.c.store.link)
         for f, data in kept.items():
             util.write_bytes(os.path.join(self.dir, f), data, 0o600)
         self.start()

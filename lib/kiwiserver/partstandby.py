@@ -38,6 +38,12 @@ PULL_PATH = "/usr/local/sbin/kiwi-standby-pull"
 UNIT = "kiwi-standby"
 MARK = "kiwi-standby"       # the comment of its lines in root's authorized_keys
 SSHD = "/etc/ssh/sshd_config.d/00-kiwi-standby.conf"
+# Is the standby still there? Its copy holds an app paused, and one that lost its power says nothing: sshd asks, and ends the session of
+# one that does not answer within about a minute. Shorter than rsync's own keepalives (60 s): sshd asks only after an interval in which
+# nothing happened, and with Debian's 120 s it never did (the drill, 25 Dec 2026). For root alone, which signs in with a forced command
+ALIVE = "Match User root\n    ClientAliveInterval 15\n    ClientAliveCountMax 3\nMatch all\n"
+SSHD_CONF = ("# kiwi-server: root may sign in only with a key that has a forced command (the standby link)\n"
+             "PermitRootLogin forced-commands-only\n" + ALIVE)
 
 SEND = r'''#!/bin/bash
 # kiwi-server: gives a part's data to the machine that keeps it ready (partstandby.py). This is the
@@ -67,7 +73,7 @@ done < "$conf"
 # its disk is not mounted: the bare folder there, read, would empty the copy on the other machine
 said=$(PATH=$PATH:/usr/local/bin kiwi-stack mounted "$path" 2>&1)
 if [[ $said == *" is not mounted" ]]; then echo "kiwi-standby: ${said#kiwi-stack: }" >&2; exit 1; fi
-paused='' reads='' still=30 note=/run/kiwi-standby-read.$$      # (the note: what is paused for this read; NOTE.pid: the rsync that reads)
+paused='' reads='' still=120 note=/run/kiwi-standby-read.$$      # (the note: what is paused for this read; NOTE.pid: the rsync that reads)
 state() { "$rt" inspect -f '{{.State.Status}}' "$1" 2>/dev/null; }
 # on every way out: the read ends first (what it would still bring is of no one moment), then the app goes on. The note stays
 # when one is not let go: the guard tries on
@@ -80,22 +86,25 @@ thaw() {
 }
 trap thaw EXIT
 trap 'exit 1' HUP INT TERM PIPE
-# Beside it, in a session of its own: ends the read and lets the app go when this script was killed, when nothing of the data moved
-# for STILL seconds, and after LIMIT seconds in any case. rsync's own --timeout ends no sender whose other side is gone without a
-# word (its power, the line): the few bytes it writes to keep the connection count for it, and the app stood still for more than a
-# quarter of an hour (the drill, 25 Dec 2026)
+# A standby that is gone without a word (its power, the line) is sshd's to notice (partstandby.ALIVE): the read ends with the
+# connection. rsync's own --timeout ends no sender then: the few bytes it writes to keep the connection count for it, and the app
+# stood still for more than a quarter of an hour (the drill, 25 Dec 2026). Beside it, in a session of its own, the second net: ends
+# the read and lets the app go when this script was killed, when nothing came in and nothing of the data went out for STILL seconds,
+# and after LIMIT seconds in any case. What comes in counts however little it is: a standby that builds a big file on a slow disk
+# sends no more than a sign of life meanwhile, and is waited for
 guard() { # SENDER NOTE RUNTIME STILL LIMIT
-    local k v x now pid why='' said='' got=0 at=0 left over=0
+    local k v x in out pid why='' said='' got=0 went=0 at=0 left over=0
     trap '' HUP INT TERM PIPE
     SECONDS=0
     while [[ -e $2 ]]; do
-        now=0 pid=$(cat "$2.pid" 2>/dev/null)
+        in=0 out=0 pid=$(cat "$2.pid" 2>/dev/null)
         if [[ -n $pid && -r /proc/$pid/io ]]; then
-            while read -r k v; do case $k in rchar:|wchar:) now=$((now + v)) ;; esac; done 2>/dev/null < "/proc/$pid/io"
+            while read -r k v; do case $k in rchar:) in=$v ;; wchar:) out=$v ;; esac; done 2>/dev/null < "/proc/$pid/io"
         fi
-        if (( now >= got + 1024 )); then got=$now at=$SECONDS; fi
-        if ! kill -0 "$1" 2>/dev/null; then why='its sender was killed' over=$((over + 1))
-        elif (( SECONDS - at >= $4 )); then why="nothing of it moved for $4 seconds"
+        if (( in > got || out >= went + 1024 )); then got=$in went=$out at=$SECONDS; fi
+        k=Z; { read -r _ _ k _ < "/proc/$1/stat"; } 2>/dev/null         # (Z: killed, and nobody has asked for it yet)
+        if [[ $k == Z ]]; then why='its sender was killed' over=$((over + 1))
+        elif (( SECONDS - at >= $4 )); then why="nothing moved for $4 seconds"
         elif (( SECONDS >= $5 )); then why="it took longer than $5 seconds"; fi
         if [[ -n $why ]]; then
             [[ -z $pid ]] || kill -KILL "$pid" 2>/dev/null
@@ -135,7 +144,9 @@ wait "$reads"
 rc=$? reads=''
 rm -f "$note.pid"
 if [[ -n $paused && $rc == 137 ]]; then
-    echo "kiwi-standby: the copy was ended, the app goes on: nothing of it moved for $still seconds, or it took too long" >&2; exit 1
+    echo "kiwi-standby: the copy was ended, the app goes on: nothing moved for $still seconds, or it took too long" >&2; exit 1
+elif [[ -n $paused && $rc != 0 ]]; then
+    logger -t kiwi-standby "the copy of$paused for the warm standby broke off (rsync: $rc), the app goes on" 2>/dev/null
 fi
 for x in $paused; do            # (let go by someone else meanwhile: what was read is of no one moment)
     [[ $(state "$x") == paused ]] || { echo "kiwi-standby: $x did not stay paused" >&2; exit 1; }
@@ -323,7 +334,7 @@ touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
 chmod 600 /root/.ssh/authorized_keys.new && mv /root/.ssh/authorized_keys.new /root/.ssh/authorized_keys
 command -v restorecon >/dev/null 2>&1 && restorecon -R /root/.ssh >/dev/null 2>&1 || true
 if [ -d /etc/ssh/sshd_config.d ]; then
-    printf '# kiwi-server: root may sign in only with a key that has a forced command (the standby link)\nPermitRootLogin forced-commands-only\n' > %(sshd)s
+    printf '%%s' '%(sshd_conf)s' > %(sshd)s
     systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || true
 fi
 cat /etc/ssh/ssh_host_ed25519_key.pub
@@ -531,7 +542,7 @@ def after_apply(fleet, host, tgt, roles, ms, render, runner=None):
                 if authorized_line(pub) not in publics:
                     publics.append(authorized_line(pub))
             if found:
-                script = INSTALL_SEND % {"dir": DIR, "conf": send_conf(found), "send": SEND_PATH, "script": SEND, "mark": MARK, "sshd": SSHD}
+                script = INSTALL_SEND % {"dir": DIR, "conf": send_conf(found), "send": SEND_PATH, "script": SEND, "mark": MARK, "sshd": SSHD, "sshd_conf": SSHD_CONF}
                 said = run(tgt, script, ("".join(p + "\n" for p in publics)).encode()).decode(errors="replace").strip().splitlines()
                 hostkey = said[-1]
                 os.makedirs(os.path.dirname(_hostkey_path(fleet, host.name)), mode=0o700, exist_ok=True)

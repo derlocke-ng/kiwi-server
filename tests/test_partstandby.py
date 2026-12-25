@@ -1,5 +1,6 @@
 """A standby for a part (lib/kiwiserver/partstandby.py): what the sender lets a key do, what the
 fetcher does, what an apply installs. The scripts run here, with stand-ins for rsync and podman."""
+import contextlib
 import os
 import shlex
 import signal
@@ -47,15 +48,21 @@ unpause) [ "$(cat "$f")" = paused ] || exit 1; echo running > "$f"; date +%%s%%N
 inspect) cat "%(tmp)s/is.${@: -1}" ;;
 esac
 """
-    # how the read goes: `hangs`, its other side gone: the few bytes for the connection alone; `moves`: some of the data every moment
-    RSYNC = """#!/bin/bash
-echo $$ > %(tmp)s/reads
-case $HOW in
-hangs) for i in {1..400}; do echo -n 1234; read -rt 0.1 <> <(:); done ;;
-moves) for i in $(seq 1 "$FOR"); do head -c 4096 /dev/zero; read -rt 0.1 <> <(:); done ;;
-fails) exit 12 ;;
-esac
-echo done >> %(tmp)s/done
+    # how the read goes: `hangs`, its other side gone: it writes the few bytes for the connection alone; `waits`: the other side is slow
+    # and alive, nothing but its signs of life comes in; `moves`: some of the data every moment
+    RSYNC = """#!%(python)s
+import os, sys, time
+open("%(tmp)s/reads.new", "w").write(str(os.getpid())); os.rename("%(tmp)s/reads.new", "%(tmp)s/reads")
+how, end = os.environ["HOW"], time.time() + float(os.environ.get("FOR") or 40)
+if how == "fails":
+    sys.exit(12)
+while time.time() < end:
+    if how == "waits":
+        os.read(0, 4)
+    else:
+        os.write(1, b"1234" if how == "hangs" else bytes(4096))
+        time.sleep(0.1)
+open("%(tmp)s/done", "w").close()
 """
 
     def setUp(self):
@@ -68,9 +75,9 @@ echo done >> %(tmp)s/done
         for n, text in (("podman", self.PODMAN), ("rsync", self.RSYNC), ("logger", '#!/bin/bash\necho "$*" >> %(tmp)s/logged\n')):
             p = os.path.join(self.tmp, "bin", n)
             with open(p, "w") as fh:
-                fh.write(text % {"tmp": self.tmp})
+                fh.write(text % {"tmp": self.tmp, "python": sys.executable})
             os.chmod(p, 0o755)
-        self.script = sender(conf).replace("still=30", "still=2")
+        self.script = sender(conf).replace("still=120", "still=2")
         for x in ("kn-db", "kn-web"):
             self.put(x, "running")
 
@@ -83,8 +90,9 @@ echo done >> %(tmp)s/done
 
     def read(self, how, script=None, **env):
         """A read that goes like `how`, under way: every container of the app paused."""
-        p = subprocess.Popen(["bash", "-c", script or self.script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        p = subprocess.Popen(["bash", "-c", script or self.script], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                              env=dict({"PATH": self.tmp + "/bin:/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": self.ASK, "HOW": how}, **env))
+        self.addCleanup(p.stdin.close)
         self.addCleanup(p.stderr.close)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
@@ -110,22 +118,34 @@ echo done >> %(tmp)s/done
         _out, err = p.communicate(timeout=20)
         self.assertEqual((p.returncode, self.states()), (1, ["running", "running"]))
         self.assertLess(self.stood(), 7)
-        self.assertIn("the copy was ended, the app goes on: nothing of it moved for 2 seconds", err)
-        self.assertIn("nothing of it moved for 2 seconds", open(os.path.join(self.tmp, "logged")).read())
+        self.assertIn("the copy was ended, the app goes on: nothing moved for 2 seconds", err)
+        self.assertIn("nothing moved for 2 seconds", open(os.path.join(self.tmp, "logged")).read())
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "done")))
         self.nothing_is_left()
 
     def test_a_long_read_that_moves_comes_to_its_end(self):
-        p = self.read("moves", FOR="50")
+        p = self.read("moves", FOR="5")
         _out, err = p.communicate(timeout=30)
         self.assertEqual((p.returncode, err), (0, ""))
         self.assertGreater(self.stood(), 4.5)
         self.nothing_is_left()
 
+    def test_a_slow_standby_is_waited_for(self):
+        """It builds a file of a gigabyte on its own disk, and nothing comes from it but its signs of life."""
+        p = self.read("waits", FOR="6")
+        while p.poll() is None:
+            with contextlib.suppress(BrokenPipeError):
+                p.stdin.write("1234")
+                p.stdin.flush()
+            time.sleep(0.5)
+        self.assertEqual((p.returncode, p.stderr.read()), (0, ""))
+        self.assertGreater(self.stood(), 5.5)
+        self.nothing_is_left()
+
     def test_there_is_a_limit_however_it_moves(self):
         script = self.script.replace("$(( 120 + size / 2048 ))", "3")
         self.assertNotEqual(script, self.script)
-        p = self.read("moves", script, FOR="300")
+        p = self.read("moves", script)
         p.communicate(timeout=20)
         self.assertEqual((p.returncode, self.states()), (1, ["running", "running"]))
         self.assertLess(self.stood(), 8)
@@ -140,23 +160,41 @@ echo done >> %(tmp)s/done
                                capture_output=True, text=True)
             self.assertEqual(int(r.stdout), limit)
 
-    def test_whatever_ends_the_sender(self):
-        """The read ends with it: what came after that would be of no one moment."""
-        for sig in (signal.SIGKILL, signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            with self.subTest(sig=sig):
-                for f in ("reads", "is.kn-db.log"):
-                    if os.path.exists(os.path.join(self.tmp, f)):
-                        os.remove(os.path.join(self.tmp, f))
-                p = self.read("moves", FOR="300")
-                self.until(lambda: os.path.exists(os.path.join(self.tmp, "reads")) and open(os.path.join(self.tmp, "reads")).read().strip(), 10, "it did not begin")
-                self.assertEqual(self.states(), ["paused", "paused"])
-                pid = int(open(os.path.join(self.tmp, "reads")).read())
-                time.sleep(0.2)
-                p.send_signal(sig)
-                p.wait(10)
-                self.until(lambda: self.states() == ["running", "running"], 6, "the app still stands still")
-                self.until(lambda: not self.runs(pid), 6, "the read goes on")
-                self.nothing_is_left()
+    def ended_by(self, sig):
+        """The read ends with the sender: what came after that would be of no one moment."""
+        p = self.read("moves")
+        self.until(lambda: os.path.exists(os.path.join(self.tmp, "reads")), 10, "it did not begin")
+        self.assertEqual(self.states(), ["paused", "paused"])
+        pid = int(open(os.path.join(self.tmp, "reads")).read())
+        time.sleep(0.2)
+        p.send_signal(sig)
+        self.until(lambda: self.states() == ["running", "running"], 6, "the app still stands still")
+        self.until(lambda: not self.runs(pid), 6, "the read goes on")
+        p.wait(10)
+        self.nothing_is_left()
+
+    # (each by itself: what one leaves behind is not the next one's)
+    def test_sigkill_ends_the_sender(self):
+        self.ended_by(signal.SIGKILL)
+
+    def test_sigterm_ends_the_sender(self):
+        self.ended_by(signal.SIGTERM)
+
+    def test_sighup_ends_the_sender(self):
+        self.ended_by(signal.SIGHUP)
+
+    def test_sigint_ends_the_sender(self):
+        self.ended_by(signal.SIGINT)
+
+    def test_sshd_asks_whether_the_standby_is_there(self):
+        """For root alone, in less than rsync's own keepalives, which kept it from asking. What follows in other files is for everybody."""
+        self.assertEqual(ps.SSHD_CONF.splitlines()[-4:], ["Match User root", "    ClientAliveInterval 15", "    ClientAliveCountMax 3", "Match all"])
+        text = ps.INSTALL_SEND % {"dir": self.tmp, "conf": "", "send": self.tmp + "/send", "script": "", "mark": ps.MARK, "sshd": self.tmp + "/sshd.conf",
+                                  "sshd_conf": ps.SSHD_CONF}
+        line = next(x for x in text.splitlines() if x.strip().startswith("printf") and "sshd.conf" not in x)
+        rest = text[text.index(line):text.index("sshd.conf")] + "sshd.conf"
+        subprocess.run(["bash", "-c", rest], check=True)
+        self.assertEqual(open(self.tmp + "/sshd.conf").read(), ps.SSHD_CONF)
 
     @staticmethod
     def runs(pid):
@@ -171,7 +209,7 @@ echo done >> %(tmp)s/done
         self.assertEqual(p.returncode, 12)
         self.nothing_is_left()
         self.put("kn-web", "paused")            # (the backup's pause: not this script's to end)
-        p = self.read("moves", FOR="1")
+        p = self.read("moves", FOR="0.3")
         _out, err = p.communicate(timeout=20)
         self.assertEqual((p.returncode, self.states()), (1, ["running", "paused"]))
         self.assertIn("kn-web could not be paused now", err)

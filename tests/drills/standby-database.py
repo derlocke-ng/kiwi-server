@@ -9,13 +9,14 @@ The two scripts are the real ones, and so is the pause (podman pause). Each repl
 checked: everything committed before the pause is in it, the sums of pgbench agree, pg_amcheck and the checksums find nothing.
 
     python3 tests/drills/standby-database.py IMAGE [CASE ...] [--scale N] [--rate 400mbit] [--tps N]
-        cases: first, again, idle, cutlive, cutpause, cutlink, killed, plain
+        cases: first, again, idle, cutlive, cutpause, cutlink, cutguard, killed, stopped, slow, plain
 
 IMAGE: as for standby-dead.py, with postgresql in --include as well. --scale: 15 MB each (330: 5 GB). Checkpoints come every 30 seconds.
 cutlive, cutpause: the standby loses its power while the copy comes, and while the database is paused for it; cutlink: the line between
-them goes during the pause; killed: the sender is killed then. The app has to run again within 40 seconds, and what lies on the standby is
-the replica from before, whole. `plain` is the counter-proof: a copy made without the pause, which must be found broken. One PASS or
-FAIL line for each check.
+them goes during the pause: sshd ends the copy within about a minute; cutguard: the power, without Kiwi's setting for sshd: the sender's guard
+ends it after two; killed: the sender is killed. What lies on the standby is the replica from before then, whole. stopped, slow: the
+receiving rsync stands still for a minute, and does next to nothing for three: the copy goes through. `plain` is the counter-proof: a copy
+made without the pause, which must be found broken. One PASS or FAIL line for each check.
 """
 import argparse
 import os
@@ -138,7 +139,21 @@ def make():
         with open(path, "w") as fh:
             fh.write(text)
         os.chmod(path, 0o755)
+    asks(True)
     say("it is there: %s" % sh("du", "-sh", DATA).split()[0])
+
+
+def asks(on_):
+    """Kiwi's setting for sshd, without the line that lets root in by forced commands alone: this VM's own login is root's."""
+    if on_:
+        with open(ps.SSHD, "w") as fh:
+            fh.write(ps.ALIVE)
+    elif os.path.exists(ps.SSHD):
+        os.remove(ps.SSHD)
+    sh("sshd", "-t")
+    sh("systemctl", "reload", "ssh")
+    say("sshd asks: %s" % ", ".join("%s: %s" % (u, " ".join(x.split()[1] for x in sh("sshd", "-T", "-C", "user=%s,host=x,addr=10.89.77.2" % u).splitlines()
+                                                         if x.startswith("clientalive"))) for u in ("root", "nobody")))
 
 
 def lychee():
@@ -155,6 +170,7 @@ def lychee():
 
 
 def down():
+    asks(False)
     sh("podman", "rm", "-f", "-i", "kn-db", "lychee", "plain", ok=False)
     sh("podman", "network", "rm", "-f", NET, ok=False)
     for path in (DATA, THERE):
@@ -275,20 +291,73 @@ def case_idle():
     check("rc 0" in said, "idle: a copy with nothing written since: %.0f s" % (time.time() - began - load.took - 5), said)
 
 
+SSHD_SAYS = "Timeout, client not responding from user root"
+
+
 def case_cutlive():
     cut("cutlive", "the standby's power goes", lambda load: time.sleep(20))
 
 
 def case_cutpause():
-    cut("cutpause", "the standby's power goes", paused)
+    cut("cutpause", "the standby's power goes", paused, by=SSHD_SAYS)
 
 
 def case_cutlink():
-    cut("cutlink", "the line is cut", paused, power=False)
+    cut("cutlink", "the line is cut", paused, power=False, by=SSHD_SAYS)
+
+
+def case_cutguard():
+    asks(False)
+    cut("cutguard", "the standby's power goes, and sshd does not ask", paused, by="nothing moved for 120 seconds", most=135)
+    asks(True)
 
 
 def case_killed():
-    cut("killed", "the sender is killed", paused, link=False)
+    cut("killed", "the sender is killed", paused, link=False, by="its sender was killed", most=5)
+
+
+def case_stopped():
+    """The receiver stands still for a minute: nothing moves, and the standby's ssh answers."""
+    late("stopped", 60, lambda pid: (on("lychee", "kill -STOP %s" % pid), time.sleep(60), on("lychee", "kill -CONT %s" % pid)))
+
+
+def case_slow():
+    """A disk that is far too slow: the receiver works for a moment every ten seconds, for longer than the guard waits."""
+    def crawl(pid):
+        end = time.time() + 180
+        while time.time() < end:
+            on("lychee", "kill -STOP %s" % pid, ok=False)
+            time.sleep(9.9)
+            on("lychee", "kill -CONT %s" % pid, ok=False)
+            time.sleep(0.1)
+    late("slow", 180, crawl)
+
+
+def late(what, for_, do):
+    ok = stamps()
+    with Load() as load:
+        time.sleep(40)
+        got = []
+        t = threading.Thread(target=lambda: got.append(fetch(ok=False)), daemon=True)
+        t.start()
+        paused(load)
+        # (the receiver: the rsync that another rsync started)
+        pid = on("lychee", "for p in $(pgrep -x rsync); do [ \"$(ps -o comm= -p $(ps -o ppid= -p $p))\" != rsync ] || echo $p; done").split()
+        check(len(pid) == 1 and t.is_alive(), "%s: the receiver is found: %s" % (what, pid))
+        since = time.time()
+        do(pid[0])
+        t.join(1500)
+        say("%s: %.0f s after the receiver was let go the copy is over" % (what, time.time() - since - for_))
+    stood = max([b - a for a, b in load.pauses.seen] or [0])
+    check(not t.is_alive() and "rc 0" in got[0] and stamps() > ok, "%s: the copy goes through; the app stood still for %.0f s" % (what, stood), got)
+    say("%s: said: %s" % (what, " / ".join(ended(since)) or "nothing"))
+    good(what, load)
+
+
+def ended(since):
+    """What this machine's journal says of a copy that was ended: sshd's words, and the sender's own."""
+    said = sh("journalctl", "--no-pager", "-o", "cat", "--since", "@%d" % since, "-t", "kiwi-standby", "-t", "sshd", "-t", "sshd-session").splitlines()
+    return [x for x in said if SSHD_SAYS in x or "for the warm standby" in x]
 
 
 def paused(load):
@@ -300,7 +369,7 @@ def paused(load):
     time.sleep(0.3)
 
 
-def cut(what, how, wait, link=True, power=True):
+def cut(what, how, wait, link=True, power=True, by="", most=90):
     """A copy that breaks off when `wait` is over: the link goes, and the standby's power with it. Without `link`: the sender is killed."""
     if not stamps():
         fetch()
@@ -325,7 +394,10 @@ def cut(what, how, wait, link=True, power=True):
         time.sleep(1)
         t.join(200)
     stood = max([b - when for _a, b in load.pauses.seen] or [0])
-    check(stood < 40, "%s: %s: the app stood still for %.1f s more" % (what, how, max(0, stood)))
+    check(stood < most, "%s: %s: the app stood still for %.1f s more" % (what, how, max(0, stood)))
+    if by:
+        said = ended(when)
+        check(any(by in x for x in said), "%s: what ended it: %s" % (what, " / ".join(said) or "nothing"))
     if link and power:
         sh("podman", "start", "lychee")
         time.sleep(3)
@@ -352,7 +424,7 @@ def case_plain():
 
 
 ALL = {"first": case_first, "again": case_again, "idle": case_idle, "cutlive": case_cutlive, "cutpause": case_cutpause,
-       "cutlink": case_cutlink, "killed": case_killed, "plain": case_plain}
+       "cutlink": case_cutlink, "cutguard": case_cutguard, "killed": case_killed, "stopped": case_stopped, "slow": case_slow, "plain": case_plain}
 try:
     make()
     for c in A.case or ALL:

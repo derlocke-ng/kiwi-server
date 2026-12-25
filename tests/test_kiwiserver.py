@@ -7854,10 +7854,13 @@ class TestMounts(Base):
         self.assertEqual(turn("new", "old", "old\nnew"), (True, "old", True))   # it opens the disk: the control node changes it (unlock.data_disks)
         self.assertEqual(turn("new", "old", "old"), (True, "old", True))        # the disk opens with it, and is mounted
         self.assertEqual(turn("new", "old", "typed"), (False, "old", True))     # with neither: it ends there
-        self.assertEqual(turn("new", None, "new"), (True, "new", False))        # installed anew
-        self.assertEqual(turn("new", "", "new"), (True, "new", False))          # nothing in it after a power cut
+        self.assertEqual(turn("new", None, "new"), (True, "new", True))         # installed anew
+        self.assertEqual(turn("new", "", "new"), (True, "new", True))           # nothing in it after a power cut
+        self.assertEqual(turn("new", None, "typed"), (False, None, True))       # the network's key opens it not: it is not written
         self.assertEqual(turn("old", "old", "old"), (True, "old", False))       # every other apply asks nothing
-        self.assertEqual(turn("new", "old", "", fs="xfs"), (True, "old", False))        # not encrypted: the key is another disk's
+        self.assertEqual(turn("new", "old", "", fs="xfs"), (True, None, False))         # not encrypted: the key is another disk's, and stays
+        aside = os.path.join(os.path.dirname(key), hashlib.sha256(b"old").hexdigest()[:16] + ".key")
+        self.assertEqual(util.read_text(aside), "old")
         for step in ("sync", "mv"):                                             # cut off there: the old one
             self.assertEqual(turn("new", "old", "new", also=step + "() { exit 7; }\n")[:2], (False, "old"), step)
 

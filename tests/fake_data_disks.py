@@ -276,12 +276,17 @@ def main():
     elif tool == "curl":            # does a Tang server answer
         rc = 0 if s.get("tang") else 7
     elif tool == "umount":
+        busy = os.path.join(args[-1], "still-mounted")
+        rc, left = 0, args[-1] in (s.get("left") or [])
         if os.path.islink(args[-1]):        # (a bind mount: below)
             os.unlink(args[-1])
             os.mkdir(args[-1])
-        rc = 0
-        if args[-1] in (s.get("left") or []):
+            if left:                        # (what lies under it is a mount still: rmdir fails)
+                open(busy, "w").close()
+        elif left:
             s["left"].remove(args[-1])
+            if os.path.exists(busy):
+                os.unlink(busy)
         for d in s["disks"].values():
             if d.get("mounted") == args[-1]:
                 rc = 32 if s.get("busy") else 0

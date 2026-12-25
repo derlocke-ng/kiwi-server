@@ -377,8 +377,14 @@ def keep_backup(fleet, folder):
     return path
 
 
+class NotTheKey(util.NamedError):
+    """Not this network's recovery key (open_kept), named as `recovery --try` names it."""
+    def __init__(self, message=NOT_THE_KEY, page=None):
+        super().__init__("not-the-recovery-key", message, page)
+
+
 def _not_the_key():
-    return util.NamedError("not-the-recovery-key", "%s: nothing was erased. Give it again, or --skip-key" % NOT_THE_KEY, NOT_THE_KEY_APP)
+    return NotTheKey("%s: nothing was erased. Give it again, or --skip-key" % NOT_THE_KEY, NOT_THE_KEY_APP)
 
 
 def recovery_key(args):
@@ -431,7 +437,7 @@ def is_the_key(fleet, key):
 
 def open_kept(path, key):
     """The network backup in `path`, opened with the recovery key the way a restore opens it (backup.open_copy: the key goes to age on
-    its stdin, what it reads is staged in memory, nothing of it reaches a disk). NamedError not-the-recovery-key: not its recovery key;
+    its stdin, what it reads is staged in memory, nothing of it reaches a disk). NotTheKey: not its recovery key;
     another KiwiError: it does not open."""
     from . import store as storemod
     with open(path, "rb") as fh:
@@ -439,7 +445,7 @@ def open_kept(path, key):
     _manifest, files = backup.read_copy(data)
     ours = storemod.recovery_public(files.get(storemod.RECIPIENTS, b"").decode(errors="replace"))
     if not ours or _public(key) != ours:
-        raise util.NamedError("not-the-recovery-key", NOT_THE_KEY)
+        raise NotTheKey()
     try:
         backup.open_copy(data, key)
     except KiwiError as e:
@@ -457,19 +463,15 @@ def opened_with(path, key, say):
         try:
             open_kept(path, typed)
             return True
-        except util.NamedError as e:
-            if e.name != "not-the-recovery-key":
-                raise
+        except NotTheKey:
             if say:
                 say("%s. Type it again, or press Enter alone to go on without it" % NOT_THE_KEY)
     if not key:
         return False
     try:
         open_kept(path, key)
-    except util.NamedError as e:
-        if e.name == "not-the-recovery-key":
-            raise _not_the_key()
-        raise
+    except NotTheKey:
+        raise _not_the_key()
     return True
 
 
@@ -508,6 +510,8 @@ def run(args):
             util.warn("%s %s told to erase %s disks and did not confirm it: Remove and erase %s again" % (
                 ", ".join(told), "was" if one else "were", "its" if one else "their", "it" if one else "them"))
         return None
+    # (first of all: the sync and the look start ssh, which reads stdin, and took the key with it. The lab, 25 Dec 2026)
+    key = "" if args.dry_run or args.porcelain else recovery_key(args)
     say = None if args.porcelain else util.say
     state = wipe.fleet_state(fleet)
     gone = vpn_gone(fleet, roles, state)
@@ -555,7 +559,6 @@ def run(args):
         return
     if bool(args.backup) == bool(args.no_backup):       # (each run: what an earlier one kept can be gone, or older than the network)
         raise KiwiError("say what stays of the network: --backup FOLDER keeps a network backup there, --no-backup keeps none")
-    key = recovery_key(args)
     if key and not is_the_key(fleet, key):      # (before the file is written: the same answer as the Recovery plan's Try…)
         raise _not_the_key()
     typed = args.name

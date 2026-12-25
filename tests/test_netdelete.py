@@ -110,7 +110,7 @@ class TestDeleteNetwork(Base):
         def opened(path, key):
             tried.append((path, key))
             if not opens:
-                raise util.NamedError("not-the-recovery-key", netdelete.NOT_THE_KEY)
+                raise netdelete.NotTheKey()
         for name, new in (("is_the_key", lambda f, k: right and k == self.KEY), ("open_kept", opened)):
             p = mock.patch.object(netdelete, name, new)
             p.start()
@@ -140,6 +140,24 @@ class TestDeleteNetwork(Base):
         self.assertNotIn(self.KEY, out.upper())
         self.assertTrue(cli.fleet_state(cli.config.Fleet.load(path))["delete"]["opened"])
         self.nowhere(path, self.KEY)
+
+    def test_the_key_is_read_before_anything_runs_that_could_read_stdin(self):
+        """The lab, 25 Dec 2026: ssh of the sync and of the look took the key from stdin before it was read, and the run said there was none."""
+        path, tried = self.net(), self.keyed()
+        asked = self.asked
+
+        def eats(*a, **k):
+            sys.stdin.read()            # (as a child process that inherits stdin does)
+            return asked(*a, **k)
+        with mock.patch.object(wipe, "ask", eats):
+            rc, out = self.cli(path, "--backup", self.keep, "--key-stdin", "--name", "orchard", stdin=self.KEY + "\n")
+        self.assertEqual((rc, len(tried)), (0, 1), out)
+
+    def test_a_dry_run_asks_for_no_key(self):
+        path = self.net()
+        self.keyed()
+        rc, out = self.cli(path, "--backup", self.keep, "--dry-run")
+        self.assertEqual((rc, self.gone), (0, []), out)
 
     def test_a_wrong_key_erases_nothing(self):
         path = self.net()
@@ -192,7 +210,7 @@ class TestDeleteNetwork(Base):
                 def opens(p, key):
                     tried.append(key)
                     if key != self.KEY:
-                        raise util.NamedError("not-the-recovery-key", netdelete.NOT_THE_KEY)
+                        raise netdelete.NotTheKey()
                 prompts = []
                 with mock.patch.object(netdelete, "open_kept", opens), \
                         mock.patch.object(netdelete.getpass, "getpass", lambda prompt: prompts.append(prompt) or given.pop(0)):
@@ -866,9 +884,8 @@ class TestTheNetworkBackup(StoreBase):
         for key in (other, "", "not a key"):
             with self.subTest(key=key[:12]):
                 self.assertFalse(netdelete.is_the_key(self.network(), key))
-                with self.assertRaises(util.NamedError) as e:
+                with self.assertRaises(netdelete.NotTheKey):
                     netdelete.open_kept(path, key)
-                self.assertEqual(e.exception.name, "not-the-recovery-key")
 
     def test_a_store_file_older_than_its_list_is_encrypted_anew(self):
         """secrets.age as it was saved last, for other keys than the list names now: the sync saw no change in the open store."""

@@ -409,6 +409,7 @@ class AccountsCommandTest(unittest.TestCase):
         ran = []
 
         class Host:
+            role_settings = {}
             name, role, modules, module_settings = "papaya", "node", ["accounts"], {}
 
             def validate(self, roles):
@@ -431,14 +432,18 @@ class AccountsCommandTest(unittest.TestCase):
         self.assertIn('sudo sh "$S" group staff add p0 p1', ran[0])
         self.assertTrue(ran[0].endswith(" p99"))                       # (a hundred names at most a call)
         self.assertTrue(ran[1].endswith("""sudo sh "$S" update anna 'Anna '"'"'B'"'"' Berg' ''"""), ran[1])
-        args.what, args.arg = "create", ["carla", "Carla", "", "--no-link", "extra"]
         with mock.patch.object(cli, "load", lambda a: (Fleet(), {"node": Role()}, None)), \
                 mock.patch.object(cli.rolesmod, "resolve_settings", lambda *a: None), \
                 mock.patch.object(cli.remote, "reach", lambda h, ssh: "kiwi@papaya"), \
                 mock.patch.object(cli.remote, "run", lambda tgt, cmd, **kw: ran.append(cmd) or b'{"name": "carla", "link": ""}'), \
                 mock.patch("builtins.print"):
-            cli.cmd_accounts(args)
-        self.assertTrue(ran[2].endswith("""sudo sh "$S" create carla Carla '' --no-link"""), ran[2])     # (SCIM's: no reset link)
+            # SCIM's, no reset link: through the command line as the control node calls it. The option was unknown there, and
+            # every account that a directory wanted to make was refused (the lab, 25 Dec 2026)
+            for words in (["carla", "Carla", "c@corp.example"], ["carla", "Carla", ""], ["carla"]):
+                self.assertEqual(cli.main(["accounts", "fleet.yaml", "create"] + words + ["--no-link"]), 0)
+            self.assertEqual(cli.main(["accounts", "fleet.yaml", "create", "carla", "Carla"]), 0)
+        self.assertEqual([x.rsplit('sudo sh "$S" ', 1)[1] for x in ran[2:]], [
+            "create carla Carla c@corp.example --no-link", "create carla Carla '' --no-link", "create carla '' '' --no-link", "create carla Carla"])
 
 
 class TokenTest(unittest.TestCase):

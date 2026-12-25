@@ -18,8 +18,8 @@ ANNA, BEN, CARLA, DORA = ("%s-1111-4111-8111-111111111111" % (x * 8) for x in "a
 NOW = time.time()
 
 
-def person(pid, name, off=False, admin=False):
-    p = {"uuid": [pid], "name": [name], "memberof": ["idm_all_persons@id.x.home"] + (["admins@id.x.home"] if admin else [])}
+def person(pid, name, off=False, admin=False, groups=()):
+    p = {"uuid": [pid], "name": [name], "memberof": ["%s@id.x.home" % g for g in ["idm_all_persons"] + ["admins"] * admin + list(groups)]}
     return dict(p, account_expire=["1970-01-01T00:00:00Z"]) if off else p
 
 
@@ -257,6 +257,27 @@ class TestPeople(unittest.TestCase):
         n.settle()
         self.assertEqual(n.users("fig", "cloud"), {DORA: "on"})
 
+    def test_who_left_the_game_pages_group_loses_the_login_there_only(self):
+        """Backlog 335 a: the page asks for the group at the sign-in alone, and that lasts twelve hours."""
+        n = self.net
+        n.hosts.append(host("control", plain=("control",)))
+        page = n.hosts[-1].module_settings["control"] = {"play_page": True, "play_group": "players"}
+        n.accounts = answer(person(ANNA, "anna", groups=["players", "operators"]), person(BEN, "ben", groups=["players"]), person(CARLA, "carla", groups=["games"]))
+        n.settle()
+        self.assertEqual((n.kept["players"], n.kept["play_ended"]), ({ANNA: "anna", BEN: "ben"}, {}))
+        n.accounts = answer(person(ANNA, "anne", groups=["operators"]), person(CARLA, "carla"))     # taken out in Kanidm itself, and renamed
+        n.settle(now=NOW + 60)
+        self.assertEqual(n.kept["play_ended"], {"anna": int(NOW + 60), "anne": int(NOW + 60)})     # (ben: only missing in the list)
+        self.assertEqual(n.kept["ended"], {})                                            # the control page's login is another matter
+        n.settle(now=NOW + 120)
+        self.assertEqual(n.kept["play_ended"]["anna"], int(NOW + 60))                         # a login since then counts
+        n.accounts = answer(person(ANNA, "anne", groups=["players"]))
+        n.settle(now=NOW + 180)
+        page["play_page"] = False                                                        # no game page: nothing to end
+        n.accounts = answer(person(ANNA, "anne"))
+        n.settle(now=NOW + 240)
+        self.assertEqual((n.kept["players"], n.kept["play_ended"]["anna"]), ({}, int(NOW + 60)))
+
     def test_what_stays_open_is_named_with_what_to_do(self):
         n = self.net
         n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
@@ -380,6 +401,102 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(n.users("mango", "git"), {BEN: "admin"})
         n.accounts = ""
         self.assertIn("nobody's access is changed", kiwi("access")[1])
+
+    def test_the_command_ends_the_game_pages_logins_at_once(self):
+        """`member GROUP NAME off`, `group GROUP remove NAMES` and `group GROUP delete`: before any look at the accounts."""
+        import yaml
+        from kiwiserver import fleetstate
+        n, (kiwi, _said, _outside) = self.net, self.command()
+        path = os.path.join(n.tmp, "fleet.yaml")
+        with open(path) as f:
+            net = yaml.safe_load(f)
+        node = net["hosts"]["mango"]["node"]
+        node["modules"].append("control")
+        node["control"] = {"play_page": True}
+
+        def ended():
+            got = fleetstate.read(n.tmp).get("people") or {}
+            self.assertFalse(got.get("ended"))
+            fleetstate.change(n.tmp, lambda s: s.setdefault("people", {}).pop("play_ended", None))
+            return sorted(got.get("play_ended") or {})
+        kiwi("member", "games", "anna", "off", "--later")           # no game page yet
+        self.assertEqual(ended(), [])
+        with open(path, "w") as f:
+            yaml.safe_dump(net, f)
+        for words, who in ((("member", "games", "anna", "on"), []), (("member", "games", "anna", "off"), ["anna"]), (("member", "jabber", "anna", "off"), []),
+                           (("group", "games", "add", "anna"), []), (("group", "games", "remove", "anna", "ben"), ["anna", "ben"]), (("group", "games", "delete"), ["*"])):
+            kiwi(*words, "--later")
+            self.assertEqual(ended(), who, words)
+
+    def test_the_sign_up_page_is_asked_in_the_machines_container_engine(self):
+        """On docker it was asked with podman: no invite code, no request and no SCIM there (the lab, 25 Dec 2026)."""
+        from unittest import mock
+        import yaml
+        from kiwiserver import cli, remote
+        n, _kiwi = self.net, self.command()
+        path = os.path.join(n.tmp, "fleet.yaml")
+        for engine in ("podman", "docker"):
+            with open(path) as f:
+                net = yaml.safe_load(f)
+            net["hosts"]["mango"]["node"]["runtime"] = engine
+            if engine == "docker":
+                net["hosts"]["mango"]["target"] = "debian"
+            net["hosts"]["mango"]["node"]["modules"] = ["reverse-proxy", "accounts", "git", "xmpp"]
+            net["hosts"]["mango"]["node"]["xmpp"] = {"invites": True}
+            with open(path, "w") as f:
+                yaml.safe_dump(net, f)
+            asked = []
+            with mock.patch.object(remote, "run", lambda tgt, script, *a, **k: asked.append(script) or b"[]"), \
+                    mock.patch.object(remote, "reach", lambda h, o=None: h.name), mock.patch("builtins.print"):
+                self.assertEqual([cli.main(["accounts", path, "invites"] + more) for more in ([], ["--jabber"])], [0, 0])
+            self.assertEqual([x.split(" kiwi-server ")[0] for x in asked], ["sudo %s exec kn-signup" % engine, "sudo %s exec kn-xmpp-join" % engine])
+
+    def test_without_a_control_node_status_and_apply_ask_a_waiting_app_again(self):
+        """Backlog 335 c: until then only `accounts NETWORK access` did."""
+        import argparse
+        import contextlib
+        import io
+        from unittest import mock
+        from kiwiserver import cli, fleetstate, remote
+        n, (kiwi, _said, _outside) = self.net, self.command()
+        n.accounts, git = answer(person(ANNA, "anna", off=True), person(BEN, "ben")), n.file("mango", "git")
+        open(git + ".down", "w").close()
+        self.assertIn("git does not run", kiwi("disable", "anna")[1])
+        args = argparse.Namespace(fleet=os.path.join(n.tmp, "fleet.yaml"), ssh=None)
+        fleet, roles, ms = cli.load(args)
+
+        def again(*up, at=0.0, args=args):
+            with mock.patch.object(remote, "run", lambda tgt, script, data=None, timeout=None, **_kw: n.run(tgt, script, data, timeout)), \
+                    mock.patch.object(remote, "reach", lambda h, o=None: h.name), mock.patch.object(cli.time, "time", lambda: START + at), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                cli.accounts_again(args, fleet, roles, ms, set(up))
+            return n.users("mango", "git")[ANNA], err.getvalue()
+        START = time.time()
+        self.assertIn("git does not run", again("mango")[1])
+        os.unlink(git + ".down")
+        n.log("mango", "git")
+        self.assertEqual(again("mango", at=people.AGAIN_WAITING - 5)[0], "on")           # five minutes between two tries
+        self.assertEqual(again("fig", at=people.AGAIN_WAITING + 5)[0], "on")             # its machine did not answer
+        with mock.patch.object(cli, "control_hosts", lambda fleet: {"control"}):          # a control node asks by itself
+            self.assertEqual(again("mango", at=people.AGAIN_WAITING + 5)[0], "on")
+        with mock.patch.dict(os.environ, KIWI_CONTROL_HOST="mango"):
+            self.assertEqual(again("mango", at=people.AGAIN_WAITING + 5)[0], "on")
+        self.assertEqual(again("mango", at=people.AGAIN_WAITING + 5), ("off", ""))
+        self.assertEqual(people.status(fleetstate.read(n.tmp)["people"])["waiting"], [])
+        n.log("mango", "git")
+        again("mango", at=3 * people.AGAIN_WAITING)                                       # nothing waits: nobody is asked
+        self.assertEqual(n.log("mango", "git"), [])
+        fleetstate.change(n.tmp, lambda s: s["people"].update(unread={"why": "no answer", "since": 1}))
+        again("mango", at=5 * people.AGAIN_WAITING)                                       # the accounts app itself did not answer
+        self.assertFalse(fleetstate.read(n.tmp)["people"].get("unread"))
+        asked = []
+        with mock.patch.object(cli, "accounts_again", lambda *a: asked.append(a[-1])), mock.patch.object(remote, "run", lambda *a, **k: b""), \
+                mock.patch.object(remote, "reach", lambda h, o=None: h.name), mock.patch.object(remote, "answering", lambda h: h.name), \
+                mock.patch.object(remote, "run_apart", lambda tgt, *a, **k: (0, tgt)), mock.patch.object(cli.addressmod, "settle", lambda h, tgt, *a, **k: tgt), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            for words in (["status"], ["status", "--porcelain"], ["status", "--porcelain", "--as-they-answer"], ["apply", "mango"]):
+                cli.main(words[:1] + [args.fleet] + words[1:])
+        self.assertEqual(asked, [{"mango"}] * 4)
 
     @unittest.skipUnless(os.path.isdir(os.path.join(modules_dir(), "accounts-public")), "until a kiwi-modules release with accounts-public is vendored")
     def test_the_command_with_public_means_the_public_accounts(self):
@@ -577,6 +694,15 @@ class TestPeople(unittest.TestCase):
         self.assertFalse(c._has_ended(("account:ben", login[1], 0)))
         self.assertFalse(c._has_ended(("admin", login[1], 0)))
         self.assertFalse(c._has_ended(("account:anna", int(time.time()) + 2, 0)))       # logged in again after Enable
+
+        # at the game page the same, and one that ended there alone (left its group; "*": the group is gone)
+        now = int(time.time())
+        fleetstate.change(self.net.tmp, lambda s: people.over(s["people"], ["ben"], now - 30, "play_ended"))
+        self.assertGreaterEqual(c.play_ended_since("anna"), now - 1)
+        self.assertEqual([c.play_ended_since(x) for x in ("ben", "carla")], [now - 30, 0])
+        self.assertFalse(c._has_ended(("account:ben", login[1], 0)))
+        fleetstate.change(self.net.tmp, lambda s: people.over(s["people"], ["*"], now - 5, "play_ended"))
+        self.assertEqual([c.play_ended_since(x) for x in ("ben", "carla")], [now - 5] * 2)
 
     def test_the_game_pages_login_ends(self):
         tok = play.token(b"k", "anna", now=NOW)

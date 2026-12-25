@@ -15,7 +15,8 @@ Three rules, so that a broken, a restored or a new accounts app locks nobody out
 What is kept (the network's state, "people"; no secret): `gone` {id: {name, day, why: disabled|deleted}}, `back` and `lost`
 {id: {name, day}} until every app has it (dicts: a list is sent to the control node item by item, and kept there sorted), `unread`
 {why, since}: the accounts did not answer the last look, `admins` [ids], `asked` {on|noadmin: [names]}: a person's word not worked out yet,
-`ended` {name: when}: the logins at the control page and the game page that began before then are over (Control), `apps` {"MACHINE/APP": {told: {sum: when}, state, why, open}}. Written before any app is asked: a cut in between is made up for by
+`ended` {name: when}: the logins at the control page and the game page that began before then are over (Control), `play_ended` the
+same for the game page alone ("*": everybody's), `players` {id: name}: who was in its group at the last look, `apps` {"MACHINE/APP": {told: {sum: when}, state, why, open}}. Written before any app is asked: a cut in between is made up for by
 the next look. Erasing data is a step of its own (erase.py); nothing here deletes any."""
 import hashlib
 import json
@@ -33,6 +34,7 @@ ID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 KINDS = {False: ("people", "accounts", "accounts_client"), True: ("people_public", "accounts-public", "public_accounts_client")}
 NOT_APPS = ("control", "control-page")      # (their logins end here: Control.sessions_end)
 BACK = 8                                    # days that "enabled" stays noted (took)
+AGAIN_WAITING = 300
 AGAIN = 86400                               # an app is asked anew this often although nothing changed: its data may be a restored copy
 TITLES = {"cloud": "Nextcloud", "git": "Forgejo", "immich": "Immich", "paperless": "Paperless", "vault": "Vaultwarden"}
 
@@ -50,7 +52,7 @@ def _names(values):
 
 
 def read(answer):
-    """`accounts.sh people` as ({id: (name, active, admin)}, {id: (name, day)} of the deleted ones). NotKnown when it is no
+    """`accounts.sh people` as ({id: (name, active, groups)}, {id: (name, day)} of the deleted ones). NotKnown when it is no
     such answer, or says that there is no account at all."""
     try:
         answer = json.loads(answer) if isinstance(answer, (str, bytes)) else answer
@@ -60,7 +62,7 @@ def read(answer):
             a = e.get("attrs") or e
             pid, name = (a.get("uuid") or [""])[0], (a.get("name") or [""])[0]
             if ID.match(pid) and name:
-                people[pid] = (name, not _expired(a, now), "admins" in _names(a.get("memberof") or []))
+                people[pid] = (name, not _expired(a, now), _names(a.get("memberof") or []))
         deleted = {x["id"]: (x["name"], x["until"]) for x in earlier if ID.match(x["id"]) and x["id"] not in people}
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         raise NotKnown("the accounts app gave no list of its accounts")
@@ -82,23 +84,33 @@ def ask(kept, on=(), noadmin=()):
             asked[key] = sorted(set(asked.get(key) or []) | set(names))
 
 
-def over(kept, names, now):
-    """The logins of `names` at the control page and the game page end: noted for longer than one lasts."""
-    ended = kept.setdefault("ended", {})
+def over(kept, names, now, key="ended"):
+    """The logins of `names` at the control page and the game page end (`key` "play_ended": at the game page only): noted for
+    longer than one lasts."""
+    ended = kept.setdefault(key, {})
     for n in [n for n, at in ended.items() if at < now - 8 * 86400]:
         del ended[n]
     ended.update({n: int(now) for n in names})
 
 
-def look(kept, answer, now=None):
-    """Work out who is named to the apps from the accounts' answer, into `kept` (changed in place)."""
+def play_group(hosts):
+    """The group whose members sign in at the game page, or "": no control node here has one."""
+    for h in hosts:
+        c = (h.module_settings or {}).get("control") or {}
+        if "control" in (h.modules or []) and c.get("play_page"):
+            return c.get("play_group") or "games"
+    return ""
+
+
+def look(kept, answer, now=None, play=""):
+    """Work out who is named to the apps from the accounts' answer, into `kept` (changed in place). `play`: play_group."""
     now = now or time.time()
     day = _day(now)
     people, deleted = read(answer)
     asked = kept.pop("asked", None) or {}
     gone, back, lost = (kept.setdefault(k, {}) for k in ("gone", "back", "lost"))
     before = set(gone) | set(lost)
-    for pid, (name, active, _admin) in people.items():
+    for pid, (name, active, _groups) in people.items():
         if not active:
             back.pop(pid, None)
             gone.setdefault(pid, {"name": name, "day": day, "why": "disabled"})["name"] = name
@@ -110,16 +122,20 @@ def look(kept, answer, now=None):
     for pid, (name, until) in deleted.items():
         back.pop(pid, None)
         gone[pid] = {"name": name, "day": (gone.get(pid) or {"day": until})["day"], "why": "deleted"}
-    admins = {pid for pid, p in people.items() if p[2]}
+    admins = {pid for pid, p in people.items() if "admins" in p[2]}
     was = set(kept.get("admins") or [])
-    for pid, (name, _active, admin) in people.items():
-        if admin:
+    for pid, (name, _active, _groups) in people.items():
+        if pid in admins:
             lost.pop(pid, None)
         elif name in (asked.get("noadmin") or []) or (pid in was and admins):
             lost[pid] = {"name": name, "day": day}
     # (without one admin, those before stay noted: the next answer that has some says who is missing)
     kept["admins"] = sorted(admins or {pid for pid in was if pid not in lost})
     kept["again"] = sorted(pid for pid in gone if pid in people and people[pid][1])
+    # (who left the game page's group, wherever that was done: a sign-in there asks for the group, an open login does not)
+    played, kept["players"] = kept.get("players") or {}, {pid: p[0] for pid, p in people.items() if play and play in p[2]}
+    left = [pid for pid in played if play and pid in people and pid not in kept["players"]]
+    over(kept, {n for pid in left for n in (played[pid], people[pid][0])}, now, "play_ended")
     kept["read"] = int(now)
     kept.pop("unread", None)
     # (who was taken out of `admins` here: the command ended the logins it meant to end, and one goes on with another role)
@@ -280,6 +296,14 @@ def took(kept, found, asked_sum, got, now):
                 kept_apps["%s/%s" % (h.name, a)]["told"] = _note(kept_apps["%s/%s" % (h.name, a)], new, now)
 
 
+def waits(kept, now, accounts="?"):
+    """The machines whose answer something waits for: an app's there, or the accounts app's (on `accounts`). None within
+    AGAIN_WAITING seconds of the last try (a network without a control node, where `status` and `apply` ask again)."""
+    if (kept.get("tried") or 0) > now - AGAIN_WAITING:
+        return set()
+    return {k.partition("/")[0] for k, a in (kept.get("apps") or {}).items() if a.get("state") == "waiting"} | ({accounts} if kept.get("unread") else set())
+
+
 def forget(kept, name, answer):
     """An erased person's id is named to no app any more, once the accounts have no note of it either: somebody of the same
     name whose data is kept stays."""
@@ -295,14 +319,15 @@ def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=N
            public=False):
     """One look: the accounts read, the apps asked that have to be. `change(mutate)` changes the network's state, `state()`
     reads it; `erased`: the name of who was just erased. What there is to say, as status() gives it."""
-    run_, reach_, now = run or remote.run, reach or remote.reach, now or time.time()
+    run_, reach_, at, now = run or remote.run, reach or remote.reach, now, now or time.time()
     key, script, _client = KINDS[public]
     found = apps(hosts, public)
     cmd = 'S=$(ls /home/*/docker/kiwi/%s.sh /var/home/*/docker/kiwi/%s.sh 2>/dev/null | head -1); sudo sh "$S" people' % (script, script)
     try:
         answer = run_(reach_(accounts, ssh), cmd, timeout=300).decode(errors="replace").strip().splitlines()
         answer, unknown = answer[-1] if answer else "", ""
-        change(lambda s: look(s.setdefault(key, {}), answer, now))
+        # (as late as the answer: a login made while they were asked ends too)
+        change(lambda s: look(s.setdefault(key, {}), answer, at, "" if public else play_group(hosts)))
         if erased:
             change(lambda s: forget(s[key], erased, answer))
     except KiwiError as e:

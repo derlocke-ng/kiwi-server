@@ -526,7 +526,7 @@ class Control:
         self._ended = {}                      # account:<name> -> since when none of its logins counts (sessions_end)
         self._live = {}                       # account:<name> -> its login's last use (roles_tick looks at these)
         self._roles_lock = threading.Lock()   # roles.json: one writer at a time
-        self._people_kept = (None, {})        # the state file's mark, and whose rights ended when (ended_since)
+        self._people_kept = (None, {})        # the state file's mark, and what it has of people's rights (ended_since)
         self._people_looked = 0               # people_tick: the last look at who may do what in the apps
         self._people_again = False
         self.people_work = threading.Lock()
@@ -2783,7 +2783,7 @@ class Control:
         since = max(self._ended.get(got[0]) or 0, self._ended.get("*") or 0, self.ended_since(got[0][8:]) if got[0].startswith("account:") else 0)
         return bool(since) and (got[1] is None or got[1] <= since)
 
-    def ended_since(self, name):
+    def ended_since(self, name, key="ended"):
         """When the rights of this account ended last, as the network's state has it (people.over): a computer's command
         line writes it there too. 0: never. Read again only when the file is another one."""
         path = os.path.join(self.fleet_dir, ".kiwi-state.json")
@@ -2794,9 +2794,13 @@ class Control:
             return 0
         if self._people_kept[0] != mark:
             from . import fleetstate
-            self._people_kept = (mark, (fleetstate.read(self.fleet_dir).get("people") or {}).get("ended") or {})
-        at = self._people_kept[1].get(name)
+            self._people_kept = (mark, fleetstate.read(self.fleet_dir).get("people") or {})
+        at = (self._people_kept[1].get(key) or {}).get(name)
         return min(int(at), int(self.clock())) if isinstance(at, (int, float)) else 0
+
+    def play_ended_since(self, name):
+        """The same for a login at the game page: it ends with the account's rights, and with its place in the group there."""
+        return max(self.ended_since(name), self.ended_since(name, "play_ended"), self.ended_since("*", "play_ended"))
 
     def people_access(self, now=False):
         """What disabled and deleted accounts may still do in the apps (people.py), as the page shows it. `now`: worked out

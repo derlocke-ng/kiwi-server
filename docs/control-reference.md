@@ -1035,10 +1035,13 @@ account's id:
 |---|---|---|
 | Nextcloud | Sessions, app passwords, public links. What they shared stops for colleagues too | Files and shares are back; sync clients sign in again |
 | Forgejo | Login, sessions, API tokens, Git over HTTPS and SSH | The login, SSH keys and open sessions work again; API tokens are made anew |
-| Immich | Sessions, API keys. **Public links stay open** | They sign in again |
-| Paperless | Sessions, the API token. **Share links stay open** | They sign in again |
+| Immich | Sessions, API keys, public links | They sign in again; their links open as they were |
+| Paperless | Sessions, the API token, share links | They sign in again; their links open as they were |
 | Vaultwarden | Every login and device. Needs a plain `vault.admin_token` | They sign in again |
 | Control page, game page | Open logins | They sign in again |
+
+Whoever is taken out of the game page's group loses an open login there too, and keeps the one at
+the control page.
 
 Without a plain `vault.admin_token` (not set, or an `argon2` hash), the master password still logs
 in to Vaultwarden although the account is disabled. Disable the user on Vaultwarden's admin page.
@@ -1048,8 +1051,8 @@ Accounts shows what is left under **App access**:
 - *waiting*: the app has not been told yet, because its machine or the app does not answer. The
   control node tries again every five minutes.
   The accounts app itself stands there when it could not be asked who is disabled or deleted.
-- *still open*: public links, an app where a person has to end the access, or a user of an app
-  that another account signs in as too.
+- *still open*: an app where a person has to end the access, or a user of an app that another
+  account signs in as too. Also the share links of a user who was not active in Paperless before.
 - *check*: the account is active again, but nobody enabled it. A restored older copy of the
   accounts app looks like that. The apps stay closed until somebody presses **Enable**.
 
@@ -1062,7 +1065,8 @@ keep its access. Delete it in Accounts instead. After the restore of an app from
 otherwise.
 
 `kiwi-server accounts NETWORK access` looks now and prints what is left. Without a control node,
-run it again for an app that did not answer.
+an app that did not answer is asked again by the next `status` or `apply` that reaches its machine,
+at most every five minutes. Kiwi Server asks for the status while it is open.
 
 ## Offboard a person
 

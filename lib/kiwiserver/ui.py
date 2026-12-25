@@ -3826,7 +3826,7 @@ def role_menu(p, last=""):
     return out
 
 
-LOSES = "What they shared in Nextcloud stops for colleagues too."
+LOSES = "Their public links close, and what they shared in Nextcloud stops for colleagues too."
 OPEN_INFO = ("The account is off. What an app keeps apart from it stays until you end it there. Looked at once a day.")
 
 

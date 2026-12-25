@@ -669,7 +669,7 @@ class TestMasters(Base):
             if script == careful.SHOOK_SCRIPT:
                 return said[name].encode()
             self.assertEqual(name, "crumble")           # (whether it carries the network; nothing is changed there)
-            self.assertTrue(script == "true" or script.endswith(careful.BACK_SCRIPT), script)
+            self.assertTrue(script.endswith((careful.TURN_SCRIPT, careful.BACK_SCRIPT)), script)
             return ("bad%s\nstarted x\nshook 0\n" % (" " + bad if bad else "")).encode()
         with mock.patch.object(cli.remote, "answering", lambda h: None if h.name in away else "core@" + h.name), \
                 mock.patch.object(cli.remote, "reach", lambda h, *a: "core@" + h.name), mock.patch.object(cli.remote, "run", run):

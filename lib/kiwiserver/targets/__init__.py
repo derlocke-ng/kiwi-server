@@ -91,9 +91,9 @@ held() { busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesk
 # its own backup jobs while they run (not one that waits to try again): "kn-backup.service", or nothing
 busy() { [ "$jobs" = 1 ] || return 0; systemctl list-units --no-legend --plain --state=activating,active,deactivating %(jobs)s 2>/dev/null \
          | awk '$4 != "auto-restart" && $4 != "exited" { print $1; exit }'; }
-while :; do
+%(turn)swhile :; do
     who=$(held); job=$(busy)
-    [ -n "$who$job" ] || break
+    [ -n "$who$job" ] || %(free)s
     if [ "$(date +%%s)" -ge $((end - 60)) ]; then
         if [ -n "$who" ]; then
             mkdir -p /run/kiwi-server && echo "$(date +%%s) $who" > %(held)s
@@ -113,16 +113,36 @@ if [ -x %(rings)s ] && ! %(rings)s; then echo "$why, but the rings that open its
 rm -f %(held)s %(skipped)s
 echo "$why, rebooting"
 mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
-systemctl reboot
+%(go)s
+'''
+# one of two masters in use reboots while the other one carries the network (turns.py): it waits for its turn, and gives it
+# back where it does not reboot after all
+WINDOW_TURN = r'''# one of two masters in use: only while the other one carries the network
+turn() {
+    [ -f %(path)s ] || return 0
+    said=$(/bin/bash %(path)s restart "$end") || {
+        said=$(printf '%%s\n' "$said" | tail -n 1)
+        mkdir -p /run/kiwi-server && echo "$(date +%%s) master: $said" > %(held)s
+        echo "$why, but $said: the next window"
+        exit 0
+    }
+    trap '/bin/bash %(path)s done' EXIT
+    who=$(held); job=$(busy)        # (that may have taken an hour)
+    [ -z "$who$job" ] || { /bin/bash %(path)s done; return 1; }
+}
 '''
 
 
 def window_restart_sh(host):
     """The update window's restart for this machine: its window's time and length from its settings."""
-    u = host.updates()
+    from .. import turns
+    u, two = host.updates(), turns.other(host) is not None
     return WINDOW_RESTART % {"mark": WINDOW_MARK, "time": u["time"], "minutes": int(u["length_minutes"]),
                              "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "jobs": BACKUP_JOBS,
-                             "skipped": SKIPPED_FILE}
+                             "skipped": SKIPPED_FILE,
+                             "turn": WINDOW_TURN % {"path": turns.PATH, "held": HELD_FILE} if two else "",
+                             "free": "{ turn && break; continue; }" if two else "break",
+                             "go": "trap - EXIT\nsystemctl reboot || /bin/bash %s done" % turns.PATH if two else "systemctl reboot"}
 
 
 REBOOT_UNIT = "/etc/systemd/system/kiwi-reboot-if-required.service"

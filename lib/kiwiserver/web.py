@@ -4818,13 +4818,14 @@ def make_app(control: Control):
 
     @app.post("/machines/take-in")
     async def machines_take_in(request: Request, address: str = Form(""), code: str = Form(""), preset: str = Form("cloud"),
-                               name: str = Form(""), gateway: str = Form(""), csrf: str = Form("")):
+                               name: str = Form(""), gateway: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
         modules = ticked(await request.form())
         try:
-            jid = await run_in_threadpool(control.take_in, address, code, preset, name, user=u, gateway=gateway, modules=modules)
+            jid = await run_in_threadpool(control.take_in, address, code, preset, name, user=u, gateway=gateway, modules=modules,
+                                          at_boot=at_boot)
         except KiwiError as e:
             return back_to_add(request, "home", "stick", e)
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
@@ -4839,10 +4840,10 @@ def make_app(control: Control):
         modules = ticked(await request.form())
         try:
             made = await run_in_threadpool(control.add_machine, preset, address, name, target,
-                                           user=u, gateway=gateway, modules=modules)
+                                           user=u, gateway=gateway, modules=modules, at_boot=at_boot)
         except KiwiError as e:
             return back_to_add(request, "home", then, e)
-        return added(request, made, at_boot=at_boot)
+        return added(request, made)
 
     @app.post("/machines/hoster")
     async def machines_hoster(request: Request):
@@ -4870,7 +4871,7 @@ def make_app(control: Control):
     @app.post("/machines/adopt")
     async def machines_adopt(request: Request, address: str = Form(""), login: str = Form("root"), password: str = Form(""),
                              preset: str = Form("cloud"), name: str = Form(""), gateway: str = Form(""), kind: str = Form("home"),
-                             plain: str = Form(""), csrf: str = Form("")):
+                             plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
         """It runs Debian already: taken over by a job, its login's password given once (adopt_debian)."""
         u = posted(request, csrf)
         if not u:
@@ -4880,7 +4881,7 @@ def make_app(control: Control):
         try:
             _made, jid = await run_in_threadpool(control.adopt_debian, address, login, password, preset, name, user=u,
                                                  gateway=gateway, modules=modules, arch="arm64" if kind == "board" else "",
-                                                 accept_plain=bool(plain))
+                                                 accept_plain=bool(plain), at_boot=at_boot)
         except KiwiError as e:
             return back_to_add(request, kind, "debian", e)
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
@@ -4895,10 +4896,10 @@ def make_app(control: Control):
         modules = ticked(await request.form())
         try:
             made = await run_in_threadpool(control.add_machine, preset, address, name, "armbian", user=u, gateway=gateway,
-                                           modules=modules, board=board.strip().lower(), accept_plain=bool(plain))
+                                           modules=modules, board=board.strip().lower(), accept_plain=bool(plain), at_boot=at_boot)
         except KiwiError as e:
             return back_to_add(request, "board", "image", e)
-        return added(request, made, at_boot=at_boot)
+        return added(request, made)
 
     @app.post("/machines/router")
     def machines_router(request: Request, name: str = Form("router"), address: str = Form(""), password: str = Form(""),
@@ -5066,19 +5067,19 @@ def make_app(control: Control):
         (and `machine` for a machine, `join_code` for a desktop). KiwiError says why not."""
         def text(k):
             return str(v.get(k) or "").strip()
-        jid = None
+        jid, at_boot = None, text("at_boot")
         if form == "stick":
             jid = control.take_in(text("address"), text("code"), text("preset") or "cloud", text("name"), user=who,
-                                  gateway=text("gateway"), modules=v.get("modules"))
+                                  gateway=text("gateway"), modules=v.get("modules"), at_boot=at_boot)
             name = ((control.job(jid) or {}).get("hosts") or [""])[0]
         elif form == "media":
             name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), text("target") or "ucore",
-                                       user=who, gateway=text("gateway"), modules=v.get("modules"))
+                                       user=who, gateway=text("gateway"), modules=v.get("modules"), at_boot=at_boot)
         elif form == "debian":
             name, jid = control.adopt_debian(text("address"), text("login") or "root", str(v.get("password") or ""),
                                              text("preset") or "cloud", text("name"), user=who, gateway=text("gateway"),
                                              modules=v.get("modules"), arch="arm64" if kind == "board" else "",
-                                             accept_plain=v.get("plain") is True)
+                                             accept_plain=v.get("plain") is True, at_boot=at_boot)
         elif form == "bare":
             name = control.add_bare(text("name"), text("target") or "ucore", user=who)
         elif form == "master":
@@ -5089,7 +5090,7 @@ def make_app(control: Control):
         elif form == "board":
             name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), "armbian", user=who,
                                        gateway=text("gateway"), modules=v.get("modules"), board=text("board").lower(),
-                                       accept_plain=v.get("plain") is True)
+                                       accept_plain=v.get("plain") is True, at_boot=at_boot)
         elif form == "router":
             name, jid = control.router_apply(text("name") or "router", text("address"), str(v.get("password") or ""),
                                              full=text("full") == "yes", user=who)
@@ -5100,6 +5101,9 @@ def make_app(control: Control):
             return {"kind": "desktop", "name": made["name"], "join_code": made["join_code"], "job": None, "next": None}
         else:
             raise KiwiError("no such way")
+        if at_boot and form in ("bare", "master", "standby"):
+            # (as the page's forms: written by the control node's job, docs/design/unlock.md; it was taken and dropped here)
+            control.start("at-boot", [name], user=who, at=at_boot)
         return {"kind": "machine", "name": name, "machine": name, "job": jid, "next": next_step(name)}
 
     # what refuses an add as things are (409): a name that is taken, a master that is there already or not yet

@@ -727,7 +727,7 @@ class Control:
             raise KiwiError("this machine could not add the SSH key: %s" % (r.stderr.strip()[-200:] or "no answer"))
         return [" ".join(k.split()[:2]) for k in keys], (lines[-1] if lines[-1] not in keys else "")
 
-    def take_in(self, address, code, preset, name="", user="admin", ask=None, gateway="", modules=None):
+    def take_in(self, address, code, preset, name="", user="admin", ask=None, gateway="", modules=None, at_boot=""):
         """A machine that runs the starter stick and waits on the local network: told the network's
         key, with the code from its screen as the proof that the person is at it; added to the fleet
         with the address it has; then taken over and set up by a job (`kiwi-server adopt`). The job's id."""
@@ -741,7 +741,7 @@ class Control:
                                          gateway, dry=True, modules=modules)
         address, name = starter_handshake(os.path.realpath(self.fleet_path), self.fleet_dir, address, code, preset, name,
                                           str(info.get("domain") or ""), ask=ask)
-        made = self.add_machine(preset, address, name, target="coreos", user=user, gateway=gateway, modules=modules)
+        made = self.add_machine(preset, address, name, target="coreos", user=user, gateway=gateway, modules=modules, at_boot=at_boot)
         self.audit(user, "a waiting starter stick adopted", hosts=[made], address=address)
         return self.start("adopt", [made], user=user, at=address)
 
@@ -7250,7 +7250,7 @@ class Control:
         return name
 
     def adopt_debian(self, address, login, password, preset, name="", user="admin", gateway="", modules=None, arch="",
-                     accept_plain=False):
+                     accept_plain=False, at_boot=""):
         """A machine that runs Debian already, taken over as it is: added with the address it has (fixed
         from now on), then a job logs in with its own login's password, given here once and kept
         nowhere, puts the network's key on it and sets it up (`adopt --password-stdin`). The job's id.
@@ -7266,8 +7266,11 @@ class Control:
             raise KiwiError("Its login is a user name like root or odroid.")
         if not password:
             raise KiwiError("Its login's password: used once to put the network's SSH key on it, kept nowhere.")
-        made = self._not_adopted_yet(ip, name) or self.add_machine(
-            preset, ip, name, "debian", user=user, gateway=gateway, modules=modules, as_is=True, arch=arch, accept_plain=accept_plain)
+        again = self._not_adopted_yet(ip, name)
+        made = again or self.add_machine(preset, ip, name, "debian", user=user, gateway=gateway, modules=modules, as_is=True, arch=arch,
+                                         accept_plain=accept_plain, at_boot=at_boot)
+        if again and at_boot:               # (tried again after a wrong password: At boot as asked this time)
+            self.write_at_boot(again, at_boot)
         self.audit(user, "a running Debian machine adopted", hosts=[made], address=ip)
         return made, self.start("adopt-debian", [made], user=user, at="%s@%s" % (login, ip), secret=password)
 
@@ -7282,19 +7285,34 @@ class Control:
         return ""
 
     def add_machine(self, preset, address="", name="", target="", user="admin", gateway="", modules=None, as_is=False, arch="",
-                    board="", accept_plain=False):
+                    board="", accept_plain=False, at_boot=""):
         """A machine on site, added to the fleet file as the first run's questions add one. `gateway`: the
-        router's address, when the person was asked for it (no machine of the network names one yet)."""
-        from . import setup as setupmod
+        router's address, when the person was asked for it (no machine of the network names one yet). `at_boot`: its At boot
+        when the form gave one (docs/design/unlock.md: settable wherever a machine is added), written with it as `add
+        --at-boot` does: no Tang server answers for it before its disk is bound."""
+        from . import cli, config, setup as setupmod
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
+        if at_boot not in ("", "automatic", "planned", "on-demand"):
+            raise KiwiError("At boot is Automatic, Planned restarts or On demand")
         with self.lock:
             name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, address, name, target, gateway,
                                              modules=modules, as_is=as_is, arch=arch, board=board, accept_plain=accept_plain)
+            if at_boot:
+                cli.set_at_boot(config.Fleet.load(os.path.realpath(self.fleet_path)), {}, [name], at_boot)
             self.save_fleet()
         self.audit(user, "machine added", hosts=[name])
         self.fleet_info(fresh=True)
         return name
+
+    def write_at_boot(self, name, at_boot):
+        """At boot of a machine that is being added, into its block as `add --at-boot` writes it (no Tang server told)."""
+        from . import cli, config
+        if at_boot not in ("automatic", "planned", "on-demand"):
+            raise KiwiError("At boot is Automatic, Planned restarts or On demand")
+        with self.lock:
+            cli.set_at_boot(config.Fleet.load(os.path.realpath(self.fleet_path)), {}, [name], at_boot)
+            self.save_fleet()
 
     def add_master(self, address, name="", user="admin", hoster="", server=""):
         """A network without a master gets one (docs/design/no-master.md): its block in the fleet

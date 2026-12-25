@@ -7367,11 +7367,14 @@ class TestOnion(Base):
             with self.assertRaisesRegex(KiwiError, "not the code"):
                 c.take_in("192.168.1.40", "0000-0000", "cloud", ask=ask, gateway="192.168.1.1")
             self.assertNotIn("192.168.1.40", util.read_text(f.path))                      # nothing added for a wrong code
-            self.assertEqual(c.take_in("192.168.1.40", "abcd-1234", "cloud", "fig", ask=ask, gateway="192.168.1.1"), "job1")
+            # its At boot as the form gave it, written with it (the page's take-in dropped it, 25 Dec 2026)
+            self.assertEqual(c.take_in("192.168.1.40", "abcd-1234", "cloud", "fig", ask=ask, gateway="192.168.1.1", at_boot="on-demand"),
+                             "job1")
         self.assertEqual(asked[-1][1]["key"], "ssh-ed25519 AAAAfleetkey kiwi")
         host = yaml.safe_load(util.read_text(f.path))["hosts"]["fig"]
         self.assertEqual((host["target"], host["network"]), ("coreos", {"dhcp": False, "address": "192.168.1.40/24", "gateway": "192.168.1.1"}))
         self.assertNotIn("disk", host)                                                   # installed already
+        self.assertEqual(host["unlock"]["at_boot"], "on-demand")
         self.assertIn("192.168.1.40 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGs4vbpNsh2Aj9dKc6cTz1lMvqyhSTQh7aY0n8b2qJ3M", util.read_text(os.path.join(sec, "known_hosts")))
         self.assertEqual(started, [("adopt", ["fig"], "192.168.1.40")])
         argv = c.argv("adopt", ["fig"], "192.168.1.40")

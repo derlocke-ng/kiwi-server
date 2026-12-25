@@ -2128,8 +2128,8 @@ class UnlockDialog(Area):
         row.add_prefix(img)
         top.add(row)
         self.page.add(top)
-        g = Adw.PreferencesGroup(title="Each machine", description="Network unlock (NBDE) on or off, for a machine with a "
-                                 "dedicated Tang server (its settings, Disk unlock): that Tang server runs or is stopped, at once.")
+        g = Adw.PreferencesGroup(title="Each machine", description="At boot, in its settings (Disk unlock): Automatic, Planned "
+                                 "restarts or On demand.")
         for m in rows:
             row = long_row(m["name"], m.get("line") or m["way"])
             if m.get("rings"):
@@ -2141,36 +2141,17 @@ class UnlockDialog(Area):
                                 tooltip_text="After a restart it waits for you")
                 img.add_css_class("warning")
                 row.add_prefix(img)
-            if m.get("switch"):             # its own ring: auto-unlock is that ring running or stopped
-                if not m.get("switch_on"):
-                    b = Gtk.Button(label="For %d min" % m.get("window", 5), valign=Gtk.Align.CENTER, css_classes=["flat"],
-                                   tooltip_text="Its Tang server runs for a while: reboot it now, and if it waits at boot it "
-                                                "unlocks within seconds")
-                    b.connect("clicked", lambda _b, ring=m["switch"]: self.ring(ring, "window"))
-                    row.add_suffix(b)
-                sw = Gtk.Switch(active=bool(m.get("switch_on")), valign=Gtk.Align.CENTER,
-                                tooltip_text="Network unlock: its Tang server %s on %s runs or is stopped" % (m["switch"], m.get("switch_server")))
-                sw.connect("notify::active", lambda s, _p, ring=m["switch"]: self.ring(ring, "on" if s.get_active() else "off"))
-                row.add_suffix(sw)
-            elif m.get("rings"):            # its Tang servers unlock others too: its own Clevis binding goes or comes back
-                sw = Gtk.Switch(active=bool(m.get("auto", True)), valign=Gtk.Align.CENTER,
-                                tooltip_text="Network unlock: its Tang servers unlock it at boot, or it waits for you")
-                sw.connect("notify::active", lambda s, _p, name=m["name"]: (
-                    self.win.nbde("on" if s.get_active() else "off", name), self.close()))
-                row.add_suffix(sw)
             g.add(row)
         self.page.add(g)
-        note = Adw.PreferencesGroup(description="Network unlock off does not protect a machine that is off or stolen (a Tang server "
-                                                "answers anyone who reaches it): rotating its Tang servers' keys does "
-                                                "(Recovery plan, Controller lost).")
+        note = Adw.PreferencesGroup(description="Machine stolen? Rotate the Tang keys (Recovery plan, Controller lost).")
         self.page.add(note)
         self.stack.set_visible_child_name("list")
         return False
 
     def ring(self, ring, state):
-        """A switched ring through the control node: on, off, or on for a while."""
+        """A Tang server's own switch through the control node: on or off."""
         self.win.spawn(["control", "run", self.win.doc.path, "ring-" + state, "--part", ring],
-                       {"on": "Network unlock on…", "off": "Network unlock off…", "window": "Opening the unlock window…"}[state])
+                       {"on": "Tang on…", "off": "Tang off…"}[state])
         self.close()
 
 
@@ -11359,13 +11340,9 @@ class Window(Adw.ApplicationWindow):
             self.spawn(["sshca", path] + args, msg)
         if verb == "run":
             run = rest.split(":")[0]
-            if run == "window":         # the job's name on the control node; here the command it runs
-                return lambda: self.spawn(["unlock", path, host, "--window"], "%s: %s…" % (host, label))
             if run == "nbde-tang":
                 return lambda: (self.spawn(["control", "run", self.doc.path, run], "Setting up network unlock…"),
                                 self.areas_stale.add("unlock"))
-            if run in ("nbde-off", "nbde-on"):
-                return lambda: self.nbde(run[len("nbde-"):], host)
             if run in ("self-unlock-on", "self-unlock-off"):
                 state = run[len("self-unlock-"):]
                 return lambda: self.spawn(["unlock", path, host, "--self", state], "%s: Self-unlock %s…" % (host, state))
@@ -11481,7 +11458,9 @@ class Window(Adw.ApplicationWindow):
             "access-save": lambda: self.area_do("access", lambda a: a.save()),
             "federation-save": lambda: self.area_do("federation", lambda a: a.save()),
             "ring": lambda: self.ring(rest.split(":")[0], host),
-            "control-unlock": lambda: self.control_unlock(rest == "on"),
+            "unlock-pause": lambda: self.unlock_setting("unlock-pause", rest),
+            "at-boot": lambda: self.unlock_setting("at-boot", rest.split(":")[0], host if ":" in rest else ""),
+            "unlock-all": lambda: self.spawn(["unlock", path] + [n for n in rest.split(",") if n], "Unlocking %s…" % rest.replace(",", ", ")),
             "restore-all": lambda: self.spawn(["backups", path, host, "--restore"], "Restoring %s…" % host),
             "start-new": lambda: self.spawn(["backups", path, host, "--new"], "Backing up %s…" % host),
             "restore-app": lambda: self.spawn(["backups", path, host, rest.split(":")[0], "--restore"],
@@ -11509,46 +11488,21 @@ class Window(Adw.ApplicationWindow):
             self.spawn(["ai", "load", path, host, model, "--save"],
                        "%s: loading %s…" % (host, model.split("/")[-1].replace(":", " ")))
 
-    def nbde(self, state, host):
-        """Network unlock of one machine whose Tang servers unlock others too, through the control node."""
-        self.spawn(["control", "run", self.doc.path, "nbde-" + state, host],
-                   "%s: network unlock %s…" % (host, state))
-        self.areas_stale.add("unlock")
-
     def ring(self, state, ring):
-        """A switched Tang server through the control node: on, off, or on for the unlock window; Disk unlock asks again after it."""
-        self.spawn(["control", "run", self.doc.path, "ring-" + state, "--part", ring],
-                   {"on": "Network unlock on…", "off": "Network unlock off…", "window": "Opening the unlock window…"}[state])
+        """A Tang server's own switch through the control node: on or off; Disk unlock asks again after it."""
+        self.spawn(["control", "run", self.doc.path, "ring-" + state, "--part", ring], {"on": "Tang on…", "off": "Tang off…"}[state])
         self.areas_stale.add("unlock")
 
-    def control_unlock(self, on):
-        """The control node sends waiting machines their LUKS password, or does not (`recovery.unlock`): its switch on Disk unlock,
-        saved at once, as the control page does (web.unlock_by_control). Not saved: the place is drawn again, with the switch as it was."""
-        busy = "Save your other changes first" if self.doc.dirty else "Saving on the control node…" if self.saving else \
-            "The fleet file is being changed (%s). Try again when that is done." % self.writing() if self.writing() else ""
+    def unlock_setting(self, verb, at, host=""):
+        """Pause automatic unlock, or At boot of a machine or of the network, as a job of the control node (as the control page
+        does it, web.unlock_pause and unlock_at_boot): its Tang servers are told at once. Disk unlock asks again after it."""
+        if verb == "unlock-pause":
+            self.spawn(["control", "run", self.doc.path, "unlock-pause", "--at", at],
+                       "Pausing automatic unlock…" if at == "on" else "Automatic unlock on again…")
+        else:
+            self.spawn(["control", "run", self.doc.path, "at-boot"] + ([host] if host else []) + ["--at", at],
+                       "%s: At boot %s…" % (host or "Every machine", at.replace("-", " ")))
         self.areas_stale.add("unlock")
-        if busy:
-            self.toast(busy)
-            self.render_current()
-            return
-        self.doc.set("defaults", ("recovery", "unlock"), bool(on))
-        self.undo_discard = None
-        said = "The control node %s to waiting machines now." % ("sends the LUKS password" if on else "sends no LUKS password")
-        where, done = self.save_on_node(said)       # (the network has a control node: there, as a change)
-        if where == "file":
-            try:
-                self.doc.save()
-            except OSError as e:
-                self.alert("Save failed", str(e))
-                return
-            self.toast(said, "ok")
-            self.sync(after_save=True)
-        self.mark_dirty()
-        self.render_current()
-
-    # (what asks by itself before it does anything: the model's question is that one)
-    UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",
-                      "desk-remove", "controller-roles", "ticked:apply", "ticked:update", "ticked:reboot")         # (these three name the ticked machines)
 
     def area_do(self, key, then):
         """An area's own dialogs and commands (Devices' QR code, Module sources' update) for a `do` of its rows: the

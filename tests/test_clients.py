@@ -904,13 +904,18 @@ class TestClientProfileAndOrders(unittest.TestCase):
         lime = types.SimpleNamespace(name="lime", cfg={"network": {"dhcp": False, "address": "192.168.2.64/16"}})
         sorbet = types.SimpleNamespace(name="sorbet", cfg={"network": {"dhcp": True}})
         servers = {"home": (lime, 7500), "infra": (lime, 7501), "desk": (lime, 7502), "far": (sorbet, 7500)}
-        facts = lambda server, ring: ("thp-" + ring, json.dumps({"ring": ring}))      # noqa: E731
+        facts = lambda server, ring, key: json.dumps({"ring": ring, "key": key})      # noqa: E731  (the PC's own key there)
         self.assertIsNone(clientagent.unlock_tree("desk", {}, servers, facts))
         tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["home", "infra"]}}, servers, facts)
-        self.assertEqual(tree, {"t": 2, "pins": {"tang": [{"url": "http://192.168.2.64:7500", "adv": {"ring": "home"}},
-                                                          {"url": "http://192.168.2.64:7501", "adv": {"ring": "infra"}}]}})
-        tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["home"], "switch": "desk"}}, servers, facts)
-        self.assertEqual((tree["t"], tree["pins"]["tang"][0]["url"]), (2, "http://192.168.2.64:7502"))   # its rings AND its own
+        both = {"t": 2, "pins": {"tang": [{"url": "http://192.168.2.64:7500", "adv": {"ring": "home", "key": "desk"}},
+                                          {"url": "http://192.168.2.64:7501", "adv": {"ring": "infra", "key": "desk"}}]}}
+        # both required: those, or its emergency key on any one of them (after Unlock disk only)
+        self.assertEqual(tree, {"t": 1, "pins": {"sss": [both, {"t": 1, "pins": {"tang": [
+            {"url": "http://192.168.2.64:7500", "adv": {"ring": "home", "key": "desk.now"}},
+            {"url": "http://192.168.2.64:7501", "adv": {"ring": "infra", "key": "desk.now"}}]}}]}})
+        tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["home", "infra"], "threshold": 1}}, servers, facts)
+        self.assertEqual(tree["t"], 1)
+        self.assertEqual([p["adv"]["key"] for p in tree["pins"]["tang"]], ["desk", "desk"])          # one is enough: no emergency key
         with self.assertRaisesRegex(KiwiError, "no static IP address on site"):
             clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"]}}, servers, facts)
         self.assertEqual(clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"], "via": {"far": "http://203.0.113.7:7600"}}},

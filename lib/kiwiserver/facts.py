@@ -152,6 +152,9 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         kv tang_keys "${c#k?-tang-} $(timeout 10 "$rt" exec "$c" tang-show-keys "$tp" 2>/dev/null | grep -E '^[A-Za-z0-9_-]{20,}$' | tr '\n' ',' | sed 's/,$//')"
         # whom it answers for: its list's number, and the machines open now (tangkeys.PATH, SCRIPT's `said`)
         [ ! -x /usr/local/sbin/kiwi-tang-keys ] || kv tang_said "${c#k?-tang-} $(timeout 10 /usr/local/sbin/kiwi-tang-keys "$rt" "$c" 0 said 2>/dev/null | head -n 1 | cut -c1-2000)"
+        # ...and the machines whose boot system asked in the last minutes and got no answer: they wait for unlock now
+        asks=$(timeout 10 "$rt" logs --since 3m --tail 300 "$c" 2>&1 | sed -n 's|.*POST /rec/\([A-Za-z0-9_-]\{20,\}\) => 404.*|\1|p' | sort -u | head -n 20)
+        [ -z "$asks" ] || [ ! -x /usr/local/sbin/kiwi-tang-keys ] || kv tang_asks "${c#k?-tang-} $(timeout 10 /usr/local/sbin/kiwi-tang-keys "$rt" "$c" 0 whose $asks 2>/dev/null | head -n 1 | cut -c1-1000)"
 """ + bootopen.TANG + r"""    done
     # the seed its files are of and the ones before it, by their ids (seedline.py): a network restored from an older backup
     # does not know them
@@ -572,6 +575,7 @@ def parse(data, local_now=None):
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     tang_said = {}                  # ...and whom they answer for: {ring: {silent, always, now, n}} (tangkeys.py)
+    tang_asks = set()               # ...and the machines whose boot system asks them in vain now: they wait for unlock
     bypath = {}                     # /dev/NAME -> its by-path name
     boot_lines, tang_opened = [], []        # the logins to its boot system; when its Tang servers opened a disk (bootopen.py)
     near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
@@ -607,6 +611,10 @@ def parse(data, local_now=None):
             name, _, at = value.partition(" ")
             if at.isdigit() and len(tang_opened) < 10 * bootopen.MOST:
                 tang_opened.append((name, int(at)))
+        elif key == "tang_asks":
+            ring, _, who = value.partition(" ")
+            if re.fullmatch(r"[a-z0-9-]+", ring):
+                tang_asks |= {x for x in who.strip().split(",") if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", x)}
         elif key == "tang_said":
             ring, _, said = value.partition(" ")
             got = re.fullmatch(r"(?:always:([a-z0-9.,-]*)|silent) now:([a-z0-9.,-]*) n:([0-9]{1,16})", said.strip())
@@ -842,6 +850,8 @@ def parse(data, local_now=None):
         out["tang_keys"] = tang_keys
     if tang_said:
         out["tang_said"] = tang_said
+    if tang_asks:
+        out["tang_asks"] = sorted(tang_asks)[:50]
     if silenced:
         out["silenced"] = silenced
     if raw.get("ai_models") or raw.get("ai_said"):     # its local AI's models and its load after a start (backlog 41)

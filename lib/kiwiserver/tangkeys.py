@@ -120,7 +120,13 @@ said)   # for its machine's report: whom it answers for always, whom now, and it
     now=; for f in /dev/shm/kiwi/*.jwk; do if [ -e "$f" ]; then f=${f##*/}; now="$now${f%.jwk},"; fi; done
     n=$(cat machines/may.n 2>/dev/null || true)
     if [ -e /dev/shm/kiwi/may ]; then echo "always:$(tr '\n' ',' < /dev/shm/kiwi/may) now:$now n:${n:-0}"; else echo "silent now:$now n:${n:-0}"; fi ;;
-*) echo "keys, may, fill, open, close, new, done, gone or said" >&2; exit 2 ;;
+whose) # THUMBPRINT...: the machines whose keys these are (a boot system that asked and got no answer: it waits)
+    out=; for f in machines/*.thp; do
+        [ -e "$f" ] || continue
+        t=$(cat "$f"); for x in "$@"; do [ "$x" != "$t" ] || { n=${f#machines/}; n=${n%.thp}; n=${n%.old}; n=${n%.now}; out="$out$n,"; }; done
+    done
+    echo "$out" ;;
+*) echo "keys, may, fill, open, close, new, done, gone, said or whose" >&2; exit 2 ;;
 esac
 '''.replace("ALONE_S", str(ALONE)).replace("FRESH_M", str(FRESH))
 

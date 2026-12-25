@@ -450,6 +450,20 @@ def unbacked_part(net):
                                         for n in names])], key="unbacked")]
 
 
+def waiting_part(net):
+    """The machines that wait for unlock at boot now, each with Unlock disk, and Unlock all for several (the owner, 24 Dec 2026:
+    "It could be in disk unlock. It could be on the machine. It could be on overview since it waits"). [] when none waits."""
+    if net.get("locked"):
+        return []
+    waits = [m for m in net.get("machines") or [] if machtable.state(m) == "unlock"]
+    if not waits:
+        return []
+    rows = [row(m["name"], "Waiting for unlock", dot="warn", lines=0, go="/hosts/%s" % m["name"], machine=m["name"],
+                buttons=[button("Unlock disk", "run:unlock:%s" % m["name"], "suggested")]) for m in waits]
+    return [group("Waiting for unlock", rows, key="unlock-waits",
+                  buttons=[button("Unlock all", "unlock-all:%s" % ",".join(m["name"] for m in waits), "flat")] if len(waits) > 1 else [])]
+
+
 def home(net):
     ms, locked = net["machines"], net.get("locked")
     n, c = numbers(ms), counts(net)
@@ -479,6 +493,7 @@ def home(net):
     if (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
     parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
+    parts += waiting_part(net)
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
     if two:
         parts.append(group("Masters", [row(x["name"], " · ".join(w for w in (x.get("address") or x.get("mesh") or "", x["away_from"]) if w), pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
@@ -923,7 +938,7 @@ def machine_banner(m, now=None):
     Check now), with its last report."""
     now, name = now or time.time(), m["name"]
     if m["locked"]:
-        return {"kind": "banner", "title": "Its disk waits for unlock at boot",
+        return {"kind": "banner", "title": "Waiting for unlock",
                 "level": "warn", "button": button("Unlock disk", "run:unlock:%s" % name, "suggested")}
     dials = next((p["key"] for p in m.get("problems") or [] if p.get("key") in NEW_ADDRESS), "")
     if dials:                   # (no master lets its tunnel in until then)
@@ -1994,7 +2009,7 @@ def recovery_try(error="", good=False):
 # ---- Disk unlock: the place. Network unlock (NBDE: Network-bound disk encryption, Clevis and Tang) is the automatic
 # method, a machine's At boot says Automatic or Manual (the outside review of 20 Dec 2026) ----
 NBDE = "Network unlock (NBDE)"
-NBDE_INFO = ("Network-bound disk encryption: Clevis unlocks LUKS at boot via Tang. Off: LUKS password or Unlock disk.")
+NBDE_INFO = ("Network-bound disk encryption: Clevis unlocks LUKS at boot via Tang. At boot says when it may without a person.")
 
 
 def new_address_ask(name, x):
@@ -2197,120 +2212,110 @@ def inspect_place(name, show, said, now=None):
 
 
 def tang_rows(machines):
-    """The network's Tang servers, each with the machine it runs on, what it unlocks and its one switch (the owner, 20 Dec
-    2026: "if there was another Tang server, where was it? I don't see it"; "the idea was to just disable the Tang server")."""
+    """The network's Tang servers, one row per machine that runs one, with its switch, the main one (the owner, 20 Dec 2026:
+    "just disable the Tang server"): whom it unlocks, and who waits while it is off. One on a disk that is not encrypted says
+    so: its Tang keys are readable there."""
     from .unlock import _either
     rows = []
     for m in machines:
-        s = m.get("sends")
-        if s:                       # the control node, which sends the LUKS password itself (recovery.unlock)
-            names = _either(s["unlocks"], "and")
-            r = row(m["name"], ("Unlocks %s" if s["on"] else "Off: %s wait for a person" if len(s["unlocks"]) > 1 else "Off: %s waits for a person") % names,
-                    lines=0, tag="control node", mark=("tang", "control"),
-                    info="Sends a waiting machine its LUKS password, on the same LAN only. A machine started elsewhere is not unlocked.",
-                    switch={"on": bool(s["on"]), "do": "control-unlock:%s" % ("off" if s["on"] else "on"),
-                            "tip": "Control node unlock"})
-            if s["on"]:
-                r["switch"]["ask"] = ["Turn off unlocking by %s?" % m["name"], "%s then %s for a person after a restart. The machines go "
-                                      "on running." % (capital(names), "wait" if len(s["unlocks"]) > 1 else "waits"), "Turn off"]
-            rows.append(r)
         for s in m.get("serves") or []:
             who = s.get("unlocks") or []
             alone = [n for n in who if n in (s.get("alone") or [])]
-            names = _either(who, "and") if who else ""
             if not who:
                 sub = "Unlocks no machine now"
-            elif s["on"]:           # (a rented server's provider reads its disk, and with it the Tang server's keys: backlog 255)
-                sub = "Unlocks %s%s" % (names, ". Its provider could too" if s.get("rented") else "")
+            elif s["on"]:
+                sub = "Unlocks %s" % _either(who, "and")
             else:
-                sub = "Off: %s" % ("%s %s for a person" % (_either(alone, "and"), "wait" if len(alone) > 1 else "waits") if alone
-                                   else "%s still unlock%s with another one" % (names, "" if len(who) > 1 else "s"))
-            r = row(m["name"], sub, lines=0, tag=s["ring"], mark=("tang", s["ring"]),
+                sub = ("Off: %s wait%s for you" % (_either(alone, "and"), "" if len(alone) > 1 else "s") if alone
+                       else "Off: the others unlock %s" % _either(who, "and"))
+            r = row(m["name"], sub, lines=0, mark=("tang", s["ring"]),
                     switch={"on": bool(s["on"]), "do": "ring:%s:%s" % ("off" if s["on"] else "on", s["ring"]),
-                            "tip": "The Tang server %s on %s" % (s["ring"], m["name"])})
+                            "tip": "Tang on %s" % m["name"]})
             if s["on"]:
-                r["switch"]["ask"] = ["Turn off the Tang server on %s?" % m["name"],
-                                      "%s then %s for a person after a restart. The machines go on running." % (
-                                          capital(_either(alone, "and")), "wait" if len(alone) > 1 else "waits") if alone
+                r["switch"]["ask"] = ["Turn off Tang on %s?" % m["name"],
+                                      "%s then wait%s for Unlock disk after a restart. The machines go on running." % (
+                                          capital(_either(alone, "and")), "" if len(alone) > 1 else "s") if alone
                                       else "No machine waits for it.", "Turn off"]
-            if s.get("rented"):
-                r["info"] = ("Rented server: with one of these disks, its provider too needs no password. After a theft: turn it "
-                             "off, then rotate the Tang keys.")
+            if s.get("plain"):
+                r["icon"] = ["dialog-warning-symbolic", "warn", "Not encrypted: its Tang keys are readable"]
+                r["info"] = "Not encrypted: its Tang keys are readable. Whoever has its disk can unlock what it unlocks."
+            elif s.get("rented"):
+                r["info"] = "Rented server: its provider reads its disk, and with it these Tang keys."
+            if s.get("heard") is False:
+                r["sub"] = "%s has not heard it: after a restart it still goes by its list" % m["name"]
             rows.append(r)
     return rows
 
 
 def self_unlock_rows(m):
-    """Self-unlock (selfunlock.py) inside a machine's row of Disk unlock: its switch for the next reboot, and whether the
-    reboot of an update has it, which is a setting. Without a TPM 2.0: why it has none."""
+    """Self-unlock (selfunlock.py) inside a machine's row of Disk unlock: one row, opening to the two switches the owner knows,
+    Self-unlock once and Self-unlock for updates (25 Dec 2026), with the hours and that its TPM is not safe if it is stolen."""
+    from . import unlock
     s, name = m.get("self_unlock") or {}, m["name"]
     if not s or m["way"] in ("in RAM", "not encrypted"):
         return []
     on = bool(s.get("until") or s.get("stuck"))
-    for_updates = row("TPM, update reboots", "Self-unlock each time an update reboots it", value="On" if s.get("updates") else "Off",
+    for_updates = row("Self-unlock for updates", "Each time an update reboots it", value="On" if s.get("updates") else "Off",
                       go="/hosts/%s?tab=settings&section=%s" % (name, urllib.parse.quote("base:Disk unlock")))
     if not s.get("can") and not on:     # (what is on can be turned off, whatever changed meanwhile)
         why = s.get("why") or ""
-        return [row("TPM, next reboot", why, lines=0, off=True)] + ([for_updates] if why == selfunlock.WHY_NOT["firmware"] else [])
+        return [row(unlock.SELF, why, lines=0, off=True,
+                    **({"expand": [for_updates]} if why == selfunlock.WHY_NOT["firmware"] else {}))]
     sub = "Still on: its key slot was not removed" if s.get("stuck") else \
         "On for %s, until %s" % ("its update" if s.get("for") == selfunlock.UPDATE else "the next reboot", clock_at(s["until"])) if on else \
-        "Self-unlock, once, within %d h" % (s.get("hours") or selfunlock.HOURS)
-    return [row("TPM, next reboot", sub, lines=0, info=info_of(selfunlock.INFO),
-                switch=dict({"on": on, "do": "run:self-unlock-%s:%s" % ("off" if on else "on", name), "tip": "Self-unlock once"},
-                            **({} if on else {"ask": selfunlock.ask(name, s)}))), for_updates]
+        "Off. TPM: once, or for updates" if not s.get("updates") else "On for updates. TPM"
+    once = row("Self-unlock once", "Within %d h" % (s.get("hours") or selfunlock.HOURS), lines=0, info=info_of(selfunlock.INFO),
+               switch=dict({"on": on, "do": "run:self-unlock-%s:%s" % ("off" if on else "on", name), "tip": "Self-unlock once"},
+                           **({} if on else {"ask": selfunlock.ask(name, s)})))
+    return [row(unlock.SELF, sub, lines=0, info="TPM. Not safe if the machine is stolen.", expand=[once, for_updates])]
+
+
+def at_boot_row(m):
+    """At boot of a machine, with its three values and one line each (unlock.AT_BOOT): a menu, acting at once."""
+    from . import unlock
+    name, now = m["name"], m.get("at_boot") or "automatic"
+    label = next(lab for v, lab, _l in unlock.AT_BOOT if v == now)
+    sub = next(ln for v, _lab, ln in unlock.AT_BOOT if v == now)
+    if now == "automatic" and m.get("paused"):
+        sub = "Paused: after planned restarts only"
+    return row("At boot", sub, value=label, lines=0,
+               menu=[{"label": lab, "line": ln, "do": "at-boot:%s:%s" % (v, name)} for v, lab, ln in unlock.AT_BOOT if v != now])
 
 
 def ways_to_unlock(machines, m, waiting=()):
-    """Inside a machine's row of Disk unlock: one row for each way its disk can be unlocked, under the method's own name (the owner,
-    25 Dec 2026): Tang, with its servers and whether they run; Boot SSH; its TPM (Self-unlock); its LUKS password."""
+    """Inside a machine's row of Disk unlock: At boot, then the ways in the order they are tried, at most four (the owner, 25
+    Dec 2026): Tang, Boot SSH, Self-unlock, its LUKS password."""
     from . import unlock
-    out, name, minutes = [], m["name"], m.get("window", 5)
-    said = lambda server, on: "%s (%s)" % (server or "no machine", "running" if on else "stopped")      # noqa: E731
-    own = m.get("switch") if m.get("switch") not in [x["ring"] for x in m.get("rings") or []] else ""
-    servers = [said("this controller" if x["server"] == "operator" else x["server"], m.get("switch_on") if x["ring"] == m.get("switch") else x.get("on", True))
-               for x in m.get("rings") or []]
-    if servers or own:
-        r = row(unlock.TANG, unlock.needed(servers, int(m.get("threshold") or 1), said(m.get("switch_server"), m.get("switch_on")) if own else ""), lines=0)
-        listed = any(s["ring"] == m.get("switch") for x in machines for s in x.get("serves") or [])
-        if m.get("switch") and listed and not own:
-            # (its Tang server has its switch in the list of them; here its own binding, for this machine alone)
-            on = m.get("auto", True)
-            r["switch"] = {"on": bool(on), "do": "run:nbde-%s:%s" % ("off" if on else "on", name),
-                           "tip": "Network unlock of %s alone" % name} if on or m.get("switch_on") else None
-        elif m.get("switch"):
-            if not m.get("switch_on"):
-                r["buttons"] = [dict(button("Start for %d min" % minutes, "ring:window:%s" % m["switch"], "flat"),
-                                     tip="Its Tang server runs that long: a machine that waits at boot unlocks within seconds")]
-            r["switch"] = {"on": bool(m.get("switch_on")), "do": "ring:%s:%s" % ("off" if m.get("switch_on") else "on", m["switch"]),
-                           "tip": "Its Tang server %s runs or is stopped" % m["switch"]}
-        elif m.get("rings") and not m.get("auto", True) and any(x.get("on") is False for x in m["rings"]) and "automated" not in m["way"]:
-            pass                # (it waits because its Tang server is off: the switch is in the list of them)
-        elif m.get("rings"):    # its Tang servers unlock others too: its own Clevis binding goes or comes back
-            on = m.get("auto", True)
-            r["switch"] = {"on": bool(on), "do": "run:nbde-%s:%s" % ("off" if on else "on", name),
-                           "tip": "Its disk is bound to them (Clevis), or it waits for %s" % (
-                               "you" if m.get("over_ssh", True) else "its LUKS password at the console")}
-        out.append(r)
+    out, name = [at_boot_row(m)], m["name"]
+    who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in m.get("rings") or [] if x["server"]))
+    n = int(m.get("threshold") or 1)
+    if who:
+        off = [x["server"] for x in m["rings"] if x.get("on") is False]
+        text = "%s, %s needed" % (unlock._either(who, "and" if n > 1 else "or"), "both" if n > 1 and len(who) == 2 else
+                                  "all" if n >= len(who) > 1 else n)
+        out.append(row(unlock.TANG, text if not off else "%s: off" % unlock._either(off, "and"), lines=0,
+                       info=info_of(m.get("more"))))
     if m.get("over_ssh", True):
-        r = row(unlock.SSH, "%s sends the LUKS password at boot" % (m.get("refill") or "The control node") if m.get("by_control")
-                else "When it waits, Unlock disk sends the LUKS password", lines=0)
+        if who and n > 1:
+            sub = "Not used: %s Tang servers are required" % ("both" if len(who) == 2 else "all")
+        elif m.get("by_control"):
+            sub = "If Tang is silent, %s sends it" % m["refill"] if who else "%s sends it at boot" % m["refill"]
+        else:
+            sub = "Unlock disk sends the LUKS password"
         if name in waiting:
-            r["sub"] = "It waits now: Unlock disk sends the LUKS password"
-        elif m.get("can_window") and not m.get("switch"):
-            r["buttons"] = [dict(button("Allow for %d min" % minutes, "run:window:%s" % name, "flat"),
-                                 tip="Reboot it in these minutes: if it waits at boot, it gets its LUKS password without a question")]
-        out.append(r)
+            sub = "It waits now: Unlock disk sends it"
+        out.append(row(unlock.SSH, sub, lines=0))
     out += self_unlock_rows(m)
-    out.append(row(unlock.PASSWORD, "Typed at the console", lines=0,
+    out.append(row(unlock.PASSWORD, "Always works at its screen", lines=0,
                    **({"buttons": [button("Show…", "luks:%s" % name, "flat")]} if m.get("luks_kept") else {})))
     return out
 
 
 def nbde(machines, said, error="", waiting=()):
-    """Disk unlock as Kiwi Server has it (`unlock --porcelain`, unlock.picture): what a power cut does, said once on top; then
-    each machine with its method and who does it (unlock.by), and every way inside it (ways_to_unlock); those with nothing to unlock in
-    one line; the Tang servers with their switches behind one row. `waiting`: the machines that wait for unlock now (the last
-    status check): Unlock disk beside them, as on their own page."""
+    """Disk unlock as page and apps have it (`unlock --porcelain`, unlock.picture; docs/design/unlock.md): on top the machines
+    that wait now with Unlock disk (Unlock all for several), else what a restart does; Pause automatic unlock; each machine
+    with its line and chip (unlock.by) and every way inside it; the Tang servers with their switches; Rotate keys.
+    `waiting`: {machine: when it restarted, or 0} (or a list of names), the machines that wait for unlock now."""
     if machines is None:
         return no_answer("unlock", "Disk unlock", error)
     if not machines:
@@ -2318,20 +2323,35 @@ def nbde(machines, said, error="", waiting=()):
             "kind": "status", "icon": "changes-prevent-symbolic", "title": "No machines yet",
             "desc": "How each machine's disk is unlocked at boot shows here."}]}
     from . import unlock
-    state = (said or ("ok",))[0]
-    words, more = unlock.restart_words(machines)
-    parts = [group("", [row("After a restart", words, lines=0, info=info_of(more),
-                            icon={"ok": ["emblem-ok-symbolic", "ok", ""], "new": ["changes-prevent-symbolic", "dim", ""]}.get(
-                                state, ["dialog-warning-symbolic", "warn", ""]))])]
+    waiting = waiting if isinstance(waiting, dict) else {n: 0 for n in waiting or ()}
+    byname = {m["name"]: m for m in machines}
+    waits = [n for n in sorted(waiting) if n in byname]
+    top = []
+    for n in waits:
+        at, chip = waiting.get(n) or 0, unlock.CHIPS.get(byname[n].get("at_boot") or "automatic", unlock.TANG)
+        top.append(row("%s waits for unlock" % n, "Restarted %s. %s." % (clock_at(at), chip) if at else "%s." % chip, lines=0,
+                       mark=("machine", n), buttons=[button("Unlock disk", "run:unlock:%s" % n, "suggested")]))
+    if len(waits) > 1:
+        top.insert(0, row("%d machines wait for unlock" % len(waits), "In the order they need each other", lines=0,
+                          buttons=[button("Unlock all", "unlock-all:%s" % ",".join(unlock_order_hint(machines, waits)), "suggested")]))
+    if not top:
+        words, then = unlock.restart_words(machines)
+        state = (said or ("ok",))[0]
+        top.append(row("After a restart", words, lines=0, info=info_of(then),
+                       icon=["dialog-warning-symbolic", "warn", ""] if state == "bad" else None))
+    paused = any(m.get("paused") for m in machines)
+    top.append(row("Pause automatic unlock", "Automatic machines unlock after planned restarts" if paused
+                   else "Automatic machines unlock after every restart", lines=0,
+                   info="For when you are away: no machine's setting changes. Unlock disk still works.",
+                   switch={"on": paused, "do": "unlock-pause:%s" % ("off" if paused else "on"), "tip": "Pause automatic unlock"}))
+    parts = [group("", top)]
     could = {m["name"]: m["could"] for m in machines if m.get("could")}
     if could:
         from .unlock import _either
         listed = lambda names: _either(names, "and")        # noqa: E731
         #               the Tang servers at home, as a new network has them from its start (rings.plan)
         parts[0]["rows"].append(row(
-            NBDE, "%s %s for a LUKS password at boot. %s can unlock %s." % (
-                listed(could), "wait" if len(could) > 1 else "waits", listed(sorted({b for by in could.values() for b in by})),
-                "them" if len(could) > 1 else "it"),
+            "Tang", "%s can unlock %s" % (listed(sorted({b for by in could.values() for b in by})), listed(could)),
             lines=0, buttons=[button("Set up", "run:nbde-tang:", "suggested")],
             info="A Tang server runs on each of them, and the disks are bound to it once it answers. Their LUKS passwords stay."))
     rows, none = [], []
@@ -2339,16 +2359,17 @@ def nbde(machines, said, error="", waiting=()):
         if m.get("new"):            # (what its disk will do is seen once it is installed)
             rows.append(row(m["name"], m["line"], lines=0, mark=("machine", m["name"]), go="/hosts/%s" % m["name"]))
             continue
-        method, who = unlock.by(m)
-        if not method:
-            none.append("%s (%s)" % (m["name"], who[0].lower() + who[1:]))
+        if not m.get("chip"):
+            none.append("%s (%s)" % (m["name"], m["line"][0].lower() + m["line"][1:]))
             continue
-        r = row(m["name"], who, lines=0, mark=("machine", m["name"]), info=info_of(m.get("more")), expand=ways_to_unlock(machines, m, waiting),
-                pills=[(method, "acc" if method in (unlock.TANG, unlock.SSH) else "warn")],
-                icon=["dialog-warning-symbolic", "warn", "After a restart it waits for you"] if m.get("attention") else None)
+        r = row(m["name"], m["line"], lines=0, mark=("machine", m["name"]), info=info_of(m.get("more")),
+                expand=ways_to_unlock(machines, m, waiting), pills=[(m["chip"], "acc")],
+                icon=["dialog-warning-symbolic", "warn", "After a restart it waits for a machine that is not up"] if m.get("attention") else None)
         if m["name"] in waiting:            # (it waits now: its one next step, as its banner says)
-            r["sub"], r["info"] = "Waiting for unlock now", info_of(r["sub"], r["info"])
+            r["pills"] = [(unlock.WAITING, "warn")]
             r["buttons"] = [button("Unlock disk", "run:unlock:%s" % m["name"], "suggested")]
+        elif m.get("at_boot") == "on-demand":
+            r["buttons"] = [button("Unlock disk", "run:unlock:%s" % m["name"], "flat")]
         if (m.get("self_unlock") or {}).get("until"):
             r["tag"] = "Self-unlock until %s" % clock_at(m["self_unlock"]["until"])
         rows.append(r)
@@ -2358,15 +2379,22 @@ def nbde(machines, said, error="", waiting=()):
         parts.append({"kind": "note", "text": "Nothing to unlock: %s" % ", ".join(none)})
     tangs = tang_rows(machines)
     if tangs:
-        control = any(m.get("sends") for m in machines)
-        off = sum(1 for t in tangs if not t["switch"]["on"])
-        parts.append(group("", [row("Tang servers and control node" if control else "Tang servers", "%s%s" % (
-            unlock._either(dict.fromkeys(t["title"] for t in tangs), "and"), "" if not off else ", off" if len(tangs) == 1 else
-            ". %d of %d off" % (off, len(tangs))), lines=0, expand=tangs, mark=("nbde", "servers"),
-            info="Tang servers unlock what is bound to them; the control node sends LUKS passwords. Off: a person unlocks, from the next restart on.")]))
-    parts.append({"kind": "note", "text": "Machine stolen? Rotate the Tang keys.",
-                  "links": [("Rotate keys", "lost")]})
+        parts.append(group("Tang servers", tangs, info="Off: it answers nobody. Who it unlocks waits for Unlock disk."))
+    parts.append({"kind": "note", "text": "Machine stolen? Rotate the Tang keys.", "links": [("Rotate keys", "lost")]})
     return {"key": "unlock", "title": "Disk unlock", "sub": "", "parts": parts}
+
+
+def unlock_order_hint(machines, names):
+    """The waiting machines in the order they need each other, from the rows: one whose Tang server runs on another waiting
+    one comes after it (cli.unlock_order works it out again from the fleet)."""
+    runs = {s["ring"]: m["name"] for m in machines for s in m.get("serves") or []}
+    need = {m["name"]: {runs.get(x["ring"]) for x in m.get("rings") or []} for m in machines}
+    left, out = list(names), []
+    while left:
+        pick = next((n for n in left if not (need.get(n, set()) & set(left)) - {n}), left[0])
+        out.append(pick)
+        left.remove(pick)
+    return out
 
 
 # ---- Devices ----

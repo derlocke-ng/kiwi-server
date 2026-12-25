@@ -1523,6 +1523,20 @@ def opened_unasked(host):
             and (not ssh_only(host) or reached_at_boot(host, machineagent.control_host(fleet))))
 
 
+def control_sends(host, control):
+    """Does the control node send this machine its LUKS password over Boot SSH by itself where its Tang servers are silent
+    (docs/design/unlock.md, "Automatic without Tang"): on its own LAN, never through a tunnel, and not where its At boot or the
+    pause says wait, more than one Tang server is required, a person switched them off, or it has a leash."""
+    from . import rings as ringsmod
+    u = host.cfg.get("unlock") or {}
+    if control is None or control is host or not takes_password(host) or waits_for_a_person(host):
+        return False
+    if not u.get("rings"):
+        return opened_unasked(host)
+    return (int(u.get("threshold") or 1) <= 1 and not u.get("leash") and not ringsmod.held_off(host) and not _forwarded_rings(host)
+            and reached_at_boot(host, control))
+
+
 def locked_advice(host, fleet_path, app=None):
     """What to do about a machine that waits at boot with its disk locked, in a sentence.
     A ring this computer can forward: Unlock disk (in a terminal: the unlock command). Rings at home that are away:
@@ -2088,6 +2102,7 @@ def picture(fleet, roles, ms, new=()):
         for lost in recmod.start_alone(fleet, hosts, servers, off=(m, *new))[1]:
             if lost != m:
                 needs.setdefault(lost, []).append(m)
+    from . import tangkeys
     rows = []
     for h in sorted(hosts.values(), key=lambda x: x.name):
         cfg = h.cfg.get("unlock") or {}
@@ -2111,83 +2126,63 @@ def picture(fleet, roles, ms, new=()):
             else:
                 path = "the master's Tang port forward"
             rings.append({"ring": r, "server": getattr(server, "name", None) if not isinstance(server, OperatorRing)
-                          else "operator", "path": path})
-        sw = ringsmod.own(fleet, h)
-        sw_server = servers.get(sw, (None, 0))[0] if sw else None
-        if isinstance(sw_server, OperatorRing) or (sw_server is None and not switch_ring(h)):
-            sw, sw_server = "", None        # (this controller's own, or nobody's: nothing to stop)
-        sw_on = bool(sw_server) and sw not in [str(x) for x in ((getattr(sw_server, "module_settings", None) or {}).get("tang") or {}).get("stopped") or []]
-        for x in rings:
-            x["on"] = not ringsmod.is_stopped(servers, x["ring"])
-        way, auto = _way(h), wanted(h) and (not sw or sw_on) and not ringsmod.switched_off(fleet, h, servers)
-        # after a restart (of this machine, or of every one at once, a power cut): `opens` by itself; `waits` for a
-        # machine that could unlock it and is not up; `you`: a person unlocks it by its settings (no Tang server,
-        # automated unlocking off, or only this controller's); `empty`: in memory, it starts empty; "": nothing to unlock.
-        # (The owner, 12 Dec 2026: the page said "comes back unlocked", green, for two machines he unlocks by hand
-        # and one in RAM.)
+                          else "operator", "path": path, "on": not ringsmod.is_stopped(servers, r)})
+        way, at_boot = _way(h), tangkeys.mode(cfg)
+        acts = tangkeys.acts(fleet, cfg)
+        off = bool(rings) and ringsmod.switched_off(fleet, h, servers)
+        sends = control is not None and control_sends(h, control)
+        # after a restart nobody planned: `opens` by itself; `waits` for a machine that could unlock it and is not up;
+        # `you`: a person unlocks it (its At boot, the pause, a Tang server switched off, no Tang server and nobody who sends
+        # its LUKS password); `empty`: in memory; "": nothing to unlock (the owner, 12 Dec 2026: no green for what is not true)
         if way == "in RAM":
             after = "empty"
         elif way == "not encrypted":
             after = ""
-        elif not rings or not auto or all(x["server"] == "operator" for x in rings):
+        elif acts != "automatic" or off or (not rings and not sends) or (rings and all(x["server"] == "operator" for x in rings) and not sends):
             after = "you"
         else:
             after = "waits" if h.name in stuck else "opens"
-        # the control node sends its LUKS password to a machine of its LAN that waits, unless the network says that a person
-        # does (recovery.unlock). The page called these "Manual", and the owner was told that nothing opens them (20 Dec 2026)
-        # It does so on its own LAN only, never through a tunnel, so a machine it cannot reach there still waits (tried 20 Dec
-        # 2026: nashi, behind another router, waited while damson said it could not)
-        by_control = control is not None and ssh_only(h) and h is not control and opened_unasked(h)
-        if by_control:
-            after = "waits" if h.name in stuck else "opens"
-        rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5), "by_control": by_control,
-                     "switch": sw, "switch_on": sw_on, "switch_server": getattr(sw_server, "name", None),
-                     "can_window": waits_for_a_person(h) and bool(cfg.get("ssh")),
+        rows.append({"name": h.name, "way": way, "at_boot": at_boot, "acts": acts, "paused": tangkeys.paused(fleet),
+                     "off": off, "by_control": sends, "minutes": int(cfg.get("minutes") or 5),
                      "self_unlock": selfunlock.settings(h),
                      "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
-                     "luks_kept": _password_on_record(h),
-                     "threshold": int(cfg.get("threshold") or 1) if rings else 0,
+                     "luks_kept": _password_on_record(h), "leash": bool(cfg.get("leash")),
+                     "threshold": int(cfg.get("threshold") or 1) if rings else 0, "emergency": bool(rings) and emergency(h),
+                     "tunnel": bool(forwarded),
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),
-                     "power_cut": after, "refill": control.name if control is not None else ""})
-    # the Tang servers themselves, on the machine that runs them: NBDE lists and switches them (the owner, 20 Dec 2026: "if
-    # there was another Tang server, where was it? I don't see it")
+                     "power_cut": after, "refill": control.name if control is not None else "",
+                     "is_control": h is control})
+    # the Tang servers themselves, on the machine that runs them: one row each, with its switch (the owner, 20 Dec 2026: "just
+    # disable the Tang server"); who waits while it is off; a disk that is not encrypted, where its Tang keys lie readable
     byname = {r["name"]: r for r in rows}
     for ring, (server, _port) in servers.items():
         if isinstance(server, OperatorRing) or server.name not in byname:
             continue
         on, who = not ringsmod.is_stopped(servers, ring), ringsmod.bound(fleet, ring)
-        # those that wait for a person without it: too few of their other Tang servers run
         alone = [n for n in who if n in byname and sum(1 for x in byname[n]["rings"] if x["ring"] != ring and x["on"])
-                 < max(1, byname[n]["threshold"]) or byname.get(n, {}).get("switch") == ring]
+                 < max(1, byname[n]["threshold"])]
         byname[server.name].setdefault("serves", []).append({"ring": ring, "on": on, "unlocks": who, "alone": alone,
+                                                             "plain": byname[server.name]["way"] == "not encrypted",
                                                              "rented": bool(server.provider())})
-    if control is not None and control.name in byname:
-        me, on = byname[control.name], (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False
-        mine = [h.name for h in sorted(hosts.values(), key=lambda x: x.name) if h is not control and ssh_only(h) and h.name in byname
-                and reached_at_boot(h, control)]
-        if mine:
-            me["sends"] = {"on": on, "unlocks": mine}
-    could = ringsmod.plan(fleet, servers)["by"]         # (no Tang server yet, and one at home could: NBDE offers it)
+    could = ringsmod.plan(fleet, servers)["by"]         # (no Tang server yet, and one at home could: Disk unlock offers it)
     for r in rows:
         if could.get(r["name"]):
             r["could"] = could[r["name"]]
-        r["line"], r["more"] = line(r), more(r)
         if r["name"] in stuck:
-            r["first"] = first          # a person unlocks those after a power cut, and this one follows
+            r["first"] = first          # a person unlocks those after a restart, and this one follows
         r["attention"] = r["power_cut"] == "waits" and not r.get("first")
         if r["name"] in new:
-            r.update(new=True, line="Not installed yet", more="", attention=False, power_cut="", needs=[], can_window=False)
-            for key in ("could", "first", "serves", "sends"):
+            r.update(new=True, attention=False, power_cut="", needs=[])
+            for key in ("could", "first", "serves"):
                 r.pop(key, None)
-            continue
-        for x in (r.get("serves") or []) + [y for y in [r.get("sends")] if y]:
-            x["unlocks"] = [n for n in x["unlocks"] if n not in new]
-        if not (r.get("sends") or {}).get("unlocks"):
-            r.pop("sends", None)
-        by = [x["server"] for x in r["rings"] if x["server"]] or ([r["refill"]] if r["by_control"] else [])
-        if by and r["auto"] and all(n in new for n in by):          # (the machine that will unlock it is not there yet)
-            r["later"] = list(dict.fromkeys(by))
-            r["line"], r["more"] = line(r), ""
+        else:
+            for x in r.get("serves") or []:
+                x["unlocks"] = [n for n in x["unlocks"] if n not in new]
+            by_ = [x["server"] for x in r["rings"] if x["server"]] or ([r["refill"]] if r["by_control"] else [])
+            if by_ and all(n in new for n in by_):          # (the machine that will unlock it is not there yet)
+                r["later"] = list(dict.fromkeys(by_))
+        r["chip"], r["line"] = by(r)
+        r["more"] = more(r)
     return rows
 
 
@@ -2196,142 +2191,113 @@ def _either(names, word="or"):
     return names[0] if len(names) == 1 else "%s %s %s" % (", ".join(names[:-1]), word, names[-1])
 
 
-TANG, SSH, PASSWORD, ON_DEMAND = "Tang", "Boot SSH", "LUKS password", ", on demand"
+TANG, SSH, PASSWORD, SELF = "Tang", "Boot SSH", "LUKS password", "Self-unlock"
+CHIPS = {"automatic": TANG, "planned": "Planned restarts", "on-demand": "On demand"}
+BY_YOU, WAITING = "By you", "Waiting for unlock"
+AT_BOOT = (("automatic", "Automatic", "Unlocks without a person"),
+           ("planned", "Planned restarts", "Unlocks after restarts Kiwi made"),
+           ("on-demand", "On demand", "Waits until you press Unlock disk"))
 
 
 def by(r):
-    """How a machine's disk is unlocked at boot: (method, who does it). The method by its own name (the owner, 25 Dec 2026:
-    "automatic unlock, but how does it do it? Tang? SSH, we push the key? TPM?"), `, on demand` where a person starts it; the
-    machines, not their Tang servers' names (23 Nov 2026). ("", why) when there is nothing to unlock."""
+    """(chip, line) of a machine's disk (docs/design/unlock.md, part 9 of the owner's words of 25 Dec 2026): who unlocks it and
+    how, in one line of 50 characters at most; the machines, never their Tang servers' names; the chip says when."""
     way = r["way"]
     if way == "not encrypted":
         return "", "Not encrypted"
     if way == "in RAM":
         return "", "Runs in RAM"
-    if r.get("later"):                              # (the machines that will unlock it are not there yet)
-        return TANG if r["rings"] else SSH, "Once %s installed" % ("%s is" % r["later"][0] if len(r["later"]) == 1 else "%s are" % _either(r["later"], "and"))
-    control = r.get("refill") or "The control node"
+    if r.get("new"):
+        return "", "Not installed yet"
+    if r.get("later"):
+        return (TANG if r["rings"] else SSH), "Once %s installed" % ("%s is" % r["later"][0] if len(r["later"]) == 1 else "%s are" % _either(r["later"], "and"))
+    acts = r.get("acts") or "automatic"
+    when = {"planned": "after planned restarts", "on-demand": "when you allow"}.get(acts, "")
+    who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in r["rings"] if x["server"]))
+    if who:
+        n = int(r.get("threshold") or 1)
+        if r.get("off"):
+            return BY_YOU, ("Tang on %s is off: it waits for you" % _either(who, "and"))[:50]
+        text = "Tang on " + needed(who, n, short=bool(when))
+        if r.get("tunnel") and not when:
+            text += ", by tunnel"
+        return CHIPS[acts], (text + (", " + when if when else ""))
     if r.get("by_control"):
-        return SSH, "%s sends the LUKS password at boot" % control
-    person = (SSH + ON_DEMAND, "Unlock disk sends the LUKS password") if r.get("over_ssh", True) else (PASSWORD, "Typed at the console")
-    rings = [x for x in r["rings"] if x["server"]]
-    who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in rings))
-    n = int(r.get("threshold") or 1)
-    off = [x["server"] for x in rings if x.get("on") is False]
-    own = r.get("switch_server") or "" if r.get("switch") and r["switch"] not in [x["ring"] for x in rings] else ""
-    if own and not r.get("switch_on", True) and (r.get("auto", True) or not off):
-        return TANG + ON_DEMAND, "%s. %s is stopped" % (needed(who, n, own), own)
-    if not r["rings"]:
-        return person
-    if not r.get("auto", True):
-        return (TANG + ON_DEMAND, "The Tang server%s on %s %s stopped" % (("", _either(off), "is") if len(off) == 1 else ("s", _either(off, "and"), "are"))) if off else person
-    if len(rings) < n:                              # (not enough of its Tang servers have a machine, or none has)
-        return person[0], "Too few machines run its Tang servers" if who else "No machine runs its Tang server"
-    paths = {x["path"] for x in rings}
-    return TANG, needed(who, n, own) + (", over the LAN" if paths == {"the LAN"} and not own else "")
+        return (SSH if acts == "automatic" else CHIPS[acts]), "%s sends its LUKS password%s" % (r.get("refill") or "The control node",
+                                                                                                ", " + when if when else "")
+    if r.get("over_ssh", True):
+        return BY_YOU, ("No Tang yet: you unlock it in Kiwi" if r.get("is_control") or not r.get("refill")
+                        else "Unlock disk sends its LUKS password")
+    return PASSWORD, "Typed at its screen"
 
 
-def needed(who, n, own=""):
-    """The Tang servers that unlock a disk, and how many of them it takes. `own`: its dedicated one's machine, needed in any case."""
-    if own and own in who and n <= 1:       # (that machine runs one of the others too: it alone is enough)
-        return own
-    some = n > 1 and len(who) > 1
-    words = _either(who, "and" if some else "or") if who else ""
+def needed(who, n, short=False):
+    """The machines whose Tang servers unlock a disk, and how many of them it takes: "lychee or lime", "lime and medlar, both
+    needed" (`short`: "(both)", beside more words)."""
+    if n <= 1 or len(who) <= 1:
+        return _either(who, "or")
     count = ("both" if len(who) == 2 else "all") if n >= len(who) else "%d" % n
-    if not own or not who:
-        return own or (words + ", %s needed" % count if some else words)
-    return "%s and %s, both needed" % (words, own) if len(who) == 1 else "%s, and %s of %s" % (own, count if some else "one", _either(who, "and"))
+    return "%s (%s)" % (_either(who, "and"), count) if short else "%s, %s needed" % (_either(who, "and"), count)
 
 
 def line(r):
-    """The same in one line: "Tang: lychee or lime, over the LAN"."""
-    method, who = by(r)
-    return "%s: %s" % (method, who) if method else who
+    """What a machine's row says, the line under its name."""
+    return by(r)[1]
 
 
 def more(r):
-    """What the line of a machine's disk leaves out, for its row's ⓘ: "" when the LAN is the way."""
-    far = [x["server"] for x in r.get("rings") or [] if x["server"] and x["path"] != "the LAN"]
-    return "Through a tunnel to %s." % _either(list(dict.fromkeys(far)), "and") if far and r.get("auto", True) else ""
+    """What the line of a machine's disk leaves out, for its row's ⓘ."""
+    if r.get("emergency"):
+        return "All its Tang servers must answer; after Unlock disk any one of them is enough."
+    return ""
 
 
 def restart_words(rows):
-    """What a restart of every machine at once does, as a row's (line, info); summary() is the sentence of it."""
+    """What a restart of every machine at once does, in one line under "After a restart": "Tang unlocks 4. quince waits for
+    you." (the owner's words, 25 Dec 2026), and what follows, for its ⓘ."""
     there = [r for r in rows if not r.get("new")]
     if rows and not there:
         return "No machine is installed yet", ""
-    first = [n for n in next((r["first"] for r in rows if r.get("first")), []) if n in [r["name"] for r in there]]
-    wait = [r["name"] for r in rows if r.get("power_cut") in ("waits", "you") or r["name"] in first]
-    follow = [r["name"] for r in rows if r.get("first") and r["name"] not in first] if first else []
-    wait = [n for n in wait if n not in follow]
-    empty = [r["name"] for r in rows if r.get("power_cut") == "empty"]
     s = lambda xs: "s" if len(xs) == 1 else ""          # noqa: E731
-    more = ["Then %s unlock%s automatically." % (_either(follow, "and"), s(follow))] if follow else []
-    if wait:
-        if empty:
-            more.append("%s start%s empty, in memory." % (_either(empty, "and"), s(empty)))
-        return ("%s wait%s for a person" % (_either(wait, "and") if len(wait) < 4 else "%d machines" % len(wait), s(wait)), " ".join(more))
-    if empty:
-        who = sorted({r.get("refill") or "" for r in rows if r.get("power_cut") == "empty"})
-        return ("%s start%s empty, in memory" % (_either(empty, "and"), s(empty)),
-                "The control node %s applies %s again." % (who[0], "it" if len(empty) == 1 else "them") if who and who[0] and len(who) == 1
-                else "Nothing applies it until a controller does.")
-    needs = sorted({m for r in rows for m in r.get("needs") or []})
-    if needs:
-        return "Every disk unlocks if %s start%s" % (_either(needs, "and"), s(needs)), "The others unlock each other from there."
-    return "Every disk unlocks automatically", ""
+    first = [n for n in next((r["first"] for r in there if r.get("first")), []) if n in [r["name"] for r in there]]
+    follow = [r["name"] for r in there if r.get("first") and r["name"] not in first]
+    tang = [r["name"] for r in there if r.get("power_cut") == "opens" and r["rings"]]
+    sent = [r["name"] for r in there if r.get("power_cut") == "opens" and not r["rings"]]
+    you = [r["name"] for r in there if (r.get("power_cut") == "you" or r["name"] in first or
+                                        (r.get("power_cut") == "waits" and not r.get("first"))) and r["name"] not in follow]
+    said = []
+    if tang:
+        said.append("Tang unlocks %d." % len(tang))
+    if sent:
+        senders = sorted({r.get("refill") or "" for r in there if r["name"] in sent} - {""})
+        said.append("%s unlocks %d." % (senders[0] if len(senders) == 1 else "The control node", len(sent)))
+    if you:
+        said.append("%s wait%s for you." % (_either(you, "and") if len(you) < 3 else "%d machines" % len(you), s(you)))
+    if not said:
+        said.append("Nothing to unlock.")
+    return " ".join(said), ("Then %s unlock%s by Tang." % (_either(follow, "and"), s(follow)) if follow else "")
 
 
 def summary(rows):
-    """(state, sentence): what a restart of every machine at once does (a power cut), for the whole network. Green only
-    when everything comes back by itself: `bad` when a machine that should unlock by itself cannot, `warn` when one waits
-    for a person by its settings or starts empty in memory (the owner, 12 Dec 2026), `new` when none is installed yet."""
-    def names(xs):
-        return _either(xs, "and"), "s" if len(xs) == 1 else ""
+    """(state, sentence): what a restart of every machine at once does, for the whole network. `bad` only when a machine that
+    should unlock by itself cannot; a machine that waits for a person by its settings is his choice and no warning (the owner,
+    19 Dec 2026: "why is it orange?"); `new` when none is installed yet."""
     if rows and all(r.get("new") for r in rows):
         return "new", "No machine is installed yet."
-    rows = [r for r in rows if not r.get("new")]
-    first = next((r["first"] for r in rows if r.get("first")), [])
-    follow = [r["name"] for r in rows if r.get("first") and r["name"] not in first]
-    if not follow:              # (nobody comes up after them: each is said as it is)
-        first = []
-    stuck = [r["name"] for r in rows if r.get("power_cut") == "waits" and r["name"] not in first + follow]
-    you = [r["name"] for r in rows if r.get("power_cut") == "you" and r["name"] not in first + follow]
-    empty = [r for r in rows if r.get("power_cut") == "empty"]
-    said = []
-    if first:
-        said.append("%s wait%s for %s%s" % ((names(first) if len(first) < 4 else ("%d machines" % len(first), ""))
-                                              + ("its LUKS password" if len(first) == 1 else "their LUKS passwords",
-            ("; then %s unlock%s automatically" % names(follow) if len(follow) < 4 else "; then %d others unlock automatically" % len(follow))
-            if follow else "")))
-    if stuck:
-        said.append("%s wait%s: no unlocking machine up" % names(stuck))
-    if you:
-        said.append("%s wait%s for a manual unlock (Unlock disk or LUKS password)" % names(you) if len(you) < 4
-                    else "%d machines wait for a manual unlock" % len(you))      # (which ones: each row says it)
-    if empty:
-        who = sorted({r.get("refill") or "" for r in empty})
-        said.append("%s run%s in memory and start%s empty: %s" % (
-            names([r["name"] for r in empty]) + ("s" if len(empty) == 1 else "",
-            "the control node %s applies %s role again" % (who[0], "its" if len(empty) == 1 else "their")
-            if who and who[0] and len(who) == 1 else "nothing applies %s role again until a controller does" % ("its" if len(empty) == 1 else "their"))))
-    if said:
-        return ("bad" if stuck else "warn"), "After a restart, " + "; ".join(said) + "."
-    first = sorted({m for r in rows for m in r.get("needs") or []})
-    if first:
-        return "ok", ("After a restart everything comes back unlocked by itself, as long as %s start%s: %s need%s no "
-                      "unlocking, and the others unlock each other from there." % (
-                          _either(first, "and"), "s" if len(first) == 1 else "", "it" if len(first) == 1 else "they",
-                          "s" if len(first) == 1 else ""))
-    return "ok", "After a restart everything comes back unlocked by itself."
+    words, then = restart_words(rows)
+    stuck = [r for r in rows if r.get("power_cut") == "waits" and not r.get("first")]
+    return ("bad" if stuck else "ok"), "After a restart: " + words + (" " + then if then else "")
 
 
 def say_picture(rows, out=print):
-    """The rows in words: one line per machine, and what a restart does."""
+    """The rows in words: one line per machine with its chip, and what a restart does."""
     width = max([len(r["name"]) for r in rows] + [6])
     for r in rows:
-        out("%-*s  %s" % (width, r["name"], " · ".join(x for x in (r["line"], r.get("more")) if x)))
+        out("%-*s  %s%s" % (width, r["name"], r["line"], "  [%s]" % r["chip"] if r.get("chip") else ""))
+    paused = any(r.get("paused") for r in rows)
     out("")
+    if paused:
+        out("Automatic unlock is paused: machines unlock after planned restarts only.")
     out(summary(rows)[1])
 
 

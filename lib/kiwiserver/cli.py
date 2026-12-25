@@ -8069,6 +8069,8 @@ def cmd_status(args):
     def ask(h):
         return wipe.shown(asked(h), wipe.record(remembered, h.name))
 
+    asking = tang_asking(getattr(args, "reports", None)) if not args.ssh else set()
+
     def asked(h):
         got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
         # its agent's report of the last minutes is enough; without one a login, but only where it
@@ -8084,6 +8086,8 @@ def cmd_status(args):
             human, data = facts.split(said)
         except KiwiError as e:
             place = unlock.waiting_place(h)     # (first: a machine that is off on demand and was switched on waits too)
+            if place is None and h.name in asking:  # its boot system asks its Tang servers in vain: it waits, whatever else is true
+                place = ("its Tang servers", 0, None)
             # (it may dial its masters from an address they do not know, and then it is neither asleep nor off)
             here = place is not None or ((asleepmod.now_asleep(h) or h.cfg.get("on_demand"))
                                          and h.name in relaymod.participants(fleet) and any(dials_from(h)))
@@ -8101,7 +8105,9 @@ def cmd_status(args):
             # (one that waits through a master too: its key may be used elsewhere at the same time)
             new, let = dials_from(h) if (place[2] if at else not stranger) and h.name in relaymod.participants(fleet) else ([], [])
             shown = e                   # a problem is read in the apps: their buttons; the terminal's lines: commands
-            if at:
+            if at == "its Tang servers":
+                e = shown = "waiting for unlock: its boot system asks its Tang servers, which may not answer for it now: Unlock disk"
+            elif at:
                 e = "waiting for unlock: its disk is locked, the machine waits at %s: %s" % (at, unlock.locked_advice(h, args.fleet))
                 shown = "waiting for unlock at %s: %s" % (at, unlock.locked_advice(h, args.fleet, app=True))
             elif stranger:
@@ -12361,6 +12367,20 @@ def cmd_unlock(args):
 FIRST_MINUTE = "its Tang servers get a minute first"
 
 
+def tang_asking(folder):
+    """The machines whose boot system asked a Tang server in vain in the last minutes, as the fresh reports of the Tang servers'
+    machines say (facts' tang_asks): they wait for unlock now, also where their boot system has no SSH to look at."""
+    out = set()
+    if not folder or not os.path.isdir(folder):
+        return out
+    for f in os.listdir(folder):
+        if f.endswith(".txt"):
+            got = agentmod.fresh_report_at(folder, f[:-4])
+            if got and "tang_asks=" in got[0]:
+                out |= set(facts.parse(got[0]).get("tang_asks") or [])
+    return out
+
+
 def fallback_refused(h, state, now):
     """Why the control node does not send this waiting machine its LUKS password over Boot SSH by itself (docs/design/unlock.md,
     "Automatic without Tang"), or "" when it does: its At boot lets it unlock now (or a person's Unlock disk, or a planned
@@ -14071,8 +14091,8 @@ def build_parser():
     s.add_argument("more", nargs="*", metavar="machine", help="more machines: unlocked in the order they need each other")
     s.add_argument("--all", action="store_true", help="Unlock all: every machine that waits at boot now")
     s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"),
-                   help="At boot for these machines and PCs, or the network's without one: unlocked without a person after every "
-                        "restart, after planned restarts only, or never (Unlock disk)")
+                   help="At boot of these machines and PCs, or the network's: unlocked without a person after every restart, after "
+                        "planned ones, or never")
     s.add_argument("--pause", choices=("on", "off"),
                    help="Pause automatic unlock, the whole network's: Automatic acts as Planned restarts while it is on")
     s.add_argument("--minutes", type=int, metavar="N", help="how long its Tang servers answer for it (default: unlock.minutes, 5)")

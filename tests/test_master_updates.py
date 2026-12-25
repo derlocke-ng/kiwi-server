@@ -360,26 +360,26 @@ class TestNetworksThatExist(Base):
         with open(f.path, encoding="utf-8") as fh:
             raw = yaml.safe_load(fh)
         raw["hosts"]["sorbet"]["unlock"]["threshold"] = 2
-        raw["hosts"]["papaya"]["unlock"] = {"rings": ["home2"], "switch": "house", "ssh": True}
         write(f.path, yaml.safe_dump(raw))
         f = config.Fleet.load(f.path)
         blocks, words = rings.without(f, f.hosts["quince"], {"home": (f.hosts["papaya"], 7500), "house": (f.hosts["quince"], 7502)})
-        self.assertEqual(blocks, {})
-        self.assertEqual((len(words), "needs 2 Tang servers" in words[1], "its dedicated Tang server runs on quince" in words[0]), (2, True, True))
+        self.assertEqual(blocks, {"papaya": {"ssh": True}})
+        self.assertEqual((len(words), "needs 2 Tang servers" in words[1]), (2, True))
 
     def test_one_password_after_a_power_cut(self):
         """Two machines on site unlock each other and the master: NBDE said "no machine that could unlock them is up", in red, for
         what every network with two machines on site has."""
         from kiwiserver import recovery
         first = "papaya waits for its LUKS password"
-        for more, rest in (((("quince", {}),), "then quince and sorbet unlock automatically"), ((), "then sorbet unlocks automatically")):
+        for more, rest, now in (((("quince", {}),), "then quince and sorbet unlock automatically", "Then quince and sorbet unlock by Tang."),
+                                ((), "then sorbet unlocks automatically", "Then sorbet unlocks by Tang.")):
             f, got = self.network(*more)
             rings.write_plan(f, got)
             path = f.path
             f, roles = config.Fleet.load(path), rolesmod.discover()
             rows = unlock.picture(f, roles, cli.modset(f))
             state, said = unlock.summary(rows)
-            self.assertEqual((state, said), ("warn", "After a restart, %s; %s." % (first, rest)))
+            self.assertEqual((state, said), ("ok", "After a restart: papaya waits for you. " + now))       # (his choice: no warning)
             self.assertEqual([r["name"] for r in rows if r["attention"]], [])
             hosts = recovery._resolved(f, roles, cli.modset(f))
             check = recovery.power_cut_checks(f, hosts, path)[0]
@@ -388,11 +388,11 @@ class TestNetworksThatExist(Base):
 
     def test_its_row(self):
         m = lambda name, **kw: dict({"name": name, "way": "by a person", "line": "Unlocked by you", "rings": []}, **kw)      # noqa: E731
-        head = lambda *ms: [r for r in ui.nbde(list(ms), None)["parts"][0]["rows"] if r["title"] == "Network unlock (NBDE)"]   # noqa: E731
+        head = lambda *ms: [r for r in ui.nbde(list(ms), None)["parts"][0]["rows"] if r["title"] == "Tang"]   # noqa: E731
         got = head(m("sorbet", could=["papaya", "quince"]), m("papaya", could=["quince"]))
-        self.assertEqual(got[0]["sub"], "sorbet and papaya wait for a LUKS password at boot. papaya and quince can unlock them.")
+        self.assertEqual(got[0]["sub"], "papaya and quince can unlock sorbet and papaya")
         self.assertEqual(got[0]["buttons"][0]["do"], "run:nbde-tang:")
-        self.assertEqual(head(m("sorbet", could=["papaya"]))[0]["sub"], "sorbet waits for a LUKS password at boot. papaya can unlock it.")
+        self.assertEqual(head(m("sorbet", could=["papaya"]))[0]["sub"], "papaya can unlock sorbet")
         self.assertEqual(head(m("sorbet")), [])
 
 

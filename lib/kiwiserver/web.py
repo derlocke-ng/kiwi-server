@@ -2414,19 +2414,12 @@ TEMPLATES["unlock.html"] = """{% extends "base.html" %}{% set bar = {"title": "D
 {#- each machine a row, as Kiwi Server's: what unlocks it, its switch on the right, its Clevis binding as a fold under it -#}
 {% if machines %}<div class="list">{% for m in machines %}<div class="row"><span class="rt"><strong>{{ m.name }}</strong>
 {% if m.attention %} <span class="badge warn">Waiting for unlock</span>{% endif %}<small>{{ m.line or m.way }}</small></span>
-{% if m.switch %}<span class="ra">{% if not m.switch_on %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action"
-value="ring-window"><input type="hidden" name="module" value="{{ m.switch }}"><button title="Its Tang server runs for the unlock window: reboot the machine
-right after, and if it waits at boot it unlocks within seconds">Unlock window: {{ m.window }} min</button></form>{% endif %}
-<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="{{ 'ring-off' if m.switch_on else 'ring-on' }}">
-<input type="hidden" name="module" value="{{ m.switch }}"><button>{{ "Network unlock off" if m.switch_on else "Network unlock on" }}</button></form></span>
-{% elif m.rings %}<span class="ra"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action"
-value="{{ 'nbde-off' if m.auto else 'nbde-on' }}"><input type="hidden" name="host" value="{{ m.name }}"><button>{{ "Network unlock off" if m.auto
-else "Network unlock on" }}</button></form></span>{% endif %}
+{% if m.chip %}<span class="ra"><span class="badge">{{ m.chip }}</span> <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden"
+name="action" value="unlock"><input type="hidden" name="host" value="{{ m.name }}"><button>Unlock disk</button></form></span>{% endif %}
 {% if m.rings %}<details class="full small muted"><summary>Bound to (Clevis binding)</summary><ul>{% for r in m.rings %}<li>{{ r.ring }} on {{ r.server or "nobody" }}{% if r.path != "the LAN" %}:
-{{ r.path }}{% endif %}</li>{% endfor %}{% if m.switch %}<li>its dedicated Tang server {{ m.switch }} on {{ m.switch_server }}: {{ "running" if m.switch_on else "stopped" }}</li>{% endif %}</ul>
+{{ r.path }}{% endif %}</li>{% endfor %}</ul>
 </details>{% endif %}</div>{% endfor %}</div>{% endif %}
-<p class="muted small">Network unlock off does not protect a machine that is off or stolen (a Tang server answers anyone who
-reaches it): rotating its Tang keys does (Controllers, <a href="/controllers#lost">Lost controller</a>). A machine's Tang servers are in its Settings (Disk unlock).</p>
+<p class="muted small">Machine stolen? Rotate the Tang keys (Controllers, <a href="/controllers#lost">Rotate keys</a>). A machine's Tang servers and At boot are in its Settings (Disk unlock).</p>
 {% endblock %}"""
 
 
@@ -9011,31 +9004,45 @@ def make_app(control: Control):
             return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
-    @app.post("/unlock/control")
-    def unlock_by_control(request: Request, on: str = Form(""), csrf: str = Form("")):
-        """The control node sends waiting machines their LUKS password, or does not (recovery.unlock, Control node unlock): its switch on Disk unlock."""
+    @app.post("/unlock/pause")
+    def unlock_pause(request: Request, on: str = Form(""), csrf: str = Form("")):
+        """Pause automatic unlock, the whole network's switch (docs/design/unlock.md): a job of the control node."""
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            control.save_settings(None, {("recovery", "unlock"): bool(on)}, user=u)
+            control.start("unlock-pause", [], user=u, at="on" if on else "off")
         except KiwiError as e:
             return went(request, "/unlock", error=e)
-        return went(request, "/unlock", "The control node %s to waiting machines now." % (
-            "sends the LUKS password" if on else "sends no LUKS password"))
+        return went(request, "/unlock", "Automatic unlock is paused." if on else "Automatic unlock is on again.")
 
-    @app.post("/unlock/{name}/opens")
-    def unlock_opens(request: Request, name: str, opens: str = Form(""), csrf: str = Form("")):
-        """Auto-unlock on or off for one machine (unlock.opens): into the fleet file, then an apply binds
-        or unbinds its rings."""
+    @app.post("/unlock/at-boot")
+    def unlock_at_boot(request: Request, at: str = Form(""), name: str = Form(""), csrf: str = Form("")):
+        """At boot of one machine or PC, or the network's (no name): Automatic, Planned restarts or On demand. Nothing on a disk
+        changes: its Tang servers are told at once."""
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            if opens not in ("by-itself", "by-a-person"):
-                raise KiwiError("At boot: Automatic or Manual?")
-            control.save_settings(name, {("unlock", "opens"): opens}, user=u)
-            jid = control.start("apply", [name], user=u)
+            if at not in ("automatic", "planned", "on-demand"):
+                raise KiwiError("At boot: Automatic, Planned restarts or On demand?")
+            control.start("at-boot", [name] if name else [], user=u, at=at)
+        except KiwiError as e:
+            return went(request, "/unlock", error=e)
+        from . import unlock as unlockmod
+        return went(request, "/unlock", "%s: %s." % (name or "Every machine", next(lab for v, lab, _l in unlockmod.AT_BOOT if v == at)))
+
+    @app.post("/unlock/all")
+    def unlock_all(request: Request, hosts: str = Form(""), csrf: str = Form("")):
+        """Unlock all: these waiting machines, in the order they need each other (cli.unlock_order)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            names = [n for n in hosts.split(",") if n]
+            if not names:
+                raise KiwiError("which machines?")
+            jid = control.start("unlock", names, user=u)
         except KiwiError as e:
             return went(request, "/unlock", error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -9425,8 +9432,9 @@ def make_app(control: Control):
                 "switch": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0]}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
                                                          "at": rest.split(":")[0]}},
-                "control-unlock": dict({"post": "/unlock/control", "fields": {"on": "1" if rest == "on" else ""}},
-                                       **({"confirm": tang_off_ask("control node")} if rest == "off" else {})),
+                "unlock-pause": {"post": "/unlock/pause", "fields": {"on": "1" if rest == "on" else ""}},
+                "at-boot": {"post": "/unlock/at-boot", "fields": {"at": rest.split(":")[0], "name": host if ":" in rest else ""}},
+                "unlock-all": {"post": "/unlock/all", "fields": {"hosts": rest}},
                 "ring": dict({"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
                              # (asked by the act too: Kiwi's switch knows no question of its own)
                              **({"confirm": tang_off_ask(host)} if rest.startswith("off:") else {})),

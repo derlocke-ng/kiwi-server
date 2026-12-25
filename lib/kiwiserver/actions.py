@@ -229,7 +229,7 @@ ACTIONS = {
     },
     "power": {
         "off": ("", "power it off (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
-        "restart": ("", "reboot it, or several in turn (without --yes: only say what that means)", "--yes --dry-run --self-unlock --ssh --porcelain"),
+        "restart": ("", "reboot it, or several in turn (without --yes: only say what that means)", "--yes --dry-run --self-unlock --no-unlock --ssh --porcelain"),
     },
     "ring": {
         "off": ("", "the Tang server answers nobody: its machines wait for Unlock disk", ""),

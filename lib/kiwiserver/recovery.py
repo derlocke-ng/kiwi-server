@@ -615,6 +615,8 @@ def start_alone(fleet, hosts, servers, off=(), on=()):
                 who |= {control.name}
                 any_of = set(opens_control)     # and one machine whose ring opens the control node
             givers.append((who, any_of))
+        if unlockmod.control_sends(h, control):     # Tang silent: the control node sends its LUKS password
+            givers.append(({control.name}, set(opens_control)))
         needs[h.name] = (int(cfg.get("threshold") or 1), givers)
     up = {h.name for h in fleet.hosts.values() if h.name not in needs and h.name not in off}
     grew = True

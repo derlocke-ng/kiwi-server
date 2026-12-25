@@ -707,3 +707,28 @@ class TestTheMachinesOwnWindow(unittest.TestCase):
             c._tang_planned_over("quince", "boot-2")                                # back from its restart: closed at once
             c._tang_planned_over("quince", "boot-3")
             self.assertEqual(c.started, [("unlock", "quince", "planned"), ("unlock", "quince", "over")])
+
+
+class TestUnlockFromAController(unittest.TestCase):
+    """The outside review of 25 Dec 2026 (6.3): `kiwi-server unlock NETWORK MACHINE` on a controller unlocked from there, and
+    the control node's audit log never heard of it."""
+
+    def test_through_the_control_node_where_it_answers(self):
+        import argparse
+        from kiwiserver import cli, controlsync, machineagent
+        fleet = types.SimpleNamespace(dir="/x", path="/x/fleet.yaml", hosts={})
+        args = argparse.Namespace(manual=False, address=None, port=None, ring=None, minutes=None, planned=False, no_tunnel=False)
+        ran = []
+        with mock.patch.object(cli, "to_control_node", lambda d: True), \
+                mock.patch.object(machineagent, "control_host", lambda f: types.SimpleNamespace(name="papaya")), \
+                mock.patch.object(controlsync, "run_api", lambda d, f, action, hosts, **k: ran.append((action, hosts, k)) or True):
+            self.assertTrue(cli.unlock_by_control(fleet, ["quince"], args))
+            self.assertEqual(ran, [("unlock", ["quince"], {"bare": True})])
+            self.assertFalse(cli.unlock_by_control(fleet, ["papaya"], args))       # the control node itself: from here
+            self.assertFalse(cli.unlock_by_control(fleet, ["quince"], argparse.Namespace(**dict(vars(args), minutes=9))))
+        with mock.patch.object(cli, "to_control_node", lambda d: True), \
+                mock.patch.object(machineagent, "control_host", lambda f: None), \
+                mock.patch.object(controlsync, "run_api", mock.Mock(side_effect=KiwiError("unreachable"))):
+            self.assertFalse(cli.unlock_by_control(fleet, ["quince"], args))       # it does not answer: from here
+        with mock.patch.object(cli, "to_control_node", lambda d: False):
+            self.assertFalse(cli.unlock_by_control(fleet, ["quince"], args))

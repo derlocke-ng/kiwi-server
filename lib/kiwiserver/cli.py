@@ -12440,6 +12440,8 @@ def cmd_unlock(args):
         h = fleet.select(names[:1])[0]
         unlock.type_key(h, address=args.address, port=args.port, timeout=args.timeout, tunnels=tunnels)
         return
+    if unlock_by_control(fleet, names, args):
+        return
     unlock_disks(fleet, servers, names, planned=getattr(args, "planned", False), minutes=getattr(args, "minutes", None),
                  ring=args.ring, address=args.address, port=args.port, timeout=args.timeout, tunnels=tunnels)
 
@@ -12512,6 +12514,28 @@ def planned_open(fleet, roles, ms, h):
         return True
     except KiwiError:
         return False
+
+
+def unlock_by_control(fleet, names, args):
+    """Unlock disk from a controller as a job on the control node, as the page's button: its audit log names who (the outside
+    review of 25 Dec 2026, 6.3). True when it ran there. Not for the control node itself, for a way of one's own (an address,
+    a port, one Tang server, minutes, without tunnels, the LUKS password by hand), and not while the control node does not
+    answer: then from here, and said."""
+    from . import controlsync
+    if any(getattr(args, k, None) for k in ("manual", "address", "port", "ring", "minutes", "planned", "no_tunnel")) \
+            or not to_control_node(fleet.dir):
+        return False
+    control = agentmod.control_host(fleet)
+    if control is not None and control.name in names:
+        return False
+    try:
+        if controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "unlock", names, bare=True):
+            return True
+    except (KiwiError, OSError) as e:
+        util.warn("the control node does not answer (%s): unlocked from here, without an entry in its audit log"
+                  % str(e).splitlines()[-1][:120])
+        return False
+    raise SystemExit(1)                 # (it ran there and did not unlock: its log said why)
 
 
 def planned_over(fleet, roles, ms, h):

@@ -92,6 +92,27 @@ class FirstUse(unittest.TestCase):
         self.assertNotIn("keeps two copies", said)       # one copy, in the same place: never called well
         self.assertIn("lychee and papaya keep every copy in the same place", said)
 
+    def test_a_ticked_backup_server_takes_the_backups(self):
+        """A machine with Backup server ticked is where the backups go, not the first machine that keeps no files (the
+        lab of backlog 510: the gateway got the backup server, and the ticked backup node only sent its own backups)."""
+        a = answers(("papaya", "gateway"), ("lychee", "cloud"), ("pomelo", "minimal"), backup="machine")
+        a["nodes"][2]["apps"] = ["reverse-proxy", "backup-server"]
+        hosts = self.network(a)["hosts"]
+        for name in ("papaya", "lychee"):
+            self.assertEqual(hosts[name]["node"]["backup"]["servers"], ["https://backup.pomelo.home"], name)
+        self.assertNotIn("backup-server", hosts["papaya"]["node"]["modules"])
+        # its own go to the machine with the files, which takes them
+        self.assertEqual(hosts["pomelo"]["node"]["backup"]["servers"], ["https://backup.lychee.home"])
+        self.assertIn("backup-server", hosts["lychee"]["node"]["modules"])
+        self.valid()
+        a = answers(("papaya", "gateway"), ("lychee", "cloud"), ("pomelo", "minimal"), **OUTSIDE)
+        a["nodes"][2]["apps"] = ["reverse-proxy", "backup-server"]
+        hosts = self.network(a)["hosts"]
+        self.assertEqual(hosts["pomelo"]["node"]["backup-server"]["offsite_url"], OUTSIDE["backup_url"])
+        for name in ("papaya", "lychee", "pomelo"):
+            self.assertEqual(hosts[name]["node"]["backup"]["servers"], ["https://backup.pomelo.home"], name)
+            self.assertEqual(name == "pomelo", "backup-server" in hosts[name]["node"]["modules"], name)
+
     def test_two_machines_with_an_outside_provider(self):
         data = self.network(answers(("papaya", "gateway"), ("lychee", "cloud"), **OUTSIDE))
         self.assertIn("offsite_url", data["hosts"]["papaya"]["node"]["backup-server"])

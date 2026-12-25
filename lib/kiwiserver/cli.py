@@ -6753,7 +6753,8 @@ def control_charge(args, fleet_dir):
         accounts = os.path.join(fleet_dir, "secrets", "accounts")
         for part in ("control", "control-page"):        # its page's clients at the network's accounts: the name is the same
             src, dst = (os.path.join(accounts, "%s-%s.json" % (n, part)) for n in (old.name if old else "", me.name))
-            if os.path.isfile(src) and not os.path.exists(dst):
+            # (one there from an earlier turn is old: the client may have a new secret since)
+            if os.path.isfile(src) and not (os.path.isfile(dst) and util.read_text(dst) == util.read_text(src)):
                 util.write_text(dst, util.read_text(src), 0o600)
         partmove.write_fleet(fleet, data)
         return {"changed": True, "before": old.name if old else ""}

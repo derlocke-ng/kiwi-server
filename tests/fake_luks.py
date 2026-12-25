@@ -241,6 +241,9 @@ def main():
             cut, s["cut"] = s.get("cut") == "fs", ""
             d.update(fs=tool.split(".", 1)[1], fs_uuid=(opt(args, "-m") or opt(args, "-U") or "").replace("uuid=", ""), broken=cut, files=False)
             rc = int(cut)                   # (the power goes: a filesystem that does not mount)
+    elif tool == "findmnt" and "--target" in args:          # what the system is on (atrest.OWN_DISKS; lsblk's part: OnTheMachine.system)
+        print("xfs" if "FSTYPE" in args else "/dev/mapper/root")
+        rc = 0
     elif tool == "findmnt":
         at = args[-1]
         rc = 0 if any(d.get("mounted") == at for d in s["disks"].values()) else 1

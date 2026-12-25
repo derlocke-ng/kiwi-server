@@ -7823,9 +7823,9 @@ class TestMounts(Base):
         """Another network's key, or one of a seed that was made anew: while the disk is open nobody would notice, and at the next
         start it stays closed. Against stand-ins of the disk tools; tests/drills/disk-key-vm.sh has a real disk and real power cuts."""
         t = os.path.join(self.tmp, "key")
-        for d in ("etc/kiwi-server/disks", "bin", "mnt"):
+        for d in ("etc/kiwi-server/disks", "bin", "mnt", "pieces/kiwi/disks"):
             os.makedirs(os.path.join(t, d))
-        stubs = {"findfs": "echo /dev/fake-a\n", "findmnt": "exit 0\n", "systemctl": "exit 0\n",
+        stubs = {"findfs": "echo /dev/fake-a\n", "findmnt": "exit 0\n", "mount": "exit 0\n", "umount": "exit 0\n", "chattr": "exit 0\n", "systemctl": "exit 0\n",
                  "blkid": 'case " $* " in *" -s TYPE "*) cat %(t)s/type 2>/dev/null ;; *) echo 1234-abcd ;; esac\n',
                  # what opens it is in the file `opens`: a key a line
                  "cryptsetup": 'echo "$*" >> %(t)s/said\nwhile (( $# )); do [[ $1 != --key-file ]] || k=$2; shift; done\ngrep -qxf "$k" %(t)s/opens\n'}
@@ -7836,30 +7836,29 @@ class TestMounts(Base):
         key = os.path.join(t, "etc/kiwi-server/disks/kiwi-data%s.key" % os.path.realpath(at).replace("/", "-"))
 
         def turn(new, there, opens, fs="crypto_LUKS", also=""):
-            """(ended well, the key after it, was the disk asked whether a key opens it, was the way out said)"""
-            for p, text in ((key, there), (os.path.join(t, "opens"), opens), (os.path.join(t, "type"), fs), (os.path.join(t, "said"), "")):
+            """(ended well, the key after it, was the disk asked whether a key opens it)"""
+            for p, text in ((key, there), (os.path.join(t, "opens"), opens), (os.path.join(t, "type"), fs), (os.path.join(t, "said"), ""),
+                            (os.path.join(t, "pieces/kiwi/disks/kiwi-data%s.key" % at.replace("/", "-")), new)):
                 if os.path.exists(p):
                     os.remove(p)
                 if text is not None:
                     write(p, text)
             rows = [("LABEL=a", at, None, True)]
-            script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\nks_warn() { echo \"warning: $*\"; }\n" + also
-                      + "\n".join(rolesmod.mount_lines(rows, {at: util.b64(new)})) + "\nks_mounts\n")
+            script = ("ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { :; }\n" + also + "\n".join(rolesmod.mount_lines(rows, {at: "file"})) + "\nks_mounts\n")
             r = subprocess.run(["bash", "-c", script], env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"],
+                                                                 KS_BUNDLE_DIR=os.path.join(t, "pieces"), KS_SBIN=t, KS_SYSTEMD_DIR=t, KS_PLACE_DIR=os.path.join(t, "place"),
                                                                  KS_ETC=os.path.join(t, "etc")), capture_output=True, text=True)
-            self.assertEqual(os.path.exists(key + ".new"), bool(also), r.stdout + r.stderr)
-            return (r.returncode == 0, util.read_text(key) if os.path.exists(key) else None,
-                    "--test-passphrase" in util.read_text(os.path.join(t, "said")), "Restore that file" in r.stdout)
-        self.assertEqual(turn("new", "old", "new"), (True, "new", True, False))
-        self.assertEqual(turn("new", "old", "old\nnew"), (True, "new", True, False))
-        self.assertEqual(turn("new", "old", "old"), (True, "old", True, True))          # the disk opens with it, and is mounted
-        self.assertEqual(turn("new", "old", "typed"), (False, "old", True, True))       # with neither: it ends there, as before
-        self.assertEqual(turn("new", None, "new"), (True, "new", False, False))         # installed anew
-        self.assertEqual(turn("new", "", "new"), (True, "new", False, False))           # nothing in it after a power cut
-        self.assertEqual(turn("old", "old", "old"), (True, "old", False, False))        # every other apply asks nothing
-        self.assertEqual(turn("new", "old", "", fs="xfs"), (True, None, False, False))  # not encrypted: no key
-        for step in ("sync", "mv", "cryptsetup"):                                       # cut off there: the old one, and it opens
-            self.assertEqual(turn("new", "old", "old\nnew", also=step + "() { exit 7; }\n")[:2], (False, "old"), step)
+            return (r.returncode == 0, util.read_text(key) if os.path.exists(key) else None, "--test-passphrase" in util.read_text(os.path.join(t, "said")))
+        self.assertEqual(turn("new", "old", "new"), (True, "new", True))
+        self.assertEqual(turn("new", "old", "old\nnew"), (True, "old", True))   # it opens the disk: the control node changes it (unlock.data_disks)
+        self.assertEqual(turn("new", "old", "old"), (True, "old", True))        # the disk opens with it, and is mounted
+        self.assertEqual(turn("new", "old", "typed"), (False, "old", True))     # with neither: it ends there
+        self.assertEqual(turn("new", None, "new"), (True, "new", False))        # installed anew
+        self.assertEqual(turn("new", "", "new"), (True, "new", False))          # nothing in it after a power cut
+        self.assertEqual(turn("old", "old", "old"), (True, "old", False))       # every other apply asks nothing
+        self.assertEqual(turn("new", "old", "", fs="xfs"), (True, "old", False))        # not encrypted: the key is another disk's
+        for step in ("sync", "mv"):                                             # cut off there: the old one
+            self.assertEqual(turn("new", "old", "new", also=step + "() { exit 7; }\n")[:2], (False, "old"), step)
 
     def test_disks_lists_them_and_says_the_line_for_one_that_is_not_mounted(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare"}}})

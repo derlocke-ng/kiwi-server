@@ -365,7 +365,8 @@ def swap(host, tgt, keep=lambda: None):
             try:
                 renew(host, tgt, keep)
             except KiwiError as e:      # the machine's own set-up goes on; the chosen one goes on waiting
-                util.warn("%s: the LUKS password chosen for it waits: %s" % (host.name, e))
+                util.warn(str(e) if util.named(e, "data-disk-old-password") else    # (its system disk has it)
+                          "%s: the LUKS password chosen for it waits: %s" % (host.name, e))
     if not uses_one_time_key(host):
         return then()
     once = _read(once_file(host))

@@ -1439,8 +1439,9 @@ def data_rows(host):
 
 
 # Before the role, on a machine that keeps key files: the key of each data disk into its file, where there is none yet
-# (the role encrypts an empty disk with it, and opens one with it). Never over a key that is there: that one may be
-# the only thing that opens its disk (a new seed gives a new key: DATA_SCRIPT changes it on the disk first).
+# (the role encrypts an empty disk with it, and opens one with it). Never over another key that is there: that one may be
+# the only thing that opens its disk (a new seed gives a new key: DATA_SCRIPT changes it on the disk first). The network's
+# goes beside it then (NAME.key.net), and the role takes it when it opens the disk and the one there does not.
 # stdin: "PLACE KEY" a line, the key in base64. The file lies on the system disk, which is encrypted (atrest.check).
 PUT_KEYS_SCRIPT = r"""
 set -eu
@@ -1449,11 +1450,12 @@ mkdir -p /etc/kiwi-server/disks && chmod 0700 /etc/kiwi-server/disks       # (it
 while read -r at key; do
     [ -n "$at" ] || continue
     name=kiwi-data$(realpath -m "$at" | tr / -); kf=/etc/kiwi-server/disks/$name.key
-    [ -s "$kf" ] && continue
     # (a disk that came with a filesystem of its own is not in LUKS: the role's table says so, and it needs no key)
     [ "$(awk -v n="$name" '$1 == n {print $4; exit}' %s 2>/dev/null)" = plain ] && continue
-    printf '%%s' "$key" | base64 -d > "$kf.new" && sync "$kf.new" && mv "$kf.new" "$kf"
-    echo "key $at"
+    printf '%%s' "$key" | base64 -d > "$kf.new" && sync "$kf.new"
+    if [ ! -s "$kf" ]; then mv "$kf.new" "$kf"; echo "key $at"
+    elif [ "$(sha256sum < "$kf")" = "$(sha256sum < "$kf.new")" ]; then rm -f "$kf.new" "$kf.net"
+    else mv "$kf.new" "$kf.net"; fi
 done
 """ % luks.DATA_TABLE
 
@@ -1481,7 +1483,7 @@ def put_data_keys(host, tgt):
 #      file: the key file opens it (a new key from a new seed is added, the file changed, the old key's slot removed),
 #      and no Tang binding stays on it.
 # stdout, a line per disk: "data PLACE STATE…": bound | file (its way is in place), waits WHY (it opens as before),
-# absent (the role has not set it up yet), missing (not plugged in), locked (nothing here opens it), failed WHAT.
+# plain (not in LUKS), absent (the role has not set it up yet), missing (not plugged in), locked (nothing here opens it), failed WHAT.
 DATA_SCRIPT = luks._PRELUDE + r"""
 table=%s
 IFS= read -r pw; IFS= read -r nold
@@ -1494,7 +1496,7 @@ while read -r at way key <&3; do
     rm -f "$d/kf" "$d/kf.old" "$d/cl" "$d/err"
     at=$(realpath -m "$at"); name=kiwi-data$(printf %%s "$at" | tr / -)
     uuid=$(awk -v n="$name" '$1 == n {print $2; exit}' "$table" 2>/dev/null)
-    case $uuid in ''|-) echo "data $at absent"; continue ;; esac
+    case $uuid in '') echo "data $at absent"; continue ;; -) echo "data $at plain"; continue ;; esac
     dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null) || dev=
     [ -b "$dev" ] || { echo "data $at missing"; continue; }
     kf=/etc/kiwi-server/disks/$name.key
@@ -1594,7 +1596,7 @@ true
 """ % (luks.DATA_TABLE, luks.DATA_OPENER, luks.DATA_OPENER)
 
 
-DATA_FINE = ("bound", "file", "password", "absent")      # DATA_SCRIPT's last word of a disk that needs nothing more
+DATA_FINE = ("bound", "file", "password", "plain", "absent")     # DATA_SCRIPT's last word of a disk that needs nothing more
 
 
 def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False):
@@ -1640,8 +1642,10 @@ def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False):
                 "locked": "opens with nothing on record here (not its LUKS password, its key file or its Tang servers)",
                 "missing": "is not there: its key slots stay as they are until it is"}.get(words, words.replace(
                     "waits ", "opens as before for now: ", 1).replace("failed ", "was not changed: ", 1))))
-    if before and all(w in DATA_FINE for w in out.values()):
-        luks.forget_earlier(host)       # no disk of it has an earlier LUKS password any more
+    # no disk of it has an earlier LUKS password any more. (One the role has not set up yet may be the data disk of the
+    # installation before, with the password that one had)
+    if before and all(w in DATA_FINE and w != "absent" for w in out.values()):
+        luks.forget_earlier(host)
     return out
 
 

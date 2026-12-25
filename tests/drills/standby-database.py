@@ -9,7 +9,7 @@ The two scripts are the real ones, and so is the pause (podman pause). Each repl
 checked: everything committed before the pause is in it, the sums of pgbench agree, pg_amcheck and the checksums find nothing.
 
     python3 tests/drills/standby-database.py IMAGE [CASE ...] [--scale N] [--rate 400mbit] [--tps N] [--disk xfs|btrfs] [--copies 2]
-        cases: first, again, idle, cutlive, cutpause, cutlink, cutguard, killed, left, stopped, slow, plain
+        cases: first, again, idle, cutlive, cutpause, cutlink, cutguard, killed, cutsender, stopped, slow, plain
 
 IMAGE: as for standby-dead.py, with postgresql in --include as well. --scale: 15 MB each (330: 5 GB). Checkpoints come every 30 seconds.
 cutlive, cutpause: the standby loses its power while the copy comes, and while the database is paused for it; cutlink: the line between
@@ -17,9 +17,9 @@ them goes during the pause: sshd ends the copy within about a minute; cutguard: 
 ends it after two; killed: the sender is killed. What lies on the standby is the replica from before then, whole. stopped: the
 receiving rsync stands still for a minute; slow: the standby's disk writes 15 MB a second: the copy goes through, however long it takes. `plain` is the counter-proof: a copy
 made without the pause, which must be found broken. One PASS or FAIL line for each check.
---disk: both folders lie on a disk of their own with that file system, a sparse file here (xfsprogs or btrfs-progs): it can clone files, so
-the app is paused for the clone only, and the clone is read. Without it they lie on this VM's disk. left: this machine's power goes while
-the clone is read (the sender, its guard and its link go at once): the clone lies there until the next copy. slow needs this VM's disk.
+--disk: both folders lie on a disk of their own with that file system, a sparse file here (xfsprogs or btrfs-progs). Without it they lie on
+this VM's disk. cutsender: this machine's power goes during the pause (the sender, its guard and its link go at once), and the app starts
+again as after a boot. After each copy: the pieces (extents) the database's files are in. slow needs this VM's disk.
 """
 import argparse
 import os
@@ -47,7 +47,6 @@ if os.geteuid() or subprocess.run(["systemd-detect-virt", "-q", "--vm"]).returnc
 NET, HOST, BRIDGE = "standby-db", "10.89.77.1", "br-stbydb"
 TOP, DISK = "/srv/kiwi-drill", "/srv/kiwi-drill.disk"
 DATA, THERE = "/srv/kiwi-drill/db", "/srv/kiwi-drill/lychee"     # (on lychee the same folder: /srv/kiwi-drill/db)
-CLONE = DATA + ".kiwi-read"
 BIN = "/usr/lib/postgresql/17/bin"
 CONF = "checkpoint_timeout=30s max_wal_size=1GB shared_buffers=128MB log_checkpoints=on listen_addresses= unix_socket_directories=/tmp"
 AUTH, MARK = "/root/.ssh/authorized_keys", "kiwi-standby-database-drill"
@@ -191,11 +190,10 @@ def down():
     asks(False)
     sh("podman", "rm", "-f", "-i", "kn-db", "lychee", "plain", ok=False)
     sh("podman", "network", "rm", "-f", NET, ok=False)
-    for path in (DATA, THERE, CLONE):
+    for path in (DATA, THERE):
         if os.path.isdir(path):
             subprocess.run(["rm", "-rf", "--", path])
-    for path in (ps.DIR + "/gate.conf", ps.GATE_PATH, GATE_RUN + "/may/db", GATE_RUN + "/heard-standby/db", "/run/kiwi-standby-clones-not",
-                 "/run/kiwi-standby-clone" + DATA.replace("/", "_")):
+    for path in (ps.DIR + "/gate.conf", ps.GATE_PATH, GATE_RUN + "/may/db", GATE_RUN + "/heard-standby/db"):
         if os.path.exists(path):
             os.remove(path)
     if os.path.exists(DISK):
@@ -249,17 +247,8 @@ def fetch(ok=True):
     return on("lychee", "rm -f %s/state/db.next; bash %s; echo rc $?; tail -n 2 %s/state/db.err" % (ps.DIR, ps.PULL_PATH, ps.DIR), ok=ok)
 
 
-def cloned(what, load, said):
-    """With --disk: the app stood still for the clone only, and nothing of the clone is left. Without: it was read with the app paused."""
-    longest = max([b - a for a, b in load.pauses.seen] or [0])
-    if A.disk:
-        # (how long is said, not judged: it grows with the pieces below)
-        ms = int((re.findall(r"kiwi-paused (\d+)", said) or ["-1"])[-1])
-        check(0 <= ms and longest <= ms / 1000 + 1, "%s: paused for a clone of it only: %.2f s (the sender says %d ms)" % (what, longest, ms), said)
-    else:
-        check("kiwi-paused" not in said, "%s: read with the app paused, as ext4 cannot clone" % what, said)
-    check(not os.path.exists(CLONE), "%s: no clone is left" % what)
-    # (each clone and what is written after it cut the database's files into more pieces, and a clone takes longer the more there are)
+def pieces(what):
+    """The pieces (extents) the database's files over 1 MB are in: a reflink clone took longer the more there were (docs/design/scale.md)."""
     say("%s: the database's files over 1 MB are in %s pieces" % (what, sh("sh", "-c", "find %s -type f -size +1M -exec filefrag {} + | awk '{n += $(NF-2)} END {print n}'" % DATA)))
 
 
@@ -309,7 +298,7 @@ def case_first():
         said = fetch()
     check("rc 0" in said and stamps(), "first: the first copy, while it is written to: " + load.said(), said)
     check(load.points >= 2 and load.took > 60, "first: it took longer than two checkpoints")
-    cloned("first", load, said)
+    pieces("first")
     if load.pauses.seen:
         off = stamps() - load.pauses.seen[-1][0]
         check(off < 2, "first: the replica says %.0f s more than it has: its time against the moment the database stood still" % off)
@@ -323,7 +312,7 @@ def case_again():
             load.began = time.time()
             said = fetch()
         check("rc 0" in said, "again: a copy a minute later, while it is written to: " + load.said(), said)
-        cloned("again", load, said)
+        pieces("again")
         good("again", load)
 
 
@@ -343,8 +332,7 @@ def case_cutlive():
 
 
 def case_cutpause():
-    # (with a clone the pause ends when the clone is made, whatever happens to the standby)
-    cut("cutpause", "the standby's power goes", paused, by="" if A.disk else SSHD_SAYS)
+    cut("cutpause", "the standby's power goes", paused, by=SSHD_SAYS)
 
 
 def case_cutlink():
@@ -465,39 +453,34 @@ def cut(what, how, wait, link=True, power=True, by="", most=90):
     good(what + ", the next copy", None)
 
 
-def case_left():
-    """This machine's power goes while the clone is read: the sender, its guard and the rsync that reads go at once, and the link.
-    The app is started again, as after the boot. The replica on the standby is the one from before; the clone goes with the next copy."""
+def case_cutsender():
+    """This machine's power goes during the pause: the sender, its guard and the rsync that reads go at once, and the link. The app starts
+    again, as after the boot. The replica on the standby is the one from before, and the next copy comes through."""
     ok = stamps() or (fetch() and stamps())
     with Load() as load:
         time.sleep(30)
         t = threading.Thread(target=lambda: fetch(ok=False), daemon=True)
         t.start()
-        end = time.time() + 900
-        while time.time() < end and not load.pauses.seen:
-            time.sleep(0.05)
-        time.sleep(5)
+        paused(load)
         ends = sh("sh", "-c", "ls /sys/class/net/%s/brif" % BRIDGE).split()
         for x in ends:
             sh("ip", "link", "set", x, "down")
         for x in ("^kiwi-guard ", ps.SEND_PATH, "^rsync --server --sender "):
             sh("pkill", "-9", "-f", x, ok=False)
         # (the boot: /run is empty, and the app runs again)
-        sh("sh", "-c", "rm -f /run/kiwi-standby-read.* /run/kiwi-standby-clone*")
+        sh("sh", "-c", "rm -f /run/kiwi-standby-read.*")
         if sh("podman", "inspect", "-f", "{{.State.Status}}", "kn-db") == "paused":
             sh("podman", "unpause", "kn-db")
         for x in ends:
             sh("ip", "link", "set", x, "up")
         t.join(900)
     sh("tc", "qdisc", "replace", "dev", BRIDGE, "root", "tbf", "rate", A.rate, "burst", "1mb", "latency", "50ms", ok=False)
-    check(os.path.isdir(CLONE) == bool(A.disk), "left: the power went while it read: %s" % ("the clone lies there" if A.disk else "there is no clone"))
-    check(stamps() == ok, "left: what lies on the standby is still the replica from before")
-    good("left", None)
+    check(stamps() == ok, "cutsender: what lies on the standby is still the replica from before")
+    good("cutsender", None)
     with Load() as load:
         said = fetch()
-    check("rc 0" in said and stamps() > ok, "left: the next copy comes through", said)
-    cloned("left, the next copy", load, said)
-    good("left, the next copy", load)
+    check("rc 0" in said and stamps() > ok, "cutsender: the next copy comes through: " + load.said(), said)
+    good("cutsender, the next copy", load)
 
 
 def case_plain():
@@ -513,7 +496,7 @@ def case_plain():
 
 
 ALL = {"first": case_first, "again": case_again, "idle": case_idle, "cutlive": case_cutlive, "cutpause": case_cutpause,
-       "cutlink": case_cutlink, "cutguard": case_cutguard, "killed": case_killed, "left": case_left, "stopped": case_stopped, "slow": case_slow,
+       "cutlink": case_cutlink, "cutguard": case_cutguard, "killed": case_killed, "cutsender": case_cutsender, "stopped": case_stopped, "slow": case_slow,
        "plain": case_plain}
 try:
     make()

@@ -1,7 +1,8 @@
 #!/bin/bash
 # reflink-pieces.sh xfs|btrfs: ONLY in a throwaway VM, as root (xfsprogs or btrfs-progs, python3, filefrag). How long a reflink clone
 # of a 1 GB file takes against the pieces (extents) it is in, and that the pages written while an earlier clone existed are what make
-# it slow: what partstandby.SEND's clone costs a database (docs/design/scale.md). A file system of its own on a loop file, gone at the end
+# it slow: what a clone for the warm standby would cost a database (tried, not taken: docs/design/scale.md). A file system of its own
+# on a loop file, gone at the end
 set -eu
 [ "$(id -u)" = 0 ] && systemd-detect-virt -q --vm || { echo "reflink-pieces: as root in a throwaway VM" >&2; exit 1; }
 fs=$1 top=/srv/kiwi-reflink-pieces img=/srv/kiwi-reflink-pieces.img

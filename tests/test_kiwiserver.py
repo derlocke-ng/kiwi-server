@@ -15748,16 +15748,11 @@ peers=4 3
         self.assertIn("no replica yet of paste", facts.assess(facts.parse(base + "standby=paste -1 \n", local_now=1000))[1][0]["text"])
         self.assertEqual(facts.assess(facts.parse(base + "standby=vault \n", local_now=1000))[0], "ok")     # not read: nothing said
         # a big database: the pause for a replica was long, so the next one comes later, and that is said and no fault
-        state, problems, notes = facts.assess(facts.parse(base + "standby_pause=cloud 26000 1300\nstandby=cloud 1400 \n", local_now=1000))
+        state, problems, notes = facts.assess(facts.parse(base + "standby_pause=cloud 26000\nstandby=cloud 1400 \n", local_now=1000))
         self.assertEqual((state, problems), ("ok", []))
         self.assertIn("its replica of cloud (warm standby) is fetched every 21 minutes: cloud stands still for 26 seconds each time", notes)
-        self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 26000 1300\nstandby=cloud 2300 \n", local_now=1000))[0], "warn")
-        self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 900 45\nstandby=cloud 50 \n", local_now=1000)), ("ok", [], []))
-        # paused for a clone only, and a copy takes minutes all the same
-        self.assertIn("its replica of cloud (warm standby) is fetched every 10 minutes: cloud stands still for less than a second each time",
-                      facts.assess(facts.parse(base + "standby_pause=cloud 300 600\nstandby=cloud 700 \n", local_now=1000))[2])
-        # an hour between two, and a copy that takes twenty minutes: the replica is more than an hour and a half old before the next one is whole
-        self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 1000 3600\nstandby=cloud 4900 \n", local_now=1000))[0], "ok")
+        self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 26000\nstandby=cloud 2300 \n", local_now=1000))[0], "warn")
+        self.assertEqual(facts.assess(facts.parse(base + "standby_pause=cloud 900\nstandby=cloud 50 \n", local_now=1000)), ("ok", [], []))
 
     def test_a_healthy_machine_has_nothing_to_say_but_its_disks(self):
         f = facts.parse("applied=x\nos=Debian\nclock=yes\nuptime=5\nservice=a active\ncontainer=a|running|Up 1 hour|i\n"

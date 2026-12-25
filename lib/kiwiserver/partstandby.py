@@ -208,12 +208,11 @@ SEND = r'''#!/bin/bash
 # forced command of that machine's key: with it the key can read the folders in send.conf with
 # rsync, one at a time, and do nothing else here. A folder marked "frozen" (a database lives in
 # it) is read with its containers paused, unless it is asked for as FOLDER/./ : the first of two reads,
-# while everything runs. Where its disk can clone files (XFS, btrfs) they are paused for the clone only, and that is read:
-# "clones FOLDER/" asks whether it can.
+# while everything runs.
 # Beside that, three words, for the parts that its own machine ($1, from the forced command) keeps ready: "here" (does this
 # machine answer?), "may PART" (it does not run the part, so it may run here) and "no PART WHEN" (it runs the part, since then).
 set -f
-conf=/etc/kiwi-server/standby/send.conf cannot=/run/kiwi-standby-clones-not
+conf=/etc/kiwi-server/standby/send.conf
 cmd=${SSH_ORIGINAL_COMMAND:-}
 if [[ $cmd == here ]]; then exit 0; fi
 if [[ $cmd =~ ^(may|no)\ ([a-z0-9-]+)(\ ([0-9]{1,12}))?$ ]]; then
@@ -226,25 +225,6 @@ if [[ $cmd =~ ^(may|no)\ ([a-z0-9-]+)(\ ([0-9]{1,12}))?$ ]]; then
     # anything the network knows, and every apply was refused as one from an older copy)
     now=$(date +%s); [[ -z $at ]] || (( 10#$at <= now + 300 )) || at=$now
     exec /usr/local/sbin/kiwi-standby close "$part" "said by $1, its warm standby" "$at"
-fi
-# A clone of the folder beside it (FOLDER.kiwi-read) takes no time and no room, whatever its size, where the disk can do it (XFS,
-# btrfs): tried with a file of its own. And there is room for all of it to change while the clone is read. One that a power cut
-# left goes here, at the next copy's question. Held by one read at a time (fd 7, until it ends): the read of a standby that went
-# without a word goes on until sshd ends it, and the next one took its clone away, and it the next one's (the drill, 25 Dec 2026)
-clones() { # FOLDER [WAIT]
-    local f free size
-    exec 7>"/run/kiwi-standby-clone${1//\//_}" && flock -w "${2:-0}" 7 || { exec 7>&-; return 1; }
-    rm -rf "$1.kiwi-read"
-    ! grep -qxF "$1" "$cannot" 2>/dev/null || { exec 7>&-; return 1; }
-    case $(stat -f -c %T "$1" 2>/dev/null) in xfs|btrfs) ;; *) exec 7>&-; return 1 ;; esac        # (others can too: not tried)
-    f=$(find "$1" -type f -size +0 -print -quit 2>/dev/null)
-    if [[ -z $f ]] || ! cp --reflink=always "$f" "$1.kiwi-read" 2>/dev/null; then rm -f "$1.kiwi-read"; exec 7>&-; return 1; fi
-    rm -f "$1.kiwi-read"
-    free=$(df --output=avail -k "$1" 2>/dev/null | tail -n 1 | tr -dc 0-9); size=$(du -sk "$1" 2>/dev/null | cut -f1)
-    (( ${free:-0} > ${size:-0} + 1048576 )) || { exec 7>&-; return 1; }
-}
-if [[ $cmd =~ ^clones\ (/[A-Za-z0-9._/-]+)/$ && $cmd != *..* ]]; then
-    awk -v f="${BASH_REMATCH[1]}" '$1 == f && $2 == "frozen" {here = 1} END {exit !here}' "$conf" && clones "${BASH_REMATCH[1]}"; exit
 fi
 # what rsync asks its other side for when it only reads: its flags, and of the long options none but
 # these two (--remove-source-files, --files-from and the like are refused with the rest)
@@ -265,10 +245,10 @@ done < "$conf"
 # its disk is not mounted: the bare folder there, read, would empty the copy on the other machine
 said=$(PATH=$PATH:/usr/local/bin kiwi-stack mounted "$path" 2>&1)
 if [[ $said == *" is not mounted" ]]; then echo "kiwi-standby: ${said#kiwi-stack: }" >&2; exit 1; fi
-paused='' reads='' still=120 note=/run/kiwi-standby-read.$$ clone=''     # (the note: what is paused for this read; NOTE.pid: the rsync that reads)
+paused='' reads='' still=120 note=/run/kiwi-standby-read.$$      # (the note: what is paused for this read; NOTE.pid: the rsync that reads)
 state() { "$rt" inspect -f '{{.State.Status}}' "$1" 2>/dev/null; }
 # on every way out: the read ends first (what it would still bring is of no one moment), then the app goes on. The note stays
-# when one is not let go: the guard tries on. The clone goes too
+# when one is not let go: the guard tries on
 thaw() {
     local x left=''
     trap '' HUP INT TERM PIPE
@@ -276,12 +256,8 @@ thaw() {
     for x in $paused; do "$rt" unpause "$x" >/dev/null 2>&1 || [[ $(state "$x") != paused ]] || left=1; done
     [[ -n $left ]] || rm -f "$note" "$note.pid"
 }
-trap 'thaw; [[ -z $clone ]] || rm -rf "$clone"' EXIT
+trap thaw EXIT
 trap 'exit 1' HUP INT TERM PIPE
-held() {        # (let go by someone else meanwhile: what was read is of no one moment)
-    local x
-    for x in $paused; do [[ $(state "$x") == paused ]] || { echo "kiwi-standby: $x did not stay paused" >&2; return 1; }; done
-}
 # A standby that is gone without a word (its power, the line) is sshd's to notice (partstandby.ALIVE): the read ends with the
 # connection. rsync's own --timeout ends no sender then: the few bytes it writes to keep the connection count for it, and the app
 # stood still for more than a quarter of an hour (the drill, 25 Dec 2026). Beside it, in a session of its own, the second net: ends
@@ -318,15 +294,11 @@ guard() { # SENDER NOTE RUNTIME STILL LIMIT
         sleep 1
     done
 }
-read -ra cmd <<<"$cmd"
 if [[ $kind == frozen && -n $rt && -z $live && -n $containers ]]; then
     # (at least 2 MB a second, for all of it: the second read brings only what changed since the first one)
     size=$(timeout 60 du -sk "$path" 2>/dev/null | cut -f1); [[ $size =~ ^[0-9]+$ ]] || size=7340032
-    # (another read of it still under way: sshd ends it within about a minute)
-    if clones "${path%/}" 90; then clone=${path%/}.kiwi-read; sync -f "$path"; fi     # (written out first: the clone waits for that)
     : > "$note" || exit 1
-    setsid bash -c "$(declare -f guard); guard \"\$@\"" kiwi-guard $$ "$note" "$rt" "$still" $(( 120 + size / 2048 )) </dev/null >/dev/null 2>&1 7>&- &
-    began=$(date +%s%N)
+    setsid bash -c "$(declare -f guard); guard \"\$@\"" kiwi-guard $$ "$note" "$rt" "$still" $(( 120 + size / 2048 )) </dev/null >/dev/null 2>&1 &
     for x in $containers; do
         paused="$paused $x"; echo "$x" >> "$note"
         if "$rt" pause "$x" >/dev/null 2>&1; then continue; fi
@@ -338,25 +310,8 @@ if [[ $kind == frozen && -n $rt && -z $live && -n $containers ]]; then
         esac
     done
     [[ -n $paused ]] || rm -f "$note"
-    if [[ -n $clone && -n $paused ]]; then
-        # paused for the clone only, and the clone is read. One that could not be made after all (the trial went well), or took more than
-        # a minute (a file in very many pieces): not again until a boot, and this copy is given up: read with the app paused, it would
-        # stand still for all of it, with no first read before
-        if ! cp -a --reflink=always "${path%/}" "$clone" 2>/dev/null || (( $(date +%s%N) - began > 60000000000 )); then
-            echo "${path%/}" >> "$cannot"
-            logger -t kiwi-standby "${path%/} could not be cloned: it is read with its app paused from now on" 2>/dev/null
-            echo "kiwi-standby: ${path%/} could not be cloned; the next copy reads it with its app paused" >&2; exit 1
-        fi
-        held || exit 1
-        sleep 0.02              # (what is written from now on has another time than what was cloned, by the coarsest clock)
-        thaw; trap 'exit 1' HUP INT TERM PIPE
-        [[ ! -e $note ]] || exit 1          # (one was not let go: the guard tries on)
-        paused=''
-        echo "kiwi-paused $(( ($(date +%s%N) - began) / 1000000 ))" >&2
-        cmd[-1]=$clone/
-    fi
 fi
-"${cmd[@]}" <&0 &
+$cmd <&0 &
 reads=$!
 [[ -z $paused ]] || echo "$reads" > "$note.pid"
 wait "$reads"
@@ -367,7 +322,9 @@ if [[ -n $paused && $rc == 137 ]]; then
 elif [[ -n $paused && $rc != 0 ]]; then
     logger -t kiwi-standby "the copy of$paused for the warm standby broke off (rsync: $rc), the app goes on" 2>/dev/null
 fi
-held || exit 1
+for x in $paused; do            # (let go by someone else meanwhile: what was read is of no one moment)
+    [[ $(state "$x") == paused ]] || { echo "kiwi-standby: $x did not stay paused" >&2; exit 1; }
+done
 exit $rc
 '''
 
@@ -460,7 +417,7 @@ swap() { # FOLDER
     fi
     rm -rf "$1.kiwi-next" "$1.kiwi-old"
 }
-declare -A bad=() seen=() stood=() busy=() swaps=() full=() began_at=()
+declare -A bad=() seen=() stood=() swaps=() full=() began_at=()
 while read -r part from dir here kind; do
     [[ -n $dir ]] || continue
     [[ -z $only || $part == "$only" ]] || continue
@@ -511,7 +468,7 @@ while read -r part from dir here kind; do
     mkdir -p "$here"
     # files go into their place one by one, each of them whole. What went on the other machine goes here when all that is new has
     # come: a file that was moved there, or a repository's new pack, was on neither side when the copy was cut off in between
-    to=$here more=(--delete-delay) start=$(ms)
+    to=$here more=(--delete-delay)
     if [[ $kind == frozen ]]; then
         more=()
         # beside it, unless that cannot be: a folder that is a disk of its own, or a disk without room for a second copy
@@ -525,11 +482,9 @@ while read -r part from dir here kind; do
             if [[ ! -d $to ]]; then mkdir "$to"; chcon --reference="$here" "$to" 2>/dev/null || true; fi
             swaps[$part]+=$here$'\n'
             # brought up to date while it runs first, so that the pause is short; again when that took long, for what
-            # changed meanwhile. How it went does not matter. (Not where it is paused for a clone only)
-            running=yes
-            if [[ -n $only ]] || { [[ ${there[$part]:-} != no ]] && tell "$from" clones "$dir/" 2>/dev/null; }; then running=''; fi
+            # changed meanwhile. How it went does not matter
             for _ in 1 2 3; do
-                [[ -n $running ]] || break
+                [[ -z $only ]] || break
                 began=$(ms); fetch "$dir/./" "$to" /dev/null "${more[@]}"
                 # what was written about then is looked at again with the app paused, whatever its time says: a file
                 # written twice within one tick of the clock has one time for both (no file here keeps its own then)
@@ -575,10 +530,7 @@ while read -r part from dir here kind; do
         bad[$part]=1; echo "$here could not be written to the disk" | tee "$d/state/$part.err" > "$d/state/$part.said"
     fi
     # (a machine that was not reached paused nothing)
-    if [[ $kind == frozen && $rc != 255 ]]; then
-        still=$(sed -n 's/^kiwi-paused \([0-9]\{1,9\}\)$/\1/p' "$d/state/$part.err" | tail -n 1)
-        stood[$part]=$(( ${stood[$part]:-0} + ${still:-$(( $(ms) - began ))} )) busy[$part]=$(( ${busy[$part]:-0} + $(ms) - start ))
-    fi
+    [[ $kind != frozen || $rc == 255 ]] || stood[$part]=$(( ${stood[$part]:-0} + $(ms) - began ))
 done < "$d/pull.conf"
 for part in "${!seen[@]}"; do
     # (taken over here while this ran: it runs on what is here)
@@ -593,11 +545,10 @@ for part in "${!seen[@]}"; do
             [[ -z $here ]] || swap "$here" || { bad[$part]=1; echo "$here could not be exchanged for the new copy" | tee "$d/state/$part.err" > "$d/state/$part.said"; }
         done <<<"${swaps[$part]}"
     fi
-    # the next one when fifty times the pause has passed, and five times what all of it took, in an hour at the latest
+    # the next one when fifty times the pause has passed, in an hour at the latest
     if [[ -n ${stood[$part]:-} && -z $only ]]; then
-        wait=$(( ${stood[$part]} * 50 / 1000 )); (( wait > ${busy[$part]} * 5 / 1000 )) || wait=$(( ${busy[$part]} * 5 / 1000 ))
-        (( wait < 3600 )) || wait=3600
-        echo "${stood[$part]}" > "$d/state/$part.pause"; echo "$wait" > "$d/state/$part.every"
+        wait=$(( ${stood[$part]} * 50 / 1000 )); (( wait < 3600 )) || wait=3600
+        echo "${stood[$part]}" > "$d/state/$part.pause"
         if (( wait > 60 )); then echo $(( $(date +%s) + wait - 30 )) > "$d/state/$part.next"; else rm -f "$d/state/$part.next"; fi
     fi
     if [[ -n ${full[$part]:-} ]]; then echo $(( $(date +%s) + 3600 )) > "$d/state/$part.next"; fi
@@ -636,12 +587,6 @@ while read -r what rest; do
         *)     echo "$what $rest" >> %(dir)s/send.conf.new ;;
     esac
 done < %(dir)s/send.conf.in
-# (what a power cut left beside a folder that is not kept ready any more: SEND's clone)
-if [ -e %(dir)s/send.conf ]; then
-    while read -r what kind _; do
-        [ "$kind" != frozen ] || grep -qF "$what frozen" %(dir)s/send.conf.new || rm -rf "$what.kiwi-read"
-    done < %(dir)s/send.conf
-fi
 mv %(dir)s/send.conf.new %(dir)s/send.conf; rm -f %(dir)s/send.conf.in
 cat > %(send)s.new <<'KIWI_EOF'
 %(script)sKIWI_EOF
@@ -730,12 +675,11 @@ done < %(dir)s/gate.conf
 '''
 CLEAR_GATE = ("[ -e %(dir)s/gate.conf ] || ls ${KIWI_SYSTEMD_DIR:-/etc/systemd/system}/*.service.d/%(dropin)s >/dev/null 2>&1 || exit 0\n"
               "mkdir -p %(dir)s\n") + SET_GATE + '[ -z "$gate_done" ] || rm -f %(path)s %(dir)s/gate.conf\n'
-REMOVE_SEND = ("[ -e %s ] || exit 0; while read -r f kind _; do [ \"$kind\" != frozen ] || rm -rf \"$f.kiwi-read\"; done < %s/send.conf; "
-               "rm -f %s %s/send.conf %s; "
+REMOVE_SEND = ("[ -e %s ] || exit 0; rm -f %s %s/send.conf %s; "
                "[ -f /root/.ssh/authorized_keys ] && { grep -v ' %s$' /root/.ssh/authorized_keys > /root/.ssh/authorized_keys.new || true; "
                "chmod 600 /root/.ssh/authorized_keys.new; mv /root/.ssh/authorized_keys.new /root/.ssh/authorized_keys; }; "
                "systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || true"
-               % (SEND_PATH, DIR, SEND_PATH, DIR, SSHD, MARK))
+               % (SEND_PATH, SEND_PATH, DIR, SSHD, MARK))
 
 # the standby machine: its key (stdin), whose host keys to trust, what to fetch, the timer
 # (written, read by systemd, its timer started anew and a fetch started only for what differs: unitsh)

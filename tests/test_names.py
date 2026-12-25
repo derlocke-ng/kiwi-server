@@ -169,6 +169,16 @@ class TestNames(unittest.TestCase):
         missing = {n: w for n, w in used.items() if not hasattr(self, "test_" + n.replace("-", "_"))}
         self.assertEqual(missing, {}, "a name the app or the page decides by, with no test here that makes it happen")
 
+    def test_not_the_recovery_key(self):
+        """Delete network's step after the network backup is kept (netdelete.open_kept), as `recovery --try` names it: Kiwi Server asks
+        for the key again."""
+        from kiwiserver import netdelete
+        kept = os.path.join(self.tmp, "kept.tar")
+        with open(kept, "wb") as fh:
+            fh.write(b"a network backup")
+        with mock.patch.object(backup, "read_copy", lambda data: ({}, {})):         # (a list of keys without a recovery key)
+            self.assertEqual(self.raised(netdelete.open_kept, kept, "AGE-SECRET-KEY-1ANOTHERKEY"), "not-the-recovery-key")
+
     def test_offsite_host_key(self):
         """restore --offsite at an SFTP server whose host key nobody confirmed yet: its fingerprint, and nothing sent there
         (Kiwi Server shows it and asks)."""

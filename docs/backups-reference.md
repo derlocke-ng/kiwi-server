@@ -531,6 +531,10 @@ that machine, and refuses a plain move while it does not answer. Should the mach
 is applied: apply it (`kiwi-server apply ~/kiwi/fleet.yaml medlar`), or install it
 anew.
 
+An app with a [warm standby](#warm-standby-for-an-app) can go to a third machine this way too. The warm standby then lets go of its
+replica before the app starts there. If the warm standby is unreachable as well, the control node tells it as soon as it is back, before
+it says anything to the old machine. Without a control node, apply the warm standby before the old machine is back.
+
 ## Warm standby for an app
 
 A second machine can keep an app's data current and take the app over. This is
@@ -581,7 +585,9 @@ No switchover is automatic. When quince is Unreachable, a person decides.
 `kiwi-server switchover ~/kiwi/fleet.yaml vault --gone --yes`, starts the app on medlar with the
 replica that is there. It says first how old the replica is and what is lost: everything written
 on quince after the replica was made. The command also names quince's newest backup, to compare;
-quince's page has it in the row below. A replica counts from the moment its copying began.
+quince's page has it in the row below. A replica counts from the moment its copying began. When quince
+went away while the app's files were copied, the replica still counts, and the row and the question say
+from when those files are: they are newer than the database.
 
 It is refused, with the reason and the way out, while
 
@@ -591,6 +597,7 @@ It is refused, with the reason and the way out, while
 - quince said that it reboots, and is not back yet;
 - medlar has no whole replica, or a replica older than quince's newest backup. Then
   `kiwi-server move ... --gone` starts the app from that backup, and less is lost;
+- medlar's clock was set back since its last copy, so nobody can say how old the replica is;
 - quince would start the app again at its next boot: its containers run under Docker, it was
   not applied since it has the warm standby, or that apply could not change the app's services
   (the apply says so);

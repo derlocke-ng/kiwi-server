@@ -146,7 +146,7 @@ close)          # it runs elsewhere now: never here, until its standby says othe
     # (that first: a word of the control node's that comes in between is not taken any more)
     at=${4:-}; at=${at#:}; [[ $at =~ ^[0-9]{1,12}$ ]] || at=''
     to=${5:-$standby}; [[ $to =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || to=$standby
-    if [[ -n $at || $(went) != "$to" ]]; then
+    if [[ $(went) != "$to" || ( -n $at && $(cut -d' ' -f2 "$d/state/$app.went") != "$at" ) ]]; then        # (said every minute: written once)
         { mkdir -p "$d/state" && echo "$to ${at:-$(date +%s)} $units" > "$d/state/$app.went.new" && sync "$d/state/$app.went.new" \
             && mv -f "$d/state/$app.went.new" "$d/state/$app.went" && sync "$d/state"; } || bad=1
     fi

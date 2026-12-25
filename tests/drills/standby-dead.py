@@ -716,8 +716,8 @@ def case_elsewhere(lab):
         lab.kill("papaya", "lychee")
         silent()
         rc, said = lab.command(argv=argv)
-        check(rc == 0 and lab.runs("quince") and lab.state().get(ps.STALE) == {"lychee": {"vault": "papaya.kiwi"}},
-              what + "moved while lychee is away too, and that is remembered", said)
+        check("vault runs on quince, but an apply after it failed" in str(rc) and lab.runs("quince") and lab.state().get(ps.STALE) == {
+            "lychee": {"vault": "papaya.kiwi"}}, what + "moved while lychee is away too, and that is remembered", "%s\n%s" % (rc, said))
         lab.control = control
         lab.boot("lychee", "papaya")
         time.sleep(30)

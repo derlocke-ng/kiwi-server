@@ -11609,8 +11609,9 @@ def _move_part(args, part, src_name, dst_name, held=None):
         except KiwiError:
             r_tgt = None
             if gone:
-                p["notes"].append("%s, its warm standby, is unreachable too: when it and %s come back together, %s may run on %s as well until "
-                                  "%s stops it there, about a minute" % (ready, src_name, part, src_name, "the control node" if reports else "its apply"))
+                p["notes"].append("%s, its warm standby, is unreachable too: %s, or %s may start on %s as well" % (
+                    ready, "the control node tells it when it is back. Keep the control node on" if reports else
+                    "apply it before %s is back" % src_name, part, src_name))
     if args.porcelain:
         print(json.dumps({k: v for k, v in p.items() if k != "data"}, indent=1))
         if p["stops"]:
@@ -12291,10 +12292,10 @@ def _switch(args, held):
         quiet = heard_ago(src_name, os.environ.get("KIWI_AGENT_REPORTS") or "")
         if not going and quiet is not None and quiet < partstandby.QUIET:
             undo("%s answers again" % src_name)
-        held = (state.get(partstandby.LEFT) or {}).get(dst_name)
-        if held and not going:      # (an earlier start that was undone, and it could not be told: that one ends first)
+        undone = (state.get(partstandby.LEFT) or {}).get(dst_name)
+        if undone and not going:    # (an earlier start that was undone, and it could not be told: that one ends first)
             with contextlib.suppress(KiwiError):
-                remote.run(d_tgt, partstandby.unseal_script(part, held))
+                remote.run(d_tgt, partstandby.unseal_script(part, undone))
         try:
             taken_when = seal(True)
         except partstandby.NotTaken as no:

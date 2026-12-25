@@ -1538,7 +1538,7 @@ class TestAMoveBesideAStandby(Base):
 
     def test_a_standby_that_is_away_too_is_said_and_waits_for_its_apply(self):
         self.away.add("medlar")
-        self.assertIn("medlar, its warm standby, is unreachable too", self.go())
+        self.assertIn("medlar, its warm standby, is unreachable too: apply it before papaya is back, or vault may start on papaya as well", self.go())
         self.assertEqual((self.did, self.stale()), ([], None))
         self.go("--yes")
         self.assertEqual((self.did[0], self.stale()), ("apply quince", {"medlar": {"vault": "papaya.kiwi"}}))

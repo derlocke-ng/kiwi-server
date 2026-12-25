@@ -173,16 +173,18 @@ def _head(data):
 
 
 WAYS, SALT = "secrets.recipients", "control/salt"
-NEVER_OUT = ("control", "recovery")         # the network password's key and the recovery key: only their own commands replace them
+NEVER_OUT = ("control", "recovery", storemod.EMERGENCY)     # the network password's key, the recovery key, the emergency key: only their own commands replace them
 # what is made together with one of the two, and good for nothing beside another one: it comes from the side whose key counts
 COPY_LOGIN = "secrets/copy-login.json"
 ANSWERS = "secrets/answers.age"         # the control node's alone (answers.py): no controller can open it, or has another one to say
 ITS_OWN = (COPY_LOGIN, "secrets/controllers.json", ANSWERS, FOLDER_KEYS)     # what a control node or a sync writes itself: nothing a person added or misses
-WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: "recovery"}
+WITH = {SALT: "control", COPY_LOGIN: "control", "secrets/" + storemod.COPY_KEY: "recovery",
+        "secrets/" + storemod.EMERGENCY_COPY_KEY: storemod.EMERGENCY}
 
 
 def way_words(name):
-    return {"control": "the network password", "recovery": "the recovery key"}.get(name, "the controller key of %s" % name)
+    return {"control": "the network password", "recovery": "the recovery key", storemod.EMERGENCY: "the emergency key"}.get(
+        name, "the controller key of %s" % name)
 
 
 def late(here, there):

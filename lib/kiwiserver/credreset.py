@@ -40,7 +40,7 @@ class CredentialReset:
         """{controller: its key}: the ones that count now, without the store's own two keys."""
         c = self.control
         barred = c.barred()[0]
-        return {n: k for n, k in c.controllers() if n not in ("control", "recovery") and n not in barred}
+        return {n: k for n, k in c.controllers() if n not in storemod.OWN_WAYS and n not in barred}
 
     def _is_admin(self, name):
         """By its person's role as last read, however long ago: while the accounts do not answer or the store is closed nobody
@@ -211,7 +211,7 @@ class CredentialReset:
         c, w = self.control, self.wait
         self.may_remove(name)
         key, last = dict(c.controllers()).get(name), w.last or {}
-        asked = {(w.request or {}).get("name"), last.get("name"), last.get("by")} - {"control", "recovery"}
+        asked = {(w.request or {}).get("name"), last.get("name"), last.get("by")} - set(storemod.OWN_WAYS)
         if not c.locked() or key is None or name not in asked:
             c.remove(name, by)
         else:

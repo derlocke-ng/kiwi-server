@@ -355,9 +355,13 @@ def copy_files(fleet):
     return util.whole(fleet.dir, lambda _dir: _copy_files(fleet))[0]
 
 
+SECOND = "emergency_signature"      # the second signature, with the copy key of the emergency key (docs/design/emergency-recovery.md)
+
+
 def _signature(key, manifest):
-    """The copy's signature: its list, every file's sha256 in it, under the network's copy key."""
-    body = json.dumps({k: v for k, v in manifest.items() if k != "signature"}, sort_keys=True).encode()
+    """The copy's signature: its list, every file's sha256 in it, under the network's copy key. Neither signature signs the
+    other: each one holds alone."""
+    body = json.dumps({k: v for k, v in manifest.items() if k not in ("signature", SECOND)}, sort_keys=True).encode()
     return hmac.new(str(key).encode(), body, hashlib.sha256).hexdigest()
 
 
@@ -366,9 +370,9 @@ def signed_with(manifest, key):
     return bool(key) and "signature" in manifest and hmac.compare_digest(str(manifest["signature"]), _signature(key, manifest))
 
 
-def pack(fleet_name, files, when=None, key=None, without=()):
-    """The copy from {name: bytes}, its list in front, signed with the copy key when there is one. `without`: what it was
-    told to take and could not (missing), in the list too."""
+def pack(fleet_name, files, when=None, key=None, without=(), second=None):
+    """The copy from {name: bytes}, its list in front, signed with the copy key when there is one, and a second time with
+    the emergency key's (`second`). `without`: what it was told to take and could not (missing), in the list too."""
     now = time.time() if when is None else when
     manifest = {"format": FORMAT, "what": "a kiwi-server network: its secret store and its fleet file, for the secret store's keys",
                 "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "kiwi-server": VERSION, "fleet": fleet_name,
@@ -377,6 +381,8 @@ def pack(fleet_name, files, when=None, key=None, without=()):
         manifest["without"] = list(without)
     if key:
         manifest["signature"] = _signature(key, manifest)
+    if second:
+        manifest[SECOND] = _signature(second, manifest)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for name, blob in [(MANIFEST, json.dumps(manifest, indent=1).encode() + b"\n")] + list(files.items()):
@@ -403,9 +409,30 @@ def create_copy(fleet, when=None):
             key = None          # a store made before 2.170.0: unsigned until `secrets copy-key`
         if key == "":           # (there and empty: a write cut off, not a store without one; a review, 25 Dec 2026)
             raise KiwiError("the network backup's signing key (secrets/%s) is empty: nothing was made" % storemod.COPY_KEY)
-    data = pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet) + left)
+        second = _second_key(fleet, files[storemod.RECIPIENTS]) if key else None
+    data = pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet) + left, second)
     read_copy(data)             # read back before it counts: it holds the fleet file and the store (a review, 25 Dec 2026)
     return data
+
+
+NO_SECOND = ("this network backup has no second signature for the emergency key: the secret store does not have its copy "
+             "key. Make new parts (Recovery plan, Emergency recovery)")
+
+
+def _second_key(fleet, recipients):
+    """The key of the second signature, for the emergency key on the list `recipients`; None without one. Listed, and its copy
+    key is missing or for another key: said, and the network backup is made all the same (a power cut while new parts were
+    put in place, docs/design/emergency-recovery.md)."""
+    public = dict(storemod.list_ways(recipients.decode(errors="replace"))).get(storemod.EMERGENCY)
+    if not public:
+        return None
+    try:
+        second = storemod.emergency_copy_key(util.read_bytes(fleet.resolve_path("secrets/" + storemod.EMERGENCY_COPY_KEY)), public)
+    except OSError:
+        second = None
+    if second is None:
+        util.warn(NO_SECOND)
+    return second
 
 
 UNSIGNED = ("this network backup has no signature. Network backups are signed since 2.170.0, once the secret store has "
@@ -413,18 +440,36 @@ UNSIGNED = ("this network backup has no signature. Network backups are signed si
             "neither would one someone else made")
 
 
-def check_signature(manifest, identity, unsigned_ok=False):
-    """None when the copy is the network's own (signed with the key its recovery key gives), a
-    warning when it is unsigned and that is allowed; KiwiError otherwise. Its store's own keys
-    prove nothing: whoever forges a copy encrypts it for the same public keys."""
-    if "signature" not in manifest:
+NO_SECOND_YET = ("this network backup has no signature for the emergency key: it was made before these parts were, or by a "
+                 "release without emergency recovery, or someone else made it")
+
+
+def check_signature(manifest, identity, unsigned_ok=False, recipients=None):
+    """None when the copy is the network's own (signed with the key its recovery key gives, or the second signature with the
+    one its emergency key gives), a warning when it is unsigned and that is allowed; KiwiError otherwise. Its store's own keys
+    prove nothing: whoever forges a copy encrypts it for the same public keys. `recipients`: the copy's list of keys, which
+    says whether `identity` is its emergency key."""
+    mine = storemod.copy_key_from(identity)
+    for field in ("signature", SECOND):
+        if field in manifest and hmac.compare_digest(str(manifest[field]), _signature(mine, manifest)):
+            return None
+    emergency = recipients is not None and _is_emergency(identity, recipients)
+    if "signature" not in manifest or emergency and SECOND not in manifest:
+        said = UNSIGNED if "signature" not in manifest else NO_SECOND_YET
         if unsigned_ok:
-            return UNSIGNED
-        raise util.NamedError("unsigned-copy", UNSIGNED + ": open it only when you know it is yours (--unsigned)")
-    if not hmac.compare_digest(str(manifest["signature"]), _signature(storemod.copy_key_from(identity), manifest)):
-        raise KiwiError("this network backup is not your network's: its signature does not match your recovery key. Someone "
-                        "may have put another network in its place; nothing was opened")
-    return None
+            return said
+        raise util.NamedError("unsigned-copy", said + ": open it only when you know it is yours (--unsigned)")
+    raise KiwiError("this network backup is not your network's: its signature does not match your %s. Someone may have put "
+                    "another network in its place; nothing was opened" % ("emergency key" if emergency else "recovery key"))
+
+
+def _is_emergency(identity, recipients):
+    """Whether `identity` is the emergency key on the list `recipients` (bytes)."""
+    public = dict(storemod.list_ways(recipients.decode(errors="replace"))).get(storemod.EMERGENCY)
+    try:
+        return bool(public) and storemod.public_of(identity) == public
+    except KiwiError:
+        return False
 
 
 def kind(data):
@@ -531,7 +576,7 @@ def open_copy(data, identity, unsigned_ok=False):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # the key opens it: now whether it is the network's own (a forged one opens with it too)
-    said = check_signature(manifest, identity, unsigned_ok)
+    said = check_signature(manifest, identity, unsigned_ok, files[storemod.RECIPIENTS])
     if said:
         util.warn(said)
     return manifest["fleet"], plain, {n: files[n] for n in (storemod.FILE, storemod.RECIPIENTS)}

@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from . import util
+from . import store as storemod, util
 from .util import KiwiError
 
 NAME = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
@@ -215,7 +215,7 @@ class Offboarding:
             return {"name": name, "display": rec.get("display") or name, "record": rec}
         person = self._person(name)
         persons, kinds = self.c.controller_persons(), self.c.controller_kinds()
-        have = [n for n, _k in self.c.controllers() if n not in ("control", "recovery")]
+        have = [n for n, _k in self.c.controllers() if n not in storemod.OWN_WAYS]
         theirs = [n for n in have if persons.get(n) == name]
         shared = [n for n in have if persons.get(n) == self.c.SHARED]
         seen = knew(name, theirs, self.c.audit_tail(1000000))

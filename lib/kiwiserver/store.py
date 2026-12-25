@@ -45,6 +45,9 @@ def _tool(name):
 
 
 COPY_KEY = "copy-auth.key"     # in secrets/: what signs the network's copies (backup.py)
+EMERGENCY = "emergency"        # the emergency key's name on the list of keys: its parts are on paper (emergency.py)
+OWN_WAYS = ("control", "recovery", EMERGENCY)       # the keys on the list that are no controller of their own
+EMERGENCY_COPY_KEY = "copy-auth-emergency.json"     # in secrets/: the second signature's key, and the emergency key it is for
 
 
 def copy_key_from(identity):
@@ -52,6 +55,20 @@ def copy_key_from(identity):
     key can check a copy is the network's own, and a computer that opens the store can sign."""
     # as age reads it: one key in capitals or in small letters (bech32), around it nothing
     return hashlib.sha256(b"kiwi-server copy key 1\0" + str(identity).strip().upper().encode()).hexdigest()
+
+
+def emergency_copy_key(data, public):
+    """The key of a network backup's second signature in EMERGENCY_COPY_KEY's content, when it is for the emergency key
+    `public`; else None. One that is for another key is left from parts made before: a power cut after the list of keys, or a
+    controller that did not have it yet."""
+    try:
+        got = json.loads(data or b"{}")
+    except (ValueError, TypeError):
+        return None
+    key = got.get("key") if isinstance(got, dict) else None
+    if not public or not re.fullmatch(r"[0-9a-f]{64}", str(key)) or got.get("for") != key_sum(public):
+        return None
+    return key
 
 
 def recovery_public(recipients_text):
@@ -668,6 +685,7 @@ class Store:
         for name, key in ways:
             note = "its secret key is in the keyring" if name == "desktop" else (
                 "kept by the owner" if name == "recovery" else
+                "its secret key is in parts on paper, nowhere whole" if name == EMERGENCY else
                 "the network password makes its secret key" if name == "control" else
                 "its secret key is in that controller's keyring")
             lines += ["# %s (%s)" % (name, note), key]
@@ -801,6 +819,48 @@ class Store:
                 self._write_copy_key(path, before)
             raise
 
+    def take_emergency(self, public, copy_key):
+        """The emergency key's public half and the copy key made from it on the list, in place of an older one
+        (docs/design/emergency-recovery.md): its secret half was made, split and forgotten where the parts were printed.
+        The parts of before open only the network backups made before."""
+        if not is_public(public) or not re.fullmatch(r"[0-9a-f]{64}", str(copy_key or "")):
+            raise KiwiError("that is not an emergency key's public half and its copy key")
+        other = kind_error(public, self.pq())
+        if other:
+            raise KindError(other)
+        if public in {k for _n, k in self.ways()}:
+            raise KiwiError("that key opens the secret store already")
+        with self.alone():
+            if not self.is_open():
+                raise util.NamedError("store-locked", "the secret store is closed: nothing changed, the parts of before are still "
+                                      "the ones", page=util.STORE_CLOSED)
+            path = os.path.join(self._tree(), EMERGENCY_COPY_KEY)
+            try:
+                before = util.read_bytes(path)
+            except OSError:
+                before = None
+            # (first the copy key, then the list: cut off in between, the copy key names a key that is not listed, and no
+            # network backup is signed for it, emergency_copy_key)
+            self._write_copy_key(path, (json.dumps({"for": key_sum(public), "key": copy_key}) + "\n").encode())
+            try:
+                self._set_ways([(n, k) for n, k in self.ways() if n != EMERGENCY] + [(EMERGENCY, public)], self.store_id())
+            except Exception:
+                if before is None:
+                    os.remove(path)
+                else:
+                    self._write_copy_key(path, before)
+                raise
+
+    def emergency_signs(self):
+        """The key of the second signature, when the store is open and it is for the emergency key on the list; else None."""
+        public = dict(self.ways()).get(EMERGENCY)
+        if not public or not self.is_open():
+            return None
+        try:
+            return emergency_copy_key(util.read_bytes(os.path.join(self._tree(), EMERGENCY_COPY_KEY)), public)
+        except OSError:
+            return None
+
     @staticmethod
     def _write_copy_key(path, data):
         fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -910,7 +970,7 @@ class Store:
                 "# hybrid key for this secret store, added by kiwi-server's rekey (%s)\n%s\n" % (time.strftime("%Y-%m-%d"), knew.strip())
             keyfile = (os.path.realpath(kpath), text)
         kept = [(n, new[n]) for n, _k in ways if n in new] + [("recovery", rec_public)]
-        dropped = [n for n in names if n not in new and n != "recovery"]
+        dropped = [n for n in names if n not in new and n not in ("recovery", EMERGENCY)]     # (new parts make a hybrid emergency key)
         ram = self.runtime()
         _MOVING.add(self.dir)
         try:

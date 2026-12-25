@@ -326,8 +326,10 @@ def control():
     with open(at, "w") as f:
         f.write("#!/usr/bin/env python3\nimport sys\nsys.path.insert(0, %r)\nfrom kiwiserver import atrest, cli, luks, remote\n_reach = remote.reach\n"
                 "remote.reach = lambda host, override=None: _reach(host, override or (%r if host.name == %r else None))\n"
+                "if sys.argv[1:2] == ['remove']:        # (it asks first whether the machine answers, at the addresses a network knows)\n"
+                "    remote.answering = lambda host: %r if host.name == %r else None\n"
                 "luks.SWAP_SCRIPT = luks.SWAP_SCRIPT.replace(atrest.OWN_DISKS, atrest.OWN_DISKS + %r)\n"
-                "sys.exit(cli.main(sys.argv[1:]))\n" % (os.path.join(ROOT, "lib"), ssh_target(), HOST, STANDIN if T.get("encrypted") else ""))
+                "sys.exit(cli.main(sys.argv[1:]))\n" % (os.path.join(ROOT, "lib"), ssh_target(), HOST, ssh_target(), HOST, STANDIN if T.get("encrypted") else ""))
     os.chmod(at, 0o700)
     c = controlmod.Control(FLEET, kiwi_cmd=[at], run_dir=os.path.join(S, "control-run"))
     c.locked = lambda: False

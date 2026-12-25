@@ -32,6 +32,11 @@ def ended(action, hosts, state="failed", ask=None, steps=None, left=()):
 
 
 class TestRetry(unittest.TestCase):
+    def setUp(self):        # (a test file that ran before in the same process leaves its network's time zone)
+        zone = mock.patch.object(util, "zone", return_value=util.zone_named("UTC"))
+        zone.start()
+        self.addCleanup(zone.stop)
+
     def test_what_failed_and_what_was_not_reached(self):
         job = ended("apply", ["papaya", "quince", "mango"], ask={}, steps=[("papaya", "ok"), ("quince", "failed"), ("mango", "left")])
         self.assertEqual(Control.retry(job), {"hosts": ["quince", "mango"], "skip": ["mango"], "ask": ""})

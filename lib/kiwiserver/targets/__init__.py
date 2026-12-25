@@ -34,7 +34,7 @@ ROLE_MARKER = ROLE_DIR + "/role.done"
 # copy: BACKUP_JOBS): how long they take nobody knows beforehand, so the window cannot be placed around them, and a
 # window moved after its Tang servers' machines' (windows.py) may land on them; at the window's end the restart
 # waits for the next one, says who held it (HELD_FILE), and that one does not wait for them (SKIPPED_FILE). Its rings are asked again right before the restart: they may have gone while it waited.
-WINDOW_MARK = "kiwi-window-restart 3"       # what an older machine's copy lacks (firmware.prepare_script)
+WINDOW_MARK = "kiwi-window-restart 5"       # what an older machine's copy lacks (firmware.prepare_script)
 WINDOW_SCRIPT = ROLE_DIR + "/window-restart.sh"
 HELD_FILE = "/run/kiwi-server/restart-held"
 # a window whose restart a backup job held back to its end: "BEGIN JOB". The next window does not wait for backup
@@ -42,6 +42,10 @@ HELD_FILE = "/run/kiwi-server/restart-held"
 # through every window would hold an update back for good
 SKIPPED_FILE = ROLE_DIR + "/window-skipped"
 RINGS_ANSWER = "/usr/local/sbin/kiwi-rings-answer"     # unlock.RINGS_ANSWER_PATH (a test keeps them the same)
+AGENT = "/usr/local/sbin/kiwi-agent"                  # machineagent.SCRIPT_PATH
+KEY_ONLY = "/usr/local/sbin/kiwi-key-only"             # unlock.KEY_ONLY_PATH (as RINGS_ANSWER)
+GATE = "/usr/local/sbin/kiwi-standby"                  # partstandby.GATE_PATH (as RINGS_ANSWER)
+GATE_ASKS = "kiwi-standby heard 2"                     # partstandby.HEARD: a gate that answers the window's question
 # the backup jobs a restart waits for (modules backup and backup-server): running, not waiting to try again
 BACKUP_JOBS = "kn-backup.service kn-backup-test.service '*-backup-offsite.service'"
 # logind's locks (busctl's answer: a(ssssuu) N "what" "who" "why" "mode" uid pid ...) read token by token:
@@ -69,7 +73,8 @@ END {
 WINDOW_RESTART = r'''#!/bin/sh
 # kiwi-server: the update window's restart (%(mark)s; targets/__init__.py). Its timer starts it at the window's
 # beginning. Never after the window's end; while fwupd writes a firmware update, or one of its backup jobs runs, it
-# waits, until that end at most.
+# waits, until that end at most. With Self-unlock for updates it has that turned on first (selfunlock.py).
+self=%(self)s
 timer=${1:-kiwi-staged-reboot}
 why=""
 if command -v rpm-ostree >/dev/null 2>&1 && rpm-ostree status --json 2>/dev/null | grep -Eq '"staged" *: *true'; then
@@ -91,9 +96,57 @@ held() { busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesk
 # its own backup jobs while they run (not one that waits to try again): "kn-backup.service", or nothing
 busy() { [ "$jobs" = 1 ] || return 0; systemctl list-units --no-legend --plain --state=activating,active,deactivating %(jobs)s 2>/dev/null \
          | awk '$4 != "auto-restart" && $4 != "exited" { print $1; exit }'; }
-while :; do
+# Self-unlock for updates: this machine's report asks, and the control node turns it on. It answers within minutes or not at
+# all (it is away, no TPM, no room): then its Tang servers and its LUKS password count, as without it. Not before a firmware
+# update, which its TPM may take for another machine
+self_on() { [ -x %(unlock)s ] && %(unlock)s ready >/dev/null; }
+self_ask() {
+    if [ -x %(agent)s ] && [ ! -e %(firmware)s ] && [ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null)" = 2 ] \
+            && lsblk -n -s -o TYPE "$(findmnt -n -o SOURCE --target /var/lib | sed 's/\[.*//')" 2>/dev/null | grep -qx crypt && ! self_on; then
+        # (a question of its own: turned on for this one alone, not once this window has given up)
+        mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > %(ask)s
+        systemctl start --no-block kiwi-agent.service 2>/dev/null
+        n=0; while [ $n -lt %(asked)d ] && [ -e %(ask)s ] && [ "$(left)" -gt 0 ]; do sleep 5; n=$((n + 5)); done
+        rm -f %(ask)s
+    fi
+    if self_on; then echo "$why: Self-unlock is on"; return; fi
+    n=$(left); [ "$n" -lt 1800 ] || n=1800
+    if [ -x %(rings)s ] && [ "$n" -gt 0 ]; then %(rings)s "$n"; fi
+}
+left() { echo $((end - 60 - $(date +%%s))); }       # seconds until its window's last minute
+stay() { [ ! -x %(unlock)s ] || %(unlock)s off update; exit 0; }
+# an app here with a warm standby waits after the boot for the word of its standby or the control node (partstandby.py): the
+# restart only while one of them answers. Asked of a gate that knows the question (%(asks)s; an older one, until its next apply,
+# is not asked: as before). 0: they answer, or nothing here waits for them; 1: silent, $told the apps (APP:STANDBY, as many
+# as fit the held line); 2: the check failed, $told its exit status
+ask() {
+    [ -x %(gate)s ] && grep -qF '%(asks)s' %(gate)s 2>/dev/null || return 0
+    told=$(%(gate)s heard%(only)s 2>/dev/null); rc=$?
+    case $rc in
+        0) [ "$(cut -d' ' -f2 %(held)s 2>/dev/null)" != standby ] || rm -f %(held)s; return 0 ;;     # (that reason is gone)
+        3) apps=''; for a in $told; do [ $((${#apps} + ${#a})) -lt 90 ] || break; apps="$apps $a"; done
+           told=${apps# }; [ -n "$told" ] || told="?:?"; return 1 ;;
+        *) told=$rc; return 2 ;;
+    esac
+}
+# the window left out for them (HELD_FILE "FIRST standby N BEGIN APP:STANDBY..." or "... BEGIN failed STATUS": since when, how
+# many windows in a row, each window once; gone with the next boot or with an answer), and why
+left_out() {
+    first=$(date +%%s) n=1 t='' k='' c='' b=''
+    [ ! -f %(held)s ] || read -r t k c b _ < %(held)s
+    if [ "$k" = standby ]; then case "$t$c$b" in ''|*[!0-9]*) ;; *) first=$t n=$c; [ "$b" = "$begin" ] || n=$((c + 1)) ;; esac; fi
+    if [ "$1" = 1 ]; then what=$told; else what="failed $told"; fi
+    mkdir -p /run/kiwi-server && echo "$first standby $n $begin $what" > %(held)s.new && mv -f %(held)s.new %(held)s
+    if [ "$1" = 1 ]; then echo "$why, but neither the warm standby ($told) nor the control node answers: the next window"
+    else echo "$why, but the check whether its warm standby answers failed (kiwi-standby heard: exit $told): the next window"; fi
+    stay
+}
+# waited for first, until the window's last minute, before its turn among two masters or Self-unlock is asked for
+while ask; r=$?; [ "$r" != 0 ] && [ "$(left)" -gt 0 ]; do sleep 30; done
+[ "$r" = 0 ] || left_out "$r"
+%(turn)swhile :; do
     who=$(held); job=$(busy)
-    [ -n "$who$job" ] || break
+    [ -n "$who$job" ] || %(free)s
     if [ "$(date +%%s)" -ge $((end - 60)) ]; then
         if [ -n "$who" ]; then
             mkdir -p /run/kiwi-server && echo "$(date +%%s) $who" > %(held)s
@@ -103,26 +156,64 @@ while :; do
             echo "$begin $job" > %(skipped)s
             echo "$why, but $job still ran at the window's end: the next window, which does not wait for it"
         fi
-        exit 0
+        stay
     fi
     sleep 30
 done
-if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; exit 0; fi
-# its rings, asked again now (0: none needed, or enough answer)
-if [ -x %(rings)s ] && ! %(rings)s; then echo "$why, but the rings that open its disk do not answer: a later window"; exit 0; fi
+if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
+# its warm standby or the control node, asked again now: they may have gone while it waited (what it claimed is given back)
+ask; r=$?
+[ "$r" = 0 ] || left_out "$r"
+# its rings, asked again now (0: none needed, or enough answer); a disk with its LUKS password only
+if [ -x %(rings)s ] && ! %(rings)s; then echo "$why, but the rings that open its disk do not answer: a later window"; stay; fi
+if [ -x %(key)s ] && ! %(key)s; then echo "$why, but nobody would unlock its disk: a later window"; stay; fi
+if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
 rm -f %(held)s %(skipped)s
 echo "$why, rebooting"
 mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
-systemctl reboot
+%(go)ssystemctl reboot && exit 0
+rm -f /run/kiwi-server/going-down
+echo "$why, but the reboot was refused: the next window"
+%(back)sstay
+'''
+# one of two masters in use reboots while the other one carries the network (turns.py): it waits for its turn, and gives it
+# back where it does not reboot after all
+WINDOW_TURN = r'''# one of two masters in use: only while the other one carries the network
+turn() {
+    [ -f %(path)s ] || return 0
+    said=$(/bin/bash %(path)s restart "$end") || {
+        said=$(printf '%%s\n' "$said" | tail -n 1)
+        mkdir -p /run/kiwi-server && echo "$(date +%%s) master: $said" > %(held)s
+        echo "$why, but $said: the next window"
+        stay
+    }
+    trap '/bin/bash %(path)s done' EXIT
+    who=$(held); job=$(busy)        # (that may have taken an hour)
+    [ -z "$who$job" ] || { /bin/bash %(path)s done; return 1; }
+}
 '''
 
 
 def window_restart_sh(host):
     """The update window's restart for this machine: its window's time and length from its settings."""
-    u = host.updates()
+    from .. import selfunlock, turns
+    u, two, itself = host.updates(), turns.other(host) is not None, selfunlock.updates(host)
+    # what comes once nothing holds it back: its turn (it may take an hour), then Self-unlock (minutes), and who holds it back is asked again
+    free = {(False, False): "break",
+            (True, False): "{ turn && break; continue; }",
+            (False, True): "{ [ \"$self\" = updates ] || break; self=asked; self_ask; continue; }",
+            (True, True): "{ turn || continue; [ \"$self\" = updates ] || break; self=asked; self_ask; [ -n \"$(held)$(busy)\" ] || break; "
+                          "/bin/bash %s done; continue; }" % turns.PATH}[two, itself]
     return WINDOW_RESTART % {"mark": WINDOW_MARK, "time": u["time"], "minutes": int(u["length_minutes"]),
+                             "self": "updates" if itself else "", "unlock": selfunlock.PATH,
+                             "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY, "agent": AGENT,
                              "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "jobs": BACKUP_JOBS,
-                             "skipped": SKIPPED_FILE}
+                             "skipped": SKIPPED_FILE, "gate": GATE, "asks": GATE_ASKS,
+                             # the control node itself: its own answer says nothing about the time after its boot
+                             "only": " standby" if "control" in (getattr(host, "modules", None) or ()) else "",
+                             "turn": WINDOW_TURN % {"path": turns.PATH, "held": HELD_FILE} if two else "",
+                             "free": free, "go": "trap - EXIT\n" if two else "",
+                             "back": "/bin/bash %s done\n" % turns.PATH if two else ""}
 
 
 REBOOT_UNIT = "/etc/systemd/system/kiwi-reboot-if-required.service"

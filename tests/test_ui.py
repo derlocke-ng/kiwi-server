@@ -323,9 +323,10 @@ def places():
     # Remove… of a machine (Kiwi Server draws it as its dialog, with the same fields)
     disk = {"at": "", "size": "", "fate": "goes"}
     q = {"host": "quince", "can": "", "instead": [], "stays": [], "unsure": False, "erased": False, "rented": False, "answers": True,
-         "apps": ["cloud"], "opens": "by a person", "lost": [{"what": "cloud", "why": "store does not answer"}],
+         "seen": "0123456789abcdef", "server": "", "part": False, "apps": ["cloud"], "opens": "by a person", "lost": [{"what": "cloud", "why": "store does not answer"}],
          "disks": [dict(disk, dev="/dev/vda4", what="system"), dict(disk, dev="/dev/sdb1", at="/mnt/data", what="data"),
                    dict(disk, dev="/dev/sdc1", size="931.5G", fate="stays", what="other"), dict(disk, dev="", at="/mnt/old", fate="stays", what="missing"),
+                   dict(disk, dev="", at="/mnt/copied", fate="stays", what="twice"),
                    dict(disk, dev="/dev/sdd1", size="20G", fate="readable", what="plain"), dict(disk, dev="/dev/vda3", fate="readable", what="boot")],
          "others": [{"who": "papaya", "what": "Its disk needs its LUKS password at boot"}]}
     yield ui.remove_place(q), ("page",)
@@ -334,6 +335,14 @@ def places():
     yield ui.remove_place(dict(q, can="The system disk of quince is not encrypted (/dev/vda1)",
                                disks=[dict(disk, dev="/dev/vda1", at="/", fate="readable", what="system")])), ("page",)
     yield ui.remove_place(dict(q, erased=True, answers=False, disks=[])), ("page",)
+    # a rented server that is silent, whose other losses are what nobody could look at
+    yield ui.remove_place(dict(q, rented=True, server="v2202612", answers=False, disks=[], provider=[
+        {"what": "disk", "name": "vda", "size": "256 GB"}, {"what": "snapshot", "name": "before-update", "at": "2026-12-01"}], lost=[
+        {"what": "server", "why": "Last report 3 days ago, content not known"},
+        {"what": "backups-before-move", "why": "Moved to fig; whether still here is not known"},
+        {"what": "disk-srv-films", "why": "/srv/films goes with the system's LUKS disk"}])), ("page",)
+    yield ui.remove_place(dict(q, part=True, rented=True, server="v2202612", answers=False, disks=[], can="quince is erased, its server at the provider is not",
+                               instead=["The provider does not answer. Try it again later."])), ("page",)
     yield ui.remove_place({"host": "quince", "asking": True}), ("page",)
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
@@ -567,7 +576,7 @@ class PlacesTest(unittest.TestCase):
              "problems": [{"key": "new-address", "level": "bad", "text": "waiting for unlock at a new address: 198.51.33.20"}]}
         b = ui.machine_banner(m)
         self.assertEqual((b["title"], b["button"]["do"]), ("Waits for unlock: new address", "machine:new-address:damson"))
-        x = {"machine": "damson", "address": "198.51.33.20", "was": ["198.51.100.7"], "near": "range", "site": [], "here": False, "beside": [],
+        x = {"machine": "damson", "address": "198.51.33.20", "was": ["198.51.100.7"], "near": "range", "site": [], "here": False, "beside": [], "let": [],
              "others": [], "more": 0, "copied": False, "changes": False, "wait": None, "first": 900, "last": 990, "masters": ["crumble"]}
         rows = ui.new_address_place("damson", {"asks": [x], "allowed": []}, now=1000)["parts"][0]["rows"]
         self.assertEqual([r["title"] for r in rows], ["198.51.33.20", "198.51.100.7", "10 s ago", "Same range as before", "Allow once"])
@@ -598,7 +607,11 @@ class PlacesTest(unittest.TestCase):
         # a machine of its place is on the VPN from elsewhere: which one, from where, and what to do when it does not stand there
         rows = ui.new_address_place("damson", {"asks": [dict(x, near="", site=[{"machine": "web", "address": "203.0.113.99"}])]}, now=1000)["parts"][0]["rows"]
         self.assertEqual((rows[-1]["title"], rows[-1]["sub"]), ("web is on the VPN", "From 203.0.113.99, and stands at the same place"))
-        self.assertIn("If web stands elsewhere, set its site", rows[-1]["info"])
+        self.assertIn("Is web elsewhere? Set its site. Both here (carrier NAT)? Unlock over the LAN.", rows[-1]["info"])
+        self.assertLessEqual(len(rows[-1]["info"]), 140)
+        # one master lets it in already: who comes over the other one needs it there
+        both = ui.new_address_place("damson", {"asks": [dict(x, let=["crumble-b"])]}, now=1000)["parts"][0]["rows"]
+        self.assertIn(("Let in on crumble-b already", "Allowed, it answers through crumble too"), [(r["title"], r["sub"]) for r in both])
         self.assertEqual([b["do"] for r in rows for b in r.get("buttons") or []], ["/hosts/web?tab=settings"])      # no Allow…
         # a few minutes after a power cut: from when on, nothing about another place
         rows = ui.new_address_place("damson", {"asks": [dict(x, wait={"machine": "web", "address": "198.51.100.7", "until": 1100})]}, now=1000)["parts"][0]["rows"]
@@ -1175,7 +1188,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([(r["title"], r["sub"], r["pills"][0][0]) for r in g["rows"]],
                          [("Samsung SSD 980 250GB", "250 GB · NVMe · nvme0n1", "system"),
                           ("ST2000DM008", "2.0 TB · SATA · sda", "data disk"),
-                          ("sdb", "4.0 TB · SATA", "empty")])
+                          ("sdb", "4.0 TB · SATA", "no filesystem")])
         self.assertEqual(g["rows"][1]["info"], "Mounted at /var/mnt/data.")
         self.assertEqual(ui.disks_group([])["rows"][0]["title"], "No disk reported yet")
 
@@ -1377,9 +1390,10 @@ class PlacesTest(unittest.TestCase):
         from kiwiserver import cli
         h = lambda apps, **a: types.SimpleNamespace(modules=apps, module_settings={"backup-server": a})     # noqa: E731
         self.assertIsNone(cli.offsite_listed(h(["cloud"], offsite_url="https://dav.example/kiwi")))
-        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30"})
+        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30", "until": ""})
         self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="sftp://u1:pw@box.example:23/kiwi", offsite_time="06:00",
-                                              offsite_user="u1", offsite_password="pw")), {"place": "box.example", "time": "06:00"})
+                                              offsite_until="07:30", offsite_user="u1", offsite_password="pw")),
+                         {"place": "box.example", "time": "06:00", "until": "07:30"})
         self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="https://[broken/"))["place"], "")
 
     def test_no_text_says_snapshot_for_a_backup(self):

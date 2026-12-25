@@ -23,7 +23,7 @@ One more node of the network keeps the control node's work ready. A person start
    (`controlsync.py`): the secret store encrypted as it is, the network file encrypted for the store's recipients. The spare
    cannot read either until somebody logs in with the network password. A job writes these files one after the other, so
    while one runs the spare gets them as they were when it began, and with them what the control node keeps beside them (who is
-   being offboarded). A rotation tells the spare before it makes anything new.
+   being offboarded). A rotation tells the spare before it makes anything new, and again before a machine has only the new keys or passwords.
 3. **Its page** has one screen: which control node it is the spare of, when that one was last heard, how old the network data
    is, and *Take over*.
 4. **Taking over** asks for the network password. The spare then
@@ -50,7 +50,7 @@ Each of the two machines keeps `control/charge`: its role, a number, and whose n
 
 | When | What holds |
 |---|---|
-| the spare loses its power before the file is written | it is the spare as before. The control node, stopped for the handover, starts again by its own timer after 15 minutes |
+| the spare loses its power before the file is written | it is the spare as before. The control node, stopped for the handover, starts again once the spare answers that no takeover runs there (it asks every 10 s), by its own timer after 15 minutes at the latest |
 | it loses its power afterwards | its next start puts the data in its place and goes on as the control node, once somebody logged in where the store does not open at boot |
 | and it stays off longer than those 15 minutes | the one before starts again and works on. When the spare is back, it is the control node, with the data of the handover. What was changed in between is kept as changes that never came, and shown |
 | the one before was off, or its line was cut | it starts nothing until the other machine says that it is the spare, or every master says that it knows no higher number |
@@ -61,6 +61,9 @@ Each of the two machines keeps `control/charge`: its role, a number, and whose n
   number. When the one before handed over, there is no wait.
 - **The masters keep only the number.** They are rented machines: a number more than 1000 above the known one is not believed.
   A master that lies below that can stop automatic jobs, but only while the spare is silent too.
+- **A higher number once heard stays.** A master in RAM forgets the number at its reboot, and the one that held it may not
+  answer: the replaced control node still does not act again. The number goes when this one's own is higher, when a person says
+  the other is off, or when the spare itself answers "spare", over the network's CA: a master that lies stops nobody for good.
 - **The machines get no lock of their own.** One that refuses orders because it missed a number would be cut off from both. They
   ask the control node first, then the spare; the one that is not in charge answers 421 and they go on to the next.
 - **With only two machines and no master** a cut between them cannot be told from a machine that is off. Then a person's word is

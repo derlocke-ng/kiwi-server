@@ -193,6 +193,11 @@ DEFAULTS = {
         # boot: carried off, it locks itself. 0: no leash. A whole house without its network for that
         # long restarts too, so it is for machines that hold something worth it.
         "leash": 0,
+        # Self-unlock (selfunlock.py): its TPM unlocks its disk at one restart. How many hours it waits for that restart
+        # once a person turned it on; `self: updates`: turned on for the restart of an update too, in its maintenance
+        # window and by Update. Off by default: a machine stolen while it is on unlocks its own disk.
+        "self_hours": 8,
+        "self": "off",
         # openers (docs/design/unlock.md): the machines that open the way into this one's boot system
         # for a ring of theirs when it waits away from home. Empty (None): every ring's own machine
         # whose disk is encrypted; a list: only those.
@@ -361,15 +366,22 @@ _MOUNT_AT = re.compile(r"^/[A-Za-z0-9._/-]+$")
 _NOT_A_MOUNT = ("/", "/boot", "/etc", "/usr", "/var", "/home", "/root", "/sysroot", "/dev", "/proc", "/sys", "/run", "/tmp")
 
 
-def mounts_of(cfg):
+def same_place(at):
+    """A folder as CoreOS has it: /mnt, /srv, /home and /opt are links into /var there, so /var/mnt/data is /mnt/data."""
+    return re.sub(r"^/var(?=/(mnt|srv|home|opt)(/|$))", "", str(at))
+
+
+def mounts_of(cfg, system_plain=False):
     """A machine's data disks: [(device, where, format or "", encrypt)]. An entry is "DEVICE WHERE"
     (as a line of fstab begins) or {device, at, format, encrypt}. The device by its label, its
     UUID or a /dev path that does not change (by-id); `format` (xfs, ext4) makes a filesystem on
     a disk that has none, and is never used on one that has: in LUKS first, as the system disk,
     unless the machine has `encryption: false` or the entry says `plain` (a fourth word) or
-    `encrypt: false`. A disk that holds data stays as it is; one in LUKS is opened."""
+    `encrypt: false`. A disk that holds data stays as it is; one in LUKS is opened.
+    `system_plain`: the machine's system disk is not encrypted (unlock.plain_system). Then no data disk
+    of it is encrypted either: its key would lie on that disk in the clear."""
     out = []
-    machine = cfg.get("encryption", True) is not False
+    machine = cfg.get("encryption", True) is not False and not system_plain
     for e in cfg.get("mounts") or []:
         if isinstance(e, dict):
             dev, at, fmt = str(e.get("device") or ""), str(e.get("at") or ""), str(e.get("format") or "")
@@ -384,12 +396,20 @@ def mounts_of(cfg):
         if not _MOUNT_DEVICE.match(dev) or not _MOUNT_AT.match(at):
             raise KiwiError("mounts: %r is not a disk and a place, like LABEL=data /mnt/data "
                             "(the disk as LABEL=…, UUID=… or /dev/disk/by-id/…)" % (e,))
-        if at in _NOT_A_MOUNT or ".." in at.split("/"):
+        if at in _NOT_A_MOUNT or {"", ".", ".."} & set(at.split("/")[1:]):
             raise KiwiError("mounts: %s is the system's own; a data disk goes under /mnt or /srv, e.g. /mnt/data" % at)
         if fmt not in ("", "xfs", "ext4"):
             raise KiwiError("mounts: format is xfs or ext4 (got %r)" % fmt)
-        if at in [x[1] for x in out]:
-            raise KiwiError("mounts: two disks at %s" % at)
+        there = next((x[1] for x in out if same_place(x[1]) == same_place(at)), None)
+        if there:                           # (the second would lie over the first and hide its files)
+            raise KiwiError("mounts: two disks at %s" % at if there == at else
+                            "mounts: two disks at one place: %s and %s are the same folder on CoreOS" % (there, at))
+        # (its volume, its key file and the note of its formatting are named by the place: unlock.data_name)
+        there = next((x[1] for x in out if same_place(x[1]).replace("/", "-") == same_place(at).replace("/", "-")), None)
+        if there:
+            raise KiwiError("mounts: %s and %s get one name on the machine: choose another place for one of them" % (there, at))
+        if dev in [x[0] for x in out]:      # (two Use for data for one disk at once would write it twice)
+            raise KiwiError("mounts: %s is there twice: one disk is one data disk" % dev)
         out.append((dev, at, fmt, enc))
     return out
 
@@ -727,6 +747,10 @@ class Host:
             errs.append("unlock.rings must be a list of Tang server names")
         if u.get("opens", "by-itself") not in ("by-itself", "by-a-person"):
             errs.append("unlock.opens is by-itself or by-a-person")
+        if u.get("self") not in ("off", "updates", False, "", None):       # (off without quotes is False in YAML)
+            errs.append("unlock.self is off or updates")
+        if not isinstance(u.get("self_hours", 8), int) or isinstance(u.get("self_hours"), bool) or not 1 <= u.get("self_hours", 8) <= 168:
+            errs.append("unlock.self_hours must be 1 to 168")
         if u.get("switch"):
             if not isinstance(u["switch"], str) or not re.fullmatch(r"[a-z0-9-]+", u["switch"]):
                 errs.append("unlock.switch is the name of one Tang server")

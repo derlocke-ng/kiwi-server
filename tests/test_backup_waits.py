@@ -87,6 +87,10 @@ class TestJobsWait(Base):
                 if left.get(tgt):
                     left[tgt] -= 1
                     return b"runs\n"
+            elif ".taken.new" in script:         # (the warm standby takes it)
+                return b"kiwi-taken 1700\n"
+            elif "echo kiwi-fetches" in script:     # (...and can still fetch from the machine that runs it)
+                return b"kiwi-fetches\n"
             elif "stop" in script:
                 did.append((tgt[5:], "stop"))
             return b""

@@ -4,7 +4,7 @@ module:
   name: control-spare
   title: Spare control node
   summary: "Waits until a person takes over"
-  version: 1.2.0
+  version: 1.2.1
   description: "A second machine that can become the control node (docs/design/control-twice.md in kiwi-server). It receives the network data from the control node, encrypted, and does nothing with it until a person takes over: on its page, control-spare.<domain>, with the control page's password. Its web server has the control page's name too, so that it answers there from the moment it took over."
   category: system
   node_types: [node]
@@ -62,6 +62,11 @@ nginx:
       # (a report is bigger than nginx's 16k: each one went through a file on the disk, with a
       # warning in the log, three a minute)
       config: "allow all; client_body_buffer_size 256k; client_max_body_size 600k;"
+    # which of the two is the control node (kiwi-server's charge.py): it and its spare ask each other, on the local network
+    # too when the VPN is away. No login: a role, a number and a machine's name
+    - path: "= /api/charge"
+      proxy: true
+      config: "allow all; client_max_body_size 1k;"
     # a person's computer (kiwi-server's clientagent.py): its reports, its profile, its one-time join,
     # each signed with its key or holding a one-time code. From any VPN group it is in, also one
     # without the admin pages (a pentest system), and from home before it has a place on the VPN

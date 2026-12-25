@@ -31,6 +31,7 @@ ANSWERED = (-30, 15)        # a Tang server's answer, seconds from Clevis's word
 FILLED = "SSH log was full"      # (words)
 UNKNOWN_KEY = "SSH key not on record"
 WAIT = 300                  # so long the control node waits for the report of the Tang server that opened it
+SELF_WAIT = 130             # ...with Self-unlock on at that start: two reports, then it was its TPM
 MOST = 20                   # logins and answers read at most
 
 # In dropbear.conf, which the boot system's scripts read as shell, twice: before dropbear starts, and when it is stopped (the
@@ -246,7 +247,7 @@ def resolve(boot, known, bound=(), threshold=1, tpm=False, answers=(), machines=
         if bound and not waited and len({ring for _m, ring in got}) < max(1, threshold - len(own)) and not (own and threshold <= 1):
             return None                                 # (another one's report is still to come)
         servers = sorted({m for m, _ring in got}) or own
-        if tpm and not servers:
+        if tpm and (not servers or len({ring for _m, ring in got}) + len(own) < threshold):      # (too few answered: not them)
             return dict(ssh, at=boot["opened"], how="tpm", by=[])
         return dict(ssh, at=boot["opened"], how="tang", by=servers)
     if told and here(boot, told[0]):
@@ -277,7 +278,7 @@ def words(o):
     if how == "tang":
         return ("Unlocked by %s" % by if by else "Unlocked automatically"), also("Tang server%s" % ("s" if len(o.get("by") or ()) > 1 else ""))
     if how == "tpm":
-        return "Unlocked by its TPM", also()
+        return "Unlocked itself (TPM)", also()
     if how == "console":
         return "Unlocked at its console", "LUKS password"
     if how == "full":

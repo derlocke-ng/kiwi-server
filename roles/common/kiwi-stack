@@ -4,6 +4,8 @@
 #   kiwi-stack update --go-back NAME | --forget NAME   back to the image an update kept for NAME; or forget its note
 #   kiwi-stack held               restart now what a change left for the update window
 #   kiwi-stack old-images         remove the images of the stack's own repositories that nothing needs any more
+#   kiwi-stack cache-near         is a cache on this machine's LAN there now? Images come from it then, else from elsewhere
+#   kiwi-stack cache-watch PID    while PID runs: a cache on the LAN that is gone holds no pull up (pulls start it themselves)
 #   kiwi-stack endpoint           a master that is named: where its name points now
 #   kiwi-stack mesh-route         the host's route of the mesh, set again (the unit of the container it goes through runs it)
 #   kiwi-stack names [ZONE]       a master's or a site gateway's view of the network's zone, for its Pi-hole (when its bundle says so)
@@ -28,6 +30,83 @@ if [[ ${1:-} == apply ]]; then
     # shellcheck disable=SC2034
     KS_STACK_LIB_SELF=$(readlink -f "$lib")
     ks_stack_standalone "$2"
+    exit 0
+fi
+if [[ ${1:-} == cache-near ]]; then
+    # Is the site's cache (kiwi-server's cache module) on this machine's own LAN, now? Asked right before images are
+    # fetched, so nothing is set per machine, a cache with an address from DHCP is found, and one that is off costs seconds
+    # and not half a minute per image. The cache says its LAN address itself (https://cache.NAME/lan, over the VPN; before
+    # the VPN is there, the address kiwi-server knew last or the one that answered last is tried). Whatever answers there
+    # has to hold that name's certificate of the network's CA, and the way there has to be the card this machine's router
+    # is on: over the VPN every byte would cross a master.
+    # There: its name leads to that address (the hosts file), and it is podman's first mirror. Not there: neither.
+    # The answer is kept (NAME ADDRESS near|away): apt's proxy goes by it (lib.sh, ks_apt_proxy), and so does the next question
+    full=${KS_MIRRORS_FULL:-/etc/kiwi-server/mirrors.conf} conf=${KS_MIRRORS_CONF:-/etc/containers/registries.conf.d/50-kiwi-mirrors.conf}
+    hosts_file=${KS_HOSTS_FILE:-/etc/hosts} kept=${KS_CACHE_NEAR:-/var/lib/kiwi-stack/cache-near}
+    begin='# >>> kiwi-stack: the cache on this LAN >>>' end='# <<< kiwi-stack: the cache on this LAN <<<'
+    private='^(10\.[0-9]+|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+$'
+    lan_card() { ip -4 route show default table main 2>/dev/null | awk '$1 == "default" { for (i = 2; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'; }
+    last_at() { [[ ! -f $kept ]] || awk -v n="$1" '$1 == n && NF == 3 { print $2; exit }' "$kept"; }       # NAME: where it was last
+    is_near() { # NAME ADDRESS
+        [[ $2 =~ $private ]] || return 1
+        local card way; card=$(lan_card); way=$(ip -4 -o route get "$2" 2>/dev/null) || return 1
+        [[ $way == "local "* || -n $card && " $way " == *" dev $card "* ]] || return 1      # (local: the cache's own machine)
+        [[ $(curl -s -m 3 --noproxy '*' --resolve "$1:443:$2" -o /dev/null -w '%{http_code}' "https://$1/v2/" 2>/dev/null) == 200 ]]
+    }
+    mapfile -t names < <({ sed -n 's|^location = "\(cache\.[^/"]*\)/.*|\1|p' "$full"; sed -n 's|^# cache \(cache\.[^ ]*\).*|\1|p' "$full"; } 2>/dev/null | sort -u)
+    said='' lines='' not_here=()
+    for name in ${names[@]+"${names[@]}"}; do
+        found=''
+        told=$(curl -s -f -m 5 --noproxy '*' "https://$name/lan" 2>/dev/null | head -c 64 | tr -d '[:space:]') || true
+        for at in "$told" "$(sed -n "s|^# cache $name \([0-9.]*\)\$|\1|p" "$full" | head -n 1)" "$(last_at "$name")"; do
+            [[ -n $at ]] || continue
+            if is_near "$name" "$at"; then found=$at; break; fi
+            [[ $at != "$told" ]] || break       # (it said itself where it is: no older address is right then)
+        done
+        if [[ -n $found ]]; then said+="$name $found near"$'\n'; lines+="$found $name"$'\n'
+        else not_here+=("$name"); said+="$name ${told:-$(last_at "$name")} away"$'\n'; fi
+    done
+    put() { # FILE TEXT: in one step and only when it changed; in place where it cannot be replaced
+        [[ "$(cat "$1" 2>/dev/null)" != "$2" || ! -e $1 ]] || return 0
+        mkdir -p "${1%/*}"; printf '%s\n' "$2" > "$1.kiwi-new" && chmod 0644 "$1.kiwi-new" && mv -f "$1.kiwi-new" "$1" 2>/dev/null || { printf '%s\n' "$2" > "$1"; rm -f "$1.kiwi-new"; }
+    }
+    if [[ -f $hosts_file ]]; then       # (before the network's own names: the first line counts)
+        rest=$(sed "/^${begin}\$/,/^${end}\$/d" "$hosts_file")
+        if [[ -n $lines ]]; then put "$hosts_file" "$begin"$'\n'"$lines$end"$'\n'"$rest"; else put "$hosts_file" "$rest"; fi
+    fi
+    if [[ -f $full ]]; then             # (a mirror is two lines and an empty one before: those of a cache that is away are left out)
+        put "$conf" "$(awk -v away=" ${not_here[*]:-} " '
+            /^\[\[registry\.mirror\]\]$/ { held = $0; next }
+            held != "" { h = $0; sub(/^location = "/, "", h); sub(/[\/"].*/, "", h); if (!index(away, " " h " ")) print held "\n" $0; held = ""; next }
+            { print }' "$full" | cat -s)"
+    fi
+    mkdir -p "${kept%/*}"; printf '%s' "$said" > "$kept"; chmod 0644 "$kept"
+    [[ -z $said ]] || printf 'the cache on this LAN: %s\n' "$(awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $1 ($NF == "near" ? " at " $2 : " is not there") }' <<<"${said%$'\n'}")"
+    exit 0
+fi
+if [[ ${1:-} == cache-watch ]]; then
+    # The LAN's cache is a machine that may go at any time, a laptop for one, and in the middle of a pull podman then waits
+    # about 16 minutes on the dead connection, as long as the kernel tries (measured, 25 Dec 2026). So while images are
+    # fetched the cache is asked every ten seconds whether it is there. After three misses the kernel closes what is still
+    # open to it: the pull goes on by itself, from the next mirror or the registry. No pull is killed here: podman
+    # auto-update restarts containers in the same run.
+    pid=${2:-0} conf=${KS_MIRRORS_CONF:-/etc/containers/registries.conf.d/50-kiwi-mirrors.conf}
+    mapfile -t hosts < <(sed -n 's|^location = "\(cache\.[^/"]*\)/.*|\1|p' "$conf" 2>/dev/null | sort -u)
+    [[ $pid =~ ^[1-9][0-9]*$ ]] && (( ${#hosts[@]} )) && command -v ss >/dev/null 2>&1 || exit 0
+    declare -A at=() missed=()
+    while kill -0 "$pid" 2>/dev/null; do
+        for host in "${hosts[@]}"; do       # (its address while the names still answer)
+            [[ -n ${at[$host]:-} ]] || at[$host]=$(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1; exit}') || true
+            [[ -n ${at[$host]} ]] || continue
+            if timeout 5 bash -c "</dev/tcp/${at[$host]}/443" 2>/dev/null; then missed[$host]=0; continue; fi
+            missed[$host]=$(( ${missed[$host]:-0} + 1 ))
+            (( missed[$host] >= 3 )) || continue
+            [[ -n $(ss -Htn state established dst "${at[$host]}" dport = :443 2>/dev/null) ]] || continue
+            ss -Ktn state established dst "${at[$host]}" dport = :443 >/dev/null 2>&1 || true
+            logger -t kiwi-stack "$host does not answer: its open connections are closed, images come from elsewhere" 2>/dev/null || true
+        done
+        sleep "${KS_CACHE_WATCH:-10}"
+    done
     exit 0
 fi
 if [[ ${1:-} == address ]]; then
@@ -142,35 +221,40 @@ disks_look() {
 plain_path() { printf '%b' "${1//\\0/\\00}"; }
 table_path() { local p=${1//\\/\\134}; p=${p// /\\040}; printf '%s' "${p//$'\t'/\\011}"; }
 no_links() { timeout -k 1 5 readlink -m -- "$1" 2>/dev/null || printf '%s\n' "$1"; }
-real_folder() { # FOLDER, after disks_look: without links. What lies on a mounted disk is not looked at
-    local i
+real_folder() { # FOLDER, after disks_look: without links. What lies on a mounted network folder is not looked at, nor what is
+    local i p=''    # mounted when somebody looks. On a disk of the machine it is: a link there may lead to another disk, one that is away
     for i in "${!DISK_AT[@]}"; do
         [[ -n ${DISK_ON[i]} ]] || continue
-        if [[ $1/ == "${DISK_REAL[i]}"/* ]]; then printf '%s\n' "$1"; return; fi
-        if [[ $1/ == "${DISK_AT[i]}"/* ]]; then printf '%s\n' "${DISK_REAL[i]}${1#"${DISK_AT[i]}"}"; return; fi
+        if [[ $1/ == "${DISK_REAL[i]}"/* ]]; then p=$1
+        elif [[ $1/ == "${DISK_AT[i]}"/* ]]; then p=${DISK_REAL[i]}${1#"${DISK_AT[i]}"}
+        else continue; fi
+        if [[ ${DISK_DEV[i]} == *:/* || ${DISK_DEV[i]} == //* || ${DISK_ON[i]} == *" autofs" ]]; then printf '%s\n' "$p"; return; fi
     done
-    no_links "$1"
+    no_links "${p:-$1}"
 }
 # The disk a folder lies on, or one below it, when it is not mounted (nofail lets the machine start without it). What lies there then
 # is not the app's data, also when something has written into the bare folder since. The backup and the restore look the same way
 # (kiwi-modules' backup.sh, unmounted)
 disks_away() { disks_look; [[ " ${DISK_ON[*]/#/x} " == *" x "* ]]; }      # is any of them not mounted?
 disk_gone() { disks_look; disk_missing "$@"; }
-disk_missing() { # FOLDER [above], after disks_look: "MOUNT POINT (DEVICE)"; above: only one it lies on. 1: none is missing
-    local i path=''
+disk_missing() { # FOLDER [above|all], after disks_look: "MOUNT POINT (DEVICE)" of the first; above: only one it lies on; all: a line for each. 1: none is missing
+    local i path='' rc=1
     for i in "${!DISK_AT[@]}"; do
         [[ -z ${DISK_ON[i]} ]] || continue
         [[ -n $path ]] || path=$(real_folder "$1")
-        [[ $path/ == "${DISK_REAL[i]}"/* ]] || [[ -z ${2:-} && ${DISK_REAL[i]}/ == "$path"/* ]] || continue
-        printf '%s (%s)' "${DISK_AT[i]}" "${DISK_DEV[i]}"
-        return 0
+        # (by its name as well: what lies in the bare folder may be a link to somewhere else)
+        [[ $path/ == "${DISK_REAL[i]}"/* || $1/ == "${DISK_REAL[i]}"/* || $1/ == "${DISK_AT[i]}"/* ]] || [[ ${2:-} != above && ${DISK_REAL[i]}/ == "$path"/* ]] || continue
+        printf '%s (%s)\n' "${DISK_AT[i]}" "${DISK_DEV[i]}"
+        [[ ${2:-} == all ]] || return 0
+        rc=0
     done
-    return 1
+    return "$rc"
 }
 if [[ ${1:-} == mounted ]]; then
-    (( $# > 1 )) || { echo "usage: kiwi-stack mounted FOLDER..." >&2; exit 2; }
+    how=''; if [[ ${2:-} == --above ]]; then how=above; shift; fi       # (only the disk a folder lies on: lib.sh, before it writes the stack there)
+    (( $# > 1 )) || { echo "usage: kiwi-stack mounted [--above] FOLDER..." >&2; exit 2; }
     for path in "${@:2}"; do
-        if gone=$(disk_gone "$path"); then echo "kiwi-stack: the disk of $gone is not mounted" >&2; exit 1; fi
+        if gone=$(disk_gone "$path" "$how"); then echo "kiwi-stack: the disk of $gone is not mounted" >&2; exit 1; fi
     done
     exit 0
 fi
@@ -187,11 +271,15 @@ mount_late() { # after disks_look: a disk that is there now and was not mounted 
     for i in "${!DISK_AT[@]}"; do
         [[ -z ${DISK_ON[i]} && " ${*:2} " == *" ${DISK_AT[i]} "* ]] || continue
         dev=${DISK_DEV[i]}
-        # an encrypted one opens with its mount: whether the disk under it is there
-        if [[ $dev == /dev/mapper/* ]]; then dev=$(awk -v n="${dev#/dev/mapper/}" '$1 == n { print $2 }' "${KS_CRYPTTAB:-/etc/crypttab}" 2>/dev/null); fi
+        # an encrypted one opens with its mount: whether the disk under it is there (LVM has its volumes in the same place, and no crypttab)
+        if [[ $dev == /dev/mapper/* && ! -e $dev ]]; then
+            unit=$(awk -v n="${dev#/dev/mapper/}" '$1 == n { print $2; exit }' "${KS_CRYPTTAB:-/etc/crypttab}" 2>/dev/null) || true
+            dev=${unit:-$dev}
+        fi
         case $dev in
             *:/*|//*) (( looks % 20 == 0 )) || continue ;;                   # (over the network: asked every five minutes)
-            *) [[ -n $dev ]] && timeout -k 1 10 findfs "$dev" >/dev/null 2>&1 || continue ;;
+            /*) [[ -e $dev ]] || continue ;;                                 # (findfs says yes to every path)
+            *) timeout -k 1 10 findfs "$dev" >/dev/null 2>&1 || continue ;;
         esac
         unit=$(systemd-escape --path --suffix=mount "${DISK_REAL[i]}")
         [[ $(systemctl show -p ActiveEnterTimestampMonotonic "$unit" 2>/dev/null) == *=0 ]] || continue
@@ -268,13 +356,13 @@ in_turn() { # COMMAND...
 up_all() { in_turn up_all_now; }
 up_all_now() { # docker: every service of the stack, but those, those whose own check says no, and what needs one of them
     local s no away=" " anew=" " stay=" " all=() rest=() rc=0
+    wait_for_stack_disks                # (before the look at what may start: a disk that comes between the two is waited for)
     disks_look
     no=" $(checked_no | tr '\n' ' ') "
     for s in $STACK_SERVICES; do        # (only what is in the stack now: compose refuses a name it does not know, and starts nothing)
         if [[ $no == *" $s "* ]] || kept_down "$s" 2>/dev/null; then away+="$s "
         elif [[ $no == *" ?$s "* ]]; then stay+="$s "; fi
     done
-    wait_for_stack_disks
     away=$(with_what_needs "$away")
     for s in $(off_disk); do [[ "$away$stay" == *" $s "* ]] || anew+="$s "; done
     anew=$(with_what_needs "$anew")
@@ -301,10 +389,10 @@ with_what_needs() { # " SERVICE... ": these, and what needs one of them
 # docker starts what ran when the power went, before the disks are mounted, and a container keeps the folder it began with: an app
 # ran on what lay under its disk, with the disk mounted, until somebody restarted it (a review, 24 Dec 2026)
 off_disk() { # after disks_look: the running services that have another folder than the one that is there now
-    local s pid src dst i on real want have names=() said=" "
+    local s pid src dst more m i on real want have names=() said=" "
     [[ -n ${DISK_ON[*]// } ]] || return 0
     mapfile -t names < <(compose config --services 2>/dev/null)
-    while IFS=$'\t' read -r s pid src dst; do
+    while IFS=$'\t' read -r s pid src dst more; do
         [[ ${pid:-0} != 0 && $said != *" ${s#/} "* ]] || continue
         s=${s#/}
         on=$(mounted_in "$pid" "$dst")
@@ -320,15 +408,18 @@ off_disk() { # after disks_look: the running services that have another folder t
                     want=$(there_now "$want")
                 fi
             elif [[ ${DISK_REAL[i]}/ == "$real"/* ]]; then           # the disk is mounted inside it
-                want=${DISK_ON[i]}
-                have=$(mounted_in "$pid" "$dst${DISK_REAL[i]#"$real"}")
+                want=${DISK_ON[i]} have=$dst${DISK_REAL[i]#"$real"}
+                while read -r -d $'\t' m; do                         # (the container has something of its own there, as its compose file says)
+                    [[ $have/ != "$m"/* || $m/ != "$dst"/?* ]] || continue 2
+                done <<<"$more"$'\t'
+                have=$(mounted_in "$pid" "$have")
             else continue; fi
             ! same_folder "$want" "$have" || continue
             echo "$s"; said+="$s "
             echo "kiwi-stack: $s runs without the disk of ${DISK_AT[i]} (${DISK_DEV[i]}), which was mounted after it started: it starts again" >&2
             break
         done
-    done < <((( ! ${#names[@]} )) || docker inspect -f '{{$n := .Name}}{{$p := .State.Pid}}{{range .Mounts}}{{if eq .Type "bind"}}{{printf "%s\t%d\t%s\t%s\n" $n $p .Source .Destination}}{{end}}{{end}}' "${names[@]}" 2>/dev/null | grep .)
+    done < <((( ! ${#names[@]} )) || docker inspect -f '{{$n := .Name}}{{$p := .State.Pid}}{{$all := ""}}{{range .Mounts}}{{$all = printf "%s\t%s" $all .Destination}}{{end}}{{range .Mounts}}{{if eq .Type "bind"}}{{printf "%s\t%d\t%s\t%s%s\n" $n $p .Source .Destination $all}}{{end}}{{end}}' "${names[@]}" 2>/dev/null | grep .)
     return 0
 }
 # a network mount says "/" for each of its folders: the same device is all there is to compare then. What is mounted only when
@@ -368,17 +459,16 @@ checked_no() { # [SERVICE...]: which of these; without: of all but those in a pr
         said=${said##*$'\n'} said=${said#kiwi-stack: }
         echo "kiwi-stack: $s does not start: ${said:-what it needs on this machine is not there ($cmd)}" >&2
     done < <(compose_look x-kiwi-check ${1:+all})
-    # a disk mounted inside the stack's folder (Nextcloud's data there): what has a folder on it
-    disks_look
-    disk_missing "$STACK_DIR" >/dev/null || return 0
+    # a disk mounted inside the stack's folder (Nextcloud's data there), or behind a link in it: what has a folder on it
+    disks_away || return 0
     while IFS=$'\t' read -r s cmd; do
         [[ $# == 0 || " $* " == *" $s "* ]] && [[ $no != *" $s "* && $cmd == "$STACK_DIR"/* ]] && said=$(disk_missing "$cmd") || continue
         echo "$s"; no+="$s "
         echo "kiwi-stack: $s does not start: the disk of $said is not mounted" >&2
     done < <(compose_look volumes ${1:+all})
 }
-disk_of() { # SERVICE: the disk its data needs and that is not there (the folders its check asks for, and those in the stack's own). 1: none
-    local ask p gone vol
+disk_of() { # SERVICE [all]: the disk its data needs and that is not there (the folders its check asks for, and those in the stack's own); all: each. 1: none
+    local ask p vol rc=1
     disks_away || return 1
     if [[ $STACK_RUNTIME == podman ]]; then
         ask=$(grep '^ExecStartPre=' "${KS_QUADLET_DIR:-/etc/containers/systemd}/$1.container" 2>/dev/null) || true
@@ -388,13 +478,15 @@ disk_of() { # SERVICE: the disk its data needs and that is not there (the folder
         vol=$(compose_look volumes all | sed -n "s/^$1"$'\t'"//p") || true
     fi
     while read -r p; do
-        if gone=$(disk_missing "$p"); then echo "$gone"; return 0; fi
-    done < <(sed -n 's/.*kiwi-stack mounted //p' <<<"$ask" | xargs -rn 1 printf '%s\n'; grep "^$STACK_DIR/" <<<"$vol")       # (one with a space is quoted)
-    return 1
+        disk_missing "$p" "${2:-}" || continue
+        [[ ${2:-} == all ]] || return 0
+        rc=0
+    done < <(sed 's/ && /\n/g' <<<"$ask" | sed -n 's/.*kiwi-stack mounted //p' | xargs -rn 1 printf '%s\n'; grep "^$STACK_DIR/" <<<"$vol")       # (one with a space is quoted)
+    return "$rc"
 }
 wait_for_stack_disks() { # those the stack's services need and that are not there
     local s disks=()
-    if disks_away; then mapfile -t disks < <(for s in $STACK_SERVICES; do disk_of "$s" || true; done | sed 's/ (.*//' | sort -u); fi
+    if disks_away; then mapfile -t disks < <(for s in $STACK_SERVICES; do disk_of "$s" all || true; done | sed 's/ (.*//' | sort -u); fi
     wait_for_disks "${disks[@]}"
 }
 down_for_disk() { # SERVICE: the disk that keeps it down: its own data's, or that of one it needs
@@ -432,7 +524,17 @@ compose_look() { # x-kiwi-check|needs|volumes [all]: "SERVICE<tab>VALUE" from th
         END { flush() }' "$STACK_DIR/docker-compose.yml" 2>/dev/null || true
 }
 profile_up() { # PROFILE CONTAINER...: docker, started when none of them is kept down and none's check says no
-    ! kept_down "${@:2}" && [[ -z $(checked_no "${@:2}") ]] && compose --profile "$1" up --detach "${@:2}"
+    local s need more=1 list=" ${*:2} " runs=" "
+    while (( more )); do                                      # (nor of those compose starts with them: what one of them needs and that does not run)
+        more=0
+        while IFS=$'\t' read -r s need; do
+            [[ "$list$runs" == *" $s "* && "$list$runs" != *" $need "* ]] || continue
+            if [[ $(docker_state "$need") == running ]]; then runs+="$need "; else list+="$need "; fi
+            more=1
+        done < <(compose_look needs all)
+    done
+    # shellcheck disable=SC2086   # names, one word each
+    ! kept_down $list && [[ -z $(checked_no $list) ]] && compose --profile "$1" up --detach "${@:2}"
 }
 units() { local s; for s in $STACK_SERVICES; do printf '%s.service\n' "$s"; done; }
 # In the order they stop: what needs another one before it. systemctl queues them one by one, and a unit that is stopping
@@ -1719,12 +1821,14 @@ again_later() {
     command -v systemd-run >/dev/null 2>&1 || return 0
     # one retry waits at a time: a pending one gives way to this one. A name of its own each time: the retry that runs
     # now holds the name it came with, and a second retry under that name failed without a word (the review of 13 Dec)
-    local t
+    local t run=(/usr/local/bin/kiwi-stack update)
     for t in $(systemctl list-units --all --plain --no-legend 'kiwi-stack-update-again*.timer' 2>/dev/null | awk '{print $1}'); do
         systemctl stop "$t" >/dev/null 2>&1 || true
     done
-    systemd-run --quiet --collect --on-active="$AGAIN_IN" --unit="kiwi-stack-update-again-$(date +%s)" \
-        /usr/local/bin/kiwi-stack update >/dev/null 2>&1 || true
+    # through the weekly update's own service where there is one: what that one waits for holds for its retry too (of two
+    # masters in use, kiwi-server lets one update while the other one is up: a condition in a drop-in of that service)
+    ! systemctl cat kiwi-stack-update.service >/dev/null 2>&1 || run=(systemctl start --no-block kiwi-stack-update.service)
+    systemd-run --quiet --collect --on-active="$AGAIN_IN" --unit="kiwi-stack-update-again-$(date +%s)" "${run[@]}" >/dev/null 2>&1 || true
 }
 # an update that went through: neither mark stays (each path cleared only its own: the review of 13 Dec 2026)
 update_done() { [[ -e $POSTPONED ]] || rm -f "$NOT_UPDATED"; }
@@ -1842,6 +1946,9 @@ update_podman() {
         echo "auto_update is off: images change with an apply"; rm -f "$POSTPONED" "$NOT_UPDATED"
         return 0
     fi
+    # (no child of this shell and none of its files: it must hold neither a `wait`, a lock nor an SSH session)
+    [[ ! -x /usr/local/bin/kiwi-stack ]] || /usr/local/bin/kiwi-stack cache-near || true
+    [[ ! -x /usr/local/bin/kiwi-stack ]] || ( /usr/local/bin/kiwi-stack cache-watch $$ </dev/null >/dev/null 2>&1 7>&- 8>&- & )
     remember_images
     went_back_tidy
     leave_first

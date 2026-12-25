@@ -205,6 +205,7 @@ ACTIONS = {
         "stop": ("", "stop it", "--ssh"),
         "start": ("", "start it", "--ssh"),
         "logs": ("", "its last lines of log", "--lines --raw --save --ssh"),
+        "start-anyway": ("", "start an app that waits for its warm standby's word after a restart, without it", "--ssh"),
         "go-back": ("", "back to its previous image, where its update kept a failing new one", "--ssh"),
         "forget": ("", "drop that note: the next update takes the newest image", "--ssh"),
     },
@@ -229,7 +230,7 @@ ACTIONS = {
     },
     "power": {
         "off": ("", "power it off (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
-        "restart": ("", "reboot it, or several in turn (without --yes: only say what that means)", "--yes --dry-run --ssh --porcelain"),
+        "restart": ("", "reboot it, or several in turn (without --yes: only say what that means)", "--yes --dry-run --self-unlock --ssh --porcelain"),
     },
     "ring": {
         "off": ("", "network unlock off: its Tang server is stopped", ""),

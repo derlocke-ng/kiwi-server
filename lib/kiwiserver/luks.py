@@ -16,8 +16,9 @@ import os
 import re
 import secrets
 import sys
+import time
 
-from . import remote, util
+from . import atrest, remote, util
 from .util import KiwiError
 
 # Typed at a console whose keymap nobody can vouch for: no y or z (swapped on a
@@ -41,8 +42,15 @@ trap 'rm -rf "$d"' EXIT
 HEADSUM = r'''
 headsum() { cryptsetup luksDump "$1" 2>/dev/null | sha256sum | cut -c1-32; }
 kdev=${known%% *}; ksum=${known#* }
-still() { [ -n "$known" ] && [ -b "$kdev" ] && [ "$(headsum "$kdev")" = "$ksum" ]; }
+still() { [ -n "$known" ] && [ "$kdev" = "$dev" ] && [ "$(headsum "$kdev")" = "$ksum" ]; }
 '''
+
+
+# On the machine: its data disks, as its role has set them up (roles.mount_lines: NAME LUKS-UUID PLACE WAY a line), and what
+# opens and mounts them at boot (roles.DATA_OPENER_SH). They open with the machine's LUKS password too (unlock.data_disks);
+# the scripts here and in unlock.py are about the disk its system is on, and find that one alone (atrest.OWN_DISKS).
+DATA_TABLE = "/etc/kiwi-server/disks/table"
+DATA_OPENER = "/usr/local/sbin/kiwi-data-disks"
 
 
 def opens_path(host):
@@ -73,24 +81,23 @@ def keep_opens(host, key, said):
 
 
 # stdin: the one-time key, the key to replace it with, the key last given (may be empty).
-# stdout: swapped|already|current <device>, or none.
-SWAP_SCRIPT = _PRELUDE + r'''
+# stdout: swapped|already|current <device>, or none; several <device>...: its system is on more than one (atrest.OWN_DISKS).
+SWAP_SCRIPT = _PRELUDE + atrest.OWN_DISKS + r'''
 IFS= read -r once; IFS= read -r next; IFS= read -r current
 printf %s "$once" > "$d/once"; printf %s "$next" > "$d/next"; printf %s "$current" > "$d/current"
 opens() { cryptsetup open --test-passphrase --key-file="$2" "$1" >/dev/null 2>&1; }
-for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device); do
-    if opens "$dev" "$d/once"; then
-        if ! cryptsetup luksChangeKey --batch-mode --key-file="$d/once" "$dev" "$d/next"; then
-            echo "$dev: the key could not be replaced" >&2; exit 3
-        fi
-        if ! opens "$dev" "$d/next" || opens "$dev" "$d/once"; then
-            echo "$dev: the replaced key did not check out" >&2; exit 3
-        fi
-        echo "swapped $dev"; exit 0
+own_disk
+if opens "$dev" "$d/once"; then
+    if ! cryptsetup luksChangeKey --batch-mode --key-file="$d/once" "$dev" "$d/next"; then
+        echo "$dev: the key could not be replaced" >&2; exit 3
     fi
-    if opens "$dev" "$d/next"; then echo "already $dev"; exit 0; fi
-    if [ -s "$d/current" ] && opens "$dev" "$d/current"; then echo "current $dev"; exit 0; fi
-done
+    if ! opens "$dev" "$d/next" || opens "$dev" "$d/once"; then
+        echo "$dev: the replaced key did not check out" >&2; exit 3
+    fi
+    echo "swapped $dev"; exit 0
+fi
+if opens "$dev" "$d/next"; then echo "already $dev"; exit 0; fi
+if [ -s "$d/current" ] && opens "$dev" "$d/current"; then echo "current $dev"; exit 0; fi
 echo none
 '''
 
@@ -117,8 +124,34 @@ def set_aside(fleet, name, day):
         aside = os.path.join(d, "removed", day)
         os.makedirs(aside, mode=0o700, exist_ok=True)
         for f in mine:
-            os.replace(os.path.join(d, f), os.path.join(aside, f))
+            _aside(os.path.join(d, f), os.path.join(aside, f))
     return mine
+
+
+def _aside(path, to):
+    """A file of LUKS passwords set aside: beside those that went there earlier the same day, never over them."""
+    have, mine = _read(to).splitlines(), _read(path).splitlines()
+    if have and to.rsplit(".", 1)[-1] in _KEYS:
+        util.write_bytes(to, ("\n".join(have + [ln for ln in mine if ln not in have]) + "\n").encode(), 0o600)
+        os.remove(path)
+    else:
+        os.replace(path, to)
+
+
+_KEYS = ("before", "key", "renew", "next", "once")
+
+
+def aside_keys(host, most=12):
+    """LUKS passwords set aside under this machine's name, the newest first: a data disk that was not among its data disks
+    when they went, or was the data disk of a machine of its name that was removed, still opens with one
+    (unlock.open_data)."""
+    if getattr(host, "fleet", None) is None:
+        return []
+    d, out = host.fleet.resolve_path("secrets/luks/removed"), []
+    for day in sorted(os.listdir(d) if os.path.isdir(d) else [], reverse=True):
+        for kind in _KEYS:
+            out += [ln for ln in _read(os.path.join(d, day, "%s.%s" % (host.name, kind))).splitlines() if ln and ln not in out]
+    return out[:most]
 
 
 def drop(fleet, name):
@@ -201,6 +234,56 @@ def key_file(host):
     return _path(host.fleet, host.name, "key")
 
 
+def earlier_keys(host):
+    """LUKS passwords this machine had before, which a data disk of it may still have: one that was not there when
+    the password was replaced (renew). A line each; gone once every data disk took the present one."""
+    if getattr(host, "fleet", None) is None:
+        return []
+    return [ln for ln in _read(_path(host.fleet, host.name, "before")).splitlines() if ln]
+
+
+def keep_earlier(host, key):
+    path = _path(host.fleet, host.name, "before")
+    have = earlier_keys(host)
+    if key and key not in have:
+        util.guard_store_dir(os.path.dirname(path))
+        util.write_bytes(path, ("\n".join(have + [key]) + "\n").encode(), 0o600)
+
+
+def forget_earlier(host):
+    """No data disk of it opens with an earlier LUKS password any more: they are tried no longer, and are set aside. (A disk
+    that was taken out of its data disks while it was away was not looked at, and may have one: aside_keys.)"""
+    path = _path(host.fleet, host.name, "before")
+    if os.path.isfile(path):
+        day = time.strftime("%Y-%m-%d")
+        aside = host.fleet.resolve_path("secrets/luks/removed/" + day)
+        os.makedirs(aside, mode=0o700, exist_ok=True)
+        _aside(path, os.path.join(aside, os.path.basename(path)))
+
+
+def data_ids(host):
+    """The LUKS UUIDs of the data disks that this machine's LUKS password opened when an apply looked (NAME.data). A disk that
+    was taken out of its settings, or lies in a drawer, is among them until it is erased here: while there is one, no LUKS
+    password of the machine is given up."""
+    if getattr(host, "fleet", None) is None:
+        return []
+    return [ln for ln in _read(_path(host.fleet, host.name, "data")).splitlines() if ln]
+
+
+def note_data(host, uuids, gone=()):
+    """Its LUKS password opens these data disks now; those in `gone` were erased."""
+    have, path = data_ids(host), _path(host.fleet, host.name, "data")
+    now = [u for u in have + [u for u in dict.fromkeys(uuids) if u not in have] if u not in gone]
+    if now == have:
+        return
+    if now:
+        util.guard_store_dir(os.path.dirname(path))
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        util.write_bytes(path, ("\n".join(now) + "\n").encode(), 0o600)
+    else:
+        os.remove(path)
+
+
 def make_key(host):
     """The LUKS password on record, made: the one a person chose for it (choose), else a generated one."""
     return _make(key_file(host), KEY_LENGTH, chosen(host))
@@ -270,8 +353,16 @@ def wants_reencrypt(host):
     return host.role == "master" if setting is None else bool(setting)
 
 
-# the encrypted disks of a machine by their ids: a new install has new ones
-DISKS_SCRIPT = "blkid -c /dev/null -t TYPE=crypto_LUKS -o value -s UUID | sort | tr '\\n' ' '"
+# the encrypted disks of a machine's system by their ids: a new install has new ones
+DISKS_SCRIPT = atrest.OWN_DISKS + "for d in $(own_disks); do blkid -c /dev/null -o value -s UUID \"$d\"; done | sort | tr '\\n' ' '"
+
+
+def several(host, said):
+    """A script found the machine's system on more than one encrypted disk ("several DEV DEV"): KiwiError, nothing was changed."""
+    words = str(said).split()
+    if words[:1] == ["several"]:
+        raise KiwiError("%s: its system is on more than one encrypted disk (%s). kiwi-server cannot tell which one to change, so "
+                        "none was changed" % (host.name, ", ".join(words[1:])))
 
 
 def _disks(tgt):
@@ -298,7 +389,8 @@ def swap(host, tgt, keep=lambda: None):
             try:
                 renew(host, tgt, keep)
             except KiwiError as e:      # the machine's own set-up goes on; the chosen one goes on waiting
-                util.warn("%s: the LUKS password chosen for it waits: %s" % (host.name, e))
+                util.warn(str(e) if util.named(e, "data-disk-old-password") else    # (its system disk has it)
+                          "%s: the LUKS password chosen for it waits: %s" % (host.name, e))
     if not uses_one_time_key(host):
         return then()
     once = _read(once_file(host))
@@ -316,6 +408,7 @@ def swap(host, tgt, keep=lambda: None):
     out = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n%s\n" % (once, new, _read(key_path))).encode())
     words = out.decode(errors="replace").split()
     state = words[0] if words else "none"
+    several(host, out.decode(errors="replace"))
     if state == "current":          # a render made a key for a later install: this disk is not it
         os.remove(next_path)
         disks = _disks(tgt) if disks is None else disks
@@ -327,6 +420,9 @@ def swap(host, tgt, keep=lambda: None):
     if state not in ("swapped", "already"):
         raise KiwiError("no disk on the machine opens with %s or the LUKS password on record — installed from older install media? "
                         "Build new install media, or remove that file if the LUKS password was changed by hand" % once_file(host))
+    from . import unlock
+    if unlock.data_rows(host) or data_ids(host):    # a data disk of the installation before still has that one's password: it opens it,
+        keep_earlier(host, _read(key_path))     # and unlock.data_disks puts the new one in its place
     if wants_reencrypt(host):
         util.say("%s: giving the disk a new volume key, this takes some minutes" % host.name)
         remote.run(tgt, REENCRYPT_SCRIPT, ("%s\n%s\n" % (new, words[1])).encode())
@@ -343,7 +439,9 @@ def renew(host, tgt, keep=lambda: None, anew=False):
     """A new LUKS password for a machine that has one on record: somebody was told the old one, typed it on site, or left.
     The new one goes into the secret store first (`keep` writes it to the disk here), then into the disk in place of the old
     one, and is tried there; only then it is the one on record. A run that is cut off goes on where it was, with the same
-    new one. The Tang servers' bindings are key slots of their own and stay.
+    new one. The Tang servers' bindings are key slots of their own and stay. Its data disks in LUKS have the same password
+    and take the new one with it (unlock.data_disks); one that is not there keeps the old one, which stays on record for
+    it (earlier_keys), and this says so.
 
     `anew` (an offboarding, for a machine that had a new one waiting when it began): whoever read the network's data until
     then knows the one that waits, or put it there. The disk may have it already, so that run is finished first, and then
@@ -351,19 +449,29 @@ def renew(host, tgt, keep=lambda: None, anew=False):
 
     One that a person chose (choose) is the new one. The disk may have the one that waits from a run that was cut off: that
     run is finished first here too. `anew` drops it: who left may know it as well."""
+    from . import unlock
     key = current_key(host)
     if not key:
         raise KiwiError("%s has no LUKS password on record: nothing to replace" % host.name)
     if at_first_boot(host):
         raise KiwiError("%s still has the one-time LUKS password of its install: its first apply replaces it" % host.name)
     renew_path = _path(host.fleet, host.name, "renew")
+    data = bool(unlock.data_rows(host) or data_ids(host))       # (one taken out of the settings may need the old one later)
 
-    def put(key, new):
+    def put(key, new, waited):
         keep()
         words = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n\n" % (key, new)).encode()).decode(errors="replace").split()
         if not words or words[0] not in ("swapped", "already"):
-            os.remove(renew_path)
-            raise KiwiError("%s: no disk there opens with the LUKS password on record, so it stays as it is. Was it changed by hand?" % host.name)
+            if not waited:          # one from a run that was cut off stays: the disk may have it, and this is its only copy
+                os.remove(renew_path)
+            several(host, " ".join(words))
+            raise KiwiError("%s: no disk there opens with the LUKS password on record, so it stays as it is. Was it changed by hand?%s"
+                            % (host.name, " The new one from the run before is kept in %s" % renew_path if waited else ""))
+        # the one it had stays on record beside the new one until each of its data disks took the new one too (one that is
+        # not plugged in takes it at the apply after it is back): kept before the new one counts, so no run that is cut
+        # off forgets it
+        if data:
+            keep_earlier(host, key)
         util.settle(renew_path, key_file(host))
         if os.path.isfile(opens_path(host)):
             os.remove(opens_path(host))
@@ -374,11 +482,19 @@ def renew(host, tgt, keep=lambda: None, anew=False):
         util.say("%s: the LUKS password chosen for it before is not used, a generated one is" % host.name)
     new, own = _read(renew_path), chosen(host)
     if new and (anew or own and own != new):
-        put(key, new)
+        put(key, new, True)
         key, new = new, ""
     if own and own == key:              # (it was the one that waited, and the disk has it now)
         _chosen_is_on(host)
         keep()
     else:
-        put(key, new or _make(renew_path, KEY_LENGTH, own))
+        put(key, new or _make(renew_path, KEY_LENGTH, own), bool(new))
+    left = []
+    if data:
+        got = unlock.data_disks(host, tgt, password_only=True)
+        keep()
+        left = sorted(at for at, words in got.items() if words not in unlock.DATA_FINE)
     util.say("%s has a new LUKS password; the old one opens its disk no longer" % host.name)
+    if left:
+        raise util.NamedError("data-disk-old-password", "%s: its data disk at %s still opens with the old LUKS password: it takes "
+                              "the new one at the next apply that finds it there" % (host.name, ", ".join(left)))

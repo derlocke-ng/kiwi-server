@@ -168,6 +168,34 @@ class TestMasters(Base):
             self.assertEqual((got["problems"], got["state"], got["facts"].get("masters_away")), ([], "ok", None), line)
         self.assertEqual(asked.count("crumble-b"), 1)               # asked only when a machine says so
 
+    def test_a_master_at_a_lan_address_is_said_as_the_cause(self):
+        """A second master whose VPN server is its LAN address (its standby address at home, backlog 476): a machine at
+        another site reaches it through the first master only. Its row says that at once and without a time (a few seconds in
+        which it answered are no news), with what to do; validate names it once, on that master, and refuses nothing."""
+        f = self.network(text=(FLEET % "").replace("endpoint: 45.0.0.8", "endpoint: 192.168.2.70"))
+        masters.in_use(f, "crumble-b")
+        f = config.Fleet.load(f.path)
+        self.assertEqual((cli.lan_endpoint(f.hosts["crumble-b"]), cli.lan_endpoint(f.hosts["crumble"])), (("192.168.2.70", 51820), ("", 0)))
+        for h in f.hosts.values():
+            cli.warn_master_at_lan(h)
+        self.assertEqual([len(f.hosts[n].warnings) for n in ("crumble", "papaya")], [0, 0])
+        said = [w for w in f.hosts["crumble-b"].warnings if "LAN address" in w]
+        self.assertEqual(len(said), 1, f.hosts["crumble-b"].warnings)
+        self.assertIn("192.168.2.70 (vpn-server.wg_host) is a LAN address: machines at other sites", said[0])
+        self.assertIn("only through crumble", said[0])
+        lines = "applied=2026-12-18T10:00:00\nos=Debian\nclock=yes\n"
+        with mock.patch.object(cli.remote, "answering", lambda h: "core@" + h.name), \
+                mock.patch.object(cli.remote, "run", lambda *a, **k: (facts.MARK + "\n" + lines + "master_away=10.10.0.2 20\n").encode()):
+            rc, out, err = self.run_cli("status", f.path, "papaya", "--porcelain")
+        self.assertEqual(rc, 0, err)
+        got = json.loads(out)["hosts"][0]["problems"]
+        self.assertEqual([(p["key"], p["title"], p["line"], p["level"]) for p in got],
+                         [("master-away", "Only through crumble", "192.168.2.70 is a LAN address", "warn")])
+        self.assertEqual(got[0]["text"], "crumble-b is reached through crumble only: its address 192.168.2.70 is a LAN address this "
+                                         "machine's site cannot reach. With crumble off, this machine is cut off from the VPN")
+        self.assertEqual(got[0]["hint"], "Give crumble-b an address the Internet reaches, with UDP 51820 forwarded to it.")
+        self.assertNotRegex(got[0]["text"], r"\d\d:\d\d")
+
     # ---- the link between the two (backlog 363) -------------------------------------------------------------------------
     def of_link(self, f, name):
         """What the render gives the VPN server of master `name` about the other one: (other_master, other_master_psk)."""
@@ -669,7 +697,7 @@ class TestMasters(Base):
             if script == careful.SHOOK_SCRIPT:
                 return said[name].encode()
             self.assertEqual(name, "crumble")           # (whether it carries the network; nothing is changed there)
-            self.assertTrue(script == "true" or script.endswith(careful.BACK_SCRIPT), script)
+            self.assertTrue(script.endswith((careful.TURN_SCRIPT, careful.BACK_SCRIPT)), script)
             return ("bad%s\nstarted x\nshook 0\n" % (" " + bad if bad else "")).encode()
         with mock.patch.object(cli.remote, "answering", lambda h: None if h.name in away else "core@" + h.name), \
                 mock.patch.object(cli.remote, "reach", lambda h, *a: "core@" + h.name), mock.patch.object(cli.remote, "run", run):

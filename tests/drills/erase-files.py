@@ -24,9 +24,10 @@ import madeup                                                # noqa: E402
 
 pagefiles = importlib.import_module("page-files")
 SYSTEM = {"dev": "/dev/nvme0n1p4", "uuid": "00000000-0000", "slots": 3, "at": ""}
-FOUND = {"tool": True, "ram": False, "system": [SYSTEM], "open": [], "data": [], "plain": [], "missing": [], "other": [],
+FOUND = {"tool": True, "ram": False, "system": [SYSTEM], "open": [], "data": [], "plain": [], "missing": [], "twice": [], "also": [], "other": [],
          "boot": ["/dev/nvme0n1p3"]}
-SEEN = {"tgt": None, "found": None, "why": "", "snaps": None, "stores": {}, "offsite": set(), "copies": {}, "server": None, "why_not": ""}
+SEEN = {"tgt": None, "found": None, "why": "", "snaps": None, "stores": {}, "offsite": set(), "copies": {}, "server": None, "why_not": "", "theirs": {},
+        "moved": False}
 
 
 def network():

@@ -16,7 +16,7 @@ import yaml
 import test_kiwiserver as tk
 import test_seed_kept as sk
 from kiwimodules.machine import derive_secret, seed_id
-from kiwiserver import cli, config, machineagent, masking, remote, rotate, seedline, store as storemod, util
+from kiwiserver import cli, config, machineagent, masking, remote, rotate, seedline, store as storemod, unlock, util
 from kiwiserver.util import KiwiError
 
 DB = {"kn-immich-db": ("immich", "db_password"), "kn-paperless-db": ("paperless", "db_password")}
@@ -36,7 +36,7 @@ for f in ks_watchdog ks_journal_days ks_motd ks_stack_snapshot ks_took ks_ensure
 ks_stack_preflight() { exit 0; }
 (( ${KS_STACK:-0} )) || ks_role_apply_role() { exit 0; }
 cryptsetup() { local k; while (( $# )); do [[ $1 != --key-file ]] || k=$2; shift; done; [[ ! -e $KS_ETC/disk || $(< "$k") == "$(< "$KS_ETC/disk")" ]]; }
-findfs() { echo /dev/null; }; findmnt() { return 0; }
+chattr() { :; }; umount() { :; }; findfs() { echo /dev/null; }; findmnt() { return 0; }
 blkid() { [[ $* == *TYPE* ]] && echo crypto_LUKS || echo 1111-2222; }
 KS_STACK_ENV=$KS_ETC/stack.env
 ks_role_apply; exit 9
@@ -50,6 +50,8 @@ class World(sk.Seeds):
         super().setUp()
         tk.write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
         tk.write(os.path.join(self.tmp, "secrets", "known_hosts"), "")
+        for n in self.HOSTS:            # (their system disks are encrypted: only such a machine keeps a data disk's key)
+            tk.write(os.path.join(self.tmp, "secrets", "luks", n + ".key"), "its-LUKS-password")
         node = lambda ip, *mods: {"role": "node", "node": {     # noqa: E731
             "modules": ["vpn-client", *mods], "vpn_ip": ip, "vpn-client": {"wireguard_config": "secrets/wg.conf"}}}
         self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {
@@ -57,13 +59,13 @@ class World(sk.Seeds):
         self.m = {n: {"seed": "", "given": "", "has": {}, "data": {}} for n in self.HOSTS}
         self.off, self.broken, self.cut, self.n, self.banner = set(), set(), 0, 0, ""
         for target, new in ((remote, {"run": self.run_there, "put": self.put, "reach": lambda h, *_a, **_k: "core@" + h.name}),
-                            (cli, {"share": lambda *_a: False, "out_dir_for": lambda *_a: os.path.join(self.tmp, "out")}),
+                            (cli, {"share": lambda *_a, **_k: False, "out_dir_for": lambda *_a: os.path.join(self.tmp, "out")}),
                             (storemod.Store, {"exists": lambda _s: True, "is_open": lambda _s: True, "sync": self.sync})):
             for k, v in new.items():
                 self.enterContext(mock.patch.object(target, k, v))
         self.sync()
         for n in self.HOSTS:
-            self.assertEqual(self.apply(n), 0)
+            self.assertEqual(self.apply(n), 0, self.said)
 
     # -- the control node: its open store, and what is on its disk
     def sync(self, *_a):
@@ -118,7 +120,8 @@ class World(sk.Seeds):
         return 0
 
     def role(self, n):
-        """The role script that was sent, on this machine: what opens its data disk is in a file that the script writes."""
+        """The role script that was sent, on this machine: what opens its data disk is in a file there, and the network's key for it
+        comes before the script (unlock.put_data_keys; the script itself has none)."""
         etc, m = os.path.join(self.tmp, "etc-" + n), self.m[n]
         shutil.rmtree(etc, ignore_errors=True)
         os.makedirs(os.path.join(etc, "kiwi-server", "disks"))
@@ -129,9 +132,11 @@ class World(sk.Seeds):
             util.write_text(key, m["has"]["disk"])
         if m["data"].get("disk"):
             util.write_text(os.path.join(etc, "disk"), m["data"]["disk"])
+        unlock.put_data_keys(self.now().hosts[n], "core@" + n)
         script = os.path.join(etc, "role.sh")
         util.write_text(script, self.sent[:self.sent.rindex("if [[ ${1:-} == --window ]]")] + ROLE)
-        r = subprocess.run(["bash", script], capture_output=True, text=True, env=dict(os.environ, KS_ETC=etc))
+        r = subprocess.run(["bash", script], capture_output=True, text=True, env=dict(
+            os.environ, KS_ETC=etc, KS_SBIN=os.path.join(etc, "sbin"), KS_SYSTEMD_DIR=os.path.join(etc, "systemd"), KS_PLACE_DIR=os.path.join(etc, "place")))
         if os.path.exists(key):
             m["has"]["disk"] = util.read_text(key)
         return r
@@ -141,6 +146,9 @@ class World(sk.Seeds):
         if n in self.off:
             raise KiwiError("%s: unreachable" % n)
         m = self.m[n]
+        if script == unlock.PUT_KEYS_SCRIPT:
+            return subprocess.run(["bash", "-c", script.replace("/etc/kiwi-server", os.path.join(self.tmp, "etc-" + n, "kiwi-server"))],
+                                  input=data, capture_output=True, check=True).stdout
         if "STACK_SEED_ID" in script:
             return ("%skiwi-seed %s\n%s" % (self.banner, m["seed"], m["given"])).encode()
         if "exec -e NEW" not in script:
@@ -546,7 +554,7 @@ class TestRestoredSeed(World):
         os.remove(os.path.join(self.tmp, "secrets", "seed"))
         self.now().seed()
         self.assertEqual(self.apply("plum"), 0, self.said)
-        self.assertIn("does not open the data disk LABEL=data: this machine keeps the key it has", self.said)
+        self.assertIn("the network has another key for the data disk LABEL=data: the key here stays", self.said)
         self.assertEqual(self.m["plum"]["has"]["disk"], self.m["plum"]["data"]["disk"])
         self.off = {"fig"}                              # the only one that answers cannot say it: the network knows
         self.assertEqual(self.turn_all(), 1, self.out)
@@ -554,7 +562,7 @@ class TestRestoredSeed(World):
         self.off = set()
         shutil.copy(os.path.join(self.tmp, "backup", "seed"), os.path.join(self.tmp, "secrets", "seed"))
         self.assertEqual(self.apply("plum"), 0, self.said)
-        self.assertNotIn("this machine keeps the key it has", self.said)
+        self.assertNotIn("the key here stays", self.said)
         self.assertEqual(self.turn_all(), 0, self.out)
         self.assertEqual(self.wrong(), [], self.out)
 

@@ -166,119 +166,436 @@ def whose_lines(host):
             "ks_whose() {"] + (["    printf '%%s\\n' %s | ks_write \"$KS_STATE_DIR/whose\" 0600" % _q(mark)] if mark else ["    :"]) + ["}", ""]
 
 
-def mount_lines(mounts, keys=None):
+# On the machine: each data disk opened and mounted, and how each is. The role writes it (mount_lines) and its unit starts
+# it at boot, after the network: a disk bound to Tang servers opens when they answer, so it asks again. No key is in it.
+DATA_OPENER_SH = r"""#!/bin/sh
+# kiwi-server: this machine's data disks (docs/design/disks.md). Each one opened and mounted, and how each is, a line
+# each in /run/kiwi-server/data-disks: PLACE STATE WAY. STATE: ok, missing (not plugged in), locked (nothing here opens
+# it now) or unmounted. WAY: plain, file (a key file on the system disk opens it), tang (its Tang servers do) or
+# tang-file (to be bound to its Tang servers: a key file opens it until the control node has done that).
+# A disk bound to Tang servers opens when they answer: this asks every 10 s for 5 minutes, then its unit starts it again
+# each minute. --once: one look, nothing waited for.
+# While a disk is not mounted its place is an empty folder that nothing can be written into (the role, ks_place). The apps
+# whose folders are on it wait for it, and start when it is mounted: kiwi-stack looks for the disks /etc/fstab names.
+table=${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}; keys=${KIWI_DATA_KEYS:-/etc/kiwi-server/disks}
+run=${KIWI_DATA_RUN:-/run/kiwi-server}
+look() {
+    left=0; out=
+    while read -r name uuid at way; do
+        [ -n "$name" ] || continue
+        state=ok
+        if [ "$uuid" != - ]; then
+            kf=$keys/$name.key
+            if [ "$way" = tang ] && [ -s "$kf" ]; then way=tang-file; fi
+            if [ ! -e "/dev/mapper/$name" ]; then
+                dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null) || dev=
+                if [ ! -b "$dev" ]; then state=missing
+                elif [ -s "$kf" ] && cryptsetup open --key-file "$kf" "$dev" "$name" >/dev/null 2>&1; then :
+                elif command -v clevis >/dev/null 2>&1 && timeout 60 clevis luks unlock -d "$dev" -n "$name" >/dev/null 2>&1; then :
+                elif sleep 1; [ -e "/dev/mapper/$name" ]; then :        # (an apply, or a person, opened it in this moment)
+                else state=locked; fi
+            fi
+        fi
+        if [ "$state" = ok ] && ! findmnt -rn "$at" >/dev/null 2>&1; then
+            # by systemd's unit for it: systemd mounts it too in the moment its volume is there, and with a mount of our own
+            # beside that one the disk was mounted twice, one over the other (a VM, 25 Dec 2026)
+            timeout 40 systemctl start "$(systemd-escape --path --suffix=mount "$at" 2>/dev/null)" >/dev/null 2>&1
+            if ! findmnt -rn "$at" >/dev/null 2>&1 && ! mount "$at" >/dev/null 2>&1 && ! findmnt -rn "$at" >/dev/null 2>&1; then
+                if [ "$uuid" = - ]; then state=missing; else state=unmounted; fi
+            fi
+        fi
+        out="$out$at $state $way
+"
+        [ "$state" = ok ] || left=1
+    done < "$table"
+    mkdir -p "$run" && printf '%s' "$out" > "$run/data-disks.new" && mv -f "$run/data-disks.new" "$run/data-disks"
+    return $left
+}
+[ -s "$table" ] || { rm -f "$run/data-disks"; exit 0; }
+if [ "${1:-}" = --once ]; then look; exit 0; fi
+n=0
+until look; do
+    n=$((n + 1))
+    [ "$n" -lt 30 ] || { echo "kiwi-server: a data disk is not there or does not open: $(grep -v ' ok ' "$run/data-disks" | tr '\n' ';')"; exit 1; }
+    sleep 10
+done
+exit 0
+"""
+DATA_OPENER_UNIT = """[Unit]
+Description=Kiwi Server: data disks opened and mounted
+Wants=network-online.target
+After=network-online.target local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%s
+TimeoutStartSec=1800
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+# The folder a data disk is mounted at, on the disk below it: empty, and nothing can be written into it (chattr +i) while
+# the data disk is not mounted. docker makes a missing folder and starts the app on it, and the disk hid what the app
+# wrote there once it came (the review of #1003). Seen through a bind mount of its parent, which shows the folder itself
+# and never the disk mounted on it: at a start the disk may be mounted in the same moment.
+PLACE_LINES = [
+    "    ks_place() {        # +i|-i PLACE [DISK]",
+    "        local seen=${KS_PLACE_DIR:-/run/kiwi-place} f=${2##*/} up=${2%/*} n",
+    "        [[ -d $2 ]] || { [[ $1 == +i ]] && install -d \"$2\"; } || return 0",
+    "        for n in 1 2 3 4 5; do findmnt -rn \"$seen\" >/dev/null && umount \"$seen\" || break; done      # (an apply that was killed here left it)",
+    "        mkdir -p \"$seen\"; mount --bind \"${up:-/}\" \"$seen\" || { rmdir \"$seen\" || true; return 0; }",
+    "        if [[ $1 == +i && -n $(ls -A \"$seen/$f\") ]] && ! findmnt -rn \"$2\" >/dev/null; then",
+    "            umount \"$seen\"; rmdir \"$seen\" || true",
+    "            ks_die \"$2 holds files on the system disk, and the data disk $3 would hide them: move them away first\"",
+    "        fi",
+    "        chattr \"$1\" \"$seen/$f\" 2>/dev/null || true",
+    "        umount \"$seen\"; rmdir \"$seen\" || true",
+    "    }"]
+
+
+def mount_lines(mounts, ways=None):
     """The role script's part for the data disks (fleet.yaml `mounts`): each in /etc/fstab
-    (and, in LUKS, /etc/crypttab) between two marks, so a disk taken out of the fleet file
+    (and, with a key file, /etc/crypttab) between two marks, so a disk taken out of the fleet file
     leaves the files again, and mounted before the role's own steps. A new, empty disk is put
-    in LUKS first unless its entry says otherwise; its key comes from the seed (`keys`: {where:
-    key}), so a machine installed anew opens it again, and is kept on the system disk, which is
-    encrypted itself. One that does not open the disk never takes the place of the key there.
-    A disk that is not there, or has no filesystem where none may be made, ends the script with
-    what to do: services writing into an empty folder on the system disk would look like lost
-    data later."""
-    keys = keys or {}
+    in LUKS first unless its entry says otherwise. A disk that is not there, or has no filesystem
+    where none may be made, ends the script with what to do: services writing into an empty folder
+    on the system disk would look like lost data later.
+
+    No key is in the script. `ways`: {where: how its key is kept} (unlock.data_way):
+    - file: a key from the seed in a file on the system disk, which is encrypted itself. It comes before the role
+      (unlock.put_data_keys over SSH) or with the machine's pieces (kiwi/disks/NAME.key in its secrets bundle), so a
+      machine installed anew opens the disk again. systemd opens the disk at boot (crypttab).
+    - tang: the machine's disk opens with Tang servers. An empty disk is encrypted with a key made here, in a file
+      on the system disk, and only until the control node has bound the disk to the same Tang servers and given it
+      the machine's LUKS password (unlock.data_disks): then the file and its key slot go. No crypttab line: the
+      disk opens after the network is up (DATA_OPENER_SH).
+    - none (`-`): not encrypted, or the machine's system disk is not, so no key may lie there. No key file; a disk
+      found in LUKS ends the script.
+
+    Nothing here erases: a disk with data is erased by Use for data… alone, once, at the moment a person typed its
+    name (datadisk.erase)."""
+    from . import datadisk, luks
+    ways = ways or {}
     if not mounts:
-        return ["# ---- data disks (fleet.yaml mounts): none, and none left from before -----",
-                "ks_mounts() {",
-                "    local f etc=${KS_ETC:-/etc} left=",
-                "    for f in crypttab fstab; do",
-                "        grep -q '^# kiwi-server mounts: begin' $etc/$f 2>/dev/null || continue",
-                "        cp -p $etc/$f $etc/$f.kiwi-new",
-                "        sed '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' $etc/$f > $etc/$f.kiwi-new",
-                "        sync $etc/$f.kiwi-new 2>/dev/null",
-                "        mv -f $etc/$f.kiwi-new $etc/$f; left=1",
-                "    done",
-                "    [[ -z $left ]] || systemctl daemon-reload",
-                "}", ""]
+        return no_mount_lines()
     out = ["# ---- data disks (fleet.yaml mounts) --------------------------------------",
            "ks_mounts() {",
-           "    local dev at fmt enc key real fs name kf src etc=${KS_ETC:-/etc}",
-           "    ks_mkfs() {     # FORMAT DEVICE: the tool comes along where a small system has none (Debian: xfsprogs)",
+           "    local f dev at fmt enc way real state fs name kf mk made half src uuid opts piece port now was disks etc=${KS_ETC:-/etc} sbin=${KS_SBIN:-/usr/local/sbin}",
+           "    disks=$etc/kiwi-server/disks",
+           "    ks_mkfs() {     # FORMAT DEVICE [again]: the tool comes along where a small system has none (Debian: xfsprogs)",
+           "        local o=(-q)",
            "        if ! command -v \"mkfs.$1\" >/dev/null && command -v apt-get >/dev/null; then",
-           "            DEBIAN_FRONTEND=noninteractive apt-get install -y -q \"$([[ $1 == xfs ]] && echo xfsprogs || echo e2fsprogs)\" >/dev/null",
+           "            DEBIAN_FRONTEND=noninteractive apt-get install -y -q \"$([[ $1 == xfs ]] && echo xfsprogs || echo e2fsprogs)\" >/dev/null </dev/null",
            "        fi",
-           "        \"mkfs.$1\" -q \"$2\" || ks_die \"no $1 filesystem could be made on $2\"",
+           "        ks_making fs \"${uuid#-}\"",
+           "        if [[ $1 == xfs ]]; then o+=(-m \"uuid=$made\"); else o+=(-U \"$made\"); fi",
+           "        [[ -z ${3:-} ]] || if [[ $1 == xfs ]]; then o+=(-f); else o+=(-F); fi",
+           "        \"mkfs.$1\" \"${o[@]}\" \"$2\" || ks_die \"no $1 filesystem could be made on $2\"",
+           "        sync \"$2\"; rm -f \"$mk\"; sync \"$etc/kiwi-server/disks\"",
            "    }",
+           "    # A power cut while a disk is formatted leaves a LUKS header without a key slot, or a filesystem that does not",
+           "    # mount, and that passed for data: no apply went on, ever (tests/drills/data-disk-vm.py). So what is made gets a",
+           "    # UUID that is noted here before (NAME.making). What bears that UUID and is not finished was never used, and is",
+           "    # made again; nothing else ever is. The note, a line each:",
+           "    #   luks|fs UUID    what is made now",
+           "    #   on SIZE DISK    the disk, which was empty then: cut before the UUID was on it, it holds a piece of a header",
+           "    #   in UUID         the LUKS volume a filesystem is made in",
+           "    ks_making() {   # luks|fs [LUKS-UUID]: the UUID of what is made now, into $made and the note, on the disk before anything else",
+           "        made=$(cat /proc/sys/kernel/random/uuid)",
+           "        { echo \"$1 $made\"; echo \"on $(blockdev --getsize64 \"$real\") $dev\"; [[ -z ${2:-} ]] || echo \"in $2\"; } > \"$mk.new\" \\",
+           "            && sync \"$mk.new\" && mv \"$mk.new\" \"$mk\" && sync \"$etc/kiwi-server/disks\" || ks_die \"$mk was not written\"",
+           "    }",
+           "    ks_noted() { grep -qsxF -- \"$1\" \"$mk\"; }        # LINE: is it in the note",
+           "    ks_half_made() {    # luks|fs DEVICE: is what is on it ours, and not finished",
+           "        local id t rc=0",
+           "        [[ -s $mk ]] && id=$(blkid -c /dev/null -o value -s UUID \"$2\" 2>/dev/null) && [[ -n $id ]] && ks_noted \"$1 $id\" || return 1",
+           "        if [[ $1 == luks ]]; then       # one key slot, and it is finished; a header that cannot be read says nothing",
+           "            t=$(cryptsetup luksDump \"$2\" 2>/dev/null) || return 1",
+           "            [[ ! $t =~ [0-9]+:\\ luks2 ]]      # (no pipe: a SIGPIPE would say unfinished)",
+           "        else                            # it mounts, and it is finished",
+           "            t=$(mktemp -d); if mount -o ro \"$2\" \"$t\" 2>/dev/null; then umount \"$t\"; rc=1; fi; rmdir \"$t\"; return $rc",
+           "        fi",
+           "    }",
+           ] + ["    " + ln for ln in datadisk.LOOK_SH.rstrip("\n").split("\n")] + [
+           "    ks_clevis() {       # Clevis opens a disk bound to Tang servers. A Debian installed anew has none yet: the binding of its",
+           "        # system disk brings it, after this script",
+           "        command -v clevis >/dev/null && command -v clevis-luks-unlock >/dev/null && return 0",
+           "        command -v apt-get >/dev/null || return 1",
+           "        ks_say \"installing Clevis, which opens the data disk\"",
+           "        { DEBIAN_FRONTEND=noninteractive apt-get install -y -q clevis clevis-luks \\",
+           "            || { apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -y -q clevis clevis-luks; }; } >/dev/null 2>&1 </dev/null",
+           "    }",
+           "    ks_disk_there() {   # DISK: the device it is now, or nothing. A /dev name must be a block device: findfs gives",
+           "        # such a name back unasked, and a disk that was taken out counted as an empty one (seen on a VM, 22 Dec 2026)",
+           "        if [[ $1 == /dev/* ]]; then [[ -b $1 ]] && echo \"$1\"; else findfs \"$1\" 2>/dev/null; fi; true",
+           "    }",
+           ] + PLACE_LINES + [
            "    [[ -f $etc/fstab ]] || install -m 0644 /dev/null $etc/fstab      # CoreOS comes without one",
            "    [[ -f $etc/crypttab ]] || install -m 0600 /dev/null $etc/crypttab",
+           "    # The way back after pieces that did not apply (KS_WAY_BACK, machineagent.engine): this role can be older than a data",
+           "    # disk of the network's settings. The disks that the table has keep their lines as they are; only an apply takes one out",
+           "    ks_row() { awk -v n=\"$1\" -v p=\"$2\" '$p == n {f = 1} END {exit !f}' \"$3\" 2>/dev/null; }      # WORD COLUMN FILE: a line of it has this word there",
+           "    ks_stays() { [[ ${KS_WAY_BACK:-0} == 1 ]] && ks_row \"kiwi-data$(realpath -m \"$1\" | tr / -)\" 1 $etc/kiwi-server/disks/table; }",
            "    # every disk first: one that is not there changes nothing. Then the new lines go into copies, which take the",
            "    # files' places at the end: a stop half-way left the boot configuration half written (the outside review of",
            "    # 20 Dec 2026, L2: the disks after the missing one were gone from it at the next start)",
-           "    while read -r dev at fmt enc key; do",
-           "        [[ -n $dev ]] || continue",
-           "        real=$(findfs \"$dev\" 2>/dev/null || true)",
-           "        [[ $dev == /dev/* && -b $dev ]] && real=$dev",
+           "    while read -r dev at fmt enc way; do",
+           "        [[ -n $dev ]] && ! ks_stays \"$at\" || continue",
+           "        real=$(ks_disk_there \"$dev\")",
            "        [[ -n $real ]] || ks_die \"the data disk $dev is not there: plug it in, or take it out of mounts in the fleet file (nothing changed)\"",
-           "    done <<'KS_MOUNTS'"] + mount_rows(mounts, keys) + ["KS_MOUNTS",
+           "    done <<'KS_MOUNTS'"] + mount_rows(mounts, ways) + ["KS_MOUNTS",
            "    sed '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' $etc/fstab > $etc/fstab.kiwi-new",
            "    sed '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' $etc/crypttab > $etc/crypttab.kiwi-new",
            "    chmod 0644 $etc/fstab.kiwi-new; chmod 0600 $etc/crypttab.kiwi-new",
            "    echo '# kiwi-server mounts: begin (from the fleet file: change them there)' | tee -a $etc/fstab.kiwi-new >> $etc/crypttab.kiwi-new",
            "    install -d -m 0700 $etc/kiwi-server/disks",
-           "    while read -r dev at fmt enc key; do",
-           "        [[ -n $dev ]] || continue",
+           "    : > $etc/kiwi-server/disks/table.kiwi-new",
+           "    : > $etc/kiwi-server/disks/ports.kiwi-new",
+           "    if [[ ${KS_WAY_BACK:-0} == 1 && -s $etc/kiwi-server/disks/table ]]; then",
+           "        ks_say 'its data disks stay as they are: this goes back to what ran before'",
+           "        cat $etc/kiwi-server/disks/table >> $etc/kiwi-server/disks/table.kiwi-new",
+           "        cat $etc/kiwi-server/disks/ports >> $etc/kiwi-server/disks/ports.kiwi-new 2>/dev/null || true",
+           "        for f in fstab crypttab; do",
+           "            sed -n '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/{/^# kiwi-server mounts: /!p}' $etc/$f >> $etc/$f.kiwi-new",
+           "        done",
+           "    fi",
+           "    while read -r dev at fmt enc way; do",
+           "        [[ -n $dev ]] && ! ks_stays \"$at\" || continue",
            "        [[ $fmt == - ]] && fmt=",
+           "        piece=${KS_BUNDLE_DIR:-/nonexistent}/kiwi/disks/kiwi-data$(tr / - <<< \"$at\").key      # (its key, with its pieces)",
            "        at=$(realpath -m \"$at\")          # /mnt is /var/mnt on CoreOS: the path as the system has it",
-           "        real=$(findfs \"$dev\" 2>/dev/null || true)",
-           "        [[ $dev == /dev/* && -b $dev ]] && real=$dev",
+           "        real=$(ks_disk_there \"$dev\")",
            "        [[ -n $real ]] || ks_die \"the data disk $dev is not there: plug it in, or take it out of mounts in the fleet file\"",
            "        name=kiwi-data$(tr / - <<< \"$at\")",
-           "        kf=$etc/kiwi-server/disks/$name.key",
-           "        fs=$(blkid -o value -s TYPE \"$real\" 2>/dev/null || true)",
-           "        # on the disk before it takes the old one's place, and only when it opens this disk: the key here may be the only",
-           "        # one that does, and while the disk is open nobody notices",
-           "        (umask 077; base64 -d <<< \"$key\" > \"$kf.new\" && sync \"$kf.new\") || ks_die \"the key of the data disk $dev was not written\"",
-           "        if [[ $fs == crypto_LUKS && -s $kf && $(base64 -w 0 \"$kf\") != \"$key\" ]] \\",
-           "            && ! cryptsetup open --test-passphrase --key-file \"$kf.new\" \"$real\" 2>/dev/null; then",
-           "            rm -f \"$kf.new\"",
-           "            ks_warn \"the network's key does not open the data disk $dev: this machine keeps the key it has. The usual reason: the network's secrets/seed was lost. Restore that file from the network backup\"",
-           "        else",
-           "            mv -f \"$kf.new\" \"$kf\" || ks_die \"the key of the data disk $dev was not written\"",
+           "        kf=$etc/kiwi-server/disks/$name.key mk=$etc/kiwi-server/disks/$name.making half=",
+           "        # A name of a port (by-path), or one that changes, says nothing about the disk: another one can be there now. So what",
+           "        # was on it when it was set up is noted (ports: NAME DISK UUID), and an apply that finds something else there stops",
+           "        port=; [[ $dev == *=* || $dev == /dev/disk/by-id/* ]] || port=1",
+           "        now=$(blkid -c /dev/null -o value -s UUID \"$real\" 2>/dev/null || true)",
+           "        was=$(awk -v n=\"$name\" -v d=\"$dev\" '$1 == n && $2 == d {print $3; exit}' $etc/kiwi-server/disks/ports 2>/dev/null || true)",
+           "        [[ -z $port || -z $was || $was == \"${now:--}\" ]] || ks_die \"the data disk at $at is another disk now: $dev is the name of a port, and it does not hold what it held at the last apply. Nothing was done to it. Put the disk back that was there; or take $at out of Data disks and apply, then Use for data shows this one\"",
+           "        if [[ $dev == UUID=* || $dev == LABEL=* ]] && ! findmnt -rn \"$at\" >/dev/null && [[ $(blkid -c /dev/null -o value -s TYPE \"$real\" 2>/dev/null || true) != btrfs ]] \\",
+           "            && [[ $(blkid -c /dev/null -o device -t \"$dev\" 2>/dev/null | wc -l || true) -gt 1 ]]; then",
+           "            ks_die \"two disks have $dev, one is a copy: unplug the one that is not the data disk at $at, then apply again\"",
            "        fi",
+           "        ks_same() { [[ -s $1 && $(sha256sum < \"$1\") == \"$(sha256sum < \"$2\")\" ]]; }     # (no cmp: not on every machine)",
+           "        ks_opens() { cryptsetup open --test-passphrase --key-file \"$1\" \"$real\" 2>/dev/null; }     # KEY-FILE",
+           "        ks_disk_key() {     # its key file, where this machine keeps one: the network's key, from its pieces or beside the",
+           "            # file (unlock.put_data_keys). A key that is there gives way only when it does not open the disk and the network's",
+           "            # does: it may be the only one that does (a seed made anew; unlock.data_disks changes the disk first then). And",
+           "            # one that does not open a disk in LUKS is no key of it: a disk that was bound to Tang servers has no such key yet",
+           "            [[ $way == file ]] || return 0",
+           "            [[ ! -s $kf.net ]] || piece=$kf.net",
+           "            [[ -s $piece ]] || return 0",
+           "            if [[ $fs == crypto_LUKS ]]; then",
+           "                [[ ! -s $kf || $(sha256sum < \"$kf\") != \"$(sha256sum < \"$piece\")\" ]] || return 0",
+           "                if { [[ -s $kf ]] && ks_opens \"$kf\"; } || ! ks_opens \"$piece\"; then",
+           "                    [[ ! -s $kf ]] || ks_say \"the network has another key for the data disk $dev: the key here stays\"",
+           "                    return 0",
+           "                fi",
+           "            elif [[ -s $kf ]]; then return 0",
+           "            fi",
+           "            (umask 077; cat \"$piece\" > \"$kf.new\" && sync \"$kf.new\" && mv \"$kf.new\" \"$kf\" && sync $disks) || ks_die \"the key of the data disk $dev was not written\"",
+           "        }",
+           "        # With Tang servers the key of a new disk is made here, and is its only one until the control node has seen the disk.",
+           "        # It belongs to that disk, not to the place: it is kept under the disk's LUKS UUID (UUID.key), and $kf is a copy of",
+           "        # the one whose disk is at this place now. Both go when the disk is bound (unlock.data_disks)",
+           "        ks_key_aside() {    # $kf is another disk's: the only copy of a key is never written over",
+           "            local k",
+           "            [[ -s $kf ]] || return 0",
+           "            for k in $disks/*.key; do [[ $k == \"$kf\" ]] || ! ks_same \"$k\" \"$kf\" || { rm -f \"$kf\"; return 0; }; done",
+           "            mv \"$kf\" \"$disks/$(sha256sum < \"$kf\" | cut -c1-16).key\" && sync $disks || ks_die \"the key of the data disk that was at $at was not kept\"",
+           "        }",
+           "        ks_own_key() {      # the key of the LUKS volume $uuid, which is at this place now",
+           "            local k",
+           "            [[ $way != file ]] || return 0        # (from the network's seed: the same for every disk at this place)",
+           "            if [[ -s $disks/$uuid.key ]]; then k=$disks/$uuid.key",
+           "            else",
+           "                [[ ! -s $kf ]] || ! ks_opens \"$kf\" || return 0",
+           "                for k in $disks/*.key; do [[ -s $k ]] && ks_opens \"$k\" && break; k=; done",
+           "            fi",
+           "            if [[ -n $k && $k != \"$kf\" ]] && { [[ ! -s $kf ]] || ! ks_same \"$k\" \"$kf\"; }; then",
+           "                ks_key_aside",
+           "                (umask 077; cat \"$k\" > \"$kf.new\" && sync \"$kf.new\" && mv \"$kf.new\" \"$kf\" && sync $disks) || ks_die \"the key of the data disk $dev was not written\"",
+           "            fi",
+           "        }",
+           "        ks_free() {     # nothing of another disk is open or mounted at this place. The volume's name comes from the place: one that",
+           "            # was open there passed for this disk's, and the apply wrote to one disk while the apps used the other",
+           "            local on=$(dmsetup info -c --noheadings -o uuid \"$name\" 2>/dev/null || true) at_=$(findmnt -rno SOURCE \"$at\" 2>/dev/null | tail -n 1 || true) want=$real",
+           "            at_=${at_%%\\[*}",
+           "            [[ $fs != crypto_LUKS ]] || want=/dev/mapper/$name",
+           "            if [[ -z $on || ( $fs == crypto_LUKS && $on == CRYPT-*-${uuid//-/}-$name ) ]]; then",
+           "                [[ -n $at_ && $fs != btrfs && $(readlink -f \"$at_\") != \"$(readlink -f \"$want\")\" ]] || return 0",
+           "            fi",
+           "            ks_row \"$name\" 1 $etc/kiwi-server/disks/table || ks_die \"something else is open or mounted at $at${at_:+ ($at_)}: nothing was done to the data disk $dev\"",
+           "            if { [[ -z $at_ ]] || umount \"$at\" 2>/dev/null; } && { [[ -z $on ]] || cryptsetup close \"$name\" 2>/dev/null; }; then",
+           "                ks_say \"the data disk that was at $at before is closed\"",
+           "            else",
+           "                ks_die \"another disk is still in use at $at, the one that was there before: nothing was done to $dev. Take $at out of Data disks, apply and restart the machine; then add $dev\"",
+           "            fi",
+           "        }",
+           "        uuid=-",
+           "        fs=$(blkid -c /dev/null -o value -s TYPE \"$real\" 2>/dev/null || true)",
+           "        [[ $fs != crypto_LUKS ]] || uuid=$now",
+           "        if [[ -n $fs && -n $fmt ]] && ks_half_made \"$([[ $fs == crypto_LUKS ]] && echo luks || echo fs)\" \"$real\"; then",
+           "            ks_say \"the data disk $dev was being formatted when this machine stopped: made again\"",
+           "            fs= half=again uuid=-",
+           "        fi",
+           "        [[ -z $fs ]] || ks_free",
            "        if [[ -z $fs ]]; then",
            "            [[ -n $fmt ]] || ks_die \"the data disk $dev has no filesystem: format: xfs in its mounts entry makes one\"",
-           "            [[ -z $(wipefs -n \"$real\" 2>/dev/null) ]] || ks_die \"the data disk $dev is not empty and has no filesystem kiwi-server knows: look at it first\"",
+           "            state=$(kiwi_look \"$real\")",
+           "            [[ $state != unreadable ]] || ks_die \"the data disk $dev cannot be read: nothing was done to it. Check the disk and its cable\"",
+           "            # (an encryption writes its header, 16 MB, and nothing behind it: what lies there is somebody's)",
+           "            if [[ -z $half && $state == 0\\ [0-9a-f]* && $dev == /dev/disk/by-id/* ]] && ks_noted \"on $(blockdev --getsize64 \"$real\") $dev\" \\",
+           "                && { ! grep -qs '^luks ' \"$mk\" || [[ $(kiwi_look \"$real\" 32) == '0 -' ]]; }; then",
+           "                ks_say \"the data disk $dev was being formatted when this machine stopped: made again\"",
+           "                half=again",
+           "            fi",
+           "            [[ -n $half || $state == '0 -' ]] || ks_die \"the data disk $dev is not empty and has no filesystem kiwi-server knows: nothing was done to it. Take it out of Data disks, then Use for data shows what is on it\"",
+           "            ks_free",
            "            if [[ $enc == 1 ]]; then",
+           "                [[ -z $half || $way != tang ]] || now=$(awk '$1 == \"luks\" {print $2; exit}' \"$mk\")      # (the key of what was cut off opens nothing)",
+           "                ks_disk_key; ks_making luks",
+           "                if [[ $way == tang ]]; then",
+           "                    # made here, never sent anywhere: it opens the disk until the control node has bound the disk to",
+           "                    # this machine's Tang servers and given it the machine's LUKS password; then it goes",
+           "                    [[ -z $half || -z $now ]] || { [[ ! -s $kf ]] || ! ks_same \"$disks/$now.key\" \"$kf\" || rm -f \"$kf\"; rm -f \"$disks/$now.key\"; }",
+           "                    ks_key_aside",
+           "                    (umask 077; head -c 32 /dev/urandom | base64 > \"$disks/$made.key\" && cat \"$disks/$made.key\" > \"$kf.new\" \\",
+           "                        && sync \"$disks/$made.key\" \"$kf.new\" && mv \"$kf.new\" \"$kf\" && sync $disks) || ks_die \"no key could be made for the data disk $dev\"",
+           "                fi",
+           "                [[ -s $kf ]] || ks_die \"the key of the data disk $dev is not on this machine yet: an apply from the control node brings it\"",
            "                ks_say \"encrypting the empty disk $dev (LUKS), a filesystem ($fmt) in it\"",
-           "                cryptsetup luksFormat --batch-mode --type luks2 --key-file \"$kf\" \"$real\" || ks_die \"the data disk $dev could not be encrypted\"",
+           "                cryptsetup luksFormat --batch-mode --type luks2 --uuid \"$made\" --key-file \"$kf\" \"$real\" || ks_die \"the data disk $dev could not be encrypted\"",
            "                fs=crypto_LUKS",
            "            else",
            "                ks_say \"making a filesystem ($fmt) on the empty disk $dev\"",
-           "                ks_mkfs \"$fmt\" \"$real\"",
+           "                ks_mkfs \"$fmt\" \"$real\" \"$half\"",
            "            fi",
            "        fi",
-           "        src=$dev",
-           "        if [[ $fs == crypto_LUKS ]]; then      # opened at every start by its key on the system disk",
-           "            echo \"$name UUID=$(blkid -o value -s UUID \"$real\") $kf luks,nofail\" >> $etc/crypttab.kiwi-new",
-           "            [[ -e /dev/mapper/$name ]] || cryptsetup open --key-file \"$kf\" \"$real\" \"$name\" \\",
-           "                || ks_die \"the data disk $dev does not open with its key: was it encrypted by another network?\"",
-           "            if [[ -z $(blkid -o value -s TYPE \"/dev/mapper/$name\" 2>/dev/null) ]]; then",
-           "                [[ -n $fmt ]] || ks_die \"the encrypted data disk $dev has no filesystem in it: format: xfs makes one\"",
-           "                ks_mkfs \"$fmt\" \"/dev/mapper/$name\"",
+           "        # (never noauto: kiwi-stack and the backup look for the disks this file names, and take one that is noauto for none:",
+           "        # an app would start on the empty folder, and the backup would keep that)",
+           "        src=$dev opts=nofail,x-systemd.device-timeout=30s,x-systemd.before=kiwi-stack.service",
+           "        if [[ $fs == crypto_LUKS ]]; then",
+           "            [[ $way != - ]] || ks_die \"the data disk $dev is encrypted, and this machine keeps no key for it (its system disk is not encrypted, or its entry says plain)\"",
+           "            uuid=$(blkid -c /dev/null -o value -s UUID \"$real\")",
+           "            ks_disk_key; ks_own_key",
+           "            if [[ ! -e /dev/mapper/$name ]]; then      # with its key file, or by the Tang servers it is bound to",
+           "                if [[ -s $kf ]] && cryptsetup open --key-file \"$kf\" \"$real\" \"$name\" 2>/dev/null; then :",
+           "                elif [[ $way == tang ]] && ! ks_clevis; then ks_die \"the data disk $dev does not open: Clevis could not be installed\"",
+           "                elif command -v clevis >/dev/null 2>&1 && timeout 60 clevis luks unlock -d \"$real\" -n \"$name\" >/dev/null 2>&1 </dev/null; then :",
+           "                elif sleep 1; [[ -e /dev/mapper/$name ]]; then :       # (right after a start the unit opens it too, and was first)",
+           "                elif [[ -s $kf || ( $way == file && -s $piece ) ]]; then ks_die \"the data disk $dev does not open with its key. kiwi-server unlock NETWORK MACHINE --data opens it with the machine's LUKS password, then apply again; where that does not open it, another network encrypted it\"",
+           "                elif [[ $way == tang ]]; then ks_die \"the data disk $dev does not open: its Tang servers do not give its key from here now. kiwi-server unlock NETWORK MACHINE --data opens it with the LUKS password, then apply again\"",
+           "                else ks_die \"the key of the data disk $dev is not on this machine yet: an apply from the control node brings it\"",
+           "                fi",
+           "            fi",
+           "            half=",
+           "            if [[ -n $fmt ]] && ks_half_made fs \"/dev/mapper/$name\"; then",
+           "                ks_say \"the filesystem of the data disk $dev was being made when this machine stopped: made again\"",
+           "                half=again",
+           "            fi",
+           "            if [[ -n $half || -z $(blkid -c /dev/null -o value -s TYPE \"/dev/mapper/$name\" 2>/dev/null) ]]; then",
+           "                # only in what was encrypted here and is not finished: nothing readable in anything else says nothing about it",
+           "                [[ -n $half ]] || { [[ -n $fmt ]] && { ks_noted \"luks $uuid\" || ks_noted \"in $uuid\"; }; } \\",
+           "                    || ks_die \"nothing kiwi-server knows is in the encrypted data disk $dev, or it cannot be read: nothing was done to it\"",
+           "                [[ -n $half || $(kiwi_look \"/dev/mapper/$name\") == '0 '* ]] || ks_die \"the data disk $dev cannot be read: nothing was done to it\"",
+           "                ks_mkfs \"$fmt\" \"/dev/mapper/$name\" \"$half\"",
            "            fi",
            "            src=/dev/mapper/$name",
+           "            [[ $way != file ]] || grep -qsxF -- \"$name $uuid $at file\" $etc/kiwi-server/disks/table || { [[ -s $kf ]] && ks_opens \"$kf\"; } || way=tang    # (bound to Tang servers still: until the control node gave it its key)",
+           "            if [[ $way == file ]]; then     # opened at every start by its key file on the system disk",
+           "                echo \"$name UUID=$uuid $kf luks,nofail\" >> $etc/crypttab.kiwi-new",
+           "            fi                              # (else after the network is up, by its Tang servers: " + os.path.basename(luks.DATA_OPENER) + ")",
            "        else",
-           "            rm -f \"$kf\"",
+           "            ks_key_aside",
+           "            way=plain",
+           "            now=$(blkid -c /dev/null -o value -s UUID \"$real\" 2>/dev/null || true)",
+           "            [[ -z $port || -z $now ]] || src=UUID=$now      # (at boot too: never what is in that port then)",
            "        fi",
-           "        echo \"$src $at auto nofail,x-systemd.device-timeout=30s 0 2\" >> $etc/fstab.kiwi-new",
-           "        install -d \"$at\"",
-           "        findmnt -rn \"$at\" >/dev/null || mount \"$src\" \"$at\" || ks_die \"the data disk $dev does not mount at $at\"",
+           "        now=$(blkid -c /dev/null -o value -s UUID \"$real\" 2>/dev/null || true)",
+           "        [[ -z $port ]] || echo \"$name $dev ${now:--}\" >> $etc/kiwi-server/disks/ports.kiwi-new",
+           "        rm -f \"$kf.net\"",
+           "        echo \"$src $at auto $opts 0 2\" >> $etc/fstab.kiwi-new",
+           "        echo \"$name $uuid $at $way\" >> $etc/kiwi-server/disks/table.kiwi-new",
+           "        [[ ! -e $mk ]] || { rm -f \"$mk\"; sync \"$etc/kiwi-server/disks\"; }       # (gone for good before anything is written there)",
+           "        ks_place +i \"$at\" \"$dev\"",
+           "        findmnt -rn \"$at\" >/dev/null || mount \"$src\" \"$at\" || findmnt -rn \"$at\" >/dev/null || ks_die \"the data disk $dev does not mount at $at\"",
            "        ks_say \"data disk $dev is at $at$([[ $fs == crypto_LUKS ]] && echo ', encrypted')\"",
            "    done <<'KS_MOUNTS'"]
-    out += mount_rows(mounts, keys)
+    out += mount_rows(mounts, ways)
     out += ["KS_MOUNTS",
             "    echo '# kiwi-server mounts: end' | tee -a $etc/fstab.kiwi-new >> $etc/crypttab.kiwi-new",
-            "    sync $etc/fstab.kiwi-new $etc/crypttab.kiwi-new 2>/dev/null",
-            "    mv -f $etc/crypttab.kiwi-new $etc/crypttab && mv -f $etc/fstab.kiwi-new $etc/fstab",
-            "    systemctl daemon-reload",
+            "    sync $etc/fstab.kiwi-new $etc/crypttab.kiwi-new $etc/kiwi-server/disks/table.kiwi-new $etc/kiwi-server/disks/ports.kiwi-new 2>/dev/null",
+            "    while read -r _ _ at _; do      # a disk that is no data disk any more: its place is an ordinary folder again",
+            "        [[ -z $at ]] || ks_row \"$at\" 3 $etc/kiwi-server/disks/table.kiwi-new || ks_place -i \"$at\"",
+            "    done < <(cat $etc/kiwi-server/disks/table 2>/dev/null || true)",
+            "    mv -f $etc/crypttab.kiwi-new $etc/crypttab && mv -f $etc/fstab.kiwi-new $etc/fstab \\",
+            "        && mv -f $etc/kiwi-server/disks/ports.kiwi-new $etc/kiwi-server/disks/ports \\",
+            "        && mv -f $etc/kiwi-server/disks/table.kiwi-new $etc/kiwi-server/disks/table || ks_die 'the lines of its data disks were not written: apply again'",
+            "    [[ -s $etc/kiwi-server/disks/ports ]] || rm -f $etc/kiwi-server/disks/ports",
+           "    # (what is left of these notes is of a disk that is in the settings no more: somebody can have used it since)",
+           "    [[ ${KS_WAY_BACK:-0} == 1 ]] || rm -f $etc/kiwi-server/disks/*.making"]
+    out += _opener_lines()
+    out += ["    systemctl daemon-reload",
+            "    systemctl enable -q kiwi-data-disks.service 2>/dev/null || true",
+            "    KIWI_DATA_TABLE=$etc/kiwi-server/disks/table KIWI_DATA_KEYS=$etc/kiwi-server/disks \"$sbin/kiwi-data-disks\" --once || true",
             "}", ""]
     return out
 
 
-def mount_rows(mounts, keys=None):
-    """The data disks as mount_lines hands them to its loop: one line each."""
-    keys = keys or {}
-    return ["%s %s %s %d %s" % (dev, at, fmt or "-", 1 if enc else 0, keys.get(at) or "-") for dev, at, fmt, enc in mounts]
+def _opener_lines():
+    """What puts DATA_OPENER_SH and its unit on the machine, as lines of ks_mounts."""
+    from . import luks
+    return (["    install -d \"$sbin\" \"${KS_SYSTEMD_DIR:-/etc/systemd/system}\"",
+             "    cat > \"$sbin/kiwi-data-disks.new\" <<'KS_DATA_OPENER'"] + DATA_OPENER_SH.rstrip("\n").split("\n") + ["KS_DATA_OPENER",
+             "    chmod 0755 \"$sbin/kiwi-data-disks.new\" && mv -f \"$sbin/kiwi-data-disks.new\" \"$sbin/kiwi-data-disks\"",
+             "    cat > \"${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-data-disks.service\" <<'KS_DATA_UNIT'"]
+            + (DATA_OPENER_UNIT % luks.DATA_OPENER).rstrip("\n").split("\n") + ["KS_DATA_UNIT"])
+
+
+def no_mount_lines():
+    """The role script's part for a machine without data disks: what an earlier role put there for them goes (its
+    lines in fstab and crypttab, the table, the unit), each looked for by itself: a stop between two of them leaves
+    the rest for the next apply. The key files stay: a disk taken out of the fleet file by mistake opens again with its
+    line back."""
+    return ["# ---- data disks (fleet.yaml mounts): none, and none left from before -----",
+            "ks_mounts() {"] + PLACE_LINES + [
+            "    local f etc=${KS_ETC:-/etc} unit=${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-data-disks.service left=",
+            "    # (the way back after pieces that did not apply: this role can be older than a data disk of the network's settings)",
+            "    if [[ ${KS_WAY_BACK:-0} == 1 ]]; then",
+            "        [[ ! -s $etc/kiwi-server/disks/table ]] || ks_say 'its data disks stay as they are: this goes back to what ran before'",
+            "        return 0",
+            "    fi",
+            "    rm -f $etc/kiwi-server/disks/*.making",
+            "    for f in crypttab fstab; do",
+            "        grep -q '^# kiwi-server mounts: begin' $etc/$f 2>/dev/null || continue",
+            "        cp -p $etc/$f $etc/$f.kiwi-new",
+            "        sed '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/d' $etc/$f > $etc/$f.kiwi-new",
+            "        sync $etc/$f.kiwi-new 2>/dev/null",
+            "        mv -f $etc/$f.kiwi-new $etc/$f; left=1",
+            "    done",
+            "    if [[ -e $etc/kiwi-server/disks/table || -e $unit ]]; then",
+            "        while read -r _ _ f _; do [[ -z $f ]] || ks_place -i \"$f\"; done < <(cat $etc/kiwi-server/disks/table 2>/dev/null || true)",
+            "        systemctl disable -q kiwi-data-disks.service 2>/dev/null || true",
+            "        rm -f \"$unit\" ${KS_SBIN:-/usr/local/sbin}/kiwi-data-disks /run/kiwi-server/data-disks $etc/kiwi-server/disks/table $etc/kiwi-server/disks/ports; left=1",
+            "    fi",
+            "    [[ -z $left ]] || systemctl daemon-reload",
+            "}", ""]
+
+
+def mount_rows(mounts, ways=None):
+    """The data disks as mount_lines hands them to its loop: one line each, the last word how its key is kept (file,
+    tang), or - for one that is not encrypted. Never a key."""
+    ways = ways or {}
+    return ["%s %s %s %d %s" % (dev, at, fmt or "-", 1 if enc and ways.get(at) else 0, (ways.get(at) if enc else None) or "-")
+            for dev, at, fmt, enc in mounts]
 
 
 def watchdog_lines():
@@ -365,13 +682,14 @@ def window_timer(host):
     """(its reboot timer, whether the window step turns it on: "1", off: "0", or leaves it as it is: "-"). Off when its
     updates are; on when they are, unless unlock switched it off on purpose: a disk that waits at boot for a Tang
     server a person forwards in must not restart unasked (unlock.bind, the same condition)."""
-    from . import unlock
+    from . import selfunlock, unlock
     from .targets import window_files
     timer = next((unit for _p, _t, _m, unit, _b in window_files(host) if unit.endswith(".timer")), "")
     if not host.updates()["enabled"]:
         return timer, "0"
     try:
-        held = unlock.wanted(host) and unlock.forwarded(host) and not unlock.opened_unasked(host)
+        held = (unlock.wanted(host) and unlock.forwarded(host) and not unlock.opened_unasked(host)
+                and not selfunlock.updates(host))
     except (KeyError, TypeError, ValueError):
         held = True             # (settings nobody can read: validate says so; the timer is left as it is)
     return timer, "-" if held else "1"
@@ -384,7 +702,7 @@ def window_file_lines(host):
     Then how its OS updates are installed (targets.os_updates): KS_WINDOW_UPDATES, and KS_WINDOW_APT[path]=$'its text'.
     Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone, or updates
     switched on or off, runs these small steps, not the whole role."""
-    from . import windows
+    from . import turns, windows
     from .targets import os_updates, window_files
     files = window_files(host)
     if (getattr(host, "role_settings", None) or {}).get("weekly_update"):
@@ -392,6 +710,8 @@ def window_file_lines(host):
         # made where that timer is; one that changes nothing only where a drop-in is there already
         text, make = windows.images_dropin(host)
         files = files + [(windows.IMAGES_DROPIN, text, 0o644, "kiwi-stack-update.timer", windows.IMAGES_TIMER if make else "")]
+    if host.role == "master":           # two masters in use, one after the other (turns.py): nothing, where they are not there
+        files = files + turns.files(host)
     out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=() KS_WINDOW_APT=()",
            "KS_WINDOW_ORDER=(%s)" % " ".join(_q(path) for path, *_rest in files)]
     for path, text, mode, unit, beside in files:
@@ -897,7 +1217,8 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
             lines.append("KS_FILES[quadlet/%s]=%s" % (name, _q(util.b64(text))))
             file("quadlet/" + name, text)
     from . import config
-    mounts = config.mounts_of(host.cfg)
+    from . import unlock
+    mounts = config.mounts_of(host.cfg, system_plain=unlock.plain_system(host))
     # the role's own steps come after the machine's: the watchdog, and the data disks its services need
     body = body.replace("ks_role_apply ()", "ks_role_apply()", 1).replace("ks_role_apply()", "ks_role_apply_role()", 1)
     lines += ["", "# ---- common library (roles/common/lib.sh) ------------------------------",
@@ -913,10 +1234,10 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     if base:
         lines += firewalld_lines() if host.target == "ucore" else baseline_lines()
     if mounts:
-        # each data disk's key, from the seed: the same after an install anew
-        keys = {at: util.b64(host.secrets.derive_secret(host.hostname, "disk", at)) for _d, at, _f, _e in mounts}
-        lines += mount_lines(mounts, keys)
-        data += ["disk " + row for row in mount_rows(mounts, keys)]
+        # how each data disk's key is kept (never the key: it comes before the role, or with the machine's pieces)
+        ways = {at: unlock.data_way(host) for _d, at, _f, e in mounts if e}
+        lines += mount_lines(mounts, ways)
+        data += ["disk " + row for row in mount_rows(mounts, ways)]
     else:
         lines += mount_lines([])        # the last one that left the fleet file leaves the machine's files too
     from . import rings as ringsmod

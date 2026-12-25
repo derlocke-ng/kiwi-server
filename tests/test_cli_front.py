@@ -34,6 +34,7 @@ OLD_SPELLINGS = [
     ["vps", "revert", F, "sorbet", "--name", "kiwi-20261201-1000", "--yes"],
     ["unlock", F, "papaya", "--accept-boot-key", TAR],
     ["unlock", F, "--boot-keys"],
+    ["unlock", F, "--data"],
     ["unlock", F, "papaya", "--addresses", "--porcelain"],
     ["unlock", F, "papaya", "--tunnel", "--porcelain"],
     ["unlock", F, "papaya", "--allow-address", "198.51.33.20"],

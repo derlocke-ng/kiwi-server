@@ -114,14 +114,18 @@ class TestEmergencyKey(StoreBase):
             storemod.decrypt_file(identity, self.st.file)
 
     def test_a_key_of_the_other_kind_or_one_already_there_is_refused(self):
-        made = emergency.make(not self.st.pq())
+        if self.st.pq() or storemod.makes_pq():
+            made = emergency.make(not self.st.pq())
+            other, copy_key = made.public, made.copy_key
+        else:                   # (an age before 1.3 makes no hybrid key: one written as age writes it)
+            other, copy_key = "age1pq1" + "q" * 1952, "0" * 64
         with self.assertRaises(storemod.KindError):
-            self.st.take_emergency(made.public, made.copy_key)
+            self.st.take_emergency(other, copy_key)
         recovery_public = dict(self.st.ways())["recovery"]
         with self.assertRaisesRegex(KiwiError, "already"):
             self.st.take_emergency(recovery_public, "0" * 64)
         with self.assertRaises(KiwiError):
-            self.st.take_emergency(made.public, "not hex")
+            self.st.take_emergency(other, "not hex")
         self.assertNotIn(storemod.EMERGENCY, dict(self.st.ways()))
 
     def test_a_closed_store_changes_nothing(self):

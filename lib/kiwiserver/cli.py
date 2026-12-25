@@ -2176,6 +2176,7 @@ def cmd_list(args):
                      # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
                      # the Reboot and Power off questions say on every surface (power.words)
                      "opens": disk_opens(fleet, h), "unlock_ssh": unlock.takes_password(h),
+                     "at_boot": str((h.cfg.get("unlock") or {}).get("at_boot") or "automatic"),
                      # a LUKS password of it is in the network's secrets (yes or no, never the password): its Show button
                      "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.shown_key(h)),
                      # its disk is encrypted, whatever is kept of it: a LUKS password of a person's own can be set for it, and

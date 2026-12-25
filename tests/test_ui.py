@@ -922,13 +922,13 @@ class PlacesTest(unittest.TestCase):
         place = ui.nbde(*made_up_nbde())
         top, each, servers = [p for p in place["parts"] if p["kind"] == "group"]
         self.assertEqual([r["title"] for r in top["rows"]], ["After a restart", "Pause automatic unlock"])
-        self.assertEqual(top["rows"][0]["sub"], "Tang unlocks 3, papaya 1. quince waits for you.")
+        self.assertEqual(top["rows"][0]["sub"], "Tang unlocks 3, Boot SSH 1. quince waits for you.")
         self.assertIsNone(top["rows"][0].get("icon"))                 # On demand is his choice: no warning
         self.assertEqual((top["rows"][1]["switch"]["on"], top["rows"][1]["switch"]["do"]), (False, "unlock-pause:on"))
         rows = {r["title"]: r for r in each["rows"]}
         self.assertEqual([(r["title"], r["pills"][0][0], r["sub"]) for r in each["rows"]], [
             ("papaya", "Tang", "Tang on lychee or lime"), ("lychee", "Tang", "Tang on lime and medlar, both needed"),
-            ("quince", "On demand", "Tang on lychee or lime, when you allow"), ("lime", "Tang", "Tang on lychee"),
+            ("quince", "Tang", "Tang on lychee or lime, when you allow"), ("lime", "Tang", "Tang on lychee"),
             ("medlar", "Boot SSH", "papaya sends its LUKS password")])
         for r in each["rows"]:
             self.assertLessEqual(len(r["sub"]), 50, r["sub"])
@@ -938,11 +938,13 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(ways["quince"], ["At boot", "Tang", "Boot SSH", "Self-unlock", "LUKS password"])
         inside = {n: {x["title"]: x for x in r["expand"]} for n, r in rows.items()}
         at_boot = inside["quince"]["At boot"]
-        self.assertEqual((at_boot["value"], at_boot["sub"]), ("On demand", "Waits until you press Unlock disk"))
-        self.assertEqual([e["do"] for e in at_boot["menu"]], ["at-boot:automatic:quince", "at-boot:planned:quince"])
+        self.assertEqual((at_boot["choice"]["value"], at_boot["sub"]), ("on-demand", "Waits until you press Unlock disk"))
+        self.assertEqual(at_boot["choice"]["do"] % "planned", "at-boot:planned:quince")
+        self.assertEqual([lab for _v, lab in at_boot["choice"]["options"]], ["Automatic", "Planned restarts", "On demand"])
         self.assertEqual(inside["quince"]["Tang"]["sub"], "lychee or lime, 1 needed")
         self.assertEqual(inside["lychee"]["Boot SSH"]["sub"], "Not used: both Tang servers are required")
-        self.assertEqual(inside["papaya"]["Boot SSH"]["sub"], "Unlock disk sends the LUKS password")
+        self.assertEqual(inside["papaya"]["Boot SSH"]["sub"], "If Tang is silent: Unlock disk sends it")
+        self.assertEqual((inside["quince"]["Self-unlock"]["value"], inside["quince"]["Self-unlock"]["sub"]), ("Off", "By TPM: once, or for updates"))
         self.assertEqual(inside["medlar"]["Boot SSH"]["sub"], "papaya sends it at boot")
         self.assertNotIn("Tang", inside["medlar"])
         self.assertEqual(inside["quince"]["LUKS password"]["sub"], "Always works at its screen")
@@ -961,24 +963,28 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual((first["title"], [b["do"] for b in first["buttons"]]), ("quince waits for unlock", ["run:unlock:quince"]))
         self.assertRegex(first["sub"], r"^Restarted .*\d\d:\d\d\. On demand\.$")
         quince = next(r for p in waits["parts"] if p.get("title") == "Each machine" for r in p["rows"] if r["title"] == "quince")
-        self.assertEqual(quince["pills"], [("Waiting for unlock", "warn")])
+        self.assertEqual(quince["pills"], [("Tang", "acc"), ("Waiting for unlock", "warn")])
         several = ui.nbde(*made_up_nbde(), "", ["quince", "lychee"])["parts"][0]["rows"][0]
         self.assertEqual((several["title"], several["buttons"][0]["do"]), ("2 machines wait for unlock", "unlock-all:lychee,quince"))
         # a planned restart's line, and the pause
         rows, said = made_up_nbde()
         quince = dict(next(r for r in rows if r["name"] == "quince"), at_boot="planned", acts="planned")
         from kiwiserver import unlock
-        self.assertEqual(unlock.by(quince), ("Planned restarts", "Tang on lychee or lime, after planned restarts"))
-        paused = ui.nbde([dict(r, paused=True) for r in rows], said)["parts"][0]["rows"]
-        self.assertEqual((paused[-1]["switch"]["on"], paused[-1]["switch"]["do"]), (True, "unlock-pause:off"))
+        self.assertEqual(unlock.by(quince), ("Tang", "Tang on lychee or lime, after planned restarts"))
+        paused = ui.nbde([dict(r, paused=True, acts="planned") for r in rows], said)["parts"]
+        self.assertEqual((paused[0]["rows"][-1]["switch"]["on"], paused[0]["rows"][-1]["switch"]["do"], paused[0]["rows"][-1]["sub"]),
+                         (True, "unlock-pause:off", "Only planned restarts unlock by themselves"))
+        self.assertEqual({r["pills"][0][0] for p in paused if p.get("title") == "Each machine" for r in p["rows"]}, {"Tang", "Boot SSH"})
 
     def test_waiting_machines_on_the_overview(self):
         net = made_up_net()
         quince = next(m for m in net["machines"] if m["name"] == "quince")
-        quince.update(locked=True)
+        quince.update(locked=True, at_boot="on-demand")
         got = ui.waiting_part(net)
         self.assertEqual([(r["title"], r["sub"], [b["do"] for b in r["buttons"]]) for r in got[0]["rows"]],
-                         [("quince", "Waiting for unlock", ["run:unlock:quince"])])
+                         [("quince", "At boot: On demand", ["run:unlock:quince"])])
+        problems = [r["title"] for p in ui.home(net)["parts"] if p.get("key") == "problems" for r in p["rows"]]
+        self.assertNotIn("quince", problems)                    # (listed once, with its button)
         self.assertEqual(ui.machine_banner(quince)["title"], "Waiting for unlock")
 
     def test_devices_as_tables(self):

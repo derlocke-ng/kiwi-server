@@ -72,6 +72,22 @@ def control(b, ctx, cls="adw-btn"):
                   '<button class="%s%s">%s</button>' % (cls, style, label), ctx)
 
 
+def choice(c, ctx, title):
+    """A drop-down that acts at once (a row's `choice`: {value, options [(value, label)], do with %s for the value chosen}): a
+    form whose select is the field that carries the value, sent when another one is chosen."""
+    a = ctx.act(c["do"] % c["value"], title)
+    if a is None or "post" not in a:
+        return ""
+    key = next((k for k, v in (a.get("fields") or {}).items() if v == c["value"]), None)
+    if key is None:
+        return ""
+    keep = dict(a, fields={k: v for k, v in a["fields"].items() if k != key})
+    select = ('<select class="adw-select" name="%s" aria-label="%s" onchange="this.form.requestSubmit()">%s</select>' % (
+        esc(key), esc(title), "".join('<option value="%s"%s>%s</option>' % (esc(v), " selected" if v == c["value"] else "", esc(label))
+                                      for v, label in c["options"])))
+    return posted(keep, "", select, ctx, "adw-f adw-choice")
+
+
 def posted(a, ask, button, ctx, cls="adw-f"):
     """A button that posts: in a form of its own; inside another form (Settings) the form goes after it, and the
     button names it (HTML has no form in a form)."""
@@ -195,6 +211,8 @@ def row(r, ctx):
     tail += "".join(pill(t, k) for t, k in r.get("pills") or []) + (pill(r["tag"], "acc") if r.get("tag") else "")
     if r.get("value") is not None:
         tail += '<span class="adw-value dim%s">%s</span>' % (" sel" if r.get("copy") else "", esc(r["value"]))
+    if r.get("choice"):
+        tail += choice(r["choice"], ctx, r["title"])
     tail += "".join(buttons)
     if r.get("switch"):
         tail += switch(r["switch"], ctx, r["title"])

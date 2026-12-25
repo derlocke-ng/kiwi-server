@@ -304,7 +304,7 @@ def answers():
                       "sites": ["%s.%s.example" % (s, name) for s in sites],
                       "site_labels": {"%s.%s.example" % (s, name): label(s) for s in sites}, "vpn_ip": "10.9.0.%d" % (len(hosts) + 1),
                       "next": "", "errors": [], "target": "ucore", "provider": "", "address": "192.168.1.%d" % (30 + len(hosts)), "logins": [],
-                      "updates": dict(UPDATES)})
+                      "updates": dict(UPDATES), "at_boot": "on-demand" if name == "quince" else "automatic"})
         if f:           # what a machine that answers always says, from its parts
             f = dict(f, encryption="bound", tpm2=name not in ("sorbet", "lychee"), tunnel={"container": "kn-vpn-client", "running": True, "mtu": 1376, "forward": True},
                      services=[{"name": "kn-" + m, "state": "active", "running": True, "status": "Up 4 days", "image": "",

@@ -3456,6 +3456,7 @@ def make_app(control: Control):
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
+                        "at_boot": h.get("at_boot") or "",
                         "luks_disk": bool(h.get("luks_disk")), "luks_waits": bool(h.get("luks_waits")),
                         "over_vpn": bool(h.get("over_vpn")) and h.get("role") != "master", "control_url": h.get("control_url") or "",
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
@@ -9006,7 +9007,8 @@ def make_app(control: Control):
             machines, error = [], "Disk unlock could not be worked out: %s" % e
         said = unlockmod.summary(machines) if machines else None
         if not classic(request):
-            waiting = [m["name"] for m in page_net()[0]["machines"] if m["locked"]]
+            # (each with its last report: about when it went down, "Restarted 04:12")
+            waiting = {m["name"]: m.get("last_seen") or 0 for m in page_net()[0]["machines"] if m["locked"]}
             return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 

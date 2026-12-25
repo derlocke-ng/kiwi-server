@@ -18,6 +18,7 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
            {…, expand: [rows]}  AdwExpanderRow: the row opens to the rows inside
            {…, property: True}  AdwActionRow.property: the title small and dimmed above its text
            {…, switch: {on, do, tip}}  a GtkSwitch at the end; `do` is what turning it does
+           {…, choice: {value, options: [(value, label)], do}}  a drop-down that acts at once: `do` % the value chosen
     button {label, do, style ("", "suggested", "destructive", "flat"), ask: [heading, body, verb], icon}  (a group's
            `buttons` stand in its heading, small and flat, after its ⓘ)
     menu   [{label, line, do, ask}]
@@ -221,6 +222,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "table_state": "unknown" if locked else "bad" if phase == "invalid" and not new else said.get("state") or "unknown", "answered": bool(said), "new": new, "problems": problems,
             "notes": said.get("notes") or [], "details": said.get("details") or [], "facts": said.get("facts") or {}, "story": said.get("story") or "",
             "locked": bool(said.get("locked")), "output": said.get("output") or "", "pending": pending,
+            "at_boot": listed.get("at_boot") or "",           # its At boot (docs/design/unlock.md), for a machine that waits
             "opened": said.get("opened") if isinstance(said.get("opened"), dict) else None,       # (the control node's: opened_row)
             "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol")),
             "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
@@ -458,7 +460,10 @@ def waiting_part(net):
     waits = [m for m in net.get("machines") or [] if machtable.state(m) == "unlock"]
     if not waits:
         return []
-    rows = [row(m["name"], "Waiting for unlock", dot="warn", lines=0, go="/hosts/%s" % m["name"], machine=m["name"],
+    from . import unlock
+    labels = {v: lab for v, lab, _l in unlock.AT_BOOT}
+    rows = [row(m["name"], "At boot: %s" % labels.get(m.get("at_boot") or "automatic", "Automatic"), dot="warn", lines=0,
+                go="/hosts/%s" % m["name"], machine=m["name"],
                 buttons=[button("Unlock disk", "run:unlock:%s" % m["name"], "suggested")]) for m in waits]
     return [group("Waiting for unlock", rows, key="unlock-waits",
                   buttons=[button("Unlock all", "unlock-all:%s" % ",".join(m["name"] for m in waits), "flat")] if len(waits) > 1 else [])]
@@ -551,8 +556,11 @@ def home(net):
     if net.get("emergencies"):
         parts.append(group("Incident", [incident_row(e) for e in net["emergencies"]],
                            desc="Sent on every channel, every 15 minutes until acknowledged"))
-    if n["attention"]:
-        parts.append(group("Problems", problem_rows(n["attention"], True), key="problems"))
+    # (a machine that waits for unlock is listed above with its button, not again here)
+    waiting = {m["name"] for m in ms if machtable.state(m) == "unlock"}
+    attention = [(name, p) for name, p in n["attention"] if name not in waiting]
+    if attention:
+        parts.append(group("Problems", problem_rows(attention, True), key="problems"))
     limits = (net.get("info") or {}).get("limits") or []        # (of the network, not of one machine: clientagent.killswitch_over)
     if limits:
         parts.append(group("Kill switch limits", [row(x["title"], x["line"], dot="warn", lines=0, info=x["info"]) for x in limits],
@@ -2263,11 +2271,12 @@ def self_unlock_rows(m):
                     **({"expand": [for_updates]} if why == selfunlock.WHY_NOT["firmware"] else {}))]
     sub = "Still on: its key slot was not removed" if s.get("stuck") else \
         "On for %s, until %s" % ("its update" if s.get("for") == selfunlock.UPDATE else "the next reboot", clock_at(s["until"])) if on else \
-        "Off. TPM: once, or for updates" if not s.get("updates") else "On for updates. TPM"
+        "By TPM: once, or for updates"
+    value = "On" if on else "For updates" if s.get("updates") else "Off"
     once = row("Self-unlock once", "Within %d h" % (s.get("hours") or selfunlock.HOURS), lines=0, info=info_of(selfunlock.INFO),
                switch=dict({"on": on, "do": "run:self-unlock-%s:%s" % ("off" if on else "on", name), "tip": "Self-unlock once"},
                            **({} if on else {"ask": selfunlock.ask(name, s)})))
-    return [row(unlock.SELF, sub, lines=0, info="TPM. Not safe if the machine is stolen.", expand=[once, for_updates])]
+    return [row(unlock.SELF, sub, value=value, lines=0, info="TPM. Not safe if the machine is stolen.", expand=[once, for_updates])]
 
 
 def at_boot_row(m):
@@ -2278,8 +2287,8 @@ def at_boot_row(m):
     sub = next(ln for v, _lab, ln in unlock.AT_BOOT if v == now)
     if now == "automatic" and m.get("paused"):
         sub = "Paused: after planned restarts only"
-    return row("At boot", sub, value=label, lines=0,
-               menu=[{"label": lab, "line": ln, "do": "at-boot:%s:%s" % (v, name)} for v, lab, ln in unlock.AT_BOOT if v != now])
+    return row("At boot", sub, lines=0, choice={"value": now, "options": [(v, lab) for v, lab, _l in unlock.AT_BOOT],
+                                               "do": "at-boot:%%s:%s" % name})
 
 
 def ways_to_unlock(machines, m, waiting=()):
@@ -2300,6 +2309,8 @@ def ways_to_unlock(machines, m, waiting=()):
             sub = "Not used: %s Tang servers are required" % ("both" if len(who) == 2 else "all")
         elif m.get("by_control"):
             sub = "If Tang is silent, %s sends it" % m["refill"] if who else "%s sends it at boot" % m["refill"]
+        elif who:
+            sub = "If Tang is silent: Unlock disk sends it"
         else:
             sub = "Unlock disk sends the LUKS password"
         if name in waiting:
@@ -2340,7 +2351,7 @@ def nbde(machines, said, error="", waiting=()):
         top.append(row("After a restart", words, lines=0, info=info_of(then),
                        icon=["dialog-warning-symbolic", "warn", ""] if state == "bad" else None))
     paused = any(m.get("paused") for m in machines)
-    top.append(row("Pause automatic unlock", "Automatic machines unlock after planned restarts" if paused
+    top.append(row("Pause automatic unlock", "Only planned restarts unlock by themselves" if paused
                    else "Automatic machines unlock after every restart", lines=0,
                    info="For when you are away: no machine's setting changes. Unlock disk still works.",
                    switch={"on": paused, "do": "unlock-pause:%s" % ("off" if paused else "on"), "tip": "Pause automatic unlock"}))
@@ -2366,7 +2377,7 @@ def nbde(machines, said, error="", waiting=()):
                 expand=ways_to_unlock(machines, m, waiting), pills=[(m["chip"], "acc")],
                 icon=["dialog-warning-symbolic", "warn", "After a restart it waits for a machine that is not up"] if m.get("attention") else None)
         if m["name"] in waiting:            # (it waits now: its one next step, as its banner says)
-            r["pills"] = [(unlock.WAITING, "warn")]
+            r["pills"] = r["pills"] + [(unlock.WAITING, "warn")]
             r["buttons"] = [button("Unlock disk", "run:unlock:%s" % m["name"], "suggested")]
         elif m.get("at_boot") == "on-demand":
             r["buttons"] = [button("Unlock disk", "run:unlock:%s" % m["name"], "flat")]

@@ -766,7 +766,7 @@ class TestItsButtons(unittest.TestCase):
 
     def test_its_switch_says_until_when_and_asks_first(self):
         row, (once, for_updates) = self.two()
-        self.assertEqual((row["title"], row["sub"]), ("Self-unlock", "Off. TPM: once, or for updates"))
+        self.assertEqual((row["title"], row["sub"], row["value"]), ("Self-unlock", "By TPM: once, or for updates", "Off"))
         self.assertIn("Not safe if the machine is stolen", row["info"])
         self.assertEqual((once["title"], once["switch"]["on"], once["switch"]["do"]), ("Self-unlock once", False, "run:self-unlock-on:quince"))
         self.assertIn(selfunlock.THEFT, once["switch"]["ask"][1])

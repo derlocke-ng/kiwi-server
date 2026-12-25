@@ -2097,7 +2097,7 @@ class UnlockDialog(Area):
         if rows and not said:               # (an older kiwi-server: the power cut worked out here, as it does)
             from kiwiserver import unlock as unlockmod
             said = unlockmod.summary(rows)
-        waiting = [m["name"] for m in self.win.ui_net()["machines"] if m["locked"]] if self.win.doc.path else []
+        waiting = {m["name"]: m.get("last_seen") or 0 for m in self.win.ui_net()["machines"] if m["locked"]} if self.win.doc.path else {}
         place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1], waiting)
         shared_column(self.stack, self.win.ui_draw(place["parts"]))
         return False
@@ -11808,21 +11808,34 @@ class Window(Adw.ApplicationWindow):
             row.add_prefix(img)
         if r.get("tip"):
             row.set_tooltip_text(r["tip"])
+        # the row's ends in the page's order (uihtml.row): an AdwExpanderRow puts each new suffix before the ones it has, so
+        # they are added from the last one there (the owner, 25 Dec 2026: chip and button stood the other way round)
+        ends = []
+        suffix = ends.append
         if r.get("copy") and r.get("value") is None:
             row.set_subtitle_selectable(True)
         for text, kind in r.get("pills") or []:
-            row.add_suffix(pill(text, kind))
+            suffix(pill(text, kind))
         if r.get("value") is not None:
-            row.add_suffix(Gtk.Label(label=r["value"], xalign=1, wrap=True, natural_wrap_mode=Gtk.NaturalWrapMode.NONE,
+            suffix(Gtk.Label(label=r["value"], xalign=1, wrap=True, natural_wrap_mode=Gtk.NaturalWrapMode.NONE,
                                      max_width_chars=60, justify=Gtk.Justification.RIGHT, selectable=bool(r.get("copy")),
                                      css_classes=["dim-label"]))
+        if r.get("choice"):                 # a drop-down that acts at once (uihtml.choice)
+            c = r["choice"]
+            values = [v for v, _label in c["options"]]
+            w = Gtk.DropDown.new_from_strings([label for _v, label in c["options"]])
+            w.set_valign(Gtk.Align.CENTER)
+            w.set_selected(values.index(c["value"]) if c["value"] in values else 0)
+            w.connect("notify::selected", lambda d, _p, c=c, values=values: values[d.get_selected()] != c["value"] and (
+                lambda then: then and then())(self.ui_action(c["do"] % values[d.get_selected()], r["title"])))
+            suffix(w)
         buttons = r.get("buttons") or []
         for b in buttons:
             w = self.ui_button(b)
             if w is not None:
                 if b.get("tip"):
                     w.set_tooltip_text(b["tip"])
-                row.add_suffix(w)
+                suffix(w)
         sw = r.get("switch")
         then = self.ui_action(sw["do"], r["title"]) if sw else None
         if then is not None:
@@ -11831,21 +11844,21 @@ class Window(Adw.ApplicationWindow):
                 then = lambda go=then, w=w, on=bool(sw.get("on")): self.ui_ask(sw["ask"], go).connect(      # noqa: E731
                     "response", lambda _d, a: a != "go" and w.set_active(on))
             w.connect("notify::active", lambda s, _p, on=bool(sw.get("on")), then=then: s.get_active() != on and then())
-            row.add_suffix(w)
+            suffix(w)
         mark = r.get("mark") or (None, None)
         if mark[0]:                         # (what a walk finds the row by: row.ks_controller = its name)
             setattr(row, "ks_" + mark[0], mark[1])
         if r.get("tag"):                    # ("this controller": a small tag, not words in the line)
-            row.add_suffix(pill(r["tag"], "acc"))
+            suffix(pill(r["tag"], "acc"))
         if r.get("info"):
-            row.add_suffix(info_button(r["info"]))
+            suffix(info_button(r["info"]))
         entries = self.ui_menu(r.get("menu"))
         if entries:
             more = menu_button(lambda entries=entries: entries, "More for %s" % r["title"], css_classes=["flat"])
             more.ks_for = mark[1] if mark[0] == "for" else mark[0]
-            row.add_suffix(more)
+            suffix(more)
         elif r.get("gap"):
-            row.add_suffix(menu_gap())      # (the ⋮ column stays aligned)
+            suffix(menu_gap())      # (the ⋮ column stays aligned)
         if r.get("gap") or r.get("menu"):
             row.add_css_class("ks-even")    # (a list's rows as high with one line as with two)
         go = r.get("go")
@@ -11854,9 +11867,11 @@ class Window(Adw.ApplicationWindow):
             row.set_activatable(True)
             row.connect("activated", lambda *_: then())
             if go.startswith("/") and not any(b["do"] == go for b in buttons):
-                row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+                suffix(Gtk.Image(icon_name="go-next-symbolic"))
             elif r.get("link"):
-                row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
+                suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
+        for w in (reversed(ends) if isinstance(row, Adw.ExpanderRow) else ends):
+            row.add_suffix(w)
         return row
 
     def ui_draw(self, parts, slots=None, entry=None, local=None, fields=None):

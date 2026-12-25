@@ -2215,23 +2215,21 @@ def by(r):
         return "", "Not installed yet"
     if r.get("later"):
         return (TANG if r["rings"] else SSH), "Once %s installed" % ("%s is" % r["later"][0] if len(r["later"]) == 1 else "%s are" % _either(r["later"], "and"))
-    acts = r.get("acts") or "automatic"
-    when = {"planned": "after planned restarts", "on-demand": "when you allow"}.get(acts, "")
+    when = {"planned": "after planned restarts", "on-demand": "when you allow"}.get(r.get("at_boot") or "automatic", "")
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in r["rings"] if x["server"]))
     if who:
         n = int(r.get("threshold") or 1)
         if r.get("off"):
-            return BY_YOU, ("Tang on %s is off: it waits for you" % _either(who, "and"))[:50]
+            return TANG, ("Tang on %s is off: it waits for you" % _either(who, "and"))[:50]
         text = "Tang on " + needed(who, n, short=bool(when))
         if r.get("tunnel") and not when:
             text += ", by tunnel"
-        return CHIPS[acts], (text + (", " + when if when else ""))
+        return TANG, (text + (", " + when if when else ""))
     if r.get("by_control"):
-        return (SSH if acts == "automatic" else CHIPS[acts]), "%s sends its LUKS password%s" % (r.get("refill") or "The control node",
-                                                                                                ", " + when if when else "")
+        return SSH, "%s sends its LUKS password%s" % (r.get("refill") or "The control node", ", " + when if when else "")
     if r.get("over_ssh", True):
-        return BY_YOU, ("No Tang yet: you unlock it in Kiwi" if r.get("is_control") or not r.get("refill")
-                        else "Unlock disk sends its LUKS password")
+        return SSH, ("No Tang yet: you unlock it in Kiwi" if r.get("is_control") or not r.get("refill")
+                     else "Unlock disk sends its LUKS password")
     return PASSWORD, "Typed at its screen"
 
 
@@ -2269,10 +2267,8 @@ def restart_words(rows):
     sent = [r["name"] for r in there if r.get("power_cut") == "opens" and not r["rings"]]
     you = [r["name"] for r in there if (r.get("power_cut") == "you" or r["name"] in first or
                                         (r.get("power_cut") == "waits" and not r.get("first"))) and r["name"] not in follow]
-    senders = sorted({r.get("refill") or "" for r in there if r["name"] in sent} - {""})
-    sender = senders[0] if len(senders) == 1 else "the control node"
-    unlocks = ("Tang unlocks %d%s." % (len(tang), ", %s %d" % (sender, len(sent)) if sent else "") if tang else
-               "%s unlocks %d." % (capital(sender), len(sent)) if sent else "")
+    unlocks = ("Tang unlocks %d%s." % (len(tang), ", Boot SSH %d" % len(sent) if sent else "") if tang else
+               "Boot SSH unlocks %d." % len(sent) if sent else "")
     said = [x for x in (unlocks,) if x]
     if you:
         said.append("%s wait%s for you." % (_either(you, "and") if len(you) < 3 else "%d machines" % len(you), s(you)))

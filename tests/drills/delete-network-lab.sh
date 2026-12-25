@@ -35,12 +35,22 @@ fails=0
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 check() { if [ "$1" = 0 ]; then say "PASS $2"; else say "FAIL $2"; fails=$((fails + 1)); fi; }
 is() { if [ "$1" = "$2" ]; then say "PASS $3"; else say "FAIL $3: $2, not $1"; fails=$((fails + 1)); fi; }
-vh() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$VMHOST" "$@"; }
+# vh also runs in pipelines and $(...), sometimes with both outputs redirected.
+# Report once in the main shell, before a caller can pass on an empty answer.
+exec 3>&2
+host_failed() { check 255 "the VM host does not answer (ssh exit 255)" >&3; say "$fails failed" >&3; exit 1; }
+trap host_failed USR1
+vh() {
+    local rc
+    ssh -o BatchMode=yes -o ConnectTimeout=15 "$VMHOST" "$@"; rc=$?
+    [ "$rc" != 255 ] || kill -USR1 "$$"
+    return "$rc"; }
 wait_for() { local end=$((SECONDS + $1)); shift; while ! "$@" >/dev/null 2>&1; do [ $SECONDS -lt $end ] || return 1; sleep 3; done; }
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=8 -o IdentitiesOnly=yes -o IdentityAgent=none -o LogLevel=ERROR -o ServerAliveInterval=5 -o ServerAliveCountMax=3"
 on() {  # NAME COMMAND: as root there, from the VM host (stdin goes along)
     local n=$1; shift
-    vh "$SSH -i $R/admin -o UserKnownHostsFile=$R/known -o StrictHostKeyChecking=accept-new core@${IP[$n]} $(printf %q "sudo bash -c $(printf %q "$*")")"; }
+    # A guest may be down on purpose. Reserve 255 for ssh to the VM host.
+    vh "$SSH -i $R/admin -o UserKnownHostsFile=$R/known -o StrictHostKeyChecking=accept-new core@${IP[$n]} $(printf %q "sudo bash -c $(printf %q "$*")") || { rc=\$?; [ \$rc != 255 ] || exit 254; exit \$rc; }"; }
 ENV="env -u SSH_AUTH_SOCK HOME=$D/ctl/home XDG_RUNTIME_DIR=$R XDG_CONFIG_HOME=$D/ctl/home/.config PYTHONPATH=$D/ctl/py PATH=$D/ctl/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 k() { vh "cd $D/ctl && $ENV $D/ctl/kiwi/bin/kiwi-server $(printf '%q ' "$@")"; }     # kiwi-server on the controller
 F=net/fleet.yaml
@@ -73,7 +83,12 @@ is_off() { [ "$(vh "$V domstate $N-$1" | head -1)" = "shut off" ]; }
 
 down() {
     vh "for n in build $ALL; do $V destroy $N-\$n; $V undefine $N-\$n --nvram; done; $V net-destroy $N; $V net-undefine $N; $V pool-destroy $N; $V pool-undefine $N; rm -rf $D $R $R.net.tar $R.ram.tar" >/dev/null 2>&1      # (the pool: virt-install makes one for the folder)
-    if vh "$V list --all --name | grep -q '^$N-' || $V net-info $N >/dev/null 2>&1 || $V pool-info $N >/dev/null 2>&1 || test -e $D || test -e $R"; then say "FAIL something of the lab is left"; else say "PASS the lab is gone"; fi; }
+    vh "$V list --all --name | grep -q '^$N-' || $V net-info $N >/dev/null 2>&1 || $V pool-info $N >/dev/null 2>&1 || test -e $D || test -e $R"
+    case $? in
+        1) say "PASS the lab is gone" ;;
+        0) check 1 "something of the lab is left" ;;
+        *) check 1 "could not check what is left of the lab" ;;
+    esac; }
 
 vm() {  # NAME MB VIRT-INSTALL OPTIONS
     local n=$1 mb=$2; shift 2; room

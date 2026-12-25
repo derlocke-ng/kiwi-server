@@ -11,7 +11,7 @@ import types
 import unittest
 from unittest import mock
 
-from kiwiserver import areas, atrest, bootopen, careful, cli, config, control as controlmod, facts, form, machineagent as agent, may, power, selfunlock, targets, timeline, ui, unlock, util
+from kiwiserver import areas, atrest, bootopen, careful, cli, config, control as controlmod, facts, form, machineagent as agent, may, power, selfunlock, targets, timeline, turns, ui, unlock, util
 from kiwiserver.targets import coreos
 from kiwiserver.util import KiwiError
 import fake_luks
@@ -73,13 +73,14 @@ class Fakes(unittest.TestCase):
 class TestTheWindow(Fakes):
     """Its maintenance window with Self-unlock for updates: turned on first, then the restart."""
     BEGIN = 1_800_000_000
+    START = 120
 
     def window(self, host, answers="", rings=None, key=None, tpm="2"):
         """The window's restart. `answers`: what happens when its agent reports. `rings`, `key`: its guards' exit codes."""
         t = self.tmp
         for f in [f for f in os.listdir(t) if f.endswith(".log")]:
             os.remove(os.path.join(t, f))
-        self.put("now", str(self.BEGIN + 120))
+        self.put("now", str(self.BEGIN + self.START))
         self.put("run/reboot-required")
         os.makedirs(os.path.join(t, "tpm", "tpm0"), exist_ok=True)
         self.put("tpm/tpm0/tpm_version_major", tpm)
@@ -149,6 +150,36 @@ class TestTheWindow(Fakes):
         self.assertIn("the reboot was refused", said)
         self.assertEqual(self.log("unlock")[-1], "off update")
         self.assertFalse(self.there("run/kiwi-server/going-down"))      # (its Tang clients' reports: it does not go)
+
+    def two(self, rc=0):
+        """One of two masters: `rc` 0, it has its turn at once."""
+        self.put("lib/master-turn.sh", "echo \"$1\" >> %s/turn.log\n[ $1 != restart ] || { echo 'lychee does not answer'; exit %d; }\n" % (self.tmp, rc))
+        return mock.patch.object(turns, "other", lambda host: types.SimpleNamespace(name="lychee"))
+
+    def test_one_of_two_masters_waits_for_its_turn_then_has_it_turned_on(self):
+        with self.two():
+            said, restarted = self.window(machine(self="updates"), "echo asked >> %s/turn.log; " % self.tmp + self.on(), rings=0)
+            self.assertEqual((self.log("turn"), restarted), (["restart", "asked"], True), said)      # (its turn stays: the other one waits)
+            self.assertEqual(self.log("unlock"), ["ready"] * len(self.log("unlock")))
+        with self.two(1):                                       # the other one is away: nothing is turned on
+            said, restarted = self.window(machine(self="updates"), self.on(), rings=0)
+        self.assertEqual((self.log("turn"), self.log("asked"), restarted), (["restart"], [], False), said)
+
+    def test_one_of_two_masters_gives_its_turn_back(self):
+        # a backup job begins meanwhile, and runs through the window; or the reboot is refused
+        self.fake("systemctl", "")
+        job = targets.WINDOW_RESTART.replace("systemctl list-units --no-legend", "cat %s/job 2>/dev/null; : --no-legend" % self.tmp)
+        refused = targets.WINDOW_RESTART.replace("systemctl reboot &&", "systemctl reboot; false &&")
+        for text, more in ((job, "; echo 'kn-backup.service loaded activating start x' > %s/job" % self.tmp), (refused, "")):
+            with self.two(), mock.patch.object(targets, "WINDOW_RESTART", text):
+                said, _ = self.window(machine(self="updates"), self.on() + more, rings=0)
+            self.assertEqual((self.log("turn")[-1], self.log("unlock")[-1]), ("done", "off update"), said)
+
+    def test_it_does_not_wait_past_its_windows_end(self):
+        """Its turn came late, or a backup job ran long: nobody answers, and its Tang servers open it in time."""
+        with mock.patch.object(self, "START", 90 * 60 - 200):
+            said, restarted = self.window(machine(self="updates"), rings=0)
+        self.assertEqual((self.log("asked"), restarted), (["asked"], True), said)
 
     def test_coreos_with_the_switch_reboots_in_its_window_not_zincati(self):
         self.assertFalse(coreos.stages(machine("coreos", rings=[])))

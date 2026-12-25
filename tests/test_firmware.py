@@ -580,7 +580,7 @@ class TestTheJob(unittest.TestCase):
         self.assertIn("quince: It reboots in its maintenance window (Sunday from 03:30) to finish them.", out)
         rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--now", "--only", self.only)
         self.assertEqual(rc, 0, err)
-        self.assertTrue(sent[-1].endswith("systemctl reboot --no-block; echo ok"), sent)
+        self.assertTrue(sent[-1].endswith("systemctl reboot --no-block || { rm -f /run/kiwi-server/going-down; exit 1; }; echo ok"), sent)
         self.assertIn("'firmware updates installed (kiwi-server firmware)' > /run/kiwi-server/going-down", sent[-1])
         # only the db, which needs no restart: nothing is marked, nothing restarts
         only_db = firmware.tokens(self.found[1:])

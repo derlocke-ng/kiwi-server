@@ -22,10 +22,11 @@ that is not: a new release, a setting nobody tried yet.
   its own report at the control node. While the other master is away or not well, a master is left alone: it carries
   everyone. Never both away at once.
 """
+import contextlib
 import shlex
 import time
 
-from . import remote, util
+from . import remote, turns, util
 from .util import KiwiError
 
 WAIT = 120          # seconds a machine's sites get to answer after its apply
@@ -97,7 +98,8 @@ true
 
 
 # ---- two masters in use: one after the other, never both away (docs/design/two-masters.md) ------------------------------
-GRACE = 150         # seconds the peers of a master get to shake hands with it again (WireGuard renews a session after 120)
+GRACE = 150         # seconds until one peer of a master at least shook hands with it again (WireGuard renews a session after 120)
+HOLD = 120          # ...and until the rest of them did: two minutes at most for the ones that do not move
 # stdin: nothing. PORTS: the rings it serves. Each answers with its advertisement before the next machine goes:
 # the others' disks open by them at their own restart. A master's lie in its VPN server's container, behind a gate that lets in
 # the addresses of enrolled machines only, never the master's own: asked inside, where there is no gate (kiwi2, 23 Dec 2026: a
@@ -195,9 +197,9 @@ def shook(host, tgt, run=remote.run):
 def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep=time.sleep, clock=time.monotonic, say=util.say):
     """What is not back on a master after its apply or its restart, in words; [] when it is: its VPN server up, its Pi-hole
     answering and no longer saying that it stops, and, when its VPN server started anew since `before` (heard), the
-    peers it had then shaking hands with it again. Asked every few seconds: `wait` seconds for its services, `grace`
+    peers it had then shaking hands with it again. Asked every few seconds: `wait` seconds for its services, HOLD
     for the peers. One that has not shaken hands by then has left (a phone that sleeps) and holds nothing up; when none
-    of them has, the VPN server carries nobody and that is what is not back. `wait` 0: one look, as it is."""
+    of them has by `grace`, the VPN server carries nobody and that is what is not back. `wait` 0: one look, as it is."""
     started, keys = before
     script = "DOMAIN=%s\nHEARD=%s\n%s" % (shlex.quote(str(host.domain or "home")), shlex.quote(" ".join(keys)), BACK_SCRIPT)
     begun, told = clock(), False
@@ -217,15 +219,37 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
             return [] if shook or not need else [BACK_WORDS["vpn-server:nobody"]]
         if bad and (not wait or waited >= wait):
             return bad
-        if not bad and waited >= grace:         # its services are back, and the grace time is over
+        if not bad and waited >= (min(HOLD, grace) if shook else grace):        # its services are back, and the time is over
             if shook:
                 say("%s: %d of the %d peers it had shook hands with it again; the others have left" % (host.name, shook, need))
                 return []
             return [BACK_WORDS["vpn-server:nobody"]]
         if not bad and not told and waited >= 15:
             told = True
-            say("%s: waiting for its peers to shake hands with it again (%d of %d), %d seconds at most" % (host.name, shook, need, grace))
+            say("%s: waiting for its peers to shake hands with it again (%d of %d), %d seconds at most" % (host.name, shook, need, min(HOLD, grace)))
         sleep(5)
+
+
+# stdin: nothing. DOMAIN: the network's. Does this master say that it reboots or updates in its own maintenance window now (turns.py)?
+TURN_SCRIPT = RUNTIME + r"""
+p=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-pihole$' | head -1)
+[ -z "$p" ] || [ -z "$($rt exec "$p" dig +short +norecurse +time=2 +tries=1 "%s.$DOMAIN" @127.0.0.1 2>/dev/null)" ] || echo turn
+""" % turns.NAME
+# a job works on a master in use: the other one's own maintenance window waits until it is done, for so many minutes at most
+CLAIM, CLAIM_FOR = "[ ! -f %s ] || /bin/bash %s claim %%d || true" % (turns.PATH, turns.PATH), 90
+UNCLAIM = "[ ! -f %s ] || /bin/bash %s done || true" % (turns.PATH, turns.PATH)
+
+
+def claim(host, run=remote.run, reach=remote.reach):
+    """Before the other master is looked at (look): from here on that one's own window does not begin (turns.py)."""
+    with contextlib.suppress(KiwiError, OSError):
+        run(reach(host), CLAIM % CLAIM_FOR)
+
+
+def unclaim(host, run=remote.run, reach=remote.reach):
+    """The job is done with this master, or left it alone. One that does not answer lets go of it at its next start."""
+    with contextlib.suppress(KiwiError, OSError):
+        run(reach(host), UNCLAIM)
 
 
 def look(host, run=remote.run, reach=remote.reach, wait=0):
@@ -233,9 +257,11 @@ def look(host, run=remote.run, reach=remote.reach, wait=0):
     services get, after its apply."""
     try:
         tgt = reach(host)
-        run(tgt, "true")
+        said = run(tgt, "DOMAIN=%s\n%s" % (shlex.quote(str(host.domain or "home")), TURN_SCRIPT)).decode(errors="replace").split()
     except KiwiError:
         return "is unreachable"
+    if said == ["turn"]:
+        return "reboots or updates in its maintenance window"
     bad = master_back(host, tgt, ("", []), run=run, wait=wait)
     return "is not well (%s)" % ", ".join(bad) if bad else ""
 
@@ -604,6 +630,9 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             away.append(h.name)
             util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
             continue
+        mine = len(masters) > 1 and h.name in [m.name for m in masters]
+        if mine:
+            claim(h, run, reach)
         others = other_masters_gone(h, masters, {}, other)
         if others:
             no = "%s, and %s carries the network alone" % (", ".join("%s %s" % x for x in sorted(others.items())), h.name)
@@ -616,6 +645,8 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
         if no:
             kept.append(h.name)
             util.warn("%s: not rebooted: %s" % (h.name, no))
+            if mine:
+                unclaim(h, run, reach)
             continue
         if why:
             util.say("%s: rebooting" % h.name)
@@ -642,6 +673,8 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             bad = ["it has not reported to the control node since"]
         if bad:
             raise KiwiError("%s is back from its reboot, and not well: %s. Stopped here. Not touched: %s" % (h.name, ", ".join(bad), left))
+        if mine:
+            unclaim(h, run, reach)
         util.say("%s: back from its reboot, its services and containers well%s"
                  % (h.name, " (not well before it either, not asked: %s)" % ", ".join(sorted(before)) if before else ""))
     if away or kept:

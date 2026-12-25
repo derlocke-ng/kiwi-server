@@ -44,6 +44,7 @@ class Machines:
         self.unlocked, self.down_at, self.guards = unlocked or {}, {}, {}
         self.sick, self.poor = sick or (lambda name, boots: ""), poor           # `poor`: a master whose VPN server is not up
         self.boots, self.rebooted, self.now, self.slept = {h.name: 1 for h in hosts}, [], 0.0, []
+        self.turns, self.window = [], ""                        # what a master is told of its turn (turns.py); one whose own window runs
 
     def reach(self, h, ssh=None):
         return h.name
@@ -64,6 +65,7 @@ class Machines:
             self.boots[tgt] = 2
         if "systemctl reboot" in script:
             self.rebooted.append(tgt)
+            self.turns.append("reboots " + tgt)
             if next(h for h in self.hosts if h.name == tgt).person:
                 self.down_at[tgt] = self.now + self.DOWN
             else:
@@ -83,7 +85,11 @@ class Machines:
             return b"started boot-%d\nheard peer=\n" % self.boots[tgt]
         if careful.BACK_SCRIPT in script:
             return ("bad%s\nstarted boot-%d\nshook 1\n" % (" vpn-server:down" if tgt == self.poor else "", self.boots[tgt])).encode()
-        if script == "true":
+        if script.endswith(careful.TURN_SCRIPT):
+            self.turns.append("asked " + tgt)
+            return b"turn\n" if tgt == self.window else b""
+        if script in (careful.CLAIM % careful.CLAIM_FOR, careful.UNCLAIM):
+            self.turns.append(("done " if script == careful.UNCLAIM else "claims ") + tgt)
             return b""
         self.guards[tgt] = self.now
         return b"rings-silent\n" if tgt in self.silent else b""         # (its guards)
@@ -143,6 +149,19 @@ class TestOneAfterTheOther(unittest.TestCase):
         m = Machines(host("sorbet", "master"), host("mango"))
         self.assertEqual(m.go()[1], "")
         self.assertEqual(m.rebooted, ["mango", "sorbet"])
+
+    def test_the_masters_own_windows_wait_meanwhile(self):
+        """Each master says that it goes before the other one is looked at, so that one's own maintenance window waits (turns.py)."""
+        m = Machines(host("sorbet", "master"), host("compote", "master"), host("mango"))
+        self.assertEqual(m.go()[1], "")
+        self.assertEqual(m.turns, ["reboots mango", "claims sorbet", "asked compote", "reboots sorbet", "done sorbet",
+                                   "claims compote", "asked sorbet", "reboots compote", "done compote"])
+        m = Machines(host("sorbet", "master"), host("compote", "master"))           # compote's own window has begun: both stay as they are
+        m.window = "compote"
+        said, err = m.go()
+        self.assertIn("sorbet: not rebooted: compote reboots or updates in its maintenance window, and sorbet carries the network alone", said)
+        self.assertNotIn("sorbet", m.rebooted)
+        self.assertEqual(m.turns[:3], ["claims sorbet", "asked compote", "done sorbet"])
 
     def test_it_stops_at_one_that_is_not_back_or_not_well(self):
         m = Machines(host("apple"), host("mango"), host("quince"), stays=["mango"])

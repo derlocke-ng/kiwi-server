@@ -102,6 +102,16 @@ class OwnDisk(unittest.TestCase):
                 self.only_own(self.sh(script, "pw\npw\n\n"), says)
                 self.assertEqual(self.asked, [], script[:200])
 
+    def test_another_system_mounted_at_sysroot_is_not_its_own(self):
+        """/sysroot says where the system is only where / is an image; on Debian somebody may mount another disk there."""
+        theirs = {"/dev/mapper/theirs": ["/dev/mapper/theirs crypt", FOREIGN[0] + " part", "/dev/nvme0n1 disk"]}
+        self.machine({"/": "/dev/sda2", "/sysroot": "/dev/mapper/theirs"}, dict(theirs, **{"/dev/sda2": ["/dev/sda2 part", "/dev/sda disk"]}))
+        for script in (unlock.LIST_SCRIPT, unlock.ADD_KEY_SCRIPT, luks.SWAP_SCRIPT):
+            self.only_own(self.sh(script, "pw\npw\n\n"), "none")
+            self.assertEqual(self.asked, [], script[:200])
+        self.machine({"/": "/dev/mapper/root", "/sysroot": "/dev/mapper/theirs"}, dict(theirs, **UNDER))
+        self.only_own(self.sh(unlock.LIST_SCRIPT, "pw\n\n"), "device /dev/sda4\n")
+
     def test_a_system_on_two_encrypted_disks_is_left_as_it_is(self):
         self.machine({"/": "/dev/mapper/vg-root", "/var/lib": "/dev/mapper/vg-root"},
                      {"/dev/mapper/vg-root": ["/dev/mapper/vg-root lvm", "/dev/mapper/a crypt", "/dev/sda3 part", "/dev/sda disk", "/dev/mapper/b crypt",

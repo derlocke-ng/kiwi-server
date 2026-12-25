@@ -347,7 +347,23 @@ closed_again() { # SECONDS: its minutes are over within, and no key of it is in 
     while [ $(($(date +%s) - t0)) -lt "$1" ]; do now_open || return 0; sleep 5; done; return 1
 }
 
-STEPS="bound automatic on_demand unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two"
+STEPS="bound automatic on_demand unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two rotate"
+
+step_rotate() {
+    say "== Rotate keys of t1: a new key of its own, its disk bound to it with its LUKS password, the key before gone"
+    local t n o
+    kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet
+    unlocked
+    t=$(thp)
+    kiwi rotate "$L/fleet.yaml" ring t1 2>&1 | sed 's/^/    /'
+    n=$(thp)
+    [ -n "$n" ] && [ "$n" != "$t" ]; check $? "t1 has a new key for $P-m (${t:0:12}… -> ${n:0:12}…)"
+    ! on $T1 "podman exec kn-tang-t1 sh -c 'ls -d /db/machines/$P-m.old.* /db/.$t.jwk'" >/dev/null 2>&1; check $? "its key before is gone from t1, file and link"
+    on $T1 "podman exec kn-tang-t1 sh -c 'for k in /db/.*.jwk; do [ -L \"\$k\" ] || [ ! -e \"\$k\" ] || exit 1; done; test -L /db/.$n.jwk'"
+    check $? "t1's folder: no hidden general key of before is left, the link of $P-m's own key is there"
+    step_bound
+    cut m; o=$(opens 150); check $? "a power cut after the rotation: it unlocked by itself ($o)"
+}
 
 step_bound() {
     say "== its disk bound to a key of its own on its Tang server (unlock.bind, as apply binds it)"

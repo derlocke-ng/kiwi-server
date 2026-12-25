@@ -85,6 +85,8 @@ WORDS = (
     (r"(.+): nobody's", "Controller {0}", "Belongs to nobody"),
     (r"unlock kit fetched", "Unlock kit fetched", ""),
     (r"unlock key of the controller (.+) (set|removed)", "Unlock key {1}", "Of the controller {0}"),
+    (r"who may allow a new address at the masters: up to date", "Unlock logins updated", "Whose phone may allow a new address at a master"),
+    (r"who may allow a new address at the masters: these did not .*", "Unlock logins outdated", "{host} did not answer and is asked again"),
     # the network's data
     (r"downloaded a network backup", "Network backup downloaded", ""),
     (r"the daily network backup", "Network backup", "Daily"),

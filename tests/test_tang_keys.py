@@ -614,3 +614,36 @@ esac
                 thp[n] = f.read().strip()
         self.assertEqual(s.t("whose", thp["quince.now"]).stdout.strip(), "")            # (out after every Automatic start)
         self.assertEqual(s.t("whose", thp["quince"], thp["quince.now"], thp["papaya"]).stdout.strip(), "papaya,quince,")
+
+
+class TestTheKeyIsNeverOnACommandLine(unittest.TestCase):
+    """The outside review of 25 Dec 2026 (1.1): `openssl dgst -hmac "$(cat key)"` put the machine's own key on openssl's
+    command line, which every process of the machine reads in /proc. unitsh.HMAC reads it from its file."""
+
+    def test_no_script_hands_a_key_to_openssl(self):
+        from kiwiserver import clientagent, machineagent
+        for name, text in (("tangkeys.HOST_SCRIPT", tangkeys.HOST_SCRIPT), ("machineagent.SCRIPT", machineagent.SCRIPT),
+                           ("clientagent.SCRIPT", clientagent.SCRIPT % {"dir": clientagent.DIR, "version": clientagent.VERSION,
+                                                                       "cil": clientagent.CIL})):
+            self.assertNotIn("-hmac", text, name)
+            self.assertIn("kiwi_hmac() {", text, name)
+
+    def test_the_same_signature_as_python_gives(self):
+        import hashlib
+        import hmac
+        import random
+        from kiwiserver import unitsh
+        rnd = random.Random(7)
+        keys = ["k-lychee", "6666", "\\x36\\\\%s", "a" * 64, "with a newline\n", "".join(rnd.choice("0123456789abcdef") for _ in range(32))]
+        d = tempfile.mkdtemp(prefix="hmac-")
+        self.addCleanup(shutil.rmtree, d, True)
+        shells = [s for s in ("sh", "bash", "dash", "busybox") if shutil.which(s)]
+        for sh in shells:
+            for k in keys:
+                path = os.path.join(d, "key")
+                with open(path, "w") as f:
+                    f.write(k)
+                text = b"tang\nlychee\nkn-tang-infra\n9\nquince"
+                argv = [sh] + (["sh"] if sh == "busybox" else []) + ["-c", unitsh.HMAC + '\nkiwi_hmac "$1"', "x", path]
+                got = subprocess.run(argv, input=text, capture_output=True, timeout=30).stdout.decode().strip()
+                self.assertEqual(got, hmac.new(k.rstrip("\n").encode(), text, hashlib.sha256).hexdigest(), (sh, k))

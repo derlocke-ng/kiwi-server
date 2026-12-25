@@ -187,7 +187,8 @@ keys() {    # RUNTIME CONTAINER COMMAND ARG...
 KIWI_SCRIPT_HERE
 KIWI_TANG_KEYS
 }
-mac() { openssl dgst -sha256 -hmac "$(cat "$agent/key")" -r 2>/dev/null | cut -d' ' -f1; }
+KIWI_HMAC_HERE
+mac() { kiwi_hmac "$agent/key" 2>/dev/null; }
 # FILE: the lines "tang MACHINE CONTAINER NUMBER NAMES SIGNATURE" for this machine's Tang servers (NAMES: a,b or -), signed by the
 # control node with this machine's key as it signs its pieces. SCRIPT's `may` refuses a lower number than it has. FILE peer:
 # from the other Tang hosts, which confirms nothing (SCRIPT's `heard`)
@@ -250,7 +251,7 @@ for n in $(for x in "$@"; do echo "${x%.now}"; done | sort -u); do
     fi
 done
 keys "$run" "$name" open "$min" "$@"
-'''.replace("KIWI_SCRIPT_HERE", SCRIPT.rstrip("\n")).replace("SELF_PATH", PATH).replace("CONF_FILE", CONF) \
+'''.replace("KIWI_HMAC_HERE", unitsh.HMAC.strip("\n")).replace("KIWI_SCRIPT_HERE", SCRIPT.rstrip("\n")).replace("SELF_PATH", PATH).replace("CONF_FILE", CONF) \
     .replace("PEER_FILE", PEER_FILE).replace("PEER_PORT", str(PEER_PORT))
 
 # stdin: HOST_SCRIPT. $1: the other Tang hosts of its site (their addresses), $2: the runtime, then its Tang servers' containers

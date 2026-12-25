@@ -5153,6 +5153,8 @@ class Control:
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
+                if meta["state"] == "failed" and not meta.get("error"):
+                    meta["error"] = self._why(meta) or refuse or ""
                 if meta["action"] in ("move", "old-data"):     # what a move left behind: its record, kept or ended
                     try:
                         (self._note_moved if meta["action"] == "move" else self._old_data_ended)(meta)
@@ -7837,14 +7839,22 @@ class Control:
         threading.Thread(target=hard, daemon=True).start()
         return True
 
-    def summary(self, meta):
-        from . import jobsummary
+    def _log_lines(self, meta):
         try:
             with open(self._log_path(meta["id"]), errors="replace") as fh:
-                lines = fh.read().splitlines()
+                return fh.read().splitlines()
         except OSError:
-            lines = []
-        got = jobsummary.summarize(meta.get("hosts") or [], lines,
+            return []
+
+    def _why(self, meta):
+        """Why a job failed, in one line (jobsummary.reason); "" where its log does not say it."""
+        from . import jobsummary
+        hosts = meta.get("hosts") or []
+        return jobsummary.reason(self._log_lines(meta), hosts[0] if len(hosts) == 1 else "")
+
+    def summary(self, meta):
+        from . import jobsummary
+        got = jobsummary.summarize(meta.get("hosts") or [], self._log_lines(meta),
                                    "failed" if meta.get("state") == "stopped" else meta.get("state") if meta.get("state") in ("ok", "failed") else "running")
         return self._unlocks_in(meta, got)
 

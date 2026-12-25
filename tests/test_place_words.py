@@ -174,6 +174,9 @@ class NetworksTest(unittest.TestCase):
         for path, answer in places.items():
             faults({k: v for k, v in answer.items() if k != "acts"}, path, out)
             out += [(path, "answer", "", x) for x in answer_faults(answer)]
+            for act in (answer.get("acts") or {}).values():         # (each filter of the audit log added its own to the address)
+                names = [x.partition("=")[0] for x in ((act or {}).get("href") or "").partition("?")[2].partition("#")[0].split("&") if x]
+                out += [(path, "act", "a parameter twice", act["href"])] if len(set(names)) < len(names) else []
             if new and not path.startswith("/activity"):            # (the log says what was done, with each name)
                 out += [(path, "of a machine not installed", why, said) for _w, why, said in of_new(answer["place"], new, path, [])]
         self.assertGreater(len(places), least)

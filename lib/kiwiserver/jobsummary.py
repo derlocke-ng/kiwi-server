@@ -8,7 +8,7 @@ it failed).
 """
 import re
 
-from . import util
+from . import facts, util
 
 _PREFIX = re.compile(r"^(?:::\s+|warning:\s+|error:\s+)")
 _ORDER = re.compile(r"^one after the other, each asked before the next: (.+)$")
@@ -122,7 +122,8 @@ def summarize(hosts, lines, state="running"):
             continue
         m = _SKIPPED.match(line)
         if m:
-            at(m.group(1)).update(state="skipped", step="", error=m.group(2) + (": " + m.group(3) if m.group(3) else ""))
+            why = m.group(3) or ""
+            at(m.group(1)).update(state="skipped", step="", error=m.group(2) + (": " + why if why and not _SSH.search(why) else ""))
             continue
         m = _STOPPED.match(line)
         if m:
@@ -142,7 +143,7 @@ def summarize(hosts, lines, state="running"):
             if h in left:
                 s.update(state="left", step="")
             elif h in named:
-                s.update(state="failed", error=s["error"] or _last_error(lines))
+                s.update(state="failed", error=s["error"] or _one_line(reason(lines, h)))
             elif s["state"] in ("waiting", "running"):
                 if state == "ok":
                     now = "ok"
@@ -150,17 +151,39 @@ def summarize(hosts, lines, state="running"):
                     now = "ok" if s["state"] == "running" else "left"
                 else:                           # not named: the one that was running is the one that failed
                     now = "failed" if s["state"] == "running" else "left"
-                s.update(state=now, step="", error=_last_error(lines) if now == "failed" else s["error"])
+                s.update(state=now, step="", error=_one_line(reason(lines, h)) if now == "failed" else s["error"])
         if state == "failed" and not stopped:
-            stopped = _last_error(lines)
+            stopped = reason(lines)
     return {"steps": [steps[h] for h in order], "stopped": _one_line(stopped), "left": left}
 
 
-def _last_error(lines):
-    for raw in reversed(lines):
-        if raw.strip().startswith("error:"):
-            return _one_line(raw.strip()[len("error:"):])
-    return ""
+# ssh's own words, when it does not get to a machine ("core@papaya.home: ssh: connect to host …: No route to host")
+_SSH = re.compile(r"(?:(?P<name>[a-z0-9-]+): )?[\w-]+@(?P<at>[\w.:-]+?): ssh: .*")
+_NAMES_ONLY = re.compile(r"^failed: [a-z0-9, -]+$")             # which ones, and no reason: each has an `error:` of its own before it
+_SKIPPED_ALL = re.compile(r"^were unreachable and skipped: ([a-z0-9, -]+)$")
+_STORE_PATH = re.compile(r"\s*\((?:secrets|control|output)/[^()\s]*\)")     # where the control node keeps it: of no use to who reads this
+
+
+def reason(lines, host=""):
+    """Why a job failed, in one line and in words: the last `error:` of its log that gives a reason (`host`: that machine's, where
+    it has one), "" where the log has none."""
+    errors = [util.without_command(raw.strip()[len("error:"):]).strip() for raw in lines if raw.strip().startswith("error:")]
+    own = [x[len(host) + 2:] for x in errors if host and x.startswith(host + ": ")]
+    said = next((x for x in reversed(own or errors) if x and not _NAMES_ONLY.match(x)), errors[-1] if errors else "")
+    return _one_line(plain(said, host if own else ""), 300) or ("its log says why" if errors else "")
+
+
+def plain(text, host=""):
+    """A reason as a person reads it: a machine ssh does not get to is unreachable, and no file of the control node is named."""
+    m = _SSH.search(text)
+    if m:
+        name = m.group("name") or host or (m.group("at") if re.match(r"[\d.:]+$", m.group("at")) else m.group("at").split(".")[0])
+        text = text[:m.start()] + "%s is unreachable" % name
+    m = _SKIPPED_ALL.match(text)
+    if m:
+        names = m.group(1).split(", ")
+        text = "%s %s unreachable; nothing changed there" % (facts.listed(names), "is" if len(names) == 1 else "are")
+    return " ".join(_STORE_PATH.sub("", text).split())
 
 
 def _one_line(text, most=160):

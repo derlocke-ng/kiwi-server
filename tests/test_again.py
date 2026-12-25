@@ -5,7 +5,9 @@ import io
 import json
 import os
 import re
+import sys
 import tempfile
+import time
 import types
 import unittest
 import urllib.error
@@ -13,7 +15,7 @@ import urllib.request
 from unittest import mock
 
 import test_kiwiserver as tk
-from kiwiserver import cli, config, control as controlmod, federation, remote
+from kiwiserver import cli, config, control as controlmod, federation, remote, util
 from kiwiserver.control import HOSTS_MOST, Control, not_taken
 from kiwiserver.util import KiwiError
 
@@ -38,6 +40,11 @@ class TestRetry(unittest.TestCase):
         self.assertEqual(Control.retry(job)["hosts"], ["papaya", "quince", "mango"])
         for state in ("ok", "running", "waiting"):
             self.assertIsNone(Control.retry(dict(job, state=state)))
+
+    def setUp(self):            # (a network another test opened leaves its time zone)
+        zone = mock.patch.object(util, "zone", return_value=util.zone_named("UTC"))
+        zone.start()
+        self.addCleanup(zone.stop)
 
     def test_a_restore_says_what_it_replaces(self):
         job = ended("restore", ["papaya"], ask={"module": "vault", "at": "2026-12-19T03:15:00Z"})
@@ -240,6 +247,31 @@ class TestUseThisNetwork(unittest.TestCase):
         self.assertIn(ui.in_fours(mark), said)
         self.assertIn("copy:" + link, str(place))
         self.assertEqual(ui.use_network({"mark": "", "link": ""})["parts"][0]["title"], "No CA yet")
+
+
+
+@unittest.skipUnless(tk.have("age") and tk.have("age-keygen") and tk._have_web(), "age, fastapi or uvicorn not installed")
+class TestAFailedJobSaysWhy(tk.WebBase):
+    def test_on_its_page_and_to_an_app(self):
+        """Every job, not only an apply: "That did not work. Each machine below says why" stood above nothing (backlog 233)."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        name = sorted(self.f.hosts)[0]
+        self.c.kiwi = [sys.executable, "-c", "print('error: %s: its LUKS password is not on record (secrets/luks/%s.key)'); raise SystemExit(1)" % (name, name)]
+        jid = self.c.start("wake", [name], user="anna")
+        for _ in range(100):
+            if self.c.job(jid)["state"] == "failed":
+                break
+            time.sleep(0.1)
+        got = json.loads(self.ask("/api/jobs/" + jid)[1])
+        self.assertEqual((got["state"], got["error"]), ("failed", "its LUKS password is not on record"))
+        self.assertIn('class="banner bad">Failed: its LUKS password is not on record.</p>', self.ask("/jobs/" + jid)[1])
+        self.c.kiwi = [sys.executable, "-c", "pass"]
+        jid = self.c.start("wake", [name], user="anna")
+        for _ in range(100):
+            if self.c.job(jid)["state"] == "ok":
+                break
+            time.sleep(0.1)
+        self.assertIsNone(json.loads(self.ask("/api/jobs/" + jid)[1])["error"])
 
 
 if __name__ == "__main__":

@@ -253,8 +253,9 @@ def cloned(what, load, said):
     """With --disk: the app stood still for the clone only, and nothing of the clone is left. Without: it was read with the app paused."""
     longest = max([b - a for a, b in load.pauses.seen] or [0])
     if A.disk:
-        check("kiwi-paused" in said and longest < 5, "%s: paused for a clone of it only: %.2f s (the sender says %s ms)" % (
-            what, longest, (re.findall(r"kiwi-paused (\d+)", said) or ["nothing"])[-1]), said)
+        # (how long is said, not judged: it grows with the pieces below)
+        ms = int((re.findall(r"kiwi-paused (\d+)", said) or ["-1"])[-1])
+        check(0 <= ms and longest <= ms / 1000 + 1, "%s: paused for a clone of it only: %.2f s (the sender says %d ms)" % (what, longest, ms), said)
     else:
         check("kiwi-paused" not in said, "%s: read with the app paused, as ext4 cannot clone" % what, said)
     check(not os.path.exists(CLONE), "%s: no clone is left" % what)
@@ -342,7 +343,8 @@ def case_cutlive():
 
 
 def case_cutpause():
-    cut("cutpause", "the standby's power goes", paused, by=SSHD_SAYS)
+    # (with a clone the pause ends when the clone is made, whatever happens to the standby)
+    cut("cutpause", "the standby's power goes", paused, by="" if A.disk else SSHD_SAYS)
 
 
 def case_cutlink():

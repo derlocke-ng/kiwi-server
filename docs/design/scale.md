@@ -331,6 +331,37 @@ The one way such an app starts with an older replica: a person says so, and know
 - **Backups.** Each machine backs up under its own name, so a machine that comes back does not write over the backups of the other one.
   The new machine's first backup starts right after the start.
 
+### A big database: the pause at every copy (backlog 245, 25 December 2026)
+
+A replica of a database is of one moment only when the app is paused while it is taken (`partstandby.SEND`, `frozen`). Measured in a lab
+VM on sh3 (2 CPUs of a Ryzen 7 PRO 5750G, Debian 13), `tests/drills/standby-database.py`: PostgreSQL 17 with 5.9 GB on disk, pgbench at
+150 transactions a second all the time, a line of 400 Mbit/s to the warm standby, both folders on one disk (for XFS and btrfs a
+file on the VM's disk; sh3 was shared, its load between 2 and 12). Every replica was started and found whole (all that was
+committed before the pause, pgbench's sums, pg_amcheck, the checksums). "Pieces": the extents of the database's files over 1 MB.
+
+| | first copy | the copies after it, a minute apart | the last copy, after the power cuts below |
+|---|---|---|---|
+| ext4 (paused for the read, after one or more reads while it runs) | 336 s, paused 58.6 s | 2nd and 3rd: 258 and 269 s, paused 45.2 and 50.9 s | |
+| XFS (paused for a clone) | 134 s, paused 0.16 s, 46,000 pieces | 2nd to 9th: 62 to 153 s, paused 2.9 to 13.2 s, 75,000 to 251,000 pieces | 16th: paused 16.2 s, 303,000 pieces |
+| btrfs (paused for a clone) | 145 s, paused 0.25 s, 39,000 pieces | 2nd to 7th: 64 to 125 s, paused 0.85 to 2.8 s, 80,000 to 247,000 pieces | 14th: paused 3.9 s, 307,000 pieces |
+
+- Without the pause PostgreSQL does not start from the copy ("could not locate a valid checkpoint record"): the pause is needed.
+- On btrfs a client waited up to 3.4 s twice while the app was paused for 0.25 and 2.0 s: not looked into.
+- ext4: the read during the pause is what it costs, 5.9 GB in about 50 s, far below what the disk reads and above what the line carries.
+  The likely reason, not measured: rsync reads and sums every file that changed since the first read, and PostgreSQL's files are 1 GB each.
+- XFS and btrfs: a reflink clone takes no room and, of a file in one piece, no time (22 ms for 1 GB). But every page the database writes
+  while a clone exists lands elsewhere, and the file is in one more piece; the next clone takes longer. Measured with one file of 1 GB and
+  20,000 pages written at random while a clone existed, six times, two runs: XFS 3.3 s to 6.9 s for 32,000 to 87,000 pieces, btrfs 0.4 s
+  to 2.1 s for 34,000 to 110,000 pieces (`tests/drills/reflink-pieces.sh`). What it would level off at was not measured; at one piece per
+  page, 5.9 GB would be about 720,000 pieces. The pieces stay, and reading the files got slower with them: the copies took 62 s at the
+  second and 153 s at the ninth on XFS, 64 s and 125 s at the second and seventh on btrfs. The database reads the same files.
+- So the clone is used only where the trial on that machine works (XFS, btrfs, nothing else), with room for all of the folder to
+  change, one read at a time, and is given up until a restart when it takes more than a minute. ext4 stays as it is.
+- Power cuts in the middle (the same drill): the standby during the read and during the clone, and the machine itself while its clone
+  is read. The app went on, the replica on the standby stayed the one from before and whole, the next copy came through, and nothing of
+  the clone was left after it. A standby that loses its power is noticed by sshd within about a minute; its read held the clone until
+  then, and the next copy waits for it (a lock in /run).
+
 ## Not decided
 
 - Which apps get live replication first. Proposed: the ones with a database of their own

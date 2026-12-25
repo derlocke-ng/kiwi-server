@@ -722,9 +722,18 @@ days; quince's page says where.
 
 What to know:
 
-- A folder a database lives in is read with the app's containers paused, for as long as
-  the read takes (the same care the backup takes). With little change per minute that is a
-  moment.
+- A folder a database lives in is read with the app's containers paused, so that the replica is of
+  one moment (the same care the backup takes). On ext4 the app stands still for as long as that read
+  takes: in a lab, with a PostgreSQL of 5.9 GB written to all the time, 45 to 59 seconds at every copy.
+- On XFS and btrfs the app stands still only while the folder is cloned beside it
+  (`<folder>.kiwi-read`, a reflink copy), and the clone is read while the app runs. Only where a trial
+  on the machine shows that its disk can, and has room for all of the folder to change meanwhile. A
+  clone takes longer the more pieces the database's files are in, and what the database writes while a
+  clone exists cuts them into more. In the same lab the pause grew with every copy: on XFS from 0.2 s
+  at the first to 16 s at the sixteenth, on btrfs from 0.3 s to 3.9 s at the fourteenth. A clone that takes more than a
+  minute is not made again until the machine restarts: the folder is read as on ext4 until then.
+- The next copy comes after fifty times the pause or five times what the copy took, in an hour at the
+  latest. The warm standby's page says how often, and how long the app stands still each time.
 - Three things keep that pause from lasting when the copy is cut off. The SSH server asks the warm
   standby every 15 seconds whether it is there, and ends the copy of one that lost its power or its line
   within about a minute. When that does not happen, the copy ends once nothing has moved for two minutes.

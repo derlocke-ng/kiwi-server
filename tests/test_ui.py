@@ -994,7 +994,9 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(inside["papaya"]["Boot SSH"]["sub"], "If Tang is silent: LUKS password by Unlock disk")
         self.assertEqual((inside["quince"]["Self-unlock"]["value"], inside["quince"]["Self-unlock"]["sub"]), ("Off", "By TPM: once, or for updates"))
         self.assertEqual(inside["medlar"]["Boot SSH"]["sub"], "papaya sends its LUKS password at boot")
-        self.assertNotIn("Tang", inside["medlar"])
+        # no Tang server yet: its Tang row is where one is picked (unlockset.py; the owner, 25 Dec 2026: "where do I set it?")
+        self.assertEqual(inside["medlar"]["Tang"]["sub"], "None: pick a Tang server")
+        self.assertEqual([x["title"] for x in inside["medlar"]["Tang"]["expand"]], ["lychee", "lime", "medlar"])
         self.assertEqual(inside["quince"]["LUKS password"]["sub"], "Always works at its screen")
         # one row per machine that runs a Tang server, with its switch: the main one
         self.assertEqual([(r["title"], r["sub"], r["switch"]["do"]) for r in servers["rows"]],

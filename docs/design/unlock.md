@@ -221,6 +221,17 @@ damson      No Tang yet: you unlock it in Kiwi        By you
   (`lychee or lime, 1 needed`); 2 *Boot SSH* (`If Tang is silent: LUKS password from papaya`, or `Not used: both Tang servers are
   required`); 3 *Self-unlock* (`Off. TPM: once, or for updates`, opening to *Self-unlock once* and *Self-unlock for
   updates*, `TPM. Not safe if the machine is stolen.` and the hours); 4 *LUKS password* (`Always works at its screen`, Show).
+- **A row that says how a thing is set is where it is set** (the owner, 25 December 2026: "where do I set it?"). Its
+  controls are the Settings tab's fields, the same keys and the same checks (`unlockset.py`; the page's `/unlock/set`, Kiwi
+  Server's `unlock_set`, both through the machine's Settings form and `validate`); both places show one value. *Tang* opens to
+  each of the network's Tang servers with a switch (`unlock.rings`; its own is no choice: *This machine: it cannot unlock
+  itself*), *Required responses* (`unlock.threshold`, 1 to the number picked) and *Reboot on Tang loss* (`unlock.leash`: Off,
+  5 to 60 minutes; it needs a Tang server on its LAN). *Boot SSH* has its switch (`unlock.ssh`); turning it off says first
+  what stops working. On CoreOS and uCore it opens to *Allowed networks* (`unlock.ssh_from`): the VPN and its LAN with a
+  switch each; any other is typed on its Settings tab, one click away. A choice that cannot work (more required than picked,
+  turning off one of two required Tang servers) is refused in words, and nothing is saved. Like every setting it waits for
+  Apply, which binds the disk anew: the machine's row says *Not applied*, with Apply. Tang URLs and the minutes of Unlock
+  disk stay on the Settings tab.
 - **Tang servers**, one row per machine that runs one, with its switch: `lime  Unlocks papaya, lychee and sorbet`, and
   when off `Off: papaya, lychee and sorbet wait for you`. One on a disk that is not encrypted says *Not encrypted: its Tang
   keys are readable*. One that has not heard a change says so.

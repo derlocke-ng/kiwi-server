@@ -31,7 +31,7 @@ from starlette.routing import Match
 from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
-from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml
+from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
 from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control, not_taken
@@ -9178,8 +9178,11 @@ def make_app(control: Control):
         said = unlockmod.summary(machines) if machines else None
         if not classic(request):
             # (each with its last report: about when it went down, "Restarted 04:12")
-            waiting = {m["name"]: m.get("last_seen") or 0 for m in page_net()[0]["machines"] if m["locked"]}
-            return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting))
+            listed = page_net()[0]["machines"]
+            waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
+            # (and the one just saved from its row: a setting of Disk unlock waits for Apply, unlock_set)
+            pending = {m["name"] for m in listed if m.get("pending") or m["name"] == request.query_params.get("saved")}
+            return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
     @app.post("/unlock/pause")
@@ -9209,6 +9212,28 @@ def make_app(control: Control):
             return went(request, "/unlock", error=e)
         from . import unlock as unlockmod
         return went(request, "/unlock", "%s: %s." % (name or "Every machine", next(lab for v, lab, _l in unlockmod.AT_BOOT if v == at)))
+
+    @app.post("/unlock/set")
+    def unlock_set(request: Request, name: str = Form(""), what: str = Form(""), value: str = Form(""), csrf: str = Form("")):
+        """A setting of a machine's row of Disk unlock (unlockset.py): typed into its Settings form and saved as Save there
+        does it (settings_change: form.changes, then `validate`), refused in words before anything is saved. It waits for
+        Apply, as every setting does."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            groups = control.settings(name)["groups"]
+            row = next((m for m in control.unlock_picture() if m.get("name") == name), {})
+            unlocksetmod.check(row, what, value)
+            typed = unlocksetmod.typed(groups, name, what, value)
+        except KiwiError as e:
+            return went(request, "/unlock", error="Not saved: %s" % e)
+        done = settings_change(name, groups, typed, {}, u)
+        if done["wrong"] or done["error"]:
+            return went(request, "/unlock", error=done["error"] or "Not saved: %s" % next(iter(done["wrong"].values())))
+        if not done["saved"]:
+            return went(request, "/unlock", "Nothing was changed.")
+        return went(request, "/unlock?saved=%s" % urllib.parse.quote(name), unlocksetmod.SAVED % name)
 
     @app.post("/unlock/all")
     def unlock_all(request: Request, hosts: str = Form(""), csrf: str = Form("")):
@@ -9625,6 +9650,8 @@ def make_app(control: Control):
                 "unlock-pause": {"post": "/unlock/pause", "fields": {"on": "1" if rest == "on" else ""}},
                 "at-boot": {"post": "/unlock/at-boot", "fields": {"at": rest.split(":")[0], "name": host if ":" in rest else ""}},
                 "unlock-all": {"post": "/unlock/all", "fields": {"hosts": rest}},
+                # a machine's Tang servers, Required responses, Boot SSH … from its row (unlockset.py): its Settings tab's fields
+                "unlock-set": {"post": "/unlock/set", "fields": dict(zip(("what", "value", "name"), unlocksetmod.parts(rest)))},
                 "ring": dict({"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
                              # (asked by the act too: Kiwi's switch knows no question of its own)
                              **({"confirm": tang_off_ask(host)} if rest.startswith("off:") else {})),

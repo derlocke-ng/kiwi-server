@@ -5,7 +5,9 @@
 #
 # OUT/app, OUT/page, OUT/side/NN-NAME.png (Kiwi Server left, the page right): 01-closed, 02-on-demand (quince opened), 03-both-needed
 # (lychee opened), 04-boot-ssh (medlar opened), 05-waiting, 06-waiting-overview, 07-waiting-machine (KIWI_PREVIEW_WAIT=quince),
-# 08-paused (KIWI_PREVIEW_PAUSE=1), 10-ram-alone (KIWI_PREVIEW_RAM=alone: no control node), 11-tang-off (KIWI_PREVIEW_TANG_OFF=1).
+# 08-paused (KIWI_PREVIEW_PAUSE=1), 10-ram-alone (KIWI_PREVIEW_RAM=alone: no control node), 11-tang-off (KIWI_PREVIEW_TANG_OFF=1),
+# and the controls in a machine's row (unlockset.py): 13-one-tang (lime's Tang opened), 14-two-needed (lychee's), 15-boot-ssh-set
+# (medlar's Boot SSH opened), 16-refused (lychee: one of its two required Tang servers turned off, refused; nothing is saved).
 # Nothing reaches a network: app-preview.sh, podman --network none.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,9 +19,10 @@ mkdir -p "$out/app" "$out/page" "$out/side" "$work/page"
 size=1280x900
 for t in "$HOME/.local/share/icons/Papirus" /usr/share/icons/Papirus; do [ -d "$t" ] && export KIWI_PREVIEW_ICONS=${KIWI_PREVIEW_ICONS:-$t}; done
 places="unlock=/unlock|home=/|quince=/hosts/quince"
-for state in plain wait pause ram tangoff; do
+for state in plain wait pause ram tangoff refused; do
     wait=; pause=; ram=; off=; [ "$state" != wait ] || wait=quince; [ "$state" != pause ] || pause=1
     [ "$state" != ram ] || ram=alone; [ "$state" != tangoff ] || off=1
+    at=$places; [ "$state" != refused ] || at="unlock=POST /unlock /unlock/set name=lychee&what=tang-off&value=lime-tang"
     if [ -z "${KIWI_SHOTS_NO_APP:-}" ]; then
         KIWI_PREVIEW_WAIT=$wait KIWI_PREVIEW_PAUSE=$pause KIWI_PREVIEW_RAM=$ram KIWI_PREVIEW_TANG_OFF=$off KIWI_SHOTS_STATE=$state KIWI_SHOTS="$out/app" KIWI_SHOTS_SIZE=$size \
             "$here/app-preview.sh" "$here/disk-unlock-app-shots.py" >"$work/app-$state.log" 2>&1 || { tail -n 30 "$work/app-$state.log" >&2; exit 1; }
@@ -27,7 +30,7 @@ for state in plain wait pause ram tangoff; do
     mkdir -p "$work/html-$state"
     podman run --rm --network none -v "$root":/src:ro,z -v "$work/html-$state":/out:z -w /src --entrypoint python3 -e PYTHONPATH=/src/lib \
         -e KIWI_SERVER_HOME=/src -e KIWI_UI=shared -e KIWI_SHOTS_NBDE=1 -e "KIWI_PREVIEW_WAIT=$wait" -e "KIWI_PREVIEW_PAUSE=$pause" -e "KIWI_PREVIEW_RAM=$ram" -e "KIWI_PREVIEW_TANG_OFF=$off" \
-        -e "KIWI_SHOTS_PLACES=$places" ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/shared-ui-files.py /out page >"$work/page.log" 2>&1 \
+        -e "KIWI_SHOTS_PLACES=$at" ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/shared-ui-files.py /out page >"$work/page.log" 2>&1 \
         || { tail -n 30 "$work/page.log" >&2; exit 1; }
 done
 python3 - "$work" "$work/page" <<'PY'
@@ -39,11 +42,15 @@ def read(state, n, name):
 def write(name, text):
     with open(os.path.join(dst, name + ".html"), "w") as fh:
         fh.write(text)
-def opened(text, name):
-    """The row of this machine opened: the last <details of a row before its title."""
+def opened(text, name, inner=""):
+    """The row of this machine opened: the last <details of a row before its title; `inner`: its row of that title too."""
     at = text.index(">%s<" % name, text.index("Each machine"))
     i = text.rindex("<details", 0, at)
-    return text[:i] + "<details open" + text[i + len("<details"):]
+    text = text[:i] + "<details open" + text[i + len("<details"):]
+    if inner:
+        j = text.rindex("<details", 0, text.index('<span class="title">%s</span>' % inner, i))
+        text = text[:j] + "<details open" + text[j + len("<details"):]
+    return text
 unlock = read("plain", 1, "unlock")
 write("01-closed", unlock)
 write("02-on-demand", opened(unlock, "quince"))
@@ -55,6 +62,10 @@ write("07-waiting-machine", read("wait", 3, "quince"))
 write("08-paused", read("pause", 1, "unlock"))
 write("10-ram-alone", read("ram", 1, "unlock"))
 write("11-tang-off", read("tangoff", 1, "unlock"))
+write("13-one-tang", opened(unlock, "lime", "Tang"))
+write("14-two-needed", opened(unlock, "lychee", "Tang"))
+write("15-boot-ssh-set", opened(unlock, "medlar", "Boot SSH"))
+write("16-refused", opened(read("refused", 1, "unlock"), "lychee", "Tang"))
 PY
 KIWI_SHOTS_MIN=900 "$here/add-shots.sh" "$work/page" "$out/page" $size >/dev/null
 python3 - "$out" <<'PY'

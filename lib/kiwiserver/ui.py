@@ -2459,21 +2459,101 @@ def at_boot_row(m):
                                                "do": "at-boot:%%s:%s" % name})
 
 
-def ways_to_unlock(machines, m, waiting=()):
+def boot_ssh_can(m):
+    """Is Boot SSH a setting of this machine (a system with a boot system of its own: unlock.takes_password)? A row of
+    unlock.picture from before has no `target`: then only what it said."""
+    return m.get("target") in ("debian", "armbian", "coreos", "ucore") and m.get("way") not in ("in RAM", "not encrypted")
+
+
+def tang_controls(machines, m):
+    """Inside its Tang row: each of the network's Tang servers with a switch, Required responses and Reboot on Tang loss, the
+    Settings tab's fields (unlockset.py; the owner, 25 Dec 2026: "where do I set it?"). Its own Tang server is no choice."""
+    from . import unlockset
+    name = m["name"]
+    if m.get("way") in ("in RAM", "not encrypted") or "target" not in m:
+        return []
+    mine = [x["ring"] for x in m.get("rings") or []]
+    held = [(s["ring"], x["name"]) for x in machines for s in x.get("serves") or []]
+    rows = []
+    for ring, by in held:
+        if by == name:
+            rows.append(row(by, "This machine: it cannot unlock itself", lines=0, off=True))
+            continue
+        on = ring in mine
+        sw = {"on": on, "do": unlockset.do("tang-%s" % ("off" if on else "on"), ring, name), "tip": "Tang on %s" % by}
+        if on and len(mine) == 1:
+            sw["ask"] = ["No Tang for %s?" % name, "After Apply its disk unlocks only by Unlock disk or its LUKS password.",
+                         "Turn off"]
+        rows.append(row(by, "Unlocks %s" % name if on else "Not used", lines=0, switch=sw))
+    if not rows:
+        return []
+    n = int(m.get("threshold") or 1)
+    if len(mine) > 1:
+        options = [(str(i), "%d of %d" % (i, len(mine)) if 1 < i < len(mine) else "Any one" if i == 1 else
+                    "Both" if len(mine) == 2 else "All") for i in range(1, len(mine) + 1)]
+        rows.append(row("Required responses", "Any one answer unlocks it" if n == 1 else "No Boot SSH fallback then",
+                        lines=0, info="More than one: Boot SSH is no fallback, and a stolen machine needs them all.",
+                        choice={"value": str(n), "options": options, "do": unlockset.do("need", "%s", name)}))
+    if mine:
+        now = int(m.get("leash_min") or 0)
+        minutes = sorted(set(unlockset.LEASH) | {now})
+        rows.append(row("Reboot on Tang loss", "Stays unlocked when Tang is gone" if not now else "Restarts locked when Tang is gone", lines=0,
+                        info="Its Tang servers on its LAN silent this long: it restarts and waits locked. Carried off, it locks.",
+                        choice={"value": str(now), "options": [(str(x), "%d min" % x if x else "Off") for x in minutes],
+                                "do": unlockset.do("leash", "%s", name)}))
+    return rows
+
+
+def boot_ssh_controls(m, tang, n):
+    """Its Boot SSH row's switch, with what stops working said before it goes off, and Allowed networks inside (CoreOS and
+    uCore: Dropbear on Debian has no such limit), each network with a switch; any other is typed on its Settings tab."""
+    from . import unlockset
+    name, on = m["name"], bool(m.get("over_ssh", True))
+    sw = {"on": on, "do": unlockset.do("ssh", "off" if on else "on", name), "tip": "Boot SSH"}
+    if on:
+        sw["ask"] = ["Turn off Boot SSH?", (
+            "Unlock disk can no longer send %s its LUKS password: it waits for it at its screen." % name if not tang else
+            "If Tang is silent, %s can no longer send its LUKS password." % (m.get("refill") or "Unlock disk") if n == 1 else
+            "Its LUKS password can no longer be sent over the network.") + " Apply makes it so.", "Turn off"]
+    out = {"switch": sw}
+    nets = [list(x) for x in m.get("ssh_nets") or []]
+    if not on or not nets:
+        return out
+    picked = [str(x) for x in m.get("ssh_from") or []]
+    known = [x[0] for x in nets]
+    rows = [row("Allowed networks", "From any address" if not picked else "Only from those on", lines=0,
+                go="/hosts/%s?tab=settings&section=%s" % (name, urllib.parse.quote("base:Disk unlock")))]
+    for net, word in nets + [[x, "Set in Settings"] for x in picked if x not in known]:
+        here = net in picked
+        rows.append(row(net, word, lines=0, switch={"on": here, "do": unlockset.do("from-%s" % ("off" if here else "on"), net, name),
+                                                     "tip": "Boot SSH from %s" % net}))
+    out["expand"] = rows
+    return out
+
+
+def ways_to_unlock(machines, m, waiting=(), pending=False):
     """Inside a machine's row of Disk unlock: At boot, then the ways in the order they are tried, at most four (the owner, 25
-    Dec 2026): Tang, Boot SSH, Self-unlock, its LUKS password."""
+    Dec 2026): Tang, Boot SSH, Self-unlock, its LUKS password. Each states how it is set and is where it is set (unlockset.py);
+    `pending`: a change waits for Apply."""
     from . import unlock
     out, name = [at_boot_row(m)], m["name"]
+    if pending:                 # (what was set here or on its Settings tab waits for Apply, as on its own page)
+        out.insert(0, row("Not applied", "Apply binds its disk anew", lines=0, buttons=[button("Apply", "apply:%s" % name, "suggested")]))
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in m.get("rings") or [] if x["server"]))
     n = int(m.get("threshold") or 1)
+    tang = tang_controls(machines, m)
     if who:
         off = [x["server"] for x in m["rings"] if x.get("on") is False]
         text = "%s, %s needed" % (unlock._either(who, "and" if n > 1 else "or"), "both" if n > 1 and len(who) == 2 else
                                   "all" if n >= len(who) > 1 else n)
         out.append(row(unlock.TANG, text if not off else "%s: off" % unlock._either(off, "and"), lines=0,
-                       info=info_of(m.get("more"))))
-    if m.get("over_ssh", True):
-        if who and n > 1:
+                       info=info_of(m.get("more")), **({"expand": tang} if tang else {})))
+    elif tang:
+        out.append(row(unlock.TANG, "None: pick a Tang server", lines=0, expand=tang))
+    if m.get("over_ssh", True) or boot_ssh_can(m):
+        if not m.get("over_ssh", True):
+            sub = "Off: no LUKS password if Tang is silent" if who else "Off: its LUKS password only at its screen"
+        elif who and n > 1:
             sub = "Not used: %s Tang servers are required" % ("both" if len(who) == 2 else "all")
         elif m.get("by_control"):
             sub = "If Tang is silent: LUKS password from %s" % m["refill"] if who else "%s sends its LUKS password at boot" % m["refill"]
@@ -2481,12 +2561,15 @@ def ways_to_unlock(machines, m, waiting=()):
             sub = "If Tang is silent: LUKS password by Unlock disk"
         else:
             sub = "Unlock disk sends the LUKS password"
-        if name in waiting:
+        if name in waiting and m.get("over_ssh", True):
             sub = "It waits now: Unlock disk sends its LUKS password"
-        if m.get("internet") and name not in waiting:
+        if m.get("internet") and name not in waiting and m.get("over_ssh", True):
             sub = "%s sends it over the Internet" % m["refill"]
-        out.append(row(unlock.SSH, sub, lines=0, **({"info": "Only to its Boot SSH host key on record. Tang servers would keep the "
-                                                             "LUKS password off the Internet."} if m.get("internet") else {})))
+        r = row(unlock.SSH, sub, lines=0, **({"info": "Only to its Boot SSH host key on record. Tang servers would keep the "
+                                                      "LUKS password off the Internet."} if m.get("internet") else {}))
+        if boot_ssh_can(m):
+            r.update(boot_ssh_controls(m, bool(who), n))
+        out.append(r)
     out += self_unlock_rows(m)
     out.append(row(unlock.PASSWORD, "Always works at its screen", lines=0,
                    **({"buttons": [button("Show…", "luks:%s" % name, "flat")]} if m.get("luks_kept") else {})))
@@ -2498,11 +2581,12 @@ def _either_and(names):
     return _either(names, "and")
 
 
-def nbde(machines, said, error="", waiting=()):
+def nbde(machines, said, error="", waiting=(), pending=()):
     """Disk unlock as page and apps have it (`unlock --porcelain`, unlock.picture; docs/design/unlock.md): on top the machines
     that wait now with Unlock disk (Unlock all for several), else what a restart does; Pause automatic unlock; each machine
     with its line and chip (unlock.by) and every way inside it; the Tang servers with their switches; Rotate keys.
-    `waiting`: {machine: when it restarted, or 0} (or a list of names), the machines that wait for unlock now."""
+    `waiting`: {machine: when it restarted, or 0} (or a list of names), the machines that wait for unlock now; `pending`: the
+    machines whose settings wait for Apply (the machine model's `pending`)."""
     if machines is None:
         return no_answer("unlock", "Disk unlock", error)
     if not machines:
@@ -2549,8 +2633,10 @@ def nbde(machines, said, error="", waiting=()):
             none.append("%s (%s)" % (m["name"], m["line"][0].lower() + m["line"][1:]))
             continue
         r = row(m["name"], m["line"], lines=0, mark=("machine", m["name"]), info=info_of(m.get("more")),
-                expand=ways_to_unlock(machines, m, waiting), pills=[(m["chip"], "acc")],
+                expand=ways_to_unlock(machines, m, waiting, m["name"] in pending), pills=[(m["chip"], "acc")],
                 icon=["dialog-warning-symbolic", "warn", "After a restart it waits for a machine that is not up"] if m.get("attention") else None)
+        if m["name"] in pending:
+            r["pills"] = r["pills"] + [("Not applied", "warn")]
         if m["name"] in waiting:            # (it waits now: its one next step, as its banner says)
             r["pills"] = r["pills"] + [(unlock.WAITING, "warn")]
             r["buttons"] = [button("Unlock disk", "run:unlock:%s" % m["name"], "suggested")]

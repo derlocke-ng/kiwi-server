@@ -2182,8 +2182,10 @@ class UnlockDialog(Area):
         if rows and not said:               # (an older kiwi-server: the power cut worked out here, as it does)
             from kiwiserver import unlock as unlockmod
             said = unlockmod.summary(rows)
-        waiting = {m["name"]: m.get("last_seen") or 0 for m in self.win.ui_net()["machines"] if m["locked"]} if self.win.doc.path else {}
-        place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1], waiting)
+        listed = self.win.ui_net()["machines"] if self.win.doc.path else []
+        waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
+        pending = {m["name"] for m in listed if m.get("pending")}       # (a change waits for Apply: its row says so)
+        place = uimod.nbde(rows, said, (err.splitlines() or [""])[-1], waiting, pending)
         shared_column(self.stack, self.win.ui_draw(place["parts"]))
         return False
 
@@ -4877,7 +4879,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, partstandby, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
-from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod  # noqa: E402
+from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402
@@ -11626,6 +11628,7 @@ class Window(Adw.ApplicationWindow):
             "unlock-pause": lambda: self.unlock_setting("unlock-pause", rest),
             "at-boot": lambda: self.unlock_setting("at-boot", rest.split(":")[0], host if ":" in rest else ""),
             "unlock-all": lambda: self.spawn(["unlock", path] + [n for n in rest.split(",") if n], "Unlocking %s…" % rest.replace(",", ", ")),
+            "unlock-set": lambda: self.unlock_set(*unlocksetmod.parts(rest)),
             "restore-all": lambda: self.spawn(["backups", path, host, "--restore"], "Restoring %s…" % host),
             "start-new": lambda: self.spawn(["backups", path, host, "--new"], "Backing up %s…" % host),
             "restore-app": lambda: self.spawn(["backups", path, host, rest.split(":")[0], "--restore"],
@@ -11668,6 +11671,54 @@ class Window(Adw.ApplicationWindow):
             self.spawn(["control", "run", self.doc.path, "at-boot"] + ([host] if host else []) + ["--at", at],
                        "%s: At boot %s…" % (host or "Every machine", at.replace("-", " ")))
         self.areas_stale.add("unlock")
+
+    def unlock_set(self, what, value, host):
+        """A setting of a machine's row of Disk unlock (unlockset.py; the control page's /unlock/set): typed into its Settings
+        form and saved as a setting is saved here (save_on_node: on the control node, checked there as its Save checks it),
+        refused in words before anything is saved. Apply brings it, as every setting."""
+        from kiwiserver import form as formmod
+
+        def again():                # (a switch or a list that was turned shows what is set again)
+            if self.area_of(self.current_scope) == "unlock":
+                self.fill_area("unlock")
+            elif "unlock" in self.area_bins:
+                self.area_bins["unlock"].set_child(None)
+        if not host or host not in self.doc.hosts():
+            return
+        if self.doc.dirty or self.writing() or self.saving:
+            self.toast("Save your other changes first" if self.doc.dirty else "The fleet file is being changed. Try again when that is done.")
+            return again()
+        holder = self.area_bins.get("unlock")
+        got = (getattr(holder.get_child() if holder is not None else None, "got", None) or (None,))[0] or {}
+        try:
+            unlocksetmod.check(next((m for m in got.get("machines") or [] if m.get("name") == host), {}), what, value)
+            groups = formmod.groups({"roles": self.roles, "modules": list(self.module_schemas.values())}, list(self.targets),
+                                    self.doc.data, host)
+            changes, wrong = formmod.changes(groups, unlocksetmod.typed(groups, host, what, value))
+            if wrong:
+                raise KiwiError(next(iter(wrong.values())))
+        except KiwiError as e:
+            self.toast("Not saved: %s" % e, "bad")
+            return again()
+        if not changes:
+            return again()
+        for p, v in changes.items():
+            self.doc.set(host, p, v)
+        self.undo_discard = None
+        said = unlocksetmod.SAVED % host
+        where, done = self.save_on_node(said)       # (the network has a control node: there, checked there)
+        if where == "file":
+            was = copy.deepcopy((self.doc.base or {}).get("hosts") or {})
+            try:
+                self.doc.save()
+            except OSError as e:
+                self.alert("Save failed", str(e))
+                return again()
+            self.note_saved(was)
+            self.toast(said, "ok")
+            self.sync(after_save=True)
+        self.mark_dirty()
+        again()
 
     # (what asks by itself before it does anything: the model's question is that one)
     UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",

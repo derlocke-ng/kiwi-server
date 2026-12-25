@@ -2610,6 +2610,18 @@ def _password_on_record(host):
         return False
 
 
+def _ssh_nets(fleet, host):
+    """The networks Boot SSH may be limited to from Disk unlock, each with its word: the VPN and the machine's LAN. CoreOS and
+    uCore only (Dropbear on Debian has no such limit: form.py's Allowed networks)."""
+    if host.target not in ("coreos", "ucore"):
+        return []
+    out = [[fleet.mesh_default(), "VPN"]]
+    lan = _lan(host)
+    if lan is not None and str(lan.network) != out[0][0]:
+        out.append([str(lan.network), "Its LAN"])
+    return out
+
+
 def picture(fleet, roles, ms, new=()):
     """Who opens whom, one row per machine: {name, way, threshold, rings: [{ring, server, path}],
     openers, needs, power_cut}. The same rows for the CLI, the page and the apps. Reads the
@@ -2690,6 +2702,10 @@ def picture(fleet, roles, ms, new=()):
                      "self_unlock": selfunlock.settings(h),
                      "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
                      "luks_kept": _password_on_record(h), "leash": bool(cfg.get("leash")),
+                     # (what Disk unlock's controls set, as its Settings tab has them: unlockset.py)
+                     "target": h.target, "ssh": bool(cfg.get("ssh")), "ssh_from": [str(x) for x in cfg.get("ssh_from") or []],
+                     "ssh_nets": _ssh_nets(fleet, h), "leash_min": 10 if cfg.get("leash") is True else int(cfg.get("leash") or 0),
+                     "leash_can": any(x["path"] == "the LAN" for x in rings),
                      "threshold": int(cfg.get("threshold") or 1) if rings else 0, "emergency": bool(rings) and emergency(h),
                      "tunnel": bool(forwarded),
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),

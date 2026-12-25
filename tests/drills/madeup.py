@@ -289,7 +289,10 @@ def nbde():
         r = dict(name=name, way="by itself" if rings else "by a person", rings=list(rings), threshold=threshold if rings else 0,
                  at_boot=at_boot, acts="planned" if paused and at_boot == "automatic" else at_boot, paused=paused, off=False,
                  by_control=False, minutes=5, over_ssh=True, luks_kept=True, leash=False, emergency=threshold > 1, tunnel=False,
-                 openers=[], needs=[], power_cut="opens", refill="papaya", is_control=False)
+                 openers=[], needs=[], power_cut="opens", refill="papaya", is_control=False,
+                 # (what its row's controls set: unlockset.py, as its Settings tab has them)
+                 target="ucore", ssh=True, ssh_from=[], ssh_nets=[["10.8.0.0/16", "VPN"], ["192.168.1.0/24", "Its LAN"]],
+                 leash_min=0, leash_can=bool(rings))
         r.update(more)
         return r
     rows = [
@@ -329,7 +332,8 @@ def nbde_settings():
     """quince's and papaya's NBDE settings, as nbde() shows them: for pictures of Settings, NBDE (page and
     Kiwi Server: tests/drills/settings-section-files.py, settings-section-app-shots.py)."""
     return {"quince": {"rings": ["lychee-tang", "lime-tang"], "at_boot": "on-demand", "minutes": 10, "ssh": True},
-            "papaya": {"rings": ["lychee-tang", "lime-tang"], "control": ["lime-tang"], "leash": 15, "self": "updates"}}
+            "papaya": {"rings": ["lychee-tang", "lime-tang"], "control": ["lime-tang"], "leash": 15, "self": "updates"},
+            "lychee": {"rings": ["lime-tang", "medlar-tang"], "threshold": 2}, "lime": {"rings": ["lychee-tang"]}}
 
 
 def move_plan(part, src, dst):

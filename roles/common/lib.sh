@@ -2485,10 +2485,11 @@ ks_backup_keep() { # APP OLD
 }
 
 ks_stack_folders() { # DIR USER   — the stack's folders in DIR: the rendered files' are root's, the data's are USER's
-    local dd=$1 u=$2 d
+    local dd=$1 u=$2 d rc
     for d in "${KS_STACK_DIRS[@]}"; do
         if [[ $d == /* ]]; then
-            [[ -d $d ]] || install -d -m 0755 -o "$u" -g "$u" "$d"
+            rc=0; timeout -k 1 10 test -d "$d" || rc=$?       # (on a server that does not answer, a look at it waits for ever)
+            (( rc != 1 )) || install -d -m 0755 -o "$u" -g "$u" "$d"
         elif [[ -d $dd/$d ]]; then
             if ks_stack_dir_is_data "$d"; then
                 # its container may own it as another user (Tang's runs as 999): only a directory
@@ -2537,7 +2538,12 @@ ks_stack_unpack() {
     # user, whose uid the containers that drop privileges (PUID, sftp) use.
     # An absolute directory that already exists (a mounted data disk) is left
     # exactly as it is.
-    local dd=$KS_STACK_DIR u=$KS_STACK_USER d entry rel mode unit old_rt='' old_dir='' old_services='' svc keep moved=0
+    local dd=$KS_STACK_DIR u=$KS_STACK_USER d entry rel mode unit old_rt='' old_dir='' old_services='' svc keep moved=0 gone
+    # the disk the stack's own folder lies on, when it is not mounted: what is written there now is hidden once it is, and the
+    # machine says it has what it has not. This release's own look at the disks, the installed one may be older
+    if gone=$(ks_content kiwi-stack | bash -s -- mounted --above "$dd" 2>&1) || [[ $gone != *" is not mounted" ]]; then :; else
+        ks_die "${gone#kiwi-stack: }, and the stack lies on it ($dd): nothing of the stack was changed. Mount the disk and apply again"
+    fi
     if [[ -f $KS_STACK_ENV ]]; then
         local old_seed
         old_seed=$(sed -n 's/^STACK_SEED_ID=//p' "$KS_STACK_ENV")

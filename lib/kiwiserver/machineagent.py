@@ -15,7 +15,7 @@ import re
 import secrets as pysecrets
 import time
 
-from . import facts, modules as modmod, names as namesmod, remote, spare, unitsh, util
+from . import atrest, facts, modules as modmod, names as namesmod, remote, spare, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/agent"
@@ -70,8 +70,7 @@ SCRIPT = r'''#!/bin/bash
 d=${KIWI_AGENT_DIR:-/etc/kiwi-server/agent}
 . "$d/conf" || exit 0
 st=${KIWI_AGENT_STATE:-/var/lib/kiwi-server/agent}; mkdir -p -m 0700 "$st" 2>/dev/null
-''' + WAYS.strip("\n") + r'''
-body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
+''' + WAYS.strip("\n") + "\n" + atrest.OWN_DISKS + r'''body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
 sig() { openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1; }
 # from install media: a key of the media's own (media-key, media-id), good for this once. The control node answers it
 # with the machine's own key, sealed and signed with the media's; the media's key goes, and a second use of the same
@@ -268,7 +267,7 @@ rings() {
     [ -s "$f" ] || { rm -f "$eng/rings"; return 0; }
     command -v clevis >/dev/null 2>&1 || { echo "waits Clevis is not on this machine" > "$eng/rings"; return 0; }
     devs=""
-    for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device 2>/dev/null); do
+    for dev in $(own_disks); do
         clevis luks list -d "$dev" 2>/dev/null | grep -q '^[0-9]*: sss ' && devs="$devs $dev"
     done
     set -- $devs

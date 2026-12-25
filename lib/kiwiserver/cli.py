@@ -6131,6 +6131,8 @@ def cmd_apply(args):
                 util.warn("%s is unreachable: skipped, nothing changed there (%s)" % (h.name, str(e).splitlines()[-1][:120]))
                 continue
             # the other master is away or not well: this one carries everyone and is left alone, unless asked for by itself
+            if mine:                    # (and the other one's own maintenance window waits from here on: turns.py)
+                carefulmod.claim(h, remote.run, remote.reach)
             gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach)) \
                 if mine and not alone_asked else first_not_well(h)
             if gone:
@@ -6138,6 +6140,8 @@ def cmd_apply(args):
                 util.warn("%s is the only master left: skipped, nothing changed there (%s; it gets its update when %s back and well)"
                           % (h.name, ", ".join("%s %s" % (n, why) for n, why in sorted(gone.items())),
                              " and ".join(sorted(gone)) + (" is" if len(gone) == 1 else " are")))
+                if mine:
+                    carefulmod.unclaim(h, remote.run, remote.reach)
                 continue
             before, began = (carefulmod.heard(h, remote.reach(h)), time.time()) if mine else (None, 0)
             asked, master = carefulmod.to_ask(r, roles, h)        # (a standby master: its containers only)
@@ -6231,6 +6235,7 @@ def cmd_apply(args):
                 if bad:
                     raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, "; ".join(bad), left))
                 state[h.name] = ""
+                carefulmod.unclaim(h, remote.run, remote.reach)     # (one that is not back keeps it: the other one stays up)
                 util.say("%s: its VPN server and its Pi-hole are back%s" % (
                     h.name, ", %s shook hands with it" % util.count(len(before[1]), "peer", "peers") if before[1] else ""))
         hosts_waves = []
@@ -6251,7 +6256,18 @@ def cmd_apply(args):
                     util.error("not applied: %s, and %s keeps its own VPN server keys until it is well. Apply %s by itself to do it all the same"
                                % (" ".join(next(iter(gone.items()))), h.name, h.name), h.name + ": ")
                     continue
+                # two masters in use, and the other one's turn comes after this one's: it waits until this one is back (careful.py)
+                pair = [m.name for m in fleet.masters()] if len(fleet.masters()) > 1 and not args.ssh and not args.no_run else []
+                later = [x.name for w in hosts_waves[hosts_waves.index(wave) + 1:] for x in w if x.name in pair] if h.name in pair else []
+                before = ("", [])
+                if later:
+                    with contextlib.suppress(KiwiError):        # (one that is unreachable: its apply says so)
+                        before = carefulmod.heard(h, remote.reach(h))
                 one(h, "")
+                bad = carefulmod.master_back(h, remote.reach(h), before) if later and h.name not in failed else []
+                if bad:
+                    failed.append(h.name)
+                    util.error("applied, and %s" % "; ".join(bad), h.name + ": ")
             continue
         util.say("at once: %s" % ", ".join(h.name for h in wave))
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(wave), getattr(args, "at_once", None))) as pool:
@@ -11585,12 +11601,13 @@ def one_change_of(args, part):
     runs, is refused before it asks anything. Its way back undid what the first one had done, and both machines ran the app
     (the drill, 25 Dec 2026). Another app's is not held up."""
     import fcntl
-    folder = os.path.join(os.path.dirname(os.path.realpath(args.fleet)), "output")
-    if not os.path.isdir(os.path.dirname(folder)):
+    network = os.path.dirname(os.path.realpath(args.fleet))
+    folder = os.path.join(network, "output", ".changes", re.sub(r"[^A-Za-z0-9_-]", "_", part))
+    if not os.path.isdir(network):
         yield                           # (no such network: load says it)
         return
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    fd = os.open(os.path.join(folder, ".changes-%s" % re.sub(r"[^A-Za-z0-9_.-]", "_", part)), os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(os.path.join(folder, ".kiwi-lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

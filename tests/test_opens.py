@@ -1,6 +1,6 @@
 """Whether the disk's key opens a disk, asked of the slow key derivation only when the key or the
 disk's LUKS header changed (luks.HEADSUM, known_opens, keep_opens; unlock.LIST_SCRIPT and
-ADD_KEY_SCRIPT). The scripts run for real against stand-ins of cryptsetup, blkid and clevis."""
+ADD_KEY_SCRIPT). The scripts run for real against stand-ins of cryptsetup, findmnt, lsblk and clevis."""
 import os
 import subprocess
 import sys
@@ -28,7 +28,9 @@ class TestOpens(unittest.TestCase):
             "cryptsetup": 'case "$1" in\n  luksDump) [ "$2" = %(d)s/dev/b ] && cat %(d)s/header-b || echo "header of $2" ;;\n'
                           '  open) echo x >> %(d)s/asked; k=; for a; do case $a in --key-file=*) k=${a#--key-file=} ;; esac; done\n'
                           '        [ "$(cat "$k")" = right ] && [ "${*: -1}" = %(d)s/dev/b ] ;;\n  *) exit 1 ;;\nesac\n',
-            "blkid": 'printf "%(d)s/dev/a\\n%(d)s/dev/b\\n"\n',
+            # (its system is on b; a is somebody else's, and nobody asks it: test_own_disk.py)
+            "findmnt": '[ "${*: -1}" = / ] && echo /dev/mapper/root\n',
+            "lsblk": 'printf "/dev/mapper/root crypt\\n%(d)s/dev/b part\\n"\n',
             "clevis": 'echo "1: sss \'{\\"t\\":1,\\"pins\\":{\\"tang\\":[{\\"url\\":\\"http://ring:7500\\"}]}}\'"\n',
         }
         for name, body in stubs.items():
@@ -39,7 +41,7 @@ class TestOpens(unittest.TestCase):
         self.host = types.SimpleNamespace(name="quince", fleet=fleet)
 
     def run_script(self, script, key):
-        script = script.replace("/run/kiwi-luks", self.d + "/kiwi-luks").replace("[ -b ", "[ -e ")
+        script = script.replace("/run/kiwi-luks", self.d + "/kiwi-luks")
         data = "%s\n%s\n" % (key, luks.known_opens(self.host, key))
         r = subprocess.run(["bash", "-c", script], input=data, text=True, capture_output=True,
                            env=dict(os.environ, PATH=self.d + "/bin:" + os.environ["PATH"]))
@@ -59,7 +61,7 @@ class TestOpens(unittest.TestCase):
         out = self.run_script(unlock.LIST_SCRIPT, "right")
         self.assertTrue(out.startswith("device %s/dev/b\nheader " % self.d), out)
         self.assertIn("1: sss", out)
-        self.assertEqual(self.asked(), 2)                           # a, then b
+        self.assertEqual(self.asked(), 1)                           # b, and never a
         out = self.run_script(unlock.LIST_SCRIPT, "right")
         self.assertTrue(out.startswith("device %s/dev/b\n" % self.d), out)
         self.assertEqual(self.asked(), 0)                           # the same key, the same header: not asked
@@ -70,11 +72,11 @@ class TestOpens(unittest.TestCase):
         with open(self.d + "/header-b", "a") as f:                  # a binding or a key changed: the header too
             f.write("Epoch: 8\n")
         self.run_script(unlock.LIST_SCRIPT, "right")
-        self.assertEqual(self.asked(), 2)
+        self.assertEqual(self.asked(), 1)
         self.run_script(unlock.LIST_SCRIPT, "right")
         self.assertEqual(self.asked(), 0)
         out = self.run_script(unlock.LIST_SCRIPT, "wrong")          # another key: asked, and it opens nothing
-        self.assertEqual((out.strip(), self.asked()), ("none", 2))
+        self.assertEqual((out.strip(), self.asked()), ("none", 1))
         self.assertEqual(luks.known_opens(self.host, "wrong"), "")
         self.assertTrue(luks.known_opens(self.host, "right").startswith(self.d + "/dev/b "))   # the right one's answer stays
         with open(luks.opens_path(self.host)) as f:

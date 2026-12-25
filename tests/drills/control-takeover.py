@@ -160,10 +160,16 @@ class Drill:
                 got[job["id"]] = job
         return got
 
+    def record(self, name):
+        """jobs(), asked again for a while: an apply of the master's restarts the VPN server, and SSH to the machine is away."""
+        got = []
+        wait(lambda: got.append(self.jobs(name)) or got[-1] is not None, 120)
+        return got[-1]
+
     def once(self, since, ahead):
         """Nothing was done twice: `old` started no job after `new` took over (`since`, by this computer's clock), and `new` did
         the drill's own apply. `ahead`: what the clock of `old` is ahead (clock)."""
-        old, new = self.jobs(self.old), self.jobs(self.new)
+        old, new = self.record(self.old), self.record(self.new)
         if not self.check(old is not None and new is not None and ahead is not None, "both machines' records of their jobs can be read"):
             return
         late = sorted(j["id"] for j in old.values() if (j.get("started") or 0) - ahead > since)
@@ -197,6 +203,8 @@ class Drill:
         got, top = {}, os.path.realpath(os.path.join(self.folder, "secrets"))
         for base, _dirs, names in os.walk(top):
             for n in names:
+                if n == ".kiwi-lock":       # (a lock of a command that ran here, nothing of the network's)
+                    continue
                 path = os.path.join(base, n)
                 raw = util.read_bytes(path)
                 rel = os.path.relpath(path, top)
@@ -250,7 +258,7 @@ class Drill:
 
     def named(self, job):
         """How the job that ran at the takeover ended, by the record of the machine it ran on."""
-        got = (self.jobs(self.old) or {}).get(job) or {}
+        got = (self.record(self.old) or {}).get(job) or {}
         self.check(got.get("state") not in (None, "", "waiting", "running"), "the job that ran is on record on %s: %s%s" % (
             self.old, got.get("state") or "nothing", ", " + str(got.get("error")) if got.get("error") else ""))
 

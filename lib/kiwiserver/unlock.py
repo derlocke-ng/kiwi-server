@@ -96,12 +96,12 @@ echo none
 # stdin: the disk's key, the device, the Clevis tree, the slots to free. The new binding
 # is in place before an old one goes, so a run that is cut off still leaves a way in. Where the header has no room for it,
 # Self-unlock gives its up first.
-BIND_SCRIPT = luks._PRELUDE + r'''
+BIND_SCRIPT = luks._PRELUDE + selfunlock.BINDINGS + r'''
 IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old
 printf %s "$key" > "$d/key"
 bound=
 if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1
-elif [ -s SELF_NOTE ] && SELF_PATH off >/dev/null; then
+elif [ -n "$(self_slot "$dev")" ] && SELF_PATH off >/dev/null; then
     echo "self-unlock off"
     if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1; fi
 fi
@@ -115,7 +115,7 @@ if [ -z "$bound" ]; then
     exit 0
 fi
 for slot in $old; do clevis luks unbind -f -d "$dev" -s "$slot" || exit 1; done
-'''.replace("SELF_PATH", selfunlock.PATH).replace("SELF_NOTE", selfunlock.NOTE)
+'''.replace("SELF_PATH", selfunlock.PATH)
 
 
 # An encrypted board (armbian.encrypt): at its first start Armbian grows the partition to the
@@ -338,15 +338,17 @@ RINGS_ANSWER = r'''#!/bin/sh
 # A Tang server someone forwards to it at boot (its address is this machine itself) cannot be asked from here: the control
 # node forwards it, and says with every report's answer that it would do so now (machineagent.py, opener_take). One that
 # said so in the last five minutes is there.
-# Self-unlock is on (selfunlock.py): its TPM opens it at the next restart. With Self-unlock for updates the window's restart
-# has it turned on first and asks this again, so an ExecCondition (the one with an argument) lets it through.
+# Self-unlock is on (selfunlock.py): the disk its TPM opens at the next restart is not asked, every other one is. With
+# Self-unlock for updates the window's restart has it turned on first and asks this again, so an ExecCondition (the one with
+# an argument) lets it through.
 # An argument: for that many seconds it keeps asking, every 30 s, before it says no. The update window's restart asks
 # so: a Tang server whose own machine restarts in the same window is back in minutes, and the restart waited a week.
 KIWI_OPENER_THERE
-if SELF_READY; then exit 0; fi
 if [ "${2:-}" = window ] && SELF_SWITCH; then exit 0; fi
 check() {
+self=$(SELF_READY) || self=
 for name in $(lsblk -rno NAME,FSTYPE | awk '$2 == "crypto_LUKS" { print $1 }'); do
+    [ "$name" != "${self##*/}" ] || continue
     list=$(clevis luks list -d "/dev/$name" 2>/dev/null | grep tang) || continue
     fine=0
     for slot in $(printf '%s\n' "$list" | cut -d: -f1); do
@@ -901,10 +903,25 @@ cat > %(path)s.new <<'KIWI_EOF'
 #!/bin/sh
 # kiwi-server: may this machine restart by itself? Its disk opens with its LUKS password only: yes while the control node says
 # that it sends it (exit 0), no otherwise (exit 1)
-# or while Self-unlock is on. An argument: its window's restart, which has Self-unlock for updates turned on first
+# or while Self-unlock is on, unless another disk that has to open at boot needs a person. An argument: its window's restart,
+# which has Self-unlock for updates turned on first
 %(opener)sopener_there && exit 0
-if %(ready)s; then exit 0; fi
 if [ "${1:-}" = window ] && %(switch)s; then exit 0; fi
+if self=$(%(ready)s); then
+    while read -r _ disk key how _; do
+        case $disk in ''|'#'*) continue ;; UUID=*) disk=$(blkid -c /dev/null -t "$disk" -o device | head -n 1) ;; esac
+        case $key in ''|none|-) ;; *) continue ;; esac      # (a key file: on the system's disk)
+        case ",$how," in *,noauto,*|*,nofail,*) continue ;; esac
+        [ "$(readlink -f "$disk")" != "$(readlink -f "$self")" ] || continue
+        for slot in $(clevis luks list -d "$disk" 2>/dev/null </dev/null | cut -d: -f1); do
+            if timeout 40 clevis luks pass -d "$disk" -s "$slot" >/dev/null 2>&1 </dev/null; then continue 2; fi
+        done
+        echo "kiwi-server: $disk needs its LUKS password at boot: no restart for updates by itself"; exit 1
+    done <<X
+$(grep -v '^[[:space:]]*#' /etc/crypttab 2>/dev/null)
+X
+    exit 0
+fi
 echo "kiwi-server: this disk opens with its LUKS password only, and the control node does not say that it sends it: no restart for updates by itself"
 exit 1
 KIWI_EOF

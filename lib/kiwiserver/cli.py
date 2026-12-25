@@ -6172,13 +6172,21 @@ def cmd_apply(args):
                 # its system's update waits for a restart: now, and the next machine waits until it is back with
                 # its disk open, its rings answering and its sites and services well (careful.py)
                 needs, boot = carefulmod.needs_restart(h, remote.reach(h))
-                why = carefulmod.kept_from_restart(h, remote.reach(h)) if needs and not self_unlock_for_update(h) else ""
+                itself = needs and self_unlock_for_update(h)
+                why = carefulmod.kept_from_restart(h, remote.reach(h)) if needs else ""
                 if why:
+                    if itself:
+                        self_unlock_over(h)
                     util.say("%s: its OS update waits for a reboot, but %s: not rebooted (Restart on its page when it can "
                              "be unlocked)" % (h.name, why))
                 elif needs:
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
-                    carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
+                    try:
+                        carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
+                    except KiwiError:
+                        if itself:              # (it runs on, or it is away: then the next start ends it)
+                            self_unlock_over(h)
+                        raise
                     ports = carefulmod.ring_ports(h)
                     bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
                     if bad:
@@ -6251,6 +6259,14 @@ def self_unlock_for_update(h, run=remote.run, reach=remote.reach):
         return False
     util.say("%s: Self-unlock is on for its reboot" % h.name)
     return True
+
+
+def self_unlock_over(h, run=remote.run, reach=remote.reach):
+    """Self-unlock for an update that does not restart the machine after all: taken back, a person's own left on."""
+    try:
+        selfunlock.turn_off(h, reach(h), selfunlock.UPDATE, run=run)
+    except KiwiError as e:
+        util.warn(str(e).splitlines()[-1])
 
 
 def renew_boot_ssh(h, tgt, servers):
@@ -12014,7 +12030,12 @@ def cmd_power(args):
     if self_on:                     # tried before the reboot: without it nothing is rebooted
         selfunlock.turn_on(host, remote.reach(host, args.ssh), 1)
         util.say("%s: Self-unlock is on" % host.name)
-    powermod.run(host, args.action, args.ssh)
+    try:
+        powermod.run(host, args.action, args.ssh)
+    except KiwiError:
+        if self_on:                 # refused: it runs on, and nothing of it is left on
+            selfunlock.turn_off(host, remote.reach(host, args.ssh))
+        raise
 
 
 def cmd_firmware(args):
@@ -12109,6 +12130,8 @@ def self_unlock(args, fleet):
     h, state = fleet.select([args.host])[0], args.self_unlock or "on"
     if args.hours is not None and state != "on":
         raise KiwiError("--hours goes with --self on")
+    if (state == "update") != bool(args.question):
+        raise KiwiError("--self update goes with --question: what its maintenance window asks with")
     hours = selfunlock.hours(h, args.hours)
     if state != "update" and forward_to_control(fleet, "self-unlock-%s" % state, [h.name], "", at=str(hours) if state == "on" else ""):
         return
@@ -12116,15 +12139,17 @@ def self_unlock(args, fleet):
         selfunlock.turn_off(h, remote.reach(h))
         util.say("%s: Self-unlock is off" % h.name)
         return
-    until = selfunlock.turn_on(h, remote.reach(h), hours, selfunlock.UPDATE if state == "update" else selfunlock.RESTART)
+    until = selfunlock.turn_on(h, remote.reach(h), hours, selfunlock.UPDATE if state == "update" else selfunlock.RESTART, args.question or "")
     util.say("%s: Self-unlock until %s, for one reboot. %s" % (h.name, util.at(until), selfunlock.INFO))
 
 
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
-    if getattr(args, "self_unlock", None) or getattr(args, "hours", None) is not None:
+    if getattr(args, "self_unlock", None):
         return self_unlock(args, fleet)
+    if getattr(args, "hours", None) is not None or getattr(args, "question", None):
+        raise KiwiError("--hours goes with --self on, --question with --self update")
     if getattr(args, "boot_key", False) or getattr(args, "accept_boot_key", None):
         # a boot system that shows a key not on record (installed anew): its fingerprint, and on the person's yes
         # that key on record (the research of 13 Dec 2026: "boot key not on record" had no button)
@@ -13823,6 +13848,7 @@ def build_parser():
     s.add_argument("--self", dest="self_unlock", nargs="?", const="on", choices=("on", "off", "update"),
                    help="Self-unlock: its TPM unlocks its disk at its next reboot, once; off takes it back "
                         "(update: for the update that waits)")
+    s.add_argument("--question", metavar="WORD", help="with --self update: what its maintenance window asks with (the control node's)")
     s.add_argument("--hours", type=int, metavar="N", help="with --self: how long it waits for that reboot, 1 to 168 (default: unlock.self_hours, 8)")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")
     s.add_argument("--manual", action="store_true", help="type its LUKS password instead of forwarding a Tang server")

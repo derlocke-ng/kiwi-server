@@ -449,7 +449,7 @@ class Control:
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self._boots = {}                      # machine -> the boot its last report came from
         self._opened = None                   # who opened each machine's disk at its last start (opened)
-        self._self_asked = {}                 # machine -> when its maintenance window asked for Self-unlock last
+        self._self_asked = {}                 # machine -> its maintenance window's last question for Self-unlock
         self._opened_ask = {}                 # machine -> until when a Tang server's report may still tell it
         self._opened_lock = threading.Lock()
         self._several = {}                    # the last restarts of several machines, by their job's id: its meta (_told_down)
@@ -4608,8 +4608,11 @@ class Control:
                 raise KiwiError("which machine?")
             if action == "self-unlock-off":
                 return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--self", "off"]
-            if at == "update":
-                return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--self", "update"]
+            if at.startswith("update:"):        # its maintenance window's question: for as long as that waits
+                from . import selfunlock
+                if not re.fullmatch(selfunlock.QUESTION, at[7:]):
+                    raise KiwiError("no question of a maintenance window: %r" % at[7:])
+                return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--self", "update", "--question", at[7:]]
             if at and not re.fullmatch(r"[0-9]{1,3}", at):
                 raise KiwiError("how many hours?")
             return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--self", "on"] + (["--hours", at] if at else [])
@@ -4764,7 +4767,7 @@ class Control:
             if action == "netboot" and module.strip():
                 more = {"netboot": module.strip()}
             if action == "self-unlock-on" and at.strip():
-                more = {"part": "for an update" if at.strip() == "update" else "%s h" % at.strip()}
+                more = {"part": "for an update" if at.strip().startswith("update:") else "%s h" % at.strip()}
             if action == "reboot" and at.strip() == "self":
                 more = {"part": "with self-unlock"}
             if action == "service":
@@ -10138,13 +10141,13 @@ class Control:
         """What a machine's report says of Self-unlock (selfunlock.py): its maintenance window asks for it before the restart of
         an update, turned on as this node's own job while its settings say so; ended without a restart: into the audit log."""
         from . import config, selfunlock
-        when = selfunlock.asked(body)
-        if when and self._self_asked.get(name) != when:
-            self._self_asked[name] = when
+        question = selfunlock.asked(body)
+        if question and self._self_asked.get(name) != question:
+            self._self_asked[name] = question
             try:
                 host = config.Fleet.load(self.fleet_path).hosts.get(name)
                 if host is not None and selfunlock.updates(host):
-                    self.start("self-unlock-on", [name], user="control", at="update")
+                    self.start("self-unlock-on", [name], user="control", at="update:" + question)
             except (KiwiError, OSError, ValueError) as e:       # (its window goes on without it)
                 util.warn("control: Self-unlock for the update of %s: %s" % (name, e))
         try:

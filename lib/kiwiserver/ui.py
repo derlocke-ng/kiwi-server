@@ -404,7 +404,8 @@ def start_there(x, label=""):
     if x.get("backup"):
         said.append("Its newest backup is from %s." % partstandby.clock_words(x["backup"]))
     said += ["%s must not run %s again: when it answers, it %s." % (on, part, "becomes the warm standby" if x.get("pair") else "no longer has it"),
-             "If %s only lost its connection, %s still runs there: switch it off first." % (on, part)]
+             "%s may still run on %s: nobody can see that from here. What is written there meanwhile is lost: switch %s off first if you can."
+             % (part, on, on)]
     return button(label or "Start on %s" % x["to"], "switch-gone:%s:%s" % (part, on), "suggested",
                   ["Start %s on %s?" % (part, x["to"]), " ".join(said), "Start"])
 
@@ -416,6 +417,12 @@ def standby_app_rows(m, move=True):
     for x in known.get("started") or []:
         if not x.get("done"):
             again = int(x.get("tries") or 0) >= partstandby.TRIES
+            if not x.get("gone") and not m["ok"]:       # (an ordinary switchover: it goes on once this machine can stop the app)
+                rows.append(row("%s: switchover cut off" % x["part"], "Goes on when %s answers" % name, dot="warn", buttons=[button(
+                    "Start on %s" % x["to"], "switch-gone:%s:%s" % (x["part"], name), "suggested",
+                    ["Start %s on %s?" % (x["part"], x["to"]), "Its switchover was cut off, and %s does not answer. %s may still run there: nobody can see "
+                     "that from here. What is written there meanwhile is lost: switch %s off first if you can." % (name, x["part"], name), "Start"])]))
+                continue
             rows.append(row("%s: start cut off" % x["part"], "Nothing runs it now" if again else "It goes on within minutes", dot="warn",
                             buttons=[button("Start on %s" % x["to"], "switch-gone:%s:%s" % (x["part"], name), "suggested")] if again else []))
         elif not m["ok"]:

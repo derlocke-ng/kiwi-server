@@ -496,7 +496,6 @@ class Control:
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
         self._orders_lock = threading.Lock()  # orders.json
         self._kept_seen = {}                  # machine -> what it said it keeps of an app's data from before (_note_kept)
-        self._ran_on = set()                  # (machine, app): it ran on there although it was started on its standby
         self._down_lock = threading.Lock()    # _down
         self._down_from_jobs()
         self._coming = set()                  # machines a look after their report is under way for
@@ -2432,8 +2431,9 @@ class Control:
     def standby_start_tick(self):
         """A start on the standby that a restart of this node or a failure cut off goes on: the person's yes stands, and
         nothing else may run the app meanwhile. partstandby.TRIES times, then it is a person's again (its page offers it).
+        An ordinary switchover goes on only while the machine it leaves reports: it has to stop the app there first.
         The job, or None."""
-        from . import fleetstate, partstandby
+        from . import fleetstate, machineagent as agent, partstandby
         if self.locked() or self.restored() is not None:
             return None
         for machine, part, rec in partstandby.takes(fleetstate.read(self.fleet_dir)):
@@ -2443,7 +2443,9 @@ class Control:
             if any(j.get("action") in ("switch", "switch-gone") and j.get("hosts") == [machine] and j.get("state") in ("waiting", "running")
                    for j in self.jobs(20)):
                 continue
-            return self.start("switch-gone", [machine], user="control", module=part)
+            if not rec.get("gone") and agent.fresh_report_at(self.reports_dir, machine) is None:
+                continue
+            return self.start("switch-gone" if rec.get("gone") else "switch", [machine], user="control", module=part)
         return None
 
     def standby_answer(self, name, body):
@@ -2464,16 +2466,20 @@ class Control:
             if rec and not partstandby.there(rec):
                 continue                    # (a start that was cut off before its standby said that it took the app: that one knows,
                 #                              and says it. With both saying it, one yes and one no, the app started and stopped in turn)
+            if how == "closed" and rec.get("ran_on") and not rec.get("stopped"):
+                # (closed: nothing of it runs there any more, as that machine says itself: kiwi-standby lines)
+                fleetstate.change(self.fleet_dir, lambda s, part=part: partstandby.mark(s, name, part, "stopped"))
+                self.audit("control", "%s stopped %s: it had run there and on %s" % (name, part, rec.get("to")), host=name)
             may = partstandby.may_run(raw, state, name, part) and not self._standby_has(name, part)
             if may and (how == "open" or own):
                 continue
             if not may and how == "closed":
                 continue                    # (it waits, and goes on waiting: its apply comes)
-            what = "may" if may else "no"
-            if not may and rec.get("gone") and (name, part) not in self._ran_on:
+            what = "may" if may else "no:%d" % rec["when"] if rec.get("when") else "no"
+            if not may and rec.get("gone") and not rec.get("ran_on"):
                 # (a machine that only lost its connection: nothing could tell it. Said, since both sides wrote)
-                self._ran_on.add((name, part))
-                self.audit("control", "%s still ran %s, which runs on %s now: stopped there" % (name, part, rec.get("to")), host=name)
+                fleetstate.change(self.fleet_dir, lambda s, part=part: partstandby.mark(s, name, part, "ran_on"))
+                self.audit("control", "%s still runs %s, which runs on %s now: told to stop it" % (name, part, rec.get("to")), host=name)
             out.append("standby %s %s %d %s" % (part, what, now, agent.standby_signature(key, name, part, what, now)))
         return out
 

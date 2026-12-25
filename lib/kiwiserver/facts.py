@@ -810,8 +810,8 @@ def parse(data, local_now=None):
         out["onion"] = onion
     if certificates:
         out["certificates"] = [dict(c, left=c["expires"] - remote_now) for c in certificates if c["expires"] and remote_now]
-    if kept:            # (copied: when that was, by the machine's own clock)
-        out["standby"] = [dict(k, copied=remote_now - k["age"]) if remote_now and k["age"] is not None else k for k in kept]
+    if kept:            # (copied: when its copying began, by the clock here, as every other time it is compared with)
+        out["standby"] = [dict(k, copied=here_now - k["age"]) if remote_now and k["age"] is not None else k for k in kept]
     if gate:
         out["gate"] = gate
     if took:
@@ -1424,13 +1424,13 @@ def assess(f, quiet=(), now=None):
         if k["age"] is None:
             problems.append(warn("no replica yet of %s, its warm standby%s" % (k["part"], ": " + k["said"] if k["said"] else ""), "standby-old",
                                  "Warm standby of %s" % k["part"], title="No replica yet"))
-        elif k["age"] > max(STANDBY_LATE, every + 300):
+        elif k["age"] > max(STANDBY_LATE, every + 900):         # (its age counts from the start of a copy, which takes minutes for a big one)
             problems.append(warn("its replica of %s (warm standby) is %s old%s" % (
                 k["part"], lasts_s(k["age"]), ": " + k["said"] if k["said"] else ""), "standby-old",
                 "%s, fetched %s ago" % (k["part"], lasts_s(k["age"]))))
     for k in f.get("standby_kept") or []:
         # what this machine wrote before the part went to the other one, beside the copy it keeps now (partstandby.PULL)
-        until = time.strftime("%d %b", time.localtime(k["at"] + 14 * 86400))
+        until = util.at(k["at"] + 14 * 86400, "%d %b")
         notes.append(Note("its own data of %s from before the switchover is in %s until %s" % (k["part"], k["path"], until),
                           "Old data kept", "%s, until %s" % (k["part"], until), k["path"]))
     for o in f.get("onion") or []:

@@ -28376,15 +28376,14 @@ class TestRecovery(Base):
             ran.append((tgt, script))
             if script == partstandby.AGE:
                 return b"vault 20\n"
-            if tgt == "core@lychee" and "pull.conf" in script and "sed -i" in script:
-                self.assertIn("sed -i '/^vault /d' /etc/kiwi-server/standby/pull.conf", script)     # nothing fetches over it later
+            if tgt == "core@lychee" and ".taken.new" in script:         # (it takes it: nothing fetches over it from then on)
                 raise KiwiError("ssh: connection reset by peer")
             return b""
         err = io.StringIO()
         with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", breaks), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             self.assertNotEqual(cli.main(["switch", f.path, "vault", "papaya", "--yes"]) or 0, 0)
-        self.assertIn("lychee: nothing was switched over, vault runs on papaya again", err.getvalue())
+        self.assertIn("vault runs on papaya again, nothing was switched over", err.getvalue())
         self.assertIn("connection reset by peer", err.getvalue())
         self.assertEqual(util.read_text(f.path), before)
         last = next(i for i, (_t, sc) in enumerate(ran) if "--last vault" in sc)

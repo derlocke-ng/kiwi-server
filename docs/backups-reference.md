@@ -558,7 +558,8 @@ kiwi-server switchover ~/kiwi/fleet.yaml vault --gone   # quince does not answer
 
 A switchover needs quince to answer: the app stops there and medlar fetches once more, so
 nothing is lost. If that last fetch does not work, the app starts on quince again and
-nothing is switched over. Then, within seconds:
+nothing is switched over. A switchover that is cut off begins again from its stop: given again, or
+started by the control node as soon as quince reports. Then, within seconds:
 
 1. the containers kept ready start on medlar (`kiwi-stack ready start`), and medlar's reverse
    proxy answers for the app's web address (its certificate carries that name already);
@@ -579,7 +580,8 @@ No switchover is automatic. When quince is Unreachable, a person decides.
 *Start on medlar*, on quince's page, in Problems on Overview and in Kiwi Server, or
 `kiwi-server switchover ~/kiwi/fleet.yaml vault --gone --yes`, starts the app on medlar with the
 replica that is there. It says first how old the replica is, compares it with quince's newest
-backup, and says what is lost: everything written on quince after the replica was made.
+backup, and says what is lost: everything written on quince after the replica was made. A
+replica counts from the moment its copying began.
 
 It is refused, with the reason and the way out, while
 
@@ -589,8 +591,9 @@ It is refused, with the reason and the way out, while
 - quince said that it reboots, and is not back yet;
 - medlar has no whole replica, or a replica older than quince's newest backup. Then
   `kiwi-server move ... --gone` starts the app from that backup, and less is lost;
-- quince would start the app again at its next boot: its containers run under Docker, or it was
-  not applied since it has the warm standby;
+- quince would start the app again at its next boot: its containers run under Docker, it was
+  not applied since it has the warm standby, or that apply could not change the app's services
+  (the apply says so);
 - quince is the control node too, and the network has a spare control node: take over there first.
 
 **The app never starts on both.** After a reboot, an app with a warm standby waits on its own machine
@@ -607,10 +610,20 @@ days; quince's page says where.
 - **A machine that only lost its connection is a different case.** When nothing can reach quince,
   nobody can tell whether it is off or cut off, for example when the Internet line of its site
   is down. Then the app still runs there for the people beside it, until quince is reached
-  again: it stops then, and what was written there is kept for 14 days. Switch quince off
-  first if you can. When nothing else at its site answers, the plan says so.
+  again. Medlar tells it to stop every minute, until nothing of the app runs there. What was
+  written there meanwhile is lost for the app on medlar, and kept beside its folders for 14 days.
+  Switch quince off first if you can. When nothing else at its site answers, the plan says so.
+- **Both machines know it themselves**, on their own disks: medlar that it has the app, quince that
+  the app went to medlar. An older copy of the network, on another computer for example, still has the
+  app on quince. Its apply is refused on both machines before it changes anything: *vault runs on
+  medlar since ..., and this copy of the network does not know it*. The same holds after an ordinary
+  switchover. If the newer copy is lost, `kiwi-server switchover ~/kiwi/fleet.yaml vault --gone --yes`
+  brings the older one up to date.
 - A start that a restart of the control node cuts off is tried again automatically, three times.
   After that its row on the page offers it again.
+- An ordinary switchover that was cut off waits for quince, which has to stop the app first: a
+  machine that does not answer is not one that has stopped. While it is unreachable, *Start on
+  medlar* starts the app there all the same, with the questions above.
 - When medlar goes away in the middle of it, nothing is started. Medlar may hold the app as its own
   by then, so quince does not start it either until medlar has its next apply. The control node
   does that when medlar answers again; without one, apply medlar. The same start can be given

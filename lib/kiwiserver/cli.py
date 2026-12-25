@@ -6713,7 +6713,9 @@ def control_take_over(args, fleet_dir, key):
     from . import charge as chargemod
     until = time.monotonic() + 180
     while True:
-        said = chargemod.ask([u for u in (agentmod.url(fleet, ms), sparemod.url(fleet, ms)) if u], [None] + agentmod.places(h),
+        # (at its own addresses first: the control page's name leads to the one before until the masters have the new names, and
+        # that one answers too, as the spare)
+        said = chargemod.ask([u for u in (agentmod.url(fleet, ms), sparemod.url(fleet, ms)) if u], agentmod.places(h) + [None],
                              os.path.join(fleet_dir, controlsync.CA))
         if said and said["role"] == chargemod.ACTING and said["name"] == h.name:
             break
@@ -6831,7 +6833,8 @@ def control_charge(args, fleet_dir):
         accounts = os.path.join(fleet_dir, "secrets", "accounts")
         for part in ("control", "control-page"):        # its page's clients at the network's accounts: the name is the same
             src, dst = (os.path.join(accounts, "%s-%s.json" % (n, part)) for n in (old.name if old else "", me.name))
-            if os.path.isfile(src) and not os.path.exists(dst):
+            # (one there from an earlier turn is old: the client may have a new secret since)
+            if os.path.isfile(src) and not (os.path.isfile(dst) and util.read_text(dst) == util.read_text(src)):
                 util.write_text(dst, util.read_text(src), 0o600)
         partmove.write_fleet(fleet, data)
         return {"changed": True, "before": old.name if old else ""}
@@ -6848,7 +6851,9 @@ def control_charge(args, fleet_dir):
         out = {"old": old.name, "at": agentmod.places(old), "numbers": [],
                "urls": [u for u in (sparemod.url(fleet, ms), agentmod.url(fleet, ms)) if u]}
         try:
-            out.update(takeover.hand(old, remote.reach(old, args.ssh), args.dir, args.force, remote.run))
+            here = fleet.hosts.get(me)
+            out.update(takeover.hand(old, remote.reach(old, args.ssh), args.dir, args.force, remote.run,
+                                     takeover.asked_at(out["urls"], agentmod.seen_from(old, here) if here else [])))
         except (KiwiError, OSError) as e:
             out.update(state="silent", why=(str(e).splitlines() or ["?"])[-1][:200])
         out["numbers"] = [k[0] for k in told(chargemod.LOOK, "look").values() if k]
@@ -9674,7 +9679,8 @@ def auto_backup(fleet):
         return
     for said in backupmod.shortfalls(fleet, data):
         util.warn("network backup: %s" % said)
-    name = backupmod.archive_name(fleet)
+    when = time.time()
+    name = backupmod.archive_name(fleet, when)
     for h in fleet.select(targets):
         try:
             backupmod.store_remote(data, backupmod.ssh_target(h), name, int(cfg.get("keep") or 10))
@@ -9683,6 +9689,36 @@ def auto_backup(fleet):
             copy_login(fleet, h, backupmod.ssh_target(h))
         except KiwiError as e:
             util.warn("network backup to %s failed: %s" % (h.name, e))
+    if stored:
+        for h, e in offsite_copies(fleet, data, when):
+            util.warn("network backup for the offsite copy of %s failed: %s" % (h.name, e))
+
+
+def offsite_copies(fleet, data, when, ssh=None):
+    """The network backup for each backup server that keeps an offsite copy and is set up, whatever backup.hosts says: its
+    backup-offsite.sh takes it to the offsite host, which then brings the network back with the recovery key alone (backlog 473).
+    `ssh`: {machine: USER@ADDR} where it is reached otherwise (backup --ssh). Returns [(machine, KiwiError)] of those it did not reach."""
+    applied = fleet_state(fleet).get("applied") or {}
+    maybe = [h for h in fleet.hosts.values() if h.name in applied and not h.standby_of
+             and ((h.role_settings_raw or {}).get("backup-server") or {}).get("offsite_url")]
+    if not maybe:
+        return []
+    roles, ms = rolesmod.discover(), modset(fleet)          # (whether it runs the app, and its settings as they render)
+    for h in maybe:
+        if h.role in roles:
+            with contextlib.suppress(KiwiError):
+                rolesmod.resolve_settings(roles[h.role], h, ms)
+    servers = backupmod.offsite_hosts(fleet, applied)
+    if not servers:
+        return []
+    wrapped, name, failed = backupmod.for_offsite(fleet, data), backupmod.offsite_name(when), []
+    for h in servers:
+        try:
+            kept = backupmod.store_offsite(wrapped, backupmod.ssh_target(h, (ssh or {}).get(h.name)), name)
+            util.say("%s: the network backup goes to its offsite copy too (%s, %d kept)" % (h.name, name, len(kept)))
+        except KiwiError as e:
+            failed.append((h, e))
+    return failed
 
 
 def copy_login(fleet, h, tgt):
@@ -9729,7 +9765,8 @@ def cmd_backup(args):
         n = len(backupmod.fleet_files(fleet))
     for said in backupmod.shortfalls(fleet, data):
         util.warn("network backup: %s" % said)
-    name = backupmod.archive_name(fleet)
+    when = time.time()
+    name = backupmod.archive_name(fleet, when)
     if args.local:
         util.say("%s (%d files, %d KB)" % (backupmod.store_local(data, args.local, name), n, len(data) >> 10))
         recoverymod.record_copy(fleet, local=args.local, data=data)
@@ -9745,6 +9782,10 @@ def cmd_backup(args):
                 raise
             failed.append(h.name)
             util.warn("%s: not stored: %s" % (h.name, e))
+    if hosts and backupmod.has_store(fleet):
+        for h, e in offsite_copies(fleet, data, when, {hosts[0].name: args.ssh} if args.ssh else None):
+            failed.append("the offsite copy of %s" % h.name)
+            util.warn("%s: not stored for its offsite copy: %s" % (h.name, e))
     if failed:
         raise KiwiError("the network backup did not reach %s" % ", ".join(failed))
 
@@ -10000,15 +10041,19 @@ def cmd_sshca(args):
     print("trusted for: %s" % ", ".join(sshca.patterns(fleet)))
 
 
-def share(fleet_path, action):
+def share(fleet_path, action, spare=None):
     """push or pull the way this fleet is shared (a control node, a synced folder). False
-    when it is not shared, or this is the control node itself."""
+    when it is not shared, or this is the control node itself. `spare` (a push, a dict): the control node answers when its spare
+    has it too, and why it has it not is in there (controlsync.push_api)."""
     from . import controlsync
     fleet_dir, name = os.path.dirname(os.path.abspath(fleet_path)), os.path.basename(fleet_path)
     if os.environ.get("KIWI_CONTROL_HOST"):
         return False
     if controlsync.remote_of(fleet_dir):
-        (controlsync.push_api if action == "push" else controlsync.pull_api)(fleet_dir, name)
+        if action == "push":
+            controlsync.push_api(fleet_dir, name, spare=spare)
+        else:
+            controlsync.pull_api(fleet_dir, name)
     elif controlsync.folder_of(fleet_dir):
         folder = controlsync.folder_of(fleet_dir)
         (controlsync.push_dir if action == "push" else controlsync.pull_dir)(fleet_dir, name, folder)
@@ -10017,14 +10062,41 @@ def share(fleet_path, action):
     return True
 
 
+SPARE_AGAIN = 600       # seconds a rotation goes on without asking a spare control node again that did not answer
+_spare_off = {}         # {network file: when it did not answer}
+
+
+def spread(fleet_path):
+    """What a rotation made new, with the others before a machine has only that: the secret store on the disk, then the control
+    node and its spare. A control node that is lost in the middle leaves a spare that still reaches every machine. A spare
+    that does not answer ends nothing: it is said, and not waited for at each step. True as share()."""
+    from . import machinekey
+    st = store.Store.for_fleet(fleet_path)
+    if st.exists():
+        st.sync()
+    off = _spare_off.get(fleet_path)
+    if off is not None and time.monotonic() - off < SPARE_AGAIN:
+        return share(fleet_path, "push")
+    said = {}
+    shared = share(fleet_path, "push", spare=said)
+    here = os.environ.get("KIWI_CONTROL_HOST")
+    why = machinekey.spare_knows() if here else said.get("why") or ""
+    if why:
+        _spare_off[fleet_path] = time.monotonic()
+        util.warn(machinekey.SPARE_BEHIND % why)
+    elif (here or said) and _spare_off.pop(fleet_path, None) is not None:      # (nothing was new: nobody was asked)
+        util.say("the spare control node has the new keys and passwords")
+    return shared
+
+
 def shared_too(fleet_path, keep):
-    """`keep` (the open secret store onto the disk), and then the control node has the step too: it makes the machines' files,
-    and goes on when this computer is lost in the middle. One that does not answer ends nothing: a database may have its new
-    password by now, and the machine's files have to follow."""
+    """`keep` (the open secret store onto the disk), and then the control node and its spare have the step too: it makes the
+    machines' files, and goes on when this computer is lost in the middle. One that does not answer ends nothing: a database may
+    have its new password by now, and the machine's files have to follow."""
     def both():
         kept = keep()
         try:
-            share(fleet_path, "push")
+            spread(fleet_path)
         except (KiwiError, OSError) as e:
             util.warn("the control node does not have this step yet: %s" % e)
         return kept
@@ -10126,7 +10198,7 @@ def cmd_rotate(args):
         left = []
         for name in names:
             left += rotate.ring(fleet, name, servers, rebind, only, args.waive or (), args.why or "")
-        if share(args.fleet, "push"):
+        if spread(args.fleet):
             util.say("the other controllers and the control node have the result")
         if left:
             raise SystemExit(1)
@@ -10151,7 +10223,7 @@ def cmd_rotate(args):
                 st.sync()
             luks.refuse_same(hosts[0], typed)
             if not luks.current_key(hosts[0]) or luks.at_first_boot(hosts[0]):
-                share(args.fleet, "push")
+                spread(args.fleet)
                 util.say("%s: its first apply gives its disk %s" % (hosts[0].name, "this LUKS password" if luks.chosen(hosts[0]) else "a generated LUKS password"))
                 return
         if forward_to_control(fleet, "rotate-luks", [h.name for h in hosts] + names, ""):
@@ -10162,7 +10234,7 @@ def cmd_rotate(args):
             clientagent.disk_renew(fleet, n)
             util.say("%s: a new LUKS password; its disk takes it at its next report" % n)
         if names:
-            share(args.fleet, "push")
+            spread(args.fleet)
         if not hosts:
             return
         ssh_configure(fleet)
@@ -10171,12 +10243,12 @@ def cmd_rotate(args):
             try:
                 if unlock._way(h) in ("not encrypted", "in RAM"):
                     raise KiwiError("%s has no encrypted disk" % h.name)
-                luks.renew(h, remote.reach(h), keep=lambda: st.exists() and st.sync(),
+                luks.renew(h, remote.reach(h), keep=shared_too(args.fleet, lambda: st.exists() and st.sync()),
                            anew=h.name in [n for n in (args.anew or "").split(",") if n])
             except KiwiError as e:
                 left.append(h.name)
                 util.error(e)
-        share(args.fleet, "push")
+        spread(args.fleet)
         if left:
             raise KiwiError("the LUKS password stays as it was: %s" % ", ".join(left))
         return
@@ -10191,7 +10263,7 @@ def cmd_rotate(args):
         if args.finish and args.tell:
             _rotation_tell(fleet, "the rotation of the CA is finished", (args.why or "") + ". From now on only the new CA "
                            "is trusted; a phone or computer where kiwiCA.pem was imported by hand needs the new one.")
-        if share(args.fleet, "push"):
+        if spread(args.fleet):
             util.say("the other controllers and the control node have the result: the machines follow with their next pieces")
         return
     if args.action in ("wireguard", "vpn-key"):     # a master's WireGuard key: announced, switched, finished
@@ -10215,7 +10287,7 @@ def cmd_rotate(args):
                            (args.why or "") + (". Machines and desktops follow by themselves within a few minutes" +
                                                ("; these devices need their new WireGuard config: %s" % ", ".join(devices)
                                                 if devices else "") + "." if args.switch else "."))
-        if share(args.fleet, "push"):
+        if spread(args.fleet):
             util.say("the other controllers and the control node have the result: the machines and desktops follow with "
                      "their next pieces and profile")
         return
@@ -10230,7 +10302,7 @@ def cmd_rotate(args):
         st = store.Store.for_fleet(fleet.path)
         left = machinekey.rotate(fleet, lambda name: main(["apply", args.fleet, name]), args.hosts, args.waive or (),
                                  args.why or "", keep=lambda: st.exists() and st.sync())
-        if share(args.fleet, "push"):
+        if spread(args.fleet):
             util.say("the other controllers and the control node have the result")
         if left:
             raise SystemExit(1)
@@ -10245,7 +10317,7 @@ def cmd_rotate(args):
         if not args.again:
             rotate.seed_begin(fleet, ms, args.why or "", asked)
             keep()              # before the control node, a machine or a desktop hears of it
-            if share(args.fleet, "push"):       # the others first, as with the keys
+            if spread(args.fleet):       # the others first, as with the keys
                 util.say("the other controllers and the control node know the new seed")
         keep = shared_too(args.fleet, keep)
 
@@ -10254,7 +10326,7 @@ def cmd_rotate(args):
         def before(name):
             h = fleet.hosts[name]
             if args.again:      # the control node knows which machine this is at, or nothing is changed there
-                share(args.fleet, "push")
+                spread(args.fleet)
             try:
                 try:
                     why = seedlinemod.take(fleet, h, remote.reach(h), keep=keep)
@@ -10276,7 +10348,7 @@ def cmd_rotate(args):
                 return False
         left = rotate.seed_again(fleet, ms, apply, before, args.hosts, keep=keep) if args.again else \
             rotate.seed(fleet, ms, apply, args.hosts, args.waive or (), args.why or "", before=before, keep=keep, asked=asked, ask=ask)
-        if share(args.fleet, "push"):
+        if spread(args.fleet):
             util.say("the other controllers and the control node have the result")
         if left:
             raise SystemExit(1)
@@ -10286,10 +10358,10 @@ def cmd_rotate(args):
     # the others first: a control node that knows both keys keeps reaching every machine
     # while they change (found: one that did not learned new host keys meanwhile, and its
     # copy and this one had both changed)
-    if share(args.fleet, "push"):
+    if spread(args.fleet):
         util.say("the other controllers and the control node know the new SSH keys")
     left = rotate.ssh(fleet, args.hosts, args.waive or (), args.why or "")
-    if share(args.fleet, "push"):
+    if spread(args.fleet):
         util.say("the other controllers and the control node have the result")
     if left:
         raise SystemExit(1)
@@ -10849,7 +10921,7 @@ def offsite_listed(h):
         place = urllib.parse.urlsplit(str(a.get("offsite_url") or "")).hostname or ""
     except ValueError:
         place = ""
-    return {"place": place, "time": str(a.get("offsite_time") or "05:30")}
+    return {"place": place, "time": str(a.get("offsite_time") or "05:30"), "until": str(a.get("offsite_until") or "")}
 
 
 def ai_listed(h):
@@ -13231,7 +13303,7 @@ def cmd_prune(args):
         raise KiwiError("--ssh goes with exactly one machine")
     flags = {"daily": args.keep_daily, "weekly": args.keep_weekly, "monthly": args.keep_monthly,
              "yearly": getattr(args, "keep_yearly", None)}
-    failed, failed_by = [], {}
+    failed, failed_by, later = [], {}, set()
     stores = [h for h in fleet.hosts.values() if h.hostname in by_hostname and "backup-server" in h.modules]
     state, asked = fleet_state(fleet), {}
 
@@ -13275,6 +13347,7 @@ def cmd_prune(args):
             raise KiwiError("%s: keeping 0 days, weeks, months and years would keep nothing" % h.name)
         tgt = remote.reach(h, args.ssh)
         offsite = "%s/kiwi/backup-offsite.sh" % (h.role_settings.get("docker_dir") or "/home/user/docker")
+        lock = "%s/kn-backup-server/offsite.lock" % (h.role_settings.get("docker_dir") or "/home/user/docker")
         for name in cfg.get("clients") or []:
             client = by_hostname.get(name)
             if client is None or "backup" not in client.modules:
@@ -13283,8 +13356,13 @@ def cmd_prune(args):
             moved = [dict(x, later=later_of(h, x["part"], x["since"])) for x in partmove.left_behind(state, client.name)]
             try:
                 r = backupmod.prune_repository(tgt, *repo_of(h, client), keep, args.dry_run, moved=moved, fewer=(
-                    "[ ! -x %(f)s ] || %(f)s fewer %(n)s </dev/null || :" % {"f": shlex.quote(offsite), "n": shlex.quote(name)}))
+                    "[ ! -x %(f)s ] || %(f)s fewer %(n)s </dev/null || :" % {"f": shlex.quote(offsite), "n": shlex.quote(name)}),
+                    lock=lock if cfg.get("offsite_url") else "")
             except KiwiError as e:
+                if util.named(e, "offsite-busy"):           # (no failure: its record stays as it was, the next try prunes)
+                    util.say("%s: %s: %s" % (h.name, name, e))
+                    later.add(h.name)
+                    continue
                 util.warn("%s: %s: %s" % (h.name, name, e))
                 failed.append(name)
                 failed_by.setdefault(h.name, []).append(name)
@@ -13294,7 +13372,7 @@ def cmd_prune(args):
                 h.name, name, r["kept"], r["removed"], "would go" if args.dry_run else "removed", freed,
                 ", %d of them of apps that moved away" % r["moved"] if r.get("moved") else ""))
     if not args.dry_run:
-        backupmod.record_prune(fleet, [h.name for h in servers], failed, failed_by=failed_by)
+        backupmod.record_prune(fleet, [h.name for h in servers if h.name not in later or h.name in failed_by], failed, failed_by=failed_by)
     if failed:
         raise KiwiError("not pruned: %s" % ", ".join(failed))
 
@@ -13369,10 +13447,80 @@ def fetch_secrets(recovery_file):
     return "".join(lines[0].split()).upper(), lines[1]
 
 
+def offsite_host_key(url, said=None, runner=subprocess.run):
+    """The known_hosts line of an SFTP offsite host whose key a person confirmed: by its fingerprint (`said`, as the offsite
+    host's provider shows it), or typed yes to it here. Nothing else: the password goes only to that one."""
+    from . import offsite as offsitemod
+    keys = offsitemod.host_keys(url, runner)
+    if said:
+        line = next((ln for ln, fp in keys if fp.split()[0] == said.strip()), None)
+        if not line:
+            raise util.NamedError("offsite-host-key", "the SFTP server shows %s, not %s: nothing was sent there"
+                                  % (", ".join(fp for _ln, fp in keys), said.strip()))
+        return line
+    for _ln, fp in keys:
+        util.say("the SFTP server's host key: %s" % fp, "offsite-host-key")
+    if not sys.stdin.isatty():
+        raise util.NamedError("offsite-host-key", "confirm the SFTP server's host key first: --offsite-host-key %s" % keys[0][1].split()[0])
+    if input("is it the one your offsite host's provider shows? (yes/no) ").strip().lower() != "yes":
+        raise KiwiError("not confirmed: nothing was sent there")
+    return keys[0][0]
+
+
+def offsite_secrets(recovery_file):
+    """(recovery key, the offsite host's password) for `restore --offsite`: KIWI_OFFSITE_PASSWORD, typed, or a line each on stdin."""
+    pw = os.environ.get("KIWI_OFFSITE_PASSWORD")
+    if sys.stdin.isatty():
+        import getpass
+        return backupmod.recovery_key(recovery_file, None), pw or getpass.getpass("the offsite host's password: ")
+    lines = sys.stdin.read().splitlines() + ["", ""]
+    if recovery_file or os.environ.get("KIWI_RECOVERY_KEY"):
+        lines.insert(0, backupmod.recovery_key(recovery_file, None))
+    if pw:
+        lines.insert(1, pw)
+    if not lines[0].strip() or not lines[1]:
+        raise KiwiError("restore --offsite needs the recovery key and the offsite host's password: typed, or a line each on stdin")
+    return "".join(lines[0].split()).upper(), lines[1]
+
+
+def keep_offsite_host_key(fleet_path, url, line):
+    """The SFTP host key confirmed at a restore, into the restored network: its backup server takes that one and no other."""
+    from . import offsite as offsitemod
+    try:
+        text, names = offsitemod.keep_host_key(util.read_text(fleet_path), url, line)
+    except OSError:
+        return
+    if text is None:
+        util.warn("the SFTP host key could not be written into %s: set Offsite host key yourself: %s" % (fleet_path, line))
+    elif names:
+        util.write_text(fleet_path, text, 0o600)
+        util.say("%s keeps the confirmed SFTP host key of its offsite host" % ", ".join(names))
+
+
 def cmd_restore(args):
-    if not args.archive and not args.ssh and not args.fetch:
-        raise KiwiError("give a network backup file, or --fetch ADDRESS of a machine of the network (--ssh user@node where this controller "
-                        "has its SSH key)")
+    if not args.archive and not args.ssh and not args.fetch and not getattr(args, "offsite", None):
+        raise KiwiError("give a network backup file, --fetch ADDRESS of a machine of the network (--ssh user@node where this controller "
+                        "has its SSH key), or --offsite URL of a backup server's offsite host")
+    line = None
+    if getattr(args, "offsite", None):
+        from . import offsite as offsitemod
+        if not args.offsite_user:
+            raise KiwiError("--offsite needs --offsite-user: the account's user name at the offsite host")
+        if offsitemod.where(args.offsite)[0] == "sftp":
+            line = offsite_host_key(args.offsite, args.offsite_host_key)
+        args.identity, pw = offsite_secrets(args.recovery_file)
+        if args.list:
+            for n in offsitemod.names(args.offsite, args.offsite_user, pw, args.offsite_ca, line):
+                print(n)
+            return
+        name, data = offsitemod.network_backup(args.offsite, args.offsite_user, pw, args.identity, args.name, args.offsite_ca, line)
+        util.say("fetched the network backup of %s from the offsite host" % name[:-4])
+        name = "the network backup of %s at the offsite host" % name[:-4]
+        into = os.path.abspath(args.into or ".")
+        restore_copy(args, name, data, into)
+        if line:
+            keep_offsite_host_key(os.path.join(into, "fleet.yaml"), args.offsite, line)
+        return
     if args.fetch:
         from . import copylogin
         args.identity, pw = fetch_secrets(args.recovery_file)
@@ -14728,8 +14876,13 @@ def build_parser():
                    help="fetch the network backup from this node (its LAN address works before any VPN); --from is its old name")
     s.add_argument("--fetch", metavar="ADDRESS",
                    help="fetch the newest network backup from this machine, with the recovery key and the network password (203.0.113.40 or 203.0.113.40:2222)")
+    s.add_argument("--offsite", metavar="URL",
+                   help="fetch the newest network backup from a backup server's offsite host (its Offsite URL), with its login and the recovery key")
+    s.add_argument("--offsite-user", metavar="USER", help="with --offsite: the account's user name there (its password: typed, KIWI_OFFSITE_PASSWORD, or stdin)")
+    s.add_argument("--offsite-ca", metavar="FILE", help="with --offsite: the CA certificate of a WebDAV server that has a CA of its own")
+    s.add_argument("--offsite-host-key", metavar="SHA256:…", help="with an sftp:// --offsite: the SFTP server's host key fingerprint, as its provider shows it")
     s.add_argument("--name", help="which network backup; default the newest")
-    s.add_argument("--list", action="store_true", help="only list the network backups the node keeps")
+    s.add_argument("--list", action="store_true", help="only list the network backups the node (or the offsite host) keeps")
     s.add_argument("--into", metavar="DIR", help="where the fleet file's folder is made again (default .)")
     s.add_argument("--recovery-file", metavar="FILE",
                    help="the recovery key of a network with a secret store (or KIWI_RECOVERY_KEY, or typed)")

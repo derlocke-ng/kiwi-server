@@ -622,9 +622,10 @@ proves that this is your machine.</p><input id="h-code" autocomplete="off">
 <select class="hoster-list" style="display:none" aria-label="{{ q.label }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endmacro %}
 <p class="muted">First-run setup: nothing is set up on this machine yet. The suggestions are fine for most networks.</p>
-<details class="card"{% if back_error %} open{% endif %}><summary>Restore network…</summary>
-<p>For a network whose control node is gone. Its other machines keep the network backup.</p>
-{% if back_error and not back_file %}<p class="banner bad">{{ back_error }}</p>{% endif %}
+<details class="card"{% if back_error or back_offsite %} open{% endif %}><summary>Restore network…</summary>
+<p>{% if back_offsite %}For a network whose every machine is gone. Its offsite host keeps the network backup.{% else %}For a network whose
+control node is gone. Its other machines keep the network backup.{% endif %}</p>
+{% if back_error and not back_file and not back_offsite %}<p class="banner bad">{{ back_error }}</p>{% endif %}
 <form method="post" action="/setup/fetch" autocomplete="off">
 <label for="f-at">Address of one of its machines</label><p class="muted" style="margin:0 0 4px">The rented server's, for example: 203.0.113.40.
 Where its SSH has another port: 203.0.113.40:2222.</p>
@@ -637,13 +638,13 @@ Where its SSH has another port: 203.0.113.40:2222.</p>
 <input id="f-code" name="code" value="{{ back_code }}" required>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form>
-<details{% if back_error and back_file %} open{% endif %}><summary>From a file…</summary>
+<details{% if back_error and back_file and not back_offsite %} open{% endif %}><summary>From a file…</summary>
 <p>Without that password, or when none of its machines can be reached. You need two things: a <strong>network backup</strong>
 (a file named <code>fleet-….tar</code>, from <em>Backup to file</em> on the Backups page, or kept on one of your machines) and
 its <strong>recovery key</strong>, the one you wrote down when the network was made.</p>
 <p class="muted">An older <code>fleet-….tar.enc</code> opens with its <strong>backup passphrase</strong> instead.
 This machine then makes a new recovery key.</p>
-{% if back_error and back_file %}<p class="banner bad">{{ back_error }}</p>{% endif %}
+{% if back_error and back_file and not back_offsite %}<p class="banner bad">{{ back_error }}</p>{% endif %}
 <form method="post" action="/setup/restore" enctype="multipart/form-data" autocomplete="off">
 <label for="b-copy">Network backup</label><input id="b-copy" type="file" name="copy" required>
 <label for="b-key" id="b-key-l">Recovery key</label><p class="muted" id="b-key-h" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
@@ -670,6 +671,30 @@ The network password from before stops working.</p>
 <label for="b-pw2">The password again</label><input id="b-pw2" type="password" name="again" autocomplete="new-password" required>
 <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" name="unsigned" value="1" style="width:auto;margin-top:3px">
 <span>Open it without a signature{{ info("Only for a network backup made before 2.170.0: nobody can tell whether it was changed.") }}</span></label>
+<p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
+<div class="actions"><button class="primary">Restore network</button></div></form></details>
+<details{% if back_offsite %} open{% endif %}><summary>From offsite copy…</summary>
+<p>When every machine is gone. A backup server's offsite copy holds the newest network backups.</p>
+<p>You need its <strong>login</strong> and the <strong>recovery key</strong>. One alone opens nothing.</p>
+{% if back_offsite and back_offsite.error %}<p class="banner bad">{{ back_offsite.error }}</p>{% endif %}
+<form method="post" action="/setup/offsite" autocomplete="off">
+<label for="o-url">Offsite URL</label><p class="muted" style="margin:0 0 4px">As in the backup server's settings: https://… or sftp://….</p>
+<input id="o-url" name="url" value="{{ back_offsite.url if back_offsite else '' }}" autocapitalize="off" spellcheck="false" required>
+<label for="o-user">Offsite user name</label>
+<input id="o-user" name="user" value="{{ back_offsite.user if back_offsite else '' }}" autocapitalize="off" spellcheck="false" required>
+{% if back_offsite and back_offsite.fingerprints %}<div class="banner"><p>The SFTP server's host key:
+{% for fp in back_offsite.fingerprints %}<code>{{ fp }}</code>{{ ", " if not loop.last }}{% endfor %}.
+Is it the one its provider shows? Then send again: the password goes to that server only.</p></div>
+<input type="hidden" name="fingerprint" value="{{ back_offsite.fingerprints[0].split()[0] }}">{% endif %}
+<label for="o-pw">Offsite password</label>
+<input id="o-pw" type="password" name="offsite_password" autocomplete="off" required>
+<label for="o-key">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
+<input id="o-key" name="recovery" autocomplete="off" required>
+<label for="o-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
+<input id="o-code" name="code" value="{{ back_code }}" required>
+<label for="o-npw">New network password</label><p class="muted" style="margin:0 0 4px">12 characters at least.</p>
+<input id="o-npw" type="password" name="password" autocomplete="new-password" required>
+<label for="o-npw2">The password again</label><input id="o-npw2" type="password" name="again" autocomplete="new-password" required>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form></details></details>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -3852,10 +3877,10 @@ def make_app(control: Control):
         from . import setup as setupmod
         return [{"address": found["this"], "name": setupmod.free_name("node")}] if found.get("this") else []
 
-    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code="", back_machine=None):
+    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code="", back_machine=None, back_offsite=None):
         """The questionnaire of `kiwi-server init`, as the terminal and the app ask it; above it,
         the way back for a network that exists (back_error: what went wrong with that; back_machine: the address it was
-        to come from, None for a file)."""
+        to come from, None for a file; back_offsite: {url, user, error, fingerprints} of the way from an offsite copy)."""
         from . import setup as setupmod
         found, steps, first = first_run_questions(host)
         values = dict(values or {})
@@ -3871,7 +3896,8 @@ def make_app(control: Control):
         opened = [st["id"] for st in steps if any(q.get("advanced") and q["id"] in errors for q in st["questions"])]
         return page("setup.html", steps=steps, values=values, errors=errors, error=error, machines=machines,
                     blank=blank, free=free, open=opened, guess=not values and found["timezone"] in ("UTC", "Etc/UTC"),
-                    back_error=back_error, back_code=back_code, back_machine=back_machine or "", back_file=back_machine is None)
+                    back_error=back_error, back_code=back_code, back_machine=back_machine or "", back_file=back_machine is None,
+                    back_offsite=back_offsite)
 
     def setup_answers(form):
         """The posted form as the answers `setup.make` takes; a question that does not apply is left out."""
@@ -4347,6 +4373,36 @@ def make_app(control: Control):
             return login_page()
         return network_is_back(request, RedirectResponse("/", status_code=303), token)
 
+    @app.post("/setup/offsite")
+    async def setup_offsite(request: Request):
+        """A network back from the newest network backup at a backup server's offsite host, with its login and the recovery key
+        (Control.restore_offsite). An SFTP server's host key is shown first, and the password goes there once it is confirmed."""
+        if not control.fresh():
+            return login_page()
+        form = await request.form()
+        url, user, code, fp = (str(form.get(k, "")).strip() for k in ("url", "user", "code", "fingerprint"))
+        pw = str(form.get("password", ""))
+
+        async def back(why, fingerprints=()):
+            said = why[:1].upper() + why[1:] + ("" if not why or why.endswith((".", "?")) else ".")
+            return await run_in_threadpool(setup_page, None, None, None, request.headers.get("host", ""), said or None, code, None,
+                                           {"url": url, "user": user, "error": said, "fingerprints": list(fingerprints)})
+        if pw != str(form.get("again", "")):
+            return await back("The two passwords differ")
+        try:
+            from . import offsite as offsitemod
+            if offsitemod.where(url)[0] == "sftp" and not fp:
+                keys = await run_in_threadpool(control.offsite_host_keys, code, url, address(request))
+                return await back("", keys)
+            _recovery, token = await run_in_threadpool(control.restore_offsite, code, pw, url, user, str(form.get("offsite_password", "")),
+                                                       str(form.get("recovery", "")), address(request), fp)
+        except KiwiError as e:
+            await asyncio.sleep(1)
+            return await back(str(e))
+        if not token:
+            return login_page()
+        return network_is_back(request, RedirectResponse("/", status_code=303), token)
+
     def network_is_back(request, r, token):
         """The answer once the network is back: logged in, and a first look at the machines."""
         control.look()
@@ -4496,7 +4552,7 @@ def make_app(control: Control):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
         return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged(),
-                    account_login=bool(control.admin_client() and control.admin_back()), emergency=control.password_emergency())
+                    account_login=bool(control.admin_client() and control.admin_back() and control.back_here()), emergency=control.password_emergency())
 
     @app.post("/login")
     def login(request: Request, password: str = Form("")):
@@ -4506,7 +4562,7 @@ def make_app(control: Control):
         if not token:
             time.sleep(1)
             return page("login.html", locked=control.locked(), auto=control.auto_state(), emergency=control.password_emergency(),
-                        account_login=bool(control.admin_client() and control.admin_back()),
+                        account_login=bool(control.admin_client() and control.admin_back() and control.back_here()),
                         error=control.login_why or "Wrong password. After five tries, wait ten minutes.")
         if was_locked:                          # just unlocked: look at the machines right away
             control.look()
@@ -9775,14 +9831,14 @@ def make_app(control: Control):
 
     @app.get("/api/charge")
     def api_charge(request: Request):
-        """Public: {role, number, name, acts, unsent, url} of this machine (charge.py). Its spare asks before anything acts there
+        """Public: {role, number, name, acts, unsent, url, version} of this machine (charge.py). Its spare asks before anything acts there
         again. `acts`: automatic jobs run here now. `url`: where the control node's page answers now: after a takeover the
         spare's address, and the control page's own once the masters' DNS servers lead there (Control.page_url). Another
         machine took over and this one's last jobs still end: the spare's answer already, and `ending` says what it still
         is, for the one that took over, which acts by itself only once this one stopped (charge.ask)."""
         charge, over = control.charge.now(), control.charge.over
         mine = {"role": charge["role"], "number": charge["number"], "name": charge["name"]}
-        said = dict(mine, acts=not control.charge.holds(), unsent=[])
+        said = dict(mine, acts=not control.charge.holds(), unsent=[], version=VERSION)
         if over is None:
             return chargemod.with_url(said, control.page_url())
         if charge["role"] == chargemod.ACTING:
@@ -10858,7 +10914,8 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         if new is None:
             return JSONResponse({"error": "the fleet here is another than the one you built on"}, status_code=409)
-        return {"revision": new}
+        # (`spare`: a rotation on that controller goes on once the spare control node has this too)
+        return dict({"revision": new}, **({"spare": await run_in_threadpool(control.spare_knows)} if body.get("spare") is True else {}))
 
     if getattr(control, "public_only", False):
         # the public pages' own container (publicpages.py): the website, the status page for the

@@ -4370,7 +4370,7 @@ class TestModules(Base):
         # its database is not running (a part stopped by hand): nothing new to dump, the old dump stays
         rc, said, asked = run(DOWN="nextcloud-aio-database", POSTGRES_USER="paperless")
         self.assertEqual(rc, 0, said)
-        self.assertIn("nextcloud-aio-database is not running: its dump from before is kept", said)
+        self.assertRegex(said, r"nextcloud-aio-database is not running: its dump of \d{4}-\d\d-\d\d \d\d:\d\d UTC is kept")
         self.assertFalse(any(x.startswith("exec nextcloud-aio-database") for x in asked))
         self.assertIn("username=nextcloud", util.read_text(dump))
         self.assertIn("username=paperless", util.read_text(dumps + "/paperless/pg_dumpall.sql"))
@@ -10117,6 +10117,30 @@ class TestPrune(Base):
         self.assertIn("--group-by host,tags", calls[1][0])
         self.assertIn("--keep-daily 7 --keep-weekly 4 --keep-monthly 6", calls[1][0])
         self.assertIn(" prune", calls[2][0])
+
+    def test_the_prune_waits_for_the_offsite_copy_and_leaves_its_turn_out(self):
+        """The backup server's offsite copy holds offsite.lock while it runs; what deletes takes it too and leaves its turn out
+        after ten minutes: no failure, the next try prunes (a prune during the copy kept a repository's new backups off the
+        offsite host and failed that night's run; backlog 472)."""
+        calls = []
+
+        def runner(argv, input=None, capture_output=True):
+            calls.append(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, self.FORGET if " forget " in argv[-1] else b"", b"")
+        backup.prune_repository("c@n", "podman", "/d/x", "r:1", "p", lock="/srv/docker/kn-backup-server/offsite.lock", runner=runner)
+        self.assertNotIn("flock", calls[0])                                      # (the unlock deletes nothing)
+        self.assertTrue(all("exec 8>>/srv/docker/kn-backup-server/offsite.lock && flock -w 600 8" in c for c in calls[1:]), calls)
+        calls.clear()
+        backup.prune_repository("c@n", "podman", "/d/x", "r:1", "p", dry_run=True, lock="/l", runner=runner)
+        self.assertNotIn("flock", calls[0])                                      # (a dry run deletes nothing: it never waits)
+
+        def busy(argv, input=None, capture_output=True):
+            if "flock" in argv[-1]:
+                return subprocess.CompletedProcess(argv, 75, b"", b"%s: the offsite copy of this store runs\n" % backup.BUSY.encode())
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        with self.assertRaises(KiwiError) as e:
+            backup.prune_repository("c@n", "podman", "/d/x", "r:1", "p", lock="/l", runner=busy)
+        self.assertTrue(util.named(e.exception, "offsite-busy"), e.exception)
 
     def test_a_dry_run_frees_nothing(self):
         calls = []
@@ -23354,7 +23378,7 @@ class TestRotate(Base):
 
     def test_the_command_tells_the_other_computers_before_and_after(self):
         order = []
-        with mock.patch.object(cli, "share", lambda _p, action: order.append(action) or True), \
+        with mock.patch.object(cli, "share", lambda _p, action, spare=None: order.append(action) or True), \
                 mock.patch.object(self.rotate, "ssh", lambda *_a, **_k: order.append("machines") or []), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             cli.main(["rotate", self.f.path, "ssh"])
@@ -23610,7 +23634,7 @@ class TestRotate(Base):
                 order.append("apply " + argv[2])
                 return 0
             return real_main(argv)
-        with mock.patch.object(cli, "share", lambda _p, action: order.append(action) or True), \
+        with mock.patch.object(cli, "share", lambda _p, action, spare=None: order.append(action) or True), \
                 mock.patch.object(cli, "main", fake_main), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             real_main(["rotate", f.path, "seed", "--why", "a test"])
@@ -23657,7 +23681,7 @@ class TestRotate(Base):
         """What `rotate NETWORK seed --again` did, in its order, on a controller that shares the network."""
         order, real_main = [], cli.main
 
-        def share(_p, action):
+        def share(_p, action, spare=None):
             order.append("%s %s" % (action, self.rotate.behind(config.Fleet.load(f.path))) if action == "push" else action)
             if push and action == "push":
                 push(order)
@@ -25745,12 +25769,12 @@ class TestFirstRunPage(StoreBase):
             with e:
                 return e.code, e.headers.get("location") or e.read().decode(), (e.headers.get("set-cookie") or "").split(";")[0]
 
-    def another_machine(self):
+    def another_machine(self, name="node2"):
         """A second machine with nothing on it, and its page: (its Control, its folder, its address)."""
         from kiwiserver import web
-        folder = os.path.join(self.tmp, "node2")
+        folder = os.path.join(self.tmp, name)
         os.makedirs(folder)
-        c = controlmod.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram2"),
+        c = controlmod.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram2" if name == "node2" else "ram-" + name),
                                kiwi_cmd=[sys.executable, "-c", "print('ran')"])
         _server, port = serve_app(self, web.make_app(c), log_level="error")
         return c, folder, "http://127.0.0.1:%d" % port
@@ -25905,6 +25929,48 @@ class TestFirstRunPage(StoreBase):
         body = self.ask("/", cookie=cookie)[1]
         for name in machines:
             self.assertIn(name, body)
+
+    def test_a_network_back_from_the_offsite_copy_alone(self):
+        """Backlog 473 (the owner, 25 Dec 2026): every machine is gone. A backup server's offsite host holds the newest network
+        backup; its login and the recovery key bring the network back, and one alone opens nothing."""
+        from kiwiserver import backup as backupmod, offsite
+        from test_offsite_network import URL, Dav, Sftp
+        _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
+        machines = sorted(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
+        _s, _h, data = self.fetch("/backups/network.tar", cookie)
+        dav = Dav({"20261225T030000Z.age": backupmod.for_offsite(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")), data)})
+        self.c.lock_store()
+        c2, folder, self.url = self.another_machine()
+        new = "a new network password"
+        form = {"url": URL, "user": "me", "offsite_password": "pw", "recovery": recovery, "code": c2.setup_code(), "password": new, "again": new}
+        self.assertIn('action="/setup/offsite"', self.ask("/setup")[1])
+        with mock.patch.object(offsite, "_open", dav):
+            for wrong, says in ((dict(form, offsite_password="not it"), "does not take that user name and password"),
+                                (dict(form, again="another"), "The two passwords differ"),
+                                (dict(form, code="0000-0000"), "not the setup code"),
+                                (dict(form, recovery="AGE-SECRET-KEY-1" + "Q" * 58), "does not open")):
+                status, body, got = self.ask("/setup/offsite", wrong)
+                self.assertEqual((status, got), (200, ""))
+                self.assertIn(says, body)
+                self.assertIn('value="%s"' % URL, body)                 # (what was typed, but for the secrets, stays)
+                self.assertNotIn(recovery, body)
+                self.assertTrue(c2.fresh())
+            status, where, cookie = self.ask("/setup/offsite", form)
+        self.assertEqual((status, where), (303, "/"))
+        self.assertTrue(cookie.startswith("kiwi_session="))
+        self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
+        # an SFTP server: its host key is shown first, and only with the one confirmed does anything go there
+        c3, _folder, self.url = self.another_machine("node3")
+        sftp = dict(form, url="sftp://sftp.example.org:23/kiwi", code=c3.setup_code())
+        with mock.patch.object(offsite, "host_keys", lambda url, runner=None: [(Sftp.KEY, "SHA256:right (ED25519)")]), \
+                mock.patch.object(offsite, "network_backup", lambda *a, **k: self.fail("a password went to an unconfirmed server")):
+            status, body, _got = self.ask("/setup/offsite", sftp)
+            self.assertIn("SHA256:right (ED25519)", body)
+            self.assertIn('name="fingerprint" value="SHA256:right"', body)
+            status, body, _got = self.ask("/setup/offsite", dict(sftp, fingerprint="SHA256:wrong"))
+            self.assertIn("not the one confirmed", body)
+        self.assertTrue(c3.fresh())
 
     def test_a_new_machine_fetches_the_network_backup_itself(self):
         """Backlog 73 (the owner's word, 16 Dec 2026): the first machine is lost, and its backup lies on a machine nobody can

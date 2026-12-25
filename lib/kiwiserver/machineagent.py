@@ -1110,6 +1110,15 @@ def places(host):
     return [a for a in (str(lan.ip) if lan is not None else "", vpn_address(host)) if a]
 
 
+def seen_from(host, other):
+    """Where the machine `host` reaches `other`: its fixed LAN address on the same LAN only (the same network, or the same site
+    where one of them has no fixed address), then its VPN address. One of another site is somebody else's there."""
+    site = lambda h: str((h.cfg.get("network") or {}).get("site") or "home")     # noqa: E731
+    mine, theirs = lan_address(host), lan_address(other)
+    near = mine.ip in theirs.network if mine is not None and theirs is not None else site(host) == site(other)
+    return [a for a in (str(theirs.ip) if theirs is not None and near else "", vpn_address(other)) if a]
+
+
 def addresses(fleet, host=None):
     """Where an agent asks for the control page when its name gives no answer: the control node's fixed LAN address, then
     its VPN one. `host`: a machine; it gets the LAN address where it stands on that LAN (its own fixed address in the same

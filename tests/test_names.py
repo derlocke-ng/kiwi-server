@@ -169,6 +169,21 @@ class TestNames(unittest.TestCase):
         missing = {n: w for n, w in used.items() if not hasattr(self, "test_" + n.replace("-", "_"))}
         self.assertEqual(missing, {}, "a name the app or the page decides by, with no test here that makes it happen")
 
+    def test_offsite_host_key(self):
+        """restore --offsite at an SFTP server whose host key nobody confirmed yet: its fingerprint, and nothing sent there
+        (Kiwi Server shows it and asks)."""
+        from test_offsite_network import Sftp
+        with mock.patch.object(sys.stdin, "isatty", lambda: False), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.raised(cli.offsite_host_key, "sftp://sftp.example.org:23/kiwi", None, Sftp({})), "offsite-host-key")
+
+    def test_offsite_busy(self):
+        """A prune while the backup server's offsite copy holds its lock: its turn left out, no failure."""
+        def busy(argv, input=None, capture_output=True):
+            if "flock" in argv[-1]:
+                return types.SimpleNamespace(returncode=75, stdout=b"", stderr=b"%s: the offsite copy of this store runs\n" % backup.BUSY.encode())
+            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        self.assertEqual(self.raised(backup.prune_repository, "c@n", "podman", "/d/x", "r:1", "p", lock="/l", runner=busy), "offsite-busy")
+
     def test_reset_closed(self):
         """A credential reset with the store closed takes the controller's own key: it is sent then, and never before."""
         from kiwiserver import credreset

@@ -25,6 +25,8 @@ http {
         proxy_cache_lock on;
         proxy_cache_use_stale error timeout updating;
         add_header X-Cache $upstream_cache_status;
+        # this machine's LAN address now, or nothing (lan.sh writes it)
+        location = /lan { default_type text/plain; root /etc/nginx/lan; try_files /address =404; }
         # what changes with every release of the archive: asked again after a few minutes
         location ~ /(InRelease|Release|Release\.gpg)$ {
             if ($apt_known = 0) { return 403; }

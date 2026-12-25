@@ -1146,7 +1146,7 @@ def machine_overview(m, first=""):
     if m["new"]:
         rows.append(row("Reboot, Power off, Update", "Not installed yet: its Next step comes first", off=True))
     parts.append(group("Actions", rows))
-    menu = [label.rstrip("…") for _k, label, _l, _s in machine_menu(m)]
+    menu = [label.rstrip("…") for k, label, _l, _s in machine_menu(m) if k != "reboot-self"]       # (Reboot says it already)
     parts.append({"kind": "note", "text": "%s and more: under ⋮ at the top." % ", ".join(menu[:2])})
     parts.append({"kind": "fold", "title": "System",
                   "parts": [{"kind": "slot", "name": "details"}]})
@@ -2246,7 +2246,7 @@ def self_unlock_rows(m):
     on = bool(s.get("until") or s.get("stuck"))
     sub = "Still on: its key slot was not removed" if s.get("stuck") else \
         "On for %s, until %s" % ("its update" if s.get("for") == selfunlock.UPDATE else "the next reboot", clock_at(s["until"])) if on else \
-        "Off. On: its TPM unlocks it at the next reboot, within %d h" % (s.get("hours") or selfunlock.HOURS)
+        "Its TPM unlocks it at the next reboot, within %d h" % (s.get("hours") or selfunlock.HOURS)
     return [row("Self-unlock once", sub, lines=0, info=info_of(selfunlock.INFO, s.get("firmware")),
                 switch=dict({"on": on, "do": "run:self-unlock-%s:%s" % ("off" if on else "on", name), "tip": "Self-unlock once"},
                             **({} if on else {"ask": selfunlock.ask(name, s)}))),

@@ -11,6 +11,7 @@ KIWI_PREVIEW_TWO=1: a second master in use, gelato, with a range of its own for 
 (docs/design/one-address.md): every machine and device has its one address on both. KIWI_PREVIEW_TWO=failover: sorbet, the first, does not
 answer, and the desktop's agent says its Internet goes through gelato.
 KIWI_PREVIEW_BROKE=1: papaya's Paperless stays down, its restore broke off.
+KIWI_PREVIEW_SELF=on|update|stuck: quince's Self-unlock is on, on for its update, or its key slot did not go.
 KIWI_PREVIEW_WELL=1: nothing is wrong: every machine and service answers, every backup is of last night."""
 import os
 import time
@@ -211,6 +212,11 @@ def page_clients(machine):
     return {n: ({"kind": "managed"} if n == "laptop" else {}) for n in said}, said, box
 
 
+def self_until(hours):
+    """When Self-unlock ends, turned on just now for so many hours."""
+    return int(time.time()) + hours * 3600
+
+
 def nbde():
     """The NBDE page's rows, as `kiwi-server unlock --porcelain` gives them: which Tang servers unlock which
     machine's disk (made up: three Tang servers on nodes, a RAM master, a node without encryption)."""
@@ -245,6 +251,7 @@ def nbde():
     for r in rows:
         r.setdefault("auto", True)
         r["line"], r["more"] = unlock.line(r), unlock.more(r)
+        r["self_unlock"] = {"updates": r["name"] == "papaya", "hours": 8}
         r["attention"] = r["power_cut"] == "waits" and r.get("auto", True) and bool(r["rings"])
     return rows
 
@@ -254,7 +261,7 @@ def nbde_settings():
     Kiwi Server: tests/drills/settings-section-files.py, settings-section-app-shots.py)."""
     return {"quince": {"rings": ["lychee-tang"], "switch": "quince-own", "window": 10,
                        "via": {"lychee-tang": "http://10.9.0.4:7501"}, "ssh": True},
-            "papaya": {"rings": ["lychee-tang", "lime-tang"], "switch": "papaya-own", "control": ["lime-tang"], "leash": 15}}
+            "papaya": {"rings": ["lychee-tang", "lime-tang"], "switch": "papaya-own", "control": ["lime-tang"], "leash": 15, "self": "updates"}}
 
 
 def move_plan(part, src, dst):
@@ -301,7 +308,7 @@ def answers():
                       "next": "", "errors": [], "target": "ucore", "provider": "", "address": "192.168.1.%d" % (30 + len(hosts)), "logins": [],
                       "updates": dict(UPDATES)})
         if f:           # what a machine that answers always says, from its parts
-            f = dict(f, encryption="bound", tunnel={"container": "kn-vpn-client", "running": True, "mtu": 1376, "forward": True},
+            f = dict(f, encryption="bound", tpm2=name not in ("sorbet", "lychee"), tunnel={"container": "kn-vpn-client", "running": True, "mtu": 1376, "forward": True},
                      services=[{"name": "kn-" + m, "state": "active", "running": True, "status": "Up 4 days", "image": "",
                                 "health": "", "stack": True} for m in modules[:f["running"]]])
         if f and name in PLACES:  # where it reports from (machtable.where): its router's card and its own, summed
@@ -319,6 +326,14 @@ def answers():
                                         "health": "", "stack": True},
                                        {"name": "kn-game-doom", "state": "inactive", "running": False, "asleep": True, "status": "", "image": "",
                                         "health": "", "stack": True}]
+    if os.environ.get("KIWI_PREVIEW_SELF"):     # Self-unlock (selfunlock.py) on quince, as its report says it
+        w = next(w for w in said if w["host"] == "quince")
+        on = {"stuck": {"stuck": True}, "update": {"until": self_until(1), "why": "update"}}.get(
+            os.environ["KIWI_PREVIEW_SELF"], {"until": self_until(8), "why": "restart"})
+        w["facts"] = dict(w["facts"], self_unlock=on)
+        said_of = _facts().assess(w["facts"])
+        w["problems"] = w["problems"] + [p for p in said_of[1] if p["key"] == "self-unlock-stuck"]
+        w["details"] = w["details"] + [{"title": n.title, "line": n.line, "info": n.info} for n in said_of[2] if n.title == "Self-unlock"]
     # quince's disk was opened by lychee's Tang server at its last start, as the control node says it (Control.opened)
     next(w for w in said if w["host"] == "quince")["opened"] = {"at": int(time.time()) - 5 * 60, "how": "tang", "by": ["lychee"]}
     # kumquat's fwupd offers a firmware update (firmware.py): Install firmware updates on its page and in the app
@@ -768,6 +783,12 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         from kiwiserver import unlock as _unlock
         rows = nbde()
         print(json.dumps({"machines": rows, "summary": list(_unlock.summary(rows))}))
+        sys.exit(0)
+    if what == "power" and "--porcelain" in sys.argv:       # the question before Reboot and Power off, in power.words' sentences
+        from kiwiserver import power as _power
+        name, act = sys.argv[3], "off" if "off" in sys.argv else "restart"
+        way = next((r["way"] for r in nbde() if r["name"] == name), "")
+        print(json.dumps({"host": name, "action": act, "what": _power.words(act, opens=way, self_unlock="--self-unlock" in sys.argv)}))
         sys.exit(0)
     if what == "unlock":                # Unlock disk: nothing real is asked
         print("error: the made-up network: nothing is unlocked", file=sys.stderr)

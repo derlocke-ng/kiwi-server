@@ -142,7 +142,7 @@ def menu(entries, ctx, title):
             items.append('<a class="%s" role="menuitem" href="%s"%s>%s</a>' % (
                 mi, esc(a["href"]), ' target="_blank" rel="noopener"' if a["href"].startswith("http") else "", inner))
         else:                           # (inside a form of setting rows its form goes after that one: posted())
-            items.append(posted(a, asks(None if a.get("confirm") else e.get("ask"), a.get("confirm") or "", e["label"]),
+            items.append(posted(a, asks(None if a.get("confirm") else e.get("ask"), a.get("confirm") or "", a.get("verb") or e["label"]),
                                 '<button class="%s" role="menuitem">%s</button>' % (mi, inner), ctx, "mf adw-narrow" if e.get("narrow") else "mf"))
     items = ui.no_stray_lines(items, "<hr>")
     if not items:

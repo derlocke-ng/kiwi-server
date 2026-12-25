@@ -486,7 +486,7 @@ class PlacesTest(unittest.TestCase):
     def test_a_machine_that_is_not_installed_has_nothing_to_reboot(self):
         """Its ⋮ offered Reboot, Power off, Apply again and Update, and each ended in a failed job (a review, 22 Dec 2026)."""
         net = made_up_net(checked=1)
-        runs = ["reboot", "poweroff", "apply", "update", "mtu"]
+        runs = ["reboot", "reboot-self", "poweroff", "apply", "update", "mtu"]
         installed = net["machines"][1]
         for m, has in ((installed, True), (dict(installed, new=True, state="new", ok=False, answered=False, phase="install", pending=""), False)):
             m["role"] = "node"

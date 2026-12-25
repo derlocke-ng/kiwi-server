@@ -9292,7 +9292,7 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s/inspect" % host}
                 m = (by.get(host) or {}).get("page") or {}
                 if key == "reboot-self":
-                    return dict(run("reboot", at="self"), confirm=power_ask(dict(m, name=host), "restart", True))
+                    return dict(run("reboot", at="self"), confirm=power_ask(dict(m, name=host), "restart", True), verb="Reboot")
                 ask = {"reboot": power_ask(dict(m, name=host), "restart"), "poweroff": power_ask(dict(m, name=host), "off"),
                        "vps-restart": "Restart %s at its hosting provider? It is switched off and on: what it was doing "
                                       "stops, as with a power cut." % host,

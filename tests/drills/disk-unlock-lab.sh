@@ -347,7 +347,7 @@ closed_again() { # SECONDS: its minutes are over within, and no key of it is in 
     while [ $(($(date +%s) - t0)) -lt "$1" ]; do now_open || return 0; sleep 5; done; return 1
 }
 
-STEPS="bound automatic on_demand unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two rotate"
+STEPS="bound automatic on_demand unlock_disk twice tang_cut tang_alone lists peers planned pause person fallback not_sent two rotate rotate_one removed"
 
 step_rotate() {
     say "== Rotate keys of t1: a new key of its own, its disk bound to it with its LUKS password, the key before gone"
@@ -363,6 +363,32 @@ step_rotate() {
     check $? "t1's folder: no hidden general key of before is left, the link of $P-m's own key is there"
     step_bound
     cut m; o=$(opens 150); check $? "a power cut after the rotation: it unlocked by itself ($o)"
+}
+
+step_rotate_one() {
+    say "== A new Tang key for $P-m alone (rotate tang): its disk bound to it, the key before gone, it opens after a power cut"
+    local t n o
+    kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet
+    unlocked
+    t=$(thp)
+    kiwi rotate "$L/fleet.yaml" tang $P-m 2>&1 | sed 's/^/    /'
+    n=$(thp)
+    [ -n "$n" ] && [ "$n" != "$t" ]; check $? "t1 has a new key for $P-m (${t:0:12}… -> ${n:0:12}…)"
+    ! on $T1 "podman exec kn-tang-t1 sh -c 'ls -d /db/machines/$P-m.old.* /db/.$t.jwk'" >/dev/null 2>&1; check $? "its key before is gone from t1"
+    step_bound
+    cut m; o=$(opens 150); check $? "a power cut after it: it unlocked by itself ($o)"
+}
+
+step_removed() {
+    say "== A machine removed: its own keys go from every Tang server, and a new one of its name gets other keys"
+    local a b
+    a=$(kpy "import hashlib; print(hashlib.sha256(tangkeys.advs(fleet, h('tang'), 't1', ['ghost'])['ghost'].encode()).hexdigest())")
+    on $T1 "podman exec kn-tang-t1 test -s /db/machines/ghost.adv"; check $? "t1 made a key for a machine named ghost"
+    kpy "print(tangkeys.forget_machine(fleet, servers, 'ghost'))" | sed 's/^/    /'
+    ! on $T1 "podman exec kn-tang-t1 sh -c 'ls /db/machines/ghost.*'" >/dev/null 2>&1; check $? "ghost removed: no key of it is left on t1"
+    b=$(kpy "import hashlib; tangkeys.forget_heard(); print(hashlib.sha256(tangkeys.advs(fleet, h('tang'), 't1', ['ghost'])['ghost'].encode()).hexdigest())")
+    [ -n "$b" ] && [ "$a" != "$b" ]; check $? "a new ghost gets a key of its own, not the removed one's"
+    kpy "tangkeys.forget_machine(fleet, servers, 'ghost')" >/dev/null
 }
 
 step_bound() {

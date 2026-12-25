@@ -104,19 +104,18 @@ self_ask() {
         # (a question of its own: turned on for this one alone, not once this window has given up)
         mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > %(ask)s
         systemctl start --no-block kiwi-agent.service 2>/dev/null
-        n=0; while [ $n -lt %(asked)d ] && [ -e %(ask)s ]; do sleep 5; n=$((n + 5)); done
+        n=0; while [ $n -lt %(asked)d ] && [ -e %(ask)s ] && [ "$(left)" -gt 0 ]; do sleep 5; n=$((n + 5)); done
         rm -f %(ask)s
     fi
     if self_on; then echo "$why: Self-unlock is on"; return; fi
-    if [ -x %(rings)s ]; then %(rings)s 1800; fi
+    n=$(left); [ "$n" -lt 1800 ] || n=1800
+    if [ -x %(rings)s ] && [ "$n" -gt 0 ]; then %(rings)s "$n"; fi
 }
+left() { echo $((end - 60 - $(date +%%s))); }       # seconds until its window's last minute
 stay() { [ ! -x %(unlock)s ] || %(unlock)s off update; exit 0; }
-while :; do
+%(turn)swhile :; do
     who=$(held); job=$(busy)
-    if [ -z "$who$job" ]; then
-        [ "$self" = updates ] || break
-        self=asked; self_ask; continue      # (minutes have gone: who holds it back is asked again)
-    fi
+    [ -n "$who$job" ] || %(free)s
     if [ "$(date +%%s)" -ge $((end - 60)) ]; then
         if [ -n "$who" ]; then
             mkdir -p /run/kiwi-server && echo "$(date +%%s) $who" > %(held)s
@@ -137,22 +136,47 @@ if [ -x %(key)s ] && ! %(key)s; then echo "$why, but nobody would unlock its dis
 rm -f %(held)s %(skipped)s
 echo "$why, rebooting"
 mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
-systemctl reboot && exit 0
+%(go)ssystemctl reboot && exit 0
 rm -f /run/kiwi-server/going-down
 echo "$why, but the reboot was refused: the next window"
-stay
+%(back)sstay
+'''
+# one of two masters in use reboots while the other one carries the network (turns.py): it waits for its turn, and gives it
+# back where it does not reboot after all
+WINDOW_TURN = r'''# one of two masters in use: only while the other one carries the network
+turn() {
+    [ -f %(path)s ] || return 0
+    said=$(/bin/bash %(path)s restart "$end") || {
+        said=$(printf '%%s\n' "$said" | tail -n 1)
+        mkdir -p /run/kiwi-server && echo "$(date +%%s) master: $said" > %(held)s
+        echo "$why, but $said: the next window"
+        stay
+    }
+    trap '/bin/bash %(path)s done' EXIT
+    who=$(held); job=$(busy)        # (that may have taken an hour)
+    [ -z "$who$job" ] || { /bin/bash %(path)s done; return 1; }
+}
 '''
 
 
 def window_restart_sh(host):
     """The update window's restart for this machine: its window's time and length from its settings."""
-    from .. import selfunlock
-    u = host.updates()
+    from .. import selfunlock, turns
+    u, two, itself = host.updates(), turns.other(host) is not None, selfunlock.updates(host)
+    # what comes once nothing holds it back: its turn (it may take an hour), then Self-unlock (minutes), and who holds it back is asked again
+    free = {(False, False): "break",
+            (True, False): "{ turn && break; continue; }",
+            (False, True): "{ [ \"$self\" = updates ] || break; self=asked; self_ask; continue; }",
+            (True, True): "{ turn || continue; [ \"$self\" = updates ] || break; self=asked; self_ask; [ -n \"$(held)$(busy)\" ] || break; "
+                          "/bin/bash %s done; continue; }" % turns.PATH}[two, itself]
     return WINDOW_RESTART % {"mark": WINDOW_MARK, "time": u["time"], "minutes": int(u["length_minutes"]),
-                             "self": "updates" if selfunlock.updates(host) else "", "unlock": selfunlock.PATH,
+                             "self": "updates" if itself else "", "unlock": selfunlock.PATH,
                              "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY, "agent": AGENT,
                              "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "jobs": BACKUP_JOBS,
-                             "skipped": SKIPPED_FILE}
+                             "skipped": SKIPPED_FILE,
+                             "turn": WINDOW_TURN % {"path": turns.PATH, "held": HELD_FILE} if two else "",
+                             "free": free, "go": "trap - EXIT\n" if two else "",
+                             "back": "/bin/bash %s done\n" % turns.PATH if two else ""}
 
 
 REBOOT_UNIT = "/etc/systemd/system/kiwi-reboot-if-required.service"

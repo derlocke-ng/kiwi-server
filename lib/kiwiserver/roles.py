@@ -385,7 +385,7 @@ def window_file_lines(host):
     Then how its OS updates are installed (targets.os_updates): KS_WINDOW_UPDATES, and KS_WINDOW_APT[path]=$'its text'.
     Left out of the role's own fingerprint (cli._system_print) with KS_UPDATES_*: a window moved alone, or updates
     switched on or off, runs these small steps, not the whole role."""
-    from . import windows
+    from . import turns, windows
     from .targets import os_updates, window_files
     files = window_files(host)
     if (getattr(host, "role_settings", None) or {}).get("weekly_update"):
@@ -393,6 +393,8 @@ def window_file_lines(host):
         # made where that timer is; one that changes nothing only where a drop-in is there already
         text, make = windows.images_dropin(host)
         files = files + [(windows.IMAGES_DROPIN, text, 0o644, "kiwi-stack-update.timer", windows.IMAGES_TIMER if make else "")]
+    if host.role == "master":           # two masters in use, one after the other (turns.py): nothing, where they are not there
+        files = files + turns.files(host)
     out = ["declare -A KS_WINDOW_FILES=() KS_WINDOW_HOW=() KS_WINDOW_APT=()",
            "KS_WINDOW_ORDER=(%s)" % " ".join(_q(path) for path, *_rest in files)]
     for path, text, mode, unit, beside in files:

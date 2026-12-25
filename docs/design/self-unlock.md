@@ -51,7 +51,9 @@ control node answers or not.
 **For updates** the machine asks: right before the restart in its window its report says so, and the control node turns it on over
 SSH, for one hour at most; for its own machine it does the same. **Update** turns it on itself. The machine restarts only once the
 slot is there and tried. Its question is a new one each time, and it is turned on only while the window still waits for the answer
-to that one. No answer in ten minutes (no TPM, no room, the control node is away): then it is the update of today, it restarts when its Tang servers answer, or waits for the next window. When something holds the restart back to the next window, the
+to that one. No answer in ten minutes, or by its window's last minute (no TPM, no room, the control node is away): then it is
+the update of today, it restarts when its Tang servers answer, or waits for the next window. One of two masters waits for
+its turn first ([Two masters](two-masters.md)), then it asks. When something holds the restart back to the next window, the
 slot goes at once. The LUKS password never lies on the machine for this. Fedora CoreOS with this switch restarts in its window by
 Kiwi Server's timer, not by Zincati, which asks nobody.
 

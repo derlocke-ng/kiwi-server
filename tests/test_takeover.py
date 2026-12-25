@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -210,6 +211,11 @@ class TestTakingOver(Two):
         self.assertEqual((roles["papaya"]["role"], charge.rank(roles["papaya"])), (charge.SPARE, (1, "quince")))
         did = self.did("papaya")
         self.assertLess(next(i for i, x in enumerate(did) if x.startswith("systemd-run")), did.index("systemctl stop kn-control.service"))
+        # once stopped, it asks quince while it waits, at quince's own addresses (backlog 465)
+        soon = next(i for i, x in enumerate(did) if x.startswith("systemd-run --quiet --collect --unit=kiwi-control-soon sh -c"))
+        self.assertLess(did.index("systemctl stop kn-control.service"), soon)
+        self.assertTrue(did[soon - 1 + len(takeover.SOON.splitlines())].endswith(
+            "sh control-spare.kiwi:443:192.168.1.40 control-spare.kiwi:443:10.8.0.40"), did[soon:soon + 30])
         self.assertTrue(os.path.exists(self.at("papaya", "runs")))      # it runs again, as the spare
         self.assertFalse(os.path.exists(self.at("papaya", "back")))     # and its way back is not needed any more
         self.assertFalse(os.path.exists(os.path.join(self.new, takeover.TAKING)))
@@ -914,6 +920,67 @@ class TestAnOffboarding(Two):
                 call()
         self.assertEqual((o.tick(), self.states(self.c), self.jobs, self.asked), ([], states, had, []))
         self.assertEqual([r["name"] for r in o.under_way()], ["carla"])
+
+
+class TestBackSooner(unittest.TestCase):
+    """Backlog 465 (the spare lab, d10, 25 Dec 2026): the spare lost its power 2 s into the takeover, after the control node had
+    handed over and stopped. For a quarter of an hour nobody acted, until its timer started it. Now it asks the spare while it
+    waits (takeover.SOON), at the spare's own addresses."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        stand_ins = {
+            "curl": '#!/bin/sh\necho "curl $*" >> "$HERE/did"\n[ -f "$HERE/said" ] || exit 7\ncat "$HERE/said"\n',
+            "systemctl": '#!/bin/sh\necho "systemctl $*" >> "$HERE/did"\ncase "$1" in is-active) [ -e "$HERE/runs" ];; '
+                         'restart) : > "$HERE/runs";; esac\n',
+            "sleep": '#!/bin/sh\n[ ! -f "$HERE/later" ] || cp "$HERE/later" "$HERE/said"\n',
+        }
+        os.makedirs(os.path.join(self.dir, "bin"))
+        for name, text in stand_ins.items():
+            write(os.path.join(self.dir, "bin", name), text)
+            os.chmod(os.path.join(self.dir, "bin", name), 0o755)
+
+    def wait(self, *asked):
+        """SOON with stand-ins: what it did."""
+        env = dict(os.environ, PATH=os.path.join(self.dir, "bin") + ":" + os.environ["PATH"], HERE=self.dir)
+        subprocess.run(["sh", "-c", takeover.SOON, "sh"] + list(asked), env=env, timeout=60, check=True)
+        return util.read_text(os.path.join(self.dir, "did")).splitlines() if os.path.exists(os.path.join(self.dir, "did")) else []
+
+    def started(self, did):
+        return "systemctl restart kn-control.service" in did
+
+    def test_a_spare_that_takes_over_no_more_lets_it_start_now(self):
+        at = takeover.asked_at("https://control-spare.kiwi", ["192.168.1.40", "fd00::40"])
+        self.assertEqual(at, ["control-spare.kiwi:443:192.168.1.40", "control-spare.kiwi:443:[fd00::40]"])
+        write(os.path.join(self.dir, "later"), '{"role":"spare","number":3,"name":"papaya","acts":false,"taking":false}')
+        did = self.wait(*at)
+        self.assertIn("curl -sf --max-time 5 --resolve control-spare.kiwi:443:192.168.1.40 https://control-spare.kiwi/api/charge", did)
+        self.assertTrue(self.started(did))
+        self.assertEqual(did[-1], "systemctl stop kiwi-control-back.timer")
+
+    def test_one_that_is_the_control_node_already_lets_it_start_and_learn_that(self):
+        write(os.path.join(self.dir, "later"), '{"role":"acting","number":4,"name":"quince","acts":true}')
+        self.assertTrue(self.started(self.wait("control-spare.kiwi:443:192.168.1.40")))
+
+    def test_nothing_starts_while_the_takeover_runs_or_nobody_answers(self):
+        for said in ('{"role":"spare","number":3,"name":"papaya","taking":true}',
+                     '{"role":"acting","number":4,"name":"quince","acts":false,"taking":true}', None):
+            with self.subTest(said):
+                for name in ("later", "did", "said"):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(os.path.join(self.dir, name))
+                if said:
+                    write(os.path.join(self.dir, "later"), said)
+                did = self.wait("control-spare.kiwi:443:192.168.1.40")
+                self.assertFalse(self.started(did))
+                self.assertEqual(sum(x.startswith("curl") for x in did), 90)       # (a quarter of an hour: then its timer)
+        os.remove(os.path.join(self.dir, "did"))
+        self.assertEqual(set(self.wait()), {"systemctl is-active --quiet kn-control.service"})     # (no address: the timer alone)
+
+    def test_it_ends_when_the_control_node_runs_again(self):
+        write(os.path.join(self.dir, "runs"), "")
+        self.assertEqual(self.wait("control-spare.kiwi:443:192.168.1.40"), ["systemctl is-active --quiet kn-control.service"])
 
 
 class TestCutOff(Two):

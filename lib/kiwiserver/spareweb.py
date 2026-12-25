@@ -140,11 +140,13 @@ def make_app(fleet_path, clock=time.time, taker=None):
     @app.get("/api/charge")
     @app.get("/api/v1/charge")
     def api_charge(request: Request):
-        """Public: {role, number, name, acts, unsent, url, version}, for the control node, which asks each minute (charge.ask).
-        `url`: where the control node's page is."""
+        """Public: {role, number, name, acts, unsent, url, version, taking}, for the control node, which asks each minute
+        (charge.ask). `url`: where the control node's page is. `taking`: a takeover runs here; a control node that handed over
+        and waits starts again once it is false (takeover.SOON)."""
         charge = chargemod.read(fleet_dir)
         return chargemod.with_url({"role": charge["role"], "number": charge["number"], "name": charge["name"], "acts": False,
-                                   "unsent": takeover.unsent(fleet_dir), "version": VERSION}, chargemod.other(pages(fleet_dir), request.headers.get("host")))
+                                   "unsent": takeover.unsent(fleet_dir), "version": VERSION, "taking": taker.state()["taking"]},
+                                  chargemod.other(pages(fleet_dir), request.headers.get("host")))
 
     def take(request, password, anyway):
         taker.start(password, (request.client.host if request.client else "") or "?", anyway)

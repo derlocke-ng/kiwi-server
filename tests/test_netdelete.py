@@ -745,7 +745,7 @@ class TestTheNetworkBackup(StoreBase):
             netdelete.keep_backup(fleet, self.keep)
         util.write_text(copy_key, "a-key\n")
         pack = backup.pack
-        with mock.patch.object(backup, "pack", lambda n, files, when=None, key=None, without=(): pack(n, files, when, None, without)), \
+        with mock.patch.object(backup, "pack", lambda n, files, when=None, key=None, without=(), second=None: pack(n, files, when, None, without)), \
                 self.assertRaisesRegex(util.KiwiError, "not signed with this network's copy key"):
             netdelete.keep_backup(fleet, self.keep)
         self.assertTrue(netdelete.keep_backup(fleet, self.keep))

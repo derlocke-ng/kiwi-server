@@ -333,6 +333,47 @@ class TestDeleteNetwork(Base):
             self.assertEqual(wipe.outside(fleet, h, ["cloud", "photos", "chat", "paste"], snaps), ["photos"])
             self.assertEqual(wipe.outside(fleet, h, ["photos"], None), [])              # (it does not say: none)
 
+    # ---- Kiwi Server's window ----
+    def test_its_window_says_what_goes_and_waits_for_every_answer(self):
+        path = self.net()
+        self.lost = {"plum": [{"what": "disk-mnt-films", "why": "/mnt/films: x"}]}
+        self.down.add("fig")
+        q = json.loads(self.cli(path, "--porcelain")[1])
+        parts = ui.delete_place(q)["parts"]
+        groups = {p["title"]: [(r["title"], r["sub"]) for r in p["rows"]] for p in parts if p["kind"] == "group"}
+        self.assertEqual(groups["Machines"], [("fig", "fig does not answer"), ("plum", "Its disk loses its LUKS keys"), ("quince", "Its disk loses its LUKS keys")])
+        self.assertEqual(groups["Lost for good"], [("plum: Data disk", "/mnt/films: x")])
+        form = next(p for p in parts if p["kind"] == "form")
+        self.assertTrue(form["complete"])
+        self.assertEqual([(f["name"], f["required"], f.get("value")) for f in form["fields"]], [("leave:fig", True, None), ("backup", True, None), ("typed", True, None)])
+        self.assertEqual(q["shown"], netdelete.write_shown(netdelete.read_shown(q["shown"])))
+        self.assertIsNone(q["began"])
+
+    def test_it_hears_each_machine_and_goes_on_after_a_cut(self):
+        path, said = self.net(), []
+        self.stuck = "plum"
+        with mock.patch.object(util, "tell", lambda name, kind="note": said.append(name)):
+            self.assertEqual(self.cli(path, "--no-backup", "--name", "orchard")[0], 1)
+        self.assertEqual([x for x in said if x and x.startswith("erase-")], ["erase-begins:fig", "erase-done:fig", "erase-begins:plum"])
+        q = json.loads(self.cli(path, "--porcelain")[1])        # (the app was closed; this is what it asks when it is opened again)
+        self.assertIn("Deletion not finished", [p.get("title") for p in ui.delete_place(q)["parts"]])
+        states = {r["title"]: r["sub"] for r in ui.delete_progress(q, {"plum": "begins"}, ended="stopped", said="x")["parts"][1]["rows"]}
+        self.assertEqual(states, {"plum": "Not erased", "quince": "Not erased"})
+        self.stuck = None
+        self.assertEqual(self.cli(path, "--no-backup", "--name", "orchard")[0], 0)
+        q = json.loads(self.cli(path, "--porcelain")[1])
+        self.assertEqual([p.get("text") for p in ui.delete_place(q)["parts"]], ["This network is deleted. Its folder is still on this controller."])
+
+    def test_after_a_cut_the_rest_can_be_kept(self):
+        path = self.net()
+        self.assertIn("no deletion of this network is under way", self.cli(path, "--keep-rest")[1])
+        self.stuck = "plum"
+        self.cli(path, "--no-backup", "--name", "orchard")
+        rc, out = self.cli(path, "--keep-rest")
+        self.assertEqual((rc, self.gone), (0, ["fig"]), out)
+        self.assertIn("the rest of the network stays: plum, quince", out)
+        self.assertNotIn("delete", cli.fleet_state(cli.config.Fleet.load(path)))
+
     # ---- what is said before, and what is given up ----
     def test_the_disks_and_the_desktops_are_named(self):
         path = self.net()

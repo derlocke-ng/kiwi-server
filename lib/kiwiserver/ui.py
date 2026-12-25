@@ -2667,9 +2667,9 @@ def remove_place(q):
 
 
 DELETE_INFO = "Permanent: every machine loses its LUKS keys, the control node last. No LUKS password opens their disks again."
-DELETE_ASKING = "Kiwi asks every machine for its disks, and the backup servers for their copies. This takes a few minutes."
+DELETE_ASKING = "Asking every machine for its disks and backups. This takes a few minutes."
 DELETE_OWN = "The backups on this network's own machines go with it."
-DELETE_OUTSIDE = "Its backups outside the network open only with its secrets: keep a network backup."
+DELETE_OUTSIDE = "Backups outside the network need its secrets: keep a network backup."
 DELETE_STATES = {"waits": "Waiting", "begins": "Being erased…", "done": "Erased", "left": "Not erased", "stays": "Left as it is, with its data"}
 
 
@@ -2740,14 +2740,14 @@ def delete_progress(q, states, leave=(), ended="", kept="", said=""):
     parts = [group("Machines", [row(n, DELETE_STATES[s], dot={"done": "ok", "left": "bad", "begins": "warn"}.get(s, "dim")) for n, s in now.items()])]
     place = {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
     if not ended:
-        parts.append({"kind": "note", "text": "It can be closed: what is erased stays erased, and Delete network goes on from there.", "links": []})
+        parts.append({"kind": "note", "text": "This window can be closed. Delete network goes on where it stopped.", "links": []})
         return place
     if ended == "stopped":
         parts.insert(0, {"kind": "note", "text": "Stopped: %s" % said, "links": []})
-        parts.append({"kind": "note", "text": "The machines that are left are a network that works. Delete network goes on from here.", "links": []})
+        parts.append({"kind": "note", "text": "The machines that are left still work. Delete network goes on from here.", "links": []})
         return place
     parts.insert(0, {"kind": "note", "text": "%s is deleted." % q["name"], "links": []})
-    parts.append(group("Left", ([row("Network backup", kept)] if kept else []) + [row("Folder on this controller", q["folder"])] + _stays_rows(q, leave) +
+    parts.append(group("Left", ([row("Network backup", kept)] if kept else []) + [row("Network folder", q["folder"])] + _stays_rows(q, leave) +
                        [row(n, "Rented: cancel it at its hosting provider") for n in q["rented"]]))
     return place
 

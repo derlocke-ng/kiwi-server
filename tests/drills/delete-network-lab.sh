@@ -90,10 +90,11 @@ case \$what in store) cat > "\$f" ;; lookup) [ -f "\$f" ] && cat "\$f" ;; clear)
 SH
     code; k --version; check $? "kiwi-server runs on the controller"; }
 
-lab_net() {
+lab_net() {     # (the rented server gets its address at boot from its hoster, as they do: its boot system has no other way to one)
     vh "cd $D && cat > net.xml && $V net-define net.xml >/dev/null && $V net-start $N >/dev/null" <<XML || { say "FAIL the network"; exit 1; }
 <network><name>$N</name><forward mode='nat'/><bridge name='virbr-delnet' stp='on' delay='0'/>
-<ip address='10.84.0.1' netmask='255.255.255.0'/><ip address='203.0.113.1' netmask='255.255.255.0'/></network>
+<ip address='10.84.0.1' netmask='255.255.255.0'/><ip address='203.0.113.1' netmask='255.255.255.0'>
+<dhcp><range start='203.0.113.10' end='203.0.113.10'/><host mac='${MAC[sorbet]}' ip='${IP[sorbet]}'/></dhcp></ip></network>
 XML
 }
 
@@ -235,9 +236,8 @@ freeze() {
 fresh() {       # the network as it was when it was set up, everything on
     off $ALL; vh "set -e; cd $D; for n in $ALL; do cp --sparse=always kept/\$n.img \$n.img; done; rm -rf ctl/net; tar xf $R.net.tar -C ctl; find $R -mindepth 1 -delete; tar xf $R.ram.tar -C $R" || { say "FAIL the kept state"; exit 1; }
     start $ALL; power_back plum sorbet pear; ours; }
-power_back() {  # NAME...: they were started: the LUKS passwords of plum and sorbet are typed (plum's Tang server waits for sorbet's, and
-                # sorbet's boot system gets no address here: this network has no DHCP server), pear opens by itself
-    local n; for n in "$@"; do [ $n = pear ] || { wait_for 120 asks_for_it $n; sleep 3; runs $n 2>/dev/null || type_at $n $R/keys/$n.password; }; done
+power_back() {  # NAME...: they were started: the first one's LUKS password is typed (the Tang servers wait for each other), the rest open by themselves
+    local n first=$1; wait_for 120 asks_for_it $first; sleep 3; runs $first || type_at $first $R/keys/$first.password
     for n in "$@"; do wait_for 400 runs $n || { say "FAIL $n does not start"; exit 1; }; done
     wait_for 240 k control pull $F || say "    (the control node does not sync yet)"; }
 

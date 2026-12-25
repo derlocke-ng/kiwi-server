@@ -7827,7 +7827,7 @@ def state_told(fleet, quiet=False):
     from . import controlsync
     try:
         with controlsync.one_sync(_state_dir(fleet)):
-            told = controlsync.trade_state(_state_dir(fleet), controlsync.api_for(_state_dir(fleet), timeout=15))
+            told = controlsync.trade_state(_state_dir(fleet), controlsync.api_for(_state_dir(fleet), timeout=15)[0])
     except KiwiError:
         told = False
     if not told and not quiet:

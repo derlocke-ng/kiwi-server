@@ -11298,6 +11298,25 @@ class TestRemote(Base):
             self.assertIn("PreferredAuthentications=none", asked[0])        # (nothing is logged into)
             self.assertFalse(remote.shows_key_from("10.85.0.20", 2222, kh, runner(b"Host key verification failed.\n")))
             self.assertFalse(remote.shows_key_from("10.85.0.20", 2222, kh, runner(b"ssh: connect to host 10.85.0.20 port 2222: Connection refused\n")))
+        # a CoreOS machine's boot system on 22, its key on record as [address]:22: ssh is told that name (the outside review,
+        # 5.2: it looked for the bare address and never found it)
+        write(kh, "[10.85.0.21]:22 ssh-ed25519 AAAAkey2\n")
+        with mock.patch.dict(os.environ, {"KIWI_SSH_JUMP": "lab-host"}):
+            del asked[:]
+            self.assertTrue(remote.shows_key_from("10.85.0.21", 22, kh, runner(b"kiwi-probe@10.85.0.21: Permission denied (publickey).\n"),
+                                                  names=["[10.85.0.21]:22", "10.85.0.21"]))
+            self.assertIn("HostKeyAlias=[10.85.0.21]:22", asked[0])
+
+    def test_another_machines_boot_key_at_its_address_does_not_count(self):
+        """The outside review of 25 Dec 2026 (5.2): any key of known_hosts.initramfs counted, so a machine at quince's address
+        that showed papaya's boot key made quince "waiting for unlock"."""
+        kh = os.path.join(self.tmp, "known_hosts.initramfs")
+        write(kh, "[192.168.2.30]:2222 ssh-ed25519 AAAApapaya\n[192.168.2.31]:2222 ssh-ed25519 AAAAquince\n")
+
+        def runner(argv, **kw):
+            return subprocess.CompletedProcess(argv, 0, b"192.168.2.31 ssh-ed25519 AAAApapaya\n", b"")
+        self.assertTrue(remote.shows_key_from("192.168.2.31", 2222, kh, runner))                       # (any key, as before)
+        self.assertFalse(remote.shows_key_from("192.168.2.31", 2222, kh, runner, names=["[192.168.2.31]:2222"]))
 
     class R:
         def __init__(self, rc=0, out=b"", err=b""):

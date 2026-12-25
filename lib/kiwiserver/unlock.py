@@ -1807,6 +1807,15 @@ def _alias(host, address, port):
     return []
 
 
+def boot_names(host, address, port):
+    """The names this machine's boot key is on record under in known_hosts.initramfs, as _initramfs_ssh and _alias write and
+    read them: [ADDRESS]:PORT for the address asked and each of its own, and the bare ones on port 22."""
+    out = []
+    for n in [address] + [a for a in remote.addresses(host) if a != address]:
+        out += ["[%s]:%s" % (n, port)] + ([n] if str(port) == "22" else [])
+    return out
+
+
 def waiting_place(host, runner=subprocess.run, tunnels=True):
     """(address, port, master) where this machine's initramfs waits for its key, or None; master None on its LAN. It is
     known by the key it shows, without logging in: a port that merely answers could be the system. Through a tunnel the
@@ -1814,7 +1823,7 @@ def waiting_place(host, runner=subprocess.run, tunnels=True):
     if not host.cfg["unlock"].get("ssh"):
         return None
     for a, port, via in ways_in(host, tunnels=tunnels):
-        if via is None and remote._answers(a, port) and remote.shows_key_from(a, port, _known_hosts(host), runner):
+        if via is None and remote._answers(a, port) and remote.shows_key_from(a, port, _known_hosts(host), runner, boot_names(host, a, port)):
             return a, port, None
         if via is not None and remote._answers(a, port) and _proves_boot_key(host, a, port, runner):
             return a, port, via
@@ -1843,7 +1852,7 @@ def boot_key_unknown(host, runner=subprocess.run):
         return None
     port = ssh_port(host)
     for a in remote.addresses(host):
-        if remote._answers(a, port) and not remote.shows_key_from(a, port, _known_hosts(host), runner) \
+        if remote._answers(a, port) and not remote.shows_key_from(a, port, _known_hosts(host), runner, boot_names(host, a, port)) \
                 and remote.speaks_ssh(a, port):
             return a
     return None
@@ -1931,7 +1940,7 @@ def _waits_at(host, address, port, via, used=False):
     if via:
         return remote.speaks_ssh(address, port)
     return remote._answers(address, port) and (
-        used and debian_like(host) or remote.shows_key_from(address, port, _known_hosts(host)))
+        used and debian_like(host) or remote.shows_key_from(address, port, _known_hosts(host), names=boot_names(host, address, port)))
 
 
 def _over(host, used, deadline, clock=time.monotonic, sleep=time.sleep, again=False):

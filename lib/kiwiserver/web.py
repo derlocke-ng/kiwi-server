@@ -9105,7 +9105,10 @@ def make_app(control: Control):
         """{safe, why}: asked by a controller right before it sends this machine's LUKS password to its boot name, through a
         master. safe true: the masters say that its tunnel comes from its own place, or from the address allowed once. Else
         `why`, a sentence without an address, and nothing may be sent there. ?master=NAME: the master the controller's VPN goes
-        through, asked alone; without it all have to answer. It asks them live, up to a minute."""
+        through, asked alone; without it all have to answer. It asks them live, up to a minute. Logged in or a controller's
+        token only: it says which machines there are, and each call asks the masters (the outside review of 25 Dec 2026, 6.1)."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
         master = request.query_params.get("master") or ""
         if not HOST.fullmatch(name or "") or (master and not HOST.fullmatch(master)):
             return JSONResponse({"error": "not a machine's name"}, status_code=400)

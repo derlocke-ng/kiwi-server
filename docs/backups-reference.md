@@ -646,7 +646,8 @@ What to know:
   within about a minute. When that does not happen, the copy ends once nothing has moved for two minutes.
   And no pause is longer than two minutes plus one minute for every 120 MB of the folder. The app
   goes on, the replica stays the one from before, and the next copy tries again. A warm standby that
-  is only slow is waited for.
+  is only slow is waited for, unless its rsync does not get to run at all for two minutes: then it
+  gives that copy up itself.
 - Folders and named volumes are followed.
 - Both machines must be of one kind (two nodes) with the same stack folder.
 - The warm standby's SSH key can do two things on the machine that runs the app: read the

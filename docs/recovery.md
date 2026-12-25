@@ -7,7 +7,7 @@ Something is lost: an app's data, a machine, a phone, a whole site. For each cas
 Open **Recovery plan** on the control page. It tells you whether you could bring everything back today, and what is missing. You need three things:
 
 - your **recovery key**, on paper or in a password manager that runs on none of your machines
-- a **network backup** away from your machines ([Backups](backups.md#the-file-you-keep-yourself))
+- a **network backup** away from your machines ([Backups](backups.md#the-file-you-keep-yourself)); a backup server's offsite copy holds the newest ones
 - **backups** of every machine with data, best with a copy at another place
 
 ## An app's data is wrong or was deleted
@@ -72,6 +72,7 @@ The machines keep running and keep backing up. Only changes have to wait.
    on its page.
 2. Enter the address of one of your other machines, for example the rented server's, your recovery key, and the network password. The
    machine then fetches the newest network backup automatically. Without the password, choose **From a file…** and use the network backup you kept.
+   With every machine gone, choose **From offsite copy…**: the backup server's Offsite URL, its login there, and your recovery key.
 3. Check on Overview whether all your machines are there. Untick the controllers you removed since that network backup, then press **Publish network**.
 4. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
 
@@ -82,7 +83,7 @@ your last rotation: open **Rotate keys** and rotate the service secrets.
 
 Go in this order:
 
-1. The network, from the network backup you kept elsewhere: the case above.
+1. The network, from the network backup you kept elsewhere or from the offsite copy: the case above.
 2. The addresses, if the new connection has others: change them in each machine's settings before you install it.
 3. The master, if it was lost too.
 4. The backup servers of that site, and its machines that unlock others.

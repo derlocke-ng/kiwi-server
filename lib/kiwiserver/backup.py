@@ -18,6 +18,13 @@ but tar and age is needed to open one by hand:
 A fleet without a store keeps the older kind: a gzipped tar encrypted by
 openssl (AES-256-CBC, PBKDF2 key from a passphrase):
   openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 -in X | tar xz
+
+A backup server with an offsite copy gets the newest network backups for its offsite host too (backlog 473): each
+one whole, encrypted once more with age for the same keys and named by its time only, for its list and its file names
+say which network it is, its controllers and its version. Its backup-offsite.sh puts them there beside the copy of
+the store, outside that copy's encryption (its key is in them): the offsite host and the recovery key alone bring the
+network back (offsite.py, kiwi-server restore --offsite):
+  age -d -i KEYFILE 20261225T030000Z.age > X
 """
 import datetime
 import io
@@ -41,6 +48,9 @@ from . import VERSION, remote, store as storemod, util
 from .util import KiwiError
 
 REMOTE_DIR = "/var/lib/kiwi-server/backups"
+OFFSITE_DIR = REMOTE_DIR + "/offsite"       # on a backup server with an offsite copy: what goes to its offsite host
+OFFSITE_KEEP = 3                            # the newest network backups kept there, and at the offsite host
+OFFSITE_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z\.age")
 SUFFIX = ".tar"             # a fleet with a store: opened by its recovery key
 OLD_SUFFIX = ".tar.enc"     # a fleet without one: opened by a passphrase
 ENC_ARGS = ["-aes-256-cbc", "-md", "sha256", "-pbkdf2", "-iter", "600000"]
@@ -701,6 +711,58 @@ def fetch_remote(target, name=None, runner=subprocess.run):
     if not is_name(name):
         raise KiwiError("not a network backup name: %r" % name)
     return name, _ssh(target, "cat %s/%s" % (REMOTE_DIR, shlex.quote(name)), None, runner)
+
+
+# ---- the network backups for an offsite copy --------------------------------------
+
+def offsite_name(when=None):
+    """A network backup's name at the offsite host: the time it was made, nothing else."""
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(when)) + ".age"
+
+
+def offsite_hosts(fleet, set_up=None):
+    """The machines whose backup server keeps an offsite copy (backup-server.offsite_url), of those that are set up."""
+    return [h for h in fleet.hosts.values() if "backup-server" in (h.modules or []) and not h.standby_of
+            and str((h.module_settings.get("backup-server") or {}).get("offsite_url") or "")
+            and (set_up is None or h.name in set_up)]
+
+
+def for_offsite(fleet, data):
+    """A network backup (create_copy) as its offsite host gets it: whole, encrypted once more for the secret store's keys.
+    Needs the public keys only."""
+    st = storemod.Store.for_fleet(fleet.path)
+    return storemod.encrypt_bytes(st.recipients, data, " the network backup for the offsite copy")
+
+
+def store_offsite(data, target, name, keep=OFFSITE_KEEP, runner=subprocess.run):
+    """Into OFFSITE_DIR on a backup server (root, 0700); the newest `keep` stay. Returns what it keeps."""
+    if not OFFSITE_NAME.fullmatch(name):
+        raise KiwiError("not a name of a network backup for an offsite copy: %r" % name)
+    d = OFFSITE_DIR
+    script = ("set -e; d=%s; install -d -m 0700 %s \"$d\"; cat > \"$d\"/%s.tmp; chmod 0600 \"$d\"/%s.tmp; mv -f \"$d\"/%s.tmp \"$d\"/%s; "
+              "ls -1 \"$d\" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | sort -r | tail -n +%d | sed \"s|^|$d/|\" | xargs -r rm -f; "
+              "ls -1 \"$d\"" % (d, REMOTE_DIR, name, name, name, name, int(keep) + 1))
+    return _ssh(target, script, data, runner).decode(errors="replace").split()
+
+
+def from_offsite(data, identity):
+    """The network backup inside one from an offsite host, opened with the recovery key (or a controller's key). What it
+    holds is checked as any network backup is (read_copy, its signature in open_copy)."""
+    tmp = tempfile.mkdtemp(prefix="kiwi-offsite-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
+    try:
+        staged = os.path.join(tmp, "one.age")
+        util.write_bytes(staged, data, 0o600)
+        try:
+            inner = storemod.decrypt_file(identity, staged)
+        except storemod.AgeTooOld:
+            raise
+        except KiwiError:
+            raise util.NamedError("copy-key-wrong", "that key does not open the network backup at the offsite host")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if kind(inner) != "store":
+        raise util.NamedError("copy", "what the offsite host holds is no network backup")
+    return inner
 
 
 # ---- old snapshots of the machines' data (the backup and backup-server modules) ----------

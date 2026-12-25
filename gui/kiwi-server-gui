@@ -6117,14 +6117,22 @@ class CopyDialog(Adw.Dialog):
             + (" Your recovery key opens it." if self.keyed else "")),
             wrap=True, xalign=0))
         g = Adw.PreferencesGroup()
-        self.source = self.machine = self.page_pw = None
+        self.source = self.machine = self.page_pw = self.url = self.user = self.offsite_pw = None
+        self.host_key = None                # an SFTP server's host key fingerprint, once a person saw it (restore --offsite)
         if restore:         # (the control page's choice, and its fields)
-            self.source = Adw.ComboRow(title="Restore from", model=Gtk.StringList.new(["One of its machines", "A file"]))
+            self.source = Adw.ComboRow(title="Restore from", model=Gtk.StringList.new(["One of its machines", "A file", "Offsite copy"]))
             self.source.connect("notify::selected", lambda *_: self.pick())
             g.add(self.source)
             self.machine = Adw.EntryRow(title="Address (IP[:port])")
             self.machine.connect("changed", lambda *_: self.check())
             g.add(self.machine)
+            # a backup server's offsite copy holds the newest network backups: its login and the recovery key bring it back
+            self.url = Adw.EntryRow(title="Offsite URL")
+            self.user = Adw.EntryRow(title="Offsite user name")
+            self.offsite_pw = Adw.PasswordEntryRow(title="Offsite password")
+            for w in (self.url, self.user, self.offsite_pw):
+                w.connect("changed", lambda *_: self.forget_key())
+                g.add(w)
         self.where = Adw.ActionRow(title="Network backup" if restore else "Folder", subtitle="Choose…", activatable=True)
         self.where.add_suffix(Gtk.Image(icon_name="folder-open-symbolic"))
         self.where.connect("activated", lambda *_: self.choose())
@@ -6157,15 +6165,29 @@ class CopyDialog(Adw.Dialog):
             self.pick()
 
     def fetches(self):
-        """Is it fetched from a machine (else: a file)?"""
+        """Is it fetched from a machine (else: a file, or the offsite copy)?"""
         return self.source is not None and self.source.get_selected() == 0
 
+    def offsite(self):
+        """Is it fetched from a backup server's offsite host?"""
+        return self.source is not None and self.source.get_selected() == 2
+
+    def forget_key(self):
+        """Another address: its host key is asked again before a password goes there."""
+        if self.host_key:
+            self.host_key = None
+            self.go.set_label("Restore")
+            self.note.set_visible(False)
+        self.check()
+
     def pick(self):
-        there = self.fetches()
+        there, away = self.fetches(), self.offsite()
         self.machine.set_visible(there)
         self.page_pw.set_visible(there)
-        self.where.set_visible(not there)
-        self.pw1.set_title("Recovery key" if there else "Key or passphrase")
+        for w in (self.url, self.user, self.offsite_pw):
+            w.set_visible(away)
+        self.where.set_visible(not there and not away)
+        self.pw1.set_title("Recovery key" if there or away else "Key or passphrase")
         self.check()
 
     def choose(self):
@@ -6192,6 +6214,9 @@ class CopyDialog(Adw.Dialog):
         if self.fetches():
             self.go.set_sensitive(bool(self.machine.get_text().strip() and a.strip() and self.page_pw.get_text()))
             return
+        if self.offsite():
+            self.go.set_sensitive(bool(self.url.get_text().strip() and self.user.get_text().strip() and a.strip() and self.offsite_pw.get_text()))
+            return
         same = self.pw2 is None or a == self.pw2.get_text()
         self.go.set_sensitive(bool(self.file) and len(a) >= (1 if self.restore else 8) and same)
 
@@ -6207,11 +6232,15 @@ class CopyDialog(Adw.Dialog):
             while os.path.exists(into) and os.listdir(into):
                 into, n = os.path.expanduser("~/kiwi-%d" % n), n + 1
             args = (["restore", "--fetch", self.machine.get_text().strip(), "--into", into] if self.fetches()
+                    else ["restore", "--offsite", self.url.get_text().strip(), "--offsite-user", self.user.get_text().strip(), "--into", into]
+                    + (["--offsite-host-key", self.host_key] if self.host_key else []) if self.offsite()
                     else ["restore", self.file, "--into", into] + (["--unsigned"] if getattr(self, "unsigned", False) else []))
         else:
             into, args = self.file, ["backup", win.doc.path, "--local", self.file]
 
-        typed = "%s\n%s\n" % (pw, self.page_pw.get_text()) if self.fetches() else None      # (on its stdin, kept nowhere)
+        # (on its stdin, kept nowhere)
+        typed = ("%s\n%s\n" % (pw, self.page_pw.get_text()) if self.fetches() else "%s\n%s\n" % (pw, self.offsite_pw.get_text())
+                 if self.offsite() else None)
 
         def work():
             if self.keyed or typed is not None:
@@ -6224,6 +6253,16 @@ class CopyDialog(Adw.Dialog):
 
     def done(self, rc, out, into):
         lines = [ln.replace(":: ", "").replace("error: ", "") for ln in out.strip().splitlines() if ln.strip()]
+        if rc != 0 and self.restore and self.offsite() and not self.host_key and told(out, out, "offsite-host-key", "--offsite-host-key"):
+            # an SFTP server: its host key first, then the password goes there (to that one only)
+            keys = re.findall(r"SHA256:[A-Za-z0-9+/=]+(?: \(\w+\))?", out)
+            self.host_key = keys[0].split()[0] if keys else None
+            self.note.set_label("The SFTP server's host key: %s. Is it the one its provider shows?" % (keys[0] if keys else "unknown"))
+            self.note.set_css_classes([])
+            self.note.set_visible(True)
+            self.go.set_label("Trust and restore" if keys else "Restore")
+            self.go.set_sensitive(bool(keys))
+            return False
         if rc != 0:
             unsigned = self.restore and told(out, out, "unsigned-copy", "has no signature") and not getattr(self, "unsigned", False)
             self.note.set_label("This network backup has no signature, so nobody can tell whether it was changed. Network backups carry one "

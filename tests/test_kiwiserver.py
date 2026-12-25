@@ -25600,12 +25600,12 @@ class TestFirstRunPage(StoreBase):
             with e:
                 return e.code, e.headers.get("location") or e.read().decode(), (e.headers.get("set-cookie") or "").split(";")[0]
 
-    def another_machine(self):
+    def another_machine(self, name="node2"):
         """A second machine with nothing on it, and its page: (its Control, its folder, its address)."""
         from kiwiserver import web
-        folder = os.path.join(self.tmp, "node2")
+        folder = os.path.join(self.tmp, name)
         os.makedirs(folder)
-        c = controlmod.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram2"),
+        c = controlmod.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram2" if name == "node2" else "ram-" + name),
                                kiwi_cmd=[sys.executable, "-c", "print('ran')"])
         _server, port = serve_app(self, web.make_app(c), log_level="error")
         return c, folder, "http://127.0.0.1:%d" % port
@@ -25760,6 +25760,48 @@ class TestFirstRunPage(StoreBase):
         body = self.ask("/", cookie=cookie)[1]
         for name in machines:
             self.assertIn(name, body)
+
+    def test_a_network_back_from_the_offsite_copy_alone(self):
+        """Backlog 473 (the owner, 25 Dec 2026): every machine is gone. A backup server's offsite host holds the newest network
+        backup; its login and the recovery key bring the network back, and one alone opens nothing."""
+        from kiwiserver import backup as backupmod, offsite
+        from test_offsite_network import URL, Dav, Sftp
+        _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
+        machines = sorted(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
+        _s, _h, data = self.fetch("/backups/network.tar", cookie)
+        dav = Dav({"20261225T030000Z.age": backupmod.for_offsite(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")), data)})
+        self.c.lock_store()
+        c2, folder, self.url = self.another_machine()
+        new = "a new network password"
+        form = {"url": URL, "user": "me", "offsite_password": "pw", "recovery": recovery, "code": c2.setup_code(), "password": new, "again": new}
+        self.assertIn('action="/setup/offsite"', self.ask("/setup")[1])
+        with mock.patch.object(offsite, "_open", dav):
+            for wrong, says in ((dict(form, offsite_password="not it"), "does not take that user name and password"),
+                                (dict(form, again="another"), "The two passwords differ"),
+                                (dict(form, code="0000-0000"), "not the setup code"),
+                                (dict(form, recovery="AGE-SECRET-KEY-1" + "Q" * 58), "does not open")):
+                status, body, got = self.ask("/setup/offsite", wrong)
+                self.assertEqual((status, got), (200, ""))
+                self.assertIn(says, body)
+                self.assertIn('value="%s"' % URL, body)                 # (what was typed, but for the secrets, stays)
+                self.assertNotIn(recovery, body)
+                self.assertTrue(c2.fresh())
+            status, where, cookie = self.ask("/setup/offsite", form)
+        self.assertEqual((status, where), (303, "/"))
+        self.assertTrue(cookie.startswith("kiwi_session="))
+        self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
+        # an SFTP server: its host key is shown first, and only with the one confirmed does anything go there
+        c3, _folder, self.url = self.another_machine("node3")
+        sftp = dict(form, url="sftp://sftp.example.org:23/kiwi", code=c3.setup_code())
+        with mock.patch.object(offsite, "host_keys", lambda url, runner=None: [(Sftp.KEY, "SHA256:right (ED25519)")]), \
+                mock.patch.object(offsite, "network_backup", lambda *a, **k: self.fail("a password went to an unconfirmed server")):
+            status, body, _got = self.ask("/setup/offsite", sftp)
+            self.assertIn("SHA256:right (ED25519)", body)
+            self.assertIn('name="fingerprint" value="SHA256:right"', body)
+            status, body, _got = self.ask("/setup/offsite", dict(sftp, fingerprint="SHA256:wrong"))
+            self.assertIn("not the one confirmed", body)
+        self.assertTrue(c3.fresh())
 
     def test_a_new_machine_fetches_the_network_backup_itself(self):
         """Backlog 73 (the owner's word, 16 Dec 2026): the first machine is lost, and its backup lies on a machine nobody can

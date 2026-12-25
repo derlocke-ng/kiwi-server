@@ -1675,13 +1675,43 @@ def backup_rows(m, listed=False, places=()):
     return rows
 
 
+def size_of(part, whole):
+    """Two sizes in bytes in the unit of the larger: "34.0 of 61.2 GiB"."""
+    units, n, k = ("KiB", "MiB", "GiB", "TiB"), 0, 1024
+    while n < 3 and whole >= k * 1024:
+        k, n = k * 1024, n + 1
+    return ("%.0f of %.0f %s" if n == 0 else "%.1f of %.1f %s") % (part / k, whole / k, units[n])
+
+
+OFFSITE_HOLDS = "All backups and the newest network backups. Login plus recovery key open them; one alone opens nothing."
+
+
 def offsite_row(m, title="Offsite copy"):
     """A backup server's copy of all its repositories at another place, and the way to its settings (the owner, 19 Dec
-    2026: "where can I set the remote URL?")."""
+    2026: "where can I set the remote URL?"). Its line: how the last run ended, apart from how full the offsite host is
+    (backlog 472): "Copied 34.0 of 61.2 GiB · rest next night", "Up to date · Offsite host: 41.0 of 50.0 GiB used"."""
     o = m.get("offsite") or {}
-    return row(title, "Nightly at %s to %s" % (o.get("time") or "05:30", o["place"]) if o.get("place") else "None yet: it takes a WebDAV or SFTP account",
-               buttons=[button("Change…" if o.get("place") else "Set up…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])],
-               mark=("offsite", m["name"]))
+    if not o.get("place"):
+        return row(title, "None yet: it takes a WebDAV or SFTP account", mark=("offsite", m["name"]),
+                   buttons=[button("Set up…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])])
+    run = ((((m.get("facts") or {}).get("backup_store") or {}).get("offsite") or {}).get("run")) or {}
+    when = "%s–%s" % (o.get("time") or "05:30", o["until"]) if o.get("until") else "at %s" % (o.get("time") or "05:30")
+    used, size = run.get("used"), run.get("size")
+    host = ("Offsite host: %s used" % size_of(used, size) if used is not None and size else
+            "Offsite host: %s used" % size_kib(used // 1024) if used is not None else "")
+    full = bool(used and size and used >= facts.OFFSITE_FULL * size)
+    said, dot = {"done": ("Up to date", "warn" if full else "ok"),
+                 "clock": ("Copied %s · rest next night" % size_of(run.get("copied") or 0, run.get("total") or 0)
+                           if run.get("total") else "Rest next night", "warn" if full else ""),
+                 "full": ("Offsite host full: copy stopped", "bad"),
+                 "failed": ("Last copy failed", "bad")}.get(run.get("result"), ("Nightly %s to %s" % (when, o["place"]), ""))
+    sub = " · ".join(x for x in (said, host if run.get("result") in ("done", "failed") else "") if x)
+    nets = run.get("networks")
+    info = info_of(OFFSITE_HOLDS if nets != 0 else "All backups. The newest network backups go there at its next copy.",
+                   host + "." if host and run.get("result") not in ("done", "failed") else "",
+                   "Nightly %s." % when)
+    return row(title, sub, info=info, mark=("offsite", m["name"]), **({"dot": dot} if dot else {}),
+               buttons=[button("Change…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])])
 
 
 def _client(r, net):

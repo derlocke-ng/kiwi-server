@@ -194,6 +194,8 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         df -kP "$store" | awk 'NR>1{print "disk=" $6, $2, $3; print "backup_store=" $6, $4}'
         # when its offsite copy was last brought up to date (0: never), where one is set up
         [ -f "$STACK_DIR/kiwi/backup-offsite.sh" ] && kv backup_offsite "$(stat -c %Y "$STACK_DIR/${STACK_PREFIX:-km}-backup-server/offsite-last" 2>/dev/null || echo 0)"
+        # how its last run ended (done, clock, full, failed), what of the store is there, how full the offsite host is
+        [ -f "$STACK_DIR/kiwi/backup-offsite.sh" ] && kv backup_offsite_state "$(head -c 400 "$STACK_DIR/${STACK_PREFIX:-km}-backup-server/offsite-state" 2>/dev/null | head -n 1)"
         for repo in "$store"/*/; do
             [ -d "$repo/snapshots" ] || continue
             kv backup_repo "$(basename "$repo") $(du -sk "$repo" | cut -f1) $(ls "$repo/snapshots" | wc -l) $(find "$repo/data" -type f -mtime -7 -printf '%s\n' 2>/dev/null | awk '{s+=$1} END {print int(s/1024)}')"
@@ -370,6 +372,21 @@ def human(kib):
         if kib >= size:
             return ("%.1f %s" % (kib / size, unit)).replace(".0 ", " ")
     return "%d KB" % kib
+
+
+OFFSITE_ENDS = ("done", "clock", "full", "failed")
+OFFSITE_FULL = .9           # the offsite host this full: a word on the page and one notification
+
+
+def offsite_run(line):
+    """The last offsite copy's run, from its offsite-state line (backup-offsite.sh's tell): {result, at, copied, total, used,
+    size, networks}, a number or None each; None without a line it wrote."""
+    pairs = dict(x.split("=", 1) for x in str(line or "").split() if "=" in x)
+    if pairs.get("result") not in OFFSITE_ENDS:
+        return None
+    num = lambda k: int(pairs[k]) if pairs.get(k, "").isdigit() else None       # noqa: E731
+    return {"result": pairs["result"], "at": num("at"), "copied": num("copied"), "total": num("total"), "used": num("used"),
+            "size": num("size"), "networks": num("networks")}
 
 
 def lasts(days):
@@ -784,6 +801,9 @@ def parse(data, local_now=None):
         if raw.get("backup_offsite", "").isdigit():
             last = int(raw["backup_offsite"])
             out["backup_store"]["offsite"] = {"last": last, "age": remote_now - last if last and remote_now else None}
+            run = offsite_run(raw.get("backup_offsite_state", ""))
+            if run:
+                out["backup_store"]["offsite"]["run"] = run
     if onion:
         out["onion"] = onion
     if certificates:
@@ -890,6 +910,8 @@ HINTS = {
     "kernel-stuck": "Reboot it. If it does not come back, switch it off and on. Its kernel log (dmesg) names the fault.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
     "backup-store-full": "Prune removes old backups; or give the backup server more space.",
+    "offsite-full": "More space at the offsite host, or a larger Offsite space: the next night goes on.",
+    "offsite-nearly-full": "More space at the offsite host, or a larger Offsite space, before the copy stops.",
     "memory": "Fewer apps on it, or more memory.",
     "clock": "Apply the machine: its time service is set up again.",
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
@@ -932,6 +954,7 @@ SECUREBOOT_OFFERED = ("fwupd, the firmware updater, offers the certificate: its 
 # entry with `do` only is the shared places' alone
 _BACK_UP = {"label": "Back up now", "do": "backup-now:{host}"}
 _ITS_BACKUPS = {"label": "Its backups", "do": "/hosts/{host}?tab=backups"}
+_OFFSITE_SET = {"label": "Offsite copy", "do": "/hosts/{host}?tab=settings&section=mod:backup-server"}
 _CONTAINERS = {"label": "Containers", "do": "/hosts/{host}?tab=services#containers"}
 ACTIONS = {
     # an app kept down on half of its data ({target}: the app): from its backup again, or on what is there (backlog 251)
@@ -986,6 +1009,7 @@ ACTIONS = {
     "certificate": [{"label": "Apply", "run": "apply"}],
     "backups-held": [_ITS_BACKUPS, _BACKUPS], "backup-none": [_BACK_UP, _BACKUPS], "backup-old": [_BACK_UP, _BACKUPS],
     "backup-store-full": [{"label": "Prune now…", "do": "prune:{host}"}, _BACKUPS], "copy-old": [_BACK_UP],
+    "offsite-full": [_OFFSITE_SET], "offsite-nearly-full": [_OFFSITE_SET],
     "restore-test": [_BREAKS, _BACKUPS],
 }
 
@@ -1041,6 +1065,8 @@ WORDS = {
     "kernel-stuck": ("Kernel stuck", ""),
     "disk-full": ("Disk almost full", ""),
     "backup-store-full": ("Backup space low", ""),
+    "offsite-full": ("Offsite host full", ""),
+    "offsite-nearly-full": ("Offsite host almost full", ""),
     "memory": ("Memory low", ""),
     "clock": ("Clock not synchronised", "Its time service gets no answer"),
     "clock-back": ("Clock set back", ""),
@@ -1246,6 +1272,13 @@ def assess(f, quiet=(), now=None):
             problems.append((bad if days < 7 else warn)(
                 "the backups fill %s in about %s at last week's rate" % (st["mount"], lasts(days)), "backup-store-full",
                 "Full in about %s" % lasts(days)))
+    run = ((st or {}).get("offsite") or {}).get("run") or {}
+    if run.get("result") == "full":         # a person has to act: more room there, or less here
+        problems.append(bad("its offsite host is full: the offsite copy stopped, and what is new is not there", "offsite-full",
+                            "Offsite host full: copy stopped"))
+    elif run.get("used") and run.get("size") and run["used"] >= OFFSITE_FULL * run["size"]:
+        problems.append(warn("its offsite host is %d%% full: the offsite copy stops before it is full" % (100 * run["used"] // run["size"]),
+                             "offsite-nearly-full", "Offsite host %d %% full" % (100 * run["used"] // run["size"])))
     m = f.get("memory") or {}
     if m.get("total") and m["available"] / m["total"] < .05:
         problems.append(warn("only %d MiB of memory free" % (m["available"] / 1024), "memory", "%d MiB free" % (m["available"] / 1024)))

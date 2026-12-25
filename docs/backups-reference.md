@@ -129,9 +129,25 @@ any VPN:
 kiwi-server restore --from core@192.168.1.5 --into ~/kiwi
 ```
 
+Or from a backup server's offsite copy, when every machine is gone: its
+address (the backup server's Offsite URL), its user name, and the recovery key:
+
+```bash
+kiwi-server restore --offsite https://sd2dav.1und1.de/kiwi --offsite-user me@example.org --into ~/kiwi
+```
+
+It asks for the offsite host's password (or `KIWI_OFFSITE_PASSWORD`). For an
+`sftp://` address it first shows the SFTP server's host key fingerprint and
+asks whether it is the one its provider shows; `--offsite-host-key SHA256:…`
+gives it without asking. The password goes to that server only, and the
+restored network keeps that host key (`offsite_host_key`). `--offsite-ca FILE`
+takes the CA certificate of a WebDAV server with a CA of its own. Kiwi Server's
+**Restore network** has *Offsite copy*, and so has the control node's first page
+(*From offsite copy…*).
+
 The command asks for the recovery key. `--recovery-file FILE` or the
 variable `KIWI_RECOVERY_KEY` give it without a prompt. `--list` shows what
-the machine keeps, and `--name` picks one.
+the machine (or the offsite host) keeps, and `--name` picks one.
 
 - A recovery key that does not open the network backup writes nothing.
 - `--into` has to be a directory without a network in it.
@@ -255,7 +271,7 @@ hosts:
         offsite_password: ...          # kiwi-server secrets keep moves it into the store
 ```
 
-Every night (`offsite_time`, 05:30) rclone brings the offsite copy up to date:
+Every night from `offsite_time` (05:30) until `offsite_until` (07:00) rclone brings the offsite copy up to date:
 what is new goes there, what was pruned goes there too and is kept there for another
 30 days, in `.gone`. When this store has less than half of the backups of a machine that the
 offsite copy has, nothing is deleted there and the copy counts as failed until somebody
@@ -266,6 +282,45 @@ on top of each machine's own encryption: the offsite server sees files with
 names it cannot read, not which machines they are of. `offsite_bwlimit` (the
 bandwidth limit, say `5M`) keeps the home line usable meanwhile; `offsite_ca`
 takes the CA certificate of a server with a certificate of its own.
+
+**A window each night.** At `offsite_until` no new file starts, and the one under
+way is finished: nothing at the offsite host is left half-written. What is left goes
+on the next night, so a first offsite copy larger than one night is staged over
+several. The new data goes first and the backups that need it after, so a copy that
+ended by the clock holds every backup that was whole before that night. A run that
+ended by the clock is no failure: the backup server's row on **Backups** says
+*Copied 34.0 of 61.2 GiB · rest next night*. An empty `offsite_until` copies until
+it is done. With the line at 40 Mbit/s, 50 GB take about three hours; with
+`offsite_bwlimit` 2M a night of 90 minutes moves about 10 GB.
+
+**How full the offsite host is.** A WebDAV server tells its quota, and the copy
+counts it. `offsite_size` (say `50G`) is the most the copy may take there; set it
+where the offsite host tells nothing (most SFTP accounts) or where the copy may
+take only part of the account. Before each step the copy takes the smaller room of
+the two, keeps a fiftieth of it free (half a GB at least), and stops before it is
+full: no file is started that would not fit, and nothing is deleted to make room.
+An offsite host that answers "full" on the way (WebDAV's 507) stops it too. The row
+says *Offsite host: 41.0 of 50.0 GiB used*; at 90 % it turns to a warning and
+sends one notification, and a copy that stopped for it is *Offsite host full: copy
+stopped* and sends one. More space there, or a larger `offsite_size`, and the next
+night goes on.
+
+**The network backups go there too.** Each network backup (`kiwi-server backup`,
+the control node's daily one) also goes to every backup server with an offsite
+copy, whatever `backup.hosts` says, into `/var/lib/kiwi-server/backups/offsite`.
+There it is encrypted once more, whole, with `age` for the recovery key and the
+controllers' keys, and named by its time only (`20261225T030000Z.age`): its list
+of files names the network, its controllers and its version, and the offsite host
+sees none of it. The backup server needs no secret for that. Each night the newest
+three go to the folder `network` in the offsite folder first, before the store's
+copy, outside its encryption, whose key is in them. An older one there is deleted
+only once the newest one is there. So the offsite host's address, its login and the
+recovery key alone bring the network back: two separate things, and one alone opens
+nothing ([Restore a network backup](#restore-a-network-backup)). By hand:
+
+```bash
+age -d -i recovery.key 20261225T030000Z.age > fleet.tar
+```
 
 On the backup server, `kiwi/backup-offsite.sh list` shows what the offsite copy
 holds and `kiwi/backup-offsite.sh restore lime.home DIR` restores one machine's

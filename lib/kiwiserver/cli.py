@@ -9548,7 +9548,8 @@ def auto_backup(fleet):
         return
     for said in backupmod.shortfalls(fleet, data):
         util.warn("network backup: %s" % said)
-    name = backupmod.archive_name(fleet)
+    when = time.time()
+    name = backupmod.archive_name(fleet, when)
     for h in fleet.select(targets):
         try:
             backupmod.store_remote(data, backupmod.ssh_target(h), name, int(cfg.get("keep") or 10))
@@ -9557,6 +9558,36 @@ def auto_backup(fleet):
             copy_login(fleet, h, backupmod.ssh_target(h))
         except KiwiError as e:
             util.warn("network backup to %s failed: %s" % (h.name, e))
+    if stored:
+        for h, e in offsite_copies(fleet, data, when):
+            util.warn("network backup for the offsite copy of %s failed: %s" % (h.name, e))
+
+
+def offsite_copies(fleet, data, when, ssh=None):
+    """The network backup for each backup server that keeps an offsite copy and is set up, whatever backup.hosts says: its
+    backup-offsite.sh takes it to the offsite host, which then brings the network back with the recovery key alone (backlog 473).
+    `ssh`: {machine: USER@ADDR} where it is reached otherwise (backup --ssh). Returns [(machine, KiwiError)] of those it did not reach."""
+    applied = fleet_state(fleet).get("applied") or {}
+    maybe = [h for h in fleet.hosts.values() if h.name in applied and not h.standby_of
+             and ((h.role_settings_raw or {}).get("backup-server") or {}).get("offsite_url")]
+    if not maybe:
+        return []
+    roles, ms = rolesmod.discover(), modset(fleet)          # (whether it runs the app, and its settings as they render)
+    for h in maybe:
+        if h.role in roles:
+            with contextlib.suppress(KiwiError):
+                rolesmod.resolve_settings(roles[h.role], h, ms)
+    servers = backupmod.offsite_hosts(fleet, applied)
+    if not servers:
+        return []
+    wrapped, name, failed = backupmod.for_offsite(fleet, data), backupmod.offsite_name(when), []
+    for h in servers:
+        try:
+            kept = backupmod.store_offsite(wrapped, backupmod.ssh_target(h, (ssh or {}).get(h.name)), name)
+            util.say("%s: the network backup goes to its offsite copy too (%s, %d kept)" % (h.name, name, len(kept)))
+        except KiwiError as e:
+            failed.append((h, e))
+    return failed
 
 
 def copy_login(fleet, h, tgt):
@@ -9603,7 +9634,8 @@ def cmd_backup(args):
         n = len(backupmod.fleet_files(fleet))
     for said in backupmod.shortfalls(fleet, data):
         util.warn("network backup: %s" % said)
-    name = backupmod.archive_name(fleet)
+    when = time.time()
+    name = backupmod.archive_name(fleet, when)
     if args.local:
         util.say("%s (%d files, %d KB)" % (backupmod.store_local(data, args.local, name), n, len(data) >> 10))
         recoverymod.record_copy(fleet, local=args.local)
@@ -9619,6 +9651,10 @@ def cmd_backup(args):
                 raise
             failed.append(h.name)
             util.warn("%s: not stored: %s" % (h.name, e))
+    if hosts and backupmod.has_store(fleet):
+        for h, e in offsite_copies(fleet, data, when, {hosts[0].name: args.ssh} if args.ssh else None):
+            failed.append("the offsite copy of %s" % h.name)
+            util.warn("%s: not stored for its offsite copy: %s" % (h.name, e))
     if failed:
         raise KiwiError("the network backup did not reach %s" % ", ".join(failed))
 
@@ -10710,7 +10746,7 @@ def offsite_listed(h):
         place = urllib.parse.urlsplit(str(a.get("offsite_url") or "")).hostname or ""
     except ValueError:
         place = ""
-    return {"place": place, "time": str(a.get("offsite_time") or "05:30")}
+    return {"place": place, "time": str(a.get("offsite_time") or "05:30"), "until": str(a.get("offsite_until") or "")}
 
 
 def ai_listed(h):
@@ -12804,10 +12840,80 @@ def fetch_secrets(recovery_file):
     return "".join(lines[0].split()).upper(), lines[1]
 
 
+def offsite_host_key(url, said=None, runner=subprocess.run):
+    """The known_hosts line of an SFTP offsite host whose key a person confirmed: by its fingerprint (`said`, as the offsite
+    host's provider shows it), or typed yes to it here. Nothing else: the password goes only to that one."""
+    from . import offsite as offsitemod
+    keys = offsitemod.host_keys(url, runner)
+    if said:
+        line = next((ln for ln, fp in keys if fp.split()[0] == said.strip()), None)
+        if not line:
+            raise util.NamedError("offsite-host-key", "the SFTP server shows %s, not %s: nothing was sent there"
+                                  % (", ".join(fp for _ln, fp in keys), said.strip()))
+        return line
+    for _ln, fp in keys:
+        util.say("the SFTP server's host key: %s" % fp, "offsite-host-key")
+    if not sys.stdin.isatty():
+        raise util.NamedError("offsite-host-key", "confirm the SFTP server's host key first: --offsite-host-key %s" % keys[0][1].split()[0])
+    if input("is it the one your offsite host's provider shows? (yes/no) ").strip().lower() != "yes":
+        raise KiwiError("not confirmed: nothing was sent there")
+    return keys[0][0]
+
+
+def offsite_secrets(recovery_file):
+    """(recovery key, the offsite host's password) for `restore --offsite`: KIWI_OFFSITE_PASSWORD, typed, or a line each on stdin."""
+    pw = os.environ.get("KIWI_OFFSITE_PASSWORD")
+    if sys.stdin.isatty():
+        import getpass
+        return backupmod.recovery_key(recovery_file, None), pw or getpass.getpass("the offsite host's password: ")
+    lines = sys.stdin.read().splitlines() + ["", ""]
+    if recovery_file or os.environ.get("KIWI_RECOVERY_KEY"):
+        lines.insert(0, backupmod.recovery_key(recovery_file, None))
+    if pw:
+        lines.insert(1, pw)
+    if not lines[0].strip() or not lines[1]:
+        raise KiwiError("restore --offsite needs the recovery key and the offsite host's password: typed, or a line each on stdin")
+    return "".join(lines[0].split()).upper(), lines[1]
+
+
+def keep_offsite_host_key(fleet_path, url, line):
+    """The SFTP host key confirmed at a restore, into the restored network: its backup server takes that one and no other."""
+    from . import offsite as offsitemod
+    try:
+        text, names = offsitemod.keep_host_key(util.read_text(fleet_path), url, line)
+    except OSError:
+        return
+    if text is None:
+        util.warn("the SFTP host key could not be written into %s: set Offsite host key yourself: %s" % (fleet_path, line))
+    elif names:
+        util.write_text(fleet_path, text, 0o600)
+        util.say("%s keeps the confirmed SFTP host key of its offsite host" % ", ".join(names))
+
+
 def cmd_restore(args):
-    if not args.archive and not args.ssh and not args.fetch:
-        raise KiwiError("give a network backup file, or --fetch ADDRESS of a machine of the network (--ssh user@node where this controller "
-                        "has its SSH key)")
+    if not args.archive and not args.ssh and not args.fetch and not args.offsite:
+        raise KiwiError("give a network backup file, --fetch ADDRESS of a machine of the network (--ssh user@node where this controller "
+                        "has its SSH key), or --offsite URL of a backup server's offsite host")
+    line = None
+    if args.offsite:
+        from . import offsite as offsitemod
+        if not args.offsite_user:
+            raise KiwiError("--offsite needs --offsite-user: the account's user name at the offsite host")
+        if offsitemod.where(args.offsite)[0] == "sftp":
+            line = offsite_host_key(args.offsite, args.offsite_host_key)
+        args.identity, pw = offsite_secrets(args.recovery_file)
+        if args.list:
+            for n in offsitemod.names(args.offsite, args.offsite_user, pw, args.offsite_ca, line):
+                print(n)
+            return
+        name, data = offsitemod.network_backup(args.offsite, args.offsite_user, pw, args.identity, args.name, args.offsite_ca, line)
+        util.say("fetched the network backup of %s from the offsite host" % name[:-4])
+        name = "the network backup of %s at the offsite host" % name[:-4]
+        into = os.path.abspath(args.into or ".")
+        restore_copy(args, name, data, into)
+        if line:
+            keep_offsite_host_key(os.path.join(into, "fleet.yaml"), args.offsite, line)
+        return
     if args.fetch:
         from . import copylogin
         args.identity, pw = fetch_secrets(args.recovery_file)
@@ -14160,8 +14266,13 @@ def build_parser():
                    help="fetch the network backup from this node (its LAN address works before any VPN); --from is its old name")
     s.add_argument("--fetch", metavar="ADDRESS",
                    help="fetch the newest network backup from this machine, with the recovery key and the network password (203.0.113.40 or 203.0.113.40:2222)")
+    s.add_argument("--offsite", metavar="URL",
+                   help="fetch the newest network backup from a backup server's offsite host (its Offsite URL), with its login and the recovery key")
+    s.add_argument("--offsite-user", metavar="USER", help="with --offsite: the account's user name there (its password: typed, KIWI_OFFSITE_PASSWORD, or stdin)")
+    s.add_argument("--offsite-ca", metavar="FILE", help="with --offsite: the CA certificate of a WebDAV server that has a CA of its own")
+    s.add_argument("--offsite-host-key", metavar="SHA256:…", help="with an sftp:// --offsite: the SFTP server's host key fingerprint, as its provider shows it")
     s.add_argument("--name", help="which network backup; default the newest")
-    s.add_argument("--list", action="store_true", help="only list the network backups the node keeps")
+    s.add_argument("--list", action="store_true", help="only list the network backups the node (or the offsite host) keeps")
     s.add_argument("--into", metavar="DIR", help="where the fleet file's folder is made again (default .)")
     s.add_argument("--recovery-file", metavar="FILE",
                    help="the recovery key of a network with a secret store (or KIWI_RECOVERY_KEY, or typed)")

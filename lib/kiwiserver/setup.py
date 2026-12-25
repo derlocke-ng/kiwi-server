@@ -863,7 +863,7 @@ def questions(found=None):
                          "help": "auto: the install finds the machine's one disk. A device like /dev/nvme0n1 when it has "
                                  "several. Everything on it is erased."}]},
             # When the machines unlock their disks without a person (docs/design/unlock.md): the network's default
-            {"id": "at_boot", "label": "At boot", "type": "choice", "default": "automatic",
+            {"id": "at_boot", "label": "At boot", "type": "choice", "default": "automatic", "advanced": True,
              "options": [{"value": v, "label": label, "sub": line} for v, label, line in unlock_words.AT_BOOT],
              "help": "First machine here: you unlock it in Kiwi. A second machine here adds Tang for this one."}]},
         {"step": "Backups", "id": "backups",

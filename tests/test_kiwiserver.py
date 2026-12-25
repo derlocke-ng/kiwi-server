@@ -6058,8 +6058,9 @@ class TestSetup(Base):
     def test_everything_is_asked_on_request_and_no_machine_at_home_is_said(self):
         a, said = self.ask(["", "", "", "internal", "", "", "", "",      # the basics, the name ending changed
                             "3", "home.example.org", "", "parfait", "/dev/sda",
-                            "n", ""], everything=True)                     # (and Enter: the admin account as suggested)
+                            "n", "", ""], everything=True)                 # (Enter: At boot and the admin account as suggested)
         self.assertEqual((a["domain"], a["master_name"], a["master_disk"], a["nodes"]), ("internal", "parfait", "/dev/sda", []))
+        self.assertEqual(a["at_boot"], "automatic")
         self.assertIn("no place for your files yet", said)
 
     def test_a_netcup_server_is_picked_from_a_list_instead_of_typed(self):

@@ -12,7 +12,9 @@ KIWI_PREVIEW_TWO=1: a second master in use, gelato, with a range of its own for 
 answer, and the desktop's agent says its Internet goes through gelato.
 KIWI_PREVIEW_BROKE=1: papaya's Paperless stays down, its restore broke off.
 KIWI_PREVIEW_SELF=on|update|stuck: quince's Self-unlock is on, on for its update, or its key slot did not go.
-KIWI_PREVIEW_WELL=1: nothing is wrong: every machine and service answers, every backup is of last night."""
+KIWI_PREVIEW_WELL=1: nothing is wrong: every machine and service answers, every backup is of last night.
+KIWI_PREVIEW_WAIT=NAME: that machine waits for unlock at boot (Disk unlock, its page, Overview, Machines).
+KIWI_PREVIEW_PAUSE=1: Pause automatic unlock is on."""
 import os
 import time
 import json
@@ -218,54 +220,45 @@ def self_until(hours):
 
 
 def nbde():
-    """The NBDE page's rows, as `kiwi-server unlock --porcelain` gives them: which Tang servers unlock which
-    machine's disk (made up: three Tang servers on nodes, a RAM master, a node without encryption)."""
+    """Disk unlock's rows, as `kiwi-server unlock --porcelain` gives them (unlock.picture): who unlocks which machine's disk and
+    when. Made up as a good example (the brief of 25 Dec 2026): every disk encrypted, no Tang server on a plain disk, one machine On
+    demand, one by Boot SSH from the control node, a master in RAM. KIWI_PREVIEW_PAUSE=1: Pause automatic unlock is on."""
     from kiwiserver import unlock
-    tang = lambda ring, server, path="the LAN": {"ring": ring, "server": server, "path": path}   # noqa: E731
+    paused = bool(os.environ.get("KIWI_PREVIEW_PAUSE"))
+    tang = lambda ring, server, path="the LAN": {"ring": ring, "server": server, "path": path, "on": True}   # noqa: E731
+
+    def machine(name, rings=(), threshold=1, at_boot="automatic", **more):
+        r = dict(name=name, way="by itself" if rings else "by a person", rings=list(rings), threshold=threshold if rings else 0,
+                 at_boot=at_boot, acts="planned" if paused and at_boot == "automatic" else at_boot, paused=paused, off=False,
+                 by_control=False, minutes=5, over_ssh=True, luks_kept=True, leash=False, emergency=threshold > 1, tunnel=False,
+                 openers=[], needs=[], power_cut="opens", refill="papaya", is_control=False)
+        r.update(more)
+        return r
     rows = [
-        dict(name="sorbet", way="in RAM", rings=[], needs=[], power_cut=""),
-        dict(name="papaya", way="by itself", rings=[tang("lychee-tang", "lychee"), tang("lime-tang", "lime")], threshold=1,
-             needs=[], power_cut="opens", window=5),
-        dict(name="lychee", way="by itself", rings=[tang("lime-tang", "lime"), tang("medlar-tang", "medlar")], threshold=2,
-             needs=[], power_cut="opens"),
-        dict(name="quince", way="by itself", rings=[tang("lychee-tang", "lychee", "the VPN")], threshold=1, needs=["lychee"],
-             power_cut="waits", switch="quince-own", switch_on=False, switch_server="lime", window=10),
-        dict(name="lime", way="not encrypted", rings=[], needs=[], power_cut="",
-             serves=[dict(ring="lime-tang", on=True, unlocks=["papaya", "lychee"], alone=["lychee"], rented=False),
-                     dict(ring="quince-own", on=False, unlocks=["quince"], alone=["quince"], rented=False)]),
-        # medlar has no Tang server: the control node sends its LUKS password to its boot system
-        dict(name="medlar", way="by a person", rings=[], needs=["papaya"], power_cut="opens", auto=False, by_control=True, refill="papaya",
-             serves=[dict(ring="medlar-tang", on=True, unlocks=["lychee"], alone=["lychee"], rented=False)]),
+        dict(name="sorbet", way="in RAM", rings=[], needs=[], power_cut="empty", at_boot="automatic", acts="automatic", paused=paused),
+        machine("papaya", [tang("lychee-tang", "lychee"), tang("lime-tang", "lime")], is_control=True),
+        machine("lychee", [tang("lime-tang", "lime"), tang("medlar-tang", "medlar")], threshold=2,
+                serves=[dict(ring="lychee-tang", on=True, unlocks=["papaya", "quince"], alone=[], plain=False, rented=False)]),
+        machine("quince", [tang("lychee-tang", "lychee"), tang("lime-tang", "lime")], at_boot="on-demand"),
+        machine("lime", [tang("lychee-tang", "lychee")],
+                serves=[dict(ring="lime-tang", on=True, unlocks=["lychee", "papaya", "quince"], alone=["lychee"], plain=False, rented=False)]),
+        machine("medlar", [], by_control=True,
+                serves=[dict(ring="medlar-tang", on=True, unlocks=["lychee"], alone=["lychee"], plain=False, rented=False)]),
     ]
-    rows[1]["sends"] = dict(on=True, unlocks=["medlar"])
-    rows[2]["serves"] = [dict(ring="lychee-tang", on=True, unlocks=["papaya", "quince"], alone=["quince"], rented=False)]
-    if os.environ.get("KIWI_PREVIEW_TANG"):     # one Tang server for every machine, on a rented master (=off: turned off)
-        on, all_ = os.environ["KIWI_PREVIEW_TANG"] != "off", ["lychee", "medlar", "papaya", "quince"]
-        rows = [dict(name=n, way="by itself", rings=[dict(tang("away", "sorbet", "the master's Tang port forward"), on=on)], threshold=1,
-                     needs=["sorbet"], power_cut="opens" if on else "you", auto=on, over_ssh=True) for n in all_]
-        if os.environ["KIWI_PREVIEW_TANG"].startswith("control"):       # no Tang server: the control node does it for the others
-            on = os.environ["KIWI_PREVIEW_TANG"] == "control"
-            rows = [dict(name=n, way="by a person", rings=[], needs=[], over_ssh=True, refill="papaya", auto=False, by_control=on and n != "papaya",
-                         power_cut="waits" if on and n != "papaya" else "you", **({"first": ["papaya"]} if on and n != "papaya" else {}))
-                    for n in all_]
-            next(r for r in rows if r["name"] == "papaya")["sends"] = dict(on=on, unlocks=[n for n in all_ if n != "papaya"])
-            return [dict(r, line=unlock.line(r), more=unlock.more(r), attention=False) for r in rows]
-        rows += [dict(name="sorbet", way="in RAM", rings=[], needs=[], power_cut="empty",
-                      serves=[dict(ring="away", on=on, unlocks=all_, alone=all_, rented=True)])]
-        rows.sort(key=lambda r: r["name"])
     for r in rows:
-        r.setdefault("auto", True)
-        r["line"], r["more"] = unlock.line(r), unlock.more(r)
-        r["self_unlock"] = {"updates": r["name"] == "papaya", "hours": 8}
-        r["attention"] = r["power_cut"] == "waits" and r.get("auto", True) and bool(r["rings"])
+        if r.get("acts", "automatic") != "automatic" and r["way"] != "in RAM":
+            r["power_cut"] = "you"
+        r["chip"], r["line"] = unlock.by(r)
+        r["more"] = unlock.more(r) if r["way"] != "in RAM" else ""
+        r["self_unlock"] = {"updates": r["name"] == "papaya", "hours": 8, "can": r["way"] != "in RAM"}
+        r["attention"] = False
     return rows
 
 
 def nbde_settings():
     """quince's and papaya's NBDE settings, as nbde() shows them: for pictures of Settings, NBDE (page and
     Kiwi Server: tests/drills/settings-section-files.py, settings-section-app-shots.py)."""
-    return {"quince": {"rings": ["lychee-tang"], "switch": "quince-own", "window": 10,
-                       "via": {"lychee-tang": "http://10.9.0.4:7501"}, "ssh": True},
+    return {"quince": {"rings": ["lychee-tang", "lime-tang"], "at_boot": "on-demand", "minutes": 10, "ssh": True},
             "papaya": {"rings": ["lychee-tang", "lime-tang"], "control": ["lime-tang"], "leash": 15, "self": "updates"}}
 
 
@@ -339,6 +332,11 @@ def answers():
         said_of = _facts().assess(w["facts"])
         w["problems"] = w["problems"] + [p for p in said_of[1] if p["key"] == "self-unlock-stuck"]
         w["details"] = w["details"] + [{"title": n.title, "line": n.line, "info": n.info} for n in said_of[2] if n.title == "Self-unlock"]
+    if os.environ.get("KIWI_PREVIEW_WAIT"):     # it waits for unlock at boot: no report, its boot system asks its Tang servers
+        w = next(w for w in said if w["host"] == os.environ["KIWI_PREVIEW_WAIT"])
+        w.update(ok=False, state="down", locked=True, output="waiting for unlock: its boot system asks its Tang servers",
+                 problems=[{"level": "bad", "text": "waiting for unlock: its boot system asks its Tang servers", "key": "locked"}],
+                 notes=[], details=[])
     # quince's disk was opened by lychee's Tang server at its last start, as the control node says it (Control.opened)
     next(w for w in said if w["host"] == "quince")["opened"] = {"at": int(time.time()) - 5 * 60, "how": "tang", "by": ["lychee"]}
     # kumquat's fwupd offers a firmware update (firmware.py): Install firmware updates on its page and in the app

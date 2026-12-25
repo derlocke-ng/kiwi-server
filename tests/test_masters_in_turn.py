@@ -72,8 +72,8 @@ class TestAMasterIsBack(unittest.TestCase):
         # one of two has left (a phone that sleeps): the grace time, then on, and said
         c, run = Clock(), answers("bad\nstarted two\nshook 1\n")
         self.assertEqual(careful.master_back(self.m, "t", ("one", [A, B]), run=run, **c.kw()), [])
-        self.assertEqual(sum(c.slept), careful.GRACE)
-        self.assertEqual(c.said, ["gate: waiting for its peers to shake hands with it again (1 of 2), 150 seconds at most",
+        self.assertEqual(sum(c.slept), careful.HOLD)            # two minutes at most for the ones that do not move
+        self.assertEqual(c.said, ["gate: waiting for its peers to shake hands with it again (1 of 2), 120 seconds at most",
                                   "gate: 1 of the 2 peers it had shook hands with it again; the others have left"])
         # nobody at all: its VPN server carries no one
         c = Clock()
@@ -240,6 +240,35 @@ class TestUpdateTakesThemInTurn(Base):
         steps = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")
         self.assertEqual([(s["name"], s["state"]) for s in steps["steps"]], [("gate", "failed"), ("gate-b", "left")])
         self.assertEqual(steps["steps"][0]["error"], "its VPN server is not up; its Pi-hole does not answer")
+
+    def test_a_plain_apply_waits_for_the_first_one_too(self):
+        """`apply gate gate-b` without --careful: the second master restarted while the machines were still on their way back
+        to the first one."""
+        rc, out, err = self.run_cli("apply", self.f.path, "gate", "gate-b")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.events, ["role gate", "back gate", "role gate-b"])
+        self.events, self.back["gate"] = [], ["its VPN server is not up"]
+        rc, out, err = self.run_cli("apply", self.f.path, "gate", "gate-b")
+        self.assertEqual((rc, self.events), (1, ["role gate", "back gate"]))
+        self.assertIn("gate: applied, and its VPN server is not up", err)
+        self.assertIn("gate-b: not applied: gate is not well, and gate-b carries the network alone", err)
+        self.events, self.back = [], {}                             # one of them by itself: nobody's turn comes after it
+        self.assertEqual(self.run_cli("apply", self.f.path, "gate-b")[0], 0)
+        self.assertEqual(self.events, ["role gate-b"])
+
+    def test_a_job_and_the_other_ones_own_window_see_each_other(self):
+        """While a job works on a master, the other one's maintenance window waits (turns.py): said before that one is looked at."""
+        with mock.patch.object(careful, "claim", lambda h, *a: self.events.append("claim " + h.name)), \
+                mock.patch.object(careful, "unclaim", lambda h, *a: self.events.append("unclaim " + h.name)):
+            self.assertEqual(self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")[0], 0)
+            self.assertEqual(self.events, ["claim gate", "look gate-b", "role gate", "back gate", "unclaim gate",
+                                           "claim gate-b", "role gate-b", "back gate-b", "unclaim gate-b"])
+            self.events, self.away = [], {"gate"}                   # left alone: it lets go of it
+            self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+            self.assertEqual(self.events, ["claim gate-b", "unclaim gate-b"])
+            self.events, self.away, self.back["gate"] = [], set(), ["its VPN server is not up"]
+            self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+            self.assertEqual(self.events[-1], "back gate")          # not back: it keeps it, and the other one stays up
 
     def test_a_second_master_changes_over_only_after_the_first_one(self):
         """A second master in use that is a standby master again (masters.stand_by) runs with its own keys until its apply takes them: that

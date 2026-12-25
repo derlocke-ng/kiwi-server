@@ -229,6 +229,16 @@ class TestDeleteNetwork(Base):
         self.assertIn("Added while this ran, so the rest of the network stays: sorbet", out)
         self.assertNotIn("is deleted", out)
 
+    def test_the_synced_folder_is_named_at_the_end(self):
+        path = self.net()               # (it keeps the network encrypted, its secret store too: the lab, 25 Dec 2026)
+        with mock.patch.object(controlsync, "folder_of", lambda d: "/synced/orchard"), mock.patch.object(controlsync, "pull_dir", lambda *a: 1):
+            q = json.loads(self.cli(path, "--porcelain")[1])
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("and its copy in the synced folder /synced/orchard", out)
+        rows = {r["title"]: r["sub"] for p in ui.delete_progress(q, {}, ended="done")["parts"] for r in p.get("rows") or []}
+        self.assertEqual(rows["Synced folder"], "/synced/orchard")
+
     def test_where_it_cannot_sync_again_the_last_ones_stay(self):
         path = self.net()
 

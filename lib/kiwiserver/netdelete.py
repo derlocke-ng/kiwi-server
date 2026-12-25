@@ -201,7 +201,13 @@ def look(fleet, roles, ms, say=None):
     return {"name": federation.network_name(fleet.dir, fleet.defaults.get("domain")) or os.path.basename(fleet.dir), "rows": rows,
             "desktops": desktops, "outside": bool(offsite) or any(q["outside"] for q in asked.values()), "offsite": offsite,
             "began": state.get("delete") or None, "shown": write_shown(shown_of(rows)),
-            "folder": fleet.dir, "rented": sorted(h.name for h in fleet.hosts.values() if h.provider())}
+            "folder": fleet.dir, "synced": _synced(fleet.dir), "rented": sorted(h.name for h in fleet.hosts.values() if h.provider())}
+
+
+def _synced(fleet_dir):
+    """The synced folder that has a copy of this network (encrypted, its secret store too), or ""."""
+    from . import controlsync
+    return controlsync.folder_of(fleet_dir) or ""
 
 
 # ---- what the person was shown ----------------------------------------------------------------------------------
@@ -379,10 +385,11 @@ def run(args):
     told = [n for n in fleet.hosts if n in leave and wipe.record(state, fleet.hosts[n]).get("step") in (wipe.SENT, wipe.PART)]
     left = [n for n in fleet.hosts if n in leave and n not in told]
     cli.change_state(fleet, lambda state: state.setdefault("delete", {}).__setitem__("done", int(time.time())))
-    say("the network %s is deleted%s.%s Its folder on this controller stays: %s. Delete it there and on your other controllers"
+    synced = _synced(fleet.dir)
+    say("the network %s is deleted%s.%s Its folder on this controller stays: %s%s. Delete it there and on your other controllers"
         % (name, ", without %s" % ", ".join(left) if left else "", " The erase of %s is not confirmed: told to erase, %s not answered since."
                                                                       % (", ".join(told), "it has" if len(told) == 1 else "they have") if told else "",
-           cli.shown_path(fleet.dir)))
+           cli.shown_path(fleet.dir), ", and its copy in the synced folder %s" % synced if synced else ""))
     if any(h.provider() for h in fleet.hosts.values()):
         say("rented servers still cost money: cancel them at their hosting provider")
 

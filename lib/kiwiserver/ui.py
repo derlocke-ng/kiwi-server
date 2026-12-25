@@ -2757,7 +2757,8 @@ def delete_progress(q, states, leave=(), ended="", kept="", said=""):
         parts.append({"kind": "note", "text": "The machines that are left still work. Delete network goes on from here.", "links": []})
         return place
     parts.insert(0, {"kind": "note", "text": "%s is deleted." % q["name"], "links": []})
-    parts.append(group("Left", ([row("Network backup", kept)] if kept else []) + [row("Network folder", q["folder"])] + _stays_rows(q, leave) +
+    parts.append(group("Left", ([row("Network backup", kept)] if kept else []) + [row("Network folder", q["folder"])] +
+                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave) +
                        [row(n, "Rented: cancel it at its hosting provider") for n in q["rented"]]))
     return place
 

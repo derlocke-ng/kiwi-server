@@ -224,7 +224,8 @@ same as on the control page:
 - **Backups**: its last backup, *Back up now* and *Restore…* (every backup that
   is kept); on a backup server *Stored on …*, the machines whose backups it keeps
   (*Prune now*) and its *Offsite copy* (*Set up…* opens its settings); *Move app*;
-  and its *Warm standby*: its apps kept ready on other machines (*Switch over*).
+  and its *Warm standby*: its apps kept ready on other machines (*Switch over*, or
+  *Start on NAME* while the machine is unreachable).
 - **Audit log**: what was done to it and what it did itself, newest first:
   applies, backups, updates, starts.
 

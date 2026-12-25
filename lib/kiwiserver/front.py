@@ -63,12 +63,13 @@ NOUNS = {
     ),
     "app": (
         ("move", "<app> <from> <to>", "an app to another machine, with its data", "move"),
-        ("switchover", "<app>", "switch an app over to its warm standby", "switchover"),
+        ("switchover", "<app>", "switch an app over to its warm standby (--gone: its machine does not answer)", "switchover"),
         ("warm-standby", "", "the apps another machine keeps a warm standby of", "warm-standby"),
         ("list", "[machine...]", "what happens to each app when its machine stops", "parts"),
     ),
     "disk": (
         ("list", "<machine>", "its disks", "disks"),
+        ("use", "<machine> <disk>", "Use for data: a disk becomes a data disk", "disks --use"),
         ("unlock", "<machine>", "unlock it at boot", "unlock"),
     ),
 }
@@ -98,6 +99,7 @@ OLD = {
     ("app", "warm-standby"): ("warm-standby", (), None),
     ("app", "list"): ("parts", (), None),
     ("disk", "list"): ("disks", (), None),
+    ("disk", "use"): ("disks", ("--use",), None),
     ("disk", "unlock"): ("unlock", (), None),
 }
 THIS_COMPUTER = "--this-computer"       # device add|remove --this-computer: connect, connect --remove
@@ -242,7 +244,7 @@ READS = {
     "preview": lambda g, d: True,                   # what an apply would change, changing nothing
     "check": lambda g, d: True,                     # the name check: asks every name, changes nothing
     "history": lambda g, d: True,                   # what a machine remembers
-    "disks": lambda g, d: True,                     # a machine's disks
+    "disks": lambda g, d: "use" not in d or "dry_run" in d,         # a machine's disks; --use makes one a data disk
     "parts": lambda g, d: True,                     # what happens to each app when its machine stops
     "warm-standby": lambda g, d: True,              # the apps kept ready, and how old each replica is
     "masters": lambda g, d: "dry_run" in d or not {"in_use", "places", "standby"} & set(d),       # these change the network

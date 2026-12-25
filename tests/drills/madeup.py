@@ -20,6 +20,13 @@ import sys
 GB = 1048576
 
 
+GIB = 1 << 30
+OFFSITE_RUNS = {"clock": {"result": "clock", "copied": 34 * GIB, "total": 61 * GIB, "used": 35 * GIB, "size": 50 * GIB},
+                "done": {"result": "done", "copied": 61 * GIB, "total": 61 * GIB, "used": 41 * GIB, "size": 50 * GIB},
+                "near": {"result": "done", "copied": 61 * GIB, "total": 61 * GIB, "used": 46 * GIB, "size": 50 * GIB},
+                "full": {"result": "full", "copied": 48 * GIB, "total": 61 * GIB, "used": 49 * GIB, "size": 50 * GIB}}
+
+
 def facts(load, cpus, mem, disks, running, backup=None, up=400000, drives=None):
     f = {"applied": "2026-11-15T06:10:00+00:00", "role_failed": "", "box": "", "mac": "", "kernel": "6.17.7-200.fc43.x86_64", "kernel_stuck": None, "clock_synced": True,
          "clock_back": None, "fragmented": None, "skew": 0, "reboot": False, "reboot_age": None, "update_postponed": "", "update_missed": [], "went_back": [], "failed_units": [], "secureboot_ca_missing": False, "kiwi_units": [{"name": "kiwi-stack-update", "active": "inactive", "sub": "dead"}, {"name": "kiwi-runbook", "active": "inactive", "sub": "dead"}], "runtime": "podman", "opened": {}, "partner_masters": {},
@@ -43,6 +50,27 @@ PAPAYA_DRIVES = [
      "model": "WDC WD40EFPX-68C6CN0", "tran": "sata", "usb": False, "is": "empty", "mounts": []},
     {"name": "sdc", "path": "/dev/sdc", "id": "/dev/disk/by-id/usb-SanDisk_Ultra_4C53", "size": 32017047552,
      "model": "SanDisk Ultra", "tran": "usb", "usb": True, "is": "usb", "mounts": []}]
+
+
+def disks():
+    """What `kiwi-server disks NETWORK papaya --porcelain` answers: the disks above as they are when they are looked at, one
+    of them empty, one with files that can be kept, one with two partitions that can only be erased. The words are datadisk's."""
+    from kiwiserver import datadisk
+    mounts = [["/dev/disk/by-id/ata-ST2000DM008-2UB102_ZK20", "/var/mnt/data", "xfs", True]]
+    more = [{"name": "sdd", "path": "/dev/sdd", "id": "/dev/disk/by-id/ata-ST4000VN008-2DR166_ZDH1", "size": 4000787030016, "model": "ST4000VN008-2DR166",
+             "serial": "ZDH1", "tran": "sata", "usb": False, "is": "has-data", "mounts": [], "parts": 1, "table": "gpt", "mark": "0da67a461f7d003c",
+             "holds": [{"name": "sdd1", "type": "part", "fstype": "xfs", "label": "archive", "size": 4000785960960, "uuid": "66666666-0001"}]},
+            {"name": "sde", "path": "/dev/sde", "id": "/dev/disk/by-id/ata-CT1000MX500SSD1_2045E4", "size": 1000204886016, "model": "CT1000MX500SSD1",
+             "serial": "2045E4", "tran": "sata", "usb": False, "is": "has-data", "mounts": [], "parts": 2, "table": "gpt", "mark": "5b1c9a7734e0d2f1",
+             "holds": [{"name": "sde1", "type": "part", "fstype": "vfat", "label": "EFI", "size": 536870912, "uuid": "66666666-0002"},
+                       {"name": "sde2", "type": "part", "fstype": "ext4", "label": "photos", "size": 999666966528, "uuid": "66666666-0003"}]}]
+    drives = [dict(d, serial=d["id"].rsplit("_", 1)[-1]) for d in PAPAYA_DRIVES if not d["usb"]] + more
+    for d in drives:
+        can, why = datadisk.ways(d, mounts)
+        d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
+                 at=datadisk.place(mounts) if can else "", plain="", keyed="tang", says={w: datadisk.said(d, mounts, w, plain="", keyed="tang") for w in can},
+                 lines={w: datadisk.line_of(w, datadisk.place(mounts), "", "tang") for w in can})
+    return {"host": "papaya", "disks": [], "mounts": mounts, "drives": drives}
 
 
 MACHINES = [
@@ -71,6 +99,17 @@ MACHINES = [
 ]
 ASLEEP = "off: on demand"       # as cli.py's status says it
 UPDATES = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}  # each one's update window, as listed
+# KIWI_PREVIEW_STANDBY: apps with a warm standby; =overlap: quince keeps a time of its own that meets papaya's (the control node);
+# lychee, which keeps its vault ready, starts when quince's window ends
+READY = {"medlar": {"git": "kumquat", "onion": "kumquat"}, "quince": {"vault": "lychee"}}
+
+
+def planned():
+    """The maintenance windows of the made-up fleet file as kiwi-server works them out (windows.py): {machine: entry}."""
+    _facts()
+    import yaml
+    from kiwiserver import windows
+    return windows.from_data(yaml.safe_load(fleet_yaml()))
 
 
 # a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites, and 350 devices. A number above 1:
@@ -368,6 +407,12 @@ def answers():
             w["facts"]["backup_store"] = {"mount": mount, "free_kib": free * GB, "repos": [
                 {"client": n + ".example", "kib": int(size * GB), "snapshots": k, "week_kib": 0} for n, size, k in kept]}
             h["offsite"] = {"place": place, "time": "05:30"}
+            run = OFFSITE_RUNS.get(os.environ.get("KIWI_PREVIEW_OFFSITE", "")) if place else None
+            if run:                 # how its last offsite copy ended (KIWI_PREVIEW_OFFSITE: clock, done, near, full)
+                h["offsite"]["until"] = "07:00"
+                w["facts"]["backup_store"]["offsite"] = {"last": 1, "age": 3600, "run": dict(run, at=1, networks=3)}
+                w["problems"] = w["problems"] + [p for p in _facts().assess(w["facts"])[1] if p["key"].startswith("offsite")]
+                w["state"] = max([w["state"]] + [p["level"] for p in w["problems"]], key=("ok", "warn", "bad").index)
         if (w["facts"].get("backup") or {}).get("last"):
             w["facts"]["backup"] = dict(w["facts"]["backup"], copies=[
                 {"server": "backup.%s.example" % s, "age": w["facts"]["backup"]["age"]} for s in stores
@@ -407,6 +452,28 @@ def answers():
     if os.environ.get("KIWI_SHOTS_HELD"):
         next(w for w in said if w["host"] == "lychee")["engine"] = {
             "state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}
+    # apps with a warm standby (KIWI_PREVIEW_STANDBY, partstandby.py): medlar does not answer, and kumquat has a replica of its git that
+    # a person may start, and one of its onion that is older than the backup, and its paste was being switched over when it went;
+    # quince's vault waits for a word after a reboot
+    if os.environ.get("KIWI_PREVIEW_STANDBY"):
+        now, by, on = int(time.time()), {h["name"]: h for h in hosts}, {w["host"]: w for w in said}
+        for name, e in planned().items():       # each one's window as it keeps it, why, and where it meets another's
+            if name in by:
+                from kiwiserver import windows
+                by[name].update(updates=e["updates"], updates_why=windows.why(e), updates_overlap=e["overlap"])
+        by["medlar"].update(keep_ready=READY["medlar"],
+                            standby={"asks": ["git", "onion"], "docker": False, "backup": now - 9 * 3600, "started": [
+                                {"part": "paste", "to": "kumquat", "at": now - 700, "gone": False, "done": None, "tries": 1, "copied": None, "folders": []}]})
+        for h in ("medlar", "kumquat"):
+            by[h]["modules"] = by[h]["modules"] + [x for x in ("backup",) if x not in by[h]["modules"]]
+        on["kumquat"]["facts"].setdefault("backup", {"last": now - 5 * 3600, "age": 5 * 3600})
+        on["kumquat"]["facts"]["standby"] = [{"part": "git", "from": "medlar.example", "age": 480, "copied": now - 480, "error": "", "pause": 0},
+                                             {"part": "onion", "from": "medlar.example", "age": 40000, "copied": now - 40000, "error": "", "pause": 0}]
+        by["quince"].update(keep_ready=READY["quince"], standby={"asks": ["vault"], "docker": False, "backup": now - 3 * 86400, "started": []})
+        on["quince"]["facts"]["gate"] = [{"part": "vault", "waits": True, "standby": "lychee", "containers": ["kn-vault"]}]
+        on["quince"]["problems"].insert(0, _facts().problem(
+            "bad", "vault waits: neither lychee, its warm standby, nor the control node has said that it still runs here", "standby-waits",
+            who="vault", target="kn-vault"))
     if WELL:
         well(hosts, said)
     if os.environ.get("KIWI_PREVIEW_MANY"):
@@ -516,6 +583,7 @@ def recovery(status_file):
     from kiwiserver import cli, fleetstate, luks, recovery as recoverymod
     to = {"sorbet": "lychee", "papaya": "lychee", "lychee": "papaya", "quince": "lychee", "kumquat": "papaya", "lime": "lychee"}
     lines = ["defaults:", "  domain: example", "hosts:"]
+    standby = os.environ.get("KIWI_PREVIEW_STANDBY") or ""
     for name, role, modules, _sites, _state, _problems, _f in MACHINES:
         lines += ["  %s:" % name, "    role: %s" % role, "    target: ucore"]
         if name in ("papaya", "quince"):
@@ -554,6 +622,7 @@ def snapshots(host):
 
 def fleet_yaml():
     lines = ["defaults:", "  domain: example", "hosts:"]
+    standby = os.environ.get("KIWI_PREVIEW_STANDBY") or ""
     for name, role, modules, _sites, _state, _problems, _f in MACHINES:
         lines += ["  %s:" % name, "    role: %s" % role, "    target: ucore", "    %s: {modules: [%s]}" % (role, ", ".join(modules))]
         if name == "sorbet":                    # its standby: the same master on a second machine
@@ -565,6 +634,10 @@ def fleet_yaml():
             lines += ["    network: {dhcp: true, site: friend}"]
         if name == "guava":                     # a workstation's AI: on only when someone wants it
             lines += ["    on_demand: true"]
+        if standby and name in READY:           # apps with a warm standby (KIWI_PREVIEW_STANDBY)
+            lines += ["    keep_ready: {%s}" % ", ".join("%s: %s" % kv for kv in sorted(READY[name].items()))]
+        if standby == "overlap" and name == "quince":   # a time of its own, where lychee and the control node restart too
+            lines += ["    updates: {time: \"04:00\"}"]
     if os.environ.get("KIWI_PREVIEW_MANY"):     # the large network: the same machines many() answers for
         more = []
         many(more, [])

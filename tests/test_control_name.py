@@ -366,6 +366,7 @@ class TestControllers(Net):
     def test_a_controller_without_the_vpn_asks_at_the_lan_address(self):
         self.net()
         write(os.path.join(self.tmp, controlsync.REMOTE), json.dumps({"url": "https://control.kiwi", "name": "laptop"}))
+        write(os.path.join(self.tmp, controlsync.CA), "-----BEGIN CERTIFICATE-----\n")         # (written at the join)
         self.assertEqual(controlsync.home_address(self.tmp), "192.168.1.30")
         asked, answers = [], {"192.168.1.30"}
 
@@ -396,6 +397,7 @@ class TestControllers(Net):
         old, new = "https://control.papaya.kiwi", "https://control.kiwi"
         path = os.path.join(self.tmp, controlsync.REMOTE)
         write(path, json.dumps({"url": old, "name": "laptop", "store": "s"}))
+        write(os.path.join(self.tmp, controlsync.CA), "-----BEGIN CERTIFICATE-----\n")         # (written at the join)
         kept, served, said, asked = (lambda: json.loads(util.read_text(path))), {old: "acting"}, [new], []
 
         class Api:

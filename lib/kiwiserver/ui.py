@@ -50,7 +50,7 @@ import re
 import time
 import urllib.parse
 
-from . import addflow, addone, areas, bootopen, facts, health, luks as luksmod, machtable, may, scim, timeline, util
+from . import addflow, addone, areas, bootopen, facts, health, luks as luksmod, machtable, may, partstandby, scim, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -232,6 +232,10 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             # its local AI: engine, ai.model, Studio's context, whether it has Studio's key (`list`'s ai; backlog 41)
             "ai": listed.get("ai") if isinstance(listed.get("ai"), dict) else None,
             "unbacked": list(listed.get("unbacked") or []),       # what it keeps while nobody turned its backups on (cli.unbacked)
+            # its apps another machine keeps ready, and what is known of a start there (partstandby.for_list); `starts`: what each
+            # side fills in with partstandby.offers, which needs the last look at the other machines too
+            "keep_ready": listed.get("keep_ready") or {}, "standby": listed.get("standby") if isinstance(listed.get("standby"), dict) else None,
+            "starts": [],
             # a backup server's offsite copy: {place, time} (`list`'s offsite); None: it is no backup server
             "offsite": listed.get("offsite") if isinstance(listed.get("offsite"), dict) else None,
             # the control node's (engine_words): in the page's listing, in the last look it gives Kiwi Server
@@ -390,17 +394,77 @@ def problem_menu(host, p):
     return out
 
 
-def problem_rows(items, with_host):
+def still_runs(part, on):
+    return "If %s still runs on %s, switch %s off first: nobody can see that from here, and what it writes is lost." % (part, on, on)
+
+
+def start_there(x, label=""):
+    """Start on NAME: an app of a machine that does not answer, on its warm standby (partstandby.offers). Asked first, in three
+    sentences: how old the replica is and what is lost, the app that may still run, what becomes of the machine."""
+    on, part, pair = x["on"], x["part"], x.get("pair")
+    return button(label or "Start on %s" % x["to"], "switch-gone:%s:%s" % (part, on), "suggested",
+                  ["Start %s on %s?" % (part, x["to"]), "Its replica is from %s: what %s wrote after that is lost (%s). %s%s When %s answers, it %s." % (
+                      partstandby.clock_words(x["copied"]), on, "kept there for 14 days" if pair else "it stays there",
+                      partstandby.files_words(x["files"], x.get("newer")) + ". " if x.get("files") else "", still_runs(part, on), on,
+                      "becomes the warm standby" if pair else "no longer runs %s" % part), "Start"])
+
+
+def replica_line(x):
+    return "Replica from %s on %s%s" % (partstandby.clock_words(x["copied"]), x["to"],
+                                        ", files in part from %s" % partstandby.clock_words(x["files"]) if x.get("files") else "")
+
+
+def standby_app_rows(m, move=True):
+    """A machine that does not answer: each of its apps with a warm standby, with Start on NAME or why not, the way from its
+    newest backup beside them, and the apps that were started there already."""
+    name, known, rows = m["name"], m.get("standby") or {}, []
+    for x in known.get("started") or []:
+        if not x.get("done"):
+            if not x.get("gone") and not m["ok"]:       # (an ordinary switchover: it goes on once this machine can stop the app)
+                rows.append(row("%s: switchover cut off" % x["part"], "Goes on when %s answers" % name, dot="warn", buttons=[button(
+                    "Start on %s" % x["to"], "switch-gone:%s:%s" % (x["part"], name), "suggested",
+                    ["Start %s on %s?" % (x["part"], x["to"]), "Its switchover was cut off, and what %s wrote after the last copy is lost. %s" % (
+                        name, still_runs(x["part"], name)), "Start"])]))
+                continue
+            # (with its button from the start: a network without a control node has nobody that tries it again)
+            what, label, do = ("start", "Start on %s" % x["to"], "switch-gone") if x.get("gone") else ("switchover", "Switch over", "switch")
+            rows.append(row("%s: %s cut off" % (x["part"], what), "Nothing runs it now", dot="warn", info=CUT_OFF_WHY,
+                            buttons=[button(label, "%s:%s:%s" % (do, x["part"], name), "suggested")]))
+        elif not m["ok"]:
+            rows.append(row("%s on %s" % (x["part"], x["to"]), "Since %s%s" % (partstandby.clock_words(x["at"]), (
+                ", with the replica from %s" % partstandby.clock_words(x["copied"])) if x.get("copied") else ""), dot="ok",
+                go="/hosts/%s" % x["to"], info="%s does not start it again. What it wrote after the replica stays there, for 14 days at least." % name))
+    starts = m.get("starts") or []
+    for x in starts:
+        rows.append(row(x["part"], replica_line(x), buttons=[start_there(x)]) if x["can"] else
+                    row(x["part"], x["why"], dot="warn", info=STANDBY_WHY))
+    if starts:
+        at = known.get("backup")
+        rows.append(row("Newest backup", "From %s, for every app" % partstandby.clock_words(at) if at else "None known",
+                        buttons=[button("Move…", "move-gone:" + name, "flat")] if at and move else []))
+    return rows
+
+
+CUT_OFF_WHY = "It was begun and did not come to its end. A control node tries it again automatically, three times."
+
+
+STANDBY_WHY = "An app starts on its standby when its machine is silent for 3 minutes and the replica is whole and newer than the backup."
+
+
+def problem_rows(items, with_host, starts=None):
     """The problems as rows: a dot, what is wrong and one fact under it, what to do behind the ⓘ, its buttons. An
-    unreachable machine's line names the VPN on a controller (Kiwi Server's alone: the control page is on it)."""
+    unreachable machine's line names the VPN on a controller (Kiwi Server's alone: the control page is on it). `starts`:
+    {machine: its apps that may start on their standby}: one has its button here, several are on the machine's page."""
     rows = []
     for host, p in items:
         for side in (("app", "page") if problem_words(p, "app") != problem_words(p, "page") else (None,)):
             title, line = problem_words(p, side)
             more = {"menu": problem_menu(host, p)} if problem_menu(host, p) else {}
             left = line if with_host and line not in in_words(p, side) else ""
+            can = [x for x in (starts or {}).get(host) or [] if x["can"]] if p.get("key") == "unreachable" else []
+            more_buttons = [start_there(can[0], "Start %s…" % can[0]["part"])] if len(can) == 1 else [button("Warm standby", "/hosts/%s" % host)] if can else []
             rows.append(row(host if with_host else title, in_words(p, side) if with_host else line, dot=p.get("level") or "warn",
-                            buttons=problem_actions(host, p), go="/hosts/%s" % host if with_host else None, lines=3, where=side,
+                            buttons=more_buttons + problem_actions(host, p), go="/hosts/%s" % host if with_host else None, lines=3, where=side,
                             info=info_of(left, p.get("hint") or ("" if p.get("title") else p.get("text"))), **more))
     return rows
 
@@ -539,7 +603,7 @@ def home(net):
         parts.append(group("Incident", [incident_row(e) for e in net["emergencies"]],
                            desc="Sent on every channel, every 15 minutes until acknowledged"))
     if n["attention"]:
-        parts.append(group("Problems", problem_rows(n["attention"], True), key="problems"))
+        parts.append(group("Problems", problem_rows(n["attention"], True, {m["name"]: m.get("starts") for m in ms}), key="problems"))
     limits = (net.get("info") or {}).get("limits") or []        # (of the network, not of one machine: clientagent.killswitch_over)
     if limits:
         parts.append(group("Kill switch limits", [row(x["title"], x["line"], dot="warn", lines=0, info=x["info"]) for x in limits],
@@ -1082,6 +1146,8 @@ def machine_overview(m, first=""):
         parts += [first_step(m, first), {"kind": "slot", "name": "next-step", "title": "Next step"}]
     if m["problems"]:
         parts.append(group("Problems", problem_rows([(name, p) for p in m["problems"]], False)))
+    if standby_app_rows(m):
+        parts.append(group("Warm standby", standby_app_rows(m), desc="Its apps another machine keeps ready", key="standby"))
     if m.get("engine") and m["engine"]["state"] != "current":
         parts.append(group("", [engine_row(m, listed=False)], key="changes"))
     # Power on for one that sleeps, Apply over an IP address, Install and reboot now: shared rows now, so Kiwi has them
@@ -1127,7 +1193,7 @@ def machine_overview(m, first=""):
         if tiles:
             parts.append({"kind": "tiles", "tiles": tiles, "most": 4})
     if f and f.get("drives"):
-        parts.append(disks_group(f["drives"]))
+        parts.append(disks_group(f["drives"], name))
     # (each action once: the row is its button, the UX review of 8 Dec 2026; its Settings are its tab; Preview only where
     # it can work)
     rows = []
@@ -1154,9 +1220,10 @@ def machine_overview(m, first=""):
     return parts
 
 
-# what each disk is, as a machine reports it (facts.disks_of; docs/design/disks.md): (pill, its colour)
+# what each disk is, as a machine reports it (facts.disks_of; docs/design/disks.md): (pill, its colour). The report does
+# not read the disk: one without a filesystem may hold data all the same, and Use for data… looks (datadisk.LOOK_SH)
 TRAN = {"nvme": "NVMe", "sata": "SATA", "sas": "SAS", "ata": "ATA", "mmc": "eMMC"}
-DISK_IS = {"system": ("system", "dim"), "data": ("data disk", "ok"), "empty": ("empty", "acc"), "has-data": ("has data", "warn")}
+DISK_IS = {"system": ("system", "dim"), "data": ("data disk", "ok"), "empty": ("no filesystem", "acc"), "has-data": ("has data", "warn"), "unreadable": ("unreadable", "bad")}
 
 
 def size_word(n):
@@ -1165,9 +1232,10 @@ def size_word(n):
     return "%.1f TB" % (n / 1e12) if n >= 1e12 else "%.0f GB" % (n / 1e9) if n >= 1e9 else "%.0f MB" % (n / 1e6)
 
 
-def disks_group(drives):
+def disks_group(drives, host=""):
     """A machine's Disks: each whole disk it reported, with its model, size, connection and what it is (system, data
-    disk, empty, has data). USB sticks are not listed: they are no disk for data."""
+    disk, empty, has data). USB sticks are not listed: they are no disk for data. An empty disk and one that has
+    data: Use for data… (docs/design/disks.md), which opens the machine's disks as it has them now (`host`)."""
     rows = []
     for d in drives:
         if d.get("is") == "usb":
@@ -1176,7 +1244,8 @@ def disks_group(drives):
         where = ", ".join(m for m in d.get("mounts") or [] if d.get("is") == "data")
         rows.append(row(d.get("model") or d.get("name") or "Disk", " · ".join(x for x in (
             size_word(d.get("size")), TRAN.get(d.get("tran") or "", (d.get("tran") or "").upper()) if d.get("tran") not in (None, "", "usb") else "",
-            d.get("name") if d.get("model") else "") if x), pills=[pill], lines=0, info=info_of("Mounted at %s" % where if where else "")))
+            d.get("name") if d.get("model") else "") if x), pills=[pill], lines=0, info=info_of("Mounted at %s" % where if where else ""),
+            buttons=[button("Use for data…", "disks:" + host)] if host and d.get("is") in ("empty", "has-data") else []))
     return group("Disks", rows or [row("No disk reported yet")],
                  info="From the last status report. A data disk separates app data from the system.")
 
@@ -1675,13 +1744,55 @@ def backup_rows(m, listed=False, places=()):
     return rows
 
 
-def offsite_row(m, title="Offsite copy"):
+def size_of(part, whole):
+    """Two sizes in bytes in the unit of the larger: "34.0 of 61.2 GiB"."""
+    units, n, k = ("KiB", "MiB", "GiB", "TiB"), 0, 1024
+    while n < 3 and whole >= k * 1024:
+        k, n = k * 1024, n + 1
+    return ("%.0f of %.0f %s" if n == 0 else "%.1f of %.1f %s") % (part / k, whole / k, units[n])
+
+
+OFFSITE_LATE = 36 * 3600     # a complete copy older than this is said in the row (not last night's)
+OFFSITE_HOLDS = "All backups and the newest network backups. Login plus recovery key open them; one alone opens nothing."
+
+
+def offsite_row(m, title="Offsite copy", now=None):
     """A backup server's copy of all its repositories at another place, and the way to its settings (the owner, 19 Dec
-    2026: "where can I set the remote URL?")."""
+    2026: "where can I set the remote URL?"). Its line: how the last run ended, apart from how full the offsite host is
+    (backlog 472): "Copied 34.0 of 61.2 GiB · rest next night", "Up to date · Offsite host: 41.0 of 50.0 GiB used"."""
     o = m.get("offsite") or {}
-    return row(title, "Nightly at %s to %s" % (o.get("time") or "05:30", o["place"]) if o.get("place") else "None yet: it takes a WebDAV or SFTP account",
-               buttons=[button("Change…" if o.get("place") else "Set up…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])],
-               mark=("offsite", m["name"]))
+    if not o.get("place"):
+        return row(title, "None yet: it takes a WebDAV or SFTP account", mark=("offsite", m["name"]),
+                   buttons=[button("Set up…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])])
+    run = ((((m.get("facts") or {}).get("backup_store") or {}).get("offsite") or {}).get("run")) or {}
+    when = "%s–%s" % (o.get("time") or "05:30", o["until"]) if o.get("until") else "at %s" % (o.get("time") or "05:30")
+    used, size = run.get("used"), run.get("size")
+    host = ("Offsite host: %s used" % size_of(used, size) if used is not None and size else
+            "Offsite host: %s used" % size_kib(used // 1024) if used is not None else "")
+    full = bool(used and size and used >= facts.OFFSITE_FULL * size)
+    since = run.get("complete") or run.get("begun")
+    late = int(now if now is not None else time.time()) - since if since and run.get("result") != "done" else 0
+    days = "%d day%s ago" % (late // 86400, "" if late // 86400 == 1 else "s")
+    last = ("Last complete: " + days if run.get("complete") else "Not complete yet") if late > OFFSITE_LATE else ""
+    behind = late > facts.OFFSITE_BEHIND and run.get("result") != "full"
+    copied = "Copied %s" % size_of(run.get("copied") or 0, run.get("total") or 0) if run.get("total") else ""
+    ended = " · ".join(x for x in (copied, last or "rest next night") if x)
+    said, dot = {"done": ("Up to date", "warn" if full else "ok"),
+                 "clock": (ended[:1].upper() + ended[1:], "warn" if full else "ok"),
+                 "full": ("Offsite host full: copy stopped", "bad"),
+                 "failed": ("Last copy failed", "bad")}.get(run.get("result"), ("Nightly %s to %s" % (when, o["place"]), ""))
+    if run.get("network") == "missing" and run.get("result") in ("done", "failed"):
+        said, dot = "Network backup not copied", "warn"      # (the offsite host alone does not bring the network back)
+    shown = run.get("result") in ("done", "failed") and run.get("network") != "missing"      # (else too long: in the ⓘ)
+    sub = " · ".join(x for x in (said, host if shown else "") if x)
+    nets = run.get("networks")
+    info = info_of(OFFSITE_HOLDS if nets != 0 else "All backups. The newest network backups go there at its next copy.",
+                   host + "." if host and not shown else "",
+                   last + "." if last and run.get("result") in ("full", "failed") else "",
+                   "Nightly %s." % when)
+    dot = "warn" if behind and dot == "ok" else dot
+    return row(title, sub, info=info, mark=("offsite", m["name"]), **({"dot": dot} if dot else {}),
+               buttons=[button("Change…", "/hosts/%s?tab=settings&section=mod:backup-server" % m["name"])])
 
 
 def _client(r, net):
@@ -1850,7 +1961,7 @@ def ai_model_parts(m):
     return parts
 
 
-STANDBY_DESC = "Replica every minute, manual switchover, no automatic failover."
+STANDBY_DESC = "Replica every minute. You switch over, or start it there when this machine is silent. No automatic failover."
 
 
 MOVE_DESC = "To another machine, with its data, passwords and address."
@@ -1866,9 +1977,12 @@ def machine_backups(m, net):
     """A machine's Backups tab, the same on every side. Each group says what it does and for which machine (the owner, 19
     Dec 2026: he took Move app's two lists for backup targets, could not tell whose backups the page is about, and found
     no way to the offsite copy): this machine's own backups (Back up now, Restore…); on a backup server the machines whose
-    backups it keeps, and its offsite copy; Move app; Warm standby: Switch over for each app another machine keeps ready."""
+    backups it keeps, and its offsite copy; Move app; Warm standby: Switch over for each app another machine keeps ready, or
+    Start on NAME while this one does not answer."""
     name, parts = m["name"], []
     rows = backup_rows(m)
+    if not rows and (m.get("standby") or {}).get("backup"):     # (it does not answer: what the network remembers)
+        rows = [row("Backup from %s" % partstandby.clock_words(m["standby"]["backup"]), "The last one known")]
     if not rows:
         rows = [row("Not backed up", "Needs the app Backup client",
                     go="/hosts/%s?tab=settings&section=parts" % name, dot="warn" if m["answered"] else None)]
@@ -1894,9 +2008,9 @@ def machine_backups(m, net):
                                      {"name": "to", "label": "Destination", "kind": "choice", "options": [(x, x) for x in targets]},
                                      {"name": "gone", "label": "Use last backup", "kind": "check", "value": "1" if gone else "",
                                       "hint": "Only if %s is lost: later changes are gone" % name}]})
-    if m["ok"] and m["phase"] not in machtable.FRESH:
-        rows = []
-        for x in (net.get("standby") or {}).get(name) or []:
+    if not m["new"] and m["phase"] not in machtable.FRESH:
+        rows = standby_app_rows(m, move=False)          # (Move app is right above)
+        for x in ((net.get("standby") or {}).get(name) or []) if m["ok"] else []:
             age = x.get("age")
             rows.append(row("%s standby: %s" % (x["part"], x["ready_on"]),
                             "Switch over moves it there with all its data" if age is None and "age" not in x else
@@ -4246,7 +4360,8 @@ def spare_parts(s):
     if now and now not in dict(options):
         options.append((now, now))
     rows = [row(now, s.get("words") or "", lines=0, dot=s.get("level") or "", mark=("spare", now),
-                buttons=[button("Open its page", s["url"])] if s.get("url") else [])] if now else []
+                buttons=([button("Apply", "apply:" + now, "suggested")] if s.get("behind") else [])
+                + ([button("Open its page", s["url"])] if s.get("url") else []))] if now else []
     return held + ([group("Spare control node", rows, info=SPARE_INFO)] if rows else []) + [
         {"kind": "form", "title": "" if rows else "Spare control node", "key": "spare", "do": "spare-set", "info": "" if rows else SPARE_INFO,
          "submit": button("Save", "spare-set"),

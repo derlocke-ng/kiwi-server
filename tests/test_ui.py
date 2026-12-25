@@ -1199,7 +1199,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([(r["title"], r["sub"], r["pills"][0][0]) for r in g["rows"]],
                          [("Samsung SSD 980 250GB", "250 GB · NVMe · nvme0n1", "system"),
                           ("ST2000DM008", "2.0 TB · SATA · sda", "data disk"),
-                          ("sdb", "4.0 TB · SATA", "empty")])
+                          ("sdb", "4.0 TB · SATA", "no filesystem")])
         self.assertEqual(g["rows"][1]["info"], "Mounted at /var/mnt/data.")
         self.assertEqual(ui.disks_group([])["rows"][0]["title"], "No disk reported yet")
 
@@ -1401,9 +1401,10 @@ class PlacesTest(unittest.TestCase):
         from kiwiserver import cli
         h = lambda apps, **a: types.SimpleNamespace(modules=apps, module_settings={"backup-server": a})     # noqa: E731
         self.assertIsNone(cli.offsite_listed(h(["cloud"], offsite_url="https://dav.example/kiwi")))
-        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30"})
+        self.assertEqual(cli.offsite_listed(h(["backup-server"])), {"place": "", "time": "05:30", "until": ""})
         self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="sftp://u1:pw@box.example:23/kiwi", offsite_time="06:00",
-                                              offsite_user="u1", offsite_password="pw")), {"place": "box.example", "time": "06:00"})
+                                              offsite_until="07:30", offsite_user="u1", offsite_password="pw")),
+                         {"place": "box.example", "time": "06:00", "until": "07:30"})
         self.assertEqual(cli.offsite_listed(h(["backup-server"], offsite_url="https://[broken/"))["place"], "")
 
     def test_no_text_says_snapshot_for_a_backup(self):

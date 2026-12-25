@@ -543,6 +543,15 @@ def link_invite_api(fleet_dir, key=None):
     return card
 
 
+def network_ca(fleet_dir, url):
+    """This controller's copy of the network's CA (control/ca.pem, written at the join), for `url`. KiwiError without it: the
+    system's CAs would take any certificate for the control page's name. (Plain HTTP checks nothing: the tests' servers.)"""
+    ca = os.path.join(fleet_dir, CA)
+    if url.startswith("https:") and not os.path.isfile(ca):
+        raise util.NamedError("no-ca", "the network's CA is not on this controller (%s): join again" % CA)
+    return ca
+
+
 def api_for(fleet_dir, key=None, timeout=None, again=False):
     """(api logged in as this computer, its key) for the control node this copy belongs to. `timeout`: seconds
     for each call (default 60). `again`: as Api.login has it."""
@@ -552,8 +561,8 @@ def api_for(fleet_dir, key=None, timeout=None, again=False):
     key = key or storemod.keyring_key(r["store"])
     if not key:
         raise KiwiError("the controller key is not in this controller's keyring: --identity FILE")
-    ca = os.path.join(fleet_dir, CA)
-    api = Api(r["url"], ca if os.path.isfile(ca) else None, r.get("address"))
+    ca = network_ca(fleet_dir, r["url"])
+    api = Api(r["url"], ca, r.get("address"))
     api.timeout, api.again = timeout or api.timeout, again
     try:
         api.login(r["name"], key, os.path.join(fleet_dir, "control"))
@@ -564,13 +573,13 @@ def api_for(fleet_dir, key=None, timeout=None, again=False):
         if not (util.named(e, "control-node-silent", "does not answer") or util.named(e, "not-in-charge", "is the control node now")):
             raise
         if r.get("next") and answers_at(r["next"], ca, r.get("address")):       # its name changed, and it is not at the one before any more
-            api = Api(r["next"], ca if os.path.isfile(ca) else None, r.get("address"))
+            api = Api(r["next"], ca, r.get("address"))
             api.timeout, api.again = timeout or api.timeout, again
             api.login(r["name"], key, os.path.join(fleet_dir, "control"))
             note_remote(fleet_dir, url=r["next"], next=None, asked=None)
             return api, key
         for address in elsewhere(fleet_dir):
-            api = Api(r["url"], ca if os.path.isfile(ca) else None, address)
+            api = Api(r["url"], ca, address)
             try:
                 status, said = api.call("GET", "/api/charge", timeout=8)        # (a machine that is off costs seconds)
                 if address == r.get("address") or status != 200 or said.get("role") != "acting":
@@ -605,9 +614,12 @@ def note_remote(fleet_dir, **change):
 
 
 def answers_at(url, ca, address=None):
-    """Does the control node in charge answer at `url`, with a certificate of the network's CA for that name?"""
+    """Does the control node in charge answer at `url`, with a certificate of the network's CA for that name? Not without
+    the CA file."""
+    if url.startswith("https:") and not (ca and os.path.isfile(ca)):
+        return False
     try:
-        status, said = Api(url, ca if os.path.isfile(ca) else None, address).call("GET", "/api/charge", timeout=5)
+        status, said = Api(url, ca, address).call("GET", "/api/charge", timeout=5)
     except KiwiError:
         return False
     return status == 200 and isinstance(said, dict) and said.get("role") == "acting"
@@ -777,9 +789,9 @@ def scim_api(fleet_dir, what=None, key=None):
 
 def spare_way(fleet_dir, url, at):
     """The spare control node's own page (spareweb.py): by its name, else at one of its addresses `at`."""
-    ca = os.path.join(fleet_dir, CA)
+    ca = network_ca(fleet_dir, url)
     for address in [None] + list(at):
-        api = Api(url, ca if os.path.isfile(ca) else None, address)
+        api = Api(url, ca, address)
         try:
             status, got = api.call("GET", "/api/spare", timeout=8)
         except KiwiError:
@@ -1488,6 +1500,17 @@ def status_api(fleet_dir, key=None):
     return out
 
 
+def disk_use_api(fleet_dir, host, disk, how, typed="", mark="", fmt="xfs", key=None):
+    """Use for data… on the control node (Control.use_disk): the line it wrote into the machine's Data disks."""
+    api, _key = api_for(fleet_dir, key, timeout=200)
+    status, out = api.call("POST", "/api/machines/%s/disks" % host,
+                           {"disk": disk, "how": how, "name": typed, "mark": mark, "format": fmt})
+    if status != 200:
+        raise KiwiError((out or {}).get("error") if isinstance(out, dict) and out.get("error")
+                        else "the control node did not take it (%s)" % status)
+    return out
+
+
 def ack_api(fleet_dir, emergency, key=None):
     """This computer has the emergency: told no more (Control.ack)."""
     api, _key = api_for(fleet_dir, key)
@@ -2144,11 +2167,13 @@ def reset_finish(fleet_dir, fleet_name, api, key, password, recovery, asked=0):
                               "controller is not in sync yet (%s)" % e)
 
 
-def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
+def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, spare=None):
+    """`spare` (a dict): the control node answers once its spare has this too, SPARE_KNOWS seconds later at most, and what it says
+    of it is in there: {machine, why}, `why` it has it not; {} without a spare."""
     if settle_pending(fleet_dir, fleet_name):
         return 0
     with one_sync(fleet_dir):
-        n, api = _push_api(fleet_dir, fleet_name, force, key, keep)
+        n, api = _push_api(fleet_dir, fleet_name, force, key, keep, spare=spare)
         trade_state(fleet_dir, api)
         return n
 
@@ -2162,7 +2187,10 @@ def _revision(api, then):
     return there, bool(then) and there != then and not out.get("known")
 
 
-def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None):
+SPARE_KNOWS = 180       # seconds for a push that waits for the spare control node (Control.spare_first takes 60)
+
+
+def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None, spare=None):
     st = _store(fleet_dir)
     if api:
         _key = key
@@ -2184,12 +2212,15 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None)
                    _key, "the control node's network data", keep, back=back)
     here = here_digest(fleet_dir, fleet_name)       # (as in push)
     blobs = _blobs(fleet_dir, fleet_name, st)
-    status, out = api.call("PUT", "/api/fleet", {"base": there, "since": then, "files": {
-        n: base64.b64encode(b).decode() for n, b in blobs.items()}})
+    status, out = api.call("PUT", "/api/fleet", dict({"base": there, "since": then, "files": {
+        n: base64.b64encode(b).decode() for n, b in blobs.items()}}, **({"spare": True} if spare is not None else {})),
+        **({"timeout": SPARE_KNOWS} if spare is not None else {}))
     if status == 409:
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
     if status != 200:
         raise KiwiError("the control node did not take the push (%s)" % _said(status, out))
+    if spare is not None:
+        spare.update(out.get("spare") or {})
     _set_stamp(fleet_dir, here, out["revision"])
     _save_base(fleet_dir, fleet_name, st, _key)
     return len(blobs), api

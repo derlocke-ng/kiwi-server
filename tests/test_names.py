@@ -169,6 +169,21 @@ class TestNames(unittest.TestCase):
         missing = {n: w for n, w in used.items() if not hasattr(self, "test_" + n.replace("-", "_"))}
         self.assertEqual(missing, {}, "a name the app or the page decides by, with no test here that makes it happen")
 
+    def test_offsite_host_key(self):
+        """restore --offsite at an SFTP server whose host key nobody confirmed yet: its fingerprint, and nothing sent there
+        (Kiwi Server shows it and asks)."""
+        from test_offsite_network import Sftp
+        with mock.patch.object(sys.stdin, "isatty", lambda: False), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.raised(cli.offsite_host_key, "sftp://sftp.example.org:23/kiwi", None, Sftp({})), "offsite-host-key")
+
+    def test_offsite_busy(self):
+        """A prune while the backup server's offsite copy holds its lock: its turn left out, no failure."""
+        def busy(argv, input=None, capture_output=True):
+            if "flock" in argv[-1]:
+                return types.SimpleNamespace(returncode=75, stdout=b"", stderr=b"%s: the offsite copy of this store runs\n" % backup.BUSY.encode())
+            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        self.assertEqual(self.raised(backup.prune_repository, "c@n", "podman", "/d/x", "r:1", "p", lock="/l", runner=busy), "offsite-busy")
+
     def test_reset_closed(self):
         """A credential reset with the store closed takes the controller's own key: it is sent then, and never before."""
         from kiwiserver import credreset
@@ -289,6 +304,17 @@ class TestNames(unittest.TestCase):
         st = store.Store(self.tmp)
         with mock.patch.object(store.Store, "is_open", lambda self: False):
             self.assertEqual(self.raised(st._reencrypt), "store-locked")
+
+    def test_data_disk_old_password(self):
+        """`rotate luks`: the system disk has the new LUKS password, a data disk that is not plugged in still has the old one."""
+        from kiwiserver import config, luks
+        with open(self.path, "a") as f:
+            f.write("  shelf:\n    target: debian\n    debian: {encrypt: true}\n    mounts: [/dev/disk/by-id/ata-A /mnt/data xfs]\n")
+        h = config.Fleet.load(self.path).hosts["shelf"]
+        util.write_text(luks.key_file(h), "the-one-it-has")
+        with mock.patch.object(remote, "run", lambda tgt, script, *a, **k: b"swapped /dev/sda3\n" if script == luks.SWAP_SCRIPT
+                               else b"data /mnt/data missing\n"), mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(self.raised(luks.renew, h, "core@shelf"), "data-disk-old-password")
 
     def test_key_has_password(self):
         with mock.patch.object(store.Store, "password_given", None), mock.patch.object(sys, "stdin", io.StringIO("")):
@@ -543,7 +569,7 @@ class TestNames(unittest.TestCase):
         node = types.SimpleNamespace(SHARED="*", controllers=lambda: [("lime", "age1lime")], controller_persons=lambda: {"lime": "*"})
         self.assertEqual(self.raised(controlmod.Control.set_admin_here, node, "lime", True, "lime", asked_by="lime"), "not-itself")
 
-    def test_recovery_not_sent(self):
+    def test_recovery_not_sent_from_the_app(self):
         """The control node's answer to a new recovery key is missing, or the settings are not encrypted for it yet."""
         key, both = store.keygen(False)[0], (400, {"error": "keep both recovery keys: the new one is in place", "both": True})
         for call in (mock.Mock(side_effect=KiwiError("no answer")), mock.Mock(return_value=both)):

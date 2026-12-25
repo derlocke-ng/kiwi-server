@@ -441,7 +441,7 @@ def _fail(where, r):
         _fail_as(where, r)
     except KiwiError as e:
         text = (r.stderr or b"").decode(errors="replace")
-        e.unopened = r.returncode == 255 and not (r.stdout or b"").strip() and bool(_UNOPENED.search(text))
+        e.unopened = r.returncode == 255 and not (getattr(r, "stdout", b"") or b"").strip() and bool(_UNOPENED.search(text))
         raise
 
 

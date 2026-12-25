@@ -2666,10 +2666,13 @@ def control_url_moves(fleet, ms, names):
         return ""
     said = "the control page's address changes from %s to %s: the machines report to the one before until %s is applied%s" % (
         was, now, c.name, "" if c.name in names else ", which this run does not do")
-    name, desks = namesmod.cut_off(fleet, namesmod.host_in(now))
+    name, desks, controllers = namesmod.cut_off(fleet, namesmod.host_in(now))
+    if desks or controllers:
+        said += ". %s is outside the network's domain and is not served after that" % name
     if desks:
-        said += ". %s is outside the network's domain and is not served after that: of the desktops that know it (%s), one that is off " \
-                "until then needs a new enrolment code" % (name, ", ".join(desks))
+        said += ": of the desktops that know it (%s), one that is off until then needs a new enrolment code" % ", ".join(desks)
+    if controllers:
+        said += ": of the controllers that know it (%s), one that does not sync until then has to join again" % ", ".join(controllers)
     return said
 
 
@@ -2848,7 +2851,7 @@ def record_rendered(fleet, name, script):
         pass
 
 
-RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "control_url", "control_names", "desktop_at", renewmod.KEY, renewmod.FAILED)     # notes of applies and renders: no input of one
+RENDERED_NOTES = ("applied", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "control_url", "control_names", "desktop_at", "controller_at", renewmod.KEY, renewmod.FAILED)     # notes of applies and renders: no input of one
 
 
 def inputs_key(fleet, ms, hosts=True):
@@ -5811,7 +5814,7 @@ def cmd_apply(args):
     if not args.no_run and len(hosts) == len(fleet.hosts):
         over = namesmod.settle(fleet)
         if over:            # (rendered without them: the names are in the settings as they are loaded)
-            util.say("no desktop uses %s any more: the control page is no longer served there" % ", ".join(over))
+            util.say("no desktop or controller uses %s any more: the control page is no longer served there" % ", ".join(over))
             args.hosts = [h.name for h in hosts]
             fleet, roles, ms = load(args)
             hosts = fleet.select(args.hosts)
@@ -6558,19 +6561,21 @@ def control_spare(args, fleet_dir, key):
 
 
 def control_former(args, fleet_dir, key):
-    """control former NETWORK [--remove NAME [--yes]]: the names the control page is still served at for desktops that know no
-    other. One that a desktop still uses ends only after a yes, as on the page."""
+    """control former NETWORK [--remove NAME [--yes]]: the names the control page is still served at for desktops and controllers
+    that know no other. One that is still used ends only after a yes, as on the page."""
     from . import controlsync
     if not to_control_node(fleet_dir):
         raise KiwiError("this network has no control node to ask")
     rows = controlsync.former_api(fleet_dir, None, key)
     if args.remove:
-        out = next((x["desktops"] for x in rows if x["name"] == args.remove), [])
-        if out and not args.yes:
-            uses = "%s still use%s %s" % (", ".join(out), "" if len(out) > 1 else "s", args.remove)
+        desks, controllers = next(((x["desktops"], x["controllers"]) for x in rows if x["name"] == args.remove), ([], []))
+        if (desks or controllers) and not args.yes:
+            uses = "%s still use%s %s: once it ends, %s" % (
+                ", ".join(desks + controllers), "" if len(desks + controllers) > 1 else "s", args.remove,
+                " and ".join(["each desktop needs a new enrolment code"] * bool(desks) + ["each controller joins again"] * bool(controllers)))
             if not sys.stdin.isatty():
-                raise KiwiError("%s: each needs a new enrolment code once it ends. End it anyway: --yes" % uses)
-            if input("%s: each needs a new enrolment code once it ends. End it? [y/N] " % uses).strip().lower() not in ("y", "yes"):
+                raise KiwiError("%s. End it anyway: --yes" % uses)
+            if input("%s. End it? [y/N] " % uses).strip().lower() not in ("y", "yes"):
                 raise KiwiError("not confirmed, nothing changed")
         rows = controlsync.former_api(fleet_dir, args.remove, key)
     if args.porcelain:
@@ -6579,7 +6584,8 @@ def control_former(args, fleet_dir, key):
     if args.remove:
         util.say("%s is not served any more with the control node's next apply" % args.remove)
     for x in rows:
-        util.say("%s: still used by %s" % (x["name"], ", ".join(x["desktops"]) or "no desktop"))
+        util.say("%s: %s" % (x["name"], "still used by " + ", ".join(x["desktops"] + x["controllers"])
+                             if x["desktops"] or x["controllers"] else "not used any more"))
     if not rows and not args.remove:
         util.say("the control page has no former name")
 

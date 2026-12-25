@@ -38,7 +38,8 @@ def canned(mounts=(), change=None, plain=PLAIN):
         can, why = datadisk.ways(d, list(mounts))
         d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
                  at=datadisk.place(list(mounts)) if can else "", plain=plain, keyed="" if plain else "file",
-                 says={w: datadisk.said(d, list(mounts), w, plain=plain) for w in can})
+                 says={w: datadisk.said(d, list(mounts), w, plain=plain) for w in can},
+                 lines={w: datadisk.line_of(w, datadisk.place(list(mounts)), plain, "" if plain else "file") for w in can})
     return {"host": "x", "disks": [], "mounts": [list(m) for m in mounts], "drives": drives}
 
 
@@ -191,6 +192,7 @@ class TestTheOverviewRow(unittest.TestCase):
             app = fh.read()
         self.assertIn('"disks": lambda: DisksDialog(self, host, None).present(self)', app)     # Kiwi Server's way for it
         self.assertIn('["--erase", entry.get_text().strip(), "--mark", d.get("mark") or ""]', app)    # what was typed, for what it showed
+        self.assertIn('said = (d.get("lines") or {}).get(how()) or {}', app)    # the same short line as the page, and its ⓘ
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
@@ -316,9 +318,14 @@ class TestTheControlNode(test_api_node_writes.NodeApi):
         self.assertEqual(st, 200)
         self.assertIn("/dev/disk/by-id/" + SSD, text)
         self.assertIn("Its name, to erase it", text)
-        self.assertIn("is erased now: 2 partitions", text)
+        self.assertIn("Erased now. At the next apply: xfs, mounted at /mnt/data, not encrypted.", text)
+        self.assertIn("Erasing cannot be undone.", text)
         self.assertIn("serial number S5Y1NX0R", text)                           # model, size and serial beside the name
-        self.assertIn("Not encrypted: this machine&#39;s system disk is not.", text)      # said before the person confirms
+        self.assertIn('data-tip="Not encrypted: this machine&#39;s system disk is not."', text)     # said before, behind its ⓘ
+        # backlog 498: each fact once (the disk, what is on it, where it goes)
+        body = text.split("<main", 1)[-1]
+        for fact in (datadisk.title(DRIVES["sdb"]), '2 partitions: ext4 &#34;home&#34;', "/mnt/data,", "undone"):
+            self.assertEqual(body.count(fact), 1, fact)
         for typed in ("", "sdb", WD):
             st, text, to = self.page("/hosts/%s/disks/use" % self.host, {"disk": SSD, "how": "erase", "typed": typed, "mark": MARK})
             self.assertEqual(st, 303)

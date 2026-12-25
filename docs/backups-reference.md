@@ -609,8 +609,14 @@ days; quince's page says where.
   is down. Then the app still runs there for the people beside it, until quince is reached
   again: it stops then, and what was written there is kept for 14 days. Switch quince off
   first if you can. When nothing else at its site answers, the plan says so.
-- A start that is cut off, by a power cut on medlar or a restart of the control node, is tried
-  again automatically, three times. After that its row on the page offers it again.
+- A start that a restart of the control node cuts off is tried again automatically, three times.
+  After that its row on the page offers it again.
+- When medlar goes away in the middle of it, nothing is started. Medlar may hold the app as its own
+  by then, so quince does not start it either until medlar has its next apply. The control node
+  does that when medlar answers again; without one, apply medlar. The same start can be given
+  again as soon as medlar answers.
+- An app changes machines once at a time: the same command given twice at once is refused the
+  second time.
 - A medlar without the backup app can start the app too, but nothing backs it up there and
   quince does not become its warm standby: the plan says so. What was written on quince after the
   replica then stays in the app's folders on quince.

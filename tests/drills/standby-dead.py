@@ -249,7 +249,9 @@ class Lab:
         return rc, out.getvalue()
 
     def answers(self):
-        """The control node's answer to each machine's report: may the app run there (Control.standby_answer)?"""
+        """The control node's answer to each machine's report: may the app run there (Control.standby_answer)? Not while its
+        standby's last report says that it took the app from this machine (Control._standby_has)."""
+        has = ""
         while True:
             time.sleep(4)
             if not self.control:
@@ -257,10 +259,12 @@ class Lab:
             with contextlib.suppress(Exception):
                 f = config.Fleet.load(self.path)
                 state = cli.fleet_state(f)
+                if up("lychee") and "lychee" not in self.hides:
+                    has = on("lychee", "cut -d' ' -f1 /etc/kiwi-server/standby/state/vault.taken 2>/dev/null")
                 for name in ("papaya", "lychee"):
                     if up(name) and name not in self.hides:
                         for line in on(name, "/usr/local/sbin/kiwi-standby lines").splitlines():
-                            may = ps.may_run(f.raw, state, name, line.split()[0])
+                            may = ps.may_run(f.raw, state, name, line.split()[0]) and has != f.hosts[name].hostname
                             if may != (line.split()[1] == "open"):
                                 on(name, "/usr/local/sbin/kiwi-standby %s vault 'the control node'" % ("open" if may else "close"))
 
@@ -457,9 +461,12 @@ def case_seal(lab):
         lab.boot("lychee", "papaya")
         there = bool(on("lychee", "cat /etc/kiwi-server/standby/state/vault.taken"))
         where = lab.settle(60)
-        check(where == "papaya" and lab.together() == 0, "seal, cut before %r: taken on the disk: %s; the app runs on %s, never twice" % (
-            (lines[i] if i < len(lines) else "the end")[:60], "yes" if there else "no", where), said)
+        # (taken, and the control node could not take it back: the app waits on both until lychee's apply, which the control node keeps)
+        check(where == ("nobody" if there else "papaya") and lab.together() == 0 and ("Apply lychee when it answers" in str(rc)) >= there,
+              "seal, cut before %r: taken on the disk: %s; the app runs on %s, never twice" % (
+                  (lines[i] if i < len(lines) else "the end")[:60], "yes" if there else "no", where), "%s\n%s" % (said, rc))
         lab.apply("lychee")
+        check(lab.settle(40) == "papaya" and lab.together() == 0, "seal: after lychee's apply papaya runs it")
         old = on("lychee", "cat /etc/kiwi-server/standby/state/vault.ok") or "0"
         time.sleep(12)
         check(int(on("lychee", "cat /etc/kiwi-server/standby/state/vault.ok") or 0) > int(old), "seal: after an apply its replica follows again")

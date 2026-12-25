@@ -284,25 +284,26 @@ class TestTheStandbysWord(Base):
         self.assertEqual(sorted(util.read_text(self.tmp + "/standby/pull.conf").splitlines()), sorted(conf.splitlines()))
         self.assertEqual([n for n in os.listdir(self.tmp + "/standby/state") if n.startswith("vault")].count("vault.ok"), 1)
         self.assertFalse(os.path.exists(self.state("vault.taken")) or os.path.exists(self.state("vault.tell")))
-        self.assertIn("keeps no copy", self.m.sh(ps.seal_script("cloud", "quince.home", [])).stdout)
+        self.assertIn("keeps no copy", self.m.sh(ps.seal_script("cloud", "quince.home", [], "one")).stdout)
 
     def test_the_same_start_given_twice_at_once(self):
         """The second one waited for the lock, was told no, and its way back undid the first one's take: the old machine was told
         again that it may run the app, and its data was fetched over the one that ran here (the drill, 25 Dec 2026)."""
-        conf = "vault quince.home /srv/v /srv/v bulk\n"
+        conf, taken = "vault quince.home /srv/v /srv/v bulk\n", self.state("vault.taken")
         write(self.tmp + "/standby/pull.conf", conf)
         write(self.state("vault.ok"), "%d\n" % (time.time() - 300))
         self.assertEqual(self.seal(run="one"), "kiwi-taken")
-        self.assertEqual(self.seal(run="two"), "kiwi-no another start of vault took it over a moment ago")
-        self.m.sh(ps.unseal_script("vault", "two"))
-        self.assertEqual((os.path.exists(self.state("vault.taken")), util.read_text(self.tmp + "/standby/pull.conf")), (True, ""))
-        self.assertEqual(self.seal(run=""), "kiwi-taken")               # one that goes on with it, after it was cut off
-        self.m.sh(ps.unseal_script("vault", "one"))
-        self.assertEqual((os.path.exists(self.state("vault.taken")), util.read_text(self.tmp + "/standby/pull.conf")), (False, conf))
-        # and one that comes while the first is in the middle of it, behind the lock
+        self.assertEqual(self.m.sh(ps.unseal_script("vault", "two")).stdout.strip(), "kiwi-left")         # (not its own)
+        self.assertTrue(os.path.exists(taken))
+        self.assertEqual(self.seal(run="two"), "kiwi-taken")            # the same start again, after the first one was cut off
+        self.assertEqual(self.m.sh(ps.unseal_script("vault", "one")).stdout.strip(), "kiwi-left")         # (the second one builds on it)
+        self.assertEqual((os.path.exists(taken), util.read_text(self.tmp + "/standby/pull.conf")), (True, ""))
+        os.remove(taken)
+        # and one that comes while the first is in the middle of it, behind the lock: before pull.conf says no
         script = ps.seal_script("vault", "quince.home", ["kn-vault"], "two").replace(
             "flock -w 180 9 ||", "echo 'quince.home 1 kn-vault' > \"$d/state/$p.taken\"; echo one > \"$d/state/$p.run\"; flock -w 180 9 ||")
-        self.assertEqual(self.m.sh(script).stdout.strip(), "kiwi-no another start of vault took it over a moment ago")
+        self.assertEqual(self.m.sh(script).stdout.strip(), "kiwi-taken")
+        self.assertEqual(util.read_text(self.state("vault.run")).split(), ["one", "two"])
 
 
 class TestRemembered(unittest.TestCase):
@@ -508,8 +509,12 @@ class TestCommand(Base):
             raise KiwiError("ssh: connection closed")
         self.on["kiwi-standby.lock"] = gone
         rc, said = self.go("--yes")
-        self.assertIn("nothing was started on lychee. Apply lychee when it answers again", str(rc))
-        self.assertEqual((self.state().get(ps.TAKEN), self.applied), (None, []))
+        self.assertIn("nothing was started on lychee. Apply lychee when it answers again: until then it may hold vault, and papaya does not start it", str(rc))
+        self.assertEqual((self.state().get(ps.TAKEN), self.state().get(ps.LEFT), self.applied), (None, {"lychee": 1}, []))
+        # given again when it answers: nothing is in its way
+        self.on.clear()
+        rc, said = self.go("--yes")
+        self.assertEqual(rc, 0, said)
 
     def test_a_machine_that_would_start_it_again_is_refused(self):
         cli.change_state(self.f, lambda s: s.pop(ps.GATED))
@@ -720,6 +725,12 @@ class TestControlNode(Base):
         self.c._standby_ended(meta, True)
         self.assertTrue(ps.taken(fleetstate.read(self.c.fleet_dir), "quince", "vault")["done"])
         self.assertIn("quince", self.c.waiting())
+
+    def test_a_standby_that_went_away_in_the_middle_of_it_is_applied_when_it_is_back(self):
+        """Its power went right after it took the app, and nothing was started: it holds the app, so nobody would run it."""
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update({ps.LEFT: {"medlar": 1}}))
+        self.c._standby_ended({"action": "switch-gone", "hosts": ["quince"], "module": "vault"}, False)
+        self.assertEqual((list(self.c.waiting()), fleetstate.read(self.c.fleet_dir).get(ps.LEFT)), (["medlar"], None))
 
     def test_where_the_old_data_is_kept_is_in_the_audit_log(self):
         path = "/srv/v.kept-20261223-1010"

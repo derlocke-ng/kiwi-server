@@ -2410,6 +2410,13 @@ class Control:
         becomes the standby when it answers."""
         from . import fleetstate, partstandby
         machine, part = (meta.get("hosts") or [""])[0], meta.get("module") or (meta.get("ask") or {}).get("module") or ""
+        left = fleetstate.read(self.fleet_dir).get(partstandby.LEFT) or {}
+        if left:        # (a start that was undone, and its standby went away in the middle of it: its apply lets go of the app)
+            fleetstate.change(self.fleet_dir, lambda state: state.pop(partstandby.LEFT, None))
+            data = self.waiting()
+            for name in left:
+                data.setdefault(name, {"since": int(self.clock()), "tries": 0, "user": "control"})
+            self._write_waiting(data)
         rec = partstandby.taken(fleetstate.read(self.fleet_dir), machine, part)
         if rec is None:
             return

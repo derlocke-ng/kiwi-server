@@ -559,13 +559,13 @@ exit 0
 # The one step that decides on the standby: under the lock of its fetches, which bring the machine its word. A word that
 # arrived a moment ago means that the machine is back and may run the part: nothing is taken. Else the part is taken, on
 # the disk, and from then on it never says that word again; its lines wait beside pull.conf for a way back (UNSEAL)
-# `run`: who takes it. One that was begun at the same moment is told no, and its way back (UNSEAL) leaves this take alone: it
-# undid it once, and the old machine's data came over the app that ran here (the drill, 25 Dec 2026). Empty: one that goes on
+# `run`: who takes it, a line for each start that builds on this take. A way back (UNSEAL) is for the only one: a second start
+# undid the first one's once, and the old machine's data came over the app that ran here (the drill, 25 Dec 2026)
 SEAL = r'''d=%(dir)s p=%(part)s from=%(host)s run=%(run)s
 mine() {
     [ -s "$d/state/$p.taken" ] || return 1
-    if [ -z "$run" ] || [ "$(cat "$d/state/$p.run" 2>/dev/null)" = "$run" ]; then echo kiwi-taken
-    else echo "kiwi-no another start of $p took it over a moment ago"; fi
+    grep -qxF "$run" "$d/state/$p.run" 2>/dev/null || echo "$run" >> "$d/state/$p.run"
+    echo kiwi-taken
 }
 mine && exit 0
 systemctl stop %(unit)s.timer %(unit)s.service 2>/dev/null
@@ -591,7 +591,8 @@ back
 echo kiwi-taken
 '''
 UNSEAL = r'''d=%(dir)s p=%(part)s
-[ -e "$d/state/$p.taken" ] && [ "$(cat "$d/state/$p.run" 2>/dev/null)" = %(run)s ] || exit 0
+[ -e "$d/state/$p.taken" ] || exit 0
+[ "$(cat "$d/state/$p.run" 2>/dev/null)" = %(run)s ] || { echo kiwi-left; exit 0; }
 systemctl stop %(unit)s.timer 2>/dev/null
 exec 9>/run/kiwi-standby.lock; flock -w 60 9
 grep -q "^$p " "$d/pull.conf" 2>/dev/null || cat "$d/state/$p.lines" >> "$d/pull.conf" 2>/dev/null
@@ -626,7 +627,7 @@ def looked(text):
     return out
 
 
-def seal_script(part, host, units, run=""):
+def seal_script(part, host, units, run):
     return SEAL % {"dir": DIR, "part": shlex.quote(part), "host": shlex.quote(host), "unit": UNIT, "quiet": QUIET, "run": shlex.quote(run),
                    "units": " ".join(u for u in units if NAME.match(u))}
 
@@ -640,6 +641,7 @@ def unseal_script(part, run):
 # disk before the part starts on the standby: while it is there the control node never says that the part may run on that
 # machine, whatever its fleet file says (it is written at the end of the job, and a restart in the middle loses it).
 TAKEN = "standby_taken"
+LEFT = "standby_left"       # {standby: 1}: a start was undone and the standby could not be told: it holds the app until its next apply
 GATED = "standby_gate"      # {machine: [its parts that wait after a boot]}: as its last apply set it up
 TRIES = 3                   # how often the control node goes on by itself with a start that was cut off
 

@@ -5908,6 +5908,7 @@ def cmd_apply(args):
 
                     def gate_note(state, name=h.name, gated=gated):
                         # which of its apps wait after a boot, and the ones that went to their standby: it has its role without them
+                        (state.get(partstandby.LEFT) or {}).pop(name, None)
                         if gated:
                             state.setdefault(partstandby.GATED, {})[name] = gated
                         else:
@@ -11877,12 +11878,16 @@ def _switch(args, held):
         def undo(why):
             if going:
                 raise KiwiError("%s: %s. Nothing runs %s until this start is done: try it again" % (part, why, part))
-            also = ""
-            try:
-                remote.run(d_tgt, partstandby.unseal_script(part, run))
-            except KiwiError:           # (it may have taken it and not been able to say so: its next apply sets that right)
-                also = ". Apply %s when it answers again: until then its replica may not get newer" % dst_name
-            change_state(fleet, lambda now: partstandby.forget(now, src_name, part, run))
+            left = True
+            with contextlib.suppress(KiwiError):        # (it may have taken it and not been able to say so)
+                left = b"kiwi-left" in remote.run(d_tgt, partstandby.unseal_script(part, run))
+            also = ". Apply %s when it answers again: until then it may hold %s, and %s does not start it" % (dst_name, part, src_name) if left else ""
+
+            def nothing(now):
+                partstandby.forget(now, src_name, part, run)
+                if left:                # (a control node applies it by itself then: Control._standby_ended)
+                    now.setdefault(partstandby.LEFT, {})[dst_name] = 1
+            change_state(fleet, nothing)
             raise KiwiError("%s: nothing was started on %s%s" % (why, dst_name, also))
         if gone:
             # a report that was taken just before that note was answered without it: the machine may have been told to run it
@@ -11890,7 +11895,7 @@ def _switch(args, held):
             if not going and quiet is not None and quiet < partstandby.QUIET:
                 undo("%s answers again" % src_name)
             try:
-                said = remote.run(d_tgt, partstandby.seal_script(part, src.hostname, services, "" if going else run)).decode(errors="replace").strip().splitlines()
+                said = remote.run(d_tgt, partstandby.seal_script(part, src.hostname, services, run)).decode(errors="replace").strip().splitlines()
             except KiwiError as e:
                 undo("%s could not take it over (%s)" % (dst_name, str(e).splitlines()[-1][:80]))
             if "kiwi-taken" not in said:

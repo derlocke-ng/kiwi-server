@@ -3717,12 +3717,12 @@ def unlock_tree(name, block, servers, facts):
         if via.get(ring):
             where = str(via[ring])
         elif lan and unlockmod._site(server) == str(u.get("site") or "home"):
-            where = "http://%s:%d" % (lan.ip, port)
+            where = "http://%s:%d" % (util.bracketed(lan.ip), port)
         elif "vpn-server" in (getattr(server, "modules", None) or []) and \
                 ((server.module_settings or {}).get("vpn-server") or {}).get("wg_host"):
             # one on the master: at its public address, as for a machine at another site (unlock.url). Its port answers
             # only the addresses that the network's own computers last connected from
-            where = "http://%s:%d" % (server.module_settings["vpn-server"]["wg_host"], port)
+            where = "http://%s:%d" % (util.bracketed(server.module_settings["vpn-server"]["wg_host"]), port)
         else:
             raise KiwiError("%s: the Tang server %s is on %s, which has no static IP address on site: unlock.via says where "
                             "the desktop finds it at boot" % (name, ring, server.name))

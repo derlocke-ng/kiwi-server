@@ -4370,7 +4370,7 @@ class TestModules(Base):
         # its database is not running (a part stopped by hand): nothing new to dump, the old dump stays
         rc, said, asked = run(DOWN="nextcloud-aio-database", POSTGRES_USER="paperless")
         self.assertEqual(rc, 0, said)
-        self.assertIn("nextcloud-aio-database is not running: its dump from before is kept", said)
+        self.assertRegex(said, r"nextcloud-aio-database is not running: its dump of \d{4}-\d\d-\d\d \d\d:\d\d UTC is kept")
         self.assertFalse(any(x.startswith("exec nextcloud-aio-database") for x in asked))
         self.assertIn("username=nextcloud", util.read_text(dump))
         self.assertIn("username=paperless", util.read_text(dumps + "/paperless/pg_dumpall.sql"))

@@ -318,7 +318,10 @@ An offsite host that answers "full" on the way (WebDAV's 507) stops it too. The 
 says *Offsite host: 41.0 of 50.0 GiB used*; at 90 % it turns to a warning and
 sends one notification, and a copy that stopped for it is *Offsite host full: copy
 stopped* and sends one. More space there, or a larger `offsite_size`, and the next
-night goes on.
+night goes on. A full night deletes there only what is past its 30 days in `.gone`:
+what was pruned here stays there until a night that brought all three steps, for
+the backups there need their old indexes and packs while the new ones have no room.
+What is pruned here frees space there only 30 days after such a night.
 
 **The network backups go there too.** Each network backup (`kiwi-server backup`,
 the control node's daily one) also goes to every backup server with an offsite

@@ -439,6 +439,13 @@ check((60 - 17) << 20 <= grew <= (60 + 4 * 17) << 20, "rclone stopped it at the 
 ok, at = whole_at_place(stack)
 new_snaps = [n for n in files_of(W + "/store") if "/snapshots/" in n and n not in at]
 check(ok and new_snaps, "every file there whole, and the new backup's snapshot not there (%s)" % ", ".join(new_snaps)[:80])
+# a prune here while the place is full: the place keeps its older state whole, it restores alone (a review of #467: the
+# deletions of a full night took the old indexes and packs while the new ones had no room there)
+before_prune = fetched_check("full, before a prune here")
+restic(repo, password, "forget", "--keep-last", "1", "--prune")
+rc, said, state = night(script)
+check(rc != 0 and state.get("result") == "full", "a prune here, and the place still full: the night ends full (%s)" % state.get("result"))
+check(fetched_check("full, after a prune here") == before_prune, "and the place holds the same backups as before the prune")
 window(script, 30, "")
 rc, said, state = night(script)
 check(rc == 0 and state.get("result") == "done", "with more room the next night goes on and is done")

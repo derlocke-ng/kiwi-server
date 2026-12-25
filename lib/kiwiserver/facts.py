@@ -914,7 +914,7 @@ HINTS = {
     "kernel-stuck": "Reboot it. If it does not come back, switch it off and on. Its kernel log (dmesg) names the fault.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
     "backup-store-full": "Prune removes old backups; or give the backup server more space.",
-    "offsite-full": "More space at the offsite host, a larger Offsite space, or fewer backups kept here: what is pruned here leaves it 30 days later.",
+    "offsite-full": "More space at the offsite host, or a larger Offsite space: the next night goes on.",
     "offsite-nearly-full": "More space at the offsite host, or a larger Offsite space, before the copy stops.",
     "offsite-behind": "A later Copy until or a higher Bandwidth limit, so that a night brings it all there.",
     "offsite-network": "It is tried again at the next copy. Its log says why it did not get there.",

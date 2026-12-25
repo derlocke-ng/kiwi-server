@@ -249,7 +249,8 @@ def self_until(hours):
 def nbde():
     """Disk unlock's rows, as `kiwi-server unlock --porcelain` gives them (unlock.picture): who unlocks which machine's disk and
     when. Made up as a good example (the brief of 25 Dec 2026): every disk encrypted, no Tang server on a plain disk, one machine On
-    demand, one by Boot SSH from the control node, a master in RAM. KIWI_PREVIEW_PAUSE=1: Pause automatic unlock is on."""
+    demand, one by Boot SSH from the control node, a master in RAM. KIWI_PREVIEW_PAUSE=1: Pause automatic unlock is on. KIWI_PREVIEW_RAM=alone:
+    no control node, so nothing sets the master in RAM up again. KIWI_PREVIEW_TANG_OFF=1: lime's Tang server is switched off."""
     from kiwiserver import unlock
     paused = bool(os.environ.get("KIWI_PREVIEW_PAUSE"))
     tang = lambda ring, server, path="the LAN": {"ring": ring, "server": server, "path": path, "on": True}   # noqa: E731
@@ -273,6 +274,17 @@ def nbde():
         machine("medlar", [], by_control=True,
                 serves=[dict(ring="medlar-tang", on=True, unlocks=["lychee"], alone=["lychee"], plain=False, rented=False)]),
     ]
+    if os.environ.get("KIWI_PREVIEW_RAM") == "alone":      # no control node: nothing sets sorbet up again, nobody sends a password
+        for r in rows:
+            r.update(refill="", is_control=False, by_control=False)
+    if os.environ.get("KIWI_PREVIEW_TANG_OFF"):             # lime's Tang server switched off: lychee needs it, and waits for you
+        for r in rows:
+            for x in r.get("rings") or []:
+                x["on"] = x["on"] and x["ring"] != "lime-tang"
+            for x in r.get("serves") or []:
+                x["on"] = x["on"] and x["ring"] != "lime-tang"
+            if r["name"] == "lychee":
+                r.update(off=True, power_cut="you")
     for r in rows:
         if r.get("acts", "automatic") != "automatic" and r["way"] != "in RAM":
             r["power_cut"] = "you"

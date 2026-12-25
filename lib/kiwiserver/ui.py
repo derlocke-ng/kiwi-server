@@ -2528,10 +2528,14 @@ def nbde(machines, said, error="", waiting=()):
     if rows:
         parts.append(group("Each machine", rows, info=NBDE_INFO, link="docs/design/unlock.md"))
     if none:
-        # (a machine in RAM that nothing sets up again: said, and a warning, as the summary says it)
-        alone = [n for n, who in unlock.in_ram(machines) if not who]
-        parts.append(dict({"kind": "note", "text": "Nothing to unlock: %s" % ", ".join(none) + (
-            ". Nothing sets %s up again." % _either_and(alone) if alone else "")}, **({"warn": True} if alone else {})))
+        # (a machine in RAM: who sets it up again, as the summary says it; nothing does: said, and a warning)
+        by = {}
+        for n, who in unlock.in_ram(machines):
+            by.setdefault(who, []).append(n)
+        alone = by.pop("", [])
+        parts.append(dict({"kind": "note", "text": "Nothing to unlock: %s." % ", ".join(none) + "".join(
+            " %s sets %s up again." % (who, _either_and(ns)) for who, ns in by.items()) + (
+            " Nothing sets %s up again." % _either_and(alone) if alone else "")}, **({"warn": True} if alone else {})))
     tangs = tang_rows(machines)
     if tangs:
         parts.append(group("Tang servers", tangs, info="Off: it answers nobody. Who it unlocks waits for Unlock disk."))

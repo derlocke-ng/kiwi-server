@@ -100,7 +100,8 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
   for that machine alone, on each of its Tang servers (`rotate tang MACHINE`). `clevis luks regen` is not used: it binds to
   the general key.
 - **Rotate keys** of a Tang server (`rotate ring`): every machine bound to it gets a new key of its own there (`new`), and its
-  disks, data disks too, are bound to it with the LUKS password, so no Tang server has to answer for that. Bound is what the
+  disks, data disks too, are bound to it with the LUKS password. A binding made anew is proven while the Tang servers answer
+  for the machine for two minutes, also where its At boot keeps them silent ([Data disks](disks.md)). Bound is what the
   disk's Clevis tokens say. The key before goes when that machine is bound anew (`done`); the old general keys go at the end,
   never a machine's link. A machine that is away waits and opens with its key before meanwhile. PCs keep their keys in a
   rotation: Kiwi Agent binds a PC anew only while its key answers.

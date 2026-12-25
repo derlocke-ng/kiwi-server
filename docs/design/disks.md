@@ -127,11 +127,17 @@ Until 2 the key file is the disk's only key. When another disk takes its place a
 moment, the first one's key stays (`disks/UUID.key`) and opens it when it is back. A machine that is installed anew before step 2 has lost it: what the apps wrote since the
 first start is lost with it. The first apply closes that gap.
 
-**New Tang keys** (`rotate … ring`): each machine's data disks are bound to them with its system disk,
+A data disk is bound to the machine's own key on each Tang server, as its system disk ([Disk unlock](unlock.md)).
+A Tang server is silent for that key while the machine's At boot says so (On demand, Planned restarts, the pause), so a
+binding that gives no key proves nothing either. Whether a disk is bound to the keys wanted is what its Clevis token says
+(the advertisements it was made with, `DATA_TOKENS`). Where a binding is made anew, the Tang servers answer for the
+machine for two minutes while that runs (`tangkeys.let`, without its emergency key), as for its system disk, and are
+silent again after it.
+
+**New Tang keys** (`rotate … ring`, `rotate … tang`): each machine's data disks are bound to them with its system disk,
 before the old ones go. One that cannot be bound leaves the machine on the list of those that wait, and
 the old Tang keys stay. A data disk that was not plugged in while the Tang keys were rotated is bound to keys that are gone,
-under the same URL. So each run asks for the disk's key; when the Tang servers answer and give
-none, the disk is bound anew.
+under the same URL: its token says so, and the next apply binds it anew.
 
 Each step is made with something that opens the disk at that moment, and a new way in is tried
 before an old one goes. A run that is cut off leaves a disk that opens, and the next run goes on.
@@ -150,8 +156,8 @@ report (`data_disks`: place, state, way) and the scripts below read.
 scripts that bind the system disk or change its password look at the disk the system runs on and at
 no other (`atrest.OWN_DISKS`), and so does the machine agent's own binding; the agent then binds
 each bound data disk of the table to the same tree. An old binding goes only after the new one gave the
-disk's key. `unlock --automated off` takes the Tang binding of the data disks too, and gives them the
-key file.
+disk's key. At boot changes no disk: an On demand machine's data disks stay bound, and its Tang servers are silent
+for them as for its system disk.
 
 **`rotate luks`** replaces the password on the system disk, then on each data disk
 (`luksChangeKey`). The old password stays on record (`secrets/luks/NAME.before`) while a data disk

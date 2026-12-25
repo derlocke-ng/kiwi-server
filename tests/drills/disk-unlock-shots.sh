@@ -5,7 +5,8 @@
 #
 # OUT/app, OUT/page, OUT/side/NN-NAME.png (Kiwi Server left, the page right): 01-closed, 02-on-demand (quince opened), 03-both-needed
 # (lychee opened), 04-boot-ssh (medlar opened), 05-waiting, 06-waiting-overview, 07-waiting-machine (KIWI_PREVIEW_WAIT=quince),
-# 08-paused (KIWI_PREVIEW_PAUSE=1). Nothing reaches a network: app-preview.sh, podman --network none.
+# 08-paused (KIWI_PREVIEW_PAUSE=1), 10-ram-alone (KIWI_PREVIEW_RAM=alone: no control node), 11-tang-off (KIWI_PREVIEW_TANG_OFF=1).
+# Nothing reaches a network: app-preview.sh, podman --network none.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -16,15 +17,16 @@ mkdir -p "$out/app" "$out/page" "$out/side" "$work/page"
 size=1280x900
 for t in "$HOME/.local/share/icons/Papirus" /usr/share/icons/Papirus; do [ -d "$t" ] && export KIWI_PREVIEW_ICONS=${KIWI_PREVIEW_ICONS:-$t}; done
 places="unlock=/unlock|home=/|quince=/hosts/quince"
-for state in plain wait pause; do
-    wait=; pause=; [ "$state" != wait ] || wait=quince; [ "$state" != pause ] || pause=1
+for state in plain wait pause ram tangoff; do
+    wait=; pause=; ram=; off=; [ "$state" != wait ] || wait=quince; [ "$state" != pause ] || pause=1
+    [ "$state" != ram ] || ram=alone; [ "$state" != tangoff ] || off=1
     if [ -z "${KIWI_SHOTS_NO_APP:-}" ]; then
-        KIWI_PREVIEW_WAIT=$wait KIWI_PREVIEW_PAUSE=$pause KIWI_SHOTS_STATE=$state KIWI_SHOTS="$out/app" KIWI_SHOTS_SIZE=$size \
+        KIWI_PREVIEW_WAIT=$wait KIWI_PREVIEW_PAUSE=$pause KIWI_PREVIEW_RAM=$ram KIWI_PREVIEW_TANG_OFF=$off KIWI_SHOTS_STATE=$state KIWI_SHOTS="$out/app" KIWI_SHOTS_SIZE=$size \
             "$here/app-preview.sh" "$here/disk-unlock-app-shots.py" >"$work/app-$state.log" 2>&1 || { tail -n 30 "$work/app-$state.log" >&2; exit 1; }
     fi
     mkdir -p "$work/html-$state"
     podman run --rm --network none -v "$root":/src:ro,z -v "$work/html-$state":/out:z -w /src --entrypoint python3 -e PYTHONPATH=/src/lib \
-        -e KIWI_SERVER_HOME=/src -e KIWI_UI=shared -e KIWI_SHOTS_NBDE=1 -e "KIWI_PREVIEW_WAIT=$wait" -e "KIWI_PREVIEW_PAUSE=$pause" \
+        -e KIWI_SERVER_HOME=/src -e KIWI_UI=shared -e KIWI_SHOTS_NBDE=1 -e "KIWI_PREVIEW_WAIT=$wait" -e "KIWI_PREVIEW_PAUSE=$pause" -e "KIWI_PREVIEW_RAM=$ram" -e "KIWI_PREVIEW_TANG_OFF=$off" \
         -e "KIWI_SHOTS_PLACES=$places" ghcr.io/derlocke-ng/kiwi-server-control:2 tests/drills/shared-ui-files.py /out page >"$work/page.log" 2>&1 \
         || { tail -n 30 "$work/page.log" >&2; exit 1; }
 done
@@ -51,6 +53,8 @@ write("05-waiting", read("wait", 1, "unlock"))
 write("06-waiting-overview", read("wait", 2, "home"))
 write("07-waiting-machine", read("wait", 3, "quince"))
 write("08-paused", read("pause", 1, "unlock"))
+write("10-ram-alone", read("ram", 1, "unlock"))
+write("11-tang-off", read("tangoff", 1, "unlock"))
 PY
 KIWI_SHOTS_MIN=900 "$here/add-shots.sh" "$work/page" "$out/page" $size >/dev/null
 python3 - "$out" <<'PY'

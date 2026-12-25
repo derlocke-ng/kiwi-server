@@ -2766,8 +2766,9 @@ def by(r):
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in r["rings"] if x["server"]))
     if who:
         n = int(r.get("threshold") or 1)
-        if r.get("off"):
-            return TANG, ("Tang on %s is off: it waits for you" % _either(who, "and"))[:50]
+        if r.get("off"):           # (the ones switched off, not every one it has: lime off said "lime and medlar is off")
+            off = list(dict.fromkeys(x["server"] for x in r["rings"] if x["server"] and x.get("on") is False)) or who
+            return TANG, ("Tang on %s %s off: it waits for you" % (_either(off, "and"), "are" if len(off) > 1 else "is"))[:50]
         text = "Tang on " + needed(who, n, short=bool(when))
         if r.get("tunnel") and not when:
             text += ", by tunnel"

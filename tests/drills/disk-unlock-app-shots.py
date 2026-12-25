@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Kiwi Server's pictures of Disk unlock, to lie beside the control page's (tests/drills/disk-unlock-shots.sh). KIWI_SHOTS_STATE:
 plain (Disk unlock closed, then quince, lychee and medlar opened), wait (KIWI_PREVIEW_WAIT=quince: Disk unlock, Overview, quince's
-page), pause (KIWI_PREVIEW_PAUSE=1: Disk unlock).
+page), pause (KIWI_PREVIEW_PAUSE=1: Disk unlock), ram (KIWI_PREVIEW_RAM=alone: no control node), tangoff (KIWI_PREVIEW_TANG_OFF=1:
+lime's Tang server off).
 
     KIWI_SHOTS_STATE=plain KIWI_SHOTS=FOLDER KIWI_SHOTS_SIZE=1280x900 tests/drills/app-preview.sh tests/drills/disk-unlock-app-shots.py
 
@@ -82,7 +83,7 @@ def script(win):
         yield from shot("07-waiting-machine", win)
     else:
         yield from opened(win, "")
-        yield from shot("08-paused", win)
+        yield from shot({"pause": "08-paused", "ram": "10-ram-alone", "tangoff": "11-tang-off"}[STATE], win)
 
 
 names["script"] = script

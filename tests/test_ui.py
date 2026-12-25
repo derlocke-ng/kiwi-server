@@ -8,6 +8,7 @@ import re
 import sys
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), os.path.join(ROOT, "tests")]
@@ -941,7 +942,7 @@ class PlacesTest(unittest.TestCase):
             ("medlar", "Boot SSH", "papaya sends its LUKS password")])
         for r in each["rows"]:
             self.assertLessEqual(len(r["sub"]), 50, r["sub"])
-        self.assertIn("Nothing to unlock: sorbet (runs in RAM)", [p.get("text") for p in place["parts"]])
+        self.assertIn("Nothing to unlock: sorbet (runs in RAM). papaya sets sorbet up again.", [p.get("text") for p in place["parts"]])
         note = next(p for p in place["parts"] if p.get("text", "").startswith("Nothing to unlock"))
         self.assertFalse(note.get("warn"))                              # papaya, the control node, sets it up again
         # a master in RAM that nothing sets up again: said and a warning (dropped by 4adfe3b5, back since the review)
@@ -954,6 +955,13 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(alone["parts"][0]["rows"][0]["icon"][1], "warn")          # After a restart
         self.assertIn('<span class="warn-t"><svg', str(uihtml.draw([note], SheetCtx())))        # (the page; the app: its warning class)
         self.assertEqual([b["do"] for b in rows["quince"]["buttons"]], ["run:unlock:quince"])   # (On demand: its button at hand)
+        # a Tang server switched off: the machine names that one, not every Tang server it has ("lime and medlar is off")
+        with mock.patch.dict(os.environ, {"KIWI_PREVIEW_TANG_OFF": "1"}):
+            off = ui.nbde(*made_up_nbde())
+        each_off = {r["title"]: r for p in off["parts"] if p.get("title") == "Each machine" for r in p["rows"]}
+        self.assertEqual(each_off["lychee"]["sub"], "Tang on lime is off: it waits for you")
+        tang_off = {r["title"]: r for p in off["parts"] if p.get("title") == "Tang servers" for r in p["rows"]}
+        self.assertEqual((tang_off["lime"]["sub"], tang_off["lime"]["switch"]["on"]), ("Off: lychee waits for you", False))
         ways = {n: [x["title"] for x in r["expand"]] for n, r in rows.items()}
         self.assertEqual(ways["quince"], ["At boot", "Tang", "Boot SSH", "Self-unlock", "LUKS password"])
         inside = {n: {x["title"]: x for x in r["expand"]} for n, r in rows.items()}

@@ -296,6 +296,8 @@ def case_cutpause():
         end = time.time() + 900
         while time.time() < end and "frozen 1" not in open(load.pauses.path).read():
             time.sleep(0.02)
+        if time.time() >= end:          # (its first run looked at the wrong place, saw no pause, and cut the power long after the copy)
+            raise SystemExit("cutpause: no pause was seen in 15 minutes: nothing was tried")
         time.sleep(0.3)
     cut("cutpause", at)
 
@@ -310,6 +312,7 @@ def cut(what, wait):
         t.start()
         wait(load)
         # a power cut says nothing to the other side: the link goes first
+        check(t.is_alive(), "%s: the power goes in the middle of a copy" % what)
         link = sh("sh", "-c", "ls /sys/class/net/%s/brif" % BRIDGE).split()
         for x in link:
             sh("ip", "link", "set", x, "down")

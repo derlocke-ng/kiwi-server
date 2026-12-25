@@ -126,9 +126,13 @@ masters itself (`lib/kiwiserver/bootrelay.py`):
   cannot ask: it says so, and a person decides. The boot system's host key is no answer to this
   question, it lies on the disk's part that is not encrypted.
 - **After Unlock disk.** The end of a session with a boot system does not say that its disk is open:
-  a cut tunnel ends it too. A disk counts as open when the boot system answers no more, for 10
-  seconds on the LAN and for 40 through a master, and no master hears its key again. Otherwise it is
-  tried again, and in the end the job says that it is not known.
+  a cut tunnel ends it too. A disk counts as open when the boot system answers at none of its
+  addresses, for 10 seconds on the LAN and for 40 through a master, and no master holds its tunnel or
+  hears its key; or when a master sees the machine on the VPN. A master that says nothing is a doubt
+  through a master, and none on the LAN, which works without the Internet. A Tang server is brought
+  to a boot system that is back. The LUKS password is never sent a second time once the boot system
+  has it, because CoreOS counts the tries. When it cannot be told until the end of the job, the job
+  says that it is not known.
 - **Who sees the address.** It is a home's public address: admins alone see it, on the *New address*
   page, in `GET /api/unlock` and beside *Allow once* in the audit log. The status, a job's log and
   the activity of others say that there is a new address, not which.

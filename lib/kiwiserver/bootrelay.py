@@ -550,9 +550,12 @@ cut_logins() {  # [all]: every login ends but those that hold their port by a li
     # the one that takes the port since. With all on that list gone, nobody can any more, and the second list has what they
     # started. Whoever came in later read the lines as they are now. Then again until nobody holds a port without a right
     for round in 1 2 3 4 5 6 7 8 9 10; do
-        keep=
-        [ "${1:-}" = all ] || keep=" $(keeps | tr '\n' ' ')"
-        pids=$(pgrep -f '^sshd[a-z-]*: kiwi-relay' | while read -r p; do case $keep in *" $p "*) ;; *) echo "$p" ;; esac; done | tr '\n' ' ')
+        pids=$(pgrep -f '^sshd[a-z-]*: kiwi-relay' | tr '\n' ' ')
+        # (who stays is looked up after that list: one that takes its port meanwhile by a right is not ended)
+        if [ "${1:-}" != all ]; then
+            keep=" $(keeps | tr '\n' ' ')"
+            pids=$(for p in $pids; do case $keep in *" $p "*) ;; *) echo "$p" ;; esac; done | tr '\n' ' ')
+        fi
         for p in $pids; do kill -s KILL "$p" 2>/dev/null; done
         # shellcheck disable=SC2086
         gone $pids
@@ -753,7 +756,7 @@ else
     [ -z "$tmp" ] || rm -f "$tmp"
     { text "$made" > $d/authorized_keys; } 2>/dev/null || unwritten="cannot write $d/authorized_keys"
 fi
-[ -z "$unwritten" ] || [ "$ask" != allow ] || fail=$unwritten
+case $ask in allow|check) [ -z "$unwritten" ] || fail=$unwritten ;; esac
 if [ -n "$cut" ] && cut_logins $whom; then rm -f $run.cut; fi
 # and in every look: whoever has no right by these lines, holding a port or none (its line in the journal lost, the watch
 # not running, its place another one by now)
@@ -1201,15 +1204,21 @@ def _ask_all(masters, run=None, within=ASKED):
     return dict(said)
 
 
-def dials_since(host, since, run=None):
-    """Its boot system no longer answers through a master: why it may wait still, or "". It dials again within RETRY s; let in,
-    it answers again, and refused, a master notes it."""
-    masters = [m for m in carriers(host.fleet) if m.name != host.name]
-    said = {m: gate_said(*x) for m, x in _ask_all(masters, run).items()}
-    if any(x["machine"] == host.name and x["last"] > since for got in said.values() if got for x in got["asks"]):
-        return "its key dials a master from an address that is not let in"
+def heard_since(host, since, run=None, within=ASKED):
+    """What the masters say of a machine whose boot system answered until `since`: (state, why its disk may be closed still).
+    "runs": it is on the VPN. "up": a master holds its unlock tunnel. "dials": one refused its key. "silent": one of them
+    said nothing. "": every one was asked, and none knows of its boot system."""
+    name, masters = host.name, [m for m in carriers(host.fleet) if m.name != host.name]
+    said = {m: gate_said(*x) for m, x in _ask_all(masters, run, within).items()}
+    if any(who == name and at > since for got in said.values() if got for who, _a, at in got["seen"]):
+        return "runs", ""
+    up = sorted(m for m, got in said.items() if got and name in got["up"])
+    if up:
+        return "up", "%s hold%s its unlock tunnel" % (" and ".join(up), "s" if len(up) == 1 else "")
+    if any(got and (name in got["wrong"] or any(x["machine"] == name and x["last"] > since for x in got["asks"])) for got in said.values()):
+        return "dials", "its key dials a master from an address that is not let in"
     silent = sorted(m.name for m in masters if not said.get(m.name))
-    return "%s say%s nothing, so it is not known whether it dials again" % (", ".join(silent), "s" if len(silent) == 1 else "") if silent else ""
+    return ("silent", "%s say%s nothing" % (" and ".join(silent), "s" if len(silent) == 1 else "")) if silent else ("", "")
 
 
 @contextlib.contextmanager
@@ -1279,6 +1288,7 @@ def allow(host, address, run=None):
 
 
 def _allow(host, at, run):
+    from . import store
     fleet, name = host.fleet, host.name
     got = ask_dials(fleet, run, typed=(name, at))
     x = next((x for x in got["asks"] if (x["machine"], x["address"]) == (name, at)), None)
@@ -1299,7 +1309,7 @@ def _allow(host, at, run):
     if away and before.get("address") != at:
         raise KiwiError("%s does not answer and may let %s in from the address allowed before, until %s: allow another one then"
                         % (", ".join(away), name, util.at(before["until"])))
-    done, until, why = [], 0, []
+    done, until, why, ends = [], 0, [], []
     # (one that knows the address by itself needs none allowed)
     let = [m for m in (x or {}).get("let") or [] if not any(a["address"] == at and m in a["masters"] for a in has)]
     here = [m.name for m in carriers(fleet) if m.name != name and m.name not in got["silent"] and m.name not in let]
@@ -1324,9 +1334,11 @@ def _allow(host, at, run):
     # on record before any master lets it in, with each that may: one whose answer is lost has it too, and one that is silent
     # now may have the same address from before
     def on_record(masters):
-        until = int(max([time.time() + ALLOW + 60] + [before["until"] for _ in away]))
+        until = int(max([time.time() + ALLOW + 60, *ends] + [before["until"] for _ in away]))
         _update(fleet, lambda rec: rec["allowed"].__setitem__(name, {"address": at, "masters": sorted(set(masters + away)), "until": until})
                 if masters or away else rec["allowed"].pop(name, None))
+        # (on the disk too: in a store that is open it is in RAM until then, and a power cut would forget who lets it in)
+        store.Store.for_fleet(fleet.path).sync()
     on_record(here)
     for m in here:
         try:
@@ -1338,11 +1350,12 @@ def _allow(host, at, run):
             if (a["machine"], a["address"]) == (name, at):
                 done.append(m)
                 until = max(until, a["until"])
-    if len(done) < len(here):
-        # (those that say now that they let it in from nowhere are no hindrance for the next address)
-        after = ask_dials(fleet, run)
-        on_record([m for m in here if m in done or m in after["silent"]
-                   or any(a["machine"] == name and m in a["masters"] for a in after["allowed"])])
+                ends.append(a["until"] + 60)
+    # (each took its time, so the last one's end is later than what was written down before. Those that say now that they let
+    # it in from nowhere are no hindrance for the next address)
+    after = ask_dials(fleet, run) if len(done) < len(here) else {"silent": [], "allowed": []}
+    on_record([m for m in here if m in done or m in after["silent"]
+               or any(a["machine"] == name and m in a["masters"] for a in after["allowed"])])
     if not done:
         raise KiwiError("%s: not allowed: %s%s" % (name, "; ".join(why) or "no master carries its unlock tunnel",
                                                    ". The address allowed before is withdrawn" if others else ""))

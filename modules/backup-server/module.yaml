@@ -4,7 +4,7 @@ module:
   name: backup-server
   title: Backup server (restic)
   summary: "Keeps the backups of your machines"
-  version: 1.6.3
+  version: 1.7.0
   description: "Where the backup client of other machines stores its backups: restic's REST server behind the reverse proxy at backup.<hostname>. Each backup client reaches only its own repository, and can add to it but not delete."
   category: storage
   node_types: [node]
@@ -34,15 +34,19 @@ templates:
   offsite_service: offsite.service.j2
   offsite_timer: offsite.timer.j2
   offsite_first: offsite-first.service.j2
+  offsite_known: offsite-known_hosts.j2
 
 # a third copy of the store at another place (offsite_url): rclone puts it there, encrypted once
-# more with a key from the network's seed, names included; the place sees nothing it could read
+# more with a key from the network's seed, names included; the place sees nothing it could read.
+# Beside it the newest network backups, which kiwi-server encrypts for the recovery key (offsite/ in its backups folder)
 outputs:
   # read again by the running server (live): a new or removed backup client restarts nothing
   htpasswd: { path: "{{ container_prefix }}-backup-server/users/htpasswd", mode: 0600, live: true }
   offsite_script: { path: "kiwi/backup-offsite.sh", mode: 0755, when: offsite }
   offsite_env: { path: "{{ container_prefix }}-backup-server/offsite.env", mode: 0600, when: offsite }
   offsite_ca: { path: "{{ container_prefix }}-backup-server/offsite-ca.pem", mode: 0644, when: offsite_ca }
+  # an SFTP server's host key that a person confirmed (a restore from the offsite host keeps it): that one, never another
+  offsite_known: { path: "{{ container_prefix }}-backup-server/offsite-known_hosts", mode: 0644, when: offsite_host_key }
   offsite_service: { kind: host_unit, name: "{{ container_prefix }}-backup-offsite.service", when: offsite }
   offsite_timer: { kind: host_unit, name: "{{ container_prefix }}-backup-offsite.timer", when: offsite }
   # a store installed anew fetches what the copy holds, once
@@ -59,7 +63,7 @@ storage:
 
 urls:
   - "Backup server: https://{{ backup_host }} — for the backup client of: {{ clients | join(', ') or 'nobody yet (backup-server.clients)' }}"
-  - "{% if offsite %}Offsite copy: {{ offsite_url }}, every night at {{ offsite_time }}, encrypted before it leaves{% endif %}"
+  - "{% if offsite %}Offsite copy: {{ offsite_url }}, every night from {{ offsite_time }}{{ ' until ' ~ offsite_until if offsite_until }}, encrypted before it leaves, with the newest network backups{% endif %}"
 
 # how this part is named on the network: the setting that holds its name, and its own word.
 # By default it is backup.<machine>.<domain>; kiwi-server can name it backup.<domain> and keeps
@@ -103,12 +107,13 @@ settings:
     label: Offsite URL
     help: "An offsite copy of every machine's backups, the third copy. A WebDAV folder (https://): 1&1 SmartDrive https://sd2dav.1und1.de/kiwi, a Nextcloud https://HOST/remote.php/dav/files/USER/kiwi, any other. Or an SFTP account (sftp://HOST:PORT/FOLDER, the folder in the account's home): a Hetzner Storage Box sftp://uNNNNN.your-storagebox.de:23/kiwi, a friend's server. Every night it gets what is new here, encrypted once more before it leaves, names included: the offsite host holds nothing it could read. Empty: no offsite copy."
     default: ""
-    pattern: '((https|sftp)://[^ ]+)?'
+    pattern: '((https|sftp)://([^\s:@\/]+@)?[^\s@\/\-][^\s@\/]*(\/\S*)?)?'      # (no password in it: the script and the summary show it; no line break)
   - key: offsite_user
     group: Offsite copy
     label: Offsite user name
     help: "The account's user name at the offsite host (at 1&1: the e-mail address or customer number; a storage box: uNNNNN)."
     default: ""
+    pattern: '(\S+)?'
   - key: offsite_password
     type: secret
     group: Offsite copy
@@ -121,12 +126,30 @@ settings:
     label: Offsite CA certificate
     help: "For a WebDAV server whose certificate a CA of its own signed (a friend's Nextcloud): that CA's certificate, PEM. Empty: the usual public ones."
     default: ""
+  - key: offsite_host_key
+    type: text
+    group: Offsite copy
+    label: Offsite host key
+    help: "An SFTP server's host key, as a known_hosts line. Empty: taken at the first copy and kept."
+    default: ""
   - key: offsite_time
     group: Offsite copy
     label: Offsite copy time
     help: "When the offsite copy is brought up to date: after the machines' nightly backups (03:00)."
     default: "05:30"
     pattern: '([01][0-9]|2[0-3]):[0-5][0-9]'
+  - key: offsite_until
+    group: Offsite copy
+    label: Copy until
+    help: "The copy stops at this time; the rest goes on the next night. Nothing is left half-written. Empty: until it is done."
+    default: "07:00"
+    pattern: '(([01][0-9]|2[0-3]):[0-5][0-9])?'
+  - key: offsite_size
+    group: Offsite copy
+    label: Offsite space
+    help: "At most this much at the offsite host, in GB or TB as the provider sells it, e.g. 50G: the copy stops before. Empty: what the host says (WebDAV tells it)."
+    default: ""
+    pattern: '([1-9][0-9]*[GT])?'
   - key: offsite_bwlimit
     group: Offsite copy
     label: Bandwidth limit

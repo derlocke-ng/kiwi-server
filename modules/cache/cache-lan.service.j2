@@ -1,0 +1,6 @@
+[Unit]
+Description=The LAN address of {{ hostname }}'s cache, for the machines that look for it
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash {{ docker_dir }}/{{ container_prefix }}-cache/lan.sh

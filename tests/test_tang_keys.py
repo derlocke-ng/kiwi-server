@@ -203,6 +203,32 @@ class TestTheScriptInTheContainer(unittest.TestCase):
         self.s.t("fill")                                                   # every minute, by the timer of kiwi-tang-keys
         self.assertFalse(self.s.answers("quince") or self.s.answers("quince.now"))
 
+    def test_a_list_from_another_tang_host_never_stretches_its_day(self):
+        """The outside review of 25 Dec 2026 (2.1): the same list sent again refreshed its time, through the other Tang hosts'
+        port too, so a Tang host cut off from the control node went by an old list for good."""
+        may = os.path.join(self.s.db(), "machines", "may")
+        self.s.t("may", "4", "quince")
+        os.utime(may, (1000, 1000))
+        self.s.t("heard", "4", "quince")                          # the same again, from another Tang host
+        self.assertEqual(os.stat(may).st_mtime, 1000)
+        self.assertTrue(self.s.answers("quince"))                 # (used all the same)
+        self.s.t("heard", "5", "quince", "papaya")                # a newer one from there: used, its time stays
+        self.assertEqual((os.stat(may).st_mtime, self.s.answers("papaya")), (1000, True))
+        self.s.t("may", "5", "quince", "papaya")                  # the control node's own word confirms it
+        self.assertGreater(os.stat(may).st_mtime, 1000)
+
+    def test_a_clock_before_the_time_of_its_list_is_not_believed(self):
+        """The outside review (1.4): a list "from the future" (a clock that went back, a board without a battery) counted as
+        confirmed within a day."""
+        self.s.t("may", "4", "quince")
+        shutil.rmtree(self.s.ram())
+        os.makedirs(self.s.ram())
+        with open(os.path.join(self.s.ram(), "since"), "w") as f:
+            f.write("0")
+        os.utime(os.path.join(self.s.db(), "machines", "may"), (4102444800, 4102444800))      # 2100
+        self.assertIn("its clock is before the time of its list", self.s.t("fill").stdout)
+        self.assertFalse(self.s.answers("quince"))
+
     def test_one_run_at_a_time(self):
         lock = os.path.join(self.s.ram(), ".lock")
         holder = subprocess.Popen(["flock", lock, "sleep", "3"])

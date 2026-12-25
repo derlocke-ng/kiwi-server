@@ -99,13 +99,20 @@ keys)
         make "$n"; if always "$n"; then into "$n"; fi
         printf 'key %s %s %s\n' "$n" "$(thp "$n")" "$(tr -d '\n' < "machines/$n.adv")"
     done ;;
-may)    # NUMBER NAME...: the control node's list of whom it may always answer for. Never one with a lower number than it has
+may|heard)  # NUMBER NAME...: the control node's list of whom it may always answer for. Never one with a lower number than it
+    # has. `may` is the control node's own word (its answer, or over SSH): its time is when it was confirmed. `heard` came
+    # from another Tang host: used, but the time of the last confirmation stays, so that a list sent again from there never
+    # stretches its day (the outside review, 2.1)
     n=${1:-}; case $n in ""|*[!0-9]*) echo "a list without its number" >&2; exit 2 ;; esac; shift
     had=$(cat machines/may.n 2>/dev/null || true); [ -n "$had" ] || had=0
     if [ "$n" -lt "$had" ]; then echo "an older list ($n): it keeps $had" >&2; exit 3; fi
     for x in "$@"; do printf '%s\n' "$x"; done > machines/may.new
-    if [ "$n" = "$had" ] && [ -e machines/may ] && cmp -s machines/may.new machines/may; then rm -f machines/may.new; touch machines/may
+    if [ "$n" = "$had" ] && [ -e machines/may ] && cmp -s machines/may.new machines/may; then
+        rm -f machines/may.new; [ "$cmd" = heard ] || touch machines/may
     else
+        if [ "$cmd" = heard ]; then
+            if [ -e machines/may ]; then touch -r machines/may machines/may.new; else touch -d @0 machines/may.new; fi
+        fi
         echo "$n" > machines/may.n.new; chown "$own" machines/may.new machines/may.n.new; sync
         mv -f machines/may.new machines/may; mv -f machines/may.n.new machines/may.n; sync
     fi
@@ -117,7 +124,10 @@ fill)   # every minute: after a start the memory is empty. By its own list only 
     if [ -e /dev/shm/kiwi/may ] || [ ! -e machines/may ]; then exit 0; fi
     up=$(cut -d. -f1 /proc/uptime); [ -e /dev/shm/kiwi/since ] || echo "$up" > /dev/shm/kiwi/since
     [ $((up - $(cat /dev/shm/kiwi/since))) -ge ALONE_S ] || { echo "silent: it waits for the newest list"; exit 0; }
-    [ -n "$(find machines/may -mmin -FRESH_M)" ] || { echo "silent: nobody confirmed its list for a day"; exit 0; }
+    # (its age by the clock: a clock that went back, a board without a battery, makes it younger than it is: never then)
+    age=$(( $(date +%s) - $(stat -c %Y machines/may) ))
+    [ "$age" -ge 0 ] || { echo "silent: its clock is before the time of its list"; exit 0; }
+    [ "$age" -lt $((FRESH_M * 60)) ] || { echo "silent: nobody confirmed its list for a day"; exit 0; }
     fill; echo "by its own list: $(tr '\n' ' ' < machines/may)" ;;
 open)   # MINUTES NAME... (NAME.now: its emergency key): it answers for them until `close`, whatever the list says meanwhile,
         # and never longer than those minutes: their end is noted with them, so that a timer that was not made ends nothing late
@@ -155,7 +165,7 @@ whose) # THUMBPRINT...: the machines whose own keys these are (a boot system tha
         t=$(cat "$f"); for x in "$@"; do [ "$x" != "$t" ] || { n=${f#machines/}; n=${n%.thp}; out="$out$n,"; }; done
     done
     echo "$out" ;;
-*) echo "keys, may, fill, open, close, new, done, gone, said or whose" >&2; exit 2 ;;
+*) echo "keys, may, heard, fill, open, close, new, done, gone, said or whose" >&2; exit 2 ;;
 esac
 '''.replace("ALONE_S", str(ALONE)).replace("FRESH_M", str(FRESH))
 
@@ -178,8 +188,10 @@ KIWI_TANG_KEYS
 }
 mac() { openssl dgst -sha256 -hmac "$(cat "$agent/key")" -r 2>/dev/null | cut -d' ' -f1; }
 # FILE: the lines "tang MACHINE CONTAINER NUMBER NAMES SIGNATURE" for this machine's Tang servers (NAMES: a,b or -), signed by the
-# control node with this machine's key as it signs its pieces. SCRIPT's `may` refuses a lower number than it has
+# control node with this machine's key as it signs its pieces. SCRIPT's `may` refuses a lower number than it has. FILE peer:
+# from the other Tang hosts, which confirms nothing (SCRIPT's `heard`)
 take() {
+    word=may; [ "${2:-}" != peer ] || word=heard
     me=$(sed -n 's/^NAME=//p' "$agent/conf" 2>/dev/null | tr -d "\"'" | head -n 1)
     [ -n "$me" ] && [ -s "$agent/key" ] || { echo "no machine agent here" >&2; return 1; }
     while read -r kind host c n names s rest; do
@@ -193,7 +205,7 @@ take() {
         fi
         [ "$names" != - ] || names=
         # shellcheck disable=SC2046
-        keys "$run" "$c" may "$n" $(printf '%s' "$names" | tr , ' ') >/dev/null || true
+        keys "$run" "$c" "$word" "$n" $(printf '%s' "$names" | tr , ' ') >/dev/null || true
     done < "$1"
 }
 keep() {        # FILE: the other Tang hosts' lines of the control node's answer, to serve them
@@ -207,7 +219,7 @@ ask_peers() {   # what the other Tang hosts of this site hold for this one
     f=$(mktemp); for p in $peers; do
         timeout 5 bash -c 'exec 3<>"/dev/tcp/$0/$1" && head -c 65536 <&3' "$p" PEER_PORT >> "$f" 2>/dev/null || true
     done
-    take "$f" 2>&1 | sed 's/^/from the other Tang hosts: /' || true; rm -f "$f"
+    take "$f" peer 2>&1 | sed 's/^/from the other Tang hosts: /' || true; rm -f "$f"
 }
 case ${1:-} in
 timer)

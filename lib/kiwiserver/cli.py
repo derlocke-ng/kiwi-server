@@ -12012,10 +12012,15 @@ def _switch(args, held):
         change_state(fleet, note)
         return at
 
+    fetches = again and p["carry"] and b"kiwi-fetches" in remote.run(
+        d_tgt, partstandby.FETCHES % {"dir": partstandby.DIR, "host": shlex.quote(src.hostname)})
+
     def over_there():
-        """One that was cut off after the machine it leaves had noted that the app went (GATE close), which a person's start there
-        takes back: nothing was written there since, and the standby holds it all. It goes on, without another fetch: the
-        standby may be applied already, and has no key for one any more (the drill, 25 Dec 2026: nothing ran the app, on every try)."""
+        """The standby was applied already and has no key for another fetch, and the machine it leaves has noted that the app went (GATE
+        close), which a person's start there takes back: the standby holds it all, and it goes on as it is (the drill, 25 Dec 2026:
+        the last fetch failed on every try, and nothing ran the app). While it can fetch it does: that misses nothing."""
+        if fetches:
+            return False
         took, went = (partstandby.recorded(remote.run(tgt, partstandby.RECORDS % {"dir": partstandby.DIR}).decode(errors="replace"), what, part, other)
                       for tgt, what, other in ((d_tgt, "taken", src.hostname), (s_tgt, "went", dst_name)))
         return 0 < took <= went
@@ -12054,7 +12059,7 @@ def _switch(args, held):
         remember(False)
         taken_when = seal(False)
     else:
-        if again and p["carry"] and b"kiwi-fetches" not in remote.run(d_tgt, partstandby.FETCHES % {"dir": partstandby.DIR, "host": shlex.quote(src.hostname)}):
+        if again and p["carry"] and not fetches:
             why = "%s was started on %s again after it had gone to %s, which was applied since and cannot fetch what was written on %s meanwhile: " \
                 "nothing was changed" % (part, src_name, dst_name, src_name)
             raise util.Worded("%s. To go on without that: sudo kiwi-standby close %s on %s, then switch over again" % (why, part, src_name),

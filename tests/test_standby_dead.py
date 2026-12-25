@@ -956,14 +956,18 @@ class TestCommand(Base):
         try, and nothing ran the app (the drill, 25 Dec 2026). By papaya's own record nothing was written there since."""
         records = {"core@lychee": b"kiwi-record taken vault papaya.kiwi 1700 one\n", "core@papaya": b"kiwi-record went vault lychee 1700\n"}
 
-        def cut():
+        def cut(key=b""):
             self.cut_off((cli, "_run_there"))
-            self.on["echo kiwi-fetches"] = lambda: b""
+            self.on["echo kiwi-fetches"] = lambda: key
             self.on["kiwi-record"] = lambda: records[self.ran[-1][0]]
         cut()
         rc, said, did = self.switch()
         self.assertEqual((rc, did), (0, ["take", "closed"]), said)
         self.assertTrue(self.state()[ps.TAKEN]["papaya/vault"]["done"])
+        # while it has its key it fetches: papaya ran it for a moment, until the control node said no, and noted that again
+        cut(b"kiwi-fetches\n")
+        rc, said, did = self.switch()
+        self.assertEqual((rc, did), (0, ["back", "stop", "fetch", "take", "closed"]), said)
         # a person started it on papaya again meanwhile (that takes the record back), or the record is an older one's: what was
         # written there would be lost without a word
         for there in (b"", b"kiwi-record went vault lychee 1600\n"):

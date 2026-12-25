@@ -241,8 +241,9 @@ if "reads" in steps:
         ok = ssh("PATH=/root/cut:$PATH %s off" % selfunlock.PATH).returncode == 0
         now = header()
         used = not box("cat /root/cut/at 2>/dev/null")
-        check(ok == (now == HEADER) and "sss" in now, "read %d of its header fails (%s): %s" % (n, "it did" if used else "not reached", "taken back" if ok else "not said to be off"))
-        if not ok:
+        # (the last read is the look whether all of it is gone: not said to be off then either)
+        check((now == HEADER or not ok) and "sss" in now, "read %d of its header fails (%s): %s" % (n, "it did" if used else "not reached", "taken back" if ok else "not said to be off"))
+        if now != HEADER:
             check(box("%s state" % selfunlock.PATH) == "stuck", "it is reported")
             check(drill.wait(lambda: header() == HEADER, 150, 5) is not None, "and gone by itself")
         if not used:

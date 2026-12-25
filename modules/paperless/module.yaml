@@ -4,7 +4,7 @@ module:
   name: paperless
   title: Documents (Paperless)
   summary: "Scanned documents, searchable"
-  version: 1.5.0
+  version: 1.6.0
   description: "Paperless-ngx, scanned documents with OCR and full-text search, behind the reverse proxy at paperless.<hostname>"
   category: productivity
   node_types: [node]

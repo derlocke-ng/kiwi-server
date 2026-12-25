@@ -24,6 +24,14 @@ services:
     # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
     labels:
       kiwi.update.go-back: "true"
+    # does Tor take a connection at its one SOCKS port, the self-check's? (curl's 7: it does not.) The image's own check asks a
+    # control port that this Tor has not: on docker the app was never well, and every apply waited minutes for it
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null -m 5 -x socks5h://localhost/var/lib/tor/self-check.sock http://127.0.0.1/; [ $$? -ne 7 ]"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     entrypoint: /bin/sh
     command: ["/etc/tor/start.sh"]
     logging:

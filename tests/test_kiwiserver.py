@@ -28292,6 +28292,30 @@ class TestFirstRunPage(StoreBase):
         self.assertRegex(body, r'<dt>Apps</dt><dd><span class="pcs"><span class="part" title="WireGuard interfaces">mesh</span>')
         self.assertNotIn("WireGuard interfaces mesh", re.sub(r"<[^>]+>", "", body))
 
+    def test_a_machines_maintenance_window_says_where_it_overlaps(self):
+        """Its Updates row, the warning beside it as a title and a line (windows.overlap_words, backlog 481)."""
+        cookie, _csrf = self.made()
+        node = self.node()
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
+            {"host": node, "ok": True, "state": "ok", "notes": [], "facts": {"uptime": 400000}, "problems": []}]}))
+        real = self.c.fleet_info
+
+        def info(fresh=False, **kw):
+            got = json.loads(json.dumps(real(fresh=fresh, **kw)))
+            for h in got["hosts"]:
+                if h["name"] == node:
+                    h.update(updates_why="After kumquat's maintenance window: the warm standby of git runs there",
+                             updates_overlap={"title": "Maintenance windows overlap", "line": "lychee and papaya restart then too",
+                                              "info": "The warm standby of vault and the control node run there"})
+            return got
+        with mock.patch.object(self.c, "fleet_info", info):
+            body = self.ask("/hosts/%s" % node, cookie=cookie)[1]
+        self.assertRegex(body, r'<dt><span class="dot warn"></span>Maintenance windows overlap</dt><dd>lychee and papaya restart '
+                               r'then too<[^>]+[^<]*The warm standby of vault and the control node run there')
+        self.assertIn("After kumquat&#39;s maintenance window: the warm standby of git runs there", body)
+        body = self.ask("/hosts/%s" % node, cookie=cookie)[1]           # as it is: none
+        self.assertNotIn("Maintenance windows overlap", body)
+
     def test_a_problem_shows_what_to_do_as_buttons_and_links(self):
         cookie, _csrf = self.made()
         node = self.node()

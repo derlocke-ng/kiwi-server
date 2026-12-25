@@ -13101,6 +13101,16 @@ class Window(Adw.ApplicationWindow):
             if up.get("enabled", True) and st.get("updates_why"):
                 row.add_suffix(info_button(st["updates_why"]))
             g.add(row)
+            over = st.get("updates_overlap")
+            if up.get("enabled", True) and isinstance(over, dict) and over.get("title"):
+                # (its window stays where another machine it needs restarts too: windows.overlap_words)
+                row = plain_row(over["title"], over.get("line") or "")
+                img = Gtk.Image(icon_name="dialog-warning-symbolic", valign=Gtk.Align.CENTER)
+                img.add_css_class("warning")
+                row.add_prefix(img)
+                if over.get("info"):
+                    row.add_suffix(info_button(over["info"]))
+                g.add(row)
         return g
 
     # ---- the secret store ----

@@ -63,6 +63,7 @@ DROPIN = "50-kiwi-standby.conf"     # the condition of a part's units, in /etc/s
 MAY = "/run/kiwi-server/may"        # a file per part that may run here: in RAM, so none after a boot
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")      # a container's name, as a shell script may have it
 QUIET = 180                 # seconds without a word from a machine before a part of it may start elsewhere: three reports
+HEARD = "kiwi-standby heard 2"      # in a gate that answers `heard` as the window's restart reads it (targets.GATE_ASKS)
 
 GATE = r'''#!/bin/bash
 # kiwi-server: the apps of this machine that another one keeps ready (partstandby.py, "Never twice"). After a boot such an
@@ -70,6 +71,8 @@ GATE = r'''#!/bin/bash
 # started there while this one was away, and it must never run twice.
 #   kiwi-standby                         each app, and whether it may run here
 #   kiwi-standby start APP [--anyway]    a person starts it although nobody could be asked
+#   kiwi-standby heard [standby]         did each app hear its standby, or this machine the control node, in the last 3 minutes
+# (kiwi-standby heard 2: the window's restart asks a copy with this line, targets.WINDOW_RESTART; 0 yes, 3 no, anything else failed)
 # (open: the control node says that it may run here. may: its standby says so. close APP WHO [WHEN] [WHERE]: it runs on WHERE since
 # WHEN, on its standby when nothing is said. gate.conf: runtime R, then APP STANDBY UNIT... a line)
 # state/APP.went, "WHERE WHEN UNIT...": it went there, on the disk: this machine's own record, which an apply from an older copy of the
@@ -140,7 +143,24 @@ open)
 may)
     known; to=$(went)
     [[ -z $to || $to == "$standby" ]] || { echo "kiwi-standby: $app went to $to: the word of $standby does not start it here" >&2; exit 1; }
-    rm -f "$d/state/$app.went"; allow "${3:-$standby}" ;;
+    rm -f "$d/state/$app.went"
+    mkdir -p "$run/heard-standby" && : > "$run/heard-standby/$app"      # (heard: its standby's word, every minute)
+    allow "${3:-$standby}" ;;
+heard)          # the window's restart asks (targets.WINDOW_RESTART): may the apps here start again after a boot? Yes while the
+    # control node's answer came in the last three minutes (partstandby.QUIET; the machine agent's /run/kiwi-server/heard),
+    # or each app's warm standby said "may". Else the apps that heard nobody, as APP:STANDBY, and 3. `heard standby`: on the
+    # control node itself, whose own answer says nothing about the time after its boot: its apps' standbys alone
+    [[ $rt != docker ]] || exit 0       # (docker starts them at a boot without a word: nothing waits)
+    now=$(date +%s)
+    # (a file ahead of the clock is no answer: the clock went back since)
+    fresh() { local t; t=$(stat -c %Y "$1" 2>/dev/null) && (( t - now <= 5 && now - t < 180 )); }
+    if [[ $app != standby ]] && fresh "$run/heard"; then exit 0; fi
+    bad=''
+    while read -r app standby units; do
+        [[ -n $units && $app != runtime ]] || continue
+        fresh "$run/heard-standby/$app" || bad+="$app:$standby "
+    done < <(rows)
+    [[ -z $bad ]] || { echo "${bad% }"; exit 3; } ;;
 close)          # it runs elsewhere now: never here, until its standby says otherwise. Ends well only when nothing of it runs here
     known; bad=''
     # (that first: a word of the control node's that comes in between is not taken any more)
@@ -179,7 +199,7 @@ start)
     rm -f "$d/state/$app.went"
     allow "a person, without a word from $standby or the control node" && echo "$app starts" ;;
 *)
-    sed -n '5,6s/^# *//p' "$0"; exit 2 ;;
+    sed -n '5,7s/^# *//p' "$0"; exit 2 ;;
 esac
 '''
 

@@ -10,7 +10,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import backup, cli, controlsync, netdelete, remote, util, wipe  # noqa: E402
+from kiwiserver import backup, cli, controlsync, netdelete, remote, ui, util, wipe  # noqa: E402
 from test_kiwiserver import Base  # noqa: E402
 
 FOUND = {"tool": True, "ram": False, "system": [{"dev": "/dev/vda4", "uuid": "1111-22", "slots": 1, "at": ""}], "open": [], "data": [],
@@ -316,7 +316,7 @@ class TestDeleteNetwork(Base):
         self.assertEqual([x["what"] for x in netdelete.nowhere(host, q, {})], ["disk-mnt-films"])
         self.lost = {"fig": q["lost"], "plum": q["lost"]}
         rc, out = self.cli(path, "--dry-run")
-        self.assertEqual((rc, out.count("lost for good: Data disk"), out.count(netdelete.OWN)), (0, 2, 1), out)
+        self.assertEqual((rc, out.count("lost for good: Data disk"), out.count(ui.DELETE_OWN)), (0, 2, 1), out)
         self.assertNotIn("backups-of", out)
 
     def test_backups_outside_need_the_networks_secrets(self):

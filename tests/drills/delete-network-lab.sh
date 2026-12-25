@@ -61,7 +61,7 @@ while True:
         s.send(d) if x is t else f.write(d)' $1 >/dev/null 2>&1 </dev/null &"; }
 asks_for_it() { vh "grep -aq 'unlock disk' $D/$1.console"; }
 type_at() { vh "{ tr -d '\n' < $2; printf '\r'; } | timeout 10 sh -c 'cat > $D/$1.type'"; }     # NAME FILE-THERE: typed on its console
-runs() { on "$1" 'findmnt -no SOURCE /' | grep -q /dev/mapper; }
+runs() { on "$1" 'findmnt -no SOURCE /' 2>/dev/null | grep -q /dev/mapper; }
 is_off() { [ "$(vh "$V domstate $N-$1" | head -1)" = "shut off" ]; }
 
 down() {
@@ -173,6 +173,15 @@ machines() {
     # (the controller knows each machine's SSH host key from its install; here from its first start)
     vh "for a in ${IP[sorbet]} ${IP[plum]} ${IP[pear]}; do ssh-keyscan -t ed25519 \$a 2>/dev/null; done >> $D/ctl/net/secrets/known_hosts"; }
 
+ours() {        # the control node runs this checkout, not the release: our files over its image, under the same name
+    (cd "$top" && tar c --exclude=__pycache__ bin lib roles modules data kiwi.manifest) | on plum 'set -e; rm -rf /root/ours; mkdir -p /root/ours/kiwi; tar x -C /root/ours/kiwi
+        i=$(podman inspect kn-control --format "{{.ImageName}}"); podman image exists localhost/released || podman tag "$i" localhost/released
+        printf "FROM localhost/released\nCOPY kiwi /opt/kiwi-server\n" > /root/ours/Containerfile; podman build -q -t "$i" /root/ours >/dev/null; rm -rf /root/ours; systemctl restart kn-control'
+    check $? "the control node runs this checkout"
+    wait_for 120 on plum 'podman exec kn-control python3 -c "import urllib.request as u; u.urlopen(\"http://127.0.0.1:8740/login\", timeout=5)"'
+    is "$(cat "$top"/lib/kiwiserver/wipe.py "$top"/lib/kiwiserver/netdelete.py | sha256sum | cut -c1-16)" "$(on plum 'podman exec kn-control sh -c "cat /opt/kiwi-server/lib/kiwiserver/wipe.py /opt/kiwi-server/lib/kiwiserver/netdelete.py" | sha256sum | cut -c1-16')" "it has the same files"
+    login; }
+
 # ---- set up by Kiwi, as a person does it ---------------------------------------------------------------------------------------------------
 network() {
     local n; for n in $ALL; do
@@ -184,7 +193,9 @@ first_push() {
     vh "umask 077; { head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n'; echo; } > $R/password"
     vh "cd $D/ctl && $ENV kiwi/bin/kiwi-server serve $F --set-password < $R/password" >/dev/null; check $? "the network password is set"
     k control push $F --ssh "core@${IP[plum]}" </dev/null > "$LOGS/push.log" 2>&1; check $? "the network data is on the control node"
-    # the first login opens its secret store, as a person's does (from inside its container: no password on a command line)
+    login
+    k control pull $F </dev/null > "$LOGS/pull.log" 2>&1; check $? "this controller syncs with the control node over the LAN"; }
+login() {       # the first login after a start opens its secret store, as a person's does (from inside its container: no password on a command line)
     wait_for 120 on plum 'podman exec kn-control python3 -c "import urllib.request as u; u.urlopen(\"http://127.0.0.1:8740/login\", timeout=5)"'
     on plum 'cat > /dev/shm/login.py' <<'PY'
 import sys, urllib.error, urllib.parse, urllib.request
@@ -196,8 +207,7 @@ try: urllib.request.build_opener(Stay).open(req, timeout=120); sys.exit("not log
 except urllib.error.HTTPError as e: sys.exit(0 if e.code == 303 and e.headers.get("set-cookie") else "not logged in: %s" % e.code)
 PY
     vh "cat $R/password" | on plum 'umask 077; cat > /dev/shm/pw; podman cp /dev/shm/pw kn-control:/dev/shm/pw && podman cp /dev/shm/login.py kn-control:/dev/shm/login.py && podman exec kn-control python3 /dev/shm/login.py; rc=$?; podman exec kn-control rm -f /dev/shm/pw /dev/shm/login.py; rm -f /dev/shm/pw /dev/shm/login.py; exit $rc'
-    check $? "the first login opens the control node's secret store"
-    k control pull $F </dev/null > "$LOGS/pull.log" 2>&1; check $? "this controller syncs with the control node over the LAN"; }
+    check $? "a login opens the control node's secret store"; }
 
 # (cryptsetup says it on its output, where the key is, when a machine has little memory left)
 NOISE='s/^Warning: keyslot operation could fail as it requires more than available memory\.//'
@@ -224,9 +234,10 @@ freeze() {
         umask 077; tar cf $R.net.tar -C $D/ctl net; tar cf $R.ram.tar --exclude='header.*' -C $R ."; check $? "the lab's state is kept"; }
 fresh() {       # the network as it was when it was set up, everything on
     off $ALL; vh "set -e; cd $D; for n in $ALL; do cp --sparse=always kept/\$n.img \$n.img; done; rm -rf ctl/net; tar xf $R.net.tar -C ctl; find $R -mindepth 1 -delete; tar xf $R.ram.tar -C $R" || { say "FAIL the kept state"; exit 1; }
-    start $ALL; power_back plum sorbet pear; }
-power_back() {  # NAME...: they were started: the first one's LUKS password is typed (the Tang servers wait for each other), the rest open by themselves
-    local n first=$1; wait_for 120 asks_for_it $first; sleep 3; runs $first || type_at $first $R/keys/$first.password
+    start $ALL; power_back plum sorbet pear; ours; }
+power_back() {  # NAME...: they were started: the LUKS passwords of plum and sorbet are typed (plum's Tang server waits for sorbet's, and
+                # sorbet's boot system gets no address here: this network has no DHCP server), pear opens by itself
+    local n; for n in "$@"; do [ $n = pear ] || { wait_for 120 asks_for_it $n; sleep 3; runs $n 2>/dev/null || type_at $n $R/keys/$n.password; }; done
     for n in "$@"; do wait_for 400 runs $n || { say "FAIL $n does not start"; exit 1; }; done
     wait_for 240 k control pull $F || say "    (the control node does not sync yet)"; }
 

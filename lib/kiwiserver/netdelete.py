@@ -22,8 +22,6 @@ import time
 from . import backup, clientagent, federation, remote, util, wipe
 from .util import KiwiError
 
-OWN = "The backups on this network's own machines go with it."      # (said once, for all of them)
-
 
 def order(fleet, roles):
     """([the machines that are removed one by one], [the ones the network stands on, erased last]): the nodes first, those that keep
@@ -136,7 +134,7 @@ def _asked(fleet, roles, ms, h, end, say=None):
 
 def nowhere(h, q, offsite):
     """[{"what", "why"}]: what of this machine is nowhere outside the network. That its copies on the network's own machines go is said
-    once, for all (OWN). `offsite`: {host name: the backup server whose offsite copy has its backups}."""
+    once, for all (ui.DELETE_OWN). `offsite`: {host name: the backup server whose offsite copy has its backups}."""
     apps = [] if h.standby_of else [m for m in q["apps"] if m not in q["outside"]]          # (a standby holds copies)
     why = "In the offsite copy of %s, age not known" % offsite[h.hostname] if h.hostname in offsite else "No backup outside the network"
     return [{"what": m, "why": why} for m in apps] + [x for x in q["lost"] if x["what"] == "server" or x["what"].startswith("disk-")]
@@ -161,13 +159,19 @@ def look(fleet, roles, ms, say=None):
             {"host": h.name, "why": "", "disks": [], "lost": [], "end": h in end, "erased": True} for h in first + end]
     desktops = sorted(n for n, b in clientagent.names(fleet).items() if (b.get("unlock") or {}).get("rings"))
     return {"name": federation.network_name(fleet.dir, fleet.defaults.get("domain")) or os.path.basename(fleet.dir), "rows": rows,
-            "desktops": desktops, "outside": bool(offsite) or any(q["outside"] for q in asked.values()), "offsite": offsite}
+            "desktops": desktops, "outside": bool(offsite) or any(q["outside"] for q in asked.values()), "offsite": offsite,
+            "began": state.get("delete") or None, "shown": write_shown(shown_of(rows)),
+            "folder": fleet.dir, "rented": sorted(h.name for h in fleet.hosts.values() if h.provider())}
 
 
 # ---- what the person was shown ----------------------------------------------------------------------------------
 def shown_of(rows):
     """{machine: {"seen": its mark, "lost": [what is nowhere else]}}: what the typed name stands for."""
     return {r["host"]: {"seen": r["seen"], "lost": [x["what"] for x in r["lost"]]} for r in rows if not r["erased"]}
+
+
+def write_shown(shown):
+    return ",".join("+".join(["%s=%s" % (n, x["seen"])] + x["lost"]) for n, x in shown.items())
 
 
 def read_shown(text):
@@ -224,6 +228,12 @@ def run(args):
     if os.environ.get("KIWI_CONTROL_HOST"):
         raise KiwiError("a network is deleted from a controller: this control node goes with it")
     fleet, roles, ms = cli.load(args)
+    if args.keep_rest:
+        began = wipe.fleet_state(fleet).get("delete")
+        if not began or began.get("done"):
+            raise KiwiError("no deletion of this network is under way")
+        cli.change_state(fleet, lambda state: state.pop("delete", None) and None)
+        return util.say("the rest of the network stays: %s" % ", ".join(fleet.hosts))
     say = None if args.porcelain else util.say
     state = wipe.fleet_state(fleet)
     if not any(wipe.never(h) and wipe.record(state, h).get("step") == wipe.ERASED for h in fleet.hosts.values()):
@@ -248,7 +258,7 @@ def run(args):
                 say("   %s: %s" % (title, sub))
             for x in r["lost"]:
                 say("   lost for good: %s (%s)" % (ui.lost_label(x["what"], r), x["why"]))
-    say(OWN)
+    say(ui.DELETE_OWN)
     if seen["outside"] and not args.backup:
         util.warn("the backups outside it open only with this network's secrets: keep a network backup (--backup FOLDER)")
     if seen["desktops"]:
@@ -273,10 +283,11 @@ def run(args):
     if kept:
         say("the network backup is in %s: only the recovery key opens it" % kept)
     cli.change_state(fleet, lambda state: state.__setitem__("delete", {"at": int(time.time()), "shown": shown, "leave": leave, "backup": kept}))
-    own = ["backups-of-" + x for x in fleet.hosts] + ["backups-before-move", "network-backup"]          # (OWN)
+    own = ["backups-of-" + x for x in fleet.hosts] + ["backups-before-move", "network-backup"]          # (ui.DELETE_OWN)
     alone = {}
     for r in [r for r in rows if not r["end"] and r["host"] not in leave]:
         n = r["host"]
+        util.tell("erase-begins:" + n)
         why = differs(r, shown.get(n))          # (Kiwi Server's: between what it showed and this look)
         if not why and cli.main(["remove", args.fleet, n, "--erase", n, "--seen", shown[n]["seen"], "--lose", ",".join(shown[n]["lost"] + own)]):
             fleet, roles, ms = cli.load(args)
@@ -287,7 +298,10 @@ def run(args):
                 raise KiwiError("%s is not erased, so the rest of the network stays. The same command goes on from here" % n)
         if why:
             alone[n] = why
+            util.tell("erase-left:" + n)
             util.warn("%s is left as it is: %s" % (n, why))
+        else:
+            util.tell("erase-done:" + n)
     if alone:
         raise KiwiError("Not erased: %s. The last master and the control node stay with %s: look again with the same command, or leave %s out with "
                         "the data: --leave %s" % ("; ".join("%s (%s)" % x for x in alone.items()), "it" if len(alone) == 1 else "them",
@@ -306,11 +320,14 @@ def run(args):
                                                                                                if len(last) > 1 else "it stays"))
     ways = {n: near(fleet.hosts[n], remote.answering(fleet.hosts[n])) for n in last[1:]}      # (while the VPN is there to ask)
     for n in last:
+        util.tell("erase-begins:" + n)
         tgt, options = ways.get(n) or (None, ())
         for x in wipe.run(fleet, ms, fleet.hosts[n], ssh=tgt, options=options, last=True, asked=shown[n]["seen"]):
             util.warn("%s: %s" % (n, x))
+        util.tell("erase-done:" + n)
         say("%s is erased" % n)
     left = [n for n in fleet.hosts if n in leave]
+    cli.change_state(fleet, lambda state: state.setdefault("delete", {}).__setitem__("done", int(time.time())))
     say("the network %s is deleted%s. Its folder on this controller stays: %s. Delete it there and on your other controllers"
         % (name, ", without %s" % ", ".join(left) if left else "", cli.shown_path(fleet.dir)))
     if any(h.provider() for h in fleet.hosts.values()):
@@ -322,6 +339,7 @@ def options(s):
     s.add_argument("--backup", metavar="FOLDER", help="keep a network backup in this folder first; asked on every run")
     s.add_argument("--no-backup", action="store_true", help="keep none")
     s.add_argument("--leave", metavar="A,B", help="these machines stay as they are, with their data")
+    s.add_argument("--keep-rest", action="store_true", help="after a deletion that was cut off: the machines that are left stay a network")
     s.add_argument("--shown", help=argparse.SUPPRESS)       # (what Kiwi Server showed: read_shown)
     s.add_argument("--dry-run", action="store_true", help="say what would be done, and do nothing")
     s.add_argument("--yes", action="store_true", help=argparse.SUPPRESS)        # (it does not stand for the typed name)

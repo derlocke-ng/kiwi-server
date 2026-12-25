@@ -127,7 +127,8 @@ class TestWindowsByRole(unittest.TestCase):
         self.assertEqual(self.window(f, "kumquat"), "Sun@03:30+90")
 
     def test_its_own_time_is_kept_with_a_warning_of_a_title_and_a_line(self):
-        f = self.fleet({"kumquat": {}, "medlar": ready({"git": "kumquat"}, updates={"time": "04:00"})})
+        # (kumquat with a time of its own too: else it leaves medlar's window, test_the_standbys_machine_leaves_...)
+        f = self.fleet({"kumquat": {"updates": {"time": "03:30"}}, "medlar": ready({"git": "kumquat"}, updates={"time": "04:00"})})
         self.assertEqual(self.window(f, "medlar"), "Sun@04:00+90")
         self.assertEqual(self.why(f, "medlar"), "")
         self.assertEqual(self.warnings(f, "medlar"), ["restarts while kumquat may restart, where the warm standby of git runs: "
@@ -137,7 +138,7 @@ class TestWindowsByRole(unittest.TestCase):
         # the control node's word: the line says it; where who and why do not fit, the why is behind the ⓘ
         f = self.fleet({"papaya": CONTROL, "medlar": ready({"git": "kumquat"}, updates={"time": "04:00"}), "kumquat": {"updates": {"time": "09:00"}}})
         self.assertEqual(windows.of(f.hosts["medlar"])["overlap"]["line"], "papaya restarts then too: the control node")
-        f = self.fleet({"papaya": CONTROL, "medlar": ready({"git": "kumquat"}, updates={"time": "04:00"}), "kumquat": {}})
+        f = self.fleet({"papaya": CONTROL, "medlar": ready({"git": "kumquat"}, updates={"time": "04:00"}), "kumquat": {"updates": {"time": "03:30"}}})
         over = windows.of(f.hosts["medlar"])["overlap"]
         self.assertEqual(over, {"title": "Maintenance windows overlap", "line": "kumquat and papaya restart then too",
                                 "info": "The warm standby of git and the control node run there"})
@@ -149,7 +150,7 @@ class TestWindowsByRole(unittest.TestCase):
         self.assertLessEqual(len(over["title"].split()), 3)
         self.assertLessEqual(len(over["line"]), 50)
         self.assertLessEqual(len(over["info"]), 140)
-        long = self.fleet({"a-very-long-machine-name": {}, "another-long-machine-name": {},
+        long = self.fleet({"a-very-long-machine-name": {"updates": {"time": "03:30"}}, "another-long-machine-name": {"updates": {"time": "03:30"}},
                            "m": ready({"git": "a-very-long-machine-name", "vault": "another-long-machine-name"}, updates={"time": "04:00"})})
         self.assertLessEqual(len(windows.of(long.hosts["m"])["overlap"]["line"]), 50)
 
@@ -184,7 +185,7 @@ class TestWindowsByRole(unittest.TestCase):
         f = self.fleet({"a": tang("home", node={"modules": ["tang", "git"], "tang": {"rings": {"home": "7500"}}}, keep_ready={"git": "b"}),
                         "b": opened_by("home")})
         self.assertEqual((self.window(f, "a"), self.window(f, "b")), ("Sun@03:30+90", "Sun@05:30+90"))
-        self.assertEqual(self.why(f, "b"), "After a's maintenance window: its Tang server runs there")
+        self.assertEqual(self.why(f, "b"), "After a's maintenance window: its Tang server and git run there")
         self.assertEqual(self.why(f, "a"), "")
         self.assertEqual((windows.of(f.hosts["a"])["roles"], self.warnings(f, "a"), self.warnings(f, "b")), ({}, [], []))
         # named the other way round: the same
@@ -208,8 +209,96 @@ class TestWindowsByRole(unittest.TestCase):
         self.assertEqual({n: e["roles"] for n, e in plan.items()}, {n: {} for n in hosts})
         self.assertEqual((plan["lime"]["overlap"], plan["x"]["overlap"]["line"]), (None, "y restarts then too: its Tang server y"))
 
+    def test_the_standbys_machine_leaves_the_apps_window_where_the_app_keeps_its_time(self):
+        # (the outside review's B2) quince keeps a time of its own: medlar, which keeps vault ready, does not restart in its window
+        # (it may begin where that window ends: no 30 minutes after it, as a Tang server's machine after a machine it unlocks)
+        f = self.fleet({"quince": ready({"vault": "medlar"}, updates={"time": "03:30"}), "medlar": {}})
+        self.assertEqual((self.window(f, "quince"), self.window(f, "medlar")), ("Sun@03:30+90", "Sun@05:00+90"))
+        self.assertEqual(self.why(f, "medlar"), "After quince's maintenance window: vault runs there")
+        self.assertEqual((self.warnings(f, "quince"), self.warnings(f, "medlar")), ([], []))
+        # medlar moved for its Tang server onto quince's own 05:30: on, past quince's window too
+        f = self.fleet({"tangbox": tang("r1"), "quince": ready({"vault": "medlar"}, updates={"time": "05:30"}), "medlar": opened_by("r1")})
+        self.assertEqual((self.window(f, "quince"), self.window(f, "medlar")), ("Sun@05:30+90", "Sun@07:00+90"))
+        self.assertEqual(self.why(f, "medlar"), "After the maintenance windows of tangbox and quince: its Tang server and vault run there")
+        self.assertEqual((self.warnings(f, "quince"), self.warnings(f, "medlar")), ([], []))
+        # in a Tang cycle quince keeps its time: medlar goes after it
+        f = self.fleet({"quince": dict(tang("x", unlock={"rings": ["y"], "threshold": 1}), keep_ready={"vault": "medlar"}),
+                        "y": tang("y", unlock={"rings": ["x"], "threshold": 1}), "medlar": {}})
+        self.assertEqual((self.window(f, "quince"), self.window(f, "medlar")), ("Sun@03:30+90", "Sun@05:00+90"))
+        # medlar with a time of its own stays, and says where they meet; the control node as the standby does not move either
+        f = self.fleet({"quince": ready({"vault": "medlar"}, updates={"time": "03:30"}), "medlar": {"updates": {"time": "04:00"}}})
+        self.assertEqual(self.warnings(f, "medlar"), ["restarts while quince may restart, where vault runs: their maintenance windows "
+                                                      "overlap (updates.time)"])
+        self.assertEqual(windows.of(f.hosts["medlar"])["overlap"]["line"], "quince restarts then too: vault")
+        f = self.fleet({"quince": ready({"vault": "papaya"}, updates={"time": "03:30"}), "papaya": CONTROL})
+        self.assertEqual(self.window(f, "papaya"), "Sun@03:30+90")
+        self.assertIn("restarts while quince may restart, where vault runs", self.warnings(f, "papaya")[0])
+
+    def test_a_cycle_is_broken_as_the_reasons_are_after_each_drop(self):
+        # (the outside review's B1) a runs b's Tang server and keeps vault's standby on b; the control node keeps cloud's on b.
+        # Dropped one at a time, the graph as it is after each drop: a's reason for b (b waits for a instead), then the control
+        # node's for b (b waits for it instead). Nothing overlaps
+        f = self.fleet({"a": tang("r_a", node={"modules": ["tang", "vault"], "tang": {"rings": {"r_a": "7500"}}}, keep_ready={"vault": "b"}),
+                        "b": opened_by("r_a"), "ctrl": dict(CONTROL, node={"modules": ["control", "cloud"]}, keep_ready={"cloud": "b"})})
+        self.assertEqual([self.window(f, n) for n in ("a", "b", "ctrl")], ["Sun@05:30+90", "Sun@07:30+90", "Sun@03:30+90"])
+        self.assertEqual([self.warnings(f, n) for n in ("a", "b", "ctrl")], [[], [], []])
+
+    def test_the_plan_follows_the_fleet_files_order_not_the_names(self):
+        # (the outside review's C1) the same fleet, its first machine named a or z: the same windows by place
+        def three(first):
+            return self.fleet({first: dict(opened_by("r_c"), node={"modules": ["p1"]}, keep_ready={"p1": "b"}),
+                               "b": ready({"p2": first}), "c": tang("r_c", node={"modules": ["tang", "p3"], "tang": {"rings": {"r_c": "7500"}}},
+                                                                    keep_ready={"p3": "b"})})
+        got = []
+        for first in ("a", "z"):
+            f = three(first)
+            got.append([self.window(f, n) for n in (first, "b", "c")] + [self.warnings(f, n) for n in (first, "b", "c")])
+            # its reason for b that was dropped is not said; the one the other one's drop added is
+            self.assertEqual(windows.of(f.hosts[first])["roles"]["b"], [("app", "p2")])
+        self.assertEqual(got[0], got[1])
+        self.assertEqual(got[0][:3], ["Sun@07:30+90", "Sun@03:30+90", "Sun@05:30+90"])
+        self.assertEqual(got[0][3:], [[], [], []])
+        # the plan kept on the fleet follows a new order too
+        f = self.fleet({"a": ready({"git": "b"}), "b": ready({"vault": "a"})})
+        self.assertEqual(self.window(f, "a"), "Sun@03:30+90")
+        f.hosts = {"b": f.hosts["b"], "a": f.hosts["a"]}
+        self.assertEqual(windows.of(f.hosts["a"])["updates"]["time"], "05:30")
+
+    def test_a_tang_reason_that_does_not_move_it_still_keeps_it_out_of_the_apps_window(self):
+        # (the outside review's B3) medlar's disk opens with one of r1 (quince) and r2 (fig): r2 alone is enough, so the Tang
+        # reason does not move it; vault's warm standby on medlar does
+        f = self.fleet({"quince": tang("r1", node={"modules": ["tang", "vault"], "tang": {"rings": {"r1": "7500"}}}, keep_ready={"vault": "medlar"}),
+                        "fig": tang("r2", updates={"time": "08:00"}), "medlar": opened_by("r1", "r2")})
+        self.assertEqual((self.window(f, "quince"), self.window(f, "medlar")), ("Sun@03:30+90", "Sun@05:30+90"))
+        self.assertEqual(self.why(f, "medlar"), "After quince's maintenance window: its Tang server and vault run there")
+        self.assertEqual((self.warnings(f, "quince"), self.warnings(f, "medlar")), ([], []))
+
+    def test_a_dropped_control_nodes_reason_is_not_called_a_pair(self):
+        # (the outside review's T2) a and the control node wait for each other; the control node finds no free time
+        f = self.fleet({"a": ready({"vault": "b"}), "ctrl": dict(CONTROL, node={"modules": ["control", "cloud", "git"]},
+                                                                  keep_ready={"cloud": "a", "git": "s"}),
+                        "s": {"updates": {"days": [], "time": "00:00", "length_minutes": 1440}}, "b": {"updates": {"time": "08:00"}}})
+        said = self.warnings(f, "a")
+        self.assertEqual(len(said), 1)
+        self.assertNotIn("each other's warm standbys", said[0])
+        self.assertIn("the control node waits for it too", said[0])
+
+    def test_fedora_coreos_with_an_app_with_a_warm_standby_reboots_in_its_own_window(self):
+        # Zincati asks nobody: such a machine stages its updates with rpm-ostree, and its window's restart reboots it, as one
+        # whose disk opens through Tang servers (coreos.stages)
+        from kiwiserver.targets import coreos
+        f = self.fleet({"kumquat": {}, "medlar": ready({"git": "kumquat"}), "plain": {}}, target="coreos")
+        self.assertEqual((coreos.stages(f.hosts["medlar"]), coreos.stages(f.hosts["plain"])), (True, False))
+        files = [p for p, *_ in targets.window_files(f.hosts["medlar"])]
+        self.assertIn(coreos.STAGED_REBOOT_SCRIPT, files)
+        self.assertNotIn(coreos.ZINCATI_WINDOW, files)
+        self.assertEqual(targets.os_updates(f.hosts["medlar"])[0], "instead-of-zincati")
+        self.assertEqual([p for p, *_ in targets.window_files(f.hosts["plain"])], [coreos.ZINCATI_WINDOW])
+        self.assertIn("05:30", targets.window_restart_sh(f.hosts["medlar"]))
+
     def test_the_command_line_and_the_page_get_the_warning(self):
-        f = self.fleet({"kumquat": {}, "medlar": ready({"git": "kumquat"}, updates={"time": "04:00"}), "quince": ready({"vault": "kumquat"})})
+        f = self.fleet({"kumquat": {"updates": {"time": "03:30"}}, "medlar": ready({"git": "kumquat"}, updates={"time": "04:00"}),
+                        "quince": ready({"vault": "kumquat"})})
         path = os.path.join(self.tmp, "fleet.yaml")
         import yaml
         with open(path, "w") as fh:

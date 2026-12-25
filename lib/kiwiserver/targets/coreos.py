@@ -147,9 +147,11 @@ def stages(host):
     runs). uCore; and Fedora CoreOS whose disk opens through Tang servers (backlog 70): Zincati asks nobody whether
     they answer, and a reboot while they do not leaves the machine waiting for its LUKS password. With Self-unlock for
     updates too: its window has it turned on right before the restart. And one of two masters in use: nor does it ask
-    whether the other one is up (turns.py)."""
-    from .. import selfunlock, turns, unlock
-    return host.target == "ucore" or (host.target == "coreos" and (unlock.wanted(host) or selfunlock.updates(host) or turns.other(host) is not None))
+    whether the other one is up (turns.py). And one that runs an app with a warm standby (keep_ready): nor does it ask
+    whether that standby's machine or the control node answers, which the app waits for after the boot (backlog 481)."""
+    from .. import partstandby, selfunlock, turns, unlock
+    return host.target == "ucore" or (host.target == "coreos" and (unlock.wanted(host) or selfunlock.updates(host) or turns.other(host) is not None
+                                                                   or bool(partstandby.kept(host))))
 
 STAGED_REBOOT_SCRIPT = ROLE_DIR + "/staged-reboot.sh"
 def staged_reboot_sh(host):

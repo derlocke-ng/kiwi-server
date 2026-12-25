@@ -227,8 +227,9 @@ goes by the router, beside the VPN (measured, "A device at a site today"). Devic
 | A device without a VPN | by the site's router, with the site's own prefix, while its IPv4 goes through the master (measured). The router's name server answers it too, past Pi-hole (not tried) | no: step 4 |
 
 Until step 4 the site's router has to stop advertising IPv6, or the line has to have none. The
-gateway's page says so while the gateway hears a router advertise (the rule of kiwi-stack#130 can
-count who sends; the report is not built):
+gateway's page says so while the gateway hears a router advertise: while it has a default route learnt from
+an advertisement (`ipv6_beside` in `lib/kiwiserver/facts.py`). A gateway that takes none (the rule of
+kiwi-stack#130, which nothing sets yet) has no such route, and the rule has to count who sends then:
 
 | | Text |
 |---|---|

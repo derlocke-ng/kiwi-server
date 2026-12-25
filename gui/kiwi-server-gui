@@ -7808,6 +7808,7 @@ class Window(Adw.ApplicationWindow):
                          ("connect", self.connect_dialog),
                          ("recovery", lambda: self.doc.path and self.select_scope(":recovery")),
                          ("backups", lambda: self.doc.path and self.select_scope(":backups")),
+                         ("delete-network", self.delete_network_dialog),
                          ("unlock-picture", lambda: self.doc.path and self.select_scope(":unlock")),
                          ("rebuild-host", lambda: self.is_host() and RebuildDialog(self, self.current_scope).present(self))):
             act = Gio.SimpleAction(name=name)
@@ -7834,6 +7835,9 @@ class Window(Adw.ApplicationWindow):
         section.append("Preferences", "win.preferences")
         section.append("Help", "win.help")
         section.append("About Kiwi Server", "app.about")
+        menu.append_section(None, section)
+        section = Gio.Menu()                # (last, and by itself: nothing for every day)
+        section.append("Delete network…", "win.delete-network")
         menu.append_section(None, section)
 
         self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
@@ -7886,6 +7890,9 @@ class Window(Adw.ApplicationWindow):
                                        title="The secret store is closed: nothing can be built, applied or asked until it is open")
         self.store_banner.connect("button-clicked", lambda *_: self.toggle_store())
         self.down_banner = Adw.Banner(revealed=False, use_markup=False)     # the control node restarts, as planned (ui.going)
+        # a deletion that was cut off (the app closed, the computer off): said until it is finished, or the rest is kept
+        self.delete_banner = Adw.Banner(revealed=False, button_label="Go on…", title="Deleting this network is not finished")
+        self.delete_banner.connect("button-clicked", lambda *_: self.delete_network_dialog())
         self.empty = Adw.StatusPage(icon_name="network-server-symbolic", title="Welcome",
                                     description="The Kiwi Server app sets up and looks after your own private network: a few "
                                                 "machines, your files, photos and passwords on them, reachable from "
@@ -7962,6 +7969,7 @@ class Window(Adw.ApplicationWindow):
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content_box.append(self.store_banner)
         content_box.append(self.down_banner)
+        content_box.append(self.delete_banner)
         content_box.append(self.pages)
         content_tb = Adw.ToolbarView(content=content_box)
         self.content_hb = Adw.HeaderBar(show_title=True)
@@ -12144,6 +12152,7 @@ class Window(Adw.ApplicationWindow):
                 r.set_selected(values.index(str(f.get("value") or "")) if str(f.get("value") or "") in values else 0)
                 typed[f["name"]] = lambda r=r, values=values: values[r.get_selected()] if values else ""
                 r.ks_field = f["name"]
+                watched.append(r)
                 g.add(r)
                 continue
             if f.get("kind") == "check":
@@ -12178,7 +12187,7 @@ class Window(Adw.ApplicationWindow):
                 go.set_sensitive(all(re.fullmatch(f.get("pattern") or r"(?s).+", typed[f["name"]]().strip())
                                      for f in p["fields"] if f.get("required")))
             for r in watched:
-                r.connect("notify::active" if isinstance(r, Adw.SwitchRow) else "changed", ready)
+                r.connect("notify::active" if isinstance(r, Adw.SwitchRow) else "notify::selected" if isinstance(r, Adw.ComboRow) else "changed", ready)
             ready()
         go.connect("clicked", lambda *_: self.ui_ask(b["ask"], send) if b.get("ask") else send())
         g.add(go)
@@ -13103,6 +13112,8 @@ class Window(Adw.ApplicationWindow):
         s = self.store
         known = bool(self.doc.path and s)
         self.store_banner.set_revealed(known and self.locked())
+        rec = (fleetstate.read(self.doc.dir).get("delete") or {}) if self.doc.path else {}
+        self.delete_banner.set_revealed(bool(rec) and not rec.get("done") and not self.busy)
         self.store_icon.set_visible(known)
         self.store_button.set_visible(known)
         if not known:
@@ -13869,6 +13880,92 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
         return dlg
 
+    def delete_network_dialog(self):
+        """Delete network… (the last entry of the menu; docs: Delete a network): the shared place (uimod.delete_place), then what each
+        machine says (uimod.delete_progress). It is `kiwi-server delete-network` that does it: closed, or the computer started again, the
+        same window goes on with the machines that are left."""
+        from kiwiserver import federation as fedmod
+        path = self.doc.path
+        if not path or not self.ensure_saved():
+            return None
+        dlg = Adw.Dialog(title="Delete network", content_width=620, content_height=760)
+        view, head = Adw.ToolbarView(), Adw.HeaderBar()
+        name = fedmod.network_name(self.doc.dir, self.doc.get("defaults", ("domain",)) or "home")
+        head.set_title_widget(Adw.WindowTitle(title="Delete network", subtitle=name))
+        again = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Ask the machines again")
+        head.pack_start(again)
+        view.add_top_bar(head)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=12, margin_bottom=24, margin_start=18, margin_end=18)
+        view.set_content(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
+        dlg.set_child(view)
+        began = lambda: fleetstate.read(self.doc.dir).get("delete")     # noqa: E731
+
+        def draw(place):
+            while box.get_first_child() is not None:
+                box.remove(box.get_first_child())
+            for w in self.ui_draw(place["parts"], local={"delete-network": chosen, "keep-rest": keep_rest}):
+                box.append(w)
+
+        def keep_rest(*_a):
+            dlg.close()
+            self.spawn(["delete-network", path, "--keep-rest"], "Keeping the rest…")
+
+        def chosen(_rest, typed):
+            if typed["backup"] != "keep":
+                return start(typed, None)
+            files = Gtk.FileDialog(title="Where to put the network backup", accept_label="Keep it here")
+
+            def folder(d, res):
+                try:
+                    where = d.select_folder_finish(res)
+                except GLib.Error:
+                    return                  # closed without choosing: nothing begins
+                start(typed, where.get_path())
+            files.select_folder(self, None, folder)
+
+        def start(typed, folder):
+            q, states = dlg.ks_answer, {}
+            leave = [k[len("leave:"):] for k in typed if k.startswith("leave:") and typed[k]]
+            again.set_sensitive(False)
+            draw(uimod.delete_progress(q, states, leave))
+
+            def on_name(what):              # erase-begins:NAME, erase-done:NAME, erase-left:NAME (netdelete.run)
+                step, _c, machine = what.partition(":")
+                if step in ("erase-begins", "erase-done", "erase-left") and machine:
+                    states[machine] = step[len("erase-"):]
+                    draw(uimod.delete_progress(q, states, leave))
+                return False
+
+            def ended():
+                rec = began() or {}
+                again.set_sensitive(True)
+                draw(uimod.delete_progress(q, states, leave, "done" if rec.get("done") else "stopped", rec.get("backup") or "", self._said_last))
+                self.open_path(path, sync=False)
+            self._after_spawn = ended
+            self.spawn(["delete-network", path, "--name", typed["typed"].strip(), "--shown", q["shown"]] +
+                       (["--backup", folder] if folder else ["--no-backup"]) + (["--leave", ",".join(leave)] if leave else []),
+                       "Deleting %s…" % q["name"], on_name=on_name)
+
+        def asked(rc, out, err):
+            try:
+                dlg.ks_answer = json.loads(out) if rc == 0 else {}
+                place = uimod.delete_place(dlg.ks_answer)
+            except (ValueError, KeyError, TypeError):
+                said = (err.strip().splitlines() or ["no answer"])[-1]
+                place = uimod.delete_place({"name": name, "began": began(), "error": said[len("error: "):] if said.startswith("error: ") else said})
+            again.set_sensitive(True)
+            draw(place)
+            return False
+
+        def ask(*_a):
+            again.set_sensitive(False)
+            draw(uimod.delete_place({"name": name, "asking": True, "began": began()}))
+            threading.Thread(target=lambda: GLib.idle_add(asked, *run_cli(self.cli, ["delete-network", path, "--porcelain"], timeout=900)), daemon=True).start()
+        again.connect("clicked", ask)
+        ask()
+        dlg.present(self)
+        return dlg
+
     # ---- actions ----
     def set_actions_sensitive(self):
         ok = bool(self.doc.path) and not self.busy and not self.locked()
@@ -13882,6 +13979,7 @@ class Window(Adw.ApplicationWindow):
         self.lookup_action("remove-host").set_enabled(host and not self.busy)
         self.lookup_action("refresh").set_enabled(bool(self.doc.path))
         self.lookup_action("recovery").set_enabled(bool(self.doc.path) and not self.locked())
+        self.lookup_action("delete-network").set_enabled(bool(self.doc.path) and not self.busy and not self.locked())
 
     def ensure_saved(self):
         if not self.doc.path:
@@ -14208,7 +14306,7 @@ class Window(Adw.ApplicationWindow):
             return ["control", "run", self.doc.path, "update"] + ([] if ready and set(hosts) >= ready else hosts)
         return ["control", "run", self.doc.path, "apply"] + hosts if hosts else None
 
-    def spawn(self, args, msg, secret=None):
+    def spawn(self, args, msg, secret=None, on_name=None):
         if self.busy:
             # one job at a time. The press was dropped without a word: a button pressed during an
             # apply did nothing and said nothing (the review of 1 Dec 2026)
@@ -14242,6 +14340,8 @@ class Window(Adw.ApplicationWindow):
                     if line.startswith(NAME_LINES):         # a name of what happened: for the app, not the output
                         name = line.split(": ", 1)[1].strip()
                         names.append((len(lines), name))
+                        if on_name is not None:
+                            GLib.idle_add(on_name, name)
                         sign_in_named = sign_in_named or name == "sign-in-page"    # its link is the next https line
                         continue
                     lines.append(line)
@@ -14286,6 +14386,7 @@ class Window(Adw.ApplicationWindow):
     def after_spawn(self, rc, said="", args=()):
         """`said`: what the job said last (a Said: with the names said with it, for told)."""
         self._job_ok = rc == 0
+        self._said_last = next((x[len("error: "):] for x in reversed(str(said).splitlines()) if x.startswith("error: ")), "")
         what = getattr(self, "_busy_msg", "")
         self.set_busy(False, "")
         if rc != 0 and args[:1] == ["apply"] and told(said, said, "host-key-changed", "host key is not the one on record"):

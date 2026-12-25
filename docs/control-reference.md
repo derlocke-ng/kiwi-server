@@ -1049,8 +1049,8 @@ in to Vaultwarden although the account is disabled. Disable the user on Vaultwar
 
 Accounts shows what is left under **App access**:
 
-- *waiting*: the app has not been told yet, because its machine or the app does not answer. The
-  control node tries again every five minutes.
+- *waiting*: the app has not been told yet, because its machine or the app does not answer, or its
+  script is not there: apply the machine. The control node tries again every five minutes.
   The accounts app itself stands there when it could not be asked who is disabled or deleted.
 - *still open*: an app where a person has to end the access, or a user of an app that another
   account signs in as too. Also the share links of a user who was not active in Paperless before.
@@ -1066,8 +1066,9 @@ keep its access. Delete it in Accounts instead. After the restore of an app from
 otherwise.
 
 `kiwi-server accounts NETWORK access` looks now and prints what is left. Without a control node,
-an app that did not answer is asked again by the next `status` or `apply` that reaches its machine,
-at most every five minutes. Kiwi Server asks for the status while it is open.
+an app that has not been told yet, or was last asked a day ago, is asked again by the next `status`
+or `apply` that reaches its machine, at most every five minutes. Kiwi Server asks for the status
+while it is open.
 
 ## Offboard a person
 

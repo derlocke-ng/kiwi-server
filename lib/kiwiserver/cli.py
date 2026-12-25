@@ -7368,6 +7368,8 @@ def cmd_accounts(args):
     prefix = "km" if roles[h.role].node_type == "master" else "kn"
     runtime = shlex.quote(str((h.role_settings or {}).get("runtime") or "podman"))
     what, rest = args.what, [a for a in (args.arg or [])]
+    if what == "group" and len(rest) > 102:         # (the rest was left out without a word)
+        raise KiwiError("accounts group: %d names, at most 100 at once. Nothing was changed" % (len(rest) - 2))
     if public and what not in PUBLIC_OPS:           # (no admins, desktops, groups or directory: these accounts give no rights)
         raise KiwiError("accounts --public: %s" % ", ".join(PUBLIC_OPS))
     script = "S=$(ls /home/*/docker/kiwi/%s.sh /var/home/*/docker/kiwi/%s.sh 2>/dev/null | head -1); " % (module, module)
@@ -7459,8 +7461,7 @@ def cmd_accounts(args):
         cmd = ""                    # (accounts_role: three groups, one after the other)
     elif what in ACCOUNT_OPS:
         name = {"link": "reset"}.get(what, what)
-        # (group GROUP add|remove takes up to a hundred names at once; the others three words at most)
-        words = [name] + rest[:102 if what == "group" else 3]
+        words = [name] + (rest if what == "group" else rest[:3])
         if what == "create" and args.no_link:
             words += [""] * (4 - len(words)) + ["--no-link"]
         cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in words)
@@ -7664,13 +7665,13 @@ def accounts_access(args, fleet, roles, acc, every=False, erased=None):
 
 
 def accounts_again(args, fleet, roles, ms, up):
-    """Without a control node nobody asks an app again that was not told yet whose access ended: `status` and `apply` do, once
-    they found its machine up (`up`: names). Never an error of theirs."""
+    """Without a control node nobody asks an app again that was not told yet whose access ended, or was told a day ago (its data
+    may be an older copy since): `status` and `apply` do, once they found its machine up (`up`: names). Never an error of theirs."""
     if args.ssh or os.environ.get("KIWI_CONTROL_HOST"):
         return
     from . import people as peoplemod
     now, state = time.time(), fleet_state(fleet)
-    if not any(peoplemod.waits(state.get(key) or {}, now) for key, _module, _client in peoplemod.KINDS.values()):
+    if not any(peoplemod.owed(state.get(key) or {}, now) for key, _module, _client in peoplemod.KINDS.values()):
         return
     try:
         hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
@@ -7680,7 +7681,8 @@ def accounts_again(args, fleet, roles, ms, up):
             return
         for public, (key, module, _client) in peoplemod.KINDS.items():
             acc = [x for x in hosts if module in (x.modules or [])]
-            if len(acc) == 1 and up & peoplemod.waits(state.get(key) or {}, now, acc[0].name):
+            peoplemod.connected(fleet, hosts, public)
+            if len(acc) == 1 and up & peoplemod.waits(state.get(key) or {}, now, peoplemod.apps(hosts, public), acc[0].name):
                 change_state(fleet, lambda s, key=key: s.setdefault(key, {}).update(tried=int(now)))
                 accounts_access(argparse.Namespace(public=public, ssh=None), fleet, roles, acc[0])
     except (KiwiError, OSError) as e:

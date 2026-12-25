@@ -289,10 +289,66 @@ class TestPeople(unittest.TestCase):
         s = n.settle()
         self.assertEqual([(x["app"], x["name"], x["what"], x["n"]) for x in s["open"]],
                          [("cloud", "anna", "links", 1), ("vault", "anna", "byhand", 0), ("git", "anna", "none", 0)])
-        self.assertEqual(s["waiting"], [])
+        self.assertEqual([(w["app"], w["why"]) for w in s["waiting"]], [("git", "Its script is not there. Apply mango")])
         said = " ".join(people.words(s))
         self.assertIn("1 public link still open in Nextcloud on fig", said)
         self.assertIn("master password still logs in", said)
+
+    def test_an_app_without_its_script_has_not_been_told(self):
+        """Who left `admins` is named to the apps until each has said it: one whose script was not there counted as told, and its
+        admin stayed one."""
+        n = self.net
+        for app in ("cloud", "vault"):
+            n.put("fig", app, {ANNA: "admin"})
+        n.accounts = answer(person(ANNA, "anna", admin=True), person(DORA, "dora", admin=True))
+        n.settle()
+        script = os.path.join(n.dir("fig"), "vault.sh")
+        os.rename(script, script + ".away")
+        n.accounts = answer(person(ANNA, "anna"), person(DORA, "dora", admin=True))
+        first = n.settle()["waiting"]
+        self.assertEqual((n.users("fig", "cloud"), n.users("fig", "vault")), ({ANNA: "on"}, {ANNA: "admin"}))
+        self.assertEqual(([w["app"] for w in first], list(n.kept["lost"])), (["vault"], [ANNA]))
+        self.assertEqual(n.settle(now=NOW + 60)["waiting"][0]["since"], first[0]["since"])       # since the first time
+        os.rename(script + ".away", script)
+        self.assertEqual(n.settle(now=NOW + 120)["waiting"], [])
+        self.assertEqual((n.users("fig", "vault"), n.kept["lost"]), ({ANNA: "on"}, {}))
+        # an Enable is not kept for it: nobody was ended there
+        os.unlink(script)
+        n.accounts = answer(person(ANNA, "anna", off=True), person(DORA, "dora", admin=True))
+        n.settle(now=NOW + 180)
+        n.accounts = answer(person(ANNA, "anna"), person(DORA, "dora", admin=True))
+        people.ask(n.kept, on=["anna"])
+        n.settle(now=NOW + 240)
+        self.assertIn(ANNA, n.kept["back"])
+        n.settle(now=NOW + (people.BACK + 1) * 86400)
+        self.assertEqual(n.kept["back"], {})
+
+    def test_who_left_the_admins_and_is_disabled_later_is_logged_out_again(self):
+        """While an app still waits for the first one, the second did not count as new: a login made in between went on."""
+        n = self.net
+        n.accounts = answer(person(ANNA, "anna", admin=True), person(BEN, "ben"), person(DORA, "dora", admin=True))
+        n.settle()
+        n.off.add("fig")
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben"), person(DORA, "dora", admin=True))
+        n.settle(now=NOW + 60)
+        self.assertEqual((n.kept["ended"], list(n.kept["lost"])), ({"anna": int(NOW + 60)}, [ANNA]))
+        n.settle(now=NOW + 120)
+        self.assertEqual(n.kept["ended"], {"anna": int(NOW + 60)})                       # nothing new: a login since then goes on
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"), person(DORA, "dora", admin=True))
+        n.settle(now=NOW + 180)
+        self.assertEqual(n.kept["ended"], {"anna": int(NOW + 180)})
+        n.settle(now=NOW + 240)
+        self.assertEqual(n.kept["ended"], {"anna": int(NOW + 180)})
+
+    def test_an_app_is_told_of_everybody_at_once(self):
+        """An app that two accounts sign in to as one user ends it once both are named: in two calls neither counts."""
+        n, many = self.net, ["%08x-1111-4111-8111-111111111111" % i for i in range(1200)]
+        n.accounts = answer(person(BEN, "ben"), *[person(p, "p%d" % i, off=True) for i, p in enumerate(many)])
+        n.put("mango", "git", {many[0]: "on", many[-1]: "on"})
+        n.hosts = n.hosts[:1]
+        n.settle()
+        self.assertEqual([len(x.split()) for x in n.log("mango", "git")], [1201])
+        self.assertEqual(n.users("mango", "git"), {many[0]: "off", many[-1]: "off"})
 
     def test_a_cut_after_the_note_is_made_up_for(self):
         n = self.net
@@ -486,6 +542,26 @@ class TestPeople(unittest.TestCase):
         n.log("mango", "git")
         again("mango", at=3 * people.AGAIN_WAITING)                                       # nothing waits: nobody is asked
         self.assertEqual(n.log("mango", "git"), [])
+        # a restored older copy of the app: asked after a day, and an app that was never asked
+        n.put("mango", "git", {ANNA: "on", BEN: "on"})
+        self.assertEqual(again("mango", at=people.AGAIN - 60)[0], "on")
+        self.assertEqual(again("mango", at=people.AGAIN + 2 * people.AGAIN_WAITING)[0], "off")
+        n.put("mango", "git", {ANNA: "on", BEN: "on"})
+        fleetstate.change(n.tmp, lambda s: s["people"]["apps"].pop("mango/git"))
+        self.assertEqual(again("mango", at=people.AGAIN + 2 * people.AGAIN_WAITING + 60)[0], "on")      # five minutes here too
+        self.assertEqual(again("mango", at=people.AGAIN + 4 * people.AGAIN_WAITING)[0], "off")
+        # cut off after it was noted who is ended, before the app was asked
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben", off=True))
+        fleetstate.change(n.tmp, lambda s: people.look(s["people"], n.accounts))
+        again("mango", at=people.AGAIN + 6 * people.AGAIN_WAITING)
+        self.assertEqual(n.users("mango", "git"), {ANNA: "off", BEN: "off"})
+        START += people.AGAIN + 6 * people.AGAIN_WAITING
+        # an Enable that was cut off before the accounts were read
+        n.accounts = answer(person(ANNA, "anna"), person(BEN, "ben", off=True))
+        fleetstate.change(n.tmp, lambda s: people.ask(s["people"], on=["anna"]))
+        self.assertEqual(again("mango", at=2 * people.AGAIN_WAITING)[0], "on")
+        n.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben", off=True))
+        START += 2 * people.AGAIN_WAITING
         fleetstate.change(n.tmp, lambda s: s["people"].update(unread={"why": "no answer", "since": 1}))
         again("mango", at=5 * people.AGAIN_WAITING)                                       # the accounts app itself did not answer
         self.assertFalse(fleetstate.read(n.tmp)["people"].get("unread"))

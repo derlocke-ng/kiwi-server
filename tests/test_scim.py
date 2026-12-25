@@ -420,13 +420,18 @@ class AccountsCommandTest(unittest.TestCase):
 
         class Fleet:
             hosts = {"papaya": Host()}
-        args = mock.Mock(to=None, jabber=False, public=False, ssh=None, dry_run=False, what="group", arg=["staff", "add"] + ["p%d" % i for i in range(120)])
+        args = mock.Mock(to=None, jabber=False, public=False, ssh=None, dry_run=False, what="group", arg=["staff", "add"] + ["p%d" % i for i in range(100)])
         with mock.patch.object(cli, "load", lambda a: (Fleet(), {"node": Role()}, None)), \
                 mock.patch.object(cli.rolesmod, "resolve_settings", lambda *a: None), \
                 mock.patch.object(cli.remote, "reach", lambda h, ssh: "kiwi@papaya"), \
                 mock.patch.object(cli.remote, "run", lambda tgt, cmd, **kw: ran.append(cmd) or b'{"group": "staff", "members": []}'), \
                 mock.patch("builtins.print"):
             cli.cmd_accounts(args)
+            # more were cut off without a word, and at the game page's group the login of who was not taken out ended
+            args.arg = ["staff", "remove"] + ["p%d" % i for i in range(101)]
+            with self.assertRaisesRegex(KiwiError, "101 names, at most 100 at once. Nothing was changed"):
+                cli.cmd_accounts(args)
+            self.assertEqual(len(ran), 1)
             args.what, args.arg = "update", ["anna", "Anna 'B' Berg", "", "extra"]
             cli.cmd_accounts(args)
         self.assertIn('sudo sh "$S" group staff add p0 p1', ran[0])

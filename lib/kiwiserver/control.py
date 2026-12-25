@@ -7794,6 +7794,7 @@ class Control:
             line = datadisk.line(drive, mounts, how, fmt)
             if how == "erase":
                 datadisk.confirm(drive, typed, mark)
+                self._can_change()              # (an erase whose line could not be saved after it: refused before it, "Nothing was changed")
                 try:
                     r = subprocess.run(list(self.kiwi) + ["disks", self.fleet_path, name, datadisk.name_of(drive), "--use", "--erase", typed,
                                                           "--mark", mark, "--only-erase", "--format", fmt, "--quiet"],

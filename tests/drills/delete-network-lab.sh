@@ -296,7 +296,12 @@ freeze() {
 fresh() {       # the network as it was when it was set up, everything on
     off $ALL; vh "set -e; cd $D; rm -f *.img; cp --sparse=always kept/*.img .; rm -rf ctl/net; tar xf $R.net.tar -C ctl; find $R -mindepth 1 -delete; tar xf $R.ram.tar -C $R" || { say "FAIL the kept state"; exit 1; }
     start $ALL; [ "${LAB:-}" != two ] || { local n; for n in $ALL; do wait_for 120 asks_for_it $n; sleep 3; runs $n || type_at $n $R/keys/$n.password; wait_for 200 runs $n || { say "FAIL $n does not start"; exit 1; }; done; return; }
-    power_back plum sorbet pear; ours; }
+    power_back plum sorbet pear
+    # (pear's data disk is in /etc/crypttab, and its Debian has no systemd-cryptsetup: nothing opens it at boot, something later
+    # does. A disk that comes between the look and pear's turn stops the deletion, as it should: two runs of `backupskip` stopped
+    # so on 25 Dec 2026. Opened here as crypttab says, the trials see it as a machine that has been up a while)
+    on pear 'findmnt -n /mnt/data >/dev/null || { cryptdisks_start kiwi-data-mnt-data >/dev/null && mount /mnt/data; }'
+    check $? "pear's data disk is open"; ours; }
 power_back() {  # NAME...: they were started: the first one's LUKS password is typed (the Tang servers wait for each other), the rest open by themselves
     local n first=$1; wait_for 120 asks_for_it $first; sleep 3; runs $first || type_at $first $R/keys/$first.password
     for n in "$@"; do wait_for 400 runs $n || { say "FAIL $n does not start"; exit 1; }; done
@@ -368,12 +373,32 @@ t_backupskip() {
     grep -v "rented servers" "$log" | tail -n 1 | grep -q ": not checked with the recovery key: this computer does not have it$"; check $? "its last line says so"
     all_off $ALL; closed $ALL; }
 
-t_spaces() {    # (a terminal of its own on the VM host, `script`: the question is asked without echo, as a person sees it)
+t_spaces() {    # (a terminal of its own on the VM host: the question is asked without echo, as a person sees it, each answer after it)
     local log=$LOGS/spaces.log; say "spaces: only spaces at the terminal's question are no key; it asks again, and the end of the input stops it"
     vh "rm -rf $D/ctl/keep; mkdir -m 700 $D/ctl/keep"
-    vh "cd $D/ctl && printf '   \\n\\004' | script -qec '$ENV $D/ctl/kiwi/bin/kiwi-server delete-network $F --name home --backup $D/ctl/keep' /dev/null" \
-        > "$log" 2>&1 </dev/null; is 1 $? "it stops"; sed 's/^/      /' "$log"
-    is 2 "$(grep -c "Recovery key, to check that it opens the network backup" "$log")" "asked again after the spaces"
+    vh "cd $D/ctl && $ENV python3 - $D/ctl/kiwi/bin/kiwi-server delete-network $F --name home --backup $D/ctl/keep" > "$log" 2>&1 <<'PY'
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+said, sent, answers = b"", 0, [b"   \n", b"\x04"]       # (only spaces, then Ctrl+D)
+while True:
+    try:
+        got = os.read(fd, 4096)
+    except OSError:
+        break
+    if not got:
+        break
+    said += got
+    sys.stdout.buffer.write(got)
+    sys.stdout.flush()
+    if sent < len(answers) and said.count(b"Enter alone skips this): ") > sent:     # (getpass has turned the echo off by then)
+        os.write(fd, answers[sent])
+        sent += 1
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+PY
+    is 1 $? "it stops"; sed 's/^/      /' "$log"
+    is 2 "$(grep -o "Recovery key, to check that it opens the network backup" "$log" | wc -l)" "asked again after the spaces"
     says "$log" "that is not this network's recovery key. Type it again, or press Enter alone to go on without it"
     says "$log" "no recovery key given: nothing was erased"
     is "" "$(vh "ls $D/ctl/keep")" "no network backup was written"; still $ALL; }

@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.430.0 — Remove and erase, and a new address at home
+
+- **Remove and erase:** a machine that leaves the network can lose the LUKS keys of its disks first and power off. Before you type its name, it lists every disk (it goes, it stays, or it cannot be made unreadable) and what is only on that machine. A rented server's disks are formatted at its hosting provider; that part is tested with stand-ins only, not at a real provider. A machine needs one apply with this release before it can be erased.
+- **A new public address at home:** after a power cut a home may come back with another one, and its machines that wait at boot could not be unlocked from outside. They are named with the new address now, and an admin allows it once: *Allow…* beside the machine, or `kiwi-server unlock NETWORK --addresses`. Several addresses at once are a warning.
+- **Unlock disk** asks the masters where an unlock tunnel comes from before it sends the LUKS password through it. A CoreOS machine's unlock tunnel works from its first apply on.
+- **An app whose data disk is missing stays down** and is neither backed up nor restored. The disk is named, the rest of an apply arrives, and the app starts by itself once the disk is mounted. Before, it could begin anew in the empty folder.
+- **Nextcloud:** a stop of the machine or of its apps lets it finish the upload it is writing.
+- **A second master's first update** brings its own VPN file. Before, it got the first master's, and the link between the two broke. *Apply all* names the step that is missing.
+- **Who unlocked it:** on Debian and Armbian, a disk that its Tang server opened is no longer told as "Unlocked at its console". It counts from the second restart after the update on.
+- **Audit log:** a new boot key that somebody accepts and an OpenWrt router's setup are in it now, with who did it.
+- **IPv6:** a home that reaches the master over IPv6 is never banned by fail2ban.
+- Needs kiwi-modules 0.233.0 (backup 1.7.2, cloud 2.8.2, mesh, fail2ban) and kiwi-stack 0.9.93.
+
 ## 2.429.0 — A second master becomes a standby again
 
 - **A second master becomes a standby master again:** *Use as standby…* in its ⋮, or `kiwi-server masters NETWORK NAME --standby`. It says first what goes with it, and the second master stays in use until the first one carries the network without it.

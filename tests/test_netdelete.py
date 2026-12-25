@@ -163,7 +163,7 @@ class TestDeleteNetwork(Base):
             p = mock.patch.object(controlsync, name, new)
             p.start()
             self.addCleanup(p.stop)
-        for target, name, new in ((cli, "to_control_node", lambda d: False),):
+        for target, name, new in ((cli, "to_control_node", lambda d: False), (netdelete.time, "sleep", lambda s: None)):
             p = mock.patch.object(target, name, new)
             p.start()
             self.addCleanup(p.stop)
@@ -194,6 +194,19 @@ class TestDeleteNetwork(Base):
         rc, out = self.cli(path, "--no-backup", "--name", "orchard")
         self.assertEqual((rc, self.gone), (1, []))
         self.assertIn("other machines than this copy (sorbet)", out)
+
+    def test_a_list_of_the_control_node_that_is_some_seconds_behind_is_asked_again(self):
+        path, seen = self.net(), {"gone": 0, "asked": 0}
+
+        def there():            # (after each removal its list has the one removed for two more questions)
+            if len(self.gone) != seen["gone"]:
+                seen.update(gone=len(self.gone), asked=0)
+            seen["asked"] += 1
+            behind = self.gone[-1:] if seen["asked"] <= 2 else []
+            return [n for n in ("fig", "plum", "quince") if n not in self.gone or n in behind]
+        self.joined(there)
+        rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone), (0, ["fig", "plum", "quince"]), out)
 
     def test_one_added_while_it_runs_keeps_its_master(self):
         path, more = self.net(), []
@@ -486,6 +499,11 @@ class TestDeleteNetwork(Base):
         self.assertNotIn("could not be synced", out)
         self.assertIn("quince was told to erase its disks", out)
         self.assertIn("--leave quince", out)
+        q = json.loads(self.cli(path, "--porcelain")[1])            # Kiwi Server's window says the same
+        form = next(p for p in ui.delete_place(q)["parts"] if p.get("kind") == "form")
+        self.assertEqual([f["hint"] for f in form["fields"] if f["name"] == "leave:quince"], ["Its erase is not confirmed"])
+        rows = {r["title"]: r["sub"] for p in ui.delete_progress(q, {}, leave=["quince"], ended="done")["parts"] for r in p.get("rows") or []}
+        self.assertEqual(rows["quince"], "Not confirmed")
         rc, out = self.cli(path, "--no-backup", "--name", "orchard", "--leave", "quince")
         self.assertEqual((rc, self.gone), (0, []), out)
         self.assertIn("the network orchard is deleted. The erase of quince is not confirmed", out)
@@ -508,7 +526,7 @@ class TestDeleteNetwork(Base):
                 mock.patch.object(remote, "_on_record", lambda a, p=22: a in known), mock.patch.object(remote, "speaks_ssh", lambda a, p=22, timeout=4: ssh), \
                 mock.patch.object(netdelete.subprocess, "run", lambda *a, **k: said), mock.patch.object(netdelete.os.path, "exists", lambda p: tunnel), \
                 mock.patch.object(util, "read_text", lambda p: "INTERFACE=enp3s0\n"):
-            return netdelete.reach(h, "core@10.8.0.2")[1] if why else netdelete.near(h, "core@10.8.0.2")
+            return netdelete._reach(h, "core@10.8.0.2")[1 if why else 0]        # (once: reach asks again after some seconds)
 
     def test_a_dhcp_control_node_in_this_lan_is_found(self):
         self.assertEqual(self.way(), ("core@192.168.2.77", ("-o", "HostKeyAlias=quince.home")))
@@ -520,6 +538,15 @@ class TestDeleteNetwork(Base):
         self.assertIsNone(self.way(address="10.8.0.2"))
         self.assertIsNone(self.way(known=()))                                                           # no host key to check it by
         self.assertIsNotNone(self.way(address="203.0.113.9", route="{a} via 192.168.7.1 dev enp3s0 src 192.168.7.10 uid 1000"))
+
+    def test_a_control_node_away_for_some_seconds_is_asked_again(self):
+        answers = [None, None, ("core@192.168.2.77", ())]
+        with mock.patch.object(netdelete, "_reach", lambda h, t: (answers.pop(0), "x")), mock.patch.object(netdelete.time, "sleep") as slept:
+            self.assertEqual(netdelete.reach(None, "core@x"), (("core@192.168.2.77", ()), "x"))
+        self.assertEqual(slept.call_count, 2)
+        with mock.patch.object(netdelete, "_reach", lambda h, t: (None, netdelete.NO_KEY)), mock.patch.object(netdelete.time, "sleep") as slept:
+            self.assertEqual(netdelete.reach(None, "core@x")[0], None)
+        self.assertEqual(slept.call_count, 0)                   # (that does not come by itself)
 
     def test_where_it_is_not_found_it_says_why(self):
         self.assertEqual(self.way(tunnel=True, why=True), "192.168.2.77 only through a gateway or a tunnel")

@@ -2684,7 +2684,7 @@ DELETE_STATES = {"waits": "Waiting", "begins": "Being erased…", "done": "Erase
 
 def _stays_rows(q, leave=()):
     """What is still readable or in one piece somewhere when the network is gone: (machine and disk, why)."""
-    rows = [row(r["host"], DELETE_STATES["stays"]) for r in q["rows"] if r["host"] in leave]
+    rows = [row(r["host"], DELETE_STATES["unsure" if r.get("unsure") else "stays"]) for r in q["rows"] if r["host"] in leave]
     return rows + [row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
                    for (a, b), d in zip(disk_rows(r), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"]
 
@@ -2729,8 +2729,9 @@ def delete_place(q):
         parts.append(group("Not erased", _stays_rows(q)))
     if q["desktops"]:
         parts.append(group("Desktops", [row(n, "Opens with its LUKS password alone: note it first") for n in q["desktops"]]))
-    stops = [r["host"] for r in q["rows"] if r["why"]]
-    fields = [{"name": "leave:" + n, "kind": "check", "label": "Leave " + n, "hint": "As it is, with its data", "required": True} for n in stops]
+    stops = [r for r in q["rows"] if r["why"]]
+    fields = [{"name": "leave:" + r["host"], "kind": "check", "label": "Leave " + r["host"], "required": True,
+               "hint": "Its erase is not confirmed" if r.get("unsure") else "As it is, with its data"} for r in stops]
     fields.append({"name": "backup", "kind": "choice", "label": "Network backup", "required": True, "pattern": "keep|none",
                    "options": [("", "Choose…"), ("keep", "Keep a file"), ("none", "Keep none")]})
     fields.append({"name": "typed", "label": "Type " + q["name"], "required": True, "pattern": re.escape(q["name"])})
@@ -2742,7 +2743,7 @@ def delete_place(q):
 def delete_progress(q, states, leave=(), ended="", kept="", said=""):
     """The same window while it runs and when it has ended. `states`: {machine: begins, done, left}; `ended`: "" (it runs), "done", "stopped"
     (`said`: why); `kept`: the file of the network backup."""
-    left = {r["host"]: "stays" if r["host"] in leave else "done" if r["erased"] else "waits" for r in q["rows"]}
+    left = {r["host"]: ("unsure" if r.get("unsure") else "stays") if r["host"] in leave else "done" if r["erased"] else "waits" for r in q["rows"]}
     now = {n: states.get(n, s) for n, s in left.items()}
     if ended == "stopped":
         now = {n: {"waits": "left", "begins": "unsure"}.get(s, s) for n, s in now.items()}

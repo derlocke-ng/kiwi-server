@@ -1274,6 +1274,12 @@ class TestAsked(Base):
         self.ask(run)
         self.assertEqual([t for x, t in asked if "kiwi-stack snapshots" in x], [180])
         self.assertTrue([x for x, _t in asked if x.startswith("timeout 170 kiwi-stack snapshots")])     # (it ends itself before it is cut off)
+        for nowhere, times in ((True, 0), (False, 1)):          # a server outside the network: a name that leads nowhere from here is not asked
+            asked.clear()
+            with mock.patch.object(wipe, "_places", lambda f, x: ["backup.gone.home"] if x.name == "quince" else []), \
+                    mock.patch.object(remote, "leads_nowhere", lambda a: nowhere):
+                self.ask(run)
+            self.assertEqual(len([x for x, _t in asked if "kiwi-stack snapshots" in x]), times)
 
 
 class TestThePlace(unittest.TestCase):

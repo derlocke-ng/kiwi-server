@@ -76,7 +76,12 @@ def same(fleet, expected=None):
     more = sorted(set(fleet.hosts) - here)
     if more:
         raise KiwiError("Added while this ran, so the rest of the network stays: %s. The same command goes on, with it" % ", ".join(more))
-    there = _controls(fleet.dir)
+    for n in range(4):          # (its list is kept and made anew after a job: right after a removal it can still have that one. The lab, 25 Dec 2026)
+        there = _controls(fleet.dir)
+        if there is None or there == here:
+            return
+        if n < 3:
+            time.sleep(5)
     if there is not None and there != here:
         raise KiwiError("The control node has other machines than this copy (%s): sync, then the same command goes on" % ", ".join(sorted(there ^ here)))
 
@@ -107,8 +112,20 @@ def near(host, tgt):
     return reach(host, tgt)[0]
 
 
-def reach(host, tgt):
-    """(near's answer, and where it is None: why)."""
+def reach(host, tgt, tries=3):
+    """(near's answer, and where it is None: why). A machine that started a few minutes ago may be away from its LAN for some seconds
+    while its pieces are applied (the lab, 25 Dec 2026: "No route to host" between two questions): asked again then."""
+    for n in range(tries):
+        way, why = _reach(host, tgt)
+        if way is not None or why == NO_KEY or n == tries - 1:
+            return way, why
+        time.sleep(10)
+
+
+NO_KEY = "no host key of it is on record"
+
+
+def _reach(host, tgt):
     port, said, asked = remote.ssh_port(host), [], ""
     try:
         said = remote.run(tgt, _LANS, timeout=30).decode(errors="replace").split()
@@ -119,7 +136,7 @@ def reach(host, tgt):
     mesh = [ipaddress.ip_network(host.fleet.mesh_of(m), strict=False) for m in host.fleet.masters()]
     known = next((a for a in remote.addresses(host) if remote._on_record(a, port)), "")
     if not known:
-        return None, "no host key of it is on record"
+        return None, NO_KEY
     tried = []
     for a in dict.fromkeys(ip for w in said if w for ip in wipe._ips(w)):
         if any(ipaddress.ip_address(a) in n for n in mesh):
@@ -164,6 +181,7 @@ def nowhere(h, q, offsite):
 
 def _row(h, q, end, offsite):
     return {"host": h.name, "why": q["can"], "disks": q["disks"], "provider": q["provider"] if not q["can"] else [], "lost": nowhere(h, q, offsite), "end": h in end, "erased": False,
+            "unsure": bool(q["can"] and q.get("unsure")),
             "rented": q["rented"], "server": q["server"], "answers": q["answers"], "seen": q["seen"]}
 
 

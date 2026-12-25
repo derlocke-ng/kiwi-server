@@ -315,9 +315,10 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None):
         from . import cli
         servers = [s for s in _places(fleet, x) if s != x.name]
         tgt = "backup" in x.modules and servers and (ssh.get(x.name) or remote.answering(fleet.hosts[x.name]))
-        # (restic there tries a silent backup server for many minutes: where all of them are machines of this network that are silent,
-        # nothing is known. Else the listing ends itself before it is cut off here, and nothing of it stays behind. The lab, 25 Dec 2026)
-        if not tgt or all(s in fleet.hosts and not (ssh.get(s) or remote.answering(fleet.hosts[s])) for s in servers):
+        # (restic there tries a silent backup server for many minutes: where each one is a machine of this network that is silent, or a
+        # name that leads nowhere from here, as one of a machine removed meanwhile, nothing is known. Else the listing ends itself before
+        # it is cut off here, and nothing of it stays behind. The lab, 25 Dec 2026)
+        if not tgt or all(not (ssh.get(s) or remote.answering(fleet.hosts[s])) if s in fleet.hosts else remote.leads_nowhere(s) for s in servers):
             return None
         out = {}
         for sv in cli.parse_snapshots(remote.run(tgt, "timeout 170 kiwi-stack snapshots --json", timeout=180).decode(errors="replace")):

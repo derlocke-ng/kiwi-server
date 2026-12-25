@@ -601,7 +601,8 @@ def cut():
     check(rc != 0 and "something else now" in out, "the mark of before the power cut erases nothing", out)
     rc, out = use(name, "--erase", name, "--mark", now["mark"])
     rc2, out2 = apply()
-    check(rc == 0 and rc2 == 0 and " ok plain" in vm("grep data4 /run/kiwi-server/data-disks")[1],
+    at = vm("realpath -m %s" % next((m.split()[1] for m in mounts() if name in m), "/nonexistent"))[1]
+    check(rc == 0 and rc2 == 0 and "%s ok plain" % at in vm("cat /run/kiwi-server/data-disks")[1],
           "erased again by its name, with what was shown now; the apply makes it a data disk", out + out2[-600:])
 
 

@@ -41,6 +41,25 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual({s["name"]: s["state"] for s in got["steps"]}, {"a": "ok", "b": "failed"})
         self.assertEqual(got["steps"][1]["error"], "the role script failed on b")
 
+    def test_why_a_job_failed(self):
+        """In one line and in words (backlog 233): ssh's own words, a file of the control node or "failed: papaya" tell nobody why."""
+        for host, lines, said in (
+                ("papaya", ["error: core@papaya.home: ssh: Could not resolve hostname papaya.home: Name or service not known"], "papaya is unreachable"),
+                ("papaya", ["error: core@192.168.1.30: ssh: connect to host 192.168.1.30 port 22: No route to host"], "192.168.1.30 is unreachable"),
+                ("papaya", ["error: papaya: its LUKS password is not on record (secrets/luks/papaya.key)"], "its LUKS password is not on record"),
+                ("papaya", ["error: papaya: not enrolled yet: kiwi-server device add fleet.yaml papaya, once its master runs"], "not enrolled yet"),
+                ("papaya", ["error: papaya: the download failed", "  curl: (6) x", "error: failed: papaya"], "the download failed"),
+                ("papaya", ["error: were unreachable and skipped: papaya"], "papaya is unreachable; nothing changed there"),
+                ("", ["error: were unreachable and skipped: papaya, lime"], "papaya, lime are unreachable; nothing changed there"),
+                ("", ["error: failed: papaya"], "failed: papaya"), ("", [":: papaya: applied"], "")):
+            self.assertEqual(jobsummary.reason(lines, host), said, lines)
+        # each of several has its own
+        got = jobsummary.summarize(["a", "b", "c"], ["error: a: no space left", "error: b: not enrolled yet", "error: failed: a, b"], "failed")
+        self.assertEqual([(s["name"], s["state"], s["error"]) for s in got["steps"]],
+                         [("a", "failed", "no space left"), ("b", "failed", "not enrolled yet"), ("c", "left", "")])
+        got = jobsummary.summarize(["a"], ["warning: a is unreachable: skipped, nothing changed there (core@a.home: ssh: connect to host a.home: x)"], "ok")
+        self.assertEqual(got["steps"][0]["error"], "unreachable")
+
     def test_the_log_filtered(self):
         self.assertEqual(jobsummary.shown(KIWI2, "errors"), KIWI2[-1:])
         self.assertEqual(len(jobsummary.shown(KIWI2, "all")), 4)

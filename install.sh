@@ -49,7 +49,7 @@ do_install() {
     say "installing the library to $LIB"
     rm -rf "$LIB"
     mkdir -p "$LIB"
-    cp -r "$SRC/lib/kiwiserver" "$SRC/lib/kiwimodules" "$SRC/roles" "$SRC/modules" "$SRC/container" "$SRC/examples" "$LIB/"
+    cp -r "$SRC/lib/kiwiserver" "$SRC/lib/kiwimodules" "$SRC/lib/shamir_mnemonic" "$SRC/roles" "$SRC/modules" "$SRC/container" "$SRC/examples" "$LIB/"
     find "$LIB" -name '__pycache__' -type d -prune -exec rm -rf {} +
     # the example secrets dir holds only a note; the user's own files never come from here
     rm -rf "$LIB/examples/secrets"
@@ -101,7 +101,7 @@ do_install() {
 
     # its bytecode, once: the launcher writes none (PYTHONDONTWRITEBYTECODE), and without it every single command
     # compiled the whole library again (0.46 s instead of 0.18 s, 16 Dec 2026). A newer Python ignores it: slower, not wrong
-    python3 -m compileall -q "$LIB/kiwiserver" "$LIB/kiwimodules" >/dev/null 2>&1 || true
+    python3 -m compileall -q "$LIB/kiwiserver" "$LIB/kiwimodules" "$LIB/shamir_mnemonic" >/dev/null 2>&1 || true
 
     say "done — try: kiwi-server doctor  |  kiwi-server init  |  kiwi-server-gui"
     if ! command -v butane >/dev/null 2>&1 || ! command -v coreos-installer >/dev/null 2>&1 ||

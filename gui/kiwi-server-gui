@@ -3493,7 +3493,7 @@ class DiffDialog(Adw.Dialog):
 
         def done(rc, out, err):
             if rc != 0:
-                self.win.toast("Out of sync: %s" % ((err or out).strip().splitlines() or ["?"])[-1][:160])
+                self.win.toast("Out of sync: %s" % ((err or out).replace("error: ", "").strip().splitlines() or ["?"])[-1][:160])
                 self.load()
                 return
             self.win.open_path(path, sync=False)
@@ -4784,7 +4784,7 @@ FLEET = ":fleet"        # the overview's scope: a colon cannot be in a host name
 CLASSIC_UI = os.environ.get("KIWI_UI") == "classic"
 POLL_SECONDS = 60
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
-         "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended"}
+         "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "off": "Switched off"}
 
 
 def word_of(state):
@@ -7758,6 +7758,7 @@ class Window(Adw.ApplicationWindow):
         self.reset = None         # a credential reset as this controller sees it (credreset.py)
         self.emergencies = []     # the control node's emergencies: [{key, text, since, by}]
         self.silent = []          # the control node's services that do not answer: [{host, site, label, since}]
+        self.down, self.node_away = ({}, 0), False      # what goes down on purpose ({down, say}, heard when); the node is silent
         self.busy = False
         self.saving = False       # a save on its way to the control node (save_on_node)
         self.settings_wrong = {}  # scope -> {field: why}: what the control node refused, shown on its field
@@ -7888,6 +7889,7 @@ class Window(Adw.ApplicationWindow):
         self.store_banner = Adw.Banner(revealed=False, button_label="Open",
                                        title="The secret store is closed: nothing can be built, applied or asked until it is open")
         self.store_banner.connect("button-clicked", lambda *_: self.toggle_store())
+        self.down_banner = Adw.Banner(revealed=False, use_markup=False)     # the control node restarts, as planned (ui.going)
         # a deletion that was cut off (the app closed, the computer off): said until it is finished, or the rest is kept
         self.delete_banner = Adw.Banner(revealed=False, button_label="Go on…", title="Deleting this network is not finished")
         self.delete_banner.connect("button-clicked", lambda *_: self.delete_network_dialog())
@@ -7966,6 +7968,7 @@ class Window(Adw.ApplicationWindow):
         Adw.StyleManager.get_default().connect("notify::dark", lambda *_: [r.draw() for r in self.rows()])
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content_box.append(self.store_banner)
+        content_box.append(self.down_banner)
         content_box.append(self.delete_banner)
         content_box.append(self.pages)
         content_tb = Adw.ToolbarView(content=content_box)
@@ -8472,7 +8475,7 @@ class Window(Adw.ApplicationWindow):
 
             def done(rc, out, err):
                 if rc != 0:
-                    self.toast("Out of sync: %s" % ((err or out).strip().splitlines() or ["?"])[-1][:160])
+                    self.toast("Out of sync: %s" % ((err or out).replace("error: ", "").strip().splitlines() or ["?"])[-1][:160])
                 else:
                     self.open_path(path, sync=False)
                     self.merged(err, "In sync: merged")
@@ -8504,7 +8507,7 @@ class Window(Adw.ApplicationWindow):
     def put_there(self, path):
         """This controller's network data goes into the synced folder, whatever that holds."""
         def done(rc, out, err):
-            self.toast("In sync" if rc == 0 else "Out of sync: %s" % ((err or out).strip().splitlines() or ["?"])[-1][:160])
+            self.toast("In sync" if rc == 0 else "Out of sync: %s" % ((err or out).replace("error: ", "").strip().splitlines() or ["?"])[-1][:160])
         run_cli_then(self.cli, ["control", "push", path, "--force"], done, timeout=180)
 
     def no_access(self, path, say=False):
@@ -8594,6 +8597,7 @@ class Window(Adw.ApplicationWindow):
             self.computer_reports, self.computer_why, self.open_computer = None, "", None
             self.checked = self.reset = self.unsaved = self._last_live = None
             self._control_said = 0
+            self.down, self.node_away = ({}, 0), False
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
             # before. A master's standby is no machine of the file and stays: the listing names it)
             hosts = set(self.doc.hosts())
@@ -9053,8 +9057,8 @@ class Window(Adw.ApplicationWindow):
             return "not installed yet"
         if not live:
             return "checking…" if self.polling else "pending"
-        if not live["ok"] and live.get("state") == "asleep":     # in its sleep window (asleep): as it should
-            return (live.get("notes") or ["asleep"])[0]
+        if not live["ok"] and live.get("state") in machtable.RESTS:     # in its sleep window (asleep), restarting: as it should
+            return (live.get("notes") or [live["state"]])[0]
         if not live["ok"]:
             seen = self.last_seen.get(name)
             return "unreachable" + (", last report %s ago" % duration(time.time() - seen) if seen else "")
@@ -9067,10 +9071,11 @@ class Window(Adw.ApplicationWindow):
     def numbers(self):
         hosts = [h for h in self.doc.hosts() if not self.is_new(h)]
         # asleep as it should be (its window, or one that runs only on demand): not expected online
-        awake = [h for h in hosts if (self.live.get(h) or {}).get("state") != "asleep"]
+        awake = [h for h in hosts if (self.live.get(h) or {}).get("state") not in machtable.RESTS]
+        asleep = [h for h in hosts if (self.live.get(h) or {}).get("state") == "asleep"]
         answers = [self.live[h] for h in awake if h in self.live]
         good = [a for a in answers if a["ok"]]
-        return {"hosts": len(awake), "asleep": len(hosts) - len(awake), "answers": len(answers), "online": len(good),
+        return {"hosts": len(awake), "asleep": len(asleep), "answers": len(answers), "online": len(good),
                 "running": sum(a["facts"]["running"] for a in good),
                 "expected": sum(a["facts"]["expected"] for a in good),
                 "attention": [(h, level, text) for h in hosts for level, text in self.problems_of(h)],
@@ -12391,7 +12396,7 @@ class Window(Adw.ApplicationWindow):
             self.select_scope(":machines")
         down = n["answers"] and n["online"] < n["hosts"]
         away = [h for h in self.doc.hosts() if not self.is_new(h) and h in self.live
-                and self.live[h].get("state") != "asleep" and not self.live[h]["ok"]]
+                and self.live[h].get("state") not in machtable.RESTS and not self.live[h]["ok"]]
         parts.append(flow([
             tile("%d/%d" % (n["online"], n["hosts"]) if n["answers"] else "–", "machines reachable", "bad" if down else None,
                  lambda: machines(away if down else ()), "The machines" + (" that are unreachable" if down else "")),
@@ -13285,21 +13290,66 @@ class Window(Adw.ApplicationWindow):
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                 except OSError:
                     return
-                self.watcher, first = p, True
-                for _line in p.stdout:
+                self.watcher, first, down = p, True, None
+                for line in p.stdout:
                     if self.watching != gen:
                         break
-                    if first:               # the mark as it is: nothing new yet
+                    kind, _, what = line.strip().partition(" ")
+                    if kind == "down":          # (what goes down on purpose, told before it goes)
+                        try:
+                            down = json.loads(what)
+                        except ValueError:
+                            continue
+                        GLib.idle_add(self.heard_down, gen, down)
+                        continue
+                    if first:               # the mark as it is: nothing new yet (no `down` before it: nothing goes down)
                         first = False
+                        GLib.idle_add(self.heard_down, gen, down or {})
                         continue
                     GLib.idle_add(self.follow_there)
                 p.kill()
                 p.wait()
-                for _ in range(60):
+                if first and self.watching == gen:      # (it did not open: the control node does not answer)
+                    GLib.idle_add(self.heard_down, gen, None)
+                # (one that goes down as planned is asked again soon: it is back within a few minutes)
+                for _ in range(5 if (self.down[0] or {}).get("say") else 60):
                     if self.watching != gen:
                         return
                     time.sleep(1)
         threading.Thread(target=worker, daemon=True).start()
+
+    def heard_down(self, gen, got):
+        """The machines that go down on purpose, as the control node says it before they go ({down, say}; {}: none), kept while
+        it is away; None: it does not answer. They are restarting, not unreachable, and the control node's own restart stands
+        above every page, as on the control page."""
+        if gen != self.generation:
+            return False
+        self.node_away = got is None
+        if got is not None:
+            if (self.down[0] or {}).get("down") and not got.get("down"):
+                self.poll_soon()                # (it is back: how it is now)
+            self.down = (got, time.time())
+            if self.live:
+                self.live = self.as_planned(self.live)
+                self.update_rows()
+                self.render_current()
+        self.show_down()
+        return False
+
+    def as_planned(self, live):
+        """The machines' answers ({name: answer}) with the ones that are down on purpose as what they are."""
+        down = uimod.heard_down(*self.down, time.time())[0]
+        return {h["host"]: h for h in machtable.as_planned({"hosts": list(live.values())}, down)["hosts"]}
+
+    def node_goes(self):
+        """What to say of the control node while it is down on purpose ({title, line}), or None."""
+        return uimod.heard_down(*self.down, time.time(), self.node_away)[1]
+
+    def show_down(self):
+        say = self.node_goes()
+        if say:
+            self.down_banner.set_title("%s. %s" % (say["title"], say["line"]))
+        self.down_banner.set_revealed(bool(say))
 
     def stop_watch(self):
         self.watching = None
@@ -13486,7 +13536,7 @@ class Window(Adw.ApplicationWindow):
             return False
         if self._last_live is None:
             self._last_live = self.live
-        self.live = dict(self.live, **{row["host"]: row})
+        self.live = dict(self.live, **self.as_planned({row["host"]: row}))
         if not self._drawing:           # a large network: drawn at most twice a second
             self._drawing = True
             GLib.timeout_add(500, self.draw_answers, gen)
@@ -13512,7 +13562,9 @@ class Window(Adw.ApplicationWindow):
             was = self.live if self._last_live is None else self._last_live
             before = {(h, p["text"]): p for h, a in was.items() for p in a.get("problems") or []}
             # (a look that ran out of time: what the other machines said last still stands)
-            self.live = dict(was if live.get("cut") else {}, **{h["host"]: h for h in live["hosts"]})
+            if live.get("from") == "control":
+                self.down = (dict(self.down[0], down=live.get("down") or []), now)
+            self.live = self.as_planned(dict(was if live.get("cut") else {}, **{h["host"]: h for h in live["hosts"]}))
             if live.get("from") == "control" or now - self._control_said > self.CONTROL_SAID:
                 self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
                 self.silent = live.get("silent") or []                 # its services that do not answer (Overview: Services down)
@@ -13526,11 +13578,12 @@ class Window(Adw.ApplicationWindow):
                             self.remember("%s: %s" % (h, uimod.in_words(p, "app")), p.get("level") or "warn", p.get("hint") or "")
                 now_seen = {(h, p["text"]) for h, a in self.live.items() for p in a.get("problems") or []}
                 for h, text in sorted(set(before) - now_seen):
-                    if h in self.live:
+                    if (self.live.get(h) or {}).get("ok"):      # (one that is away is not in order again)
                         self.remember("%s: OK again: %s" % (h, uimod.problem_words(before[h, text], "app")[0]), "ok")
             self.last_seen.update({h: now for h, a in self.live.items() if a["ok"]})
             self.checked = now
         self._last_live = None
+        self.show_down()
         self.update_rows()
         self.render_current()
         self.notify_waits()
@@ -14453,6 +14506,7 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def toast(self, text, kind=None, hint=""):
+        text = uimod.node_silent(text, self.node_goes())
         # (plain text: a line of kiwi-server with "<fleet>" or "&" in it came up empty as markup)
         self.toasts.add_toast(Adw.Toast(title=text, use_markup=False))
         self.remember(text, kind, hint)

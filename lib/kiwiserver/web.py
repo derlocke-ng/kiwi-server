@@ -3425,7 +3425,7 @@ def make_app(control: Control):
         (kiwiserver.ui.sidebar), but with KIWI_UI=classic."""
         info = control.fleet_info() or {}
         side = uimod.sidebar(page_net()[0]) if os.environ.get("KIWI_UI") != "classic" else None
-        states = [h.get("state") or "unknown" for h in as_planned(control.status() or {}, control.down()).get("hosts") or []]
+        states = [h.get("state") or "unknown" for h in machtable.as_planned(control.status() or {}, control.down()).get("hosts") or []]
         n = {k: states.count(k) for k in ("ok", "warn", "bad", "down")}
         wrong = n["bad"] + n["down"]
         return dict(n, total=sum(n.values()), level="bad" if wrong else "warn" if n["warn"] else "ok",
@@ -3479,24 +3479,9 @@ def make_app(control: Control):
         own = {m["name"] for m in ms if m.get("asking") or (m.get("engine") or {}).get("whole")}
         return [n for n in (info or {}).get("newer_release") or [] if n not in own]
 
-    def as_planned(st, going):
-        """The last look with the machines that are down on purpose (control.down) as what they are: restarting or switched
-        off, with who and when, and no problem. The API's status keeps what the look saw, and `down` beside it."""
-        by = {x["name"]: x for x in going}
-        rows = []
-        for h in st.get("hosts") or []:
-            x = by.get(h.get("host"))
-            if x and not h.get("locked") and (h.get("state") == "down" or not h.get("ok")):
-                h = dict(h, state="off" if x["why"] == "poweroff" else "restarting", problems=[], notes=["Planned%s, %s" % (
-                    ", by %s" % x["by"] if x["by"] else "", util.at(x["at"]))], details=[
-                        {"title": "Planned", "line": " · ".join(y for y in (util.at(x["at"]),
-                                                                              "by %s" % x["by"] if x["by"] else "") if y), "info": ""}])
-            rows.append(h)
-        return dict(st, hosts=rows) if by else st
-
     def machines():
         """Every machine of the fleet file with what it last said: (machines, status, fleet)."""
-        st = as_planned(control.status() or {}, control.down())
+        st = machtable.as_planned(control.status() or {}, control.down())
         info = control.fleet_info() or {}
         # the first machine took its role and sets itself up (detached): this page goes on until it moves. "No role yet:
         # Apply" under a machine that is at it was wrong for these minutes (the first-use walk, 15 Dec 2026)
@@ -6726,7 +6711,7 @@ def make_app(control: Control):
         title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "remove-erase", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load") else "")
         say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
                "running": "Working… this can take a few minutes.",
-               "ok": "Done.", "failed": "That did not work. Each machine below says why.",
+               "ok": "Done.", "failed": uimod.job_failed(j),
                "restarted": "The control node restarted during this job: its own update. It is back.",
                "stopped": "Stopped. What it changed until then stays; Retry goes on with the machines left."}
         may_log = allowed(request, "jobs")      # (its log is asked for by who may read it; its state and summary by everyone)
@@ -9398,6 +9383,11 @@ def make_app(control: Control):
         return dict(got, type="copy" if "copy" in got else ("job" if got["post"] in ("/run", "/run-many") else "form") if "post" in got
                     else "download" if "download" in got or ACT_FILES.fullmatch(where.partition("?")[0]) else "page")
 
+    def other_filter(here, show):
+        """The place `here` with another `show`, in place of the one it has."""
+        bare = re.sub(r"(?<=[?&])show=[^&]*&?", "", here).rstrip("?&")
+        return "%s%sshow=%s" % (bare, "&" if "?" in bare else "?", show)
+
     def page_act(net, here="/", who=None):
         """What a `do` of kiwiserver.ui is on this page: {href}, or {post, fields, confirm}, or None (Kiwi Server's own, or
         what the role `who` may not do: that one is in .refused, with the word of may.MAY it takes)."""
@@ -9555,7 +9545,7 @@ def make_app(control: Control):
                 "rebuild": {"href": "/hosts/%s#rebuild" % host},
                 "device-qr": {"post": "/devices/show", "fields": {"name": host}},
                 "source-add": {"post": "/modules/add"}, "sources-check": {"href": "/modules?check=1"},
-                "show": {"href": "%s%sshow=%s" % (here, "&" if "?" in here else "?", rest)},
+                "show": {"href": other_filter(here, rest)},
                 "doctor": {"post": "/run", "fields": {"action": "doctor"}},
                 "about": {"href": "/help#about"},
                 "lock": {"post": "/lock", "confirm": "Close the secret store? Automation stops until the next login."},
@@ -10808,7 +10798,7 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=404)
 
     # (module: what a job is about where the action needs it, e.g. a netboot's "cancel" or reinstall; null otherwise)
-    JOB_FIELDS = ("id", "action", "hosts", "user", "person", "state", "started", "ended", "rc", "module", "summary", "restarts_control", "back", "unlocked",
+    JOB_FIELDS = ("id", "action", "hosts", "user", "person", "state", "started", "ended", "rc", "module", "summary", "error", "restarts_control", "back", "unlocked",
                   # its place in the queue (docs/design/jobs.md): who it yields to, and while it waits how many are before it
                   "priority", "asked", "position", "waits")
 

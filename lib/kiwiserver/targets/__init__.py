@@ -149,10 +149,10 @@ while ask; r=$?; [ "$r" != 0 ] && [ "$(left)" -gt 0 ]; do sleep 30; done
     [ -n "$who$job" ] || %(free)s
     if [ "$(date +%%s)" -ge $((end - 60)) ]; then
         if [ -n "$who" ]; then
-            mkdir -p /run/kiwi-server && echo "$(date +%%s) $who" > %(held)s
+            mkdir -p /run/kiwi-server && echo "$(date +%%s) $who" > %(held)s.new && mv -f %(held)s.new %(held)s
             echo "$why, but $who held the restart back until the window's end: the next window"
         else
-            mkdir -p /run/kiwi-server && echo "$(date +%%s) $job" > %(held)s
+            mkdir -p /run/kiwi-server && echo "$(date +%%s) $job" > %(held)s.new && mv -f %(held)s.new %(held)s
             echo "$begin $job" > %(skipped)s
             echo "$why, but $job still ran at the window's end: the next window, which does not wait for it"
         fi
@@ -183,7 +183,7 @@ turn() {
     [ -f %(path)s ] || return 0
     said=$(/bin/bash %(path)s restart "$end") || {
         said=$(printf '%%s\n' "$said" | tail -n 1)
-        mkdir -p /run/kiwi-server && echo "$(date +%%s) master: $said" > %(held)s
+        mkdir -p /run/kiwi-server && echo "$(date +%%s) master: $said" > %(held)s.new && mv -f %(held)s.new %(held)s
         echo "$why, but $said: the next window"
         stay
     }

@@ -1085,15 +1085,19 @@ def peerless(conf):
     return "\n".join(out) + "\n"
 
 
+_CACHE_AT_LINE = re.compile(r"^KS_ROLE_CACHE_AT=.*$\n?", re.M)
+
+
 def without_peers(text):
-    """A role script's text with its master's wg0.conf peerless: what its fingerprint is taken of (cli._fingerprint)."""
+    """A role script's text with its master's wg0.conf peerless, and without where the site's cache was seen last (its machines
+    ask it themselves): what its fingerprint is taken of (cli._fingerprint)."""
     def one(m):
         try:
             conf = base64.b64decode(m.group(2))
         except (ValueError, TypeError):
             return m.group(0)
         return "%s'%s'" % (m.group(1), base64.b64encode(peerless(conf).encode()).decode())
-    return _SERVER_CONF_LINE.sub(one, text)
+    return _CACHE_AT_LINE.sub("", _SERVER_CONF_LINE.sub(one, text))
 
 
 def data_print_of(script):
@@ -1193,6 +1197,8 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     for s in role.settings:
         lines.append(_bash_var("KS_ROLE_" + s.key.upper(), host.role_settings.get(s.key)))
         data.append(same(lines[-1]))
+    if host.role_settings.get("cache_at"):      # (in no fingerprint: a cache with another DHCP address leaves nobody waiting for an apply)
+        lines.append(_bash_var("KS_ROLE_CACHE_AT", list(host.role_settings["cache_at"])))
     lines.append(_bash_var("KS_STACK", bool(bundle)))
     data.append(lines[-1])
     if bundle is not None:

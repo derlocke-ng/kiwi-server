@@ -114,6 +114,10 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
         case $what in
             restart|start|stop)
                 case $services in *" $target "*) ;; *) echo "kiwi-done $id 2 no such service here: $target" >> "$st/told"; continue ;; esac
+                # (an app that waits for its warm standby's word: systemd skips its start and says nothing)
+                if [ "$what" != stop ] && "${KIWI_GATE_BIN:-/usr/local/sbin/kiwi-standby}" lines 2>/dev/null | grep -Eq "^[^ ]+ closed .* $target( |\$)"; then
+                    echo "kiwi-done $id 2 $target waits for a word from its warm standby" >> "$st/told"; continue
+                fi
                 said=$(timeout 180 systemctl "$what" "$target.service" 2>&1); rc=$? ;;
             update)
                 said=$(systemd-run --quiet --collect --unit="kiwi-order-$id" /usr/local/bin/kiwi-stack update 2>&1); rc=$?
@@ -128,6 +132,30 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
         echo "kiwi-done $id $rc $(printf '%s' "$said" | tr '\n' ' ' | cut -c1-200)" >> "$st/told"
     done < "$1"
     if [ -f "$st/done" ]; then tail -n 200 "$st/done" > "$st/done.new" && mv -f "$st/done.new" "$st/done"; fi
+}
+# ---- an app of this machine that another one keeps ready (partstandby.py, "Never twice"): the control node's answer to a
+# report that says "gate=APP closed" (after a boot), the line "standby APP may|no AT SIGNATURE": it still runs here, or it
+# was started on its warm standby meanwhile. Said in this answer or not at all: one that is minutes old says nothing.
+# "may" counts for 60 seconds after this machine asked, by its own uptime, whatever the two clocks say: its standby takes the app
+# after 180 seconds of silence at the earliest (partstandby.QUIET). "no" always stops it
+asked=$(cut -d. -f1 /proc/uptime)
+standby_word() {
+    local kind part what at sign want now gate=${KIWI_GATE_BIN:-/usr/local/sbin/kiwi-standby} pull=${KIWI_PULL_BIN:-/usr/local/sbin/kiwi-standby-pull}
+    while read -r kind part what at sign; do
+        [ "$kind" = standby ] || continue
+        case $part in ""|*[!a-z0-9-]*) continue ;; esac
+        case $at in ""|*[!0-9]*) continue ;; esac
+        want=$(printf 'standby\n%s\n%s\n%s\n%s' "$NAME" "$part" "$what" "$at" | sig)
+        if [ -z "$want" ] || [ "$want" != "$sign" ]; then logger -t kiwi-agent "whether $part runs here is not signed by the control node: left"; continue; fi
+        now=$(date +%s)
+        if [ $((now - at)) -gt 300 ] || [ $((at - now)) -gt 300 ]; then continue; fi
+        case $what in
+            leave:*) [ ! -x "$pull" ] || "$pull" --leave "$part" "${what#leave:}" </dev/null >/dev/null 2>&1 ;;     # (the app went on from there)
+            may|no:*:*) [ -x "$gate" ] || continue ;;&
+            may) if [ $(($(cut -d. -f1 /proc/uptime) - asked)) -le 60 ] && [ $((now - at)) -le 120 ]; then "$gate" open "$part" "said by the control node"; fi ;;
+            no:*:*) what=${what#no:}; "$gate" close "$part" "said by the control node" "${what%%:*}" "${what#*:}" ;;     # no:SINCE:WHERE
+        esac
+    done < "$1"
 }
 # ---- the pieces this machine runs (docs/design/engine.md): the control node's answer names two
 # checksums, of its stack's folder without its secrets and of the secrets; what differs from what runs
@@ -178,6 +206,31 @@ apply_lock() {  # an apply over SSH runs (cli.run_role takes this lock too): wha
     # where it just started, or start it again where it just stopped (Nextcloud on kiwi2, 18 Dec 2026)
     [ -z "$(find "${KIWI_AGENT_RUN:-/run}/kiwi-server/switching" -mmin -30 2>/dev/null)" ] || return 1
     exec 7>"${KIWI_AGENT_RUN:-/run}/kiwi-apply.lock" && flock -n 7
+}
+# This machine's own records of its apps with a warm standby (partstandby.py), their containers behind them. Pieces that do not fit are
+# from before that (a control node that lost its last change, or was restored from an older network backup) and are left. The app it
+# took over (state/APP.taken): they only keep it ready here, or do not have it at all, and would stop it. (One that went elsewhere
+# since then: the control node said so before, and its gate ended the record. Without a gate here nobody can say it: they count.) The
+# app that went from here (state/APP.went): they bring it back. An apply over SSH does that, and ends the record first
+before_take() { # DIR
+    local f c p on=${KIWI_STANDBY_DIR:-/etc/kiwi-server/standby} ready runs
+    ready=" $(sed -n 's/^KS_STACK_READY=(\(.*\))$/\1/p' "$1/stack.sh" 2>/dev/null | tr -d "'\"") "
+    runs=" $(sed -n 's/^KS_STACK_SERVICES=(\(.*\))$/\1/p' "$1/stack.sh" 2>/dev/null | tr -d "'\"") "
+    for f in "$on"/state/*.taken; do
+        [ -s "$f" ] || continue
+        p=$(basename "$f" .taken)
+        for c in $(cut -d' ' -f3- "$f"); do
+            case $ready in *" $c "*) engine_said="they are from before $p was started here"; return 0 ;; esac
+            case $runs in *" $c "*) ;; *) if grep -q "^$p " "$on/gate.conf" 2>/dev/null; then engine_said="they are from before $p was started here"; return 0; fi ;; esac
+        done
+    done
+    for f in "$on"/state/*.went; do
+        [ -s "$f" ] || continue
+        for c in $(cut -d' ' -f3- "$f"); do
+            case $runs in *" $c "*) engine_said="they are from before $(basename "$f" .went) went to $(cut -d' ' -f1 "$f")"; return 0 ;; esac
+        done
+    done
+    return 1
 }
 run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is another, else its stack alone
     if whole "$1" "$2"; then
@@ -301,11 +354,11 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         engine_said=""; rc=1
         if fetch plain "$plain" "$eng/plain.tgz" && fetch secret "$secret" "$eng/secret.tgz"; then
             if tar -xzf "$eng/plain.tgz" -C "$new.new" --no-same-owner 2>/dev/null \
-                    && tar -xzf "$eng/secret.tgz" -C "$new.new" --no-same-owner 2>/dev/null; then
+                    && tar -xzf "$eng/secret.tgz" -C "$new.new" --no-same-owner 2>/dev/null && ! before_take "$new.new"; then
                 applied=1; rc=0
                 run_pieces "$new.new" "$prev" "$hold" > "$eng/last.log" 2>&1 || rc=$?
                 [ "$rc" = 0 ] || engine_said="applying them ended with $rc: $(tail -n 1 "$eng/last.log" | tr -d '\r' | cut -c1-160)"
-            else
+            elif [ -z "$engine_said" ]; then
                 engine_said="the pieces did not unpack"
             fi
         fi
@@ -745,7 +798,7 @@ else
     fi
     wait=20
 fi
-now=$(date +%s); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+now=$(date +%s); asked=$(cut -d. -f1 /proc/uptime); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
 sign=$(printf '%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$sum" | openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1)
 send() {
@@ -776,6 +829,8 @@ if [ "$out" = 200 ]; then
     logins_taken
     near_take "$resp"   # the machines and PCs at its site, for the mesh app's direct connections. First: one that lost its
     #                     rights is out now, not after an order or an apply that takes minutes
+    standby_word "$resp"    # its apps with a warm standby: may they run here? Before an order that takes minutes
+    mkdir -p "${KIWI_RUN:-/run/kiwi-server}" && : > "${KIWI_RUN:-/run/kiwi-server}/heard"       # (since the boot: partstandby.PULL waits for it)
     orders "$resp"
     engine_ran=""
     zone_take "$resp"   # a master or a site's gateway: the network's names
@@ -882,6 +937,11 @@ def order_signature(key_text, name, oid, what, target, at):
     have it. 'order' first: a report's signature can never pass for one."""
     text = "order\n%s\n%s\n%s\n%s\n%s" % (name, oid, what, target, at)
     return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def standby_signature(key_text, name, part, what, at):
+    """What signs whether an app with a warm standby may run on a machine ("may") or runs elsewhere ("no"): 'standby' first."""
+    return hmac.new(key_text.encode(), ("standby\n%s\n%s\n%s\n%s" % (name, part, what, at)).encode(), hashlib.sha256).hexdigest()
 
 
 def opens_signature(key_text, name, at):

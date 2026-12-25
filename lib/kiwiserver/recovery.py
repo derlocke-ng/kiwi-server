@@ -1012,16 +1012,16 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     from . import partstandby
     ready = [(a, part, m) for a, part, m in partstandby.links(fleet)]      # (runs it, the part, keeps it ready)
     out.append({"id": "machine", "title": "Machine lost", "auto": "The other machines keep running",
-                "more": ("Warm standby, for a switchover: %s." % names(["%s of %s on %s" % x for x in [(p, a, m) for a, p, m in ready]])) if ready else "",
+                "more": ("Warm standby, to start there: %s." % names(["%s of %s on %s" % x for x in [(p, a, m) for a, p, m in ready]])) if ready else "",
                 "by_itself": "Nothing installs it again automatically; the other machines keep running. Once it is "
                              "installed anew and set up, a machine with backups on another machine or offsite "
                              "restores its data automatically, then backs up as before. Every other machine starts "
-                             "empty." + ("" if not ready else " Warm standby on a second machine: %s. That replica is for "
-                             "a switchover while its machine runs; a lost machine gets its data back from its backups "
-                             "once it is installed anew."
+                             "empty." + ("" if not ready else " Warm standby on a second machine: %s. You start the app "
+                             "there; what was written after its last replica, a minute old normally, is lost."
                              % names(["%s of %s on %s" % (part, a, m) for a, part, m in ready])),
                 "you": "Install it anew under the same name: make its install media, start the machine from them (its "
-                       "disk is erased), then Set up. An app needed before that comes from the machine's newest "
+                       "disk is erased), then Set up. An app needed before that: " + ("start it on its warm standby, else " if ready else "") +
+                       "move it from the machine's newest "
                        "backup onto another machine of its kind (what came after that backup is lost). A machine that only waits for unlock at start is not "
                        "lost: Unlock disk on its page." + (" Encrypted here: %s." % names(ring_hosts) if ring_hosts else ""),
                 "how": [_how("Unlock %s" % n, "kiwi-server unlock %s %s" % (f, n), "/hosts/%s" % n, "unlock:%s" % n,
@@ -1029,6 +1029,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 + [_how("Rebuild %s" % h.name, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
                         "New install media, data from its backups" if h.name in left else
                         "New install media, starts empty: %s" % ("its backups were on it" if h.name in backs_up else "no backups"), "The disk it is installed on is erased.") for h in others]
+                + [_how("Start %s on %s" % (part, m), "kiwi-server switchover %s %s %s --gone" % (f, part, a), "/hosts/%s" % a, None,
+                        "Its warm standby, with the last replica", "What came after that replica is lost.") for a, part, m in ready]
                 + [_how("Move %s's apps" % h.name, "kiwi-server move %s <app> %s <other machine> --gone" % (f, h.name),
                         "/hosts/%s?tab=services#move" % h.name, "move:%s" % h.name, "From its newest backup to another machine",
                         "What came after that backup is lost.") for h in backed if h.name in left]})

@@ -608,6 +608,10 @@ that machine, and refuses a plain move while it does not answer. Should the mach
 is applied: apply it (`kiwi-server apply ~/kiwi/fleet.yaml medlar`), or install it
 anew.
 
+An app with a [warm standby](#warm-standby-for-an-app) can go to a third machine this way too. The warm standby then lets go of its
+replica before the app starts there. If the warm standby is unreachable as well, the control node tells it as soon as it is back, before
+it says anything to the old machine. Without a control node, apply the warm standby before the old machine is back.
+
 ## Warm standby for an app
 
 A second machine can keep an app's data current and take the app over. This is
@@ -628,13 +632,15 @@ replica, waits where the app looks for it.
 
 ```bash
 kiwi-server standby ~/kiwi/fleet.yaml               # which part is kept ready where, and how old each copy is
-kiwi-server switch ~/kiwi/fleet.yaml vault          # the plan
-kiwi-server switch ~/kiwi/fleet.yaml vault --yes    # medlar takes the part over
+kiwi-server switchover ~/kiwi/fleet.yaml vault          # the plan
+kiwi-server switchover ~/kiwi/fleet.yaml vault --yes    # medlar takes the app over
+kiwi-server switchover ~/kiwi/fleet.yaml vault --gone   # quince does not answer: what starting it on medlar would lose
 ```
 
 A switchover needs quince to answer: the app stops there and medlar fetches once more, so
 nothing is lost. If that last fetch does not work, the app starts on quince again and
-nothing is switched over. Then, within seconds:
+nothing is switched over. A switchover that is cut off begins again from its stop: given again, or
+started by the control node as soon as quince reports. Then, within seconds:
 
 1. the containers kept ready start on medlar (`kiwi-stack ready start`), and medlar's reverse
    proxy answers for the app's web address (its certificate carries that name already);
@@ -648,10 +654,71 @@ switchover writes `keep_ready: { vault: quince }` on medlar), so the two stay a 
 app can go back the same way. A machine that answers for names and was not applied since the
 warm standby was set up learns the new address with its apply.
 
-No switchover is automatic. When quince is Unreachable, the replica on medlar is a minute
-behind, and quince, back, would hold a second version of the same data: so the app waits for
-quince. A permanently lost quince is installed anew under its name and restores its data
-from its backups ([Recovery](recovery.md), "A machine is lost or was replaced").
+No switchover is automatic. When quince is Unreachable, a person decides.
+
+### When its machine does not answer
+
+*Start on medlar*, on quince's page, in Problems on Overview and in Kiwi Server, or
+`kiwi-server switchover ~/kiwi/fleet.yaml vault --gone --yes`, starts the app on medlar with the
+replica that is there. It says first how old the replica is and what is lost: everything written
+on quince after the replica was made. The command also names quince's newest backup, to compare;
+quince's page has it in the row below. A replica counts from the moment its copying began. When quince
+went away while the app's files were copied, the replica still counts, and the row and the question say
+from when those files are: they are newer than the database.
+
+It is refused, with the reason and the way out, while
+
+- quince answers in any way: over SSH, by its machine agent in the last three minutes, to
+  medlar, to any other machine at its site, or to a master's VPN server in the last three
+  minutes. A machine whose VPN alone is broken still runs the app for the people beside it;
+- quince said that it reboots, and is not back yet;
+- medlar has no whole replica, or a replica older than quince's newest backup. Then
+  `kiwi-server move ... --gone` starts the app from that backup, and less is lost;
+- medlar's clock was set back since its last copy, so nobody can say how old the replica is;
+- quince would start the app again at its next boot: its containers run under Docker, it was
+  not applied since it has the warm standby, or that apply could not change the app's services
+  (the apply says so);
+- quince is the control node too, and the network has a spare control node: take over there first.
+
+**The app never starts on both.** After a reboot, an app with a warm standby waits on its own machine
+until its warm standby or the control node says that it still runs there. That takes less than
+a minute normally. Once the app was started on medlar, neither says so again: quince comes back
+without it, gets its new role with the next apply, and becomes the warm standby. What it had
+written after the replica is kept beside the app's folders as `<folder>.kept-<date>` for 14
+days; quince's page says where.
+
+- When neither can be asked (medlar and the control node are off too), the app waits, and
+  quince's page and the login on quince say so. *Start anyway…*, or on the machine
+  `sudo kiwi-standby start vault --anyway`, starts it. Do that only when it does not run on
+  medlar: two versions of its data cannot be brought together again.
+- **A machine that only lost its connection is a different case.** When nothing can reach quince,
+  nobody can tell whether it is off or cut off, for example when the Internet line of its site
+  is down. Then the app still runs there for the people beside it, until quince is reached
+  again. Medlar tells it to stop every minute, until nothing of the app runs there. What was
+  written there meanwhile is lost for the app on medlar, and kept beside its folders for 14 days.
+  Switch quince off first if you can. When nothing else at its site answers, the plan says so.
+- **Both machines know it themselves**, on their own disks: medlar that it has the app, quince that
+  the app went to medlar. An older copy of the network, on another computer for example, still has the
+  app on quince. Its apply is refused on both machines before it changes anything: *vault runs on
+  medlar since ..., and this copy of the network does not know it*. The same holds after an ordinary
+  switchover. If the newer copy is lost, `kiwi-server switchover ~/kiwi/fleet.yaml vault --gone --yes`
+  brings the older one up to date.
+- A start that a restart of the control node cuts off is tried again automatically, three times.
+  After that its row on the page offers it again.
+- An ordinary switchover that was cut off waits for quince, which has to stop the app first: a
+  machine that does not answer is not one that has stopped. While it is unreachable, *Start on
+  medlar* starts the app there all the same, with the questions above.
+- When medlar goes away in the middle of it, nothing is started. Medlar may hold the app as its own
+  by then, so quince does not start it either until medlar has its next apply. The control node
+  does that when medlar answers again; without one, apply medlar. The same start can be given
+  again as soon as medlar answers.
+- An app changes machines once at a time: the same command given twice at once is refused the
+  second time.
+- A medlar without the backup app can start the app too, but nothing backs it up there and
+  quince does not become its warm standby: the plan says so. What was written on quince after the
+  replica then stays in the app's folders on quince.
+- A permanently lost quince is installed anew under its name ([Recovery](recovery.md), "A
+  machine is lost or was replaced"). Its other apps restore their data from its backups.
 
 What to know:
 
@@ -663,11 +730,13 @@ What to know:
   within about a minute. When that does not happen, the copy ends once nothing has moved for two minutes.
   And no pause is longer than two minutes plus one minute for every 120 MB of the folder. The app
   goes on, the replica stays the one from before, and the next copy tries again. A warm standby that
-  is only slow is waited for.
+  is only slow is waited for, unless its rsync does not get to run at all for two minutes: then it
+  gives that copy up itself.
 - Folders and named volumes are followed.
 - Both machines must be of one kind (two nodes) with the same stack folder.
-- The warm standby's SSH key can do one thing on the machine that runs the app: read the
-  folders kept ready (see [security](security-reference.md#a-warm-standbys-key)).
+- The warm standby's SSH key can do two things on the machine that runs the app: read the
+  folders kept ready, and say whether the app may run there (see
+  [security](security-reference.md#a-warm-standbys-key)).
 - A warm standby is not a backup: what is deleted on the first machine is deleted on the
   second a minute later.
 - When a machine starts to keep an app ready over a folder that holds data already (it ran

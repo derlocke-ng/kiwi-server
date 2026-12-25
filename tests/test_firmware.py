@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -499,6 +500,26 @@ class TestOnTheMachine(unittest.TestCase):
         self.assertEqual(coreos_t.staged_reboot_sh(HOST), targets.window_restart_sh(HOST))
         self.assertEqual(targets.RINGS_ANSWER, unlock.RINGS_ANSWER_PATH)
         self.assertNotIn("check-inhibitors", targets.window_restart_sh(HOST))
+
+    def test_every_write_of_the_held_file_is_made_whole_through_new(self):
+        """A reader of the held file (facts.PROBE) never sees it empty or half written: each write goes to HELD_FILE.new,
+        then mv -f, in every form of the script (one of two masters, Self-unlock for updates)."""
+        held = targets.HELD_FILE
+
+        def master(name, cfg):
+            return types.SimpleNamespace(name=name, role="master", cfg=cfg, updates=lambda: dict(WINDOW))
+        for cfg in ({}, {"unlock": {"self": "updates"}}):
+            gate, other = master("gate", cfg), master("gate-b", {})
+            gate.fleet = other.fleet = types.SimpleNamespace(masters=lambda g=gate, o=other: [g, o])
+            for host, two in ((types.SimpleNamespace(cfg=cfg, updates=lambda: dict(WINDOW)), False), (gate, True)):
+                text = targets.window_restart_sh(host)
+                self.assertEqual("master-turn.sh restart" in text, two, cfg)
+                writes = [(line, to) for line in text.splitlines() for to in re.findall(r">>?\s*(\S+)", line) if to.startswith(held)]
+                # its warm standby's, fwupd's and a backup job's line (and the masters' turn's)
+                self.assertEqual(len(writes), 4 if two else 3, (cfg, two))
+                for line, to in writes:
+                    self.assertEqual(to, held + ".new", line)
+                    self.assertIn("> %s.new && mv -f %s.new %s" % (held, held, held), line)
 
 
 class TestTheJob(unittest.TestCase):

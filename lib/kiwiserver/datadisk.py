@@ -109,6 +109,15 @@ def what_is_on(drive):
     return (head + ": " if head else "") + "; ".join(said)
 
 
+def keep_line(row):
+    """The mounts line that makes a filesystem a data disk as it is ("LABEL=photos /mnt/photos"), from its row of lsblk; ""
+    for one that is mounted, that is the system's own (boot, root) or that Kiwi mounts no filesystem of."""
+    if row.get("FSTYPE") not in ("xfs", "ext4", "btrfs") or row.get("MOUNTPOINT") or row.get("LABEL") in ("boot", "root"):
+        return ""
+    dev = ("LABEL=" + row["LABEL"]) if re.fullmatch(r"[A-Za-z0-9._:-]+", row.get("LABEL") or "") else "UUID=" + row["UUID"]
+    return "%s /mnt/%s" % (dev, (row.get("LABEL") or "data").lower() if dev.startswith("LABEL=") else "data")
+
+
 def place(mounts):
     """Where the next data disk goes: /mnt/data, then /mnt/data2, /mnt/data3 …"""
     taken = {config.same_place(m[1]) for m in mounts}

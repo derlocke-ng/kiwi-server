@@ -476,6 +476,8 @@ def home(net):
         tiles.append({"value": str(net["device_count"]), "label": "devices on your VPN", "go": "/devices", "tip": "Devices"})
     tiles += [t for t in [store_tile(net.get("store"), locked)] if t]
     parts = [group("", [failed("Machines not checked", net["error"])], where="page")] if net.get("error") else []
+    if net.get("unsaved"):              # (Control.unsaved)
+        parts.append(group("", [failed(net["unsaved"]["title"], net["unsaved"]["text"])]))
     if (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
     parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]

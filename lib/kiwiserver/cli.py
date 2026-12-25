@@ -8019,6 +8019,7 @@ def status_from_control(fleet, args):
         return None             # a machine it does not know yet, or an old word on one: asked from here
     # with the emergencies nobody has yet (Control.emergencies): the app shows them with "I have it"
     return {"hosts": rows, "from": "control", "time": when, "emergencies": seen.get("emergencies") or [],
+            "unsaved": seen.get("unsaved"),             # (what waits to be saved there: Control.unsaved)
             "silent": seen.get("silent") or []}         # (the services that do not answer: Overview's Services down)
 
 
@@ -14065,14 +14066,16 @@ def build_parser():
 
 def save_store(args):
     """What this command changed in an open store, encrypted before it exits:
-    a disk key that exists only in memory is gone with the next power cut."""
+    a disk key that exists only in memory is gone with the next power cut. False: it could not be saved."""
     fleet = getattr(args, "fleet", None)
     if not fleet:
-        return
+        return True
     try:
         store.Store.for_fleet(fleet).sync()
     except (KiwiError, OSError) as e:
         print("warning: changes in secrets/ were not saved to %s: %s" % (store.FILE, e), file=sys.stderr)
+        return False
+    return True
 
 
 # commands the machines and the control node run themselves: not in the help, never suggested
@@ -14119,19 +14122,20 @@ def main(argv=None):
     util.QUIET = bool(getattr(args, "quiet", False))
     if getattr(args, "fleet", None):
         util.network_zone(os.path.abspath(args.fleet))
+    rc, saved = 0, True
     try:
         args.fn(args)
         sys.stdout.flush()      # a closed pipe must surface here, not in the interpreter's exit flush
     except KiwiError as e:
         util.error(e)           # `error: …`, and its name for a caller that asked (KIWI_NAMES=1)
-        return 1
+        rc = 1
     except KeyboardInterrupt:
-        return 130
+        rc = 130
     except BrokenPipeError:
         # `kiwi-server roles -v | head`: the reader went away, which is fine
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return 0
     finally:
         util.QUIET = False      # (a command whose stdout is a value or a script sets it, for itself)
-        save_store(args)
-    return 0
+        saved = save_store(args)
+    # what is not saved is not done. (Run by the control page: what the command did stands, and the page saves and judges: control.Gate)
+    return rc or (1 if saved is False and not os.environ.get(util.PARENT_SAVES) else 0)

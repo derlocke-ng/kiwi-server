@@ -7625,6 +7625,7 @@ class Window(Adw.ApplicationWindow):
         self.watching, self.watcher, self.watch_due, self.last_poll = None, None, False, 0     # control watch
         self.following = False    # a fetch after the control node said something changed (follow_there)
         self.writers = []         # the app's own commands that write the network's file right now (writing())
+        self.unsaved = None       # what waits to be saved on the control node (Control.unsaved)
         self.reset = None         # a credential reset as this controller sees it (credreset.py)
         self.emergencies = []     # the control node's emergencies: [{key, text, since, by}]
         self.silent = []          # the control node's services that do not answer: [{host, site, label, since}]
@@ -8454,7 +8455,7 @@ class Window(Adw.ApplicationWindow):
             self.status, self.fleet_info, self.live, self.last_seen, self.store = {}, {}, {}, {}, {}
             self.saved_at, self.settings_wrong = {}, {}
             self.computer_reports, self.computer_why, self.open_computer = None, "", None
-            self.checked = self.reset = self._last_live = None
+            self.checked = self.reset = self.unsaved = self._last_live = None
             self._control_said = 0
         else:                   # (a machine removed and added again under its name is a new one, not the one seen
             # before. A master's standby is no machine of the file and stays: the listing names it)
@@ -11277,7 +11278,7 @@ class Window(Adw.ApplicationWindow):
                 "asking": self.fleet_info.get("asking") or [], "restored": self.fleet_info.get("restored") if self.doc.path else None,
                 "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
-                "reset": self.reset if self.doc.path else None,
+                "reset": self.reset if self.doc.path else None, "unsaved": self.unsaved if self.doc.path else None,
                 "controllers": ctl, "sshca": ca, "titles": self.part_titles(),
                 **({"admins": self._admins[1]} if getattr(self, "_admins", None) and self._admins[0] == self.doc.path
                    and self._admins[1] else {}),
@@ -13360,6 +13361,7 @@ class Window(Adw.ApplicationWindow):
             if live.get("from") == "control" or now - self._control_said > self.CONTROL_SAID:
                 self.emergencies = live.get("emergencies") or []       # from the control node's look (Control.emergencies)
                 self.silent = live.get("silent") or []                 # its services that do not answer (Overview: Services down)
+                self.unsaved = live.get("unsaved")                     # changes that are not on its disk yet
             if live.get("from") == "control":
                 self._control_said = now
             if self.checked:        # not at the first look: then everything would be new

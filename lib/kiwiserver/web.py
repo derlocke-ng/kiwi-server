@@ -32,7 +32,7 @@ from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml
-from . import VERSION, charge as chargemod, credreset, firmware as firmwaremod, form as formmod, health as healthmod, machtable, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
+from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
@@ -312,7 +312,7 @@ a{color:var(--accent)}.muted{color:var(--muted)}.small{font-size:.88em}
 .state{font-weight:600}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad,.down,.failed{color:var(--bad)}
 button,.btn{font:inherit;font-weight:700;padding:6px 14px;border-radius:6px;border:0;background:var(--btn);
 color:var(--fg);cursor:pointer;text-decoration:none;display:inline-block;line-height:1.45}button:hover,.btn:hover{background:var(--btnh)}
-button.primary,.btn.primary{background:var(--accentbg);color:var(--onaccent)}button.primary:hover,.btn.primary:hover{background:color-mix(in srgb,var(--accentbg) 88%,#000)}
+button.primary,.btn.primary{background:var(--accentbg);color:var(--onaccent)}button.danger,form:has(input[name=how][value=erase]:checked) button.primary{background:var(--badfill);color:#fff}button.danger:hover,form:has(input[name=how][value=erase]:checked) button.primary:hover{background:color-mix(in srgb,var(--badfill) 88%,#000)}button.primary:hover,.btn.primary:hover{background:color-mix(in srgb,var(--accentbg) 88%,#000)}
 button:disabled{opacity:.45;cursor:not-allowed}
 form.inline{display:inline}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
@@ -369,6 +369,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid color-mix(in srgb,var(
 button:focus-visible,a:focus-visible{outline:2px solid color-mix(in srgb,var(--accentbg) 60%,transparent);outline-offset:1px}
 input[type=checkbox],input[type=radio]{width:auto;margin:0;accent-color:var(--accentbg)}.check{display:flex;gap:8px;align-items:baseline;font-weight:400;margin:8px 0}
 details.card>summary{font-weight:600}
+label.check:has(>input[type=radio]:not(:checked))+p.way,form:has(input[value=keep]:checked) .erasing{display:none}
 label{display:block;margin:10px 0 4px;font-weight:600}label:has(>input[type=checkbox]),label:has(>input[type=radio]){font-weight:400}details{margin:8px 0}summary{cursor:pointer;color:var(--accent)}
 .qr{background:#fff;padding:10px;border-radius:10px;display:inline-block}.qr svg{display:block;width:260px;height:260px}
 dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:8px 0}dt{color:var(--muted)}dd{margin:0}
@@ -622,9 +623,10 @@ proves that this is your machine.</p><input id="h-code" autocomplete="off">
 <select class="hoster-list" style="display:none" aria-label="{{ q.label }}"></select>
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endmacro %}
 <p class="muted">First-run setup: nothing is set up on this machine yet. The suggestions are fine for most networks.</p>
-<details class="card"{% if back_error %} open{% endif %}><summary>Restore network…</summary>
-<p>For a network whose control node is gone. Its other machines keep the network backup.</p>
-{% if back_error and not back_file %}<p class="banner bad">{{ back_error }}</p>{% endif %}
+<details class="card"{% if back_error or back_offsite %} open{% endif %}><summary>Restore network…</summary>
+<p>{% if back_offsite %}For a network whose every machine is gone. Its offsite host keeps the network backup.{% else %}For a network whose
+control node is gone. Its other machines keep the network backup.{% endif %}</p>
+{% if back_error and not back_file and not back_offsite %}<p class="banner bad">{{ back_error }}</p>{% endif %}
 <form method="post" action="/setup/fetch" autocomplete="off">
 <label for="f-at">Address of one of its machines</label><p class="muted" style="margin:0 0 4px">The rented server's, for example: 203.0.113.40.
 Where its SSH has another port: 203.0.113.40:2222.</p>
@@ -637,13 +639,13 @@ Where its SSH has another port: 203.0.113.40:2222.</p>
 <input id="f-code" name="code" value="{{ back_code }}" required>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form>
-<details{% if back_error and back_file %} open{% endif %}><summary>From a file…</summary>
+<details{% if back_error and back_file and not back_offsite %} open{% endif %}><summary>From a file…</summary>
 <p>Without that password, or when none of its machines can be reached. You need two things: a <strong>network backup</strong>
 (a file named <code>fleet-….tar</code>, from <em>Backup to file</em> on the Backups page, or kept on one of your machines) and
 its <strong>recovery key</strong>, the one you wrote down when the network was made.</p>
 <p class="muted">An older <code>fleet-….tar.enc</code> opens with its <strong>backup passphrase</strong> instead.
 This machine then makes a new recovery key.</p>
-{% if back_error and back_file %}<p class="banner bad">{{ back_error }}</p>{% endif %}
+{% if back_error and back_file and not back_offsite %}<p class="banner bad">{{ back_error }}</p>{% endif %}
 <form method="post" action="/setup/restore" enctype="multipart/form-data" autocomplete="off">
 <label for="b-copy">Network backup</label><input id="b-copy" type="file" name="copy" required>
 <label for="b-key" id="b-key-l">Recovery key</label><p class="muted" id="b-key-h" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
@@ -670,6 +672,30 @@ The network password from before stops working.</p>
 <label for="b-pw2">The password again</label><input id="b-pw2" type="password" name="again" autocomplete="new-password" required>
 <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400"><input type="checkbox" name="unsigned" value="1" style="width:auto;margin-top:3px">
 <span>Open it without a signature{{ info("Only for a network backup made before 2.170.0: nobody can tell whether it was changed.") }}</span></label>
+<p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
+<div class="actions"><button class="primary">Restore network</button></div></form></details>
+<details{% if back_offsite %} open{% endif %}><summary>From offsite copy…</summary>
+<p>When every machine is gone. A backup server's offsite copy holds the newest network backups.</p>
+<p>You need its <strong>login</strong> and the <strong>recovery key</strong>. One alone opens nothing.</p>
+{% if back_offsite and back_offsite.error %}<p class="banner bad">{{ back_offsite.error }}</p>{% endif %}
+<form method="post" action="/setup/offsite" autocomplete="off">
+<label for="o-url">Offsite URL</label><p class="muted" style="margin:0 0 4px">As in the backup server's settings: https://… or sftp://….</p>
+<input id="o-url" name="url" value="{{ back_offsite.url if back_offsite else '' }}" autocapitalize="off" spellcheck="false" required>
+<label for="o-user">Offsite user name</label>
+<input id="o-user" name="user" value="{{ back_offsite.user if back_offsite else '' }}" autocapitalize="off" spellcheck="false" required>
+{% if back_offsite and back_offsite.fingerprints %}<div class="banner"><p>The SFTP server's host key:
+{% for fp in back_offsite.fingerprints %}<code>{{ fp }}</code>{{ ", " if not loop.last }}{% endfor %}.
+Is it the one its provider shows? Then send again: the password goes to that server only.</p></div>
+<input type="hidden" name="fingerprint" value="{{ back_offsite.fingerprints[0].split()[0] }}">{% endif %}
+<label for="o-pw">Offsite password</label>
+<input id="o-pw" type="password" name="offsite_password" autocomplete="off" required>
+<label for="o-key">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
+<input id="o-key" name="recovery" autocomplete="off" required>
+<label for="o-code">Setup code</label>{{ info("Shown where the control page was started: its terminal, or the log of kn-control.") }}
+<input id="o-code" name="code" value="{{ back_code }}" required>
+<label for="o-npw">New network password</label><p class="muted" style="margin:0 0 4px">12 characters at least.</p>
+<input id="o-npw" type="password" name="password" autocomplete="new-password" required>
+<label for="o-npw2">The password again</label><input id="o-npw2" type="password" name="again" autocomplete="new-password" required>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form></details></details>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -1085,6 +1111,7 @@ no admins on it. The next Apply profile brings it.</p></form>
 {% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
 {% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
 {% if m.window %}<dt>Maintenance window{% if m.window_why %}{{ info(m.window_why) }}{% endif %}</dt><dd>{{ m.window }}</dd>{% endif %}
+{% if m.window and m.window_overlap %}<dt><span class="dot warn"></span>{{ m.window_overlap.title }}</dt><dd>{{ m.window_overlap.line }}{% if m.window_overlap.info %}{{ info(m.window_overlap.info) }}{% endif %}</dd>{% endif %}
 {% if m.places and not m.vpn_client_note %}<dt>VPN address{{ info("The same on every master in use. When one master is unreachable, the machine is reached through the other.") }}</dt>
 <dd>{% for a, on in places_by(m.places) %}{{ a or "none yet" }} <span class="muted">on {{ on|join(", ") }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
 {% elif m.vpn_ip %}<dt>VPN address{% if m.vpn_client_note %}{{ info(m.vpn_client_note) }}{% endif %}</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
@@ -1217,8 +1244,11 @@ nothing is done.{% else %}In every case you are told, and nothing is done.{% end
 {% if m.phase not in fresh and (targets or standby) %}<h2 id="move">Move app · Warm standby</h2>
 <p class="muted small">An app moves to another machine with its data, its secrets and its name. An app in warm standby has its
 data copied to a second machine every minute (its replica): a switchover moves it there while this machine runs, with nothing lost.
-Nothing switches over by itself; a machine that is lost gets its data back from its backups once it is rebuilt.</p>
-{% for l in standby %}<div class="card row"><div><b>{{ ptitle(l.part) }}</b> has a warm standby on <a href="/hosts/{{ l.ready_on }}">{{ l.ready_on }}</a>:
+While this machine does not answer you start it there with the last replica. Nothing switches over automatically.</p>
+{% for x in starts %}<div class="card row"><div><b>{{ ptitle(x.part) }}</b> {{ x.line }}</div>{% if x.can %}
+<form class="inline" method="post" action="/hosts/{{ m.name }}/switch" onsubmit="return confirm(this.dataset.ask)" data-ask="{{ x.ask }}">{{ tok }}
+<input type="hidden" name="part" value="{{ x.part }}"><input type="hidden" name="gone" value="1"><button class="primary">Start on {{ x.to }}</button></form>{% endif %}</div>{% endfor %}
+{% for l in standby if not starts %}<div class="card row"><div><b>{{ ptitle(l.part) }}</b> has a warm standby on <a href="/hosts/{{ l.ready_on }}">{{ l.ready_on }}</a>:
 {% if l.age is none %}no replica there yet{% elif l.age < 90 %}its replica is current{% else %}its replica is {{ age(l.age) }} old{% endif %}.</div>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/switch"
 onsubmit="return confirm('Switch over {{ l.part }} to {{ l.ready_on }} now? It stops on {{ m.name }}, {{ l.ready_on }} fetches the last of its data and starts it.')">{{ tok }}
@@ -1367,17 +1397,33 @@ poll();
 </script>{% endblock %}""",
 
     "disks.html": """{% extends "base.html" %}{% set bar = {"title": "Disks of " + name, "back": "/hosts/" + name + "/settings", "to": "Settings of " + name} %}{% block main %}
-<p class="muted">As {{ name }} sees them. A filesystem that is not mounted can become a data
-disk: it is mounted before the containers start and never erased.</p>
+<p class="muted">As {{ name }} sees them.{{ info(free_info) }}</p>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 {% if added %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply">
 <input type="hidden" name="host" value="{{ name }}"><button class="primary">Apply {{ name }}</button></form>{% endif %}
+{% if drives %}<div class="scroll"><table class="tbl" id="drives"><thead><tr><th>Disk</th><th>Its name</th><th>On it</th><th></th></tr></thead><tbody>
+{% for d in drives %}<tr><td>{{ d.title }}</td><td><code class="sm">{{ d.type_name or d.path }}</code></td><td>{{ d.what if d.is in ("empty", "has-data", "unreadable") else {"system": "the system", "data": "a data disk"}.get(d.is, d.is) }}</td>
+<td class="acts">{% if d.ways %}<a class="btn" href="/hosts/{{ name }}/disks/use?disk={{ d.type_name|urlencode }}">Use for data…</a>{% elif d.is in ("empty", "has-data", "unreadable") %}<span class="muted small">{{ d.why }}</span>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
 {% if disks %}<div class="scroll"><table class="tbl"><thead><tr><th>Disk</th><th>Size</th><th>Type</th><th>Filesystem</th><th>Label</th><th>Mounted at</th><th></th></tr></thead><tbody>
 {% for r in disks %}<tr><td><code class="sm">{{ r.NAME }}</code></td><td>{{ r.SIZE }}</td><td>{{ r.TYPE }}</td><td>{{ r.FSTYPE or "-" }}</td>
 <td>{{ r.LABEL or "-" }}</td><td>{{ r.MOUNTPOINT or "-" }}</td>
 <td class="acts">{% if r.mounts and r.mounts.split()[0] not in set_up %}<form class="inline" method="post" action="/hosts/{{ name }}/disks">{{ tok }}
 <input type="hidden" name="line" value="{{ r.mounts }}"><button>Add data disk</button></form>{% elif r.mounts %}<span class="muted small">a data disk</span>{% endif %}</td></tr>
-{% endfor %}</tbody></table></div>{% elif not error %}<p class="muted">It said nothing about its disks.</p>{% endif %}
+{% endfor %}</tbody></table></div>{% elif not error and not drives %}<p class="muted">It said nothing about its disks.</p>{% endif %}
+{% endblock %}""",
+
+    "disk-use.html": """{% extends "base.html" %}{% set bar = {"title": "Use for data", "back": "/hosts/" + name + "/disks", "to": "Disks of " + name} %}{% block main %}
+<h2>{{ d.title }}</h2>
+<p><code class="sm">{{ d.id }}</code></p>
+<p>On it: {{ d.what }}.</p>
+<form method="post" action="/hosts/{{ name }}/disks/use">{{ tok }}<input type="hidden" name="disk" value="{{ d.type_name }}">
+<input type="hidden" name="mark" value="{{ d.mark }}">
+{% for w in d.ways %}{% if d.ways|length > 1 %}<label class="check"><input type="radio" name="how" value="{{ w }}"{% if loop.first %} checked{% endif %}><span>{{ {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}[w] }}</span></label>
+{% else %}<input type="hidden" name="how" value="{{ w }}">{% endif %}<p class="muted small way">{{ said[w].text }}{% if said[w].info %}{{ info(said[w].info) }}{% endif %}</p>
+{% endfor %}{% if "erase" in d.ways %}<div class="erasing"><label>Its name, to erase it<input name="typed" autocomplete="off" spellcheck="false" placeholder="{{ d.type_name }}"></label>
+<p class="muted small">Erasing cannot be undone.</p></div>{% endif %}
+<button class="{{ "danger" if d.ways == ["erase"] else "primary" }}">Use for data</button> <a class="btn" href="/hosts/{{ name }}/disks">Cancel</a></form>
 {% endblock %}""",
 
     "move.html": """{% extends "base.html" %}{% set bar = {"title": "Move " ~ ptitle(plan.part), "back": "/hosts/" ~ src ~ ("?tab=backups#move" if adw_look() else "?tab=services#move"), "to": src} %}{% block main %}
@@ -3007,6 +3053,17 @@ def make_app(control: Control):
             return JSONResponse({"error": credreset.FROZEN, "reset": True}, status_code=423, headers={"Cache-Control": "no-store"})
         return went(request, "/", error=credreset.FROZEN)
 
+    @app.exception_handler(util.Unsaved)
+    async def not_done(request: Request, exc):
+        """A change that Control's lock refused before it began, or that was not saved at its end, where the route did not answer
+        it: never a page or an answer that says it is done. Any other error stays the server's own (what it says is for nobody
+        who has not logged in)."""
+        if wants_json(request) or request.url.path.startswith("/api/") or "authorization" in request.headers:
+            return JSONResponse({"error": str(exc)}, status_code=409, headers={"Cache-Control": "no-store"})
+        if request.method in ("GET", "HEAD"):
+            return PlainTextResponse("kiwi-server: %s\n" % exc, status_code=503)
+        return went(request, "/", error=str(exc))
+
     from . import bodylimit, machineagent
     # what a request may carry, where it is not bodylimit.DEFAULT (1 MiB)
     BODY_LIMITS = [("/setup/restore", None), ("/api/setup/restore", None),                    # counts for itself (upload)
@@ -3123,8 +3180,11 @@ def make_app(control: Control):
     @app.middleware("http")
     async def keep_session(request: Request, call_next):
         """A page used: the login lasts another SESSION_IDLE_MINUTES. The page's own reloads
-        (?auto=1) and polls do not count, or a tab left open would never end its login."""
+        (?auto=1) and polls do not count, or a tab left open would never end its login. And at which of the page's names a
+        controller asks is noted: a former one is served as long as somebody uses it (names.py)."""
         response = await call_next(request)
+        if getattr(request.state, "controller", None):
+            await run_in_threadpool(control.client_at, request.state.controller, request.headers.get("host"), who="controller_at")
         tok = request.cookies.get(COOKIE)
         if tok and "auto" not in request.query_params and not request.url.path.startswith(PASSIVE) \
                 and COOKIE not in (response.headers.get("set-cookie") or ""):
@@ -3466,7 +3526,7 @@ def make_app(control: Control):
                         "over_vpn": bool(h.get("over_vpn")) and h.get("role") != "master", "control_url": h.get("control_url") or "",
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
                         "waiting": h["name"] in waits,
-                        "keep_ready": h.get("keep_ready") or {}, "applied": h.get("applied") or 0,
+                        "keep_ready": h.get("keep_ready") or {}, "standby": h.get("standby"), "applied": h.get("applied") or 0,
                         "offsite": h.get("offsite"),    # a backup server's copy at another place: {place, time}
                         "unbacked": h.get("unbacked") or [],     # what it keeps while nobody turned its backups on
                         "ai": h.get("ai"),      # its local AI: engine, ai.model, whether it has Studio's key (backlog 41)
@@ -3480,7 +3540,8 @@ def make_app(control: Control):
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [], "details": (s or {}).get("details") or [],
                         "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or "",
                         # its maintenance window as it keeps it, and why when not as set (after its Tang servers' machines')
-                        "window": windowsmod.words(h.get("updates")), "window_why": h.get("updates_why") or ""})
+                        "window": windowsmod.words(h.get("updates")), "window_why": h.get("updates_why") or "",
+                        "window_overlap": h.get("updates_overlap") if isinstance(h.get("updates_overlap"), dict) else None})
             out[-1]["new"] = uimod.not_installed(out[-1]["phase"], s, out[-1]["seen"], out[-1]["applied"])
             # the firmware updates fwupd offers there, with what restarts it (firmware.py): its button and question
             out[-1]["firmware"] = firmwaremod.offer(out[-1]["facts"], h["name"], h.get("target") or "", h.get("updates"),
@@ -3835,10 +3896,10 @@ def make_app(control: Control):
         from . import setup as setupmod
         return [{"address": found["this"], "name": setupmod.free_name("node")}] if found.get("this") else []
 
-    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code="", back_machine=None):
+    def setup_page(values=None, errors=None, error=None, host="", back_error=None, back_code="", back_machine=None, back_offsite=None):
         """The questionnaire of `kiwi-server init`, as the terminal and the app ask it; above it,
         the way back for a network that exists (back_error: what went wrong with that; back_machine: the address it was
-        to come from, None for a file)."""
+        to come from, None for a file; back_offsite: {url, user, error, fingerprints} of the way from an offsite copy)."""
         from . import setup as setupmod
         found, steps, first = first_run_questions(host)
         values = dict(values or {})
@@ -3854,7 +3915,8 @@ def make_app(control: Control):
         opened = [st["id"] for st in steps if any(q.get("advanced") and q["id"] in errors for q in st["questions"])]
         return page("setup.html", steps=steps, values=values, errors=errors, error=error, machines=machines,
                     blank=blank, free=free, open=opened, guess=not values and found["timezone"] in ("UTC", "Etc/UTC"),
-                    back_error=back_error, back_code=back_code, back_machine=back_machine or "", back_file=back_machine is None)
+                    back_error=back_error, back_code=back_code, back_machine=back_machine or "", back_file=back_machine is None,
+                    back_offsite=back_offsite)
 
     def setup_answers(form):
         """The posted form as the answers `setup.make` takes; a question that does not apply is left out."""
@@ -4330,6 +4392,36 @@ def make_app(control: Control):
             return login_page()
         return network_is_back(request, RedirectResponse("/", status_code=303), token)
 
+    @app.post("/setup/offsite")
+    async def setup_offsite(request: Request):
+        """A network back from the newest network backup at a backup server's offsite host, with its login and the recovery key
+        (Control.restore_offsite). An SFTP server's host key is shown first, and the password goes there once it is confirmed."""
+        if not control.fresh():
+            return login_page()
+        form = await request.form()
+        url, user, code, fp = (str(form.get(k, "")).strip() for k in ("url", "user", "code", "fingerprint"))
+        pw = str(form.get("password", ""))
+
+        async def back(why, fingerprints=()):
+            said = why[:1].upper() + why[1:] + ("" if not why or why.endswith((".", "?")) else ".")
+            return await run_in_threadpool(setup_page, None, None, None, request.headers.get("host", ""), said or None, code, None,
+                                           {"url": url, "user": user, "error": said, "fingerprints": list(fingerprints)})
+        if pw != str(form.get("again", "")):
+            return await back("The two passwords differ")
+        try:
+            from . import offsite as offsitemod
+            if offsitemod.where(url)[0] == "sftp" and not fp:
+                keys = await run_in_threadpool(control.offsite_host_keys, code, url, address(request))
+                return await back("", keys)
+            _recovery, token = await run_in_threadpool(control.restore_offsite, code, pw, url, user, str(form.get("offsite_password", "")),
+                                                       str(form.get("recovery", "")), address(request), fp)
+        except KiwiError as e:
+            await asyncio.sleep(1)
+            return await back(str(e))
+        if not token:
+            return login_page()
+        return network_is_back(request, RedirectResponse("/", status_code=303), token)
+
     def network_is_back(request, r, token):
         """The answer once the network is back: logged in, and a first look at the machines."""
         control.look()
@@ -4479,7 +4571,7 @@ def make_app(control: Control):
         if control.fresh():
             return RedirectResponse("/setup", status_code=303)
         return page("login.html", locked=control.locked(), auto=control.auto_state(), damaged=control.damaged(),
-                    account_login=bool(control.admin_client() and control.admin_back()), emergency=control.password_emergency())
+                    account_login=bool(control.admin_client() and control.admin_back() and control.back_here()), emergency=control.password_emergency())
 
     @app.post("/login")
     def login(request: Request, password: str = Form("")):
@@ -4489,7 +4581,7 @@ def make_app(control: Control):
         if not token:
             time.sleep(1)
             return page("login.html", locked=control.locked(), auto=control.auto_state(), emergency=control.password_emergency(),
-                        account_login=bool(control.admin_client() and control.admin_back()),
+                        account_login=bool(control.admin_client() and control.admin_back() and control.back_here()),
                         error=control.login_why or "Wrong password. After five tries, wait ten minutes.")
         if was_locked:                          # just unlocked: look at the machines right away
             control.look()
@@ -5679,6 +5771,7 @@ def make_app(control: Control):
         tab = tab if tab in ("overview", "services", "history", "backups") else "overview"
         mine, jobs = history_sources(name)
         standby = standby_on(m) if tab == "services" else []
+        starts = shown_starts(name) if tab == "services" and classic(request) else []
         own = control.own_history(name) if tab == "history" else None     # what the machine itself remembers
         show = request.query_params.get("show", "all")
         show = show if show in dict(timeline.FILTERS) else "all"
@@ -5726,7 +5819,7 @@ def make_app(control: Control):
                                                                           if tab == "history" else "/hosts/" + name))
                               if tab in ("overview", "services", "backups", "history") else "")
         return page("host.html", request, "/machines", live=True, m=m, **shared, tiles=tiles([m]), logins=logins_of(_info, name), tab=tab,
-                    chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, own=own,
+                    chips=machine_chips(m, mine), history=mine[:60], jobs=jobs, standby=standby, starts=starts, own=own,
                     days=days, show=show, show_filters=timeline.FILTERS, badge=timeline.badge, clock=timeline.clock,
                     targets=same_kind(m, ms) if tab == "services" else [], fresh=machtable.FRESH,
                     pending=name in to_apply(ms, _info) or (bool(m.get("phase")) and m["phase"] not in ("applied",) + machtable.FRESH
@@ -5742,6 +5835,14 @@ def make_app(control: Control):
     def standby_on(m):
         """The parts of this machine another one keeps ready, with how old each copy is: [{part, on, ready_on, age}]."""
         return [l for l in control.standby() if l.get("on") == m["name"]] if m.get("keep_ready") else []
+
+    def shown_starts(name):
+        """The apps of a machine that does not answer which a person may start on their warm standby, or why not
+        (partstandby.offers), with the question first: [{part, to, copied, heard, backup, can, why, line, ask}]."""
+        m = next((x for x in page_net()[0]["machines"] if x["name"] == name), None) or {}
+        return [dict({k: x[k] for k in ("part", "to", "copied", "heard", "backup", "can", "why")},
+                     line=uimod.replica_line(x) if x["can"] else x["why"],
+                     ask=uimod.start_there(x)["ask"][1] if x["can"] else "") for x in m.get("starts") or []]
 
     def plan_of(name, part, to, gone):
         """What moving a part of this machine to another would do (the Move page): what stands in its way
@@ -5858,7 +5959,7 @@ def make_app(control: Control):
             return login_page()
         try:
             jid = control.start("remove-erase", [name], user=u, at=str(form.get("typed") or ""),
-                                module=",".join(sorted(k[len("lose:"):] for k in form if k.startswith("lose:"))))
+                                module=",".join(sorted(k[len("lose:"):] for k in form if k.startswith("lose:")) + ["seen-" + str(form.get("seen") or "")]))
         except KiwiError as e:
             return went(request, "/hosts/%s/remove" % name, error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -5888,12 +5989,13 @@ def make_app(control: Control):
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
     @app.post("/hosts/{name}/switch")
-    def switch_do(request: Request, name: str, part: str = Form(""), csrf: str = Form("")):
+    def switch_do(request: Request, name: str, part: str = Form(""), gone: str = Form(""), csrf: str = Form("")):
+        """An app over to its warm standby; `gone`: its machine does not answer, a person starts it there with the copy it has."""
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            jid = control.start("switch", [name], user=u, module=part)
+            jid = control.start("switch-gone" if gone else "switch", [name], user=u, module=part)
         except KiwiError as e:
             return went(request, "/hosts/%s?tab=services" % name, error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -5964,7 +6066,9 @@ def make_app(control: Control):
         """Move a part and Keep it ready, for the Android app's Services tab: what the page shows, from the
         same functions. Without `part`: {parts, targets, standby}: the machine's parts, the machines a part can
         go to (set up, of its kind), and its parts another machine keeps ready ({part, ready_on, age}: seconds,
-        null while there is no copy). With `part` and `to` (gone=1: the machine is dead, the part comes from
+        null while there is no copy). `starts`: while the machine does not answer, each of those and whether it may be
+        started there with the copy it has: {part, to, copied, heard, backup (times), can, why, line, ask: the question
+        that comes first}; the start: {action: switch-gone, hosts: [name], module: part}. With `part` and `to` (gone=1: the machine is dead, the part comes from
         its newest backup): the plan as the Move page shows it, {part, name, steps, notes, stops, targets,
         standby}; nothing is done. `stops` not empty: it cannot be done as things are. The move itself: POST
         /api/jobs {action: move or move-gone, hosts: [name, to], module: part}; the switch: {action: switch,
@@ -5975,7 +6079,7 @@ def make_app(control: Control):
         if why:
             return why
         out = {"targets": same_kind(m, ms) if m["phase"] not in machtable.FRESH else [],      # the page offers none either
-               "standby": [{k: l.get(k) for k in STANDBY_SHOWN} for l in standby_on(m)]}
+               "standby": [{k: l.get(k) for k in STANDBY_SHOWN} for l in standby_on(m)], "starts": shown_starts(name)}
         if not part:
             return dict(out, parts=[str(p) for p in m["modules"]])
         plan = plan_of(name, part, to, gone not in ("", "0", "false"))
@@ -6264,7 +6368,75 @@ def make_app(control: Control):
             got, error = {"disks": [], "mounts": []}, str(e)
         set_up = [m[0] for m in got.get("mounts") or []]
         return page("disks.html", request, "/machines", name=name, disks=got.get("disks") or [], set_up=set_up, error=error,
-                    added=came(request).get("disk"))
+                    drives=[d for d in got.get("drives") or [] if d.get("is") != "usb"], added=came(request).get("disk"),
+                    free_info=datadisk.FREE_INFO)
+
+    @app.get("/hosts/{name}/disks/use")
+    def host_disk_use(request: Request, name: str, disk: str = ""):
+        """Use for data… (datadisk.py): what becomes of this disk, said before anything is written. A disk with data:
+        keep it as it is, or erase it, which takes the disk's name typed."""
+        if not user(request):
+            return login_page()
+        try:
+            got = control.disks(name)
+        except KiwiError as e:
+            return went(request, "/hosts/%s/disks" % name, error=e)
+        d = next((x for x in got.get("drives") or [] if disk and disk == x.get("type_name") and x.get("ways")), None)
+        if d is None:
+            return went(request, "/hosts/%s/disks" % name, error="This disk cannot be used for data now.")
+        return page("disk-use.html", request, "/machines", name=name, d=d, said=d.get("lines") or {})
+
+    @app.post("/hosts/{name}/disks/use")
+    def host_disk_use_do(request: Request, name: str, disk: str = Form(""), how: str = Form(""), typed: str = Form(""),
+                         mark: str = Form(""), csrf: str = Form("")):
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:            # (mark: of what this page showed on the disk; nothing else is erased)
+            line = control.use_disk(name, disk, how, typed.strip(), user=u, mark=mark)
+        except KiwiError as e:
+            return went(request, "/hosts/%s/disks/use?disk=%s" % (name, urllib.parse.quote(disk)), error=e)
+        return went(request, "/hosts/%s/disks" % name, "%s is a data disk now: Apply mounts it." % line.split()[0], disk=line)
+
+    @app.get("/api/machines/{name}/disks")
+    async def api_disks(request: Request, name: str):
+        """A machine's whole disks, asked of it now: {drives: [{id, type_name, title, model, serial, size, is, what,
+        mark, ways, why, says, lines, at, plain}], mounts}. `ways`: what Use for data… can do with it (use, keep, erase), `says`
+        what each would do, in a sentence, `lines` the same short ({text, info}); `type_name`: its name, and `mark`: of what
+        is on it, both to give back."""
+        if not bearer(request):
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            got = await run_in_threadpool(control.disks, name)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        return {"drives": got.get("drives") or [], "mounts": got.get("mounts") or []}
+
+    @app.post("/api/machines/{name}/disks")
+    async def api_disk_use(request: Request, name: str):
+        """Use for data…: {disk, how, name, mark, format} -> {line}. `disk`: its type_name; `how`: use, keep or erase;
+        for erase, `name`: the disk's name as the person typed it, and `mark`: the mark of what they were shown on it
+        (GET gave it): the disk is erased at once, and only while it holds exactly that. `format`: xfs (default) or
+        ext4. The line is in the machine's Data disks then; an apply does the rest."""
+        who = bearer(request)
+        if not who:
+            return JSONResponse({"error": "who?"}, status_code=401)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "a JSON object: {disk, how, name, mark, format}"}, status_code=400)
+        odd = sorted(str(k) for k in set(body) - {"disk", "how", "name", "mark", "format"})
+        if odd:
+            return JSONResponse({"error": "not a key of this call: %s (disk, how, name, mark, format)" % ", ".join(odd)}, status_code=400)
+        try:
+            line = await run_in_threadpool(control.use_disk, name, str(body.get("disk") or ""), str(body.get("how") or ""),
+                                           str(body.get("name") or ""), str(body.get("format") or "xfs"), who,
+                                           str(body.get("mark") or ""))
+        except KiwiError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {"line": line}
 
     @app.post("/hosts/{name}/disks")
     def host_disks_do(request: Request, name: str, line: str = Form(""), csrf: str = Form("")):
@@ -7020,7 +7192,8 @@ def make_app(control: Control):
         asking = set(control.asking())
         engine = {n: e for n, e in control.engine().items() if n not in asking}
         hosts = [dict(h, engine=engine[h["host"]]) if h.get("host") in engine else h for h in st.get("hosts") or []]
-        return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), silent=silent, locked=control.locked(), down=control.down())
+        return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), silent=silent, locked=control.locked(), down=control.down(),
+                    unsaved=control.unsaved())
 
     def without_secrets(row):
         """A machine as `list --porcelain` has it, without what only who may see secrets gets: its game servers'
@@ -9171,7 +9344,7 @@ def make_app(control: Control):
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
-                                            "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked")}
+                                            "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "keep_ready", "standby")}
             listed["netboot"] = reinstalls.get(m["name"])
             listed["places"] = m.get("places")          # (two masters in use: its VPN address on each)
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
@@ -9179,6 +9352,9 @@ def make_app(control: Control):
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
             x["logins"] = logins_of(info, m["name"])
             out.append(x)
+        others = {x["name"]: x for x in out}
+        for x in out:                       # (its apps that a person may start on their warm standby while it does not answer)
+            x["starts"] = partstandby.offers(x, others)
         net = {"machines": out, "info": info or {}, "locked": locked, "checked": st.get("time") or 0, "polling": control.looking,
                "store": {"kind": "age", "open": not locked}, "here": {}, "emergencies": control.emergencies() or [],
                "release": control.release_state(),
@@ -9261,7 +9437,8 @@ def make_app(control: Control):
                 j = uimod.rotate_job(rest)
                 return {"post": "/run", "fields": j["fields"]} if j else None
             if verb == "remove-erase":
-                return {"post": "/hosts/%s/remove" % host}
+                machine, _c, seen = rest.partition(":")
+                return {"post": "/hosts/%s/remove" % machine, "fields": {"seen": seen}}
             if verb == "luks-new-save":
                 return {"post": "/hosts/%s/luks-new" % host}
             if verb == "machine":
@@ -9415,6 +9592,7 @@ def make_app(control: Control):
                 "media-drop": {"post": "/hosts/%s/media/drop" % host, "fields": {"back": "media"}},
                 "move-plan": {"get": "/hosts/%s/move" % host},
                 "switch": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0]}},
+                "switch-gone": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0], "gone": "1"}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
                                                          "at": rest.split(":")[0]}},
                 "control-unlock": dict({"post": "/unlock/control", "fields": {"on": "1" if rest == "on" else ""}},
@@ -9500,7 +9678,7 @@ def make_app(control: Control):
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
                  "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}
-        place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request)))
+        place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), unsaved=control.unsaved()))
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
         return page("ui.html", request, "/", live=True, adw=True, place=place, body=body)
 
@@ -9718,7 +9896,7 @@ def make_app(control: Control):
 
     @app.get("/api/control/former")
     def api_former(request: Request):
-        """{former: [{name, desktops}]}: the names this page had before and is still served at, with who knows no other."""
+        """{former: [{name, desktops, controllers}]}: the names this page had before and is still served at, with who knows no other."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         return {"former": control.former_names()}
@@ -9740,14 +9918,14 @@ def make_app(control: Control):
 
     @app.get("/api/charge")
     def api_charge(request: Request):
-        """Public: {role, number, name, acts, unsent, url} of this machine (charge.py). Its spare asks before anything acts there
+        """Public: {role, number, name, acts, unsent, url, version} of this machine (charge.py). Its spare asks before anything acts there
         again. `acts`: automatic jobs run here now. `url`: where the control node's page answers now: after a takeover the
         spare's address, and the control page's own once the masters' DNS servers lead there (Control.page_url). Another
         machine took over and this one's last jobs still end: the spare's answer already, and `ending` says what it still
         is, for the one that took over, which acts by itself only once this one stopped (charge.ask)."""
         charge, over = control.charge.now(), control.charge.over
         mine = {"role": charge["role"], "number": charge["number"], "name": charge["name"]}
-        said = dict(mine, acts=not control.charge.holds(), unsent=[])
+        said = dict(mine, acts=not control.charge.holds(), unsent=[], version=VERSION)
         if over is None:
             return chargemod.with_url(said, control.page_url())
         if charge["role"] == chargemod.ACTING:
@@ -10381,7 +10559,9 @@ def make_app(control: Control):
                 del hellos[who]
         if blob is None:
             return JSONResponse({"error": "unknown"}, status_code=404)
-        return {"challenge": base64.b64encode(blob).decode()}
+        # (`page`: the control page's address by the network's settings. A controller keeps the one it joined at until it knows this)
+        page = await run_in_threadpool(control.page_named) if over is None else ""
+        return dict({"challenge": base64.b64encode(blob).decode()}, **({"page": page} if page else {}))
 
     def bearer(request):
         auth = request.headers.get("authorization") or ""
@@ -10389,6 +10569,7 @@ def make_app(control: Control):
         said = (request.headers.get("x-kiwi-person") or "").strip().lower()
         SAID_PERSON.set(said if PERSON.fullmatch(said) else "")
         who = control.controller(auth[7:]) if auth.startswith("Bearer ") else None
+        request.state.controller = who          # (at which of the page's names: keep_session)
         # being offboarded: a shared controller, which names whoever says to be logged in there, is no way in for them.
         # (Only there: Kiwi Server sends this computer's login name from every controller, and that can be any word.)
         if who and said and said in control.barred()[1] and control.controller_persons().get(who) == control.SHARED:
@@ -10820,7 +11001,8 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
         if new is None:
             return JSONResponse({"error": "the fleet here is another than the one you built on"}, status_code=409)
-        return {"revision": new}
+        # (`spare`: a rotation on that controller goes on once the spare control node has this too)
+        return dict({"revision": new}, **({"spare": await run_in_threadpool(control.spare_knows)} if body.get("spare") is True else {}))
 
     if getattr(control, "public_only", False):
         # the public pages' own container (publicpages.py): the website, the status page for the

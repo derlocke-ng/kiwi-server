@@ -18,6 +18,7 @@ Two parts:
   rotate or device.
 """
 import getpass
+import hashlib
 import json
 import os
 import sys
@@ -36,14 +37,22 @@ ORDER = {False: 0, None: 1, True: 2}    # gaps first
 
 
 # ---- where the network's copy went ------------------------------------------------------
-def record_copy(fleet, hosts=(), local=None, fetched=False, now=None):
+def record_copy(fleet, hosts=(), local=None, fetched=False, now=None, data=None):
     """Note where the network's copy was just stored: on these machines, in a folder
-    (`backup --local`), or handed to a browser ("Fetch a copy"). Names and times only.
-    A note that cannot be written costs the copy nothing."""
+    (`backup --local`), or handed to a browser ("Fetch a copy"). Names and times only, and for each place which recovery key
+    opens that copy: read from the copy itself (`data`), else from the store now. A note that cannot be written costs the copy nothing."""
     from . import cli
     now = int(now if now is not None else time.time())
+    try:
+        key = _recovery_in(data) if data is not None else recovery_public(fleet)
+    except (KiwiError, OSError):
+        key = None
+
     def note(state):
         rec = state.setdefault("copy", {})
+        places = ["host " + n for n in hosts] + (["local"] if local else []) + (["fetched"] if fetched else [])
+        for place in places:            # (unknown: no word for it, rather than the word of another copy)
+            rec.setdefault("keys", {})[place] = key or "?"
         for name in hosts:
             rec.setdefault("hosts", {})[name] = now
         if local:
@@ -54,6 +63,27 @@ def record_copy(fleet, hosts=(), local=None, fetched=False, now=None):
         cli.change_state(fleet, note)
     except OSError as e:
         util.warn("where the network backup went is not noted (%s): kiwi-server recovery will not know it" % e)
+
+
+def _sum(public):
+    return hashlib.sha256(public.encode()).hexdigest()[:16]
+
+
+def _recovery_in(data):
+    """Which recovery key opens a network backup (a sum of its public half), by its own list of keys; None for the passphrase kind."""
+    try:
+        files = backupmod.read_copy(data)[1]
+    except KiwiError:
+        return None
+    key = dict(storemod.list_ways(files[storemod.RECIPIENTS].decode(errors="replace"))).get("recovery")
+    return _sum(key) if key else None
+
+
+def recovery_public(fleet):
+    """Which recovery key opens the store now (a sum of its public half), or None. OSError: it cannot be told."""
+    st = storemod.Store.for_fleet(fleet.path)
+    key = dict(st.ways()).get("recovery") if st.exists() else None
+    return _sum(key) if key else None
 
 
 def age(seconds):
@@ -205,6 +235,18 @@ def copy_check(fleet, state, applied, fleet_arg, now):
         where += ". Every network backup is on your own machines: keep one somewhere else too"
     if now - newest > COPY_LATE:
         return _check("copy", False, ago, "The newest network backup is %s old (%s)." % (age(now - newest), where), fix, do)
+    # which recovery key opens the newest one, place by place (a review, 25 Dec 2026)
+    keys = rec.get("keys") or {}
+    newest_at = ["host " + n for n, t in (rec.get("hosts") or {}).items() if t == newest and n in fleet.hosts]
+    newest_at += [p for p, t in (("local", (rec.get("local") or {}).get("time")), ("fetched", rec.get("fetched"))) if t == newest]
+    try:
+        now_key = recovery_public(fleet)
+    except OSError:
+        now_key = "?"
+    said = [keys[p] for p in newest_at if p in keys]
+    if now_key and said and any(k != now_key for k in said):
+        return _check("copy", False, ("Network backup", "For the old recovery key"), "The newest network backup opens with the old "
+                      "recovery key only, or that cannot be told. Back up now, and keep the old one until then.", fix, do)
     gone = backupmod.missing(fleet)
     if gone:
         return _check("copy", False, ("Network backup", "Incomplete: %s missing" % factsmod.listed(gone, 30)),
@@ -224,14 +266,14 @@ def copy_check(fleet, state, applied, fleet_arg, now):
 def fetch_from(fleet, state):
     """(machine, address) a new machine can fetch the network backup from when the control node is lost (copylogin.py): a
     master first, which answers from everywhere. None: no machine lets it in yet."""
-    from . import copylogin
+    from . import copylogin, remote
     kept = ((state.get("copy") or {}).get("hosts") or {})
     found = []
     for n in copylogin.ready(copylogin.read(fleet.resolve_path("secrets")), state, kept):
         h = fleet.hosts.get(n)
         if h is None or "control" in (h.modules or []):
             continue
-        public = str((h.role_settings_raw.get("vpn-server") or {}).get("wg_host") or "")
+        public = str(remote.public_address(h) or "")
         address = public or _lan_ip(h)
         if address:
             port = int((h.admin or {}).get("ssh_port") or 22)
@@ -970,16 +1012,16 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
     from . import partstandby
     ready = [(a, part, m) for a, part, m in partstandby.links(fleet)]      # (runs it, the part, keeps it ready)
     out.append({"id": "machine", "title": "Machine lost", "auto": "The other machines keep running",
-                "more": ("Warm standby, for a switchover: %s." % names(["%s of %s on %s" % x for x in [(p, a, m) for a, p, m in ready]])) if ready else "",
+                "more": ("Warm standby, to start there: %s." % names(["%s of %s on %s" % x for x in [(p, a, m) for a, p, m in ready]])) if ready else "",
                 "by_itself": "Nothing installs it again automatically; the other machines keep running. Once it is "
                              "installed anew and set up, a machine with backups on another machine or offsite "
                              "restores its data automatically, then backs up as before. Every other machine starts "
-                             "empty." + ("" if not ready else " Warm standby on a second machine: %s. That replica is for "
-                             "a switchover while its machine runs; a lost machine gets its data back from its backups "
-                             "once it is installed anew."
+                             "empty." + ("" if not ready else " Warm standby on a second machine: %s. You start the app "
+                             "there; what was written after its last replica, a minute old normally, is lost."
                              % names(["%s of %s on %s" % (part, a, m) for a, part, m in ready])),
                 "you": "Install it anew under the same name: make its install media, start the machine from them (its "
-                       "disk is erased), then Set up. An app needed before that comes from the machine's newest "
+                       "disk is erased), then Set up. An app needed before that: " + ("start it on its warm standby, else " if ready else "") +
+                       "move it from the machine's newest "
                        "backup onto another machine of its kind (what came after that backup is lost). A machine that only waits for unlock at start is not "
                        "lost: Unlock disk on its page." + (" Encrypted here: %s." % names(ring_hosts) if ring_hosts else ""),
                 "how": [_how("Unlock %s" % n, "kiwi-server unlock %s %s" % (f, n), "/hosts/%s" % n, "unlock:%s" % n,
@@ -987,6 +1029,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 + [_how("Rebuild %s" % h.name, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
                         "New install media, data from its backups" if h.name in left else
                         "New install media, starts empty: %s" % ("its backups were on it" if h.name in backs_up else "no backups"), "The disk it is installed on is erased.") for h in others]
+                + [_how("Start %s on %s" % (part, m), "kiwi-server switchover %s %s %s --gone" % (f, part, a), "/hosts/%s" % a, None,
+                        "Its warm standby, with the last replica", "What came after that replica is lost.") for a, part, m in ready]
                 + [_how("Move %s's apps" % h.name, "kiwi-server move %s <app> %s <other machine> --gone" % (f, h.name),
                         "/hosts/%s?tab=services#move" % h.name, "move:%s" % h.name, "From its newest backup to another machine",
                         "What came after that backup is lost.") for h in backed if h.name in left]})

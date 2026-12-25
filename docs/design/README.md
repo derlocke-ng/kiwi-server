@@ -16,6 +16,7 @@ today is in the [documentation](../README.md).
 | [GDPR, GoBD and security rules](compliance.md) | what companies and public bodies need, what is there, what to build (proposal) |
 | [LAN groups and VLANs](lans.md) | a subnet or VLAN at a site given what it may reach |
 | [Autonomy and recovery](recovery.md) | what runs by itself when something breaks, and what is planned |
+| [Emergency recovery by other people](emergency-recovery.md) | a key in three parts on paper, any two of which open the backups, disks and vaults (proposal) |
 | [Tor, Nostr and answers from the road](emergency-channel.md) | a way to the machines when the VPN is down, messages over Nostr, who may answer a question of the control node (proposal) |
 | [Desktops and Kiwi Agent](clients.md) | desktops, laptops and pentest systems known and kept by the network. Built (2.329.0 to 2.336.0) |
 | [Onion services](onion.md) | services for strangers over Tor, never through a home connection |
@@ -29,7 +30,7 @@ today is in the [documentation](../README.md).
 | [Rotating the service secrets](rotate-seed.md) | a new seed: what follows it, what keeps its value, how desktops take their new keys |
 | [Names are asked, not copied](names.md) | one zone of the network's names, made on the control node and answered by the masters and each site's gateway (designed, not built) |
 | [A network without a master](no-master.md) | one machine at home first, a master later |
-| [Data disks](disks.md) | data disks picked from what a machine reports, no RAID, the apps' data on them. Decided; a machine shows its disks since 2.344.0, the rest not built |
+| [Data disks](disks.md) | data disks picked from what a machine reports, no RAID, how their keys are kept, the apps' data on them. Built, but for the apps' data |
 | [Controllers](controllers.md) | several controllers managing one network: join, sync, rotation |
 | [The synced folder is signed](signed-folder.md) | a network without a control node: what a controller takes from the synced folder, and who signed it. Built |
 | [Local first](local-first.md) | the LAN cache, network installs |

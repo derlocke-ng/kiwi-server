@@ -100,8 +100,10 @@ def known(fleet, host, ms):
     secrets = getattr(host, "secrets", None)
     if secrets is not None:
         for _dev, at, _fmt, _enc in config.mounts_of(host.cfg):
-            try:
-                put(util.b64(secrets.derive_secret(host.hostname, "disk", at)), "disk key %s" % at)
+            try:        # (as it lies in its key file, and as it travels to the machine: in base64)
+                key = secrets.derive_secret(host.hostname, "disk", at)
+                put(key, "disk key %s" % at)
+                put(util.b64(key), "disk key %s" % at)
             except (KiwiError, OSError, AttributeError):
                 pass
     try:

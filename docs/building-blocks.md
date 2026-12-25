@@ -28,7 +28,7 @@ Components, automation and access control.
 | Network backup | the fleet file and the secret store, encrypted, as one file, sent to the machines in `backup.hosts`; each keeps the newest ten | after every render or build, when `backup.hosts` names machines |
 | Network unlock (NBDE): disks at boot | a disk asks its Tang servers at boot and unlocks when one answers; for a rented master the control node brings its Tang server | at every boot |
 | Reboot of a master | the control node powers it off and on at its hosting provider, when the runbook in `recovery` allows it | after the minutes the fleet file sets; not twice in an hour unless it answered in between, at most three times a day |
-| Warm standby: an app kept ready on a second machine | its data is copied there as its replica; a person makes the switchover to it while its machine runs, nothing lost ([Backups](backups-reference.md#warm-standby-for-an-app)) | every minute |
+| Warm standby: an app kept ready on a second machine | its data is copied there as its replica; a person makes the switchover to it while its machine runs, nothing lost, or starts it there from the replica when its machine is dead ([Backups](backups-reference.md#warm-standby-for-an-app)) | every minute |
 | A master in RAM | `kiwi-server watch` applies its role and its VPN state again | after every boot, while a control node or a timer on your controller watches |
 | A machine installed anew | it finds itself in its backups at its first set-up and restores every app | once, before it backs up again |
 | A gateway node's routing | checked and put back | twice a minute |

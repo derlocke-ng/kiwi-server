@@ -4,7 +4,7 @@ module:
   name: control
   title: Control node (kiwi-server)
   summary: "The control page of your network"
-  version: 1.10.0
+  version: 1.10.1
   description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with the control page at control.<domain>, for the VPN only. It keeps the fleet file and the secrets in the secret store, which its password opens into RAM; then it runs a status check on every machine by itself, applies the role of RAM masters, and runs the applies started from a phone."
   category: system
   node_types: [node]
@@ -75,6 +75,11 @@ nginx:
       # (a report is bigger than nginx's 16k: each one went through a file on the disk, with a
       # warning in the log, three a minute)
       config: "allow all; client_body_buffer_size 256k; client_max_body_size 600k;"
+    # which of the two is the control node (kiwi-server's charge.py): it and its spare ask each other, on the local network
+    # too when the VPN is away. No login: a role, a number and a machine's name
+    - path: "= /api/charge"
+      proxy: true
+      config: "allow all; client_max_body_size 1k;"
     # a person's computer (kiwi-server's clientagent.py): its reports, its profile, its one-time join,
     # each signed with its key or holding a one-time code. From any VPN group it is in, also one
     # without the admin pages (a pentest system), and from home before it has a place on the VPN

@@ -144,6 +144,21 @@ class TestTwoMachines(unittest.TestCase):
         self.assertTrue(w.acts("papaya"))
         self.assertEqual(w.register, {"gate": None, "fig": None})        # the masters are not asked meanwhile
 
+    def test_it_never_waits_for_its_own_word(self):
+        """Found in the lab, 25 Dec 2026: the machine that took over stood in its own list of who has the data, and its spare's
+        word alone did not confirm it any more."""
+        w = World(self)
+        w.pass_(60)
+        self.assertTrue(w.take("quince"))
+        w.pass_(120)
+        self.assertEqual(charge.read(w.dir("papaya"))["role"], charge.SPARE)
+        charge.note_holder(w.dir("quince"), "quince", ["https://quince"], ["quince"])
+        w.start("quince")
+        w.gone.update(w.register)               # (the masters are away)
+        w.pass_(120)
+        self.assertTrue(w.acts("quince"))
+        self.assertFalse(w.acts("papaya"))
+
     def test_with_the_spare_off_the_masters_confirm_it(self):
         w = World(self)
         w.pass_(60)
@@ -299,6 +314,25 @@ class TestTwoMachines(unittest.TestCase):
         w.on["quince"] = True                       # the spare's own word counts more
         w.pass_(60)
         self.assertTrue(w.acts("papaya"))
+
+    def test_a_higher_number_stays_when_the_masters_forget_it(self):
+        """Review of 25 Dec 2026: the spare took over behind a cut, a master in RAM lost its file at a reboot and the other one
+        is off. The machine before heard the higher number once: it does not act again by itself."""
+        w = World(self, masters=("gate",))
+        w.pass_(60)
+        w.cut.add(frozenset(("papaya", "quince")))
+        w.take("quince")
+        w.pass_(120)
+        self.assertEqual(w.node["papaya"].over[1], "quince")
+        w.on["quince"] = False               # (it is off for a while: it does not tell the master again)
+        w.register["gate"] = None           # (its reboot: the one master, in RAM)
+        w.pass_(1200, each=lambda: self.assertFalse(w.acts("papaya")))
+        self.assertEqual(w.node["papaya"].over[1], "quince")
+        w.on["quince"] = True
+        w.cut.clear()                        # the line back: quince says it acts, papaya stays the one replaced
+        w.pass_(120)
+        self.assertTrue(w.acts("quince"))
+        self.assertFalse(w.acts("papaya"))
 
     def test_a_paused_machine_asks_before_it_goes_on(self):
         w = World(self)

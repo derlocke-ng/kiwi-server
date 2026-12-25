@@ -80,11 +80,13 @@ on another machine or offsite restores its data automatically, then backs up
 as before. Every other machine starts empty.
 
 An app with a [warm standby](backups-reference.md#warm-standby-for-an-app) (kept ready on a second
-machine) waits for the rebuild too: its replica there is a minute behind, and is for moving
-the app while its machine runs. A lost machine's apps are restored from its backups. An app
-needed before the rebuild comes from the machine's newest backup onto another machine of its
-kind: `kiwi-server move fleet.yaml PART DEAD OTHER --gone`
-([backups.md](backups-reference.md#from-a-lost-machine)). What came after that backup is lost.
+machine) starts there when you say so: *Start on NAME* on the lost machine's page, or
+`kiwi-server switchover fleet.yaml APP --gone`
+([how](backups-reference.md#when-its-machine-does-not-answer)). What was written after its last
+replica, a minute old normally, is lost. Any other app needed before the rebuild comes from the
+machine's newest backup onto another machine of its kind: `kiwi-server move fleet.yaml APP DEAD
+OTHER --gone` ([backups.md](backups-reference.md#from-a-lost-machine)). What came after that
+backup is lost.
 
 A lost backup server (the backup-server app) with an offsite copy gets its repositories back
 from that copy automatically, once it is installed anew and set up, and then restores its own apps

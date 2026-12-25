@@ -118,6 +118,68 @@ hosts:
     mounts: ["LABEL=data /mnt/data"]    # the data: mounted, never erased
 ```
 
+### Use for data
+
+A data disk is a second disk of a machine that holds files and no part of the
+system. The system stays on the system disk, so the machine can be installed
+anew without touching what is on the data disk.
+
+*Disks it has* and the **Disks** list on a machine's Overview show each whole
+disk with its model, its size, its serial number and what is on it. *Use for
+data…* makes one a data disk, with no line to type:
+
+- An **empty** disk gets a filesystem (xfs) at the next apply and is mounted at
+  `/mnt/data`. A second data disk goes to `/mnt/data2`.
+- A disk that **has data** and holds exactly one xfs, ext4 or btrfs filesystem
+  can be kept. It is mounted as it is, and nothing is erased.
+- A disk that has data can be **erased**. You are shown what is on it, and you
+  type the disk's name to confirm. The name is the disk's entry under
+  `/dev/disk/by-id/`, which for many disks is a number such as `wwn-0x5000c5…`;
+  its model and serial number stand beside it. The disk is erased at once, on
+  the machine, and only what you were shown: when it holds something else by
+  then, or something on it is mounted or in use, nothing is erased. Nothing of
+  the erase stays in the fleet file, so no later apply erases anything.
+
+Whether the new filesystem is encrypted, and what opens it, is said before you
+confirm. [How a data disk is encrypted](#how-a-data-disk-is-encrypted) has the
+three cases.
+
+The system disk, USB drives and disks that are data disks already are not
+offered. A disk with a partition table and nothing else counts as one that has
+data. So does a disk without a filesystem known here that is not empty at its
+beginning or its end, such as a VeraCrypt volume. A disk that gives read errors
+is shown as *cannot be read* and is not offered; an apply that comes upon one
+leaves it as it is, stops and says so.
+
+Apply the machine afterwards: the apply makes the filesystem and mounts the
+disk.
+
+```bash
+kiwi-server disks ~/kiwi/fleet.yaml papaya                         # its disks, each with its name
+kiwi-server disks ~/kiwi/fleet.yaml papaya ata-WDC_WD20_WX12 --use # an empty disk
+kiwi-server disks ~/kiwi/fleet.yaml papaya ata-ST4000_ZDH1 --use --keep
+kiwi-server disks ~/kiwi/fleet.yaml papaya wwn-0x5000c5 --use --erase wwn-0x5000c5 --mark 0da67a461f7d003c
+kiwi-server apply ~/kiwi/fleet.yaml papaya
+```
+
+`--keep` mounts a disk with data as it is. `--erase` takes the disk's name once
+more and, with `--mark`, the mark that the listing printed for what is on the
+disk. At a terminal you can leave both out: the command shows what is on the
+disk and asks for the name. `--dry-run` says what would become of the disk and
+changes nothing.
+
+If an erase is cut off in its middle, by a power cut for example, look at the
+machine's disks again. The disk is shown as what it holds now, and you erase it
+again the same way. An apply that is cut off while it formats an empty disk
+needs nothing from you: the next apply formats that disk again. It recognises
+the disk by a UUID that it noted before it began, and never formats another one.
+
+An app does not move its data to a new data disk yet. Where an app has a
+setting for the folder its data lives in, such as Nextcloud's, set it to a
+folder on the disk before the app's first start.
+
+### The line in the fleet file
+
 An entry is the disk and where it goes. Name the disk by its label
 (`LABEL=data`), its `UUID=…` or a `/dev/disk/by-id/…` path: `/dev/sda` can be
 another disk after the next boot. This lists what a machine has, with the line
@@ -148,14 +210,107 @@ a disk with nothing on it, and it is encrypted first, as the system disk is:
     mounts: ["/dev/disk/by-id/ata-Samsung_SSD_870_S5Y1 /mnt/data xfs"]
 ```
 
-Its LUKS password comes from the network's seed, so the machine installed anew
-unlocks the same disk again; on the machine it is kept on the system disk, which
-is encrypted itself, and the disk is unlocked at every boot after the system
-disk. A fourth word `plain` (or a machine with `encryption: false`) leaves it
+A fourth word `plain` (or a machine with `encryption: false`) leaves it
 unencrypted. A disk that already holds data is mounted as it is;
 `kiwi-server status` says when a data disk is not encrypted. To encrypt one that
 holds data, copy the data off, empty the disk (`wipefs -a`) and give its entry
 the format word.
+
+### How a data disk is encrypted
+
+A new data disk is put in LUKS when the machine's system disk is encrypted. What
+opens it depends on how the machine's own disk opens:
+
+| The machine | The data disk |
+|---|---|
+| opens with Tang servers that it reaches without help | is bound to the same Tang servers (Clevis), and the machine's LUKS password is in a second key slot. No key file. |
+| has an encrypted system disk and no such Tang servers | has a key from the network's seed. The key is a file on the system disk, readable by root only. The machine's LUKS password opens it too. |
+| has a system disk that is not encrypted | is not encrypted. No key reaches the machine. A disk found in LUKS there ends the apply with that reason. |
+
+A Tang server that somebody forwards to a machine's boot system (`unlock.via`
+with `127.0.0.1`) does not answer once the machine runs. Such a machine keeps
+the key file.
+
+No key is in a role script. A key file's key reaches the machine over SSH
+before its role runs, or in its secrets bundle, which is encrypted for that
+machine.
+
+On a machine with Tang servers the steps are these:
+
+1. The role encrypts the empty disk with a key it makes on the machine. The key
+   is a file on the encrypted system disk and goes nowhere else.
+2. kiwi-server adds the machine's LUKS password and binds the disk to the Tang
+   servers. It does this over SSH, with the binding of the system disk: at an
+   apply, and from the control node when the machine reports a disk that still
+   has its key file.
+3. When the Tang servers gave the disk's key from the machine, the key file and
+   its key slot are removed. Until then the key file opens the disk.
+
+At boot, a disk with a key file is opened by systemd (`/etc/crypttab`). A disk
+bound to Tang servers is opened by `kiwi-data-disks.service` after the network
+is up. The service asks every 10 seconds for 5 minutes, then once a minute, so
+a Tang server that answers late still opens the disk. While a data disk is
+locked or missing, nothing is mounted at its place, and the machine's report
+says which disk it is.
+
+An app whose folder is on that disk does not start then, and nothing can write
+into the empty folder below the disk: it is made immutable (`chattr +i`). When
+the disk opens later, by its Tang servers or by you, the apps start.
+
+While the Tang servers are away, you can open the disk yourself. This opens the
+locked data disks of a running machine with its LUKS password from the
+network's secrets, and mounts them:
+
+```bash
+kiwi-server unlock ~/kiwi/fleet.yaml papaya --data
+```
+
+The password goes over SSH and is not kept on the machine. After the next
+restart the disk waits for its Tang servers again.
+
+`kiwi-server rotate <network> luks <machine>` gives the machine's data disks the
+new LUKS password as well, and the old one opens none of them afterwards. A data
+disk that is not plugged in keeps the old password; the command says so, and the
+disk takes the new one at the next apply that finds it.
+
+`rotate seed` leaves the key of a key file as it is. If the network's seed was
+lost and made anew, the network has another key for the disk: the next apply adds
+that one to the disk before it replaces the file, then removes the old key.
+
+### When the machine is installed anew
+
+The installation erases the system disk. The data disk is not touched, and its
+line stays in the fleet file. The first apply finds the disk, opens it and
+mounts it with everything on it; it formats only a disk with nothing on it.
+
+Make the install media anew before you install: `kiwi-server build` puts the
+names of the machine's data disks on them. The installer looks at the disks
+before it erases one:
+
+- With `disk: auto` it leaves the data disks out and takes the one disk that is
+  left.
+- When the disk named in `disk:` is a data disk, it stops and says so. `/dev/sda`
+  can be another disk today, so name the system disk by its `/dev/disk/by-id/…`
+  path.
+- When a data disk is not found and the system disk has a name that can change,
+  or is `auto`, it stops as well: it cannot tell which disk is which.
+
+- With Tang servers, they open the disk at that apply. They have to answer from
+  the machine. The new installation has a new LUKS password, which replaces the
+  old one on the disk then. When they do not answer, the apply stops. The LUKS
+  password of the installation before is kept until the disk has the new one, so
+  `kiwi-server unlock <network> <machine> --data` opens the disk; then apply
+  again.
+- With a key file, the apply brings the same key again. It comes from the
+  network's seed, so the network's secrets have to be the same ones.
+- A data disk that is not encrypted is mounted as it is.
+
+A data disk is not a backup. What is on it is lost with the disk, so back up
+the apps that keep data there.
+
+Two drills try this on a virtual machine: `tests/drills/data-disk-vm.py` for a
+running machine, `tests/drills/data-disk-anew.py` for an installation from its
+own install media.
 
 ## Updates
 
@@ -166,7 +321,7 @@ machines).
 | operating system | installs updates | reboots |
 |---|---|---|
 | coreos | Zincati, continuously | only inside the maintenance window (`strategy = "periodic"`, local time) |
-| coreos whose disk opens through Tang servers | `rpm-ostreed-automatic.timer` stages them; Zincati is off | as ucore: in the maintenance window, and only while its Tang servers answer |
+| coreos whose disk opens through Tang servers, with Self-unlock for updates, one of two masters, or with an app that has a warm standby | `rpm-ostreed-automatic.timer` stages them; Zincati is off | as ucore: in the maintenance window, and only while its Tang servers, the other master, or its warm standby or the control node answer |
 | ucore | `rpm-ostreed-automatic.timer` stages them (the OS image's default) | `kiwi-staged-reboot.timer` reboots into a staged deployment in the maintenance window |
 | debian | unattended-upgrades, daily | `kiwi-reboot-if-required.timer` reboots in the maintenance window when `/var/run/reboot-required` exists |
 | coreos-ram | the control node makes a new OS image and puts it into the hosting provider's storage ([below](#a-newer-os-image)) | the same job restarts the master from it in the maintenance window and applies its role again; **Update network** does it at once |
@@ -240,6 +395,36 @@ What keeps a reboot from taking a machine away:
   machine at the time Network settings have (03:30, say) when its window would move,
   type that time in its Settings: it is saved on the machine, and the field
   says "Kept at 03:30 on purpose".
+- **Not in the same hour as its warm standbys and the control node.** After a
+  restart, an app with a warm standby (`keep_ready`) waits until its warm
+  standby or the control node says that it still runs there. So a machine that
+  runs such an app starts its maintenance window 30 minutes after the windows of
+  its warm standbys' machines and of the control node end, where they overlap,
+  and none of them restarts in its window. All of them count, not a number of
+  them as with Tang servers. With the usual Sunday from 03:30, the machine with
+  the warm standby and the control node reboot from 03:30 and the machine with
+  the app from 05:30; the length stays the same. The control node moves only for
+  its own reasons. An `updates.time` of its own is kept, with the same warning:
+  the machine's page and Kiwi Server show it beside its maintenance window as
+  "Maintenance windows overlap" and who restarts then too. Where the machine
+  with the app keeps its window, the machine with its warm standby starts when
+  that window ends, unless it has an `updates.time` of its own or is the control
+  node: then it has the warning. Two machines that keep
+  each other's apps' warm standbys: the one named first in the fleet file keeps
+  its time, the other starts after it. Where that meets a Tang server's order,
+  the Tang server's order wins.
+  Before such a machine reboots in its window, it asks whether its warm
+  standby's machine or the control node was heard in the last three minutes,
+  and waits for that until the window's last minute, before anything else of
+  the window (one of two masters taking its turn, Self-unlock); right before the
+  reboot it asks once more. The control node itself counts only its apps' warm
+  standbys. A machine whose apps run in Docker does not ask: Docker starts them
+  at boot without a word. When neither answers, or the check fails, it leaves the
+  window out. Its page then says "Reboot postponed" with "Warm standby and
+  control node silent" or "Warm standby check failed"; from the second window
+  in a row that line says how many windows and for how long instead ("2 windows
+  left out, for 7 days"), and the sentence says both. The line goes away when
+  they answer, with its next reboot, and Reboot under its ⋮ does it now.
 - **Not in the middle of a backup.** While the machine's nightly backup, its
   restore test or a backup server's offsite copy runs, the reboot waits, until
   the window's end at the latest. Then the machine's page says which job held
@@ -980,8 +1165,9 @@ enrol as that desktop. `--keymap` sets the keyboard of the install and of the LU
   tunnel), unless the desktop was added as a full tunnel, with everything through the VPN; every
   name is asked at the network's DNS server, so its blocklist works on the desktop wherever it is.
   The VPN carries IPv4 only: with a full tunnel and without kiwi-killswitch, the VPN connection
-  has an unreachable route for all of IPv6 while it is up, so no IPv6 traffic leaves the desktop
-  beside the tunnel (machine agent 42 or later).
+  refuses IPv6 to the Internet while it is up, so none leaves the desktop beside the tunnel and
+  programs use IPv4 at once. The local network's own IPv6 (a printer, a NAS) stays reachable.
+  When the connection goes down, IPv6 is back.
 - With [kiwi-killswitch](https://github.com/derlocke-ng/kiwi-killswitch) on the desktop (0.7.0
   or later), the kill switch decides what goes through the VPN:
   full tunnel (`full`: everything, at home through the site's gateway node, inside the VPN
@@ -1214,8 +1400,15 @@ control page's "Remove this machine" do the same.
 
 The command first names who still counts on the machine: a backup server that lists
 it, a machine that sends its backups to it, a disk it helps unlock. Those settings are
-yours to change. It refuses the last master of other machines and the last machine of
-a network.
+yours to change. Its own line in `backup.hosts` goes with it, and its Tang servers go out of the
+`unlock` blocks of the others. It refuses the last master in use while there are other machines, and
+the last machine of a network. A standby master does not count as a master in use: make it a second
+master first. Removing a standby master leaves its master as it is; a master with a standby master of
+its own waits until that one is removed. The fleet file without the machine is made and checked
+before anything changes.
+
+It is taken off the VPN server of every master in use. For a master that does not answer the command
+says that the key is accepted there until the master's next update, which takes it out.
 
 ### Remove and erase
 
@@ -1230,29 +1423,43 @@ the name of the machine. `--erase lime` gives the name on the command line; `--y
 Kiwi Server it is "Remove and erase", under "Remove…" in the machine's menu. `--erase --dry-run` lists it and changes
 nothing.
 
-- **Every disk and what becomes of it.** The LUKS disks under `/` lose all their key slots, also under LVM, RAID or
-  btrfs, then the data disks from the machine's settings, each by the LUKS id that Kiwi wrote for it. Then the machine
-  powers off. Another LUKS disk is named and stays. A disk that is not encrypted is named and stays readable. When the
-  system disk is not encrypted, nothing is erased: the command says what is possible instead.
-- **What no other place has:** apps without a fresh copy on another machine, files on data disks, the backups of other
-  machines, the network backup. Each place that is supposed to hold a copy is asked at that moment. One that does not
-  answer counts as none. Without a terminal, name what may go: `--lose cloud,photos`.
-- **Who counts on it:** the machines and desktops whose disks its Tang servers open, a site whose only gateway or DNS
-  server it is, everybody when it is the last master in use.
+- **Every disk and what becomes of it.** The data disks from the machine's settings lose all their key slots, each by the
+  LUKS id that Kiwi wrote for it, then the LUKS disks under `/`, also under LVM, RAID or btrfs. When the power goes in
+  between, the machine still starts, and the same command goes on. No key opens an erased disk any more. Its LUKS header
+  stays, without a key: the LUKS id, the cipher and, with *Disk unlock*, the addresses and public keys of its Tang servers.
+  Then the machine is told to power off; until it is off, its open disks stay open, so look whether it is. Another LUKS disk
+  is named and stays. A disk that is not encrypted is named and stays readable. When the system disk is not encrypted,
+  nothing is erased: the command says what is possible instead. When two disks have the LUKS id of a data disk (one is a
+  copy), the mounted one is erased; when none of them is mounted, both stay and are named.
+- **What no other place has:** apps without a fresh copy on another machine, files on data disks and on other volumes of the
+  system's LUKS disk (also LVM volumes that are not active), the backups of other machines, backups that stayed when the
+  backup server moved to another machine, the network backup. Each place that is supposed to hold a copy is asked at that
+  moment. One that does not answer counts as none. Which apps a backup server has a copy of only the machine itself can
+  list: when it does not answer, they count as not backed up. A network backup counts when it is whole and not older than 14
+  days. Without a terminal, name what may go: `--lose cloud,photos`.
+- **Who counts on it:** the machines and desktops whose disks its Tang servers open, a site whose only gateway or DNS server
+  it is, everybody when it is the last master in use.
 - **Which machine it is:** the machine has to say itself that it is this one, of this network, and its SSH host key has to
   be on record. Every apply writes that mark (`/var/lib/kiwi-server/whose`). A machine without it has to be applied once
-  first.
-- **A rented server** whose provider Kiwi is logged in to is also powered off there, its server snapshots are deleted
-  and its disks are formatted. This works for a server that does not answer, too. It is done only when `vps.server` in its
-  settings is the id of the server at the provider, and its public address there is the one in its settings. A name in
-  the settings is resolved first.
-- **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and
-  the next steps.
-- **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not answer after it was told,
-  "Erased" when only the removal is left. The same command goes on from there.
+  first. When it is another machine, or has other disks, than the ones that were shown when the name was typed, nothing is
+  erased and it is asked again.
+- **A rented server** whose provider Kiwi is logged in to is also powered off there, its server snapshots are deleted and
+  its disks are formatted. This works for a server that does not answer, too: what is on it then is not known, so that is
+  one more thing to give up (`--lose server`), with the time of its last report. The disks and server snapshots that the
+  provider has are listed before the name is typed. When it has others by the time it is their turn, none is touched. It is
+  done only when `vps.server` in its settings is the id of the server at the provider, and its public address there is the
+  one in its settings. A name in the settings is resolved first.
+- **A machine that does not answer** is not erased, and stays in the network. The command says what is on its disk and the
+  next steps.
+- **An erase that was cut off** is shown at the machine: "Erase not confirmed" when it did not say afterwards that its LUKS
+  keys are gone, "Erase not finished" when only the hosting provider's part is missing, "Erased" when only the removal is
+  left. The same command goes on from there.
 
 The boot partition stays readable: it has the kernel, and with *Disk unlock* the boot system's SSH host key and the key of
 its unlock tunnel. That key opens no disk. When a machine is removed, erased or not, the masters stop accepting it.
+
+The machine's LUKS passwords are deleted with it. While a LUKS disk on it was not erased, or a data disk it has or had was not
+attached, they are set aside in the secret store instead (`secrets/luks/removed/<day>/`): that disk may still open with them.
 
 The control node is not erased this way. A copy of the disk made earlier, by you or by a provider Kiwi is not logged in
 to, still opens with the old LUKS password.

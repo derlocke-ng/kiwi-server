@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from kiwiserver import asleep, cli, control as controlmod, facts, incident, timeline, ui, util
+from kiwiserver import asleep, cli, control as controlmod, facts, incident, timeline, ui, util, wipe
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AT = 1797755569                 # 20 Dec 2026, 08:32:49 UTC; in Auckland it is 21:32:49, in Kiritimati the 20th, 22:32:49
@@ -25,6 +25,7 @@ STAMPS = (("ai.py", "", "the benchmark's own file"),
           ("control.py", "%z", "the audit log, with its zone"),
           ("control.py", "%Y%m%d-%H%M%S-", "a job's id"),
           ("control.py", 'sn["time"][:16]', "one backup's snapshots on several servers, by their minute"),
+          ("luks.py", "day = time.strftime", "the folder of a LUKS password that is set aside in the secret store"),
           ("pieces.py", "zone).date()", "the maintenance window, in its machine's zone"),
           ("machinekey.py", "%z", "a rotation's record, with its zone"),
           ("rotate.py", "%z", "a rotation's record, with its zone"),
@@ -77,6 +78,10 @@ class TestNetworkTimes(unittest.TestCase):
         self.assertEqual(timeline.said_at("2026-12-20T08:32:49.123456789Z", "%Y-%m-%d"), "2026-12-20")
         self.assertEqual(timeline.said_at("2026-12-20T21:32:49"), "2026-12-20 21:32")      # no zone in it: the network's
         self.assertEqual((timeline.said_at(None), timeline.said_at("?")), ("", "?"))
+
+    def test_the_day_of_a_server_snapshot(self):
+        server = {"disks": [], "snapshots": [{"name": "before", "id": "a", "at": "2026-12-20T14:00:00Z"}, {"name": "old", "id": "b", "at": ""}]}
+        self.assertEqual([x["at"] for x in wipe.provider_rows(server)], ["2026-12-21", ""])        # (past midnight in Auckland)
 
     def test_the_timeline_by_the_networks_days(self):
         items = timeline.merge(log=[{"time": "2026-12-20T11:00:00+0000", "user": "pixel", "what": "login"},

@@ -31,6 +31,7 @@ a key that opens anything. What a boot system holds that it did not before: the 
 unencrypted boot partition, as its SSH host key is). Whoever takes it can listen on that machine's port on a master, from
 that machine's own place, and nothing else.
 """
+import calendar
 import contextlib
 import ipaddress
 import json
@@ -38,17 +39,19 @@ import os
 import re
 import shlex
 import socket
+import subprocess
 import threading
 import time
 
 from . import remote, unitsh, util
 from .util import KiwiError
 
-BASE, SPAN, MASTERS = 61000, 2048, 16       # 61000-65535 is SELinux's unreserved_port_t, above Linux's ephemeral ports
+BASE, SPAN, MASTERS = 61000, 2048, 15       # 61000-65535 is SELinux's unreserved_port_t, above Linux's ephemeral ports
 BOOT_BITS = 20                              # the boot names' range: the last /20 of the VPN subnet (kiwi-modules' vpn-server too)
 BOOT_PORT = 22                              # where a boot name answers, whatever port the boot system has on its LAN
-PORTS = "%d-%d" % (BASE + 1, BASE + SPAN + MASTERS - 1)
-# {masters: {name: {host_key, keys, vpn}}, machines: {name: {key, port, dials}}, allowed: {name: {address, until, masters}}}
+ALLOW_PORT = BASE + SPAN + MASTERS          # no machine's: the masters' login for Allow once (bootallow.py)
+PORTS = "%d-%d" % (BASE + 1, ALLOW_PORT)
+# {masters: {name: {host_key, keys, vpn, allow, peer}}, machines: {name: {key, port, dials}}, allowed: {name: {address, until, masters}}}
 RECORD = "secrets/boot_relay.json"
 LOCKS = "secrets/boot_relay.d"              # one writer of the record, and of each master's side, at a time
 # a machine's own WireGuard endpoint counts this long after its last handshake: it waits at boot for a night, and its
@@ -181,8 +184,9 @@ def _ssh_port(master):
 
 
 def ports_on(master):
-    """The ports this master's VPN server passes on: those of every machine whose boot system dials it, and no other."""
-    return sorted(p for n, p in participants(master.fleet).items() if n != master.name)
+    """The ports this master's VPN server passes on: those of every machine whose boot system dials it, its login for Allow
+    once (nobody listens there while no phone may use it), and no other."""
+    return sorted(p for n, p in participants(master.fleet).items() if n != master.name) + [ALLOW_PORT]
 
 
 # ---- what is on record --------------------------------------------------------------------------------------------------
@@ -422,6 +426,26 @@ Match User kiwi-relay
 \tMaxSessions 0
 \tClientAliveInterval 15
 \tClientAliveCountMax 4
+# The login for Allow once (bootallow.py), each key with its one forced command. The phones' keys count only where the VPN server
+# hands a connection on, at @LISTEN@. From anywhere else it is another master, which asks for this gate's list, or that a
+# machine is let in from nowhere any more.
+Match User kiwi-allow LocalAddress @LISTEN@
+\tAuthorizedKeysFile /etc/ssh/kiwi-allow/keys
+Match User kiwi-allow
+\tAuthorizedKeysFile /etc/ssh/kiwi-allow/peers
+\tAuthorizedKeysCommand none
+\tTrustedUserCAKeys none
+\tAuthorizedPrincipalsFile none
+\tAuthenticationMethods publickey
+\tPasswordAuthentication no
+\tKbdInteractiveAuthentication no
+\tDisableForwarding yes
+\tPermitTTY no
+\tPermitUserRC no
+\tMaxSessions 1
+\tUnusedConnectionTimeout 20
+\tClientAliveInterval 10
+\tClientAliveCountMax 2
 """
 
 # keys: one line a machine, "NAME<tab>PEERS<tab>ADDRESSES<tab>NAMES<tab>FINGERPRINT<tab>SITE<tab>KEY LINE", "-" for none (sources())
@@ -437,7 +461,8 @@ GATE = r'''#!/bin/sh
 #   kiwi-relay-gate allow NAME ADDRESS [KEYS]   that address for that machine, once: @ALLOW@ s, or until it is on the VPN again.
 #                                         KEYS: the WireGuard keys, with commas, of the machines that stand where it stands
 #   kiwi-relay-gate check NAME ADDRESS [KEYS]   would it be? Nothing changes
-#   kiwi-relay-gate end NAME              no address is allowed for that machine any more
+#   kiwi-relay-gate end NAME              no address is allowed for that machine any more. It fails until that is so: its line off
+#                                         sshd's file, its tunnel closed. `list` says "ending" until then, not "allowed"
 #   kiwi-relay-gate cut                   every login ends now (a machine's key is another one)
 #   kiwi-relay-gate watch                 ends each login that has no right here as it comes (kiwi-relay-watch.service)
 # After a power cut a home may come back with a new address (backlog 395): there a machine's key opens nothing, but sshd
@@ -584,13 +609,21 @@ for x in podman docker; do if command -v $x >/dev/null 2>&1; then rt=$x; break; 
 # nobody but the VPN server's container reaches the ports (another container, the host itself); not known: nobody at all
 cip=
 [ -z "$rt" ] || cip=$(timeout -k 2 10 $rt inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' km-vpn-server 2>/dev/null) || cip=
-case $cip in *[!0-9.]*|'') only='' ;; *) only="ip saddr != $cip " ;; esac
+case $cip in
+    *[!0-9.]*|'') only='' pass='' ;;
+    # (the login for Allow once, bootallow.py, is sshd's own port behind one of them)
+    *) only="ip saddr != $cip " pass="ip saddr $cip ip daddr @LISTEN@ tcp dport @LOGIN@ dnat ip to @LISTEN@:@SSH@" ;;
+esac
 rules="table inet kiwi_relay
 delete table inet kiwi_relay
 table inet kiwi_relay {
     chain input {
         type filter hook input priority -1; policy accept;
         ip daddr @LISTEN@ tcp dport @RANGE@ ${only}drop
+    }
+    chain allow {
+        type nat hook prerouting priority -100; policy accept;
+        $pass
     }
 }"
 if command -v nft >/dev/null 2>&1; then
@@ -601,7 +634,7 @@ fi
 now=$(date +%s)
 read -r up _rest < /proc/uptime
 up=${up%.*}
-for x in $run.knocks $run.allowed $run.places $run.names $d/machines; do [ -e "$x" ] || : > "$x"; done
+for x in $run.knocks $run.allowed $run.ending $run.places $run.names $d/machines; do [ -e "$x" ] || : > "$x"; done
 # who dialed since the last look, with a key of the network and from an address its lines do not name
 since=$(cat $run.since 2>/dev/null)
 case $since in ''|*[!0-9]*) since=0 ;; esac
@@ -684,6 +717,7 @@ elif [ "$asks" = allow ]; then
         fail="its site was on the VPN from another address in the last three minutes: try again then"
     fi
 fi
+had=$(cat $run.allowed)
 if [ "$ask" = end ] || { [ "$ask" = allow ] && [ -z "$fail" ]; }; then
     put $run.allowed "$(
         awk -v n="$who" '$1 != n' $run.allowed
@@ -692,7 +726,7 @@ if [ "$ask" = end ] || { [ "$ask" = allow ] && [ -z "$fail" ]; }; then
 fi
 # an allowed address ends with its time, by the clock or by how long the master runs (a clock set back ends it no later), and
 # once that machine or its site's gateway is on the VPN again: its place is known then (over IPv6 it is not: the boot systems
-# dial over IPv4). /run: a restart ends it too
+# dial over IPv4). /run: after a restart the first look ends it
 let_in=$(while read -r name at from_then until up_until with; do
     [ "$until" -gt "$now" ] && [ "$up_until" -gt "$up" ] || continue
     peers=$(peers_of "$name")
@@ -701,6 +735,9 @@ let_in=$(while read -r name at from_then until up_until with; do
     echo "$name $at $from_then $until $up_until $with"
 done < $run.allowed)
 put $run.allowed "$let_in"
+# what is allowed no more is ending, until its line is off sshd's file and its logins are closed
+put $run.ending "$( { text "$let_in" | sed 's/^/on /'; sed 's/^/was /' $run.ending; text "$had" | sed 's/^/was /'; } |
+    awk -v now="$now" '$1 == "on" { on[$2 " " $3] = 1; next } $5 > now && !on[$2 " " $3]++ { print $2, $3, $4, $5 }')"
 # the home's names. One that nobody answers for now keeps the addresses it had
 dns=$(cut -f4 $d/keys | tr , '\n' | sort -u | while read -r n; do
     case $n in ''|-) continue ;; esac
@@ -760,7 +797,8 @@ case $ask in allow|check) [ -z "$unwritten" ] || fail=$unwritten ;; esac
 if [ -n "$cut" ] && cut_logins $whom; then rm -f $run.cut; fi
 # and in every look: whoever has no right by these lines, holding a port or none (its line in the journal lost, the watch
 # not running, its place another one by now)
-sweep
+open=
+sweep || open=1
 held=$(holders)
 while IFS=$tab read -r name _peers _ips _names _key _site line; do
     port=${line#*permitlisten=\"@LISTEN@:}
@@ -769,6 +807,8 @@ while IFS=$tab read -r name _peers _ips _names _key _site line; do
         if right "$name" "$at" 2>/dev/null; then echo "up $name $at $on"; else echo "wrong $name"; fi
     done
 done < $d/keys > $run.up
+if [ -z "$unwritten" ] && [ -z "$open" ] && ! grep -q '^wrong ' $run.up; then : > $run.ending
+elif [ "$ask" = end ]; then fail=${unwritten:-"an unlock tunnel did not end: try again"}; fi
 # the last place known of each, beside a new address
 { cat $run.open; awk 'NR == FNR { open[$1] = 1; next } !($1 in open)' $run.open $run.places; } | awk '!had[$1]++' > $run.places.new
 [ -s $run.open ] || cp $run.places $run.places.new
@@ -779,6 +819,7 @@ mv -f $run.places.new $run.places
     sed 's/^/knock /' $run.knocks
     awk '{ print "more", $1, $3, $4 }' $run.more
     cut -d' ' -f1-4 $run.allowed | sed 's/^/allowed /'
+    sed 's/^/ending /' $run.ending
     cat $run.up
     sed 's/^/open /' $run.open
     sed 's/^/was /' $run.places
@@ -842,7 +883,7 @@ if cmp -s $conf.new $conf; then
 else
     if [ -f $conf ]; then cp -p $conf $conf.was; else rm -f $conf.was; fi
     mv -f $conf.new $conf
-    if sshd -t && sshd -T -C user=$u,host=kiwi,addr=127.0.0.1 >/dev/null; then
+    if sshd -t && sshd -T -C user=$u,host=kiwi,addr=127.0.0.1,laddr=127.0.0.1 >/dev/null; then
         rm -f $conf.was
         svc=$(systemctl is-active -q sshd.service 2>/dev/null && echo sshd || echo ssh)
         systemctl reload "$svc" 2>/dev/null || true
@@ -867,6 +908,11 @@ exec 9> /run/kiwi-relay.lock
 flock -w 120 9 || true
 systemctl disable --now -q @GATE_UNIT@.timer @GATE_UNIT@.service @WATCH_UNIT@.service 2>/dev/null || true
 rm -f /etc/ssh/kiwi-relay/authorized_keys /etc/ssh/kiwi-relay/keys /etc/ssh/kiwi-relay/machines /run/kiwi-relay.lines
+# the login for Allow once (bootallow.py)
+if [ -e /etc/ssh/kiwi-allow ]; then
+    rm -rf /etc/ssh/kiwi-allow /usr/local/sbin/kiwi-allow /etc/sudoers.d/kiwi-allow
+    pkill -KILL -u kiwi-allow 2>/dev/null || true
+fi
 # its tunnels end now: no line gives anybody a port any more
 if [ -x @GATE_PATH@ ]; then KIWI_RELAY_LOCKED=1 @GATE_PATH@ cut || true; fi
 rm -f @GATE_PATH@ /etc/systemd/system/@GATE_UNIT@.service /etc/systemd/system/@GATE_UNIT@.timer /etc/systemd/system/@WATCH_UNIT@.service
@@ -880,7 +926,7 @@ fi
 # nobody of it left (a gate that was not there), then the account
 pkill -KILL -f '^sshd[a-z-]*: kiwi-relay' 2>/dev/null || true
 if command -v nft >/dev/null 2>&1; then nft delete table inet kiwi_relay 2>/dev/null || true; fi
-for x in nft since knocks more allowed places names lines list cut; do rm -f /run/kiwi-relay.$x; done
+for x in nft since knocks more allowed ending places names lines list cut; do rm -f /run/kiwi-relay.$x; done
 if id -u kiwi-relay >/dev/null 2>&1; then userdel kiwi-relay 2>/dev/null || true; fi
 echo removed
 '''.replace("@DROP_IN@", DROP_IN).replace("@GATE_UNIT@", GATE_UNIT).replace("@WATCH_UNIT@", WATCH_UNIT).replace("@GATE_PATH@", GATE_PATH)
@@ -924,7 +970,7 @@ def machine_lines(master):
 
 def master_script(master):
     lo, _, hi = PORTS.partition("-")
-    gate = GATE.replace("@LISTEN@", listen_address(master)).replace("@RANGE@", "%s-%s" % (lo, hi)).replace("@CUTOFF@", str(CUTOFF))
+    gate = GATE.replace("@LISTEN@", listen_address(master)).replace("@RANGE@", "%s-%s" % (lo, hi)).replace("@CUTOFF@", str(CUTOFF)).replace("@LOGIN@", str(ALLOW_PORT)).replace("@SSH@", str(_ssh_port(master)))
     gate = gate.replace("@KNOCK@", str(KNOCK)).replace("@ALLOW@", str(ALLOW)).replace("@LIVE@", str(LIVE)).replace("@REDIAL@", str(REDIAL))
     return (MASTER_SCRIPT.replace("@DROP_IN@", DROP_IN).replace("@GATE_SERVICE@", GATE_SERVICE).replace("@GATE_TIMER@", GATE_TIMER)
             .replace("@WATCH_SERVICE@", WATCH_SERVICE).replace("@WATCH_UNIT@", WATCH_UNIT).replace("@GATE_UNIT@", GATE_UNIT).replace("@GATE_PATH@", GATE_PATH).replace("@GATE@", gate)
@@ -948,7 +994,7 @@ def setup_master(master, tgt=None, vpn=None, run=None):
         def change(rec):
             was = rec["masters"].get(master.name) or {}
             passes = sorted(int(p) for p in vpn) if vpn is not None else (was.get("vpn") if isinstance(was.get("vpn"), list) else [])
-            rec["masters"][master.name] = {"host_key": host_key, "keys": took, "vpn": passes}
+            rec["masters"][master.name] = dict({"host_key": host_key, "keys": took, "vpn": passes}, **{k: was[k] for k in ("allow", "peer", "unsure") if k in was})
         _update(fleet, change)
     return took
 
@@ -972,6 +1018,9 @@ def after_apply(master, tgt, run=None):
         took = setup_master(master, tgt, vpn=passes, run=run)
         if took:
             util.say("%s: carries the unlock tunnels of %s" % (master.name, ", ".join(sorted(took))))
+        from . import bootallow
+        if master in bootallow.behind(master.fleet):
+            bootallow.setup(master, tgt, run)
     except KiwiError as e:
         util.warn("%s: its side of the unlock tunnels was not set up: %s" % (master.name, str(e).splitlines()[-1][:160]))
 
@@ -988,26 +1037,211 @@ def _an_address(text):
         return ""
 
 
+# What a person is asked, from what all masters know together: one program, in awk, because a master has nothing else (CoreOS
+# has no Python). In gawk and in mawk it says the same (the tests run both). A row of its input is words with one space between:
+#   now T; ours ADDRESS: a master's own public one; speaks NAME WHO: where WHO is on the VPN from says where NAME stands
+#   (evidence); part NAME: it dials masters at boot; typed NAME ADDRESS: named by a person; carries NAME: a master that carries
+#   tunnels; near ADDRESS [WAS...]: say only how near it is; tell KEY WORD...: say only the sentences about these values of an
+#   ask. Then of each master, by name: master NAME TIME (when it was heard), and out of its list (GATE), with the times
+#   by this clock: knock NAME ADDRESS FIRST LAST, more NAME N RANGES, allowed|ending NAME ADDRESS FROM UNTIL, up NAME
+#   ADDRESS, open|was NAME ADDRESS, seen WHO ADDRESS TIME
+# It prints JSON, as dials() says. clock: seconds east of UTC for a time in a sentence, "": in minutes from now. asks=addresses:
+# for a phone, that key's name and the sentences too, as `words`. only=typed: nothing but why the typed address is not allowed.
+BOTH_THERE = "If both stand there, behind a carrier NAT, unlock it over its LAN or at its console"
+COPIED = "It dials from several addresses at once: its disk may have been copied."
+CHANGES = "It changes its address within its provider's range, as behind a carrier NAT."
+JUDGE = (r'''
+function when(t,    s) {        # a moment that comes, in a sentence
+    if (clock == "") { s = int((t - now + 59) / 60); return "in " s " minute" (s == 1 ? "" : "s") }
+    s = (t + clock) % 86400; return sprintf("from %02d:%02d on", int(s / 3600), int(s % 3600 / 60))
+}
+function commas(words,    got) { got = words; gsub(/ /, ", ", got); return got }
+function both(words,    got) { got = words; gsub(/ /, " and ", got); return got }
+# what to know of an address before it is allowed, a sentence each, the most important first (site, whose: MACHINE!ADDRESS)
+function sentences(copied, changes, more, site, whose, till, here, beside, near, was, let, by,    n, i, y, w, got) {
+    got = copied ? "@COPIED@\n" : changes ? "@CHANGES@\n" : ""
+    if (let != "") got = got both(let) " let" (split(let, y, " ") == 1 ? "s" : "") " it in from there already: allowed here, it answers through " (by == "" ? "the others" : both(by)) " too.\n"
+    if (more) got = got more " more address" (more == 1 ? " is" : "es are") " not named here.\n"
+    n = split(site, y, " ")
+    for (i = 1; i <= n; i++) { split(y[i], w, "!"); got = got w[1] " stands at the same place and is on the VPN from " w[2] ": nothing is allowed. If it stands elsewhere, set its site. @BOTH@.\n" }
+    if (whose != "") { split(whose, w, "!"); got = got w[1] " was on the VPN from " w[2] " a moment ago: it can be allowed " when(till) ".\n" }
+    if (here) got = got "Another machine of its site is on the VPN from this address.\n"
+    if (beside != "") got = got commas(beside) " of its site wait" (split(beside, y, " ") == 1 ? "s" : "") " at this address too.\n"
+    return got (near == "same" ? "It had this address before." : near == "range" ? "Same range as before: " commas(was) "." : \
+        was != "" ? "Another range than before: " commas(was) "." : "Its address before is not known.")
+}
+# why an address is not allowed, "" when it may be
+function refusal(site, whose, till,    n, i, y, w, by) {
+    if (site != "") {
+        n = split(site, y, " "); by = ""
+        for (i = 1; i <= n; i++) { split(y[i], w, "!"); by = add(by, w[1]) }
+        by = commas(by)
+        return by " stands at the same place and is on the VPN from another address: nothing is allowed. If " by " stands elsewhere, set its site. @BOTH@"
+    }
+    if (whose != "") { split(whose, w, "!"); return w[1] " was on the VPN from another address a moment ago: allow it " when(till) }
+    return ""
+}
+function range(a,    g) {       # the /16 of an IPv4 address, the /32 of an IPv6 one
+    split(a, g, a ~ /:/ ? ":" : "."); return a ~ /:/ ? "6:" (g[1] == "" ? 0 : g[1]) ":" (g[2] == "" || g[1] == "" ? 0 : g[2]) : "4:" g[1] "." g[2]
+}
+function family(a) { return a ~ /:/ ? 6 : 4 }
+function near(a, before,    n, i, w, got) {
+    n = split(before, w, " "); got = ""
+    for (i = 1; i <= n; i++) { if (w[i] == a) return "same"; if (range(w[i]) == range(a)) got = "range" }
+    return got
+}
+function text(x) { return "\"" x "\"" }          # (names and addresses alone come here: nothing in them has to be written otherwise)
+function list(words,    n, i, w, got) { n = split(words, w, " "); got = ""; for (i = 1; i <= n; i++) got = got (i > 1 ? ", " : "") text(w[i]); return "[" got "]" }
+function truth(x) { return x ? "true" : "false" }
+function has(words, x) { return index(" " words " ", " " x " ") > 0 }
+function add(words, x) { return index(" " words " ", " " x " ") ? words : words (words == "" ? "" : " ") x }
+function sorted(words,    n, i, j, w, x, got) {
+    n = split(words, w, " ")
+    for (i = 2; i <= n; i++) { x = w[i] ""; for (j = i - 1; j > 0 && w[j] "" > x; j--) w[j + 1] = w[j]; w[j + 1] = x }
+    got = ""; for (i = 1; i <= n; i++) got = add(got, w[i])
+    return got
+}
+$1 == "now" { now = $2 }
+$1 == "near" { before = ""; for (i = 3; i <= NF; i++) before = add(before, $i); print near($2, before); only = "near"; exit }
+$1 == "tell" { v = ""; for (i = 3; i <= NF; i++) v = add(v, $i); told[$2] = v; only = "tell"; next }
+$1 == "carries" { carries = add(carries, $2) }
+$1 == "ours" { ours[$2] = 1 }
+$1 == "part" { part[$2] = 1 }
+$1 == "speaks" { speaks[$2] = add(speaks[$2], $3) }
+$1 == "typed" { typed_name = $2; typed_at = $3 }
+$1 == "master" { m = $2; at = $3; heard = add(heard, m) }
+$1 == "more" { if (!($2 in more) || $3 > more[$2]) more[$2] = $3 + 0; if (!($2 in ranges) || $4 > ranges[$2]) ranges[$2] = $4 + 0 }
+$1 == "up" { k = $2 " " $3; if (!(k in up)) { ups[$2] = add(ups[$2], $3); up[k] = at + 0 } else if (at > up[k]) up[k] = at + 0 }
+$1 == "seen" { gsub(/[][]/, "", $3); n_seen++; s_who[n_seen] = $2; s_at[n_seen] = $3; s_time[n_seen] = $4 + 0 }
+!($2 in part) { next }
+# (as the gate says them: several addresses with a comma between)
+$1 == "open" { n = split($3, x, ","); for (i = 1; i <= n; i++) { k = $2 " " x[i]; lets[k] = add(lets[k], m); was[$2] = add(was[$2], x[i]) } }
+$1 == "was" { n = split($3, x, ","); for (i = 1; i <= n; i++) was[$2] = add(was[$2], x[i]) }
+$1 == "allowed" && $5 > now { k = $2 " " $3; if (!(k in until) || $5 > until[k]) until[k] = $5 + 0; let_by[k] = add(let_by[k], m); lets[k] = add(lets[k], m) }
+# (one that is ending is let in no more, so it may be a question again. Until it is done with it has to go before another one)
+$1 == "ending" && $5 > now { k = $2 " " $3; if (!(k in until) || $5 > until[k]) until[k] = $5 + 0; let_by[k] = add(let_by[k], m) }
+$1 == "knock" { n_knock++; k_of[n_knock] = $2 " " $3; k_first[n_knock] = $4 + 0; k_last[n_knock] = $5 + 0; k_by[n_knock] = m; k_still[n_knock] = $5 > at - REDIAL }
+END {
+    if (only == "near") exit
+    if (only == "tell") {
+        print sentences("copied" in told, "changes" in told, told["more"] + 0, told["site"], told["wait"], told["until"] + 0, "here" in told, told["beside"], told["near"], told["was"], told["let"], told["masters"])
+        exit
+    }
+    if (asks == "") asks = "asks"
+    # what a master heard of an address that it lets that machine in from by now is no question. For the other ones it is: who
+    # comes over one of them does not reach the machine through this one
+    for (i = 1; i <= n_knock; i++) {
+        k = k_of[i]; if (has(lets[k], k_by[i])) continue
+        if (!(k in first) || k_first[i] < first[k]) first[k] = k_first[i]
+        if (!(k in last) || k_last[i] > last[k]) last[k] = k_last[i]
+        by[k] = add(by[k], k_by[i])
+        if (k_still[i]) still[k] = 1
+    }
+    why = (typed_name in part) ? "its masters know this address already" : "it dials no master at boot"
+    k = typed_name " " typed_at
+    if (self == "" ? k in until : has(let_by[k], self)) why = ""
+    else if (self != "" && has(lets[k], self)) why = self " lets it in from there already"
+    # (a typed one: while a master does not know it. `self`: a phone asks that one, and it alone allows)
+    n = split(self == "" ? heard : self, y, " ")
+    if (self != "" && has(lets[k], self)) delete first[k]
+    else if (typed_name in part && !(k in first))
+        for (i = 1; i <= n; i++) if (y[i] != typed_name && !has(lets[k], y[i])) { first[k] = last[k] = now; by[k] = "" }
+    n = 0
+    for (k in first) { split(k, x, " "); if (!(x[2] in ours)) { n++; ask[n] = k; is_ask[k] = 1 } }
+    # the last heard first, then by name and address
+    for (i = 2; i <= n; i++) {
+        k = ask[i]
+        for (j = i - 1; j > 0 && (last[ask[j]] < last[k] || (last[ask[j]] == last[k] && ask[j] "" > k "")); j--) ask[j + 1] = ask[j]
+        ask[j + 1] = k
+    }
+    if (only == "") printf "{%s: [", text(asks)
+    for (i = 1; i <= n; i++) {
+        k = ask[i]; split(k, x, " "); name = x[1]; a = x[2]
+        here = live = recent = 0; site = ""
+        for (s = 1; s <= n_seen; s++) {
+            if (!index(" " speaks[name] " ", " " s_who[s] " ") || family(s_at[s]) != family(a)) continue
+            if (s_time[s] > first[k]) { live = 1; site = add(site, s_who[s] "!" s_at[s]); if (s_at[s] == a) here = 1 }
+            if (s_time[s] > now - LIVE) {
+                if (s_at[s] == a) here = 1
+                w = s_who[s] "!" s_at[s]
+                if (!recent || s_time[s] > recent || (s_time[s] == recent && w "" > whose "")) { recent = s_time[s]; whose = w }
+            }
+        }
+        others = beside = ""
+        for (j = 1; j <= n; j++) {
+            o = ask[j]; split(o, y, " ")
+            if (y[1] == name && y[2] != a && (((o in still) && (k in still)) || (last[o] >= first[k] && last[k] >= first[o]))) others = add(others, y[2])
+            if (y[1] != name && y[2] == a && index(" " speaks[name] " ", " " y[1] " ")) beside = add(beside, y[1])
+        }
+        n_ups = split(ups[name], y, " ")
+        for (j = 1; j <= n_ups; j++) if (y[j] != a && last[k] > up[name " " y[j]] - REDIAL) others = add(others, y[j])
+        n_more = (name in more) ? more[name] : 0
+        copied = (name in ranges) && ranges[name] > 1
+        n_others = split(others, y, " ")
+        for (j = 1; j <= n_others; j++) if (range(y[j]) != range(a)) copied = 1
+        site = here ? "" : sorted(site)
+        if (here || live || !recent) whose = ""
+        if (name == typed_name && a == typed_at) why = refusal(site, whose, recent + LIVE + 1)
+        if (only != "") continue
+        changes = (others != "" || n_more) && !copied
+        printf "%s{\"machine\": %s, \"address\": %s, \"first\": %d, \"last\": %d, \"masters\": %s, \"let\": %s, \"was\": %s, \"here\": %s, \"site\": [", \
+            (i > 1 ? ", " : ""), text(name), text(a), first[k], last[k], list(by[k]), list(sorted(lets[k])), list(was[name]), truth(here)
+        n_site = split(site, y, " ")
+        for (j = 1; j <= n_site; j++) { split(y[j], w2, "!"); printf "%s{\"machine\": %s, \"address\": %s}", (j > 1 ? ", " : ""), text(w2[1]), text(w2[2]) }
+        printf "], \"wait\": "
+        if (whose == "") printf "null"
+        else { split(whose, w2, "!"); printf "{\"machine\": %s, \"address\": %s, \"until\": %d}", text(w2[1]), text(w2[2]), recent + LIVE + 1 }
+        printf ", \"beside\": %s, \"others\": %s, \"more\": %d, \"copied\": %s, \"changes\": %s, \"near\": %s", \
+            list(sorted(beside)), list(sorted(others)), n_more, truth(copied), truth(changes), text(near(a, was[name]))
+        if (asks == "addresses") {
+            w = sentences(copied, changes, n_more, site, whose, recent + LIVE + 1, here, sorted(beside), near(a, was[name]), was[name], sorted(lets[k]), by[k])
+            gsub(/\n/, "\", \"", w); printf ", \"words\": [\"%s\"]", w
+        }
+        printf "}"
+    }
+    if (only != "") { print why; exit }
+    printf "], \"allowed\": ["
+    w = ""
+    for (k in until) { split(k, x, " "); w = add(w, x[1] "!" x[2]) }
+    n = split(sorted(w), y, " ")
+    for (j = 1; j <= n; j++) {
+        split(y[j], w2, "!"); k = w2[1] " " w2[2]
+        printf "%s{\"machine\": %s, \"address\": %s, \"until\": %d, \"masters\": %s}", (j > 1 ? ", " : ""), text(w2[1]), text(w2[2]), until[k], list(let_by[k])
+    }
+    printf "], \"silent\": ["
+    n = split(sorted(carries), y, " "); m = 0
+    for (j = 1; j <= n; j++) if (!index(" " heard " ", " " y[j] " ")) printf "%s%s", (m++ ? ", " : ""), text(y[j])
+    printf "]"
+    if (typed_name != "" && asks == "asks") printf ", \"refused\": %s", text(why)
+    print "}"
+}
+''').replace("@COPIED@", COPIED).replace("@CHANGES@", CHANGES).replace("@BOTH@", BOTH_THERE)
+
+
+def _judge(rows, now=None):
+    """What JUDGE says to these rows (lists of words); a time in a sentence as people here read it."""
+    now = int(now or time.time())
+    clock = calendar.timegm(util.local(now).timetuple()) - now
+    r = subprocess.run(["awk", "-v", "REDIAL=%d" % REDIAL, "-v", "LIVE=%d" % LIVE, "-v", "clock=%d" % clock, JUDGE], input="".join(" ".join(map(str, x)) + "\n" for x in rows),
+                       capture_output=True, text=True, timeout=30, env=dict(os.environ, LC_ALL="C"))
+    if r.returncode != 0:
+        raise KiwiError("awk could not judge what the masters say: %s" % (r.stderr.strip().splitlines() or ["no answer"])[-1][:160])
+    return r.stdout
+
+
 def nearness(address, was):
     """How near an address is to those the machine had before: "same", "range" (the same /16, of IPv6 the same /32) or "". A
     provider often gives the next address out of the same range: something to know, never a proof."""
-    if address in was:
-        return "same"
-    try:
-        new = ipaddress.ip_address(address)
-        net = ipaddress.ip_network("%s/%d" % (new, 16 if new.version == 4 else 32), strict=False)
-        return "range" if any(ipaddress.ip_address(a) in net for a in was if ipaddress.ip_address(a).version == new.version) else ""
-    except ValueError:
-        return ""
+    return _judge([["near", address] + list(was)]).strip()
 
 
 def gate_said(text, came=None):
     """What a master's gate knows (`kiwi-relay-gate list`, and boot_gate= in its agent's report): {asks: [{machine, address,
     first, last}], more: {machine: (how many more addresses it dials from, out of how many ranges all of them are)}, up: {machine whose tunnel is open: (the address it comes from, how many connections it hands
-    on now)}, wrong: {machine whose port somebody without a right holds}, allowed: [{machine, address, until}], open, was: {machine:
-    [address]}, seen: [(machine, address, time): where each is on the VPN from], away: its VPN server does not answer, at: when}; {} when it said nothing.
+    on now)}, wrong: {machine whose port somebody without a right holds}, allowed: [{machine, address, until}], ending: the same of those it
+    lets in no more, and is not done with yet, open, was: {machine: [address]}, seen: [(machine, address, time): where each is on the VPN from], away: its VPN server does not answer, at: when}; {} when it said nothing.
     `came`: when it said so; the times are by this clock then, not by the master's."""
-    out = {"asks": [], "more": {}, "up": {}, "wrong": set(), "allowed": [], "open": {}, "was": {}, "seen": [], "away": False, "at": came or time.time()}
+    out = {"asks": [], "more": {}, "up": {}, "wrong": set(), "allowed": [], "ending": [], "open": {}, "was": {}, "seen": [], "away": False, "at": came or time.time()}
     now = off = None
     for ln in str(text or "").splitlines():
         f = (ln[len("boot_gate="):] if ln.startswith("boot_gate=") else ln).split()
@@ -1024,12 +1258,12 @@ def gate_said(text, came=None):
             out["more"][f[1]] = (int(f[2]), int(f[3]))
         elif kind == "up" and len(f) == 4 and _an_address(f[2]) and f[3].isdigit():
             out["up"][f[1]] = (_an_address(f[2]), int(f[3]))
-        elif kind in ("knock", "allowed") and len(f) == 5 and _an_address(f[2]) and f[3].isdigit() and f[4].isdigit():
+        elif kind in ("knock", "allowed", "ending") and len(f) == 5 and _an_address(f[2]) and f[3].isdigit() and f[4].isdigit():
             row, a, b = {"machine": f[1], "address": _an_address(f[2])}, int(f[3]) + off, int(f[4]) + off
             if kind == "knock":
                 out["asks"].append(dict(row, first=a, last=b))
             else:
-                out["allowed"].append(dict(row, since=a, until=b))
+                out[kind].append(dict(row, since=a, until=b))
         elif kind in ("open", "was") and len(f) == 3:
             out[kind].setdefault(f[1], []).extend(a for a in map(_an_address, f[2].split(",")) if a)
         elif kind == "seen" and len(f) == 4 and _an_address(f[2].strip("[]")) and f[3].isdigit():
@@ -1066,15 +1300,9 @@ def evidence(host, now=None):
     return out
 
 
-def _range(address):
-    """The range an address is in: the /16 of an IPv4 address, the /32 of an IPv6 one."""
-    a = ipaddress.ip_address(address)
-    return ipaddress.ip_network("%s/%d" % (a, 16 if a.version == 4 else 32), strict=False)
-
-
 def dials(fleet, said, now=None, typed=None):
     """The question for a person, from what all masters know together. `said`: {master: (what its gate says, when)}.
-    {asks: [...], allowed: [{machine, address, until, masters}], silent: [masters that carry tunnels and said nothing]}. An
+    {asks: [...], allowed: [{machine, address, until, masters}] (also at a master that is not done with ending it), silent: [masters that carry tunnels and said nothing]}. An
     ask, the last heard first: {machine, address, first, last, masters: where it dials, was: its addresses before, near:
     nearness(), site: [{machine, address}]: the machines that stand where it does and are on the VPN from elsewhere since it
     dials (evidence; then nothing is allowed), wait: {machine, address, until}: one was a moment ago, which may be from before
@@ -1083,91 +1311,39 @@ def dials(fleet, said, now=None, typed=None):
     one of these does not reach it), others: its other addresses at the same time, also one its tunnel is open from, more: how many
     more there are than are named, copied: they are of several ranges: its disk may have been copied, changes: of one range
     all, as a provider with a carrier NAT gives them}.
+    With `typed`, refused: why that one is not allowed, "" when it may be.
     Left out: an address that every master it dials lets it in from, one of the masters' own (its site's gateway carries its LAN
     out there), a machine this network does not have. `typed`: (machine, address) that a person named: judged too."""
     now, parts = now or time.time(), participants(fleet)
     heard = {m: got for m, got in ((m, gate_said(*x)) for m, x in said.items()) if got}
-    ours = {_public(m) for m in _masters(fleet)}
-    asks, allowed, lets, was, seen, more, up = {}, {}, {}, {}, {}, {}, {}
+    asking = {x["machine"] for got in heard.values() for x in got["asks"]} | ({typed[0]} if typed else set())
+    rows = [["now", now]] + [["part", n] for n in sorted(parts)]
+    rows += [["ours", a] for a in sorted({_public(m) for m in _masters(fleet)}) if a]
+    rows += [["speaks", n, who] for n in sorted(asking & set(parts)) for who in evidence(fleet.hosts[n], now)]
+    rows += [["typed"] + list(typed)] if typed else []
+    rows += [["carries", m.name] for m in carriers(fleet)]
     for m, got in sorted(heard.items()):
-        for name, (n, ranges) in got["more"].items():
-            more[name] = tuple(map(max, more.get(name, (0, 1)), (n, ranges)))
-        for name, (address, _on) in got["up"].items():
-            up.setdefault(name, {})[address] = max(up.get(name, {}).get(address, 0), got["at"])
-        for name in parts:
-            for a in got["open"].get(name, []):
-                lets.setdefault((name, a), set()).add(m)
-            was.setdefault(name, []).extend(got["open"].get(name, []) + got["was"].get(name, []))
-        for name, address, at in got["seen"]:
-            seen.setdefault(name, []).append((address, at))
-        for x in got["allowed"]:
-            if x["machine"] in parts and x["until"] > now:
-                a = allowed.setdefault((x["machine"], x["address"]), dict(x, masters=[]))
-                a.update(until=max(a["until"], x["until"]), masters=a["masters"] + [m])
-                lets.setdefault((x["machine"], x["address"]), set()).add(m)
-        for x in got["asks"]:
-            if x["machine"] in parts and m not in lets.get((x["machine"], x["address"]), ()):
-                a = asks.setdefault((x["machine"], x["address"]), dict(x, masters=[]))
-                a.update(first=min(a["first"], x["first"]), last=max(a["last"], x["last"]), masters=a["masters"] + [m],
-                         dials=a.get("dials") or x["last"] > got["at"] - REDIAL)       # (it still does)
-    if typed and typed[0] in parts:
-        asks.setdefault(typed, {"machine": typed[0], "address": typed[1], "first": now, "last": now, "masters": [], "dials": False})
-    asks = {k: dict(x, let=sorted(lets.get(k, ()))) for k, x in asks.items()
-            if x["address"] not in ours and (x["masters"] or not set(heard) - {k[0]} <= lets.get(k, set()))}
-    speak = {name: evidence(fleet.hosts[name], now) for name in {n for n, _a in asks}}
-    for (name, address), x in asks.items():
-        there = [(at, n, a) for n in speak[name] for a, at in seen.get(n, []) if (":" in a) == (":" in address)]
-        live = [y for y in there if y[0] > x["first"]]
-        recent = [y for y in there if y[0] > now - LIVE]
-        here = any(a == address for _at, _n, a in live + recent)
-        others = {a for (n, a), y in asks.items() if n == name and a != address
-                  and (y["dials"] and x["dials"] or y["last"] >= x["first"] and x["last"] >= y["first"])}
-        others |= {a for a, at in up.get(name, {}).items() if a != address and x["last"] > at - REDIAL}
-        n_more, n_ranges = more.get(name, (0, 1))
-        copied = n_ranges > 1 or len({_range(a) for a in others | {address}}) > 1
-        x.update(was=list(dict.fromkeys(was.get(name, []))), here=here,
-                 site=[] if here else [{"machine": n, "address": a} for n, a in sorted({(n, a) for _at, n, a in live})],
-                 wait=None if here or live or not recent else dict(zip(("until", "machine", "address"), max(recent)), until=int(max(recent)[0]) + LIVE + 1),
-                 beside=sorted(n for n, a in asks if a == address and n != name and n in speak[name]),
-                 others=sorted(others), more=n_more, copied=copied, changes=bool(others or n_more) and not copied)
-        x["near"] = nearness(address, x["was"])
-    for x in asks.values():
-        x.pop("dials")
-    return {"asks": sorted(asks.values(), key=lambda x: (-x["last"], x["machine"], x["address"])),
-            "allowed": sorted(({k: x[k] for k in ("machine", "address", "until", "masters")} for x in allowed.values()),
-                              key=lambda x: (x["machine"], x["address"])),
-            "silent": sorted(m.name for m in carriers(fleet) if m.name not in heard)}
+        rows.append(["master", m, got["at"]])
+        rows += [["knock", x["machine"], x["address"], x["first"], x["last"]] for x in got["asks"]]
+        rows += [[kind, x["machine"], x["address"], x["since"], x["until"]] for kind in ("allowed", "ending") for x in got[kind]]
+        rows += [["more", n] + list(x) for n, x in got["more"].items()] + [["up", n, a] for n, (a, _on) in got["up"].items()]
+        rows += [[kind, n, a] for kind in ("open", "was") for n, at in got[kind].items() for a in at]
+        rows += [["seen"] + list(x) for x in got["seen"]]
+    return json.loads(_judge(rows, now))
 
 
 # what a person compares an address with before it is allowed: on every surface
 COMPARE = ("At its site, a page that shows your IP address shows this one too; a router behind a carrier NAT does not. "
            "Away: ask somebody there.")
-BOTH_THERE = "If both stand there, behind a carrier NAT, unlock it over its LAN or at its console."
-COPIED = "It dials from several addresses at once: its disk may have been copied."
-CHANGES = "It changes its address within its provider's range, as behind a carrier NAT."
 
 
 def dial_words(x):
     """What to know of an address before it is allowed, a sentence each."""
-    out = [COPIED] if x["copied"] else [CHANGES] if x["changes"] else []
-    if x["let"]:
-        out.append("%s let%s it in from there already: allowed here, it answers through %s too." % (
-            " and ".join(x["let"]), "s" if len(x["let"]) == 1 else "", " and ".join(x["masters"]) or "the others"))
-    if x["more"]:
-        out.append("%d more address%s not named here." % (x["more"], " is" if x["more"] == 1 else "es are"))
-    for y in x["site"]:
-        out.append("%s stands at the same place and is on the VPN from %s: nothing is allowed. If it stands elsewhere, set its site. %s"
-                   % (y["machine"], y["address"], BOTH_THERE))
+    rows = [["tell", k] for k in ("copied", "changes", "here") if x[k]] + [["tell", "near", x["near"]], ["tell", "more", x["more"] or 0]]
+    rows += [["tell", k] + list(x[k]) for k in ("beside", "was", "let", "masters")] + [["tell", "site"] + ["%s!%s" % (y["machine"], y["address"]) for y in x["site"]]]
     if x["wait"]:
-        out.append("%s was on the VPN from %s a moment ago: it can be allowed from %s on." % (
-            x["wait"]["machine"], x["wait"]["address"], util.at(x["wait"]["until"])))
-    if x["here"]:
-        out.append("Another machine of its site is on the VPN from this address.")
-    if x["beside"]:
-        out.append("%s of its site wait%s at this address too." % (", ".join(x["beside"]), "s" if len(x["beside"]) == 1 else ""))
-    out.append({"same": "It had this address before.", "range": "Same range as before: %s." % ", ".join(x["was"])}.get(
-        x["near"], "Another range than before: %s." % ", ".join(x["was"]) if x["was"] else "Its address before is not known."))
-    return out
+        rows += [["tell", "wait", "%s!%s" % (x["wait"]["machine"], x["wait"]["address"])], ["tell", "until", int(x["wait"]["until"])]]
+    return _judge(rows, x["wait"]["until"] if x["wait"] else None).splitlines()
 
 
 def carriers(fleet):
@@ -1291,19 +1467,12 @@ def _allow(host, at, run):
     from . import store
     fleet, name = host.fleet, host.name
     got = ask_dials(fleet, run, typed=(name, at))
-    x = next((x for x in got["asks"] if (x["machine"], x["address"]) == (name, at)), None)
     has = [a for a in got["allowed"] if a["machine"] == name]
     if len(got["silent"]) == len(carriers(fleet)):
         raise KiwiError("%s: no master answers (%s)" % (name, ", ".join(got["silent"])))
-    if x is None and at not in [a["address"] for a in has]:
-        raise KiwiError("%s: its masters know this address already" % name)
-    if x and x["site"]:
-        by = ", ".join(sorted({y["machine"] for y in x["site"]}))
-        raise KiwiError("%s: %s stands at the same place and is on the VPN from another address: nothing is allowed. If %s stands "
-                        "elsewhere, set its site. %s" % (name, by, by, BOTH_THERE.rstrip(".")))
-    if x and x["wait"]:
-        raise KiwiError("%s: %s was on the VPN from another address a moment ago: allow it from %s on"
-                        % (name, x["wait"]["machine"], util.at(x["wait"]["until"])))
+    if got["refused"]:
+        raise KiwiError("%s: %s" % (name, got["refused"]))
+    x = next((x for x in got["asks"] if (x["machine"], x["address"]) == (name, at)), None)
     before = _record(fleet)["allowed"].get(name) or {}
     away = [m for m in before.get("masters") or [] if m in got["silent"]] if before.get("until", 0) > time.time() else []
     if away and before.get("address") != at:

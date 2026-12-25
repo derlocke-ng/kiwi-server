@@ -700,7 +700,7 @@ class TestTheRestartWaitsForBackups(unittest.TestCase):
         os.makedirs(os.path.join(self.tmp, "run", "kiwi-server"))
         os.makedirs(os.path.join(self.tmp, "lib"))
         os.makedirs(self.bin)
-        for tool in ("sh", "cat", "awk", "mkdir", "rm", "head", "sed", "echo", "cut"):
+        for tool in ("sh", "cat", "awk", "mkdir", "rm", "head", "sed", "echo", "cut", "mv"):
             if shutil.which(tool):
                 os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
         open(os.path.join(self.tmp, "run", "reboot-required"), "w").close()

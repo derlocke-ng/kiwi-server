@@ -691,8 +691,8 @@ def again():
     # what the disk held before its erase is on it again
     rc, out = vm("set -e; umount %s; wipefs -qa %s; mkfs.ext4 -q -L came-back %s; udevadm settle; n=0; until mount -t ext4 %s /mnt; do n=$((n + 1)); [ $n -lt 10 ]; sleep 1; done; echo old > /mnt/old-content; umount /mnt; udevadm settle" % (at, dev, dev, dev))
     rc2, out2 = apply()
-    rc3, out3 = vm("cat %s/old-content; lsblk -rno FSTYPE,LABEL %s" % (at, dev))
-    check(rc == 0 and rc2 == 0 and "old" in out3 and "ext4 came-back" in out3,
+    rc3, out3 = vm("cat %s/old-content; blkid -c /dev/null -o value -s TYPE -s LABEL %s" % (at, dev))         # (lsblk asks udev, which may be late)
+    check(rc == 0 and rc2 == 0 and sorted(out3.split()) == ["came-back", "ext4", "old"],
           "the disk under a data disk's line holds other content again: the apply mounts it as it is and erases nothing", out + out2[-500:] + out3)
     rc, script = kiwi("script", FLEET, HOST)
     check("wipefs -a" not in script and "erase=" not in script and "mkfs" in script, "the role script erases nothing (no wipefs -a in it)", "")
@@ -702,7 +702,8 @@ def again():
     check(rc != 0 and "is not empty and has no filesystem kiwi-server knows" in out and "gpt" in vm("wipefs -n %s" % dev)[1],
           "a partition table under a data disk's line: the apply stops and says so; nothing is formatted", out[-600:])
     # data without a signature under its line: nothing any tool knows, and no empty disk
-    rc, out = vm("%s; dd if=/dev/urandom of=%s bs=1M count=64 conv=fsync 2>/dev/null; wipefs -n %s; blkid -p %s" % (CLEAN % {"dev": dev}, dev, dev, dev))
+    vm(CLEAN % {"dev": dev})                # (what it says is no part of the look below)
+    rc, out = vm("dd if=/dev/urandom of=%s bs=1M count=64 conv=fsync 2>/dev/null; udevadm settle; wipefs -n %s; blkid -p %s" % (dev, dev, dev))
     before = held(dev)
     rc, said = apply()
     check(not out and rc != 0 and "is not empty and has no filesystem kiwi-server knows: nothing was done to it" in said and held(dev) == before,

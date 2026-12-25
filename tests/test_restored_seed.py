@@ -50,6 +50,8 @@ class World(sk.Seeds):
         super().setUp()
         tk.write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
         tk.write(os.path.join(self.tmp, "secrets", "known_hosts"), "")
+        for n in self.HOSTS:            # (their system disks are encrypted: only such a machine keeps a data disk's key)
+            tk.write(os.path.join(self.tmp, "secrets", "luks", n + ".key"), "its-LUKS-password")
         node = lambda ip, *mods: {"role": "node", "node": {     # noqa: E731
             "modules": ["vpn-client", *mods], "vpn_ip": ip, "vpn-client": {"wireguard_config": "secrets/wg.conf"}}}
         self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {
@@ -63,7 +65,7 @@ class World(sk.Seeds):
                 self.enterContext(mock.patch.object(target, k, v))
         self.sync()
         for n in self.HOSTS:
-            self.assertEqual(self.apply(n), 0)
+            self.assertEqual(self.apply(n), 0, self.said)
 
     # -- the control node: its open store, and what is on its disk
     def sync(self, *_a):

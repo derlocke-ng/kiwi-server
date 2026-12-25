@@ -2602,7 +2602,7 @@ def lost_label(what, q=None):
     machine's name and its server's at the provider."""
     if what == "server" and q:
         return "%s (%s)" % (q["host"], q["server"]) if q.get("server") else q["host"]
-    words = {"network-backup": "Network backup", "backups-before-move": "Backups from before the move", "server": "Server"}
+    words = {"network-backup": "Network backup", "backups-before-move": "Old backups", "server": "Server"}
     return "Backups of " + what[len("backups-of-"):] if what.startswith("backups-of-") else words.get(what) or ("Data disk" if what.startswith("disk-") else what)
 
 

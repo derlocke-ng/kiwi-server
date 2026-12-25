@@ -467,10 +467,10 @@ def only_here(fleet, roles, ms, name, seen, state=None):
                 why = ["Its offsite copy has them too"] if x.hostname in seen["offsite"] else why
                 out.append({"what": "backups-of-" + x.name, "why": "; ".join(why) or "Kept only here"})
     if _store_left(state, h) and seen["moved"] is not False:
-        out.append({"what": "backups-before-move", "why": "Stored here until backup-server moved to %s%s" % (
-            _store_left(state, h), "" if seen["moved"] else ". Whether they are still here is not known")})
+        out.append({"what": "backups-before-move", "why": ("From before backup-server moved to %s" if seen["moved"] else
+                                                            "Moved to %s; whether still here is not known") % _store_left(state, h)})
     for at in (seen["found"] or {}).get("also") or []:
-        out.append({"what": disk_name(at), "why": "%s is on the system's LUKS disk and goes with it" % at})
+        out.append({"what": disk_name(at), "why": "%s goes with the system's LUKS disk" % at})
     kept = state.get("copy") or {}
     if name in (kept.get("hosts") or {}) and "" not in seen["copies"].values():
         folder = _in_folder(fleet, (kept.get("local") or {}).get("dir"))
@@ -488,12 +488,12 @@ def disk_name(at):
 def _last_seen(host, seen):
     """Why nobody knows what is on a rented server now, and when it was last this machine for sure: its agent's last report."""
     if seen["tgt"]:
-        return "What answers there has no mark of this network: what is on it now is not known"
+        return "What answers has no mark of this network"
     try:
         ago = time.time() - os.stat(os.path.join(os.environ.get("KIWI_AGENT_REPORTS") or "", host.name + ".txt")).st_mtime
     except OSError:
-        return "It does not answer: what is on it now is not known"
-    return "It does not answer. Last report %s ago: what is on it now is not known" % recovery.age(ago)
+        return "Does not answer, content not known"
+    return "Last report %s ago, content not known" % recovery.age(ago)
 
 
 def _in_folder(fleet, folder):

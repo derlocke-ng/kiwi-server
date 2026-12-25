@@ -663,7 +663,7 @@ class TestRemoveAndErase(Base):
         (f, api), self.up = self.rented(), False
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual((rc, len(api.snaps), getattr(api, "formatted", 0)), (1, 1, 0), said)
-        self.assertIn("what is on it now is not known", said)
+        self.assertIn("content not known", said)
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", "--lose", "disk-mnt-data,server")
         self.assertEqual(rc, 0, said)
         self.assertEqual((api.state, api.snaps, api.formatted), ("SHUTOFF", [], 1))
@@ -985,15 +985,15 @@ class TestOnlyHere(Base):
     def test_what_a_backup_server_kept_before_it_moved_is_named(self):
         h, fig = self.host("quince", []), self.host("fig", ["backup-server"])
         state = {"moved": {"backup-server": {"1000": {"from": "quince", "to": "fig"}}}}
-        self.assertEqual(self.lost(h, [fig], state=state, moved=True), {"backups-before-move": "Stored here until backup-server moved to fig"})
+        self.assertEqual(self.lost(h, [fig], state=state, moved=True), {"backups-before-move": "From before backup-server moved to fig"})
         self.assertIn("not known", self.lost(h, [fig], state=state, moved=None)["backups-before-move"])
         self.assertEqual(self.lost(h, [fig], state=state, moved=False), {})                 # (its old data was removed since)
         self.assertEqual(self.lost(fig, [h], state=state), {})
-        self.assertEqual(ui.lost_label("backups-before-move"), "Backups from before the move")
+        self.assertEqual(ui.lost_label("backups-before-move"), "Old backups")
 
     def test_a_server_that_nobody_looked_at_is_named(self):
         h, server = self.host("quince", []), {"id": 7, "name": "v2202"}
-        self.assertEqual(self.lost(h, tgt=None, server=server), {"server": "It does not answer: what is on it now is not known"})
+        self.assertEqual(self.lost(h, tgt=None, server=server), {"server": "Does not answer, content not known"})
         self.assertIn("no mark of this network", self.lost(h, server=server)["server"])
         found = {"ram": False, "also": []}
         self.assertEqual(self.lost(h, server=server, found=found), {})
@@ -1006,7 +1006,7 @@ class TestOnlyHere(Base):
 
     def test_another_volume_on_the_systems_disk_is_named(self):
         self.assertEqual(self.lost(self.host("quince", []), found={"ram": False, "also": ["/srv/films"]}),
-                         {"disk-srv-films": "/srv/films is on the system's LUKS disk and goes with it"})
+                         {"disk-srv-films": "/srv/films goes with the system's LUKS disk"})
 
     def test_the_network_backup_that_is_only_there(self):
         h, fig = self.host("quince", []), self.host("fig", [])

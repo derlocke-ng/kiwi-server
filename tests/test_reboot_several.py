@@ -351,7 +351,7 @@ class TestTheCommand(Base):
         self.assertEqual((rc, json.loads(out)["hosts"]), (0, ["quince", "papaya"]), err)
         asked = []
 
-        def went(fleet, roles, hosts, renderer, me=None):
+        def went(fleet, roles, hosts, renderer, me=None, opened=None):
             asked.extend((h.name, careful.to_ask(renderer, roles, h)) for h in careful.order(fleet, roles, hosts, renderer))
             careful.network_names(renderer)
         with mock.patch.object(careful, "reboot", went):

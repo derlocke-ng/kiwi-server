@@ -2,6 +2,7 @@
 fetcher does, what an apply installs. The scripts run here, with stand-ins for rsync and podman."""
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,153 @@ BULK[paste]="privatebin_data:/volume/privatebin_data"
 
 def bundle(text=BACKUP_SH):
     return types.SimpleNamespace(files={"kiwi/backup.sh": (text, 0o755)})
+
+
+def sender(conf):
+    """The sender script with its settings and its note in the test's own folder."""
+    return ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf).replace("/run/kiwi-standby-read.", conf + ".read.")
+
+
+class TestPause(unittest.TestCase):
+    """The app is let go on every way out of the read (25 Dec 2026: the standby lost its power in the middle of one, and the app
+    stood still for more than a quarter of an hour)."""
+    ASK = "rsync --server --sender -logDtpre.iLsfxCIvu --timeout=120 --numeric-ids . /srv/db/"
+    PODMAN = """#!/bin/bash
+f=%(tmp)s/is.$2
+case $1 in
+pause) [ "$(cat "$f")" = running ] || exit 1; echo paused > "$f"; date +%%s%%N >> "$f.log" ;;
+unpause) [ "$(cat "$f")" = paused ] || exit 1; echo running > "$f"; date +%%s%%N >> "$f.log" ;;
+inspect) cat "%(tmp)s/is.${@: -1}" ;;
+esac
+"""
+    # how the read goes: `hangs`, its other side gone: the few bytes for the connection alone; `moves`: some of the data every moment
+    RSYNC = """#!/bin/bash
+echo $$ > %(tmp)s/reads
+case $HOW in
+hangs) for i in {1..400}; do echo -n 1234; read -rt 0.1 <> <(:); done ;;
+moves) for i in $(seq 1 "$FOR"); do head -c 4096 /dev/zero; read -rt 0.1 <> <(:); done ;;
+fails) exit 12 ;;
+esac
+echo done >> %(tmp)s/done
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.tmp])
+        conf = os.path.join(self.tmp, "send.conf")
+        with open(conf, "w") as fh:
+            fh.write("runtime podman\n/srv/db frozen kn-db kn-web\n")
+        os.makedirs(os.path.join(self.tmp, "bin"))
+        for n, text in (("podman", self.PODMAN), ("rsync", self.RSYNC), ("logger", '#!/bin/bash\necho "$*" >> %(tmp)s/logged\n')):
+            p = os.path.join(self.tmp, "bin", n)
+            with open(p, "w") as fh:
+                fh.write(text % {"tmp": self.tmp})
+            os.chmod(p, 0o755)
+        self.script = sender(conf).replace("still=30", "still=2")
+        for x in ("kn-db", "kn-web"):
+            self.put(x, "running")
+
+    def put(self, name, state):
+        with open(os.path.join(self.tmp, "is." + name), "w") as fh:
+            fh.write(state + "\n")
+
+    def states(self):
+        return [open(os.path.join(self.tmp, "is." + x)).read().strip() for x in ("kn-db", "kn-web")]
+
+    def read(self, how, script=None, **env):
+        """A read that goes like `how`, under way: every container of the app paused."""
+        p = subprocess.Popen(["bash", "-c", script or self.script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                             env=dict({"PATH": self.tmp + "/bin:/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": self.ASK, "HOW": how}, **env))
+        self.addCleanup(p.stderr.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def until(self, what, seconds, why):
+        end = time.time() + seconds
+        while not what():
+            self.assertLess(time.time(), end, why)
+            time.sleep(0.02)
+
+    def stood(self):
+        """Seconds that the app stood still."""
+        a, b = [int(x) for x in open(os.path.join(self.tmp, "is.kn-db.log")).read().split()][:2]       # (let go twice, at the end: once is enough)
+        return (b - a) / 1e9
+
+    def nothing_is_left(self):
+        self.until(lambda: not [x for x in os.listdir(self.tmp) if ".read." in x], 6, "the note of the read is still there")
+        self.assertEqual(self.states(), ["running", "running"])
+
+    def test_the_other_side_is_gone(self):
+        p = self.read("hangs")
+        _out, err = p.communicate(timeout=20)
+        self.assertEqual((p.returncode, self.states()), (1, ["running", "running"]))
+        self.assertLess(self.stood(), 7)
+        self.assertIn("the copy was ended, the app goes on: nothing of it moved for 2 seconds", err)
+        self.assertIn("nothing of it moved for 2 seconds", open(os.path.join(self.tmp, "logged")).read())
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "done")))
+        self.nothing_is_left()
+
+    def test_a_long_read_that_moves_comes_to_its_end(self):
+        p = self.read("moves", FOR="50")
+        _out, err = p.communicate(timeout=30)
+        self.assertEqual((p.returncode, err), (0, ""))
+        self.assertGreater(self.stood(), 4.5)
+        self.nothing_is_left()
+
+    def test_there_is_a_limit_however_it_moves(self):
+        script = self.script.replace("$(( 120 + size / 2048 ))", "3")
+        self.assertNotEqual(script, self.script)
+        p = self.read("moves", script, FOR="300")
+        p.communicate(timeout=20)
+        self.assertEqual((p.returncode, self.states()), (1, ["running", "running"]))
+        self.assertLess(self.stood(), 8)
+        self.assertIn("it took longer than 3 seconds", open(os.path.join(self.tmp, "logged")).read())
+        self.nothing_is_left()
+
+    def test_the_limit_leaves_room_for_a_big_database(self):
+        """5.9 GB took 59 seconds at 400 Mbit/s: it has most of an hour."""
+        line = next(x for x in ps.SEND.splitlines() if "size=$(timeout 60 du" in x)
+        for kb, limit in (("6186598", 3140), ("1024", 120), ("x", 3704)):
+            r = subprocess.run(["bash", "-c", "du() { echo '%s\t/srv/db'; }; timeout() { shift; \"$@\"; }; path=/srv/db\n%s\necho $(( 120 + size / 2048 ))" % (kb, line)],
+                               capture_output=True, text=True)
+            self.assertEqual(int(r.stdout), limit)
+
+    def test_whatever_ends_the_sender(self):
+        """The read ends with it: what came after that would be of no one moment."""
+        for sig in (signal.SIGKILL, signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(sig=sig):
+                for f in ("reads", "is.kn-db.log"):
+                    if os.path.exists(os.path.join(self.tmp, f)):
+                        os.remove(os.path.join(self.tmp, f))
+                p = self.read("moves", FOR="300")
+                self.until(lambda: os.path.exists(os.path.join(self.tmp, "reads")) and open(os.path.join(self.tmp, "reads")).read().strip(), 10, "it did not begin")
+                self.assertEqual(self.states(), ["paused", "paused"])
+                pid = int(open(os.path.join(self.tmp, "reads")).read())
+                time.sleep(0.2)
+                p.send_signal(sig)
+                p.wait(10)
+                self.until(lambda: self.states() == ["running", "running"], 6, "the app still stands still")
+                self.until(lambda: not self.runs(pid), 6, "the read goes on")
+                self.nothing_is_left()
+
+    @staticmethod
+    def runs(pid):
+        try:
+            return open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+
+    def test_a_read_that_fails_and_one_beside_the_backup(self):
+        p = self.read("fails")
+        p.communicate(timeout=20)
+        self.assertEqual(p.returncode, 12)
+        self.nothing_is_left()
+        self.put("kn-web", "paused")            # (the backup's pause: not this script's to end)
+        p = self.read("moves", FOR="1")
+        _out, err = p.communicate(timeout=20)
+        self.assertEqual((p.returncode, self.states()), (1, ["running", "paused"]))
+        self.assertIn("kn-web could not be paused now", err)
 
 
 class TestStandby(unittest.TestCase):
@@ -64,7 +212,7 @@ class TestStandby(unittest.TestCase):
         with open(os.path.join(bindir, "logger"), "w") as fh:        # (what it refuses goes to the journal)
             fh.write("#!/bin/bash\nexit 0\n")
         os.chmod(os.path.join(bindir, "logger"), 0o755)
-        script = ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf)
+        script = sender(conf)
 
         def run(cmd):
             if os.path.exists(log):
@@ -328,7 +476,7 @@ class TestStandby(unittest.TestCase):
             os.chmod(os.path.join(bindir, n), 0o755)
 
         def ask(**env):
-            r = subprocess.run(["bash", "-c", ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf)], capture_output=True, text=True, env=dict(
+            r = subprocess.run(["bash", "-c", sender(conf)], capture_output=True, text=True, env=dict(
                 {"PATH": bindir + ":/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": "rsync --server --sender -logDtpre.iLsfxCIvu --numeric-ids . /srv/db/"}, **env))
             return r.returncode, r.stdout.strip()
         self.assertEqual(ask(), (0, "read"))
@@ -348,12 +496,12 @@ class TestStandby(unittest.TestCase):
         conf = os.path.join(self.tmp, "send.conf")
         with open(conf, "w") as fh:
             fh.write("runtime podman\n%s bulk\n" % there)
-        send = ps.SEND.replace("/etc/kiwi-server/standby/send.conf", conf)
+        send = sender(conf)
         gone = "[[ $2 != ${GONE:-none}* ]] || { echo \"kiwi-stack: the disk of $GONE (LABEL=data) is not mounted\" >&2; exit 1; }"
         # (the sender for real: what it lets through is a copy with --delete)
         run, state = self.fetcher("cloud quince.home %s %s bulk\n" % (there, here),
                                   'echo asked >> %s; SSH_ORIGINAL_COMMAND="rsync --server --sender -logDtpr . %s/" bash -c %s >&2 || exit 1\n'
-                                  '[[ $1 == --server ]] || rm -f %s/*' % (log, there, shlex.quote(send.replace("$cmd\n", "true\n", 1)), here),
+                                  '[[ $1 == --server ]] || rm -f %s/*' % (log, there, shlex.quote(send.replace("$cmd <&0 &\n", "true &\n", 1)), here),
                                   **{"kiwi-stack": gone, "logger": "echo \"$*\" >> %s.logged" % log})
         for _ in range(2):
             self.assertEqual(run(GONE=there).returncode, 0)

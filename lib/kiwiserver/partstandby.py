@@ -67,22 +67,76 @@ done < "$conf"
 # its disk is not mounted: the bare folder there, read, would empty the copy on the other machine
 said=$(PATH=$PATH:/usr/local/bin kiwi-stack mounted "$path" 2>&1)
 if [[ $said == *" is not mounted" ]]; then echo "kiwi-standby: ${said#kiwi-stack: }" >&2; exit 1; fi
-paused=''
-thaw() { local x; for x in $paused; do "$rt" unpause "$x" >/dev/null 2>&1; done; }
-trap thaw EXIT
+paused='' reads='' still=30 note=/run/kiwi-standby-read.$$      # (the note: what is paused for this read; NOTE.pid: the rsync that reads)
 state() { "$rt" inspect -f '{{.State.Status}}' "$1" 2>/dev/null; }
-if [[ $kind == frozen && -n $rt && -z $live ]]; then
+# on every way out: the read ends first (what it would still bring is of no one moment), then the app goes on. The note stays
+# when one is not let go: the guard tries on
+thaw() {
+    local x left=''
+    trap '' HUP INT TERM PIPE
+    [[ -z $reads ]] || kill -KILL "$reads" 2>/dev/null
+    for x in $paused; do "$rt" unpause "$x" >/dev/null 2>&1 || [[ $(state "$x") != paused ]] || left=1; done
+    [[ -n $left ]] || rm -f "$note" "$note.pid"
+}
+trap thaw EXIT
+trap 'exit 1' HUP INT TERM PIPE
+# Beside it, in a session of its own: ends the read and lets the app go when this script was killed, when nothing of the data moved
+# for STILL seconds, and after LIMIT seconds in any case. rsync's own --timeout ends no sender whose other side is gone without a
+# word (its power, the line): the few bytes it writes to keep the connection count for it, and the app stood still for more than a
+# quarter of an hour (the drill, 25 Dec 2026)
+guard() { # SENDER NOTE RUNTIME STILL LIMIT
+    local k v x now pid why='' said='' got=0 at=0 left over=0
+    trap '' HUP INT TERM PIPE
+    SECONDS=0
+    while [[ -e $2 ]]; do
+        now=0 pid=$(cat "$2.pid" 2>/dev/null)
+        if [[ -n $pid && -r /proc/$pid/io ]]; then
+            while read -r k v; do case $k in rchar:|wchar:) now=$((now + v)) ;; esac; done 2>/dev/null < "/proc/$pid/io"
+        fi
+        if (( now >= got + 1024 )); then got=$now at=$SECONDS; fi
+        if ! kill -0 "$1" 2>/dev/null; then why='its sender was killed' over=$((over + 1))
+        elif (( SECONDS - at >= $4 )); then why="nothing of it moved for $4 seconds"
+        elif (( SECONDS >= $5 )); then why="it took longer than $5 seconds"; fi
+        if [[ -n $why ]]; then
+            [[ -z $pid ]] || kill -KILL "$pid" 2>/dev/null
+            left=''
+            while read -r x; do
+                "$3" unpause "$x" >/dev/null 2>&1 || [[ $("$3" inspect -f '{{.State.Status}}' "$x" 2>/dev/null) != paused ]] || left=1
+            done < "$2"
+            [[ -n $said ]] || logger -t kiwi-standby "the copy of $(tr '\n' ' ' < "$2")for the warm standby was ended, the app goes on: $why" 2>/dev/null
+            said=1
+            # (killed while it paused one: that pause may still come)
+            if [[ -z $left ]] && (( over > 2 )); then rm -f "$2" "$2.pid"; fi
+        fi
+        sleep 1
+    done
+}
+if [[ $kind == frozen && -n $rt && -z $live && -n $containers ]]; then
+    # (at least 2 MB a second, for all of it: the second read brings only what changed since the first one)
+    size=$(timeout 60 du -sk "$path" 2>/dev/null | cut -f1); [[ $size =~ ^[0-9]+$ ]] || size=7340032
+    : > "$note" || exit 1
+    setsid bash -c "$(declare -f guard); guard \"\$@\"" kiwi-guard $$ "$note" "$rt" "$still" $(( 120 + size / 2048 )) </dev/null >/dev/null 2>&1 &
     for x in $containers; do
-        if "$rt" pause "$x" >/dev/null 2>&1; then paused="$paused $x"; continue; fi
+        paused="$paused $x"; echo "$x" >> "$note"
+        if "$rt" pause "$x" >/dev/null 2>&1; then continue; fi
+        paused=${paused% *}; printf '%s\n' $paused > "$note"
         # one that does not run is read as it lies. One that runs, or that the backup holds paused at this moment and lets
         # go in the middle of the read: not now, the next minute
         case $(state "$x") in
             running|paused) echo "kiwi-standby: $x could not be paused now (its backup runs, perhaps)" >&2; exit 1 ;;
         esac
     done
+    [[ -n $paused ]] || rm -f "$note"
 fi
-$cmd
-rc=$?
+$cmd <&0 &
+reads=$!
+[[ -z $paused ]] || echo "$reads" > "$note.pid"
+wait "$reads"
+rc=$? reads=''
+rm -f "$note.pid"
+if [[ -n $paused && $rc == 137 ]]; then
+    echo "kiwi-standby: the copy was ended, the app goes on: nothing of it moved for $still seconds, or it took too long" >&2; exit 1
+fi
 for x in $paused; do            # (let go by someone else meanwhile: what was read is of no one moment)
     [[ $(state "$x") == paused ]] || { echo "kiwi-standby: $x did not stay paused" >&2; exit 1; }
 done

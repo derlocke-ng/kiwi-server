@@ -581,6 +581,10 @@ What to know:
 - A folder a database lives in is read with the app's containers paused, for as long as
   the read takes (the same care the backup takes). With little change per minute that is a
   moment.
+- When nothing of the data moves for 30 seconds during that pause (the warm standby lost its power, or the
+  connection is cut), the read ends and the app goes on. It also ends after two minutes plus one minute for
+  every 120 MB of the folder, however it moves. The replica stays the one from before, and the next copy
+  tries again.
 - Folders and named volumes are followed.
 - Both machines must be of one kind (two nodes) with the same stack folder.
 - The warm standby's SSH key can do one thing on the machine that runs the app: read the

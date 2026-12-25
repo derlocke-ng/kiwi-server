@@ -6782,7 +6782,9 @@ def control_charge(args, fleet_dir):
         out = {"old": old.name, "at": agentmod.places(old), "numbers": [],
                "urls": [u for u in (sparemod.url(fleet, ms), agentmod.url(fleet, ms)) if u]}
         try:
-            out.update(takeover.hand(old, remote.reach(old, args.ssh), args.dir, args.force, remote.run))
+            here = fleet.hosts.get(me)
+            out.update(takeover.hand(old, remote.reach(old, args.ssh), args.dir, args.force, remote.run,
+                                     takeover.asked_at(out["urls"], agentmod.seen_from(old, here) if here else [])))
         except (KiwiError, OSError) as e:
             out.update(state="silent", why=(str(e).splitlines() or ["?"])[-1][:200])
         out["numbers"] = [k[0] for k in told(chargemod.LOOK, "look").values() if k]

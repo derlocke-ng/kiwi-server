@@ -50,7 +50,7 @@ Each of the two machines keeps `control/charge`: its role, a number, and whose n
 
 | When | What holds |
 |---|---|
-| the spare loses its power before the file is written | it is the spare as before. The control node, stopped for the handover, starts again by its own timer after 15 minutes |
+| the spare loses its power before the file is written | it is the spare as before. The control node, stopped for the handover, starts again once the spare answers that no takeover runs there (it asks every 10 s), by its own timer after 15 minutes at the latest |
 | it loses its power afterwards | its next start puts the data in its place and goes on as the control node, once somebody logged in where the store does not open at boot |
 | and it stays off longer than those 15 minutes | the one before starts again and works on. When the spare is back, it is the control node, with the data of the handover. What was changed in between is kept as changes that never came, and shown |
 | the one before was off, or its line was cut | it starts nothing until the other machine says that it is the spare, or every master says that it knows no higher number |

@@ -212,6 +212,12 @@ class TestTakingOver(Two):
         self.assertEqual((roles["papaya"]["role"], charge.rank(roles["papaya"])), (charge.SPARE, (1, "quince")))
         did = self.did("papaya")
         self.assertLess(next(i for i, x in enumerate(did) if x.startswith("systemd-run")), did.index("systemctl stop kn-control.service"))
+        # once stopped, it asks quince while it waits, at quince's own addresses (backlog 465)
+        soon = next(i for i, x in enumerate(did) if x.startswith("systemd-run --quiet --collect --unit=kiwi-control-soon sh -c"))
+        self.assertLess(did.index("systemctl stop kn-control.service"), soon)
+        self.assertEqual(did[soon - 1 + len(takeover.SOON.splitlines())].rpartition("/kn-control/")[2], "control/ca.pem "
+                         "control-spare.kiwi:443:192.168.1.40 control-spare.kiwi:443:10.8.0.40 control.kiwi:443:192.168.1.40 "
+                         "control.kiwi:443:10.8.0.40")      # (its CA, then both names: on the way back the other name has it)
         self.assertTrue(os.path.exists(self.at("papaya", "runs")))      # it runs again, as the spare
         self.assertFalse(os.path.exists(self.at("papaya", "back")))     # and its way back is not needed any more
         self.assertFalse(os.path.exists(os.path.join(self.new, takeover.TAKING)))
@@ -942,6 +948,192 @@ class TestAnOffboarding(Two):
         self.assertEqual([r["name"] for r in o.under_way()], ["carla"])
 
 
+class TestBackSooner(unittest.TestCase):
+    """Backlog 465 (the spare lab, d10, 25 Dec 2026): the spare lost its power 2 s into the takeover, after the control node had
+    handed over and stopped. For a quarter of an hour nobody acted, until its timer started it. Now it asks the spare while it
+    waits (takeover.SOON), at the spare's own addresses."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        stand_ins = {
+            "curl": '#!/bin/sh\necho "curl $*" >> "$HERE/did"\nwhile [ "$#" -gt 0 ]; do [ "$1" = --resolve ] && at=$2; shift; done\n'
+                    'f="$HERE/said.${at##*:}"; [ -f "$f" ] || f="$HERE/said"\n[ -f "$f" ] || exit 7\ncat "$f"\n',
+            "systemctl": '#!/bin/sh\necho "systemctl $*" >> "$HERE/did"\ncase "$1" in is-active) [ -e "$HERE/runs" ];; '
+                         'restart) : > "$HERE/runs";; esac\n',
+            "sleep": '#!/bin/sh\n[ ! -f "$HERE/later" ] || cp "$HERE/later" "$HERE/said"\n',
+        }
+        os.makedirs(os.path.join(self.dir, "bin"))
+        for name, text in stand_ins.items():
+            write(os.path.join(self.dir, "bin", name), text)
+            os.chmod(os.path.join(self.dir, "bin", name), 0o755)
+
+    def wait(self, *asked):
+        """SOON with stand-ins: what it did."""
+        env = dict(os.environ, PATH=os.path.join(self.dir, "bin") + ":" + os.environ["PATH"], HERE=self.dir)
+        ca = os.path.join(self.dir, "ca.pem")
+        if not os.path.exists(ca) and not getattr(self, "no_ca", False):
+            write(ca, "-----BEGIN CERTIFICATE-----\n")
+        subprocess.run(["sh", "-c", takeover.SOON, "sh", ca] + list(asked), env=env, timeout=60, check=True)
+        return util.read_text(os.path.join(self.dir, "did")).splitlines() if os.path.exists(os.path.join(self.dir, "did")) else []
+
+    def started(self, did):
+        return "systemctl restart kn-control.service" in did
+
+    def test_a_spare_that_takes_over_no_more_lets_it_start_now(self):
+        at = takeover.asked_at(["https://control-spare.kiwi"], ["192.168.1.40", "fd00::40"])
+        self.assertEqual(at, ["control-spare.kiwi:443:192.168.1.40", "control-spare.kiwi:443:[fd00::40]"])
+        write(os.path.join(self.dir, "later"), '{"role":"spare","number":3,"name":"papaya","acts":false,"taking":false}')
+        did = self.wait(*at)
+        self.assertIn("curl -sf --max-time 5 --cacert %s/ca.pem --resolve control-spare.kiwi:443:192.168.1.40 https://control-spare.kiwi/api/charge" % self.dir, did)
+        self.assertTrue(self.started(did))
+        self.assertEqual(did[-1], "systemctl stop kiwi-control-back.timer")
+
+    def test_one_that_is_the_control_node_already_lets_it_start_and_learn_that(self):
+        write(os.path.join(self.dir, "later"), '{"role":"acting","number":4,"name":"quince","acts":true}')
+        self.assertTrue(self.started(self.wait("control-spare.kiwi:443:192.168.1.40")))
+
+    def test_nothing_starts_while_the_takeover_runs_or_nobody_answers(self):
+        for said in ('{"role":"spare","number":3,"name":"papaya","taking":true}',
+                     '{"role":"acting","number":4,"name":"quince","acts":false,"taking":true}', None):
+            with self.subTest(said):
+                for name in ("later", "did", "said"):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(os.path.join(self.dir, name))
+                if said:
+                    write(os.path.join(self.dir, "later"), said)
+                did = self.wait("control-spare.kiwi:443:192.168.1.40")
+                self.assertFalse(self.started(did))
+                self.assertEqual(sum(x.startswith("curl") for x in did), 90)       # (a quarter of an hour: then its timer)
+        os.remove(os.path.join(self.dir, "did"))
+        self.assertEqual(set(self.wait()), {"systemctl is-active --quiet kn-control.service"})     # (no address: the timer alone)
+
+    def test_the_first_answer_that_it_takes_over_ends_the_round(self):
+        """Review of 25 Dec 2026: the spare said "taking" at its VPN address, and an answer "not taking" at another address
+        (somebody else's machine on this LAN) started this one in the middle of the takeover."""
+        write(os.path.join(self.dir, "said.10.196.0.3"), '{"role":"spare","number":3,"name":"quince","taking":true}')
+        write(os.path.join(self.dir, "said.192.168.1.40"), '{"role":"spare","number":3,"name":"quince","taking":false}')
+        did = self.wait("control-spare.kiwi:443:10.196.0.3", "control-spare.kiwi:443:192.168.1.40")
+        self.assertFalse(self.started(did))
+        self.assertFalse([x for x in did if "192.168.1.40" in x])
+
+    def test_without_the_networks_ca_nothing_is_asked(self):
+        self.no_ca = True
+        write(os.path.join(self.dir, "said"), '{"role":"spare","number":3,"name":"quince","taking":false}')
+        self.assertEqual(self.wait("control-spare.kiwi:443:10.196.0.3"), [])
+
+    def test_only_where_it_reaches_the_spare(self):
+        """The spare's LAN address on another site is somebody else's here; on the same LAN it counts."""
+        from types import SimpleNamespace as Host
+        machine = lambda lan, site, vpn: Host(cfg={"network": {"dhcp": False, "address": lan, "site": site}}, role_settings={"vpn_ip": vpn})  # noqa: E731
+        h = {"papaya": machine("192.168.1.10/24", "home", "10.196.0.2"), "quince": machine("192.168.1.40/24", "office", "10.196.0.3"),
+             "fig": machine("192.168.7.40/24", "office", "10.196.0.4")}
+        self.assertEqual(agent.seen_from(h["papaya"], h["quince"]), ["192.168.1.40", "10.196.0.3"])     # (the same network)
+        self.assertEqual(agent.seen_from(h["papaya"], h["fig"]), ["10.196.0.4"])                         # (another site)
+        self.assertEqual(takeover.asked_at(["https://control-spare.kiwi", "https://control.kiwi"], ["10.196.0.4"]),
+                         ["control-spare.kiwi:443:10.196.0.4", "control.kiwi:443:10.196.0.4"])        # (both names: on the way back)
+
+    def test_it_ends_when_the_control_node_runs_again(self):
+        write(os.path.join(self.dir, "runs"), "")
+        self.assertEqual(self.wait("control-spare.kiwi:443:192.168.1.40"), ["systemctl is-active --quiet kn-control.service"])
+
+
+class TestHowItEnds(Two):
+    """Backlog 465: the control node before starts again once the spare says `taking` false (takeover.SOON). However a
+    takeover ends on the spare, what it had to say to the one before (finish, undo) was said while `taking` was still true."""
+
+    def ends(self, **more):
+        """The takeover, with each step to the one before and what `taking` was then; and `taking` after its end."""
+        t, said = self.taker(), []
+        real = t._cli
+
+        def cli(net, what, *rest):
+            said.append((what, t.state()["taking"]))
+            return real(net, what, *rest)
+        t._cli = cli
+        with contextlib.ExitStack() as on:
+            for target, name, how in more.get("patch", ()):
+                on.enter_context(mock.patch.object(target, name, how))
+            try:
+                th = t.start(PASSWORD, "10.8.6.2", **({"anyway": True} if more.get("anyway") else {}))
+            except util.KiwiError:
+                return said, t.state()["taking"]
+            th.join(120)
+        return said, t.state()["taking"]
+
+    def test_done(self):
+        self.sent()
+        self.close_old()
+        self.assertEqual(self.ends(), ([("hand", True), ("finish", True)], True))      # (true until this process is the control node)
+        self.assertEqual(self.starts, [1])
+
+    def test_the_one_before_was_started_again_meanwhile(self):
+        """Review of 25 Dec 2026: it started again between hand-over and finish (its timer, a person) and took a change. Finish
+        made it the spare and emptied its RAM: the change was gone. Now finish leaves it be; it learns the higher number
+        itself and keeps what it changed (Control.stand_down)."""
+        self.sent()
+        self.close_old()
+        t, real = self.taker(), None
+        real = t._cli
+
+        def cli(net, what, *rest):
+            if what == "finish":
+                write(self.at("papaya", "runs"), "")
+                write(self.at("papaya", "ram", "changed"), "a change made meanwhile")
+            return real(net, what, *rest)
+        t._cli = cli
+        t.start(PASSWORD, "10.8.6.2").join(120)
+        self.assertTrue(os.path.exists(self.at("papaya", "ram", "changed")))
+        self.assertEqual(charge.read(self.old)["role"], charge.ACTING)          # (as it was: it stands down itself)
+        self.assertFalse(charge.read(self.new)["free"])                         # (it waits for its word, as after a cut)
+        self.assertNotIn("systemctl restart kn-control.service", self.did("papaya")[-3:])
+
+    def test_failed_before_the_step_that_decides(self):
+        self.sent()
+        self.close_old()
+        said, taking = self.ends(patch=[(takeover, "lay_out", mock.Mock(side_effect=OSError("no space left")))])
+        self.assertEqual((said, taking), ([("hand", True), ("undo", True)], False))
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))
+
+    def test_failed_right_after_it(self):
+        """It is the control node: it starts anew as one, and the one before learns that once it runs (SOON sees role acting)."""
+        self.sent()
+        self.close_old()
+        real = charge.write
+
+        def write_(*a, **k):
+            real(*a, **k)
+            raise OSError("input/output error")
+        self.assertEqual(self.ends(patch=[(charge, "write", write_)]), ([("hand", True)], True))
+        self.assertEqual(self.starts, [1])
+
+    def test_the_one_before_does_not_answer(self):
+        self.sent()
+        self.close_old()
+        write(self.at("papaya", "off"), "")
+        said, taking = self.ends()
+        self.assertEqual((said[0], taking), (("hand", True), True))     # (it takes over without it: no step to it any more)
+        self.assertEqual(said[1:], [])
+
+    def test_a_wrong_password_reaches_nobody(self):
+        self.sent()
+        t = self.taker()
+        with self.assertRaises(util.KiwiError):
+            t.start("not the password", "10.8.6.2")
+        self.assertFalse(t.state()["taking"])
+        self.assertEqual(self.did("papaya"), [])
+
+    def test_a_restart_of_its_process_in_the_middle(self):
+        """The power cut of d10: what was begun is gone with the process. The next one says false at once, and its charge says
+        what it is: the spare as before, or the control node."""
+        self.sent()
+        self.close_old()
+        with mock.patch.object(takeover, "lay_out", side_effect=Cut()), mock.patch("threading.excepthook", lambda a: None):
+            self.taker().start(PASSWORD, "10.8.6.2").join(120)
+        self.assertFalse(self.taker().state()["taking"])
+        self.assertEqual(charge.read(self.new, spare=True)["role"], charge.SPARE)
+
+
 class TestSpareKnows(unittest.TestCase):
     def test_a_spare_that_stalls_is_waited_for_once(self):
         """Review of 25 Dec 2026 (and the lab's 316 run: 118 s): a spare that took the data and never said so was waited for
@@ -1503,7 +1695,7 @@ class TestTheSparesPage(unittest.TestCase):
         self.assertEqual(json.loads(self.ask("GET", "/api/status", head={"Host": "control.kiwi"})[1]),
                          {"error": "not-in-charge", "charge": "quince", "url": "https://control-spare.kiwi"})
         got = json.loads(self.ask("GET", "/api/charge", head={"Host": "control.kiwi"})[1])
-        self.assertEqual((got["role"], got["acts"], got["url"]), (charge.SPARE, False, "https://control-spare.kiwi"))
+        self.assertEqual((got["role"], got["acts"], got["url"], got["taking"]), (charge.SPARE, False, "https://control-spare.kiwi", False))
         for method, path in (("POST", "/api/report"), ("GET", "/api/pieces/role"), ("POST", "/api/v1/client/report"), ("GET", "/api/client/ca")):
             self.assertEqual(self.ask(method, path)[0], 421, path)          # an agent goes on to its next address
 

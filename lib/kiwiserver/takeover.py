@@ -5,7 +5,8 @@ On the spare, in this order:
 1. The password opens the received data, in RAM. What a newer release wrote in a form this one cannot read is refused before
    that, and again for the newest data of step 2 (readable).
 2. The control node is asked over SSH. When it answers it hands over: no job runs there, it stops, its newest data comes
-   here. Stopped it starts again by itself after BACK minutes, whatever happens here.
+   here. Stopped it starts again by itself after BACK minutes, whatever happens here, and sooner once this machine answers
+   that no takeover runs here any more (SOON: it lost its power in the middle, or it is the control node already).
 3. The data goes into .taking, whole, on the disk.
 4. control/charge says "acting" with a higher number: the one step that decides. Before it, a restart leaves the spare as it
    was, and the control node goes on. After it, a restart finishes the rest (settle), and the control node before learns
@@ -24,6 +25,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import urllib.parse
 import zlib
 
 from . import charge as chargemod, config, controlsync, selfupdate, shape as shapemod, spare, store as storemod, util
@@ -47,21 +49,43 @@ else
     set -- systemctl start "$c.service"
 fi
 '''
+# On the control node's machine while it waits for BACK: the spare is asked every 10 s at the addresses this machine reaches it
+# at, with the network's CA alone (the control node's own copy; without it nothing starts here before the timer). It answers
+# and no takeover runs there (its power was cut in the middle, and the person's password went with its RAM), or it is the
+# control node already: this one starts now. Started as the control node it asks who has the higher number before it acts
+# (charge.py), as after its timer. While the takeover runs there (also when its charge says acting already, before it told
+# this one) nothing starts, and the first answer that says so ends the round. Arguments: the CA file, then curl's --resolve
+# values (asked_at)
+SOON = 'ca=$1; shift; asks="$*"\n[ -s "$ca" ] || exit 0\n' + RUNTIME + r'''for i in $(seq 90); do
+    runs && exit 0
+    for at in $asks; do
+        said=$(curl -sf --max-time 5 --cacert "$ca" --resolve "$at" "https://${at%%:*}/api/charge") || continue
+        case "$said" in
+            *'"taking":true'*) break ;;
+            *'"taking":false'*|*'"role":"acting"'*) anew; systemctl stop kiwi-control-back.timer 2>/dev/null; exit 0 ;;
+        esac
+    done
+    sleep 10
+done'''
 # On the control node's machine, as root: its jobs, then it stops, and its newest data comes as a tar behind one line
 HAND = r'''cd %(dir)s 2>/dev/null || { echo none; exit 0; }
 ''' + RUNTIME + r'''busy=$(cat /dev/shm/kn-control/working 2>/dev/null | head -c 300 | tr '\n' ' ')
 if [ -n "$busy" ] && [ %(force)d = 0 ] && runs; then echo "busy $busy"; exit 0; fi
-systemctl stop kiwi-control-back.timer 2>/dev/null; systemctl reset-failed kiwi-control-back.service 2>/dev/null
+systemctl stop kiwi-control-back.timer kiwi-control-soon.service 2>/dev/null; systemctl reset-failed kiwi-control-back.service kiwi-control-soon.service 2>/dev/null
 systemd-run --quiet --collect --on-active=%(back)dmin --unit=kiwi-control-back "$@" || { echo "failed its way back could not be set"; exit 0; }
 halt || { "$@" >/dev/null; echo "failed it did not stop"; exit 0; }
+systemd-run --quiet --collect --unit=kiwi-control-soon sh -c %(soon)s sh "$PWD/control/ca.pem" %(spare)s 2>/dev/null
 echo handed
 { for f in %(files)s; do [ -f "$f" ] && echo "$f"; done; find control -type f | grep -vE '^control/(%(stays)s)(/|$)'; } | sort -u | tar -cz -T -'''
-UNDO = RUNTIME + r'''"$@" >/dev/null && { systemctl stop kiwi-control-back.timer 2>/dev/null; echo started; }'''
-# It is the spare now: said on its disk first, then nothing of the open store stays, then it starts as the spare
+UNDO = RUNTIME + r'''"$@" >/dev/null && { systemctl stop kiwi-control-back.timer kiwi-control-soon.service 2>/dev/null; echo started; }'''
+# It is the spare now: said on its disk first, then nothing of the open store stays, then it starts as the spare. Started again
+# meanwhile (SOON, its timer, a person): it is left as it is. It learns the higher number itself and stands down, and keeps what
+# it changed meanwhile (Control.stand_down, keep_unsent)
 FINISH = r'''cd %(dir)s || exit 1; umask 077; mkdir -p control
+''' + RUNTIME + r'''if runs; then systemctl stop kiwi-control-back.timer kiwi-control-soon.service 2>/dev/null; echo runs; exit 0; fi
 printf '%%s\n' %(charge)s > control/charge.new && sync control/charge.new && mv -f control/charge.new control/charge && sync control || exit 1
 rm -f control/auto.key control/auto.jwe control/auto.jwe.json; rm -rf /dev/shm/kn-control/* /dev/shm/kn-control/.[!.]*
-''' + RUNTIME + r'''anew; systemctl stop kiwi-control-back.timer 2>/dev/null; echo spare'''
+anew; systemctl stop kiwi-control-back.timer kiwi-control-soon.service 2>/dev/null; echo spare'''
 
 
 def ram():
@@ -174,11 +198,22 @@ def unsent(fleet_dir):
 
 
 # ---- over SSH, run by the command line (control charge NETWORK hand|undo|finish) ------------------
-def hand(host, tgt, out, force, run):
+def asked_at(urls, places):
+    """curl's --resolve values for this spare's page at each of its names `urls` and each of `places` (SOON). Both names: on
+    the way back the machine before has the control page's certificate until it is applied as the spare."""
+    out = []
+    for url in urls:
+        name = urllib.parse.urlsplit(url or "").hostname or ""
+        out += ["%s:443:%s" % (name, "[%s]" % a if ":" in a else a) for a in places if a] if name else []
+    return list(dict.fromkeys(out))
+
+
+def hand(host, tgt, out, force, run, spare_at=()):
     """The control node's machine `host` hands over: {state: handed, busy, failed, none or broken, why}; its data into `out`.
     broken: it said it stopped, and its data did not come whole (the connection broke): nothing is taken from it. A KiwiError
-    when it said nothing at all."""
+    when it said nothing at all. `spare_at`: where it asks this spare while it waits (asked_at)."""
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "back": BACK, "force": 1 if force else 0,
+             "soon": shlex.quote(SOON), "spare": " ".join(shlex.quote(x) for x in spare_at),
              "files": " ".join(controlsync.ON_NODE + spare.KNOWN), "stays": "|".join(n.replace(".", "[.]") for n in spare.STAYS)}
     heard = []
 

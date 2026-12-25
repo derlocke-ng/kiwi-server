@@ -353,6 +353,11 @@ the machine runs. It leaves out the backups of an app that moved to another
 machine, and those of `vpn-server`, which is not restored from a backup, and
 it names them.
 
+A restore that failed is run again with *Retry* on its job. It restores what was
+asked for: the same app, from the same backup. One to the newest backup takes the
+newest from before you asked, not one made since. On the command line that is
+`--before TIME`.
+
 ### Restore tests
 
 A backup helps only if it can be restored. A machine can run an automated restore test

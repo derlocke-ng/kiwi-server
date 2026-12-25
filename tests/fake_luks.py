@@ -89,9 +89,16 @@ def _tool(home, me, args):
         return 0
     if me == "clevis" and args[1] == "pass":
         n = opt("-s")
-        if n not in slots or os.path.exists(at("no-tpm" if n == "31" else "no-tang")):
+        pin = next((t["pin"] for t in tokens.values() if t["type"] == "clevis" and t["keyslots"] == [n]), None)
+        if n not in slots or pin is None or os.path.exists(at("no-tpm" if pin == "tpm2" else "no-tang")):
             return 1
         sys.stdout.write(slots[n]["key"])
+        return 0
+    if me == "clevis" and args[1] == "unbind":
+        n = opt("-s")
+        slots.pop(n)
+        head["tokens"] = {k: t for k, t in tokens.items() if t["keyslots"] != [n]}
+        save()
         return 0
     if me == "clevis" and args[1] == "bind":
         n = opt("-s") or free(slots)

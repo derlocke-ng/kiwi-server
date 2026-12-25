@@ -9557,7 +9557,11 @@ def cmd_backups(args):
         wait_for_backup(h.name, tgt)
         rc = remote.run_stream(tgt, "kiwi-stack backup" + (" --new" if args.new else ""))
     elif args.restore:
-        parts = list(args.modules)
+        parts, since = list(args.modules), set()
+        if args.before and (args.at or getattr(args, "from_host", None)):
+            raise KiwiError("--before goes without --time and without --from-machine")
+        if args.before and not timeline._ts(args.before):
+            raise KiwiError("--before: not a time: %s" % args.before)
         if getattr(args, "from_host", None) and not args.modules:
             raise KiwiError("which app? kiwi-server backups <network> %s <app> --restore --from-machine %s" % (h.name, args.from_host))
         if not args.modules:            # everything there is a snapshot of, of the parts it runs now
@@ -9581,6 +9585,17 @@ def cmd_backups(args):
             sys.stdout.write(out)
             return
         wait_for_backup(h.name, tgt)
+        if args.before:                 # only the apps that were backed up since need the time: the others' newest is what it was
+            t = timeline._ts(args.before)
+            snaps = [(sn["module"], timeline._ts(sn["time"]) <= t) for sv in
+                     parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json").decode(errors="replace")) for sn in sv["snapshots"]]
+            since = {m for m, then in snaps if not then}
+            first = [m for m in parts if m in since and (m, True) not in snaps]
+            if first:                   # (their first backup came after it: nothing was there to go back to)
+                util.say("%s: not restored: %s (no backup from %s or before)" % (h.name, ", ".join(first), timeline.said_at(args.before)))
+                parts = [m for m in parts if m not in first]
+            if not parts:
+                raise KiwiError("%s: no backup from %s or before" % (h.name, timeline.said_at(args.before)))
         moved = {} if args.at else broke_off_from(h, parts, tgt)
         for src in sorted(set(moved.values())):     # (it moved here and its data did not: this machine's own copy of it is the older one)
             s = next((x for x in fleet.hosts.values() if x.hostname == src), None)
@@ -9588,8 +9603,11 @@ def cmd_backups(args):
                 raise KiwiError("the data of %s is in the backups of %s, which is not in the network any more" % (
                     ", ".join(m for m in parts if moved.get(m) == src), src))
             sys.stdout.write(restore_from(fleet, roles, ms, h, s, [m for m in parts if moved.get(m) == src], tgt=tgt))
-        mods = " ".join(shlex.quote(m) for m in parts if m not in moved)
-        rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (at, mods)) if mods else 0
+        rc = 0
+        for when, some in ((at, [m for m in parts if m not in moved and m not in since]),
+                           (" --at %s" % shlex.quote(args.before or ""), [m for m in parts if m not in moved and m in since])):
+            if some:
+                rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (when, " ".join(shlex.quote(m) for m in some))) or rc
     elif getattr(args, "start_anyway", False):
         if len(args.modules) != 1:
             raise KiwiError("which app? kiwi-server backups <network> %s <app> --start-anyway" % h.name)
@@ -13654,6 +13672,8 @@ def build_parser():
     s.add_argument("--restore", action="store_true", help="restore these apps from their backups (none named: all of them)")
     s.add_argument("--time", "--at", dest="at", metavar="TIME",
                    help="with --restore: the newest backup from then or before, e.g. '2026-11-10 19:00'; --at is its old name")
+    s.add_argument("--before", metavar="TIME",
+                   help="with --restore: the newest backup as it was then, for a restore that is run again: what was backed up since is left out")
     s.add_argument("--from-machine", "--from", dest="from_host", metavar="MACHINE",
                    help="with --restore: the backups MACHINE made of these apps (an app that moved here from it); "
                         "--from is its old name")

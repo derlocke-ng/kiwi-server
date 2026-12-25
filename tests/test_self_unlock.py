@@ -374,8 +374,8 @@ class TestTheMachinesScript(unittest.TestCase):
 
     def test_a_slot_that_is_gone_lets_nothing_restart(self):
         self.on()
-        on = self.m.head()
-        for why, change in (("its slot", lambda: self.m.set_head(dict(on, slots={k: on["slots"][k] for k in ("0", "1")}))), ("its TPM", lambda: self.m.put("no-tpm")),
+        named = next(t for t in self.m.head()["tokens"].values() if t["type"] == selfunlock.TOKEN)
+        for why, change in (("its slot", lambda: self.m.set_head(dict(self.was, tokens=dict(self.was["tokens"], **{"1": named})))), ("its TPM", lambda: self.m.put("no-tpm")),
                             ("locked", lambda: self.m.put("lockout", "  inLockout:   1")), ("firmware", lambda: self.m.put("run/kiwi-server/firmware-waits")),
                             ("its header", lambda: self.m.put("unread", " ".join(str(i) for i in range(1, 99))))):
             self.assertEqual(self.run_it("ready").returncode, 0)
@@ -698,7 +698,12 @@ class TestTheControlNode(StoreBase):
         self.assertEqual(argv("self-unlock-on", ["damson"], "12"), ["unlock", path, "damson", "--self", "on", "--hours", "12"])
         self.assertEqual(argv("self-unlock-on", ["damson"], "update:" + QUESTION), ["unlock", path, "damson", "--self", "update", "--question", QUESTION])
         self.assertEqual(argv("self-unlock-off", ["damson"], ""), ["unlock", path, "damson", "--self", "off"])
-        for bad in (("reboot", ["damson", "crumble"], "self"), ("poweroff", ["damson"], "self"), ("self-unlock-on", ["damson"], "8; id"), ("self-unlock-on", ["damson"], "update"), ("self-unlock-on", ["damson"], "update:x; id"),
+        self.assertEqual([controlmod.not_taken(a, ["damson"], at) for a, at in (("reboot", "self"), ("self-unlock-on", "8"), ("self-unlock-off", ""))], [""] * 3)
+        self.assertTrue(controlmod.not_taken("self-unlock-off", ["damson"], "8"))
+        broke = {"action": "reboot", "state": "failed", "hosts": ["damson"], "summary": {"steps": []}}
+        self.assertIsNotNone(self.c.retry(dict(broke, ask={})))
+        self.assertIsNone(self.c.retry(dict(broke, ask={"at": "self"})))        # chosen again, with its question
+        for bad in (("reboot", ["damson"], "x"), ("reboot", ["damson", "crumble"], "self"), ("poweroff", ["damson"], "self"), ("self-unlock-on", ["damson"], "8; id"), ("self-unlock-on", ["damson"], "update"), ("self-unlock-on", ["damson"], "update:x; id"),
                     ("self-unlock-on", [], ""), ("self-unlock-on", ["damson", "crumble"], "")):
             self.assertRaises(KiwiError, self.c.argv, *bad)
 

@@ -125,7 +125,7 @@ kind() {
     has=$(tokens_of "$2")
     if [ -z "$has" ]; then echo ours; return; fi
     if printf '%s\n' "$has" | grep -qv ' clevis$'; then echo other; return; fi
-    case $(clevis luks list -d "$1" -s "$2" 2>/dev/null </dev/null | sed -n 's/^[0-9]*: \([a-z0-9]*\) .*/\1/p') in
+    case $(clevis luks list -d "$1" -s "$2" 2>/dev/null </dev/null | sed -n 's/^[0-9]*: \([a-z0-9]*\) .*/\1/p' | sort -u) in
     tpm2) echo ours ;; '') ;; *) echo other ;;
     esac
 }

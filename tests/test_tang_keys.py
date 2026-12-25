@@ -36,7 +36,7 @@ SYSTEMCTL = '#!/bin/sh\necho "systemctl $*" >> "$KT_ROOT/units"\n'
 
 def here(script):
     """SCRIPT with its two folders in this test's place (in the product they are written out: /db and /dev/shm/kiwi)."""
-    return script.replace("cd /db;", 'cd "$KT_DB";').replace("/dev/shm/kiwi", "$KT_RAM")
+    return script.replace("cd /db;", 'cd "$KT_DB";').replace("/dev/shm/kiwi", "$KT_RAM").replace("/proc/uptime", "${KT_UPTIME:-/proc/uptime}")
 
 
 class Sandbox:
@@ -134,17 +134,17 @@ class TestTheScriptInTheContainer(unittest.TestCase):
         self.assertEqual(self.s.t("may", ok=False).returncode, 2)
 
     def test_open_for_minutes_and_close(self):
-        self.s.t("open", "quince")
+        self.s.t("open", "5", "quince")
         self.assertTrue(self.s.answers("quince"))
         self.assertFalse(self.s.answers("quince.now"))      # only when asked for
-        self.s.t("open", "quince.now")
+        self.s.t("open", "5", "quince.now")
         self.assertTrue(self.s.answers("quince.now"))
         self.s.t("close", "quince")
         self.assertEqual((self.s.answers("quince"), self.s.answers("quince.now")), (False, False))
 
     def test_a_new_list_leaves_the_minutes(self):
         self.s.t("may", "1", "quince")
-        self.s.t("open", "quince")                  # pressed before its restart
+        self.s.t("open", "5", "quince")             # pressed before its restart
         self.s.t("may", "2")                        # ...and then set to On demand
         self.assertTrue(self.s.answers("quince"))
         self.s.t("close", "quince")
@@ -174,6 +174,44 @@ class TestTheScriptInTheContainer(unittest.TestCase):
             said = self.s.t("fill").stdout
             self.assertEqual(self.s.answers("quince"), not stale, said)
         self.assertIn("nobody confirmed its list for a day", said)
+
+    def test_a_key_that_nothing_keeps_goes_with_the_next_run_whatever_cut_off_the_one_before(self):
+        """The outside review of 25 Dec 2026 (1.2): `fill` took a key out only when it had just left the list, so one whose
+        removal was cut off (or raced) stayed in the memory and answered until the next restart."""
+        self.s.t("may", "1", "quince")
+        self.assertTrue(self.s.answers("quince"))
+        with open(os.path.join(self.s.ram(), "may"), "w") as f:        # a run cut off: the list changed, the key still there
+            f.write("")
+        with open(os.path.join(self.s.db(), "machines", "may"), "w") as f:
+            f.write("")
+        self.s.t("fill")
+        self.assertFalse(self.s.answers("quince"))
+        self.s.t("may", "2", "papaya")
+        self.assertTrue(self.s.answers("papaya") and not self.s.answers("quince"))
+
+    def test_minutes_end_at_their_noted_end_without_their_timer(self):
+        up = os.path.join(self.s.root, "uptime")
+        with open(up, "w") as f:
+            f.write("1000.00 1.00\n")
+        self.s.env["KT_UPTIME"] = up
+        self.s.t("open", "5", "quince", "quince.now")
+        self.assertEqual(open(os.path.join(self.s.ram(), "quince.min")).read().strip(), "1300")
+        self.s.t("fill")
+        self.assertTrue(self.s.answers("quince") and self.s.answers("quince.now"))     # within its minutes
+        with open(up, "w") as f:
+            f.write("1301.00 1.00\n")
+        self.s.t("fill")                                                   # every minute, by the timer of kiwi-tang-keys
+        self.assertFalse(self.s.answers("quince") or self.s.answers("quince.now"))
+
+    def test_one_run_at_a_time(self):
+        lock = os.path.join(self.s.ram(), ".lock")
+        holder = subprocess.Popen(["flock", lock, "sleep", "3"])
+        self.addCleanup(holder.wait)
+        import time
+        time.sleep(0.5)
+        t0 = time.monotonic()
+        self.s.t("said")
+        self.assertGreater(time.monotonic() - t0, 1.5)                    # it waited for the other run
 
     def test_a_new_key_and_the_one_before(self):
         self.s.t("may", "1", "quince")
@@ -211,8 +249,9 @@ class TestTheScriptOnTheMachine(unittest.TestCase):
         open(os.path.join(self.s.root, "no-timer"), "w").close()
         got = self.s.h("rt", "kn-tang-infra", "5", "open", "quince")
         self.assertEqual(got.returncode, 1)
-        self.assertIn("closed again", got.stderr)
-        self.assertFalse(self.s.answers("quince"))
+        self.assertIn("not opened", got.stderr)
+        self.assertFalse(self.s.answers("quince"))      # (the timer comes first: a run cut off in between opens nothing)
+        self.assertEqual(self.s.h("rt", "kn-tang-infra", "0", "open", "quince").returncode, 2)
 
     def take(self, lines):
         path = os.path.join(self.s.root, "answer")

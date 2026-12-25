@@ -38,6 +38,10 @@ SCRIPT = r'''set -eu
 umask 077; cd /db; own=$(stat -c %u:%g .)
 mkdir -p machines /dev/shm/kiwi; chown "$own" machines /dev/shm/kiwi 2>/dev/null || true
 cmd=$1; shift
+# one at a time: the timer, the machine agent's `take` and the control node over SSH come at any moment, and a run in between
+# saw a list half changed (the outside review, 1.2)
+exec 9> /dev/shm/kiwi/.lock; flock -w 60 9 || { echo "another run holds it" >&2; exit 4; }
+up() { cut -d. -f1 /proc/uptime; }
 thp() { cat "machines/$1.thp" 2>/dev/null || true; }
 mine() { for x in "$1" "$1.old"; do [ ! -s "machines/$x.adv" ] || echo "$x"; done; }    # NAME or NAME.now, and the key before it
 every() { for x in "$1" "$1.old" "$1.now" "$1.now.old"; do [ ! -s "machines/$x.adv" ] || echo "$x"; done; }
@@ -61,17 +65,32 @@ make() {        # a key that has no advertisement yet was never given to anyone:
     chown "$own" "$m.jwk" "$m.thp" "$m.adv.new"; sync; mv -f "$m.adv.new" "$m.adv"; sync
 }
 forget() { out "$1"; t=$(thp "$1"); [ -z "$t" ] || rm -f "./.$t.jwk"; rm -f "machines/$1.adv" "machines/$1.jwk" "machines/$1.thp"; }
-fill() {        # the keys of the list in the memory; out only those that left the list and are not open for some minutes
-    if [ -e /dev/shm/kiwi/may ]; then cp /dev/shm/kiwi/may /dev/shm/kiwi/was; fi
+over() {        # minutes whose end has come (NAME.min holds it, in seconds since the machine started): ended here as well, where
+    # its timer on the machine was never made or did not run
+    now=$(up)
+    for m in /dev/shm/kiwi/*.min; do
+        [ -e "$m" ] || continue
+        end=$(cat "$m" 2>/dev/null); case $end in ""|*[!0-9]*) end=0 ;; esac
+        [ "$now" -lt "$end" ] || rm -f "$m"
+    done
+}
+sweep() {       # every key in the memory that neither the list keeps nor minutes hold: out. What is there counts, not what changed
+    for f in /dev/shm/kiwi/*.jwk; do
+        [ -e "$f" ] || continue
+        x=${f##*/}; x=${x%.jwk}
+        case $x in *.now|*.now.old) always=no ;; *) always "$x" && always=yes || always=no ;; esac
+        [ "$always" = yes ] || [ -e "/dev/shm/kiwi/$x.min" ] || out "$x"
+    done
+}
+fill() {        # the keys of the list in the memory, and out every one that is there without the list or minutes
     cp machines/may /dev/shm/kiwi/may.new; mv -f /dev/shm/kiwi/may.new /dev/shm/kiwi/may
     for f in machines/*.adv; do
         [ -e "$f" ] || continue
         n=${f#machines/}; n=${n%.adv}
         case $n in *.now|*.now.old) continue ;; esac
-        if always "$n"; then into "$n"
-        elif grep -qsx "${n%.old}" /dev/shm/kiwi/was && [ ! -e "/dev/shm/kiwi/$n.min" ]; then out "$n"; fi
+        if always "$n"; then into "$n"; fi
     done
-    rm -f /dev/shm/kiwi/was
+    over; sweep
 }
 case $cmd in
 keys)
@@ -93,14 +112,18 @@ may)    # NUMBER NAME...: the control node's list of whom it may always answer f
 fill)   # every minute: after a start the memory is empty. By its own list only when nobody gave it the newest one (HOST_SCRIPT
         # takes the control node's answer and asks the other Tang hosts) for ALONE_S seconds, and only if that list was
         # confirmed within a day
+    over; sweep
     if [ -e /dev/shm/kiwi/may ] || [ ! -e machines/may ]; then exit 0; fi
     up=$(cut -d. -f1 /proc/uptime); [ -e /dev/shm/kiwi/since ] || echo "$up" > /dev/shm/kiwi/since
     [ $((up - $(cat /dev/shm/kiwi/since))) -ge ALONE_S ] || { echo "silent: it waits for the newest list"; exit 0; }
     [ -n "$(find machines/may -mmin -FRESH_M)" ] || { echo "silent: nobody confirmed its list for a day"; exit 0; }
     fill; echo "by its own list: $(tr '\n' ' ' < machines/may)" ;;
-open)   # NAME... (NAME.now: its emergency key): it answers for them until `close`, whatever the list says meanwhile
+open)   # MINUTES NAME... (NAME.now: its emergency key): it answers for them until `close`, whatever the list says meanwhile,
+        # and never longer than those minutes: their end is noted with them, so that a timer that was not made ends nothing late
+    m=${1:-}; case $m in ""|*[!0-9]*) echo "open: its minutes first" >&2; exit 2 ;; esac; shift
+    end=$(( $(up) + m * 60 ))
     for n in "$@"; do for x in $(mine "$n"); do
-        : > "/dev/shm/kiwi/$x.min"; into "$x"; echo "open $x"
+        echo "$end" > "/dev/shm/kiwi/$x.min"; into "$x"; echo "open $x"
     done; done ;;
 close)  # NAME...: every key of theirs that the list does not keep
     for n in "$@"; do for x in $(every "$n"); do
@@ -110,11 +133,11 @@ new)    # a new key; the one before answers as it did until `done`
     for n in "$@"; do
         [ ! -s "machines/$n.old.adv" ] || continue
         if [ -s "machines/$n.adv" ]; then
-            was=; min=; if answers "$n"; then was=1; fi; if [ -e "/dev/shm/kiwi/$n.min" ]; then min=1; fi
+            was=; min=; if answers "$n"; then was=1; fi; if [ -e "/dev/shm/kiwi/$n.min" ]; then min=$(cat "/dev/shm/kiwi/$n.min"); fi
             for e in jwk thp adv; do cp -p "machines/$n.$e" "machines/$n.old.$e"; done; sync
-            if [ -n "$was" ]; then into "$n.old"; fi; if [ -n "$min" ]; then : > "/dev/shm/kiwi/$n.old.min"; fi
+            if [ -n "$was" ]; then into "$n.old"; fi; if [ -n "$min" ]; then echo "$min" > "/dev/shm/kiwi/$n.old.min"; fi
             t=$(thp "$n"); ln -sfn "/dev/shm/kiwi/$n.old.jwk" ".$t.to"; mv -f ".$t.to" ".$t.jwk"; out "$n"
-            rm -f "machines/$n.adv"; make "$n"; if [ -n "$was" ]; then into "$n"; fi; if [ -n "$min" ]; then : > "/dev/shm/kiwi/$n.min"; fi
+            rm -f "machines/$n.adv"; make "$n"; if [ -n "$was" ]; then into "$n"; fi; if [ -n "$min" ]; then echo "$min" > "/dev/shm/kiwi/$n.min"; fi
         else make "$n"; if always "$n"; then into "$n"; fi; fi
     done; sync ;;
 done) for n in "$@"; do forget "$n.old"; done; sync ;;
@@ -201,17 +224,18 @@ take)
     . CONF_FILE; take "$2"; keep "$2"; exit 0 ;;
 esac
 run=$1 name=$2 min=$3 cmd=$4; shift 4
-keys "$run" "$name" "$cmd" "$@"
-[ "$min" != 0 ] || exit 0
-# each with a timer of its own here, so that its minutes end also when nobody is left to end them. Without one: closed again
+if [ "$cmd" != open ]; then keys "$run" "$name" "$cmd" "$@"; exit $?; fi
+[ "$min" != 0 ] || { echo "open: for how many minutes?" >&2; exit 2; }
+# each with a timer of its own here before it is opened, so that its minutes end also when nobody is left to end them (and
+# SCRIPT's `fill` ends them at their noted end when even that timer did not run). Without one: not opened
 for n in $(for x in "$@"; do echo "${x%.now}"; done | sort -u); do
     u="kiwi-tang-$name-$n"
     systemctl stop "$u.timer" "$u.service" 2>/dev/null || true; systemctl reset-failed "$u.timer" "$u.service" 2>/dev/null || true
     if ! systemd-run --quiet --collect --on-active="${min}m" --unit="$u" SELF_PATH "$run" "$name" 0 close "$n"; then
-        keys "$run" "$name" close "$n" >/dev/null 2>&1 || true
-        echo "$n: no timer to end its minutes here, so it is closed again" >&2; exit 1
+        echo "$n: no timer to end its minutes here, so it is not opened" >&2; exit 1
     fi
 done
+keys "$run" "$name" open "$min" "$@"
 '''.replace("KIWI_SCRIPT_HERE", SCRIPT.rstrip("\n")).replace("SELF_PATH", PATH).replace("CONF_FILE", CONF) \
     .replace("PEER_FILE", PEER_FILE).replace("PEER_PORT", str(PEER_PORT))
 

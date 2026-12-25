@@ -732,3 +732,41 @@ class TestUnlockFromAController(unittest.TestCase):
             self.assertFalse(cli.unlock_by_control(fleet, ["quince"], args))       # it does not answer: from here
         with mock.patch.object(cli, "to_control_node", lambda d: False):
             self.assertFalse(cli.unlock_by_control(fleet, ["quince"], args))
+
+
+class TestTheNewBindingFirst(unittest.TestCase):
+    """The outside review of 25 Dec 2026 (3.4): BIND_SCRIPT took the old binding out without trying the new one, and where
+    the header had no room it took it out first without a word."""
+
+    def run_bind(self, passes, room=True):
+        from kiwiserver import unlock
+        d = tempfile.mkdtemp(prefix="bind-")
+        self.addCleanup(shutil.rmtree, d, True)
+        log = os.path.join(d, "log")
+        stub = ('#!/bin/sh\necho "$(basename "$0") $*" >> %s\n' % log)
+        tools = {
+            "clevis": stub + 'case "$1 $2" in\n"luks bind") %s ;;\n"luks list") printf "1: sss \'{}\'\\n"; [ -e %s/bound ] && printf "2: sss \'{}\'\\n"; exit 0 ;;\n'
+                             '"luks pass") %s ;;\n"luks unbind") exit 0 ;;\nesac\n' % (
+                                 "touch %s/bound" % d if room else "exit 1", d, "exit 0" if passes else "exit 1"),
+            "cryptsetup": stub + "exit 0\n", "timeout": '#!/bin/sh\nshift; exec "$@"\n', "mktemp": '#!/bin/sh\nmkdir -p %s/t; echo %s/t\n' % (d, d)}
+        for n, text in tools.items():
+            with open(os.path.join(d, n), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(d, n), 0o755)
+        got = subprocess.run(["bash", "-c", unlock.BIND_SCRIPT], input=b"k\n/dev/vda3\n{}\n1\nprove\n", capture_output=True,
+                             env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]), timeout=30)
+        return got, open(log).read() if os.path.exists(log) else ""
+
+    def test_the_old_one_goes_only_after_the_new_one_gave_the_key(self):
+        got, log = self.run_bind(passes=True)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertLess(log.index("clevis luks pass -d /dev/vda3 -s 2"), log.index("clevis luks unbind -f -d /dev/vda3 -s 1"))
+        got, log = self.run_bind(passes=False)
+        self.assertEqual(got.returncode, 3)
+        self.assertIn(b"the one before stays", got.stderr)
+        self.assertNotIn("unbind -f -d /dev/vda3 -s 1", log)          # the old one stays
+        self.assertIn("unbind -f -d /dev/vda3 -s 2", log)              # the new one that did not give it goes
+
+    def test_without_room_it_says_so_before_the_old_one_goes(self):
+        got, log = self.run_bind(passes=True, room=False)
+        self.assertIn(b"no room beside the old binding", got.stdout)

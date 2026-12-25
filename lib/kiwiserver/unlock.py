@@ -91,11 +91,13 @@ done
 exit 0
 '''
 
-# stdin: the disk's key, the device, the Clevis tree, the slots to free. The new binding
-# is in place before an old one goes, so a run that is cut off still leaves a way in. Where the header has no room for it,
-# Self-unlock gives its up first.
+# stdin: the disk's key, the device, the Clevis tree, the slots to free, and "prove" or nothing. The new binding is in place
+# before an old one goes, so a run that is cut off still leaves a way in; with "prove" the old ones go only once the new one
+# gave the disk's key from this machine (its Tang servers answer for it then: _rebind opens them for these minutes). Where
+# the header has no room for it, Self-unlock gives its up first; where there is still none, that is said before the old one
+# goes (the outside review of 25 Dec 2026, 3.4).
 BIND_SCRIPT = luks._PRELUDE + selfunlock.BINDINGS + r'''
-IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old
+IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old; IFS= read -r prove
 printf %s "$key" > "$d/key"
 bound=
 if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1
@@ -108,9 +110,17 @@ if [ -z "$bound" ]; then
     # advertisement): the old one first, while the key opens the disk, then the new one
     cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1 || exit 1
     [ -n "$old" ] || exit 1
+    echo "no room beside the old binding: it goes first, and the LUKS password opens the disk meanwhile"
     for slot in $old; do clevis luks unbind -f -d "$dev" -s "$slot" || exit 1; done
     clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree" || { echo "the disk opens only with its key now" >&2; exit 1; }
     exit 0
+fi
+if [ -n "$prove" ] && [ -n "$old" ]; then
+    new=; for s in $(bindings "$dev" | sed -n 's/^\([0-9]*\): .*/\1/p'); do case " $old " in *" $s "*) ;; *) new=$s ;; esac; done
+    if [ -z "$new" ] || ! timeout 40 clevis luks pass -d "$dev" -s "$new" </dev/null >/dev/null 2>&1; then
+        [ -z "$new" ] || clevis luks unbind -f -d "$dev" -s "$new" </dev/null >/dev/null 2>&1
+        echo "the new binding did not give the disk's key from here: the one before stays" >&2; exit 3
+    fi
 fi
 for slot in $old; do clevis luks unbind -f -d "$dev" -s "$slot" || exit 1; done
 '''.replace("SELF_PATH", selfunlock.PATH)
@@ -1479,7 +1489,7 @@ def bind(host, tgt, servers, force=False):
     iface = str((host.cfg.get("network") or {}).get("interface") or "")     # a board with two ports: the one named
     if not coreos and b"updated" in remote.run(tgt, PREPARE_DEBIAN, (_ip_setting(host) + "\n" + iface + "\n").encode()):
         util.say("%s: the initramfs now brings up the network at boot" % host.name)
-    changed = _rebind(host, tgt, key, wanted_tree, force=force)
+    changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers)
     if coreos and b"updated" in remote.run(tgt, BOOT_NETWORK_COREOS, ("\n".join(boot_network_kargs(host)) + "\n").encode()):
         util.say("%s: its boot brings up the network for its Tang servers from the next boot on" % host.name)
     # (CoreOS too: one that stood alone first opened with its password only, and never rebooted for updates again once it
@@ -1525,7 +1535,7 @@ def _listing(host, tgt, key):
     return listing
 
 
-def _rebind(host, tgt, key, wanted_tree, force=False):
+def _rebind(host, tgt, key, wanted_tree, force=False, servers=None):
     listing = _listing(host, tgt, key)
     if not listing.startswith("device "):
         raise KiwiError("%s: no disk on the machine opens with the LUKS password on record" % host.name)
@@ -1534,9 +1544,22 @@ def _rebind(host, tgt, key, wanted_tree, force=False):
     if _right(listing, wanted_tree) and not force:
         return False
     old = " ".join(b[0] for b in now)
-    data = "%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old)
-    if b"self-unlock off" in remote.run(tgt, BIND_SCRIPT, data.encode()):
+    # the new binding proven before the old one goes, where its Tang servers can be asked now: opened for these minutes
+    # (planned: without the emergency key), closed again after
+    from . import tangkeys
+    prove = bool(old) and servers is not None and not _forwarded_rings(host) and OPERATOR not in [str(r) for r in host.cfg["unlock"]["rings"]]
+    if prove:
+        tangkeys.let(host.fleet, servers, [host.name], 2, person=False)
+    data = "%s\n%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if prove else "")
+    try:
+        said = remote.run(tgt, BIND_SCRIPT, data.encode())
+    finally:
+        if prove:
+            tangkeys.shut(host.fleet, servers, [host.name])
+    if b"self-unlock off" in said:
         util.warn("%s: Self-unlock is off: its LUKS header has no room for both" % host.name)
+    if b"no room beside the old binding" in said:
+        util.warn("%s: no room beside its old Clevis binding: it went first, and its LUKS password opened the disk meanwhile" % host.name)
     after = _listing(host, tgt, key)        # (by the tokens: which keys it is bound to now, without asking a Tang server)
     if _bound_keys(after) and not _right(after, wanted_tree):
         raise KiwiError("%s: its disk is not bound to the keys its Tang servers have for it now" % host.name)

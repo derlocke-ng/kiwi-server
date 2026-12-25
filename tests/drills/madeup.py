@@ -70,7 +70,25 @@ def disks():
         d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
                  at=datadisk.place(mounts) if can else "", plain="", keyed="tang", says={w: datadisk.said(d, mounts, w, plain="", keyed="tang") for w in can},
                  lines={w: datadisk.line_of(w, datadisk.place(mounts), "", "tang") for w in can})
-    return {"host": "papaya", "disks": [], "mounts": mounts, "drives": drives}
+    def size(n):                            # (lsblk's SIZE)
+        for unit in "KMGT":
+            n /= 1024.0
+            if n < 1024:
+                return ("%.1f" % n).rstrip("0").rstrip(".") + unit
+    # its block devices as `lsblk` names them (cli.cmd_disks): each whole disk and its partitions; a filesystem that is not
+    # mounted has the line that makes it a data disk as it is. Left out: the opened volumes of the two encrypted disks in use.
+    here = {"nvme0n1": [("nvme0n1p3", 402653184, "ext4", "boot", "66666666-00a3", "/boot"), ("nvme0n1p4", 249520193024, "crypto_LUKS", "", "66666666-00a4", "")]}
+    rows = []
+    for d in drives:
+        rows.append({"NAME": d["name"], "SIZE": size(d["size"]), "TYPE": "disk", "FSTYPE": "crypto_LUKS" if d["is"] == "data" else "",
+                     "LABEL": "", "UUID": "66666666-00a0" if d["is"] == "data" else "", "MOUNTPOINT": ""})
+        rows += [{"NAME": n, "SIZE": size(b), "TYPE": "part", "FSTYPE": f, "LABEL": lab, "UUID": u, "MOUNTPOINT": at} for n, b, f, lab, u, at in here.get(d["name"], [])]
+        rows += [{"NAME": h["name"], "SIZE": size(h["size"]), "TYPE": h["type"], "FSTYPE": h["fstype"], "LABEL": h["label"], "UUID": h["uuid"],
+                  "MOUNTPOINT": ""} for h in d.get("holds") or []]
+    for r in rows:
+        if datadisk.keep_line(r):
+            r["mounts"] = datadisk.keep_line(r)
+    return {"host": "papaya", "disks": rows, "mounts": mounts, "drives": drives}
 
 
 MACHINES = [

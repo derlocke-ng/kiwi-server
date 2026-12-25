@@ -11265,10 +11265,10 @@ def cmd_disks(args):
         return disk_use(args, fleet, host, drives, mounts)
     free = []
     for r in rows:
-        if r.get("FSTYPE") in ("xfs", "ext4", "btrfs") and not r.get("MOUNTPOINT") and r.get("LABEL") not in ("boot", "root"):
-            dev = ("LABEL=" + r["LABEL"]) if re.fullmatch(r"[A-Za-z0-9._:-]+", r.get("LABEL") or "") else "UUID=" + r["UUID"]
-            r["mounts"] = "%s /mnt/%s" % (dev, (r.get("LABEL") or "data").lower() if dev.startswith("LABEL=") else "data")
-            if dev not in set_up:
+        line = datadisk.keep_line(r)
+        if line:
+            r["mounts"] = line
+            if line.split()[0] not in set_up:
                 free.append(r)
     if args.porcelain:
         print(json.dumps({"host": host.name, "disks": rows, "mounts": [list(m) for m in mounts], "drives": drives}, indent=2))

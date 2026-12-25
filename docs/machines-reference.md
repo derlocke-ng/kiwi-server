@@ -192,9 +192,9 @@ below on its next apply.
   exactly: another time, or empty for never.
 - Two masters in use do not start their image updates at the same time. When
   their times meet, the first master has the first half and the second master the
-  second half: 00:00 and 01:00 on Sunday where nobody set a window. Each has 30
-  minutes at least before the other one starts; an update that takes longer than
-  its half can still meet the other one's.
+  second half: 00:00 and 01:00 on Sunday where nobody set a window. A master also
+  asks the other one before it starts, as it does before a reboot (below), and
+  tries again six hours later when it is not its turn.
 - A machine whose time changes does not catch up on a run it "missed" under the
   new time: its next image update is the next time in the window.
 
@@ -245,6 +245,24 @@ What keeps a reboot from taking a machine away:
   the window's end at the latest. Then the machine's page says which job held
   it, and the next window reboots it without waiting for backups: an offsite
   copy goes on where it stopped, a backup and a restore test try again later.
+- **Two masters in use never reboot at the same time.** Before a master reboots in
+  its maintenance window, it asks the other one over the link between the two:
+  whether it is up, whether its Pi-hole answers, whether the machines and devices
+  have reached it, and whether it is about to reboot or update itself. The
+  control node is not needed for this. While the answer is no, the master waits.
+  - Both want to at the same moment: the network's first master goes, and the
+    second one when the first is back.
+  - The other one is away, or its VPN server or Pi-hole does not answer: the
+    master waits until its window ends and then for the next window. Its page
+    says so (*Reboot postponed*).
+  - The other one has been away for two days or longer: the master reboots at the
+    end of its window all the same, and the network is without a master for that
+    reboot.
+  - The link between the two is broken and both run: neither can ask. After two
+    days each reboots at the end of its window, the second master 20 minutes
+    before the first.
+  - A standby master carries nobody. It is not asked, and reboots in its own
+    window without asking.
 - **A power cut.** When the power comes back every machine starts at once, and a
   machine whose disk is unlocked by a Tang server may start before the machine that
   runs the Tang server. It waits and asks again every few seconds, for as long as it
@@ -485,9 +503,10 @@ back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server
 
 With two masters in use, a careful apply never takes both away at once. The second master's turn
 comes only when the first is back: its VPN server is up, its Pi-hole answers and no longer says
-that it stops, the peers connected before have shaken hands with it again (they get 150 seconds;
+that it stops, the peers connected before have shaken hands with it again (they get two minutes;
 one that has left by then is not waited for), and it has reported to the control node. If it is
-not back, the apply stops there. A master is skipped while the other master is unreachable or
+not back, the apply stops there. An apply of both masters without `--careful` waits for the first
+one's peers as well. A master is skipped while the other master is unreachable or
 not back: it carries the network alone. The control node updates it once both answer again and
 the other one has nothing wrong. A master that you name alone in an apply is applied in any case.
 

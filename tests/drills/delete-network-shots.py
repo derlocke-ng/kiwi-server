@@ -23,7 +23,7 @@ SAID, GO, ARGS = (os.path.join(WORK, "delete-" + x) for x in ("answer.json", "go
 # what `delete-network --porcelain` answers and what the deletion says; it waits before each machine until the picture is drawn
 STAND_IN = """#!/usr/bin/env python3
 import os, sys, time
-WORK, REAL = %r, %r
+WORK, REAL = %r, %r             # (its folder, and the preview's own kiwi-server)
 if sys.argv[1:2] != ["delete-network"]:
     os.execv(REAL, [REAL] + sys.argv[1:])
 def wait(n):
@@ -36,7 +36,7 @@ if "--porcelain" in sys.argv:
     print(open(os.path.join(WORK, "delete-answer.json")).read())
     sys.exit(0)
 open(os.path.join(WORK, "delete-args"), "w").write(" ".join(sys.argv[3:]))
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(REAL)), "lib"))
+sys.path.insert(0, %r)
 from kiwiserver import fleetstate
 folder = os.path.dirname(sys.argv[2])
 fleetstate.change(folder, lambda state: state.__setitem__("delete", {"at": 1, "shown": {}}))
@@ -116,7 +116,7 @@ def script(win):
     yield from settled()
     real, win.cli = win.cli, os.path.join(WORK, "delete-stand-in")
     with open(win.cli, "w") as fh:
-        fh.write(STAND_IN % (WORK, os.path.abspath(real)))
+        fh.write(STAND_IN % (WORK, os.path.abspath(real), os.path.join(os.path.dirname(os.path.dirname(HERE)), "lib")))
     os.chmod(win.cli, 0o700)
     hosts = ["medlar", "quince", "sorbet", "damson"]
     with open(SAID, "w") as fh:

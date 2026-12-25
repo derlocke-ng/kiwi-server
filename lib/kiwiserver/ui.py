@@ -2675,7 +2675,7 @@ DELETE_INFO = "Permanent: every machine loses its LUKS keys, the control node la
 DELETE_ASKING = "Asking every machine for its disks and backups. This takes a few minutes."
 DELETE_OWN = "The backups on this network's own machines go with it."
 DELETE_OUTSIDE = "Backups outside the network need its secrets: keep a network backup."
-DELETE_STATES = {"waits": "Waiting", "begins": "Being erased…", "done": "Erased", "left": "Not erased", "stays": "Left as it is, with its data"}
+DELETE_STATES = {"waits": "Waiting", "begins": "Being erased…", "done": "Erased", "left": "Not erased", "unsure": "Not confirmed", "stays": "Left as it is, with its data"}
 
 
 def _stays_rows(q, leave=()):
@@ -2741,8 +2741,8 @@ def delete_progress(q, states, leave=(), ended="", kept="", said=""):
     left = {r["host"]: "stays" if r["host"] in leave else "done" if r["erased"] else "waits" for r in q["rows"]}
     now = {n: states.get(n, s) for n, s in left.items()}
     if ended == "stopped":
-        now = {n: "left" if s in ("waits", "begins") else s for n, s in now.items()}
-    parts = [group("Machines", [row(n, DELETE_STATES[s], dot={"done": "ok", "left": "bad", "begins": "warn"}.get(s, "dim")) for n, s in now.items()])]
+        now = {n: {"waits": "left", "begins": "unsure"}.get(s, s) for n, s in now.items()}
+    parts = [group("Machines", [row(n, DELETE_STATES[s], dot={"done": "ok", "left": "bad", "unsure": "bad", "begins": "warn"}.get(s, "dim")) for n, s in now.items()])]
     place = {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
     if not ended:
         parts.append({"kind": "note", "text": "This window can be closed. Delete network goes on where it stopped.", "links": []})

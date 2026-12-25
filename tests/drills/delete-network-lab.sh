@@ -13,19 +13,24 @@
 # controller's open secrets, its keyring (a stand-in for secret-tool) and the keys that are tried afterwards are in RAM there
 # (/dev/shm/delnet). TOOLS (default ~/kiwi-dev/delnet/tools): `age` and `age-keygen` of the control image, `py` with PyYAML and Jinja2.
 #
+# LAB=two: a second lab of its own (delnet-two) with two masters in use, sorbet and plum, both rented, and pear at home, without a
+# control node; the trials `peers` and `peersoff` are for it. Only one of the two labs is on at a time: they have the same addresses.
+#
 # What is no install of Kiwi's: the disks are encrypted by this script, with the one-time LUKS password that install media have;
 # the first apply replaces it, as after an install. After a deletion each disk's LUKS header is tried on the VM host with what
 # opened it before: its LUKS password, its recovery key, and what its Tang server gave.
 set -u
 {
-top=$(cd "$(dirname "$0")/../.." && pwd)
+top=${CODE:-$(cd "$(dirname "$0")/../.." && pwd)}         # (CODE: another checkout, whose code the controller and the control node run)
 VMHOST=${VMHOST:-sh3} LEFT_MB=${LEFT_MB:-10000} TOOLS=${TOOLS:-$HOME/kiwi-dev/delnet/tools}
-N=delnet D=/mnt/nvme_2tb/share/virt/delnet IMAGES=/mnt/nvme_2tb/share/virt/kiwi-lab R=/dev/shm/delnet
+N=delnet BRIDGE=virbr-delnet; [ "${LAB:-}" != two ] || { N=delnet-two BRIDGE=virbr-delnet2; }
+D=/mnt/nvme_2tb/share/virt/$N IMAGES=/mnt/nvme_2tb/share/virt/kiwi-lab R=/dev/shm/$N
 V="virsh -c qemu:///system"
 ALL="sorbet plum pear"
 declare -A IP=([build]=10.84.0.9 [sorbet]=203.0.113.10 [plum]=10.84.0.20 [pear]=10.84.0.21)
 declare -A MAC=([build]=52:54:00:84:00:09 [sorbet]=52:54:00:84:00:10 [plum]=52:54:00:84:00:20 [pear]=52:54:00:84:00:21)
-LOGS=${LOGS:-$HOME/kiwi-dev/delnet/logs}; mkdir -p "$LOGS"
+[ "${LAB:-}" != two ] || IP[plum]=203.0.113.11
+LOGS=${LOGS:-$HOME/kiwi-dev/$N/logs}; mkdir -p "$LOGS"
 fails=0
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 check() { if [ "$1" = 0 ]; then say "PASS $2"; else say "FAIL $2"; fails=$((fails + 1)); fi; }
@@ -92,9 +97,9 @@ SH
 
 lab_net() {     # (the rented server gets its address at boot from its hoster, as they do: its boot system has no other way to one)
     vh "cd $D && cat > net.xml && $V net-define net.xml >/dev/null && $V net-start $N >/dev/null" <<XML || { say "FAIL the network"; exit 1; }
-<network><name>$N</name><forward mode='nat'/><bridge name='virbr-delnet' stp='on' delay='0'/>
+<network><name>$N</name><forward mode='nat'/><bridge name='$BRIDGE' stp='on' delay='0'/>
 <ip address='10.84.0.1' netmask='255.255.255.0'/><ip address='203.0.113.1' netmask='255.255.255.0'>
-<dhcp><range start='203.0.113.10' end='203.0.113.10'/><host mac='${MAC[sorbet]}' ip='${IP[sorbet]}'/></dhcp></ip></network>
+<dhcp><range start='203.0.113.10' end='203.0.113.11'/><host mac='${MAC[sorbet]}' ip='${IP[sorbet]}'/>$([ "${LAB:-}" != two ] || echo "<host mac='${MAC[plum]}' ip='${IP[plum]}'/>")</dhcp></ip></network>
 XML
 }
 
@@ -103,22 +108,25 @@ data() {
     vh "mkdir -p $D/ctl/net && cat > $D/ctl/answers.json" <<JSON
 {"domain": "home", "timezone": "UTC", "keyboard": "us", "locale": "en_US.UTF-8", "master_where": "vps", "master_name": "sorbet",
  "master_address": "${IP[sorbet]}", "exit": "direct", "lan_subnet": "10.84.0.0/24", "lan_gateway": "10.84.0.1", "accounts": false,
- "nodes": [{"name": "plum", "preset": "minimal", "address": "${IP[plum]}", "target": "debian"},
+ "nodes": [$([ "${LAB:-}" = two ] || echo "{\"name\": \"plum\", \"preset\": \"minimal\", \"address\": \"${IP[plum]}\", \"target\": \"debian\"},")
            {"name": "pear", "apps": ["paste"], "address": "${IP[pear]}", "target": "debian"}], "backup": "machine"}
 JSON
     k init $F --answers answers.json > /dev/shm/delnet-init.$$ 2>&1 </dev/null; local rc=$?
     # (the recovery key is shown once: it stays in RAM on the VM host, for the network backup that is opened with it)
     grep -v 'AGE-SECRET-KEY' /dev/shm/delnet-init.$$ | tail -n 5; grep -o 'AGE-SECRET-KEY[-A-Z0-9]*' /dev/shm/delnet-init.$$ | head -n 1 | vh "umask 077; cat > $R/recovery"; rm -f /dev/shm/delnet-init.$$
     [ $rc = 0 ] || { say "FAIL init"; exit 1; }
-    vh "cd $D/ctl && $ENV python3 - $F" <<'PY'
+    [ "${LAB:-}" != two ] || { k add $F standby plum --address ${IP[plum]}; check $? "plum is added as a standby master"; }
+    vh "cd $D/ctl && $ENV python3 - $F $ALL" <<'PY'
 import os, secrets, sys, yaml
 p = sys.argv[1]; d = yaml.safe_load(open(p))
-n = d["hosts"]["plum"]["node"]
-n["modules"] = [m for m in n["modules"] if m != "control"] + [m for m in ("reverse-proxy", "control") if m not in n["modules"]]
-n.setdefault("control", {})["controller_lans"] = ["10.84.0.0/24"]
+if "plum" in d["hosts"]:                # (a second master is in the first one's block)
+    n = d["hosts"]["plum"]["node"]
+    n["modules"] = [m for m in n["modules"] if m != "control"] + [m for m in ("reverse-proxy", "control") if m not in n["modules"]]
+    n.setdefault("control", {})["controller_lans"] = ["10.84.0.0/24"]
+d["hosts"]["pear"]["mounts"] = ["/dev/disk/by-id/virtio-peardata /mnt/data ext4"]       # (empty: Kiwi encrypts and formats it)
 open(p, "w").write(yaml.safe_dump(d, sort_keys=False))
 os.makedirs("net/secrets/luks", mode=0o700, exist_ok=True)
-for h in d["hosts"]:                    # what install media have in them: the one-time LUKS password
+for h in sys.argv[2:]:                  # what install media have in them: the one-time LUKS password
     fd = os.open("net/secrets/luks/%s.once" % h, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.write(fd, "".join(secrets.choice("abcdefghijkmnpqrstuvwx23456789") for _ in range(14)).encode()); os.close(fd)
 PY
@@ -127,7 +135,7 @@ PY
 
 # ---- the machines: Debian's cloud image, onto an encrypted disk each -------------------------------------------------------------------
 disks() {
-    vh "set -e; cd $D; cp $IMAGES/debian-13.qcow2 build.qcow2; qemu-img resize build.qcow2 8G >/dev/null; for n in $ALL; do truncate -s 16G \$n.img; done; rm -rf seed; mkdir seed; cd seed
+    vh "set -e; cd $D; cp $IMAGES/debian-13.qcow2 build.qcow2; qemu-img resize build.qcow2 8G >/dev/null; for n in $ALL; do truncate -s 16G \$n.img; done; truncate -s 2G pear-data.img; rm -rf seed; mkdir seed; cd seed
         printf 'instance-id: $N-build\nlocal-hostname: build\n' > meta-data
         { printf '#cloud-config\nusers: [{name: core, shell: /bin/bash, sudo: \"ALL=(ALL) NOPASSWD:ALL\", ssh_authorized_keys: [\"%s\"]}]\npackage_update: true\npackages: [cryptsetup, cryptsetup-initramfs, rsync, gdisk, dosfstools, grub-efi-amd64-bin]\n' \"\$(ssh-keygen -y -f $R/admin)\"; } > user-data
         printf 'version: 2\nethernets:\n  lan:\n    match: {name: \"e*\"}\n    addresses: [${IP[build]}/24]\n    routes: [{to: default, via: 10.84.0.1}]\n    nameservers: {addresses: [10.84.0.1]}\n' > network-config
@@ -159,14 +167,14 @@ sync; umount -R /mnt; cryptsetup close --deferred $c      # (a service's own mou
 SH
     local n; for n in $ALL; do
         vh "cat $D/ctl/net/secrets/luks/$n.once" | on build 'umask 077; tr -d "\n" > /dev/shm/k'
-        on build "bash /root/move.sh $n ${IP[$n]} $([ $n = sorbet ] && echo 203.0.113.1 || echo 10.84.0.1)" > "/dev/shm/delnet-move.$$" 2>&1
+        on build "bash /root/move.sh $n ${IP[$n]} $(case ${IP[$n]} in 203.*) echo 203.0.113.1 ;; *) echo 10.84.0.1 ;; esac)" > "/dev/shm/delnet-move.$$" 2>&1
         check $? "$n's system is on an encrypted disk" || true; [ $fails = 0 ] || { tail -n 15 "/dev/shm/delnet-move.$$"; exit 1; }
     done
     rm -f "/dev/shm/delnet-move.$$"; on build 'systemctl poweroff' >/dev/null 2>&1; wait_for 60 is_off build; off build
     vh "$V undefine $N-build --nvram >/dev/null; cd $D; rm -rf build.qcow2 build.serial build.console seed seed.iso; sed -i '/$N-build/d' MADE.txt"; }
 
 machines() {
-    local n; for n in $ALL; do vm $n 2048 --disk path=$D/$n.img,format=raw,bus=virtio; done
+    local n; for n in $ALL; do vm $n 2048 --disk path=$D/$n.img,format=raw,bus=virtio $([ $n != pear ] || echo "--disk path=$D/pear-data.img,format=raw,bus=virtio,serial=peardata"); done
     for n in $ALL; do
         wait_for 120 asks_for_it $n; sleep 2; type_at $n $D/ctl/net/secrets/luks/$n.once
         wait_for 180 runs $n; check $? "$n starts from its encrypted disk, the one-time LUKS password typed at its console"
@@ -176,12 +184,44 @@ machines() {
 
 ours() {        # the control node runs this checkout, not the release: our files over its image, under the same name
     (cd "$top" && tar c --exclude=__pycache__ bin lib roles modules data kiwi.manifest) | on plum 'set -e; rm -rf /root/ours; mkdir -p /root/ours/kiwi; tar x -C /root/ours/kiwi
-        i=$(podman inspect kn-control --format "{{.ImageName}}"); podman image exists localhost/released || podman tag "$i" localhost/released
-        printf "FROM localhost/released\nCOPY kiwi /opt/kiwi-server\n" > /root/ours/Containerfile; podman build -q -t "$i" /root/ours >/dev/null; rm -rf /root/ours; systemctl restart kn-control'
+        i=$(podman inspect kn-control --format "{{.ImageName}}")
+        [ "$(podman image inspect "$i" --format "{{index .Config.Labels \"kiwi.lab\"}}")" = ours ] || podman tag "$i" localhost/released
+        printf "FROM localhost/released\nLABEL kiwi.lab=ours\nCOPY kiwi /opt/kiwi-server\n" > /root/ours/Containerfile; podman build -q -t "$i" /root/ours >/dev/null; rm -rf /root/ours; systemctl restart kn-control'
     check $? "the control node runs this checkout"
     wait_for 120 on plum 'podman exec kn-control python3 -c "import urllib.request as u; u.urlopen(\"http://127.0.0.1:8740/login\", timeout=5)"'
-    is "$(cat "$top"/lib/kiwiserver/wipe.py "$top"/lib/kiwiserver/netdelete.py | sha256sum | cut -c1-16)" "$(on plum 'podman exec kn-control sh -c "cat /opt/kiwi-server/lib/kiwiserver/wipe.py /opt/kiwi-server/lib/kiwiserver/netdelete.py" | sha256sum | cut -c1-16')" "it has the same files"
+    is "$(cat "$top"/lib/kiwiserver/wipe.py "$top"/lib/kiwiserver/cli.py | sha256sum | cut -c1-16)" "$(on plum 'podman exec kn-control sh -c "cat /opt/kiwi-server/lib/kiwiserver/wipe.py /opt/kiwi-server/lib/kiwiserver/cli.py" | sha256sum | cut -c1-16')" "it has the same files"
     login; }
+
+two_masters() {
+    step() { local what=$1; shift; k "$@" >> "$LOGS/two.log" 2>&1 </dev/null; check $? "$what"; [ $fails = 0 ] || { tail -n 25 "$LOGS/two.log"; exit 1; }; }
+    : > "$LOGS/two.log"
+    step "sorbet is set up" next $F sorbet --set-up --yes
+    k device add $F pear </dev/null >> "$LOGS/two.log" 2>&1
+    step "plum is set up as its standby master" next $F plum --set-up --yes
+    step "plum is a second master in use" masters $F plum --in-use --yes
+    step "plum is applied" apply $F plum; step "sorbet is applied" apply $F sorbet
+    step "every machine has a place on both" masters $F plum --places
+    step "pear is set up" next $F pear --set-up --yes
+    step "all are applied" apply $F sorbet plum pear; }
+in_vpn() { on "$1" 'podman exec km-vpn-server wg show all allowed-ips 2>/dev/null; command -v wg >/dev/null && wg show all allowed-ips; true' | grep -v " failed$"; }
+pears_keys() { on pear 'for i in $(ls /sys/class/net | grep kiwi-mesh); do wg show $i public-key; done; cat /etc/wireguard/*.pub 2>/dev/null; true' | sort -u; }
+peers_of_pear() {       # MASTER: how many WireGuard peers pear has there now, and how many files there name one of its keys
+    local key n=0 f=0 have; have=$(in_vpn $1)
+    for key in $KEYS; do n=$((n + $(grep -cF -- "$key" <<< "$have")))
+        f=$((f + $(on $1 "grep -rlsF -- '$key' /etc /home /var/lib/kiwi-server /opt 2>/dev/null | wc -l"))); done; echo "$n in use, $f in files"; }
+t_peers() {
+    local log=$LOGS/peers.log m; say "peers: pear is erased and removed; both masters answer"
+    KEYS=$(pears_keys); say "    pear has $(wc -w <<< "$KEYS") WireGuard key(s)"
+    for m in sorbet plum; do say "    before, on $m: $(peers_of_pear $m)"; done
+    question; erase_pear > "$log" 2>&1 </dev/null; is 0 $? "Remove and erase ends well"; sed 's/^/      /' "$log"; all_off pear
+    for m in sorbet plum; do is "0 in use, 0 in files" "$(peers_of_pear $m)" "after, on $m"; done; is "sorbet plum" "$(machines_left)" "pear is out of the network"; }
+t_peersoff() {
+    local log=$LOGS/peersoff.log m; say "peersoff: the same while plum, the second master, is off"
+    KEYS=$(pears_keys); question; off plum; erase_pear > "$log" 2>&1 </dev/null; say "    ends with $?"; sed 's/^/      /' "$log"
+    is "0 in use, 0 in files" "$(peers_of_pear sorbet)" "after, on sorbet"
+    start plum; wait_for 400 runs plum || { type_at plum $R/keys/plum.password; wait_for 200 runs plum; }; check $? "plum runs again"; sleep 30
+    say "    on plum, before its next apply: $(peers_of_pear plum)"
+    k apply $F plum > "$log.2" 2>&1 </dev/null; check $? "plum is applied"; is "0 in use, 0 in files" "$(peers_of_pear plum)" "after, on plum"; }
 
 # ---- set up by Kiwi, as a person does it ---------------------------------------------------------------------------------------------------
 network() {
@@ -216,14 +256,21 @@ keys() {        # what opens each disk now, kept in RAM on the VM host: its LUKS
     local n; vh "umask 077; mkdir -p $R/keys"
     for n in $ALL; do
         vh "umask 077; tr -d '\n' < $D/ctl/net/secrets/luks/$n.key > $R/keys/$n.password; [ -s $R/keys/$n.password ]"; check $? "$n has a LUKS password of its own since its first apply"
-        vh "cat $R/keys/$n.password" | on $n 'umask 077; cat > /dev/shm/p; d=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1)
+        vh "cat $R/keys/$n.password" | on $n 'umask 077; cat > /dev/shm/p; d=$(blkid -t TYPE=crypto_LUKS -o device | grep vda)
             head -c 24 /dev/urandom | base64 -w0 | tr -d "/+=" > /dev/shm/r; cryptsetup luksAddKey --pbkdf-memory 262144 --key-file /dev/shm/p $d /dev/shm/r >/dev/null && cat /dev/shm/r; rm -f /dev/shm/p /dev/shm/r' | vh "umask 077; cat > $R/keys/$n.recovery"
-        on $n 'd=$(blkid -t TYPE=crypto_LUKS -o device | head -n 1); for s in $(clevis luks list -d $d | cut -d: -f1); do clevis luks pass -d $d -s $s 2>/dev/null && break; done' | vh "umask 077; sed '$NOISE' | tr -d '\n' > $R/keys/$n.tang"
-    done; }
+        on $n 'd=$(blkid -t TYPE=crypto_LUKS -o device | grep vda); for s in $(clevis luks list -d $d | cut -d: -f1); do clevis luks pass -d $d -s $s 2>/dev/null && break; done' | vh "umask 077; sed '$NOISE' | tr -d '\n' > $R/keys/$n.tang"
+    done
+    on pear 'cat /etc/kiwi-server/disks/*data*.key' | vh "umask 077; cat > $R/keys/data; [ -s $R/keys/data ]"; check $? "pear's data disk has a key of its own"
+    on pear 'echo a file of somebody > /mnt/data/mine; sync'; }
 
 opens() {       # NAME: which of them open its disk now, from its LUKS header, and how many key slots it has
     vh "cd $D; h=$R/header.$1; s=\$(partx -g -o START -n 3 $1.img | tr -d ' '); umask 077; dd if=$1.img of=\$h bs=1M skip=\$((s / 2048)) count=17 status=none
         for k in password recovery tang; do [ -s $R/keys/$1.\$k ] && /usr/sbin/cryptsetup open --test-passphrase --key-file $R/keys/$1.\$k \$h 2>/dev/null && printf '%s ' \$k; done
+        printf '%s\n' \"\$(/usr/sbin/cryptsetup luksDump \$h | awk '/^Keyslots:/{k=1;next} /^[^ \t]/{k=0} k&&/^ +[0-9]+: /{n++} END{print n+0}') slots\"; rm -f \$h"; }
+opens_data() {  # what opens pear's data disk now, and how many key slots it has
+    vh "cd $D; h=$R/header.data; umask 077; dd if=pear-data.img of=\$h bs=1M count=17 status=none
+        /usr/sbin/cryptsetup open --test-passphrase --key-file $R/keys/data \$h 2>/dev/null && printf 'key '
+        for k in password recovery tang; do [ -s $R/keys/pear.\$k ] && /usr/sbin/cryptsetup open --test-passphrase --key-file $R/keys/pear.\$k \$h 2>/dev/null && printf '%s ' \$k; done
         printf '%s\n' \"\$(/usr/sbin/cryptsetup luksDump \$h | awk '/^Keyslots:/{k=1;next} /^[^ \t]/{k=0} k&&/^ +[0-9]+: /{n++} END{print n+0}') slots\"; rm -f \$h"; }
 closed() { local n; for n in "$@"; do is "0 slots" "$(opens $n)" "nothing opens $n's disk any more"; done; }
 still() {       # (the master's Tang key comes to it through SSH while it boots: its part is the count of its key slots)
@@ -231,11 +278,12 @@ still() {       # (the master's Tang key comes to it through SSH while it boots:
         is "$want" "$x" "$n's disk opens as before"; done; }
 
 freeze() {
-    off $ALL; vh "set -e; cd $D; rm -rf kept; mkdir kept; for n in $ALL; do cp --sparse=always \$n.img kept/; done
+    off $ALL; vh "set -e; cd $D; rm -rf kept; mkdir kept; cp --sparse=always *.img kept/
         umask 077; tar cf $R.net.tar -C $D/ctl net; tar cf $R.ram.tar --exclude='header.*' -C $R ."; check $? "the lab's state is kept"; }
 fresh() {       # the network as it was when it was set up, everything on
-    off $ALL; vh "set -e; cd $D; for n in $ALL; do cp --sparse=always kept/\$n.img \$n.img; done; rm -rf ctl/net; tar xf $R.net.tar -C ctl; find $R -mindepth 1 -delete; tar xf $R.ram.tar -C $R" || { say "FAIL the kept state"; exit 1; }
-    start $ALL; power_back plum sorbet pear; ours; }
+    off $ALL; vh "set -e; cd $D; rm -f *.img; cp --sparse=always kept/*.img .; rm -rf ctl/net; tar xf $R.net.tar -C ctl; find $R -mindepth 1 -delete; tar xf $R.ram.tar -C $R" || { say "FAIL the kept state"; exit 1; }
+    start $ALL; [ "${LAB:-}" != two ] || { local n; for n in $ALL; do wait_for 120 asks_for_it $n; sleep 3; runs $n || type_at $n $R/keys/$n.password; wait_for 200 runs $n || { say "FAIL $n does not start"; exit 1; }; done; return; }
+    power_back plum sorbet pear; ours; }
 power_back() {  # NAME...: they were started: the first one's LUKS password is typed (the Tang servers wait for each other), the rest open by themselves
     local n first=$1; wait_for 120 asks_for_it $first; sleep 3; runs $first || type_at $first $R/keys/$first.password
     for n in "$@"; do wait_for 400 runs $n || { say "FAIL $n does not start"; exit 1; }; done
@@ -308,13 +356,77 @@ t_left() {
     off pear; gone --name home --no-backup --leave pear > "$log" 2>&1 </dev/null; is 0 $? "the rest is deleted"; sed 's/^/      /' "$log"
     all_off plum sorbet; closed plum sorbet; still pear; }
 
+# ---- one machine: Remove and erase --------------------------------------------------------------------------------------------------------
+question() {    # (synced first: what this controller changed the control node knows only then)
+    [ "${LAB:-}" = two ] || k control push $F </dev/null > "$LOGS/push.log" 2>&1
+    k remove $F pear --erase --dry-run --porcelain </dev/null 2>"$LOGS/question.err" > "$LOGS/question.json"; check $? "it says what is on pear"
+    python3 - "$LOGS/question.json" <<'PY'
+import json, sys
+q = json.load(open(sys.argv[1]))
+print("      can be erased:", not q["can"] or q["can"])
+for d in q["disks"]: print("      shown: %(what)s %(dev)s %(at)s %(size)s: %(fate)s" % d)
+for x in q["lost"]: print("      only there: %(what)s (%(why)s)" % x)
+PY
+    SEEN=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["seen"])' "$LOGS/question.json")
+    LOSE=$(python3 -c 'import json,sys; print(",".join(x["what"] for x in json.load(open(sys.argv[1]))["lost"]))' "$LOGS/question.json"); }
+erase_pear() { k remove $F pear --erase pear --seen "$SEEN" --lose "$LOSE"; }
+foreign() {     # a LUKS disk and a plain one of somebody's own, made on the VM host and plugged in while pear runs
+    vh "set -e; cd $D; rm -f usb.img plain.img; truncate -s 64M usb.img; truncate -s 64M plain.img; umask 077; head -c 24 /dev/urandom | base64 -w0 > $R/keys/usb
+        /usr/sbin/cryptsetup luksFormat -q --pbkdf-memory 65536 --key-file $R/keys/usb usb.img; /usr/sbin/mkfs.ext4 -q plain.img
+        sha256sum usb.img plain.img > $R/keys/foreign.sha
+        $V attach-disk $N-pear $D/usb.img vdc --targetbus virtio --serial somebodys --driver qemu --subdriver raw --live >/dev/null
+        $V attach-disk $N-pear $D/plain.img vdd --targetbus virtio --serial plainone --driver qemu --subdriver raw --live >/dev/null"
+    check $? "two disks are plugged in after the list was shown: one with LUKS, one plain"; sleep 3
+    on pear 'lsblk -rno NAME,SIZE,FSTYPE /dev/vdc /dev/vdd' | sed 's/^/      /'; }
+unchanged() { vh "cd $D && sha256sum -c --quiet $R/keys/foreign.sha"; check $? "both files on the VM host are bit for bit as before"
+    vh "/usr/sbin/cryptsetup open --test-passphrase --key-file $R/keys/usb $D/usb.img"; check $? "the LUKS one opens with its own key"; }
+header() {      # FILE OFFSET-IN-SECTORS: what is left in this LUKS header, read on the VM host: slots, tokens, and its key material
+    vh "cd $D; s=$2; [ \"\$s\" != part ] || s=\$(partx -g -o START -n 3 $1 | tr -d ' '); umask 077; dd if=$1 of=$R/h bs=1M skip=\$((s / 2048)) count=17 status=none
+        /usr/sbin/cryptsetup luksDump $R/h | awk '/^Keyslots:/{k=1} /^Tokens:/{k=2} /^Digests:/{k=3} k==1&&/^ +[0-9]+: /{a++} k==2&&/^ +[0-9]+: /{b++} END{printf \"key slots %d, tokens %d, \", a, b}'
+        printf 'key material: %s bytes that are not zero of %s, sum %s\n' \$(dd if=$R/h bs=1024 skip=32 count=16352 status=none | tr -d '\\000' | wc -c) \$((16352 * 1024)) \$(dd if=$R/h bs=1024 skip=32 count=16352 status=none | sha256sum | cut -c1-12); rm -f $R/h"; }
+
+t_erase() {
+    local log=$LOGS/erase.log; say "erase: pear with its system disk and a listed data disk; two more disks come after the list"
+    question; is "password recovery tang 3 slots" "$(opens pear)" "before: the system disk"; is "key 1 slots" "$(opens_data)" "before: the data disk"
+    say "    system header before: $(header pear.img part)"; say "    data header before:   $(header pear-data.img 0)"
+    foreign
+    erase_pear > "$log" 2>&1 </dev/null; is 0 $? "Remove and erase ends well"; sed 's/^/      /' "$log"
+    all_off pear
+    is "0 slots" "$(opens pear)" "the system disk: neither its LUKS password nor the recovery key nor Tang's answer opens it"
+    is "0 slots" "$(opens_data)" "the data disk: its key does not open it"
+    say "    system header after:  $(header pear.img part)"; say "    data header after:    $(header pear-data.img 0)"
+    unchanged; grep -q "vdc\|LUKS disk" "$log"; check $? "the LUKS one is named"; grep -q "vdd" "$log"; check $? "the plain one is named"
+    is "sorbet plum" "$(machines_left)" "pear is out of the network"
+    start pear; sleep 45; ! runs pear; check $? "started again, pear does not come up"; off pear; }
+
+t_erasecut() {
+    local log=$LOGS/erasecut.log; say "erasecut: the power goes before the first key, then between the system disk and the data disk"
+    question; hold pear before
+    { erase_pear > "$log.1" 2>&1 </dev/null; echo "ends with $?" >> "$log.1"; } & c=$!
+    wait_for 200 on pear 'test -e /run/held'; check $? "pear is told to erase its disks"; off pear; wait $c; say "    the command says:"; tail -n 6 "$log.1" | sed 's/^/      /'
+    still pear; is "key 1 slots" "$(opens_data)" "the data disk opens as before"
+    start pear; wait_for 300 runs pear; check $? "pear unlocks through its Tang server and runs"; wait_for 120 on pear 'findmnt /mnt/data'; check $? "its data disk is mounted"
+    question; hold pear after
+    { erase_pear > "$log.2" 2>&1 </dev/null; echo "ends with $?" >> "$log.2"; } & c=$!
+    wait_for 200 on pear 'test -e /run/held'; check $? "the second try: the system disk's keys are gone, the data disk's not yet"; off pear; wait $c; say "    the command says:"; tail -n 6 "$log.2" | sed 's/^/      /'
+    is "0 slots" "$(opens pear)" "nothing opens the system disk"; say "    the data disk opens with: $(opens_data)"
+    is "sorbet plum pear" "$(machines_left)" "pear is still in the network"
+    start pear; sleep 60; ! runs pear; check $? "pear does not start any more"
+    say "    the third try, pear silent:"; question; erase_pear > "$log.3" 2>&1 </dev/null; echo "ends with $?" >> "$log.3"; sed 's/^/      /' "$log.3"
+    say "    the data disk opens with: $(opens_data)"; off pear
+    k remove $F pear --yes > "$log.4" 2>&1 </dev/null; echo "ends with $?" >> "$log.4"; say "    removed without --erase:"; sed 's/^/      /' "$log.4"
+    is "sorbet plum" "$(machines_left)" "pear is out of the network"; }
+
 trial() {
     local t; [ $# -gt 0 ] || set -- words backup cuts answer left
     for t in "$@"; do fresh; "t_$t"; done; }
 
 up() {
     vh "$V net-info $N" >/dev/null 2>&1 && { echo "the lab stands already: down first" >&2; exit 2; }
-    controller; lab_net; data; disks; machines; network; keys; still $ALL; freeze; }
+    controller; lab_net; data; disks; machines
+    [ "${LAB:-}" != two ] || { two_masters; copy_passwords; freeze; return; }
+    network; keys; still $ALL; freeze; }
+copy_passwords() { local n; vh "umask 077; mkdir -p $R/keys"; for n in $ALL; do vh "umask 077; tr -d '\n' < $D/ctl/net/secrets/luks/$n.key > $R/keys/$n.password; [ -s $R/keys/$n.password ]"; check $? "$n has a LUKS password of its own"; done; }
 
 case ${1:-} in
 all) up; [ $fails = 0 ] && { trial; down; } ;;
@@ -324,7 +436,7 @@ down) down ;;
 code) code ;;
 on) shift; on "$@" ;;
 kiwi) shift; k "$@" ;;
-start|off|network|first_push|keys|still|closed|opens|freeze|fresh) "$@" ;;
+start|off|network|two_masters|first_push|keys|still|closed|opens|freeze|fresh) "$@" ;;
 *) echo "all | up | trial [NAME...] | down | code | on NAME COMMAND | kiwi ARGS" >&2; exit 2 ;;
 esac
 say "$fails failed"; [ $fails = 0 ]; exit

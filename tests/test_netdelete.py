@@ -333,6 +333,19 @@ class TestDeleteNetwork(Base):
             self.assertEqual(wipe.outside(fleet, h, ["cloud", "photos", "chat", "paste"], snaps), ["photos"])
             self.assertEqual(wipe.outside(fleet, h, ["photos"], None), [])              # (it does not say: none)
 
+    def test_a_control_node_of_another_release_is_named(self):
+        """25 Dec 2026, the lab: its control node ran the release from before, whose answer has less in it, and the command ended in a traceback."""
+        path = self.net()
+        with mock.patch.object(cli, "erase_question", lambda *a, **k: {"can": "", "disks": [], "lost": [], "seen": "0" * 16}):
+            rc, out = self.cli(path, "--dry-run")
+        self.assertEqual((rc, self.gone), (1, []))
+        self.assertIn("runs another release of Kiwi Server than this controller", out)
+
+    def test_what_is_this_networks_alone_is_no_loss(self):
+        q = {"apps": ["cloud", "control", "tang"], "outside": [], "lost": []}
+        h = mock.Mock(standby_of=None, hostname="fig.orchard")
+        self.assertEqual([x["what"] for x in netdelete.nowhere(h, q, {})], ["cloud"])
+
     # ---- Kiwi Server's window ----
     def test_its_window_says_what_goes_and_waits_for_every_answer(self):
         path = self.net()
@@ -358,7 +371,7 @@ class TestDeleteNetwork(Base):
         q = json.loads(self.cli(path, "--porcelain")[1])        # (the app was closed; this is what it asks when it is opened again)
         self.assertIn("Deletion not finished", [p.get("title") for p in ui.delete_place(q)["parts"]])
         states = {r["title"]: r["sub"] for r in ui.delete_progress(q, {"plum": "begins"}, ended="stopped", said="x")["parts"][1]["rows"]}
-        self.assertEqual(states, {"plum": "Not erased", "quince": "Not erased"})
+        self.assertEqual(states, {"plum": "Not confirmed", "quince": "Not erased"})
         self.stuck = None
         self.assertEqual(self.cli(path, "--no-backup", "--name", "orchard")[0], 0)
         q = json.loads(self.cli(path, "--porcelain")[1])

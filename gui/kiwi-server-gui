@@ -7836,6 +7836,7 @@ class Window(Adw.ApplicationWindow):
         Adw.StyleManager.get_default().connect("notify::dark", lambda *_: [r.draw() for r in self.rows()])
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content_box.append(self.store_banner)
+        content_box.append(self.delete_banner)
         content_box.append(self.pages)
         content_tb = Adw.ToolbarView(content=content_box)
         self.content_hb = Adw.HeaderBar(show_title=True)

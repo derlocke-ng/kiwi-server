@@ -124,7 +124,10 @@ def _asked(fleet, roles, ms, h, end, say=None):
     """The question of one machine, asked now (wipe.question), as it is in a network that goes as a whole."""
     from . import cli
     if h not in end:
-        return cli.erase_question(argparse.Namespace(master=None, ssh=None, api=None), fleet, roles, ms, h.name, say)
+        q = cli.erase_question(argparse.Namespace(master=None, ssh=None, api=None), fleet, roles, ms, h.name, say)
+        if "offsite" not in q or "seen" not in q:       # (it does not say all that has to be known before)
+            raise KiwiError("the control node runs another release of Kiwi Server than this controller: update the network first")
+        return q
     seen = wipe.ask(fleet, roles, ms, h.name, say=say)          # (from here: who is asked for the others goes itself)
     q = wipe.question(fleet, roles, ms, h.name, seen, last=True)
     if not q["can"] and h in end[1:] and not q["rented"] and near(h, seen["tgt"]) is None:

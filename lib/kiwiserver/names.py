@@ -14,8 +14,8 @@ A module says how it is named with `named_by: {setting, word, url}` (kiwi-module
 setting that holds its name, its own word, and whether the setting holds a URL. A name set by
 hand in that setting always counts.
 
-The control page's name can change (`control_hostname`). A desktop that is off then knows only the one before, so the control
-node goes on serving its former names (`former`) until each desktop has reported at another one. Only names in the network's
+The control page's name can change (`control_hostname`). A desktop or a controller that is off then knows only the one before, so
+the control node goes on serving its former names (`former`) until each of them has asked at another one. Only names in the network's
 domain: after a change of the domain the one before has no DNS record, and the network's CA does not vouch for it.
 """
 import os
@@ -24,7 +24,7 @@ import socket
 import struct
 import urllib.parse
 
-from . import fleetstate, spare
+from . import fleetstate, spare, store as storemod, util
 from .util import KiwiError
 
 KINDS = ("machine", "service")
@@ -132,16 +132,16 @@ def errors(fleet, ms):
                             "name (its setting %s)" % (name, seen[name][1], seen[name][0], module, h.name,
                                                        _named(ms, module)["setting"]))
             seen.setdefault(name, (h.name, module))
-    # a former name of the control page is taken while a desktop still needs it
+    # a former name of the control page is taken while a desktop or a controller still needs it
     page, state = control_page(fleet, ms, given), fleetstate.read(fleet.dir)
     for name in former_in(state, fleet, page) if page else []:
         who = "the machine %s" % machines[name] if name in machines else "%s on %s" % (seen[name][1], seen[name][0]) if name in seen else ""
-        desks = needs(fleet, state, name) if who else []
-        if desks:
+        users = needs(fleet, state, name) + logs_in_at(fleet, state, name) if who else []
+        if users:
             # (before the page's machine is applied the name is no former one yet, and End refuses it)
             end = ", or end the former one (Controllers, Former address)" if name in (state.get("control_names") or []) else ""
             errs.append("the name %s is wanted twice: by %s and as the control page's former name, which %s still use%s. Give it another name%s"
-                        % (name, who, ", ".join(desks), "" if len(desks) > 1 else "s", end))
+                        % (name, who, ", ".join(users), "" if len(users) > 1 else "s", end))
     return errs
 
 
@@ -189,8 +189,9 @@ def assign(fleet, ms):
 # ---- the control page's former names ------------------------------------------------------------
 # In what the network remembers (fleetstate.py), kept by the control node:
 #   control_url     the page's address as its machine was applied with it (cli.record_control_url)
-#   control_names   the names before it that desktops still need
+#   control_names   the names before it that desktops or controllers still need
 #   desktop_at      {desktop: the name of the page it reported at last, or that its enrolment code names}
+#   controller_at   {controller, a phone with Kiwi too: the name of the page it logged in at last}
 FORMER = "former_hostnames"         # the setting of the modules control and control-spare: more names of the page
 HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
 
@@ -223,8 +224,21 @@ def needs(fleet, state, name):
     return sorted(out)
 
 
+def logs_in_at(fleet, state, name):
+    """The controllers (Kiwi Server, phones with Kiwi) that logged in at the page's name `name` last. One that never did is none:
+    it joined at the name it has."""
+    at = state.get("controller_at") or {}
+    if name not in at.values():
+        return []
+    try:
+        ways = storemod.list_ways(util.read_text(os.path.join(fleet.dir, storemod.RECIPIENTS)))
+    except (OSError, ValueError):
+        return sorted(c for c in at if at[c] == name)
+    return sorted(c for c, _key in ways if at.get(c) == name)
+
+
 def former(fleet, page):
-    """The names the control page is served at beside `page`. One that no desktop needs any more goes with the network's next
+    """The names the control page is served at beside `page`. One that nobody needs any more goes with the network's next
     whole apply (settle), not at once: nobody is asked to apply for it."""
     return former_in(fleetstate.read(fleet.dir), fleet, page)
 
@@ -247,26 +261,27 @@ def _inside(fleet, name):
 
 
 def cut_off(fleet, page):
-    """(the page's name before, the desktops that know no other), where the new one leaves the network's domain behind: that
-    name is not served. ("", []) for every other change."""
+    """(the page's name before, the desktops that know no other, the controllers that do), where the new one leaves the network's
+    domain behind: that name is not served. ("", [], []) for every other change."""
     state = fleetstate.read(fleet.dir)
     was = host_in(state.get("control_url"))
-    desks = needs(fleet, state, was) if was and was != page and not _inside(fleet, was) else []
-    return (was, desks) if desks else ("", [])
+    if not was or was == page or _inside(fleet, was):
+        return "", [], []
+    return was, needs(fleet, state, was), logs_in_at(fleet, state, was)
 
 
 def former_in(state, fleet, page):
     was = host_in(state.get("control_url"))
     names = {n for n in state.get("control_names") or [] if n and host_in(n) == n}
-    if was and was != page and needs(fleet, state, was):
+    if was and was != page and (needs(fleet, state, was) or logs_in_at(fleet, state, was)):
         names.add(was)
     return sorted(n for n in names if n != page and _inside(fleet, n))
 
 
 def settle(fleet):
-    """Before the whole network is applied: the former names no desktop needs any more go."""
+    """Before the whole network is applied: the former names that no desktop and no controller needs any more go."""
     state = fleetstate.read(fleet.dir)
-    over = [n for n in state.get("control_names") or [] if not needs(fleet, state, n)]
+    over = [n for n in state.get("control_names") or [] if not needs(fleet, state, n) and not logs_in_at(fleet, state, n)]
     if over:
         fleetstate.change(fleet.dir, lambda st: end(st, over))
     return over

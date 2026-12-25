@@ -245,9 +245,9 @@ WantedBy=multi-user.target
 # and never the disk mounted on it: at a start the disk may be mounted in the same moment.
 PLACE_LINES = [
     "    ks_place() {        # +i|-i PLACE [DISK]",
-    "        local seen=${KS_PLACE_DIR:-/run/kiwi-place} f=${2##*/} up=${2%/*}",
+    "        local seen=${KS_PLACE_DIR:-/run/kiwi-place} f=${2##*/} up=${2%/*} n",
     "        [[ -d $2 ]] || { [[ $1 == +i ]] && install -d \"$2\"; } || return 0",
-    "        while findmnt -rn \"$seen\" >/dev/null; do umount \"$seen\" || break; done      # (an apply that was killed here left it)",
+    "        for n in 1 2 3 4 5; do findmnt -rn \"$seen\" >/dev/null && umount \"$seen\" || break; done      # (an apply that was killed here left it)",
     "        mkdir -p \"$seen\"; mount --bind \"${up:-/}\" \"$seen\" || { rmdir \"$seen\" || true; return 0; }",
     "        if [[ $1 == +i && -n $(ls -A \"$seen/$f\") ]] && ! findmnt -rn \"$2\" >/dev/null; then",
     "            umount \"$seen\"; rmdir \"$seen\" || true",

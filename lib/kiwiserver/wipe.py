@@ -801,7 +801,6 @@ def luks_stays(rest):
     return any(words in line for line in rest for words in ("the data disk at ", "the LUKS disk ", "the data disk with LUKS UUID "))
 
 
-
 def when_silent(host):
     """What a person can do with a machine that does not answer: [sentences]."""
     if opens(host) == "in RAM":

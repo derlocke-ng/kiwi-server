@@ -998,10 +998,12 @@ def tang():
     said = facts_of().get("data_disks") or []
     check(any(d["way"] == "tang-file" for d in said), "its report says which disk still waits for its Tang binding (the control node binds it then)", said)
     got = data_disks(tree)
-    files = vm("ls /etc/kiwi-server/disks/")[1].split()
+    # (a key named by its sum, SUM.key, is of a disk that was at such a place before: it stays, and opens none of these)
+    files = vm("cd /etc/kiwi-server/disks && ls; for k in *.key; do [ -s \"$k\" ] || continue; while read -r _ u _; do "
+               "cryptsetup open --test-passphrase --key-file \"$k\" /dev/disk/by-uuid/$u 2>/dev/null && echo opens:$u; done < table; done")[1].split()
     state = vm("cat /run/kiwi-server/data-disks")[1]
-    check(got.get("/mnt/data2", got.get(at)) == "bound" and not [f for f in files if f.endswith(".key")] and " tang-file" not in state,
-          "bound: every encrypted data disk opens with the Tang server and the machine's LUKS password; no key file is left on the machine",
+    check(got.get("/mnt/data2", got.get(at)) == "bound" and not [f for f in files if f.startswith(("kiwi-data", "opens:"))] and " tang-file" not in state,
+          "bound: every encrypted data disk opens with the Tang server and the machine's LUKS password; no key file on the machine opens one",
           (got, files, state))
     listing = vm("clevis luks list -d %s" % dev)[1]
     check(slots(dev) == (2, 1) and url in listing and opens(dev, PW), "two key slots: the Tang binding (%s) and the LUKS password" % url, (slots(dev), listing))

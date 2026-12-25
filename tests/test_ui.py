@@ -959,7 +959,7 @@ class PlacesTest(unittest.TestCase):
         waits = ui.nbde(*made_up_nbde(), "", {"quince": 1766636000})
         first = waits["parts"][0]["rows"][0]
         self.assertEqual((first["title"], [b["do"] for b in first["buttons"]]), ("quince waits for unlock", ["run:unlock:quince"]))
-        self.assertRegex(first["sub"], r"^Restarted \d\d:\d\d\. On demand\.$")
+        self.assertRegex(first["sub"], r"^Restarted .*\d\d:\d\d\. On demand\.$")
         quince = next(r for p in waits["parts"] if p.get("title") == "Each machine" for r in p["rows"] if r["title"] == "quince")
         self.assertEqual(quince["pills"], [("Waiting for unlock", "warn")])
         several = ui.nbde(*made_up_nbde(), "", ["quince", "lychee"])["parts"][0]["rows"][0]

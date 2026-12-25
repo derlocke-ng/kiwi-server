@@ -11504,6 +11504,10 @@ class Window(Adw.ApplicationWindow):
                        "%s: At boot %s…" % (host or "Every machine", at.replace("-", " ")))
         self.areas_stale.add("unlock")
 
+    # (what asks by itself before it does anything: the model's question is that one)
+    UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",
+                      "desk-remove", "controller-roles", "ticked:apply", "ticked:update", "ticked:reboot")         # (these three name the ticked machines)
+
     def area_do(self, key, then):
         """An area's own dialogs and commands (Devices' QR code, Module sources' update) for a `do` of its rows: the
         area, made where it is not yet."""

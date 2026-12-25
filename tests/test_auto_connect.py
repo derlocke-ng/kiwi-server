@@ -596,6 +596,25 @@ class Harness(unittest.TestCase):
     def there(self, p):
         return os.path.exists(os.path.join(self.t, p))
 
+    def named(self, **names):
+        """The masters' configs with a name as their server (CONF_A's address: `a`, CONF_B's: `b`), each name answered by the
+        system's resolver (through the VPN) with T/ip.NAME, and outside it by resolvectl on a card with T/out.CARD.NAME; every
+        question to resolvectl is written down (T/resolved)."""
+        f = network_folder(two=self.two)
+        for path, was in (("desk.conf", "203.0.113.10"), ("desk@crumble-b.conf", "192.168.2.70")):
+            path = os.path.join(f.dir, "secrets", "devices", path)
+            if os.path.exists(path):
+                with open(path) as fh:
+                    text = fh.read()
+                with open(path, "w") as fh:
+                    fh.write(text.replace(was, names["a" if was == "203.0.113.10" else "b"]))
+        self.w("bin/getent", '#!/bin/bash\n[ "$1" = ahostsv4 ] && [ -s T/ip."$2" ] && sed "s/$/ STREAM $2/" T/ip."$2"\nexit 0\n'
+               .replace("T/", self.t + "/"), 0o755)
+        self.w("bin/resolvectl", '#!/bin/bash\necho "$*" >> T/resolved\nc=; for x; do [ "$p" = -i ] && c=$x; p=$x; done\n'
+               '[ -s "T/out.$c.${*: -1}" ] && sed "1s/^/${*: -1}: /; 2,\\$s/^/          /" "T/out.$c.${*: -1}"\nexit 0\n'
+               .replace("T/", self.t + "/"), 0o755)
+        self.give(clientagent.profile(f, "desk"))
+
     def lan(self, gateway, mac="52:54:00:04:d7:23"):
         """The kernel's own word on the LAN (/proc/net/route, /proc/net/arp), beside what `ip` says (at_home): no router with ""."""
         rows = "enp1s0\t00000000\t%s\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" % "".join(
@@ -1037,6 +1056,33 @@ class TestTheAgent(Harness):
         self.look(1000)
         for f in ("imported.kiwi-home", "imported.kiwi-home-b"):
             self.assertIn("Endpoint = 203.0.113.9:51820", self.read(f), f)
+
+    def test_both_masters_names_are_followed(self):
+        """Backlog 478: the second master's name is followed as the first one's. One that answers: its name as the VPN gives it.
+        One that is silent while the other answers: asked through the other one's tunnel (every name inside WireGuard, as the
+        kill switch wants it), and not at the LAN's resolver."""
+        self.named(a="vpn.test", b="vpn-b.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.w("ip.vpn-b.test", "198.51.100.4\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.assertIn("Endpoint = 198.51.100.4:51820", self.read("imported.kiwi-home-b"))
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("ip.vpn-b.test", "198.51.100.8\n")                              # the second one's name has a new address
+        self.run_agent()
+        self.assertIn("Endpoint = 198.51.100.8:51820", self.read("imported.kiwi-home-b"))
+        self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported.kiwi-home"))
+        self.assertIn("its master vpn-b.test is at 198.51.100.8 now (was 198.51.100.4): its VPN connection kiwi-home-b is made anew",
+                      self.read("logged"))
+        self.assertEqual(self.read("resolved"), "")
+        # the first one moved and is silent; the system's resolver still has its address of before
+        self.w("silent", "10.10.0.1\n")
+        self.w("out.kiwi-home-b.vpn.test", "203.0.113.20\n")
+        self.w("out.enp1s0.vpn.test", "192.0.2.1\n")
+        self.run_agent()
+        self.assertIn("Endpoint = 203.0.113.20:51820", self.read("imported.kiwi-home"))
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.20\n")
+        self.assertNotIn("enp1s0", self.read("resolved"))
 
     def test_the_watch_moves_the_internet_within_seconds_of_a_master_going_silent(self):
         """An echo every 2 s, counted from when the look before began, and three without an answer: the other master has the
@@ -2344,6 +2390,37 @@ class TestOneMaster(Harness):
         self.look(1003)
         self.assertEqual((self.read("active"), self.read("ac.kiwi-home"), self.read("state/exit"), self.nd()[0]),
                          ("kiwi-home\n", "yes\n", "", "no"))
+
+    def test_the_only_master_at_a_new_address_is_asked_for_outside_its_silent_tunnel(self):
+        """Backlog 478: the only master by a DNS name (a home line's address), and the line got a new one. Its tunnel ends at the
+        old address, every name goes into it, and no report gets through: the name is asked outside the VPN, at the DNS servers
+        of the card with the default route, and its connection is made anew from the last profile. Outside only while it is
+        silent: the name is not told to a LAN's resolver while the VPN answers."""
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported.kiwi-home"))
+        self.w("active", "kiwi-home\n")
+        self.run_agent()                                                        # it answers: nothing asked outside, nothing anew
+        self.assertEqual((self.read("resolved"), self.read("nm").count("connection import")), ("", 1))
+        os.remove(os.path.join(self.t, "ip.vpn.test"))                          # the line's new address: the tunnel ends nowhere
+        self.w("silent", "10.10.0.1\n")
+        self.w("served", "")                                                    # (no report gets through)
+        self.w("out.enp1s0.vpn.test", "203.0.113.77\n")
+        self.run_agent()
+        self.assertIn("Endpoint = 203.0.113.77:51820", self.read("imported.kiwi-home"))
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.77\n")
+        self.assertIn("-4 --legend=no -i enp1s0 vpn.test", self.read("resolved"))
+        self.assertIn("its master vpn.test is at 203.0.113.77 now (was 203.0.113.9): its VPN connection kiwi-home is made anew",
+                      self.read("logged"))
+        # there: once, not with every minute while it is still silent (the name says the same)
+        self.run_agent()
+        self.assertEqual(self.read("nm").count("connection import"), 2)
+        # one of several addresses of the name is not a move
+        self.w("out.enp1s0.vpn.test", "203.0.113.5\n203.0.113.77\n")
+        self.run_agent()
+        self.assertEqual(self.read("nm").count("connection import"), 2)
 
     def test_the_watch_looks_without_a_second_master(self):
         self.apply()

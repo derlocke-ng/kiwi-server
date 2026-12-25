@@ -60,7 +60,9 @@ LIMIT = 64 * 1024
 # switch's file names the nodes; every name is asked inside WireGuard (docs/design/pc-at-home.md)
 # 57: without kiwi-killswitch, IPv6 beside a VPN that carries the Internet is refused by policy rules, not by routes: they are gone
 # with the connection also after NetworkManager was restarted
-VERSION = 58        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 59: a master by a DNS name is followed to a new address, both masters: while it is silent its name is asked through the other
+# master, else outside the VPN, and its connection is made anew from the last profile (backlog 478)
+VERSION = 59        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -2202,7 +2204,7 @@ vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one fo
         eph=${ep%%%%:*}; epp=${ep##*:}
         case $eph in
             ""|*[!0-9.]*)
-                epi=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}')
+                epi=; [ -z "$eph" ] || epi=$(master_ip "$eph")
                 # (the name gives none now, with every name asked through the VPN that is being made: its address of before)
                 [ -n "$epi" ] || epi=$(awk -v n="$eph" '$1 == n {print $2; exit}' "$st/vpn.endpoint" 2>/dev/null)
                 if [ -n "$eph" ] && [ -n "$epi" ]; then
@@ -2242,7 +2244,7 @@ vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one fo
             eph=${ep%%%%:*}; epp=${ep##*:}
             case $eph in
                 ""|*[!0-9.]*)
-                    epi=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}')
+                    epi=; [ -z "$eph" ] || epi=$(master_ip "$eph")
                     [ -n "$epi" ] || epi=$(awk -v n="$eph" '$1 == n {print $2; exit}' "$st/vpn-b.endpoint" 2>/dev/null)
                     if [ -n "$eph" ] && [ -n "$epi" ]; then
                         sed -i "s|^\([[:space:]]*Endpoint[[:space:]]*=[[:space:]]*\).*|\1$epi:$epp|" "$tmp/$conb.conf"
@@ -2563,6 +2565,65 @@ wg_next() {     # a master's new WireGuard key, announced in the profile (docs/d
         nmcli connection up "$con" >/dev/null 2>&1 || say "its VPN connection $con did not come up now: NetworkManager tries again"
     done < "$st/vpn-next"
 }
+declare -A FOUND=()     # by a master's name: the address follow found for it just now, which its connection is made with
+master_ip() {   # NAME: the address its master's connection is made with: the one follow found, else the system resolver's first
+    if [ -n "${FOUND[$1]:-}" ]; then echo "${FOUND[$1]}"; return 0; fi
+    getent ahostsv4 "$1" 2>/dev/null | awk 'NR == 1 {print $1}'
+}
+name_ips() {    # NAME: its IPv4 addresses, a space after each, as the system's resolver gives them: through the VPN, where every name goes
+    getent ahostsv4 "$1" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' '
+}
+name_on() {     # NAME CARD...: the same, as the DNS servers of each card give them, the first card that gives any (systemd-resolved)
+    local c got
+    command -v resolvectl >/dev/null 2>&1 || return 0
+    for c in "${@:2}"; do
+        got=$(timeout 6 resolvectl query -4 --legend=no -i "$c" "$1" 2>/dev/null \
+            | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print $i}' | sort -u | tr '\n' ' ')
+        [ -z "$got" ] || { echo "$got"; return 0; }
+    done
+}
+cards_out() {   # CARDS: the cards with a default route that are none of the masters' connections, by the kernel's routes
+    local d to _g _f _r _u _m mask _x
+    CARDS=
+    while read -r d to _g _f _r _u _m mask _x; do
+        case $d in Iface|"${MC[a]:-}"|"${MC[b]:-}") continue ;; esac
+        [ "$to$mask" = 0000000000000000 ] || continue
+        case " $CARDS " in *" $d "*) ;; *) CARDS="$CARDS${CARDS:+ }$d" ;; esac
+    done 2>/dev/null < /proc/net/route
+}
+follow() {      # a master by a DNS name (one at home, whose line gets a new address) is followed to its new address (backlog 478).
+    # One that answers through its connection: its name as the VPN gives it. One that is silent: every name goes into a tunnel
+    # that ends at its address of before, so the name is asked through the other master's connection, else at the DNS servers of
+    # the cards outside the VPN, and only then: a LAN's resolver hears nothing of it while the VPN answers. (A kill switch that
+    # shuts those out leaves the other master.) Another address: the connection is made anew from the last profile, without the
+    # control node, which may be reachable only through it. One of several addresses of the name is no move
+    local l o f eph epi all via again=
+    [ -s "$st/vpn.profile" ] && command -v nmcli >/dev/null 2>&1 || return 0
+    [ ! -s "$wst/home" ] || return 0        # (at home the masters are sent nothing: their silence says nothing)
+    masters_read; unset ACTIVE
+    for l in a b; do
+        f=$st/vpn.endpoint; o=b
+        if [ "$l" = b ]; then f=$st/vpn-b.endpoint o=a; [ -n "${MN[b]:-}" ] || continue; fi
+        read -r eph epi 2>/dev/null < "$f" && [ -n "$eph" ] && [ -n "$epi" ] || continue
+        if [ -z "${MA[$l]:-}" ] || ! active "${MC[$l]}" || ping -n -q -c 2 -W 2 -I "${MC[$l]}" "${MA[$l]}" >/dev/null 2>&1; then
+            all=$(name_ips "$eph")
+        else
+            via=; [ -n "${MN[$o]:-}" ] && active "${MC[$o]}" && via=${MC[$o]}
+            cards_out
+            # shellcheck disable=SC2086 # (cards, a space between)
+            all=$(name_on "$eph" $via $CARDS)
+        fi
+        [ -n "$all" ] || continue
+        case " $all " in *" $epi "*) continue ;; esac
+        all=${all%%%% *}
+        say "its master $eph is at $all now (was $epi): its VPN connection ${MC[$l]} is made anew"
+        FOUND[$eph]=$all; again=1
+        if [ "$l" = a ]; then rm -f "$st/vpn.sum"; else rm -f "$st/vpn-b.sum"; fi
+    done
+    [ -n "$again" ] || return 0
+    mkdir -m 0700 "$wst" 2>/dev/null
+    ( flock -w 30 7 || say "its VPN waited 30 s for Auto-connect's watch, and is set up all the same"; vpn_part "$st/vpn.profile" again ) 7>"$wst/lock"
+}
 # how it is, for the app on this computer (kiwi-desktop) and anyone who looks: no secret in it
 mkdir -p -m 0755 /run/kiwi-client 2>/dev/null
 ok=$(sed -n 's/^ok //p' /run/kiwi-client/status 2>/dev/null); [ "$out" = 200 ] && ok=$now
@@ -2601,6 +2662,7 @@ ks_job() {      # a managed computer with the network's file and no kiwi-killswi
     systemd-run --quiet --collect --unit=kiwi-client-killswitch "$0" ks-install >/dev/null 2>&1
 }
 wg_next
+follow
 # with Auto-connect its watch looks within seconds; this minute's look only when the watch does not run (Auto-connect off)
 systemctl is-active -q kiwi-client-watch.service 2>/dev/null || look
 joined_over_vpn
@@ -2613,10 +2675,6 @@ if [ "$out" = 200 ]; then
     elif [ -s "$st/unlock.slot" ] && [ -s "$st/unlock.json" ] && [ -z "$(find "$st/unlock.tried" -mmin -5 2>/dev/null)" ] \
             && [ "$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)" != "$(cat "$st/unlock.sum" 2>/dev/null)" ]; then
         unlocked "$(cat "$st/unlock.json")"      # a new policy that waited for its rings
-    elif [ -s "$st/vpn.endpoint" ] && read -r eph epi < "$st/vpn.endpoint" \
-            && now_ip=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}') && [ -n "$now_ip" ] && [ "$now_ip" != "$epi" ]; then
-        say "its master $eph is at $now_ip now (was $epi): its VPN connection is made anew"
-        rm -f "$st/vpn.sum" "$st/profile.sum"; profile
     elif [ -s "$st/agent.want" ] && [ "$(tr -cd '0-9' < "$st/agent.want")" -gt "$VERSION" ] 2>/dev/null; then
         renew "$(tr -cd '0-9' < "$st/agent.want")"
     elif [ -s "$st/disk.key" ] && [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] \

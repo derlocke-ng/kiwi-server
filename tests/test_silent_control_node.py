@@ -17,7 +17,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
-from kiwiserver import cli, controlsync, unlock, util  # noqa: E402
+from kiwiserver import cli, controlsync, machtable, ui, unlock, util  # noqa: E402
 
 
 class SilentControlNode(unittest.TestCase):
@@ -172,7 +172,7 @@ def app_window():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")
     with open(path) as f:
         tree = ast.parse(f.read())
-    names = {"look", "answer_machine", "draw_answers", "answer_machines"}
+    names = {"look", "answer_machine", "draw_answers", "answer_machines", "as_planned", "node_goes", "show_down"}
     cls = next(c for c in tree.body if isinstance(c, ast.ClassDef)
                and names <= {m.name for m in c.body if isinstance(m, ast.FunctionDef)})
     cls = ast.ClassDef(name="Window", bases=[], keywords=[], decorator_list=[], type_params=[], body=[
@@ -181,12 +181,12 @@ def app_window():
     later = []
     glib = types.SimpleNamespace(idle_add=lambda f, *a: f(*a), timeout_add=lambda _ms, f, *a: later.append((f, a)))
     env = {"subprocess": subprocess, "threading": threading, "json": json, "time": time, "GLib": glib, "cli_env": lambda: dict(os.environ),
-           "uimod": types.SimpleNamespace(in_words=lambda p, _w: p["text"], problem_words=lambda p, _w: [p["text"]])}
+           "machtable": machtable, "uimod": types.SimpleNamespace(heard_down=ui.heard_down, in_words=lambda p, _w: p["text"], problem_words=lambda p, _w: [p["text"]])}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), path, "exec"), env)
     w = env["Window"]()
     w.generation, w.polling, w.live, w.checked, w.last_seen = 1, True, {}, None, {}
     w._last_live, w._drawing, w.said, w.drawn, w._control_said, w.emergencies, w.silent = None, False, [], [], 0, [], []
-    w.b_refresh = mock.Mock()
+    w.b_refresh, w.down_banner, w.down, w.node_away = mock.Mock(), mock.Mock(), ({}, 0), False
     w.locked = lambda: False
     w.remember = lambda text, *_a: w.said.append(text)
     w.update_rows = w.notify_waits = lambda: None

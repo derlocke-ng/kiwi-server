@@ -377,7 +377,19 @@ def run(args):
     for n in last:
         util.tell("erase-begins:" + n)
         tgt, options = ways.get(n) or (None, ())
-        for x in wipe.run(fleet, ms, fleet.hosts[n], ssh=tgt, options=options, last=True, asked=shown[n]["seen"]):
+        for t in range(3):          # (right after the last master went, the control node's LAN address timed out once. The lab, 25 Dec 2026)
+            before = wipe.record(wipe.fleet_state(fleet), fleet.hosts[n]).get("step")
+            try:
+                rest = wipe.run(fleet, ms, fleet.hosts[n], ssh=tgt, options=options, last=True, asked=shown[n]["seen"])
+                break
+            except wipe.Nothing:            # (it answered: it erased nothing)
+                raise
+            except KiwiError as e:          # (asked again only while nothing was sent to it)
+                if t == 2 or wipe.record(wipe.fleet_state(fleet), fleet.hosts[n]).get("step") != before:
+                    raise
+                util.warn("%s: %s. Asked again in 20 s" % (n, str(e).splitlines()[0]))
+                time.sleep(20)
+        for x in rest:
             util.warn("%s: %s" % (n, x))
         util.tell("erase-done:" + n)
         say("%s is erased" % n)

@@ -520,6 +520,27 @@ class TestDeleteNetwork(Base):
         self.assertNotIn("without quince", out)
         self.assertIn("quince: left, its erase not confirmed", out)
 
+    def test_a_control_node_away_for_a_moment_after_the_last_master_is_asked_again(self):
+        """The lab, 25 Dec 2026: right after the last master went, the control node's LAN address timed out once; nothing was sent to it."""
+        path, look, tries = self.net(), wipe.look, []
+        self.ending(("core@192.168.2.77", ()))
+
+        def away(h, tgt, mark, was=None, options=()):
+            if h.name == "quince" and len(tries) < 2:
+                tries.append(1)
+                raise util.KiwiError("core@192.168.2.77: ssh: connect to host 192.168.2.77 port 22: Connection timed out")
+            return look(h, tgt, mark, was, options)
+        with mock.patch.object(wipe, "look", away), mock.patch.object(netdelete.time, "sleep") as slept:
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone, slept.call_count), (0, ["fig", "plum", "quince"], 2), out)
+
+    def test_what_failed_after_the_erase_was_sent_is_not_asked_again(self):
+        path, self.stuck = self.net(), "quince"
+        self.ending(("core@192.168.2.77", ()))
+        with mock.patch.object(netdelete.time, "sleep") as slept:
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone, slept.call_count), (1, ["fig", "plum"], 0), out)
+
     def test_a_control_node_only_on_the_vpn_stops_it(self):
         path = self.net()
         self.ending(None)

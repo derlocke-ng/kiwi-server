@@ -49,7 +49,8 @@ slots() {
 }
 '''.replace("@WHOSE@", rolesmod.WHOSE)
 
-# The disks. Then stdin, one line a data disk: WHERE<tab>DEVICE as the fleet file names it. Changes nothing.
+# The disks. Then stdin, one line a data disk: WHERE<tab>DEVICE as the fleet file names it, and <tab>UUID where an earlier try that was
+# cut off had it (erased, it does not open, and the machine's own apply took its line out of the crypttab). Changes nothing.
 #   ram | tool
 #   system DEV UUID SLOTS        LUKS under /, all the way down
 #   open DEV WHERE               in the clear: / itself, or where Kiwi's own files are
@@ -101,10 +102,10 @@ else
     esac
 fi
 root=$src
-while IFS='	' read -r at spec; do
+while IFS='	' read -r at spec before; do
     [ -n "$at" ] || continue
     real=$(realpath -m "$at" 2>/dev/null || echo "$at")         # (/mnt is /var/mnt on CoreOS)
-    id=$(awk -v n="kiwi-data$(echo "$real" | tr / -)" '$1 == n && $2 ~ /^UUID=/ { print substr($2, 6); exit }' /etc/crypttab 2>/dev/null)
+    id=$(awk -v n="kiwi-data$(echo "$real" | tr / -)" '$1 == n && $2 ~ /^UUID=/ { print substr($2, 6); exit }' /etc/crypttab 2>/dev/null); id=${id:-$before}
     if [ -n "$id" ]; then       # by its LUKS id: the name in the settings (/dev/sdb1) can be another disk's by now
         # the one that is mounted there; a copy of it, plugged in, has the same id
         d=; m=$(from --mountpoint "$real")
@@ -201,7 +202,8 @@ done
 echo looked
 '''
 
-# The end: its mark, then stdin, one line a disk, the system's first: KIND<tab>UUID<tab>DEV, as the look gave them. Every disk is
+# The end: its mark, then stdin, one line a disk, the system's last: KIND<tab>UUID<tab>DEV, as the look gave them. A machine whose power
+# goes in between still starts then, and the same command goes on; one that does not start has no data disk left with its keys. Every disk is
 # found before the first one goes. A closed connection does not stop it (the signals are left out), and it answers before the
 # machine powers off.
 #   gone UUID | left UUID (it has the slots it had) | unsure UUID (fewer, or its header does not read) | absent UUID | off
@@ -305,7 +307,7 @@ def ask(fleet, roles, ms, name, ssh=None, say=None, state=None):
         if not tgt:
             return {}
         try:
-            return {"tgt": tgt, "found": look(h, tgt, fleet.machine_mark(h))}
+            return {"tgt": tgt, "found": look(h, tgt, fleet.machine_mark(h), record(state, h))}
         except KiwiError as e:
             return {"tgt": tgt, "why": str(e)}
 
@@ -664,7 +666,8 @@ def stands_against(fleet, ms, host, seen):
     if rec.get("step") == SENT:
         ago = recovery.age(time.time() - int(rec.get("at") or 0))
         return no("%s was told to erase its disks %s ago and has not answered since: not confirmed" % (name, ago), [
-            "If it is erased, its disk refuses its LUKS password at the next start. Remove takes it out of the network."] + asked, True)
+            "If it is erased, its disk refuses its LUKS password at the next start. Remove takes it out of the network."] + ([
+            "Its data disks go before it: that each one did is not confirmed."] if config.mounts_of(host.cfg) else []) + asked, True)
     return no("%s does not answer" % name, asked + when_silent(host), on_disk=stays(host, ms))
 
 
@@ -690,10 +693,11 @@ def _whose(host, said):
                                                           if "whose other" in said else "did not say which one it is"))
 
 
-def look(host, tgt, mark):
+def look(host, tgt, mark, was=None):
     """Its disks, as the machine says them; nothing is changed: {"tool", "ram", "system", "open", "data", "plain", "missing", "twice",
-    "also", "other", "boot"}."""
-    lines = mark + "\n" + "".join("%s\t%s\n" % (at, dev) for dev, at, _f, _e in config.mounts_of(host.cfg))
+    "also", "other", "boot"}. `was`: the record of an erase that was cut off, with the data disks it had."""
+    before = {at: u for at, u in ((was or {}).get("data") or {}).items() if re.fullmatch(r"[0-9a-fA-F-]{8,64}", str(u))}
+    lines = mark + "\n" + "".join("%s\t%s\t%s\n" % (at, dev, before.get(at, "")) for dev, at, _f, _e in config.mounts_of(host.cfg))
     said = remote.run(tgt, LOOK, lines.encode(), timeout=120, strict=True).decode(errors="replace").splitlines()
     _whose(host, said)
     if "looked" not in said:
@@ -741,9 +745,10 @@ def instead(host, why_not=""):
 
 
 def erase(host, tgt, found, mark):
-    """The LUKS key slots of its disks, the system's first, then it powers off: {"gone", "left", "unsure": [uuid]}. Nothing is raised
+    """The LUKS key slots of its disks, the system's last, then it powers off: {"gone", "left", "unsure": [uuid]}. Nothing is raised
     when nothing was erased for sure."""
-    disks = [("system", d) for d in found["system"]] + [("data", d) for d in found["data"]]
+    disks = [("data", d) for d in found["data"]] + [("system", d) for d in found["system"]]
+    system = {d["uuid"] for d in found["system"]}
     lines = mark + "\n" + "".join("%s\t%s\t%s\n" % (k, d["uuid"], d["dev"]) for k, d in disks)
     said = remote.run(tgt, ERASE, lines.encode(), strict=True).decode(errors="replace").splitlines()
     if said:            # (none at all: the connection ended, and nobody knows)
@@ -752,13 +757,14 @@ def erase(host, tgt, found, mark):
     gone, left = [w[1] for w in rows if w[0] == "gone"], [w[1] for w in rows if w[0] == "left"]
     absent, unsure = [w[1] for w in rows if w[0] == "absent"], [w[1] for w in rows if w[0] == "unsure"]
     off = ["off"] in rows
-    if not off and (absent or (left and not gone)):
+    if not off and (absent or (left and not gone and not unsure)):
         raise Nothing("%s: %s. Nothing was erased, it works as before" % (
             host.name, "a disk it named is not there any more" if absent else "cryptsetup did not drop the LUKS keys of its system disk"))
-    if not off and unsure:          # (its header does not read, or has fewer keys: no word that it starts again)
+    if not off and system & set(unsure):        # (its header does not read, or has fewer keys: no word that it starts again)
         raise KiwiError("%s: whether its system disk still opens is not known, its LUKS header does not say" % host.name)
-    if not off and left:            # (more than one disk holds the system: the first is gone, this one is not)
-        raise KiwiError("%s: one of its system disks still has its LUKS keys" % host.name)
+    if not off and system & set(left):          # (more than one disk can hold the system: the first is gone, this one is not)
+        raise KiwiError("%s: %s" % (host.name, "one of its system disks still has its LUKS keys" if system & set(gone) else
+                                    "its system disk still has its LUKS keys, its data disks were erased before it"))
     if not off:
         raise KiwiError("%s: the connection ended before it said that it is done" % host.name)
     silent = [d["dev"] for _k, d in disks if d["uuid"] not in gone + left + unsure]
@@ -895,7 +901,7 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked=""):
     if tgt:                     # it runs: whatever the record says, its disks are looked at (it may be installed anew)
         rec = {}
         try:
-            seen["found"] = look(host, tgt, mark)
+            seen["found"] = look(host, tgt, mark, was)
         except KiwiError as e:
             seen["why"] = str(e)
     against = stands_against(fleet, ms, host, seen)
@@ -909,7 +915,7 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked=""):
         # how many key slots each disk had before the first try: with all of them it lost nothing
         slots = {d["uuid"]: d["slots"] for d in found["system"] + found["data"]}
         had = was["had"] if was.get("step") == SENT and isinstance(was.get("had"), dict) else slots
-        note(fleet, host, SENT, server, had=had)
+        note(fleet, host, SENT, server, had=had, data=dict(was.get("data") or {}, **{d["at"]: d["uuid"] for d in found["data"]}))
         cli.mark_off(fleet, name, True)         # (its silence is asked for: the watchdog restarts nothing and moves nothing)
         try:
             got = erase(host, tgt, found, mark)

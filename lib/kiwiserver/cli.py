@@ -3521,11 +3521,16 @@ def run_role(flags=""):
     sends it anew (the gates, 7 December 2026). Install media keep theirs: it is their only copy."""
     # one at a time with the machine agent's own runs (APPLY_LOCK; recovery audit, 9 Dec 2026: an apply over SSH and
     # the agent's first pieces both applied a rebuilt machine, and a restart of one cut off the other's restore)
+    # Only the file it was sent goes: another apply of the machine that waits for the lock has put its own there since (the
+    # spare lab, 25 Dec 2026: the control node before still applied itself, its end took the next apply's script, which ended
+    # with 127). remote.put moves each one into its place: a new one is another inode
     lock = agentmod.APPLY_LOCK
-    return ("if command -v flock >/dev/null 2>&1; then flock -w 900 -E 75 %s bash /var/lib/kiwi-server/role.sh --force%s; "
+    return ("sent=$(stat -c %%i /var/lib/kiwi-server/role.sh 2>/dev/null); "
+            "if command -v flock >/dev/null 2>&1; then flock -w 900 -E 75 %s bash /var/lib/kiwi-server/role.sh --force%s; "
             "else bash /var/lib/kiwi-server/role.sh --force%s; fi; rc=$?; "
             "[ \"$rc\" = 75 ] && echo 'kiwi-server: the machine agent applied something for 15 minutes: try again' >&2; "
-            "rm -f /var/lib/kiwi-server/role.sh; [ \"$rc\" = 0 ]" % (lock, flags, flags))
+            "[ \"$(stat -c %%i /var/lib/kiwi-server/role.sh 2>/dev/null)\" != \"$sent\" ] || rm -f /var/lib/kiwi-server/role.sh; "
+            "[ \"$rc\" = 0 ]" % (lock, flags, flags))
 
 
 def host_cert_files(fleet, h, out):

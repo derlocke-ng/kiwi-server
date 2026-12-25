@@ -5029,9 +5029,12 @@ def shorten(text, n=SHORT):
     return text[:n].rsplit(" ", 1)[0] + " …"
 
 
-def plain_row(title, subtitle="", **kw):
+def plain_row(title, subtitle="", whole=False, **kw):
     """A row for text from elsewhere (an error, a path): `<` and `&` are just characters. Text
-    too long for a row is cut, the whole of it behind an (i)."""
+    too long for a row is cut, the whole of it behind an (i); `whole`: shown whole, over as many
+    lines as it takes, for a row with an (i) of its own (one mark a row: backlog 503)."""
+    if whole:
+        return Adw.ActionRow(use_markup=False, title=title, subtitle=subtitle, title_lines=0, subtitle_lines=0, **kw)
     row = Adw.ActionRow(use_markup=False, **kw)
     row.set_title(shorten(title))
     row.set_subtitle(shorten(subtitle))
@@ -5361,6 +5364,18 @@ def _expanded(widget, open_these=None):
             stack.append(child)
             child = child.get_next_sibling()
     return found
+
+
+def walk_widgets(top):
+    """Every widget inside `top`, `top` too."""
+    stack = [top]
+    while stack:
+        w = stack.pop()
+        yield w
+        child = w.get_first_child()
+        while child is not None:
+            stack.append(child)
+            child = child.get_next_sibling()
 
 
 def area_icon(name, dark):
@@ -11945,7 +11960,7 @@ class Window(Adw.ApplicationWindow):
         elif lines is not None:
             row = Adw.ActionRow(use_markup=False, title=r["title"], subtitle=r.get("sub") or "", title_lines=lines, subtitle_lines=0)
         else:
-            row = plain_row(r["title"], r.get("sub") or "")
+            row = plain_row(r["title"], r.get("sub") or "", whole=bool(r.get("info")))
         if r.get("property"):
             row.add_css_class("property")
         if r.get("dot"):
@@ -12163,7 +12178,9 @@ class Window(Adw.ApplicationWindow):
                 watched.append(r)
                 g.add(r)
                 continue
-            r = Adw.EntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"], text=f.get("value") or "")
+            # (a password or a key: hidden as it is typed, as the page's input of type password)
+            r = (Adw.PasswordEntryRow if f.get("kind") == "password" else Adw.EntryRow)(
+                title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"], text=f.get("value") or "")
             if f.get("number"):
                 r.set_input_purpose(Gtk.InputPurpose.DIGITS)
             typed[f["name"]] = r.get_text
@@ -13899,6 +13916,9 @@ class Window(Adw.ApplicationWindow):
         view.set_content(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
         dlg.set_child(view)
         began = lambda: fleetstate.read(self.doc.dir).get("delete")     # noqa: E731
+        q_now = lambda: getattr(dlg, "ks_answer", None) or {"name": name}     # noqa: E731
+        checking, closed = [], []           # (the recovery key being compared; the window closed)
+        dlg.connect("closed", lambda *_a: closed.append(True))
 
         def draw(place):
             while box.get_first_child() is not None:
@@ -13920,14 +13940,56 @@ class Window(Adw.ApplicationWindow):
                     where = d.select_folder_finish(res)
                 except GLib.Error:
                     return                  # closed without choosing: nothing begins
-                start(typed, where.get_path())
+                key_step(typed, where.get_path())
             files.select_folder(self, None, folder)
 
-        def start(typed, folder):
+        def key_step(typed, folder, said=""):
+            """The recovery key, which the network backup is checked with once it is written (uimod.delete_key_place): compared here
+            first, as the Recovery plan's Try… does it (`recovery --try`), then given to delete-network on its stdin. While it is
+            compared the step cannot be used, and the window closed then starts nothing. The key is held only until it is handed on
+            (`held`): the field is emptied at once, and nothing keeps it after a wrong key, a close or the start (the outside review,
+            25 Dec 2026)."""
+            def given(_rest, got):
+                if checking:
+                    return                  # (sent twice: the first one is being compared)
+                held = [(got.pop("recovery", "") or "").strip()]
+                for w in walk_widgets(box):         # (out of the field, and the step not usable until the answer)
+                    if isinstance(w, Adw.PasswordEntryRow):
+                        w.set_text("")
+                box.set_sensitive(False)
+                again.set_sensitive(False)
+                checking.append(held)
+
+                def work():
+                    rc, _out, err = run_cli(self.cli, ["recovery", path, "--try"], input=held[0] + "\n", timeout=60)
+                    GLib.idle_add(tried, rc, err)
+
+                def tried(rc, err):
+                    checking.clear()
+                    if closed:                      # (closed meanwhile: nothing begins)
+                        held[0] = None
+                        return False
+                    box.set_sensitive(True)
+                    again.set_sensitive(True)
+                    if rc == 0:
+                        start(typed, folder, held)
+                    else:
+                        held[0] = None
+                        why = ((err or "").strip().replace("error: ", "").splitlines() or ["No answer"])[-1]
+                        key_step(typed, folder, uimod.DELETE_KEY_WRONG if "not this network" in why else why)
+                    return False
+                threading.Thread(target=work, daemon=True).start()
+            while box.get_first_child() is not None:
+                box.remove(box.get_first_child())
+            for w in self.ui_draw(uimod.delete_key_place(q_now(), said)["parts"],
+                                  local={"delete-key": given, "delete-key-skip": lambda _rest: checking or start(typed, folder, skip=True)}):
+                box.append(w)
+
+        def start(typed, folder, held=None, skip=False):
+            """delete-network, the recovery key (`held`, emptied once it is on its stdin) given to it; nothing changes here when
+            another job runs and it cannot start."""
             q, states = dlg.ks_answer, {}
             leave = [k[len("leave:"):] for k in typed if k.startswith("leave:") and typed[k]]
-            again.set_sensitive(False)
-            draw(uimod.delete_progress(q, states, leave))
 
             def on_name(what):              # erase-begins:NAME, erase-done:NAME, erase-left:NAME (netdelete.run)
                 step, _c, machine = what.partition(":")
@@ -13939,12 +14001,23 @@ class Window(Adw.ApplicationWindow):
             def ended():
                 rec = began() or {}
                 again.set_sensitive(True)
-                draw(uimod.delete_progress(q, states, leave, "done" if rec.get("done") else "stopped", rec.get("backup") or "", self._said_last))
+                draw(uimod.delete_progress(q, states, leave, "done" if rec.get("done") else "stopped", rec.get("backup") or "", self._said_last,
+                                           bool(rec.get("opened"))))
                 self.open_path(path, sync=False)
-            self._after_spawn = ended
-            self.spawn(["delete-network", path, "--name", typed["typed"].strip(), "--shown", q["shown"]] +
-                       (["--backup", folder] if folder else ["--no-backup"]) + (["--leave", ",".join(leave)] if leave else []),
-                       "Deleting %s…" % q["name"], on_name=on_name)
+            # (the recovery key on its stdin, never among the arguments: `spawn` logs those)
+            secret = held[0] if held else None
+            if held:
+                held[0] = None
+            if not self.spawn(["delete-network", path, "--name", typed["typed"].strip(), "--shown", q["shown"]] +
+                              (["--backup", folder, "--skip-key" if skip else "--key-stdin"] if folder else ["--no-backup"]) +
+                              (["--leave", ",".join(leave)] if leave else []), "Deleting %s…" % q["name"], secret=secret, on_name=on_name):
+                if folder:                  # (another job runs: its toast says so, and the key is asked again when it is done)
+                    key_step(typed, folder)
+                return
+            del secret
+            self._after_spawn = ended       # (after the start: another job's would have been taken)
+            again.set_sensitive(False)
+            draw(uimod.delete_progress(q, states, leave))
 
         def asked(rc, out, err):
             try:
@@ -14307,13 +14380,15 @@ class Window(Adw.ApplicationWindow):
         return ["control", "run", self.doc.path, "apply"] + hosts if hosts else None
 
     def spawn(self, args, msg, secret=None, on_name=None):
+        """The command as the window's one job: True where it started. `secret` (a password, the recovery key) goes on its stdin
+        once and is dropped then, also where the command ended before it read it."""
         if self.busy:
             # one job at a time. The press was dropped without a word: a button pressed during an
             # apply did nothing and said nothing (the review of 1 Dec 2026)
             running = (getattr(self, "_busy_msg", "") or "Something").rstrip("… .")
             self.toasts.add_toast(Adw.Toast(title="%s is still running. Press this again when it is done." % running,
                                             use_markup=False))
-            return
+            return False
         args = self.via_control_node(args) or args
         # several machines at once: the kiwi fills by the machine (each says ":: NAME: applied")
         many = [a for a in args[2:] if not a.startswith("-")] if args[:1] == ["apply"] else []
@@ -14327,14 +14402,19 @@ class Window(Adw.ApplicationWindow):
         cmd = [self.cli] + list(args)
 
         def worker():
+            nonlocal secret
             GLib.idle_add(self.append_log, "\n$ %s\n" % " ".join(shlex.quote(c) for c in cmd))
             rc, lines, names, sign_in, sign_in_named = 1, [], [], False, False
             try:
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=cli_env(),
                                         stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL, start_new_session=True)
                 if secret is not None:          # a password given once (Add a machine): on its stdin, kept nowhere
-                    proc.stdin.write(secret + "\n")
-                    proc.stdin.close()
+                    try:
+                        proc.stdin.write(secret + "\n")
+                        proc.stdin.close()
+                    except BrokenPipeError:     # (it ended before it read it: what it said is read below, as from any other)
+                        pass
+                    secret = None
                 self._proc = proc
                 for line in proc.stdout:
                     if line.startswith(NAME_LINES):         # a name of what happened: for the app, not the output
@@ -14357,11 +14437,13 @@ class Window(Adw.ApplicationWindow):
                 rc = proc.wait()
             except Exception as e:  # noqa: BLE001
                 GLib.idle_add(self.append_log, "%s\n" % e)
+            secret = None
             self._proc = None
             # what it said last, and the names said with it
             GLib.idle_add(self.after_spawn, rc, split_names("".join(lines[-40:]), [n for at, n in names if at >= len(lines) - 40]),
                           list(args))
         threading.Thread(target=worker, daemon=True).start()
+        return True
 
     def open_sign_in(self, url):
         Gtk.UriLauncher.new(url).launch(self, None, None)

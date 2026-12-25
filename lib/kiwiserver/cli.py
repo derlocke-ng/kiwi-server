@@ -12472,6 +12472,12 @@ def fallback_refused(h, state, now):
         return "%s waits for Unlock disk: its At boot says so" % h.name
     if not u.get("rings"):
         return ""
+    # a machine with Tang servers gets it only on this node's own LAN: never through a tunnel, never over the Internet (the
+    # outside review, 5.3). One without (the master of a first network) gets it as opened_unasked says, over the Internet too
+    if unlock._forwarded_rings(h):
+        return "%s waits: its Tang servers come through a tunnel, so its LUKS password is not sent by itself" % h.name
+    if not unlock.on_control_lan(h, agentmod.control_host(h.fleet)):
+        return "%s waits: it is not on the control node's LAN, so its LUKS password is not sent by itself" % h.name
     if ringsmod.held_off(h):
         return "%s waits: a person switched its Tang server off" % h.name
     if int(u.get("threshold") or 1) > 1:

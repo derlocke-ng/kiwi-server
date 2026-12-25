@@ -2333,7 +2333,10 @@ def ways_to_unlock(machines, m, waiting=()):
             sub = "Unlock disk sends the LUKS password"
         if name in waiting:
             sub = "It waits now: Unlock disk sends its LUKS password"
-        out.append(row(unlock.SSH, sub, lines=0))
+        if m.get("internet") and name not in waiting:
+            sub = "%s sends it over the Internet" % m["refill"]
+        out.append(row(unlock.SSH, sub, lines=0, **({"info": "Only to its Boot SSH host key on record. Tang servers would keep the "
+                                                             "LUKS password off the Internet."} if m.get("internet") else {})))
     out += self_unlock_rows(m)
     out.append(row(unlock.PASSWORD, "Always works at its screen", lines=0,
                    **({"buttons": [button("Show…", "luks:%s" % name, "flat")]} if m.get("luks_kept") else {})))

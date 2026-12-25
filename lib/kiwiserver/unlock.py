@@ -1578,6 +1578,29 @@ def reached_at_boot(host, control):
     return False
 
 
+def on_control_lan(host, control):
+    """Does the control node reach this machine's boot system on its own LAN, by an address at home that is not its VPN one,
+    without a tunnel? Where its LAN is not known (the control node on DHCP): an address at home. Never a public one. A machine
+    with Tang servers is sent its LUKS password by the control node only so (docs/design/unlock.md, the outside review 5.3).
+    `control` None (no control node, a controller runs the watchdog): its LAN is not known either."""
+    lan = _lan(control) if control is not None else None
+    vpn = {str(a).split("/")[0] for a in [host.cfg.get("vpn_ip"), getattr(host, "vpn_ip", None)] if a}
+    for a, _port, via in ways_in(host, tunnels=False):
+        try:
+            ip = ipaddress.ip_address(str(a))
+        except ValueError:
+            continue                    # (a name: where it leads at boot is not known)
+        if via is None and str(ip) not in vpn and any(ip in n for n in _AT_HOME) and (lan is None or ip in lan.network):
+            return True
+    return False
+
+
+def over_the_internet(host, control):
+    """The control node sends this machine its LUKS password at boot, and not on its own LAN: a master at a hosting provider
+    without Tang servers (opened_unasked), to its boot system's SSH host key on record."""
+    return not (host.cfg.get("unlock") or {}).get("rings") and control_sends(host, control) and not on_control_lan(host, control)
+
+
 def opened_unasked(host):
     """Does someone open this disk at boot without being asked: bring the Tang server that is forwarded to it, or send its
     LUKS password to its boot system? The network's control node does (watchdog.step), unless the network or this machine
@@ -1593,7 +1616,8 @@ def opened_unasked(host):
 def control_sends(host, control):
     """Does the control node send this machine its LUKS password over Boot SSH by itself where its Tang servers are silent
     (docs/design/unlock.md, "Automatic without Tang"): on its own LAN, never through a tunnel, and not where its At boot or the
-    pause says wait, more than one Tang server is required, a person switched them off, or it has a leash."""
+    pause says wait, more than one Tang server is required, a person switched them off, or it has a leash. A machine without
+    Tang servers (the master of a first network): as opened_unasked says, over the Internet too (over_the_internet)."""
     from . import rings as ringsmod
     u = host.cfg.get("unlock") or {}
     if control is None or control is host or not takes_password(host) or waits_for_a_person(host):
@@ -1601,7 +1625,7 @@ def control_sends(host, control):
     if not u.get("rings"):
         return opened_unasked(host)
     return (int(u.get("threshold") or 1) <= 1 and not u.get("leash") and not ringsmod.held_off(host) and not _forwarded_rings(host)
-            and reached_at_boot(host, control))
+            and on_control_lan(host, control))
 
 
 def locked_advice(host, fleet_path, app=None):
@@ -2211,6 +2235,7 @@ def picture(fleet, roles, ms, new=()):
             after = "waits" if h.name in stuck else "opens"
         rows.append({"name": h.name, "way": way, "at_boot": at_boot, "acts": acts, "paused": tangkeys.paused(fleet),
                      "off": off, "by_control": sends, "minutes": int(cfg.get("minutes") or 5),
+                     "internet": bool(sends) and over_the_internet(h, control),
                      "self_unlock": selfunlock.settings(h),
                      "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
                      "luks_kept": _password_on_record(h), "leash": bool(cfg.get("leash")),
@@ -2297,7 +2322,10 @@ def by(r):
     if r.get("by_control"):
         if when:            # (50 characters)
             return SSH, "LUKS password from %s, %s" % (r.get("refill") or "the control node", when)
-        return SSH, "%s sends its LUKS password" % (r.get("refill") or "The control node")
+        text = "%s sends its LUKS password" % (r.get("refill") or "The control node")
+        if r.get("internet"):
+            text = text + ", over the Internet" if len(text) <= 31 else text.replace("its LUKS password", "it over the Internet")
+        return SSH, text[:50]
     if r.get("over_ssh", True):
         return SSH, ("No Tang yet: you unlock it in Kiwi" if r.get("is_control") or not r.get("refill")
                      else "Unlock disk sends its LUKS password")

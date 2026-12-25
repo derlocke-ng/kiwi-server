@@ -88,8 +88,41 @@ class TestTheControlNodeSendsThePassword(unittest.TestCase):
         now = time.time()
         state = state if state is not None else {}
         state.setdefault("waiting_since", {"quince": now - waited})
-        with mock.patch.object(unlock, "takes_password", lambda x: bool(x.cfg["unlock"].get("ssh"))):
+        with mock.patch.object(unlock, "takes_password", lambda x: bool(x.cfg["unlock"].get("ssh"))), \
+                mock.patch.object(unlock, "on_control_lan", lambda x, c: getattr(x, "lan", True)):
             return cli.fallback_refused(h, state, now)
+
+    def test_with_tang_servers_only_on_the_control_nodes_lan(self):
+        """The outside review of 25 Dec 2026 (5.3): a master at a hosting provider with a forwarded Tang server was sent its
+        LUKS password over the Internet when that Tang server did not open it, and the page said it was not sent."""
+        h = self.machine()
+        h.lan = False
+        self.assertIn("not on the control node's LAN", self.refused(h))
+        h = self.machine(via={"home": "http://127.0.0.1:7500"})
+        self.assertIn("through a tunnel", self.refused(h))
+
+    def test_the_lan_is_an_address_at_home_never_a_public_or_vpn_one(self):
+        def at(name, addresses, net=None, vpn=None):
+            h = host(name)
+            h.hostname, h.cfg["network"], h.vpn_ip, h.known = name + ".internal", net or {"dhcp": True}, vpn, addresses
+            return h
+        damson = at("damson", [], {"dhcp": False, "address": "192.168.2.71/24"})
+        ways = lambda h, tunnels=True, **kw: [(a, 2222, None) for a in h.known]     # noqa: E731
+        with mock.patch.object(unlock, "ways_in", ways):
+            for known, vpn, there in ((["192.168.2.70"], None, True), (["1.2.3.4"], None, False), (["server.example.org"], None, False),
+                                      (["10.10.0.8"], "10.10.0.8", False), (["192.168.5.9"], None, False)):
+                self.assertEqual(unlock.on_control_lan(at("x", known, vpn=vpn), damson), there, known)
+            self.assertTrue(unlock.on_control_lan(at("x", ["192.168.5.9"]), None))       # its LAN not known: at home
+            self.assertFalse(unlock.on_control_lan(at("x", ["1.2.3.4"]), None))
+            # without Tang servers (a first network's master): sent over the Internet, and its row says so
+            m = at("papaya", ["1.2.3.4"])
+            with mock.patch.object(unlock, "control_sends", lambda x, c: True):
+                self.assertTrue(unlock.over_the_internet(m, damson))
+                self.assertFalse(unlock.over_the_internet(at("x", ["192.168.2.70"]), damson))
+        row = {"way": "LUKS", "rings": [], "by_control": True, "internet": True, "refill": "damson", "at_boot": "automatic",
+               "acts": "automatic"}
+        self.assertEqual(unlock.by(row)[1], "damson sends its LUKS password, over the Internet")
+        self.assertLessEqual(len(unlock.by(dict(row, refill="a-long-machine-name"))[1]), 50)
 
     def test_automatic_after_a_minute(self):
         self.assertEqual(self.refused(self.machine()), "")

@@ -115,8 +115,16 @@ took 8299 and hung on one machine; it is gone.
 ## Automatic without Tang: the control node sends the LUKS password
 
 A machine that may unlock now and waits is sent its LUKS password over Boot SSH by the control node when no Tang server
-unlocks it: it has none, or they are silent. Only on the control node's own LAN, never through a tunnel. Tang servers that
-answer the control node get a minute first. **Not** sent when
+unlocks it. Two cases:
+
+- **It has Tang servers, and they are silent**: only on the control node's own LAN (an address at home that is not its VPN
+  one; where the control node's LAN is not known, an address at home), never through a tunnel, never to a public address.
+  Tang servers that answer the control node get a minute first.
+- **It has none** (the master of a first network, at a hosting provider): the control node sends it over the Internet, only
+  to its boot system's SSH host key on record (`kiwi-key-only` guards it, Openers below). Its row says so: *papaya sends it
+  over the Internet*. A Tang server for it keeps the LUKS password off the Internet.
+
+**Not** sent when
 
 - more than one Tang server is required: that was set on purpose;
 - a person switched its Tang server off;

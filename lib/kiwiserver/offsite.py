@@ -38,6 +38,8 @@ def where(url):
         raise util.NamedError("offsite-address", "that is no offsite address: it begins with https:// (WebDAV) or sftp://")
     if u.password is not None:
         raise util.NamedError("offsite-address", "no password in the offsite address: it goes in its own field")
+    if u.hostname.startswith("-") or re.search(r"\s", str(url).strip()):     # (ssh-keyscan and sftp would read it as an option)
+        raise util.NamedError("offsite-address", "that is no offsite address: its host begins with a letter or digit, and it holds no space")
     return u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 22), u.path.rstrip("/")
 
 
@@ -97,10 +99,18 @@ def _entry(host, port):
     return host if port == 22 else "[%s]:%d" % (host, port)
 
 
+def login(user):
+    """The account's user name, as sftp gets it: never an option, one line."""
+    user = str(user or "")
+    if not user or user.startswith("-") or re.search(r"\s", user):
+        raise util.NamedError("offsite-user", "that is no user name of an offsite account: it does not begin with - and holds no space")
+    return user
+
+
 def host_keys(url, runner=subprocess.run):
     """[(its known_hosts line, its fingerprint)] of an SFTP server, as it shows them now: confirmed before a password goes there."""
     _kind, host, port, _path = where(url)
-    r = runner(["ssh-keyscan", "-p", str(port), "-t", "ed25519,ecdsa,rsa", host], capture_output=True, text=True, timeout=TIMEOUT)
+    r = runner(["ssh-keyscan", "-p", str(port), "-t", "ed25519,ecdsa,rsa", "--", host], capture_output=True, text=True, timeout=TIMEOUT)
     lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip() and not ln.startswith("#")]
     out = []
     for line in lines:
@@ -117,6 +127,7 @@ def host_keys(url, runner=subprocess.run):
 def _sftp(url, user, password, host_key, commands, into, runner=subprocess.run):
     """sftp's answer to COMMANDS (its batch file), with the password from askpass and only the confirmed host key."""
     _kind, host, port, path = where(url)
+    user = login(user)
     work = tempfile.mkdtemp(prefix="kiwi-offsite-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
     try:
         known, secret, ask = (os.path.join(work, n) for n in ("known_hosts", "pass", "ask"))
@@ -127,7 +138,7 @@ def _sftp(url, user, password, host_key, commands, into, runner=subprocess.run):
         util.write_text(ask, "#!/bin/sh\ncat %s\n" % secret, 0o700)
         argv = ["sftp", "-q", "-P", str(port), "-o", "UserKnownHostsFile=" + known, "-o", "StrictHostKeyChecking=yes",
                 "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "PubkeyAuthentication=no",
-                "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=20", "-o", "BatchMode=no", "-b", "-", "%s@%s" % (user, host)]
+                "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=20", "-o", "BatchMode=no", "-b", "-", "--", "%s@%s" % (user, host)]
         env = dict(os.environ, SSH_ASKPASS=ask, SSH_ASKPASS_REQUIRE="force", DISPLAY=os.environ.get("DISPLAY") or ":0")
         r = runner(argv, input="".join(c + "\n" for c in commands(path, into)), capture_output=True, text=True, env=env, timeout=TIMEOUT * 5)
         said = (r.stderr or "") + (r.stdout or "")

@@ -122,7 +122,8 @@ class TestOffsiteNetwork(StoreBase):
         with mock.patch.object(offsite, "_open", Dav({})), self.assertRaises(KiwiError) as e:
             offsite.fetch(URL.replace("/kiwi", "/other"), "me", "pw")
         self.assertTrue(util.named(e.exception, "offsite-none"))
-        for bad in ("http://dav.example.org/kiwi", "ftp://x/y", "https:///kiwi", "dav.example.org/kiwi", "sftp://u1:pw@box.example:23/kiwi"):
+        for bad in ("http://dav.example.org/kiwi", "ftp://x/y", "https:///kiwi", "dav.example.org/kiwi", "sftp://u1:pw@box.example:23/kiwi",
+                    "sftp://-oProxyCommand=x/kiwi", "sftp://-f/kiwi", "https://dav.example.org/ki wi", "sftp://box.example/kiwi\nx"):
             with self.assertRaises(KiwiError):
                 offsite.where(bad)
 
@@ -173,7 +174,14 @@ class TestOffsiteSftp(unittest.TestCase):
         argv, kw = place.calls[-1]
         self.assertIn("StrictHostKeyChecking=yes", argv)
         self.assertNotIn("secret pw", " ".join(argv) + kw["input"])           # (only askpass has it, from a file of its own)
-        self.assertEqual(argv[-1], "u1@sftp.example.org")
+        self.assertEqual(argv[-2:], ["--", "u1@sftp.example.org"])
+        self.assertEqual(place.calls[0][0][-2:], ["--", "sftp.example.org"])     # (ssh-keyscan: the host is no option)
+        for bad in ("-oProxyCommand=x", "-F", "u 1", "u1\nx", ""):            # (a user name that sftp would read as an option)
+            asked = len(place.calls)
+            with self.assertRaises(KiwiError) as e:
+                offsite.fetch(self.URL, bad, "pw", host_key=Sftp.KEY, runner=place)
+            self.assertTrue(util.named(e.exception, "offsite-user"), bad)
+            self.assertEqual(len(place.calls), asked, bad)                       # (nothing run)
         other = Sftp({"20261225T030000Z.age": b"x"}, key=Sftp.KEY[:-4] + "AAAA")
         with self.assertRaises(KiwiError) as e:
             offsite.fetch(self.URL, "u1", "pw", host_key=Sftp.KEY, runner=other)

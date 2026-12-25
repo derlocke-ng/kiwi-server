@@ -2437,7 +2437,7 @@ def cmd_next(args):
     # home, or a master's address on the Internet, is where the first contact goes.
     net = h.cfg.get("network") or {}
     addr = (str(net["address"]).split("/")[0] if not net.get("dhcp", True) and net.get("address")
-            else (h.role_settings_raw.get("vpn-server") or {}).get("wg_host") if is_master(h) else None)
+            else remote.public_address(h) if is_master(h) else None)
     if joinmod.joined_at(fleet, h):
         # install.over_vpn: at another site, it comes onto the VPN by itself with its media's join peer
         addr = joinmod.joined_at(fleet, h)
@@ -3185,15 +3185,21 @@ def ssh_config_text(fleet):
         vpn = (h.role_settings or {}).get("vpn_ip") or remote._mesh_address(h)
         if vpn:
             more.append(("vpn", str(vpn)))
-        public = ((h.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host")
+        public = remote.public_address(h)
         if public:
             more.append(("public", str(public)))
         # a master's own name leads to its VPN server's address, where no sshd answers: here its name
         # leads to its address on the Internet, as kiwi-server itself reaches it
-        out += ["", "Host %s %s" % (name, h.hostname), "    HostName %s" % (public or h.hostname)]
+        # (a standby has its master's name: only its own one here, and its own address, or none)
+        names = [name] if h.standby_of else [name, h.hostname]
+        first = public or (more[0][1] if more else "") if h.standby_of else public or h.hostname
+        if not first:
+            out += ["", "# %s: a standby master without an address of its own (its `endpoint`)" % name]
+            continue
+        out += ["", "Host %s" % " ".join(names), "    HostName %s" % first]
         for kind, address in more:
             out += ["Host %s-%s" % (name, kind), "    HostName %s" % address]
-        out += ["Host %s" % " ".join([name, h.hostname] + ["%s-%s" % (name, kind) for kind, _a in more]),
+        out += ["Host %s" % " ".join(names + ["%s-%s" % (name, kind) for kind, _a in more]),
                 "    User %s" % h.admin["user"], "    Port %d" % remote.ssh_port(h)]
         out += ["    IdentityFile %s" % k for k in keys]
         if keys:
@@ -3679,8 +3685,7 @@ def vps_server(client, fleet, name, override):
     h = fleet.hosts.get(name)
     if override or h is None:
         return client.find(override or name)
-    return client.find((h.cfg.get("vps") or {}).get("server")
-                       or (h.role_settings_raw.get("vpn-server") or {}).get("wg_host") or h.name)
+    return client.find((h.cfg.get("vps") or {}).get("server") or remote.public_address(h) or h.name)
 
 
 COREOS_LUKS_MIB = 3500
@@ -4172,7 +4177,7 @@ def cmd_recover(args):
         h = fleet.hosts[name]
         if not os.path.isfile(fleet.resolve_path("secrets/netcup.token")):
             return None             # nobody signed in to the provider from here
-        return (h.cfg.get("vps") or {}).get("server") or (h.role_settings_raw.get("vpn-server") or {}).get("wg_host")
+        return (h.cfg.get("vps") or {}).get("server") or remote.public_address(h)
 
     def restart(name):
         if args.dry_run:

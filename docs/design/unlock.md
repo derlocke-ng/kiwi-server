@@ -97,6 +97,11 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
   its key before the reboot, else there is no reboot. Where one Tang server is enough, the first key does it.
 - A machine stolen: a new key for that machine alone, on each of its Tang servers. `clevis luks regen` is not used: it binds
   to the general key.
+- **Rotate keys** of a Tang server (`rotate ring`): every machine bound to it gets a new key of its own there (`new`), and its
+  disks, data disks too, are bound to it with the LUKS password, so no Tang server has to answer for that. Bound is what the
+  disk's Clevis tokens say. The key before goes when that machine is bound anew (`done`); the old general keys go at the end,
+  never a machine's link. A machine that is away waits and opens with its key before meanwhile. PCs keep their keys in a
+  rotation: Kiwi Agent binds a PC anew only while its key answers.
 - The general key stays for the control node's secret store (`unlock.control`).
 
 Tried on 25 December 2026 with our Tang image and Clevis: a key out answers nothing at once, without a restart; back in, the

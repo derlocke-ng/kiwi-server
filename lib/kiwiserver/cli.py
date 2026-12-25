@@ -9866,13 +9866,10 @@ def cmd_rotate(args):
                 names = [r for r in names if set(args.waive) & set(rotate.ring_pending(fleet, r))]
 
         def rebind(h):
-            # in place: the header has no room for a second binding beside Ignition's (CoreOS)
-            try:
-                unlock.regen(h, remote.reach(h))
-            except KiwiError:
-                if not any(str(v).startswith("http://127.0.0.1:") for v in (h.cfg["unlock"].get("via") or {}).values()):
-                    raise
-                unlock.bind(h, remote.reach(h), servers, force=True)     # a ring it reaches only at boot
+            # to its own new key on each Tang server (tangkeys.py; Clevis's own regen would bind to the general key), with
+            # its LUKS password: no Tang server has to answer for it. Where the header has no room beside the old binding,
+            # BIND_SCRIPT takes the old one out first. Bound is what its tokens say (unlock._right), never what was sent
+            unlock.bind(h, remote.reach(h), servers, force=True)
         
         left = []
         for name in names:

@@ -918,6 +918,24 @@ def ring_hosts(fleet, ring):
     return disks, control
 
 
+def ring_keys(fleet, ring, names=None):
+    """The keys of their own that the machines of a ring have there (tangkeys.py): NAME, and NAME.now where the disk has an
+    emergency key. PCs keep theirs in a rotation: Kiwi Agent binds a PC anew only while its key answers."""
+    from . import unlock as unlockmod
+    out = []
+    for n in (ring_hosts(fleet, ring)[0] if names is None else names):
+        h = fleet.hosts.get(n)
+        if h is not None and (h.cfg.get("unlock") or {}).get("rings"):
+            out += [n] + (["%s.now" % n] if unlockmod.emergency(h) else [])
+    return out
+
+
+def ring_pcs(fleet, ring):
+    """The PCs bound to a ring: they keep their keys in its rotation (ring_keys)."""
+    from . import tangkeys
+    return [n for n in tangkeys.bound(fleet, ring) if n not in fleet.hosts]
+
+
 def ring_pending(fleet, ring, state=None):
     state = load(fleet) if state is None else state
     return list(((state.get("rings") or {}).get(ring) or {}).get("pending") or [])
@@ -937,7 +955,7 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
         state = load(fleet)
         rings = state.setdefault("rings", {})
         if not rings.get(name):
-            unlockmod.rotate_ring(server, name)
+            unlockmod.rotate_ring(server, name, ring_keys(fleet, name, disks))
             rings[name] = {"pending": disks, "begun": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": why}
             _save(fleet, state)
             say("the Tang server %s on %s has new Tang keys; the old ones unlock what was bound to them until every machine has changed"
@@ -955,6 +973,10 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
             continue
         entry["pending"].remove(n)
         _save(fleet, state)
+        try:            # its key before goes now: its disk (and its data disks, rebind) is bound to the new one
+            unlockmod.retire(server, name, ring_keys(fleet, name, [n]))
+        except (KiwiError, OSError) as e:
+            say("%s: its key before stays on %s until the rotation ends: %s" % (n, server.name, str(e).splitlines()[0][:160]))
         say("%s: bound to the new Tang keys of %s" % (n, name))
     _save(fleet, state)
     with _one(fleet, "ring:" + name):
@@ -966,11 +988,14 @@ def ring(fleet, name, servers, rebind, names=(), waive=(), why="", say=util.say)
             say("still on the old Tang keys: %s. kiwi-server rotate <network> ring %s again when they are reachable"
                 % (", ".join(now["pending"]), name))
             return list(now["pending"])
-        unlockmod.finish_ring(server, name)
+        unlockmod.finish_ring(server, name, ring_keys(fleet, name, disks))
         _finished(state, "ring:" + name, now.get("begun"))
         state["rings"][name] = None
         _save(fleet, state)
     say("every machine of %s is on the new Tang keys: the old ones are gone" % name)
+    pcs = ring_pcs(fleet, name)
+    if pcs:
+        say("PCs keep their Tang keys in this rotation: %s" % ", ".join(pcs))
     if control:
         say("the control node (%s) binds its secret store to the new Tang keys with the next login on its page; until then "
             "it waits for a login after a reboot" % ", ".join(control))

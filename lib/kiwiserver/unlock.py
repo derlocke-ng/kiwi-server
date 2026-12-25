@@ -736,44 +736,33 @@ def _inner_port(server, ring):
     return 7500
 
 
-# stdin: nothing. Every Tang binding of the machine's own LUKS disk made again in place with the rings'
-# keys as they are now (a ring's keys were rotated): no extra room in the header needed. Then each is
-# checked: it opens with the new keys. Prints "regen DEV SLOT" per binding, "none" without any.
-REGEN_SCRIPT = atrest.OWN_DISKS + r'''
-set -u
-n=0
-for dev in $(own_disks); do
-    for slot in $(clevis luks list -d "$dev" 2>/dev/null | grep tang | sed -n 's/^\([0-9]*\):.*/\1/p'); do
-        clevis luks regen -q -d "$dev" -s "$slot" >/dev/null 2>&1 || { echo "regen failed: $dev slot $slot" >&2; exit 1; }
-        clevis luks pass -d "$dev" -s "$slot" >/dev/null 2>&1 || { echo "the new binding of $dev slot $slot does not open" >&2; exit 1; }
-        echo "regen $dev $slot"; n=$((n + 1))
-    done
-done
-[ "$n" -gt 0 ] || echo none
-'''
-
-
-def regen(host, tgt):
-    """The machine's disk bound again to its rings' keys as they are now, in place (clevis luks regen);
-    each binding then opens with them. KiwiError when it cannot (a ring forwarded only at boot)."""
-    out = remote.run(tgt, REGEN_SCRIPT).decode(errors="replace")
-    if "regen " not in out:
-        raise KiwiError("%s: no Clevis binding on its disks" % host.name)
-    return out.count("regen ")
-
-
-def rotate_ring(server, ring):
-    """New keys for a ring on its machine; the old ones stay, hidden (.<thumbprint>.jwk), so what was
-    bound to them still opens until `finish_ring`."""
+def rotate_ring(server, ring, names=()):
+    """New keys for a ring on its machine: its general ones (the control node's secret store, unlock.control), and a new key
+    for each of `names` (machines, NAME.now their emergency keys: tangkeys.py `new`). The old ones stay and answer as before,
+    so what is bound to them still opens until `retire` (a machine bound anew) or `finish_ring`."""
+    from . import tangkeys
     # what tangd-rotate-keys does, which not every tang image has: the keys hidden, new ones made
     _in_ring(server, ring, "sh -c 'set -e; o=$(stat -c %u:%g /db); cd /db; for k in *.jwk; do [ -e \"$k\" ] && mv \"$k\" \".$k\"; done; "
                            "g=$(command -v tangd-keygen || echo /usr/libexec/tangd-keygen); \"$g\" /db; chown -R \"$o\" /db'")
+    if names:
+        tangkeys.ask(server, ring, "new", names)
+    tangkeys.forget_heard(server)
     _forget_ring(server, ring)
 
 
-def finish_ring(server, ring):
-    """The hidden old keys of a ring gone: only the new ones open anything from now on."""
-    _in_ring(server, ring, "sh -c 'rm -f /db/.*.jwk'")
+def retire(server, ring, names):
+    """The keys before a rotation of these machines gone from that ring: their disks are bound to the new ones."""
+    from . import tangkeys
+    if names:
+        tangkeys.ask(server, ring, "done", names)
+    tangkeys.forget_heard(server)
+
+
+def finish_ring(server, ring, names=()):
+    """The hidden old general keys of a ring gone, and the old keys of `names`: only the new ones open anything from now on.
+    The links of the machines' own keys (/db/.THUMBPRINT.jwk, tangkeys.py) are links, and stay."""
+    _in_ring(server, ring, "sh -c 'for k in /db/.*.jwk; do [ -L \"$k\" ] || [ ! -f \"$k\" ] || rm -f \"$k\"; done'")
+    retire(server, ring, names)
     _forget_ring(server, ring)
 
 

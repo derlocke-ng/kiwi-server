@@ -2076,12 +2076,14 @@ class TestAdopt(Base):
         self.assertIn("lime: its encrypted volume now fills its disk (52 GiB more)", said)
 
     def test_the_scripts_that_bind_again_parse_and_say_what_they_do(self):
-        for name in ("REGEN_SCRIPT", "BIND_SCRIPT"):
-            path = os.path.join(self.tmp, name + ".sh")
-            write(path, getattr(unlock, name))
-            self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0, name)
-        self.assertIn("clevis luks regen -q", unlock.REGEN_SCRIPT)          # in place: no room needed (CoreOS)
-        self.assertIn("clevis luks pass", unlock.REGEN_SCRIPT)               # and it opens with the new keys
+        path = os.path.join(self.tmp, "BIND_SCRIPT.sh")
+        write(path, unlock.BIND_SCRIPT)
+        self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0)
+        # never `clevis luks regen`: it binds to the Tang server's general key, not the machine's own (the outside review, 3.1)
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib", "kiwiserver")
+        for f in os.listdir(lib):
+            if f.endswith(".py"):
+                self.assertNotIn("luks regen", util.read_text(os.path.join(lib, f)), f)
         # a bind that does not fit beside the old one: the old one first, while the key opens the disk
         self.assertLess(unlock.BIND_SCRIPT.index("cryptsetup open --test-passphrase"),
                         unlock.BIND_SCRIPT.index("clevis luks unbind -f -d \"$dev\" -s \"$slot\" || exit 1; done\n    clevis luks bind"))
@@ -23143,8 +23145,9 @@ class TestRingRotation(Base):
             if h.name in away:
                 raise KiwiError("unreachable: ssh: connect to host quince.home port 22: No route to host")
             done.append(h.name)
-        with mock.patch.object(unlockmod, "rotate_ring", lambda srv, r: calls.append(("rotate", srv.name, r))), \
-                mock.patch.object(unlockmod, "finish_ring", lambda srv, r: calls.append(("finish", srv.name, r))):
+        with mock.patch.object(unlockmod, "rotate_ring", lambda srv, r, names=(): calls.append(("rotate", srv.name, r))), \
+                mock.patch.object(unlockmod, "retire", lambda srv, r, names: None), \
+                mock.patch.object(unlockmod, "finish_ring", lambda srv, r, names=(): calls.append(("finish", srv.name, r))):
             left = rotate.ring(f, "house", servers, rebind, why="a test", say=said.append)
             self.assertEqual((left, done, calls), (["quince"], ["papaya"], [("rotate", "lychee", "house")]))
             self.assertIn("quince waits: unreachable", "\n".join(said))
@@ -23166,6 +23169,47 @@ class TestRingRotation(Base):
             self.assertEqual((left, done, [c[0] for c in calls]), ([], ["papaya"], ["rotate", "finish"]))
         with self.assertRaisesRegex(KiwiError, "no machine of the network runs the Tang server nowhere"):
             rotate.ring(f, "nowhere", servers, rebind)
+
+
+class TestRingRotationKeys(Base):
+    """The outside review of 25 Dec 2026 (3.1): `rotate ring` bound every disk to the Tang server's general key (`clevis luks
+    regen`), and its end deleted every /db/.*.jwk, the links of the machines' own keys too. Now each machine gets a new key of
+    its own, its key before goes when that machine is bound anew, and the end takes only the hidden general keys."""
+
+    def test_each_machine_gets_a_new_key_and_its_old_one_goes_when_it_is_bound_anew(self):
+        from kiwiserver import rotate, tangkeys, unlock as unlockmod
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "lychee": {"role": "bare"}, "medlar": {"role": "bare"},
+            "papaya": {"role": "bare", "unlock": {"rings": ["house"]}},
+            "quince": {"role": "bare", "unlock": {"rings": ["house", "home"], "threshold": 2}}},
+            "clients": {"laptop": {"unlock": {"rings": ["house"]}}}})
+        servers = {"house": (f.hosts["lychee"], 7500), "home": (f.hosts["medlar"], 7500)}
+        asked, inside, said, away = [], [], [], {"quince"}
+
+        def rebind(h):
+            if h.name in away:
+                raise KiwiError("unreachable")
+            asked.append(("bound", h.name))
+        with mock.patch.object(tangkeys, "ask", lambda srv, r, cmd, names, **k: asked.append((cmd, srv.name, r, sorted(names)))), \
+                mock.patch.object(unlockmod, "_in_ring", lambda srv, r, cmd: inside.append(cmd)):
+            self.assertEqual(rotate.ring(f, "house", servers, rebind, say=said.append), ["quince"])
+            self.assertEqual(asked, [("new", "lychee", "house", ["papaya", "quince", "quince.now"]), ("bound", "papaya"),
+                                     ("done", "lychee", "house", ["papaya"])])       # quince's key before still answers
+            self.assertIn("tangd-keygen", inside[0])
+            del asked[:]
+            away.clear()
+            self.assertEqual(rotate.ring(f, "house", servers, rebind, say=said.append), [])
+            self.assertEqual(asked, [("bound", "quince"), ("done", "lychee", "house", ["quince", "quince.now"]),
+                                     ("done", "lychee", "house", ["papaya", "quince", "quince.now"])])
+        self.assertIn("PCs keep their Tang keys in this rotation: laptop", said)
+        # the end, on a folder like the Tang server's: the hidden general key goes, the link of a machine's own key stays
+        db = os.path.join(self.tmp, "db")
+        os.makedirs(db)
+        write(os.path.join(db, ".old-general.jwk"), "{}")
+        os.symlink("/dev/shm/kiwi/papaya.jwk", os.path.join(db, ".THUMBPRINT.jwk"))
+        cmd = shlex.split(inside[-1])[-1].replace("/db/", db + "/")
+        self.assertEqual(subprocess.run(["sh", "-c", cmd]).returncode, 0)
+        self.assertEqual(sorted(os.listdir(db)), [".THUMBPRINT.jwk"])
 
 
 class TestRingRotationPage(WebBase):

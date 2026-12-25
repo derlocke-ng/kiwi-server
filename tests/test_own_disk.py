@@ -73,7 +73,6 @@ class OwnDisk(unittest.TestCase):
         self.assertIn("luksChangeKey", " ".join(self.asked))
         self.assertEqual([ln for ln in self.asked for f in FOREIGN if f in ln], [])
         self.only_own(self.sh(unlock.DROP_TPM_SCRIPT), "dropped /dev/sda4 2")
-        self.only_own(self.sh(unlock.REGEN_SCRIPT), "regen /dev/sda4 1")
         self.only_own(self.sh(unlock.BOUND_SCRIPT), "bound /dev/sda4")
         self.only_own(self.sh(unlock.UNBIND_SCRIPT, "pw"), "unbound /dev/sda4 1")
         self.only_own(self.sh(luks.DISKS_SCRIPT), "id-of-/dev/sda4 ")
@@ -97,7 +96,7 @@ class OwnDisk(unittest.TestCase):
                           ({"/": "tmpfs", "/var/lib": "tmpfs"}, {"none": "none"})):
             self.machine(on, under)
             for script, says in ((unlock.LIST_SCRIPT, "none"), (unlock.ADD_KEY_SCRIPT, "none"), (luks.SWAP_SCRIPT, "none"), (unlock.DROP_TPM_SCRIPT, ""),
-                                 (unlock.REGEN_SCRIPT, "none"), (unlock.BOUND_SCRIPT, ""), (unlock.UNBIND_SCRIPT, ""), (luks.DISKS_SCRIPT, ""),
+                                 (unlock.BOUND_SCRIPT, ""), (unlock.UNBIND_SCRIPT, ""), (luks.DISKS_SCRIPT, ""),
                                  (unlock.RINGS_ANSWER, "")):
                 self.only_own(self.sh(script, "pw\npw\n\n"), says)
                 self.assertEqual(self.asked, [], script[:200])

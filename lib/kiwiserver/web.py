@@ -7030,7 +7030,8 @@ def make_app(control: Control):
         asking = set(control.asking())
         engine = {n: e for n, e in control.engine().items() if n not in asking}
         hosts = [dict(h, engine=engine[h["host"]]) if h.get("host") in engine else h for h in st.get("hosts") or []]
-        return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), silent=silent, locked=control.locked(), down=control.down())
+        return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), silent=silent, locked=control.locked(), down=control.down(),
+                    unsaved=control.unsaved())
 
     def without_secrets(row):
         """A machine as `list --porcelain` has it, without what only who may see secrets gets: its game servers'
@@ -9510,7 +9511,7 @@ def make_app(control: Control):
                  "next": lambda _p: markupsafe.Markup(env.get_template("steps.html").render(**common)),
                  "picture": lambda p: slot_group(p, '<div class="card pic"><div class="wide">%s</div><div class="narrow">%s</div></div>'
                                                  % (wide, narrow)) if wide else ""}
-        place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request)))
+        place = uimod.home(dict(net, error=st.get("error"), reset=reset_state(request), unsaved=control.unsaved()))
         body = uihtml.draw(place["parts"], PageCtx(request, net, slots, "/"))
         return page("ui.html", request, "/", live=True, adw=True, place=place, body=body)
 

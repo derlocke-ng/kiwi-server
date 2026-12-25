@@ -2,12 +2,16 @@
 to be opened stood in the audit log, and was gone after the next login. The restart of the page with the store open, a
 takeover, a sync and a change in that state, and a job's own changes."""
 import base64
+import contextlib
+import io
 import json
 import os
 import shutil
 import stat
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -16,8 +20,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import test_push_keys  # noqa: E402
 import test_takeover  # noqa: E402
-from test_kiwiserver import WebBase, _have_web, have, serve_app  # noqa: E402
-from kiwiserver import control as controlmod, store as storemod, util  # noqa: E402
+from test_kiwiserver import StoreBase, WebBase, _have_web, have, serve_app  # noqa: E402
+from kiwiserver import cli, control as controlmod, store as storemod, util  # noqa: E402
 
 # a command of kiwi-server's that adds a device, as `enroll` does: its config into the open store, and a mark that it ran
 ENROLL = """import os, sys
@@ -26,6 +30,9 @@ if a[:1] == ["enroll"]:
     open(%(ran)r, "a").write("enroll\\n")
     d = os.path.join(os.path.dirname(a[1]), "secrets", "devices")
     os.makedirs(d, exist_ok=True)
+    if "--remove" in a:     # (its own save fails after it: what cli.main ends with then)
+        os.remove(os.path.join(d, a[2] + ".conf"))
+        sys.exit(0 if os.environ.get("KIWI_PARENT_SAVES") else 1)
     open(os.path.join(d, a[2] + ".conf"), "w").write("[Interface]\\n")
 """
 
@@ -208,6 +215,181 @@ class Restarted(WebBase):
         self.assertTrue(self.has("pushed.conf"))
         self.assertEqual(self.call("POST", "/api/devices", {"name": "probe-eight"})[0], 200)
 
+    # ---- the two reviews of 25 Dec 2026 --------------------------------------------------------------------------------
+    def test_unlock_disk_waits_for_nobodys_login(self):
+        """Right after a power cut a push may wait and the key be gone: a job that changes nothing here runs on what is open."""
+        self.restart(key=False)
+        self.pushed_over_ssh()
+        states = {}
+        for action in ("unlock", "wake", "apply"):
+            jid = self.c.start(action, ["a"], user="admin", wait=True)
+            states[action] = self.c.job(jid)["state"]
+        self.assertEqual(states, {"unlock": "ok", "wake": "ok", "apply": "failed"})
+        self.assertFalse(self.has("pushed.conf"))
+
+    def test_unlock_disk_waits_for_no_job_either(self):
+        self.restart()
+        self.pushed_over_ssh()
+        self.c.PUSHED_WAIT = 30
+        with self.c.lock.anyway():                  # an update that waits for that very machine holds the network's data
+            begun = time.monotonic()
+            jid = self.c.start("unlock", ["a"], user="admin", wait=True)
+        self.assertEqual(self.c.job(jid)["state"], "ok")
+        self.assertLess(time.monotonic() - begun, 20)
+
+    def test_a_push_with_another_password_closes_before_an_enrolment_goes_on(self):
+        self.restart()
+        used = []
+        with mock.patch.object(self.c, "_invites_path", lambda: used.append(1)):
+            for change in (lambda: self.c.client_join("a-code-of-a-desktop-1234"), lambda: self.c.client_enrol("fig", "p", "s"),
+                           lambda: self.c._remove_place("fig-join")):
+                self.assertTrue(self.c.store.is_open() or self.c.login(self.PW, "10.0.0.9"))
+                with mock.patch.object(self.c, "reload_if_pushed", lambda **k: self.c._close() or "locked"):
+                    try:
+                        said = change()
+                    except util.Unsaved as e:
+                        said = str(e)
+                self.assertIn("log in", str(said) if said != "it could not be enrolled now" else "log in")
+        self.assertEqual(used, [])                  # (the code is not spent)
+        self.assertFalse(os.path.exists(self.ran))  # (and no master was asked)
+
+    def test_a_one_time_place_stays_on_the_master_while_changes_are_refused(self):
+        self.restart(key=False)
+        self.pushed_over_ssh()
+        with self.assertRaisesRegex(util.Unsaved, "log in"):
+            self.c._remove_place("fig-join")
+        self.assertFalse(os.path.exists(self.ran))
+
+    def full_disk(self):
+        return mock.patch.object(self.c.store, "sync", side_effect=OSError(28, "No space left on device"))
+
+    def test_what_the_disk_did_not_take_is_saved_again_and_home_says_so_until_then(self):
+        self.restart()
+        with self.full_disk():
+            status, got = self.call("POST", "/api/devices", {"name": "probe-eight"})
+            self.assertNotEqual(status, 200)
+            self.assertIn("No space left on device", got["error"])
+            self.assertFalse([w for w in self.said() if "added the device" in w])
+            self.c.save_again()                     # (still full)
+            self.assertIn("No space left", self.call("GET", "/api/status")[1]["unsaved"]["text"])
+            self.ask("/login", {"password": self.PW})
+            with mock.patch.dict(os.environ, {"KIWI_UI": "shared"}):
+                self.assertIn("Changes not saved", self.ask("/")[1])
+        self.c.save_again()                         # each round of the loop
+        self.assertIsNone(self.call("GET", "/api/status")[1]["unsaved"])
+        self.assertIn("the changes that were not saved are saved now", self.said())
+        self.c.lock_store()
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        self.assertTrue(self.has("devices/probe-eight.conf"))
+
+    def test_the_loop_saves_again(self):
+        self.restart()
+        self.c._unsaved = "No space left on device"
+        stop, did = threading.Event(), []
+        with mock.patch.object(self.c, "save_again", lambda: did.append(1) or stop.set()), \
+                mock.patch.object(self.c.charge, "holds", lambda: "for this test"), mock.patch.object(self.c, "refresh_status", lambda: None), \
+                mock.patch.object(self.c, "tell", lambda: None), mock.patch.object(self.c, "netboot_sweep", lambda: None):
+            self.c.loop(stop)
+        self.assertEqual(did, [1])
+
+    def test_home_says_that_a_push_waits_for_a_login(self):
+        self.restart(key=False)
+        self.assertIsNone(self.c.unsaved())
+        self.pushed_over_ssh()
+        self.assertEqual(self.c.unsaved()["title"], "Network data waits")
+        self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
+        self.assertIsNone(self.c.unsaved())
+
+    def test_the_same_invite_and_key_after_a_save_that_failed_is_the_same_controller(self):
+        self.restart()
+        code = self.c.new_invite("https://control.example", "admin").split("#join=")[1]
+        (_s, key), (_t, other) = storemod.keygen(self.c.store.pq()), storemod.keygen(self.c.store.pq())
+        with self.full_disk():
+            self.assertNotEqual(self.call("POST", "/api/join", {"code": code, "name": "fig", "key": key})[0], 200)
+        self.assertEqual(self.call("POST", "/api/join", {"code": code, "name": "fig", "key": other})[0], 403)
+        status, got = self.call("POST", "/api/join", {"code": code, "name": "fig", "key": key})
+        self.assertEqual((status, got.get("name")), (200, "fig"))
+        self.assertEqual([n for n, _k in self.c.controllers() if n.startswith("fig")], ["fig"])
+        self.assertEqual(self.call("POST", "/api/join", {"code": code, "name": "fig", "key": key})[0], 403)      # (used now)
+
+    def test_a_login_that_comes_in_while_the_store_closes_brings_no_key_back(self):
+        """Lock, between the check of the password and the place of its key."""
+        with mock.patch.object(self.c, "_key", lambda: self.c.lock_store() or None):
+            self.assertIsNone(self.c.login(self.PW, "10.0.0.9"))
+        self.assertIn("closed meanwhile", self.c.login_why)
+        self.assertTrue(self.c.locked() and self.c._held_closed)
+        self.assertIsNone(self.c._ident)
+        self.assertFalse(os.path.exists(self.c._ram_key()))
+
+    def test_a_push_in_the_moment_of_a_save_is_not_written_over(self):
+        self.restart()
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, util.read_text(path) + "# changed here\n")
+        there, real = self.c.fleet_path + ".age", storemod.encrypt_bytes
+        theirs = real(self.c.store.recipients, b"# from another controller\n")
+
+        def encrypt(*a, **k):
+            blob = real(*a, **k)
+            util.write_bytes(there, theirs, 0o600)      # (while age ran)
+            return blob
+        with mock.patch.object(storemod, "encrypt_bytes", encrypt), self.assertRaisesRegex(util.Unsaved, "came in between"):
+            self.c.save_fleet()
+        self.assertEqual(util.read_bytes(there), theirs)
+        self.assertTrue(self.c._pushed())
+        self.assertFalse([n for n in os.listdir(self.c.fleet_dir) if n.startswith("fleet.yaml.age.")])
+
+    def test_a_push_right_after_a_save_is_not_taken_for_its_own(self):
+        self.restart()
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, util.read_text(path) + "# changed here\n")
+        there, real = self.c.fleet_path + ".age", util.settle
+        theirs = storemod.encrypt_bytes(self.c.store.recipients, b"# from another controller\n")
+
+        def settle(tmp, to):
+            real(tmp, to)
+            if to == there:
+                with open(there, "wb") as fh:
+                    fh.write(theirs)
+        with mock.patch.object(util, "settle", settle):
+            self.c.save_fleet()
+        self.assertTrue(self.c._pushed())
+
+    def test_what_a_command_did_stands_and_the_page_judges_its_save(self):
+        """`enroll --remove` whose own save failed: the device is off, and the page keeps its books: no "failed", no second try."""
+        self.restart()
+        self.assertEqual(self.call("POST", "/api/devices", {"name": "probe-eight"})[0], 200)
+        kept = []
+        with mock.patch.object(self.c, "_own_put", lambda name, **k: kept.append((name, k))):
+            self.c.remove_device("probe-eight")
+        self.assertEqual(kept, [("probe-eight", {"key": None, "until": 0})])
+        self.assertIn("removed the device probe-eight", self.said())
+        self.assertEqual(self.c._env().get("KIWI_PARENT_SAVES"), "1")       # (a job's command as well)
+        self.assertNotIn("KIWI_PARENT_SAVES", os.environ)
+
+
+class Command(StoreBase):
+    """What a command answers when the store could not be saved after it."""
+    def ends(self, does, **env):
+        class Out(io.StringIO):
+            def fileno(self):
+                return 1
+        with mock.patch.dict(os.environ, env), mock.patch.object(cli, "save_store", lambda args: False), \
+                mock.patch.object(cli, "cmd_list", does), mock.patch.object(os, "dup2", lambda *a: None), \
+                contextlib.redirect_stdout(Out()), contextlib.redirect_stderr(io.StringIO()):
+            return cli.main(["list", self.f.path])
+
+    def test_not_saved_is_not_done(self):
+        def pipe(_args):
+            raise BrokenPipeError()
+
+        def fails(_args):
+            raise util.KiwiError("no")
+        self.assertEqual(self.ends(lambda a: None), 1)
+        self.assertEqual(self.ends(pipe), 1)                    # (its reader went away: `| head`)
+        self.assertEqual(self.ends(fails), 1)
+        self.assertEqual(self.ends(lambda a: None, KIWI_PARENT_SAVES="1"), 0)      # (the page saves and judges)
+        self.assertEqual(self.ends(fails, KIWI_PARENT_SAVES="1"), 1)
+
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
 class TakenOver(test_takeover.Two):
@@ -233,22 +415,52 @@ class TakenOver(test_takeover.Two):
 
 
 class Swap(unittest.TestCase):
-    def swaps(self, rows, crypt=()):
+    """What a machine has under its swap, as a made-up /sys: {name: (its dm uuid or None, [what is under it])}."""
+    def swaps(self, rows, under=None, zram=None):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         util.write_text(os.path.join(d, "swaps"), "Filename Type Size Used Priority\n" + "".join(r + "\n" for r in rows))
-        for n in crypt:
-            os.makedirs(os.path.join(d, n, "dm"))
-            util.write_text(os.path.join(d, n, "dm", "uuid"), "CRYPT-LUKS2-1\n")
+        under = under or {}
+        number = {n: "253:%d" % i for i, n in enumerate(under)}
+        for n, (uuid, slaves) in under.items():
+            os.makedirs(os.path.join(d, "class", "block", n))
+            util.write_text(os.path.join(d, "class", "block", n, "dev"), number[n] + "\n")
+            here = os.path.join(d, "dev", "block", number[n])
+            os.makedirs(os.path.join(here, "slaves"))
+            if uuid:
+                os.makedirs(os.path.join(here, "dm"))
+                util.write_text(os.path.join(here, "dm", "uuid"), uuid + "\n")
+            for x in slaves:
+                os.makedirs(os.path.join(here, "slaves", x))
+                util.write_text(os.path.join(here, "slaves", x, "dev"), number[x] + "\n")
+        if zram is not None:
+            os.makedirs(os.path.join(d, "class", "block", "zram0"))
+            util.write_text(os.path.join(d, "class", "block", "zram0", "backing_dev"), zram + "\n")
         return util.swaps_in_clear(os.path.join(d, "swaps"), d)
 
-    def test_only_memory_and_encrypted_disks_count(self):
+    def test_memory_and_encrypted_disks_count(self):
         self.assertFalse(self.swaps([]))
-        self.assertFalse(self.swaps(["/dev/zram0 partition 1 0 100"]))
-        self.assertFalse(self.swaps(["/dev/dm-1 partition 1 0 -2"], crypt=["dm-1"]))
-        self.assertTrue(self.swaps(["/dev/dm-1 partition 1 0 -2"]))
-        self.assertTrue(self.swaps(["/dev/zram0 partition 1 0 100", "/dev/vda3 partition 1 0 -2"]))
+        self.assertFalse(self.swaps(["/dev/dm-0 partition 1 0 -2"], {"dm-0": ("CRYPT-LUKS2-1", ["vda3"]), "vda3": (None, [])}))
+
+    def test_lvm_counts_as_what_is_under_it(self):
+        """Debian's encrypted install swaps to an LVM volume inside LUKS."""
+        lvm = lambda below: {"dm-2": ("LVM-1", ["dm-0"]), "dm-0": below, "vda3": (None, [])}       # noqa: E731
+        self.assertFalse(self.swaps(["/dev/dm-2 partition 1 0 -2"], lvm(("CRYPT-LUKS2-1", ["vda3"]))))
+        self.assertTrue(self.swaps(["/dev/dm-1 partition 1 0 -2"], {"dm-1": ("LVM-1", ["vda3"]), "vda3": (None, [])}))
+        self.assertTrue(self.swaps(["/dev/dm-1 partition 1 0 -2"],          # (a volume over two disks, one of them plain)
+                                   {"dm-1": ("LVM-1", ["dm-0", "vdb1"]), "dm-0": ("CRYPT-LUKS2-1", []), "vdb1": (None, [])}))
+
+    def test_zram_counts_only_without_a_disk_behind_it(self):
+        row = ["/dev/zram0 partition 1 0 100"]
+        self.assertFalse(self.swaps(row, zram="none"))
+        self.assertFalse(self.swaps(row))                                   # (a kernel that cannot write it to a disk)
+        self.assertTrue(self.swaps(row, zram="/dev/vda4"))
+
+    def test_what_cannot_be_told_does_not_count(self):
+        self.assertTrue(self.swaps(["/dev/vda3 partition 1 0 -2"], {"vda3": (None, [])}))
+        self.assertTrue(self.swaps(["/dev/zram0 partition 1 0 100", "/dev/vda3 partition 1 0 -2"], {"vda3": (None, [])}))
         self.assertTrue(self.swaps(["/swapfile file 1 0 -2"]))
+        self.assertTrue(self.swaps(["/dev/dm-7 partition 1 0 -2"]))
         self.assertTrue(util.swaps_in_clear("/nowhere", "/nowhere"))
 
 

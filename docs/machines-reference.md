@@ -1461,7 +1461,8 @@ wiped. A machine added later under the same name makes its own.
 ### Delete a network
 
 In Kiwi Server: *Delete network…*, the last entry of the menu. The window lists what goes, which machines do not answer and
-what no other place has. Then you choose whether to keep a network backup and type the network's name. It shows each
+what no other place has. Then you choose whether to keep a network backup and type the network's name. With a network
+backup it asks for the recovery key, which opens the file before the first machine goes, or *Skip*. It shows each
 machine as it is erased, and at the end what is left. It can be closed: until the deletion is finished, Kiwi Server says so
 at the top of its window, and *Go on…* continues with the machines that are left. *Keep the rest* ends it there, and those
 machines stay a network. The control page has no such entry, because the control node goes with the network.
@@ -1486,8 +1487,10 @@ servers: note their LUKS passwords first.
 
 It asks for the name of the network (`--name NAME` gives it on the command line), and on every run for one of two:
 `--backup FOLDER` keeps a network backup on the controller before the first machine is erased: its secret store is encrypted
-anew for the recovery key, the file is signed, written, read back and compared. It is not opened with the recovery key: the
-controller does not have it. The folder may not be the network's own, the synced folder, a folder in memory (tmpfs), or a share
+anew for the recovery key, the file is signed, written, read back and compared. Then it asks for the recovery key, which the
+controller does not have, and opens the file with it as a restore does: a key nobody holds any more shows now, not once
+everything is erased. A wrong key stops it, and nothing is erased; Enter alone goes on without opening the file. A script gives
+the key on stdin with `--key-stdin`, or leaves the step out with `--skip-key`. The key is kept nowhere. The folder may not be the network's own, the synced folder, a folder in memory (tmpfs), or a share
 of a machine of the network. `--no-backup` keeps none. A network backup holds the settings and secrets, not the data of the apps.
 
 A machine that does not answer or whose disk is not encrypted stops it before anything is erased. `--leave quince`

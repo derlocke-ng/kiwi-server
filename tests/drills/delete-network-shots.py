@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Delete network… in Kiwi Server with the made-up network, drawn into PNGs: while the machines are asked, what is asked before,
 everything answered and the name typed, the machines one after the other, one that stops at a machine, what Kiwi Server says then,
-the window opened again, and the end. No network is deleted: `delete-network` is answered by a stand-in that says what the command says.
+the window opened again, and the end; then a network backup kept: the recovery key asked for, a wrong one, and the end with the file opened.
+No network is deleted: `delete-network` and `recovery --try` are answered by a stand-in that says what the command says, and the folder
+chooser by one that names a folder. The keys typed are made up.
 
     KIWI_SHOTS=FOLDER tests/drills/app-preview.sh tests/drills/delete-network-shots.py
 
@@ -24,6 +26,11 @@ SAID, GO, ARGS = (os.path.join(WORK, "delete-" + x) for x in ("answer.json", "go
 STAND_IN = """#!/usr/bin/env python3
 import os, sys, time
 WORK, REAL = %r, %r             # (its folder, and the preview's own kiwi-server)
+if sys.argv[1:2] == ["recovery"] and "--try" in sys.argv:     # (made up: the key that the pictures type as the right one)
+    if sys.stdin.readline().strip() == "AGE-SECRET-KEY-1MADEUPRECOVERYKEYFORTHEPICTURES":
+        sys.exit(0)
+    print("error: that is not this network's recovery key", file=sys.stderr)
+    sys.exit(1)
 if sys.argv[1:2] != ["delete-network"]:
     os.execv(REAL, [REAL] + sys.argv[1:])
 def wait(n):
@@ -35,11 +42,13 @@ if "--porcelain" in sys.argv:
     wait(1)
     print(open(os.path.join(WORK, "delete-answer.json")).read())
     sys.exit(0)
-open(os.path.join(WORK, "delete-args"), "w").write(" ".join(sys.argv[3:]))
+given = sys.stdin.readline().strip() if "--key-stdin" in sys.argv else ""
+open(os.path.join(WORK, "delete-args"), "w").write(" ".join(sys.argv[3:]) + (" (a key on stdin)" if given else ""))
 sys.path.insert(0, %r)
 from kiwiserver import fleetstate
 folder = os.path.dirname(sys.argv[2])
-fleetstate.change(folder, lambda state: state.__setitem__("delete", {"at": 1, "shown": {}}))
+kept = sys.argv[sys.argv.index("--backup") + 1] + "/example-2026-12-25.tar" if "--backup" in sys.argv else ""
+fleetstate.change(folder, lambda state: state.__setitem__("delete", {"at": 1, "shown": {}, "backup": kept, "opened": bool(given)}))
 order = os.environ.get("DELETE_ORDER", "").split()
 for n, name in enumerate(order):
     note("erase-begins:" + name)
@@ -80,16 +89,31 @@ def gui_name():
     return federation.network_name(os.path.dirname(os.path.abspath(FLEET)), "example")
 
 
+class Chooser:
+    """Gtk.FileDialog as the pictures need it: the folder is chosen at once (the desktop's own chooser is no part of Kiwi Server)."""
+    def __init__(self, **_k):
+        pass
+
+    def select_folder(self, _parent, _cancel, then):
+        GLib.idle_add(lambda: then(self, None) and False)
+
+    def select_folder_finish(self, _res):
+        from gi.repository import Gio
+        return Gio.File.new_for_path(os.path.join(os.environ.get("HOME") or "/home/anna", "Documents"))
+
+
 def buttons(dlg, label):
     return next((w for w in walk(dlg) if isinstance(w, Gtk.Button) and w.get_label() == label), None)
 
 
-def fill(dlg, name):
+def fill(dlg, name, keep=False):
     for w in walk(dlg):
         if isinstance(w, Adw.SwitchRow):
             w.set_active(True)
         elif isinstance(w, Adw.ComboRow):
-            w.set_selected(2)               # (none: the folder chooser of `keep` is the desktop's)
+            w.set_selected(1 if keep else 2)        # (keep: a file, into the folder the Chooser names)
+        elif isinstance(w, Adw.PasswordEntryRow):
+            w.set_text(name)
         elif isinstance(w, Adw.EntryRow):
             w.set_text(name)
 
@@ -168,6 +192,38 @@ def script(win):
     yield 2500
     yield from settled()
     yield from shot("27-app-delete-done", win)
+    dlg.force_close()
+    yield 700
+    # a network backup kept: the recovery key, a wrong one, then the right one
+    with open(SAID, "w") as fh:
+        json.dump(answer(hosts[2:], desktops=[]), fh)
+    gui.Gtk.FileDialog = Chooser
+    go(0)
+    dlg = opened(win)
+    go(1)
+    yield 1500
+    fill(dlg, gui_name(), keep=True)
+    yield 500
+    os.environ["DELETE_ORDER"], os.environ["DELETE_STOPS"] = " ".join(hosts[2:]), ""
+    buttons(dlg, "Delete network").emit("clicked")
+    yield 1200
+    print("the key asked | Open can be pressed:", buttons(dlg, "Open").get_sensitive(), flush=True)
+    yield from shot("28-app-delete-key", win)
+    fill(dlg, "AGE-SECRET-KEY-1NOTTHEONE")
+    yield 300
+    buttons(dlg, "Open").emit("clicked")
+    yield 2500
+    yield from settled()
+    yield from shot("29-app-delete-key-wrong", win)
+    fill(dlg, "AGE-SECRET-KEY-1MADEUPRECOVERYKEYFORTHEPICTURES")
+    yield 300
+    buttons(dlg, "Open").emit("clicked")
+    yield 1500
+    go(9)
+    yield 2500
+    yield from settled()
+    print("sent:", open(ARGS).read(), flush=True)
+    yield from shot("30-app-delete-key-done", win)
     dlg.force_close()
 
 

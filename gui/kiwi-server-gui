@@ -12158,7 +12158,9 @@ class Window(Adw.ApplicationWindow):
                 watched.append(r)
                 g.add(r)
                 continue
-            r = Adw.EntryRow(title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"], text=f.get("value") or "")
+            # (a password or a key: hidden as it is typed, as the page's input of type password)
+            r = (Adw.PasswordEntryRow if f.get("kind") == "password" else Adw.EntryRow)(
+                title="%s (%s)" % (f["label"], f["hint"]) if f.get("hint") else f["label"], text=f.get("value") or "")
             if f.get("number"):
                 r.set_input_purpose(Gtk.InputPurpose.DIGITS)
             typed[f["name"]] = r.get_text
@@ -13846,6 +13848,7 @@ class Window(Adw.ApplicationWindow):
         view.set_content(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
         dlg.set_child(view)
         began = lambda: fleetstate.read(self.doc.dir).get("delete")     # noqa: E731
+        q_now = lambda: getattr(dlg, "ks_answer", None) or {"name": name}     # noqa: E731
 
         def draw(place):
             while box.get_first_child() is not None:
@@ -13867,10 +13870,37 @@ class Window(Adw.ApplicationWindow):
                     where = d.select_folder_finish(res)
                 except GLib.Error:
                     return                  # closed without choosing: nothing begins
-                start(typed, where.get_path())
+                key_step(typed, where.get_path())
             files.select_folder(self, None, folder)
 
-        def start(typed, folder):
+        def key_step(typed, folder, said=""):
+            """The recovery key, which opens the network backup once it is written (uimod.delete_key_place): compared here first, as
+            the Recovery plan's Try… does it (`recovery --try`), then given to delete-network on its stdin. Kept nowhere."""
+            def given(_rest, got):
+                key = (got.get("recovery") or "").strip() + "\n"
+                again.set_sensitive(False)
+
+                def work():
+                    rc, _out, err = run_cli(self.cli, ["recovery", path, "--try"], input=key, timeout=60)
+                    GLib.idle_add(tried, rc, err)
+
+                def tried(rc, err):
+                    again.set_sensitive(True)
+                    if rc == 0:
+                        start(typed, folder, key)
+                    else:
+                        why = ((err or "").strip().replace("error: ", "").splitlines() or ["No answer"])[-1]
+                        wrong = "not this network" in why or "did not take the key" in why      # (a typo: age-keygen takes no such key)
+                        key_step(typed, folder, uimod.DELETE_KEY_WRONG if wrong else "Not tried: %s" % why)
+                    return False
+                threading.Thread(target=work, daemon=True).start()
+            while box.get_first_child() is not None:
+                box.remove(box.get_first_child())
+            for w in self.ui_draw(uimod.delete_key_place(q_now(), said)["parts"],
+                                  local={"delete-key": given, "delete-key-skip": lambda _rest: start(typed, folder, skip=True)}):
+                box.append(w)
+
+        def start(typed, folder, key=None, skip=False):
             q, states = dlg.ks_answer, {}
             leave = [k[len("leave:"):] for k in typed if k.startswith("leave:") and typed[k]]
             again.set_sensitive(False)
@@ -13886,12 +13916,15 @@ class Window(Adw.ApplicationWindow):
             def ended():
                 rec = began() or {}
                 again.set_sensitive(True)
-                draw(uimod.delete_progress(q, states, leave, "done" if rec.get("done") else "stopped", rec.get("backup") or "", self._said_last))
+                draw(uimod.delete_progress(q, states, leave, "done" if rec.get("done") else "stopped", rec.get("backup") or "", self._said_last,
+                                           bool(rec.get("opened"))))
                 self.open_path(path, sync=False)
             self._after_spawn = ended
+            # (the recovery key on its stdin, never among the arguments: `spawn` logs those)
             self.spawn(["delete-network", path, "--name", typed["typed"].strip(), "--shown", q["shown"]] +
-                       (["--backup", folder] if folder else ["--no-backup"]) + (["--leave", ",".join(leave)] if leave else []),
-                       "Deleting %s…" % q["name"], on_name=on_name)
+                       (["--backup", folder, "--skip-key" if skip else "--key-stdin"] if folder else ["--no-backup"]) +
+                       (["--leave", ",".join(leave)] if leave else []), "Deleting %s…" % q["name"], secret=key.strip() if key else None,
+                       on_name=on_name)
 
         def asked(rc, out, err):
             try:

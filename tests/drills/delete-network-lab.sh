@@ -329,15 +329,27 @@ t_words() {
     gone --name home > "$log" 2>&1 </dev/null; is 1 $? "without a word on the backup it stops"; says "$log" "say what stays of the network"
     gone --no-backup --name hme > "$log" 2>&1 </dev/null; is 1 $? "with another name it stops"; says "$log" "not confirmed, nothing touched"
     gone --no-backup --yes > "$log" 2>&1 </dev/null; is 1 $? "--yes does not stand for the name"
-    gone --name home --backup $D/ctl/net > "$log" 2>&1 </dev/null; is 1 $? "no backup into the folder that goes"
+    gone --name home --backup $D/ctl/net --skip-key > "$log" 2>&1 </dev/null; is 1 $? "no backup into the folder that goes"
     off pear; gone --name home --no-backup > "$log" 2>&1 </dev/null; is 1 $? "with a machine that is off it stops"; says "$log" "--leave pear"; tail -n 1 "$log" | sed 's/^/      /'
     is "sorbet plum pear" "$(machines_left)" "all three are still in the network"; start pear; wait_for 300 runs pear; check $? "pear unlocks through its Tang server and runs"
     still $ALL; }
 
+gone_key() {    # KEY-COMMAND: deleted with a network backup, the recovery key on stdin from KEY-COMMAND on the VM host (it never comes here)
+    vh "cd $D/ctl && { $1; } | $ENV $D/ctl/kiwi/bin/kiwi-server delete-network $F --name home --backup $D/ctl/keep --key-stdin"; }
+no_key() {      # LOG...: the recovery key is in none of them, and in no file of the controller's network, its backup or its home
+    local f; for f in "$@"; do vh "! grep -qF -f $R/recovery" < "$f"; check $? "the recovery key is not in $(basename "$f")"; done
+    vh "! grep -rlqF -f $R/recovery $D/ctl/net $D/ctl/keep $D/ctl/home"; check $? "nor in a file of the controller"; }
+
 t_backup() {
-    local log=$LOGS/backup.log f; say "backup: the whole path, a network backup kept"
+    local log=$LOGS/backup.log f; say "backup: the whole path, a network backup kept and opened with the recovery key before the first machine goes"
     vh "rm -rf $D/ctl/keep; mkdir -m 700 $D/ctl/keep"
-    gone --name home --backup $D/ctl/keep > "$log" 2>&1 </dev/null; is 0 $? "the network is deleted"; sed 's/^/      /' "$log"
+    gone_key "bin/age-keygen 2>/dev/null | grep -o 'AGE-SECRET-KEY[-A-Z0-9]*'" > "$log.0" 2>&1 </dev/null; is 1 $? "with another key it stops"
+    says "$log.0" "not this network's recovery key: nothing was erased"; still $ALL
+    is "" "$(vh "ls $D/ctl/keep")" "no network backup was written"
+    gone_key "cat $R/recovery" > "$log" 2>&1 </dev/null; is 0 $? "the network is deleted"; sed 's/^/      /' "$log"
+    says "$log" "It was opened with the recovery key"
+    grep -v "rented servers" "$log" | tail -n 1 | grep -q ": opened with the recovery key$"; check $? "its last line says so"
+    no_key "$log.0" "$log"
     all_off $ALL; closed $ALL
     f=$(vh "ls $D/ctl/keep"); [ -n "$f" ]; check $? "the network backup is there ($f)"
     # (a tar of the network's files, each encrypted to the secret store's keys, the recovery key among them)
@@ -345,6 +357,16 @@ t_backup() {
         tar xOf keep/* secrets.age | bin/age -d -i $R/recovery | tar t" > "$LOGS/kept.txt" 2>&1; check $? "the recovery key opens it (a secret store of $(wc -l < "$LOGS/kept.txt") files, the fleet file, the state)"
     gone --name home --no-backup > "$log.2" 2>&1 </dev/null; say "    again: $? $(tail -n 1 "$log.2")"
     start plum; sleep 60; ! runs plum; check $? "started again, plum does not come up"; off plum; }
+
+t_backupskip() {
+    local log=$LOGS/backupskip.log; say "backupskip: a network backup kept, the recovery key left out on purpose"
+    vh "rm -rf $D/ctl/keep; mkdir -m 700 $D/ctl/keep"
+    gone --name home --backup $D/ctl/keep > "$log.0" 2>&1 </dev/null; is 1 $? "a script that says nothing of the key stops"
+    says "$log.0" "--skip-key leaves that out"; still $ALL
+    gone --name home --backup $D/ctl/keep --skip-key > "$log" 2>&1 </dev/null; is 0 $? "the network is deleted"; sed 's/^/      /' "$log"
+    says "$log" "It was not opened with the recovery key"
+    grep -v "rented servers" "$log" | tail -n 1 | grep -q ": not opened with the recovery key: this computer does not have it$"; check $? "its last line says so"
+    all_off $ALL; closed $ALL; }
 
 t_cuts() {
     local log=$LOGS/cuts.log; say "cuts: the power goes before the first machine, between two, and at the control node; the same command goes on"
@@ -490,7 +512,7 @@ t_erasecut2() {
     k remove $F pear --yes > "$log.3" 2>&1 </dev/null; is 0 $? "Remove takes it out"; is "sorbet plum" "$(machines_left)" "pear is out of the network"; }
 
 trial() {
-    local t; [ $# -gt 0 ] || set -- words backup cuts answer left
+    local t; [ $# -gt 0 ] || set -- words backup backupskip cuts answer left
     for t in "$@"; do fresh; "t_$t"; done; }
 
 up() {

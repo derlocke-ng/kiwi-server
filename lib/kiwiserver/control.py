@@ -2577,6 +2577,10 @@ class Control:
             for name in left:
                 data.setdefault(name, {"since": int(self.clock()), "tries": 0, "user": "control"})
             self._write_waiting(data)
+        # (an app that went elsewhere while its standby was away: that one still says that it may run where it was)
+        stale = [n for n in fleetstate.read(self.fleet_dir).get(partstandby.STALE) or {} if n not in self.waiting()]
+        if stale:
+            self._write_waiting(dict(self.waiting(), **{n: {"since": int(self.clock()), "tries": 0, "user": "control"} for n in stale}))
         rec = partstandby.taken(fleetstate.read(self.fleet_dir), machine, part)
         if rec is None:
             return
@@ -2615,13 +2619,19 @@ class Control:
         may have been started on its standby from elsewhere while this node was away with it, so only a node whose spare or
         masters confirmed it (charge) says so; else its standby does."""
         from . import fleetstate, machineagent as agent, partstandby
-        got = partstandby.gates(body.decode(errors="replace"))
-        if not got or self.locked() or self.restored() is not None or self.charge.holds():
+        got, state = partstandby.gates(body.decode(errors="replace")), fleetstate.read(self.fleet_dir)
+        stale = (state.get(partstandby.STALE) or {}).get(name) or {}
+        if not (got or stale) or self.locked() or self.restored() is not None or self.charge.holds():
             return []
-        state = fleetstate.read(self.fleet_dir)
         raw = yaml.safe_load(util.read_text(self.fleet_path)) or {}
         own = name == os.environ.get("KIWI_CONTROL_HOST") and not self.charge.asks()
         key, now, out = self._agent_keys().get(name), int(self.clock()), []
+        # the warm standby of an app that went to another machine while this one was away: before it says once more that it may run where it
+        # was. (Not when it is that machine's warm standby again: its apply is under way)
+        rows = [h for h in (self.fleet_info() or {}).get("hosts") or [] if (h.get("keep_ready") or {}) and name in h["keep_ready"].values()]
+        for part, was in sorted(stale.items()):
+            if not any(h.get("hostname") == was and h["keep_ready"].get(part) == name for h in rows):
+                out.append("standby %s leave:%s %d %s" % (part, was, now, agent.standby_signature(key, name, part, "leave:" + was, now)))
         for part, how in sorted(got.items()):
             rec = partstandby.taken(state, name, part) or {}
             if rec and not partstandby.there(rec):
@@ -2634,9 +2644,14 @@ class Control:
             may = partstandby.may_run(raw, state, name, part) and not self._standby_has(name, part)
             if may and (how == "open" or own):
                 continue
-            if not may and how == "closed":
-                continue                    # (it waits, and goes on waiting: its apply comes)
-            what = "may" if may else "no:%d" % rec["when"] if rec.get("when") else "no"
+            # (since when, and where it runs now: its standby's word ends that only when it went to the standby)
+            hosts = raw.get("hosts") or {}
+            where = rec.get("to") or next((n for n in hosts if n != name and partstandby.may_run(raw, {}, n, part)), "")
+            if not may and how == "closed" and (not where or re.search(r"^gate=%s closed %s\b" % (re.escape(part), re.escape(where)),
+                                                                       body.decode(errors="replace"), re.M)):
+                continue                    # (it waits, and goes on waiting: its apply comes. One that went elsewhere hears it all the same:
+                #                              its standby was away then, perhaps, and says that it may run)
+            what = "may" if may else "no:%s:%s" % (rec.get("when") or (state.get(partstandby.KNOWN) or {}).get(part) or "", where)
             if not may and rec.get("gone") and not rec.get("ran_on"):
                 # (a machine that only lost its connection: nothing could tell it. Said, since both sides wrote)
                 fleetstate.change(self.fleet_dir, lambda s, part=part: partstandby.mark(s, name, part, "ran_on"))
@@ -5498,7 +5513,7 @@ class Control:
                         self._note_applied(meta)
                     except (OSError, ValueError) as e:
                         util.warn("control: what waits for its apply was not written: %s" % e)
-                if meta["action"] in ("switch", "switch-gone"):
+                if meta["action"] in ("switch", "switch-gone", "move", "move-gone"):
                     try:
                         self._standby_ended(meta, rc == 0)
                     except (OSError, ValueError) as e:
@@ -10098,6 +10113,11 @@ class Control:
         target = "-" if client or what in ("update", "held", "again") else str(target or "")
         if target != "-" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$", target):
             raise KiwiError("which container? (one of the machine's, like kn-vault)")
+        if not client and what in ("start", "restart"):         # (as `kiwi-server service` refuses it)
+            from . import fleetstate, partstandby
+            for machine, part, rec in partstandby.takes(fleetstate.read(self.fleet_dir)):
+                if machine == host and target in (rec.get("units") or []):
+                    raise KiwiError("%s went to %s: it does not start on %s" % (part, rec.get("to"), host))
         o = {"id": "%x-%s" % (int(self.clock()), pysecrets.token_hex(4)), "host": host, "what": what, "target": target,
              "at": int(self.clock()), "by": str(user)[:64], "state": "waiting"}
         if client:

@@ -1876,6 +1876,16 @@ def file_without(fleet, name, unlocks):
             raise KiwiError("%s is one of the Tang servers of %s, and that could not be changed in %s as text: take it out of the unlock "
                             "block of %s by hand first" % (name, other, path, other))
         text = new
+    for x in fleet.hosts.values():          # it was the warm standby of some of their apps
+        ready = partstandby.kept(x)
+        if x.name == name or name not in ready.values():
+            continue
+        rest, where = {p: m for p, m in ready.items() if m != name}, ("hosts", x.name, "keep_ready")
+        new = fleettext.put(text, where, rest) if rest else fleettext.drop(text, where)
+        if new is None:
+            raise KiwiError("%s is the warm standby of an app of %s, and that could not be changed in %s as text: take it out of keep_ready there "
+                            "first" % (name, x.name, path))
+        text = new
     raw = yaml.safe_load(text) or {}
     keeps = ((raw.get("defaults") or {}).get("backup") or {}).get("hosts")
     if isinstance(keeps, list) and name in map(str, keeps):
@@ -2609,15 +2619,19 @@ def record_backed_up(fleet, *rows):
     """A machine whose backup succeeded once (its status says when: facts.backup.last), remembered with that time
     (`backed_up`). Rebuilt, its backup app then waits for its backups when no backup server has them yet, instead of
     starting an empty history (fill_backup_history; the recovery audit, 9 Dec 2026, G2). A removed machine is forgotten."""
-    seen = {o["host"]: int(o["facts"]["backup"]["last"]) for o in rows
-            if o.get("ok") and isinstance((o.get("facts") or {}).get("backup"), dict) and o["facts"]["backup"].get("last")}
+    now, backups = time.time(), {o["host"]: o["facts"]["backup"] for o in rows if o.get("ok") and isinstance((o.get("facts") or {}).get("backup"), dict)
+                                 and o["facts"]["backup"].get("last")}
+    seen = {n: int(b["last"]) for n, b in backups.items()}
     if not seen:
         return
     state = fleet_state(fleet)
     known, last = state.get("backed_up") or {}, state.get("backup_last") or {}
     new = {n: t for n, t in seen.items() if n not in known}
     # and the newest one of a machine with a warm standby: when it is gone, a person compares the copy there with it
-    newest = {n: t for n, t in seen.items() if t > (last.get(n) or 0) and n in fleet.hosts and partstandby.kept(fleet.hosts[n])}
+    # (by this computer's clock, as the replica's age is counted: that machine's may be hours behind, and the newer backup passed for the
+    # older one. A second more or less is the same backup)
+    here = {n: int(b["last"] if b.get("age") is None else now - b["age"]) for n, b in backups.items()}
+    newest = {n: t for n, t in here.items() if t > (last.get(n) or 0) + 5 and n in fleet.hosts and partstandby.kept(fleet.hosts[n])}
     if not new and not newest:
         return
 
@@ -3114,7 +3128,10 @@ def since_apply(fleet, roles, r, skip=()):
                 util.write_text(_judged_path(r), json.dumps({"v": 3, "hosts": kept}, sort_keys=True), 0o600)
             except OSError:
                 pass
-    return out, newer
+    # a warm standby that could not be told that the app went elsewhere: only an apply over SSH takes its copying away, and the pieces
+    # that its agent brings do not (partstandby.STALE)
+    out += [n for n in st.get(partstandby.STALE) or {} if n in fleet.hosts and n not in out and n not in skip]
+    return out, [n for n in newer if n not in out]
 
 
 shown_path, typed_path = util.shown_path, util.typed_path     # what most of kiwi-server calls them by
@@ -5980,6 +5997,8 @@ def cmd_apply(args):
                     def gate_note(state, name=h.name, gated=gated):
                         # which of its apps wait after a boot, and the ones that went to their standby: it has its role without them
                         (state.get(partstandby.LEFT) or {}).pop(name, None)
+                        if gated is not None:
+                            partstandby.told(state, name)
                         if gated:
                             state.setdefault(partstandby.GATED, {})[name] = gated
                         else:
@@ -9875,6 +9894,11 @@ def cmd_backups(args):
         rc = remote.run_stream(tgt, "kiwi-stack backup" + (" --new" if args.new else ""))
     elif args.restore:
         parts, since = list(args.modules), set()
+        went = {part: rec for machine, part, rec in partstandby.takes(fleet_state(fleet)) if machine == h.name}
+        for part, rec in went.items():
+            if part in parts:
+                raise KiwiError("%s went to %s: what lies on %s is kept there with its next apply, and a restore would overwrite it. Restore it on %s"
+                                % (part, rec.get("to"), h.name, rec.get("to")))
         if args.before and (args.at or getattr(args, "from_host", None)):
             raise KiwiError("--before goes without --time and without --from-machine")
         if args.before and not timeline._ts(args.before):
@@ -9889,7 +9913,7 @@ def cmd_backups(args):
             # not a part that moved to another machine (its copies from here stay in this machine's
             # history), nor one whose snapshots are not brought back (vpn-server): kiwi-stack refuses
             # the whole restore for one of those, and nothing came back
-            mine = restorable(h, ms)
+            mine = restorable(h, ms) - set(went)
             if kept - mine:
                 util.say("%s: not restored: %s (no longer among its apps, or not restored from a backup)"
                          % (h.name, ", ".join(sorted(kept - mine))))
@@ -11574,6 +11598,19 @@ def _move_part(args, part, src_name, dst_name, held=None):
             if not gone:
                 p["stops"].append("%s is unreachable (%s): if it is lost, %s takes %s from its newest backup"
                                   % (src_name, str(e).splitlines()[-1][:80], last, part))
+    # its warm standby, when it goes to another machine: it still says to the one the app leaves that it may run there
+    ready = partstandby.kept(fleet.hosts[src_name]).get(part) if src_name in fleet.hosts else None
+    ready = ready if ready in fleet.hosts else None
+    r_tgt = None
+    if ready and not p["stops"]:
+        try:
+            r_tgt = remote.reach(fleet.hosts[ready], None)
+            remote.run(r_tgt, "true")
+        except KiwiError:
+            r_tgt = None
+            if gone:
+                p["notes"].append("%s, its warm standby, is unreachable too: when it and %s come back together, %s may run on %s as well until "
+                                  "%s stops it there, about a minute" % (ready, src_name, part, src_name, "the control node" if reports else "its apply"))
     if args.porcelain:
         print(json.dumps({k: v for k, v in p.items() if k != "data"}, indent=1))
         if p["stops"]:
@@ -11640,6 +11677,16 @@ def _move_part(args, part, src_name, dst_name, held=None):
         except SystemExit as e:
             return e.code if isinstance(e.code, int) else 1
 
+    # its warm standby keeps no copy of it any more, before it starts elsewhere: told later, it let the machine that came back start it a
+    # second time. One that cannot be told is remembered, until its apply
+    if ready:
+        said = b""
+        if r_tgt is not None:
+            with contextlib.suppress(KiwiError):
+                said = remote.run(r_tgt, partstandby.leave_script(part, src.hostname))
+        if b"kiwi-gone" not in said:
+            change_state(fleet, lambda state: state.setdefault(partstandby.STALE, {}).setdefault(ready, {}).__setitem__(part, src.hostname))
+
     # 3. the fleet file
     before = util.read_text(fleet.path)
     partmove.write_fleet(fleet, p["data"])
@@ -11668,6 +11715,10 @@ def _move_part(args, part, src_name, dst_name, held=None):
         util.write_text(fleet.path, before, 0o600)
         back = again(["apply", fleet.path, dst_name])       # the part leaves the new machine again
         partmove.put_back(fleet, part, dst, was)
+        if ready and ready != dst_name:
+            change_state(fleet, lambda state: partstandby.told(state, ready))
+            if again(["apply", fleet.path, ready]):         # (it keeps the app ready again)
+                util.warn("%s keeps no replica of %s until its next apply" % (ready, part))
         for c in services:
             try:
                 remote.run(s_tgt, service_script(c, "start"))
@@ -11984,11 +12035,15 @@ def gone_checks(fleet, state, src, dst, part, d_tgt, reports=None, now=None):
         stops += more
     there = lambda t: now - (got["now"] - t) if t and got["now"] else None        # noqa: E731 -- (its clock's time as this one's)
     out["copied"] = there(got["ok"])
+    out["files"], out["newer"] = there(got["files"]), got["newer"]
     out["heard"] = max([t for t in (out["heard"], there(got["seen"])) if t], default=None)
     if out["heard"] and now - out["heard"] < partstandby.QUIET and not stops:
         stops.append("%s answered %s ago: it may be back in a moment. When it stays silent, try again in %s" % (
             src.name, util.count(max(1, int(now - out["heard"])), "second"), util.count(max(1, int((partstandby.QUIET - (now - out["heard"])) / 60 + 1)), "minute")))
-    if out["copied"] is None:
+    if out["copied"] and out["copied"] > now + 60:         # (its clock says it is from the future: nobody knows how much is lost)
+        stops.append("%s's clock was set back since its last copy of %s: how old its replica is cannot be said%s" % (
+            dst.name, part, way_from_backup(fleet, src, dst, part, out["backup"], now)))
+    elif out["copied"] is None:
         stops.append("%s has no whole replica of %s's data yet%s" % (dst.name, part, way_from_backup(fleet, src, dst, part, out["backup"], now)))
     elif got["half"]:
         stops.append("%s's replica of %s is broken: %s fell silent while its database was copied%s" % (
@@ -12236,6 +12291,10 @@ def _switch(args, held):
         quiet = heard_ago(src_name, os.environ.get("KIWI_AGENT_REPORTS") or "")
         if not going and quiet is not None and quiet < partstandby.QUIET:
             undo("%s answers again" % src_name)
+        held = (state.get(partstandby.LEFT) or {}).get(dst_name)
+        if held and not going:      # (an earlier start that was undone, and it could not be told: that one ends first)
+            with contextlib.suppress(KiwiError):
+                remote.run(d_tgt, partstandby.unseal_script(part, held))
         try:
             taken_when = seal(True)
         except partstandby.NotTaken as no:
@@ -12366,6 +12425,8 @@ def gone_words(part, src, dst, seen, pair=True):
                                        ", %s before %s was last heard" % ("less than a minute" if behind < 60 else
                                                                          util.count(int(behind / 60), "minute"), src)),
            "lost: what was written on %s after that. It %s" % (src, "is kept there for 14 days once %s is back" % src if pair else "stays there, in the app's folders")]
+    if seen.get("files"):
+        out.append(partstandby.files_words(seen["files"], seen.get("newer")))
     if seen.get("alone"):
         out.append("nothing else at its site answers either, as when the connection there is down: %s may still run for the people there, "
                    "and what they write is not in this replica" % part)

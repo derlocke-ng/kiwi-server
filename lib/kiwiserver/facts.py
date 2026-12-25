@@ -207,6 +207,7 @@ if [ -f /etc/kiwi-server/stack.env ]; then
             [ -n "$ok" ] && age=$(( $(date +%s) - ok ))
             kv standby_pause "$p $(cat "/etc/kiwi-server/standby/state/$p.pause" 2>/dev/null || echo 0)"
             [ ! -s "/etc/kiwi-server/standby/state/$p.half" ] || kv standby_half "$p"
+            [ ! -s "/etc/kiwi-server/standby/state/$p.files" ] || kv standby_files "$p $(head -c 40 "/etc/kiwi-server/standby/state/$p.files")"
             kv standby "$p $age $(head -c 160 "/etc/kiwi-server/standby/state/$p.said" 2>/dev/null | tr '\n' ' ')"
         done
         # what this machine held itself when it began to keep a part ready, beside the copy for 14 days (partstandby.PULL)
@@ -587,7 +588,7 @@ def parse(data, local_now=None):
     """The probe's lines as a dict."""
     raw, disks, containers, units, certificates, repos, copies, onion, opened, partner_masters = {}, {}, {}, [], [], [], [], [], {}, {}
     kept, stood, acted, restarts, out_extra, tests, firmware_found = [], {}, [], {}, {}, [], []
-    half, own_data, took, gate = set(), [], [], []       # the parts another machine keeps ready, and those kept ready here
+    half, files, own_data, took, gate = set(), {}, [], [], []       # the parts another machine keeps ready, and those kept ready here
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
     bypath = {}                     # /dev/NAME -> its by-path name
@@ -700,6 +701,10 @@ def parse(data, local_now=None):
                 stood[p[0]] = int(p[1])
         elif key == "standby_half":             # (before the part's own line) its database was cut off while it was written
             half.add(value.strip())
+        elif key == "standby_files":            # (before the part's own line) PART WHEN [database]: a copy of its files was cut off
+            p = value.split()
+            if len(p) in (2, 3) and p[1].isdigit():
+                files[p[0]] = (int(p[1]), len(p) == 3)
         elif key == "standby_kept":             # PART WHEN PATH: what it held itself before it kept the part ready
             p = value.split(" ", 2)
             if len(p) == 3 and p[1].isdigit() and p[2].startswith("/") and len(own_data) < 20:
@@ -716,7 +721,8 @@ def parse(data, local_now=None):
             p = value.split(" ", 2)
             if len(p) >= 2 and p[1].lstrip("-").isdigit():
                 kept.append({"part": p[0], "age": int(p[1]) if int(p[1]) >= 0 else None, "said": (p[2] if len(p) > 2 else "").strip(),
-                             "pause": stood.get(p[0], 0), **({"half": True} if p[0] in half else {})})
+                             "pause": stood.get(p[0], 0), **({"half": True} if p[0] in half else {}),
+                             **({"files": files[p[0]][0], "newer": files[p[0]][1]} if p[0] in files else {})})
         else:
             raw[key] = value.strip()
     services = []
@@ -817,7 +823,8 @@ def parse(data, local_now=None):
     if certificates:
         out["certificates"] = [dict(c, left=c["expires"] - remote_now) for c in certificates if c["expires"] and remote_now]
     if kept:            # (copied: when its copying began, by the clock here, as every other time it is compared with)
-        out["standby"] = [dict(k, copied=here_now - k["age"]) if remote_now and k["age"] is not None else k for k in kept]
+        out["standby"] = [dict(k, **({"copied": here_now - k["age"]} if remote_now and k["age"] is not None else {}),
+                               **({"files": here_now - (remote_now - k["files"])} if remote_now and k.get("files") else {})) for k in kept]
     if gate:
         out["gate"] = gate
     if took:

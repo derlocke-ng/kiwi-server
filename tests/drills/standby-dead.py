@@ -12,7 +12,7 @@ rest of an apply (the service enabled or not), podman and kiwi-stack inside the 
 report (partstandby.may_run, asked every few seconds). A power cut is `podman kill`: the machine's /run is gone, its files stay.
 
     python3 tests/drills/standby-dead.py IMAGE [CASE ...]
-        cases: boot, early, dead, beside, cutoff, slow, twice, apart, older, seal, control, ordinary
+        cases: boot, early, dead, beside, cutoff, slow, twice, apart, older, seal, control, ordinary, elsewhere
 
 IMAGE: Debian with systemd, dbus, openssh-server, rsync, iproute2, iputils-ping, bsdutils, procps, e.g.
     debootstrap --variant=minbase --include=systemd,systemd-sysv,dbus,openssh-server,rsync,iproute2,iputils-ping,bsdutils,procps trixie rootfs
@@ -47,6 +47,9 @@ AT = {"papaya": "192.168.2.30", "lychee": "192.168.2.61", "quince": "192.168.2.4
 ps.QUIET = 20
 ps.TIMER = ps.TIMER.replace("OnBootSec=1min", "OnBootSec=3s").replace("OnUnitActiveSec=1min", "OnUnitActiveSec=5s").replace("AccuracySec=5s", "AccuracySec=1s")
 ps.PULL = ps.PULL.replace("ConnectTimeout=10", "ConnectTimeout=3")
+# (a container's /proc/uptime is the whole VM's: since its own start here, and 20 seconds instead of 90)
+ps.PULL = ps.PULL.replace("$(cut -d. -f1 /proc/uptime) -ge ${KIWI_STANDBY_EARLY:-90}", "$(ps -o etimes= -p 1) -ge 20")
+assert "etimes= -p 1" in ps.PULL
 fails, T0 = 0, time.time()
 
 
@@ -117,6 +120,12 @@ class Lab:
                                               node=dict(raw["lychee"]["node"], modules=raw["lychee"]["node"]["modules"] + ["backup"],
                                                         backup={"servers": ["https://backup.papaya.kiwi"]})))
         self.path, self.first = self.f.path, open(self.f.path).read()
+        # (and as it is when vault may go to quince, which is no warm standby of it)
+        there = dict(raw["quince"], network={"address": AT["quince"] + "/24"},
+                     node=dict(raw["quince"]["node"], modules=["vpn-client", "reverse-proxy", "backup"], backup={"servers": ["https://backup.lychee.kiwi"]}))
+        self.wide = open(self.net.network(**dict(self.f.raw["hosts"], quince=there)).path).read()
+        with open(self.path, "w") as fh:
+            fh.write(self.first)
         self.roles, self.ms = self.net.roles, self.net.ms
         self.hides, self.hook, self.calls, self.control = set(), None, 0, True
         bundle = self.render(self.f, "papaya")
@@ -154,7 +163,7 @@ class Lab:
                 on(name, "cat > /etc/systemd/system/%s.service; systemctl daemon-reload" % u, (
                     "[Service]\nExecStart=%s\n[Install]\nWantedBy=multi-user.target\n" % ("/usr/local/bin/writer" if not i else "sleep infinity")).encode())
 
-    def fresh(self):
+    def fresh(self, text=None):
         """The network as it is on a good day: papaya runs the app, lychee has a replica that is seconds old."""
         self.hook, self.hides, self.control = None, set(), True
         for name in AT:
@@ -163,11 +172,11 @@ class Lab:
         on("lychee", "ip route del 192.168.2.30/32 2>/dev/null")
         sh("podman", "network", "connect", "--ip", AT["papaya"], "standby-drill", "papaya", ok=False)
         with open(self.path, "w") as fh:
-            fh.write(self.first)
+            fh.write(text or self.first)
         self.f = config.Fleet.load(self.path)
-        cli.change_state(self.f, lambda s: [s.pop(k, None) for k in (ps.TAKEN, ps.GATED, ps.KNOWN, ps.LEFT)])
-        for name in ("papaya", "lychee"):
-            on(name, "systemctl stop %s %s.timer %s.service; systemctl disable %s; rm -rf /etc/kiwi-server/standby /run/kiwi-server/may /var/lib/book %s.kept-* %s/* "
+        cli.change_state(self.f, lambda s: [s.pop(k, None) for k in (ps.TAKEN, ps.GATED, ps.KNOWN, ps.LEFT, ps.STALE)])
+        for name in AT:
+            on(name, "systemctl stop %s %s.timer %s.service; systemctl disable %s; rm -rf /etc/kiwi-server/standby /run/kiwi-server/may /run/kiwi-server/heard /var/lib/book %s.kept-* %s/* "
                "/etc/systemd/system/*.service.d/50-kiwi-standby.conf; systemctl daemon-reload"
                % (" ".join(self.units), ps.UNIT, ps.UNIT, " ".join(self.units), self.data, self.data))
         self.apply("papaya")
@@ -232,6 +241,7 @@ class Lab:
 
         def note(state):
             (state.get(ps.LEFT) or {}).pop(name, None)
+            ps.told(state, name)
             state.setdefault(ps.GATED, {})[name] = gated or []
             for machine, part, _rec in ps.takes(state):
                 if machine == name and gated is not None and not mine:
@@ -239,16 +249,17 @@ class Lab:
         cli.change_state(f, note)
         return 0
 
-    def command(self, *more, gone=True):
-        """`kiwi-server switchover NETWORK vault --gone ...`: (how it ended, what it said)."""
+    def command(self, *more, gone=True, argv=None):
+        """`kiwi-server switchover NETWORK vault --gone ...`, or `argv`: (how it ended, what it said)."""
         def inner(argv):
             return max([0] + [self.apply(n) for n in argv[2:] if not n.startswith("-") and not (gone and n == "papaya")]) if argv[0] == "apply" else 0
         out = io.StringIO()
         self.calls = 0
-        args = cli.build_parser().parse_args(["switchover", self.path, "vault"] + ["--gone"] * gone + list(more))
+        args = cli.build_parser().parse_args(argv or ["switchover", self.path, "vault"] + ["--gone"] * gone + list(more))
         with mock.patch.object(remote, "run", self.run), mock.patch.object(remote, "reach", lambda h, ssh=None: "core@" + h.name), \
                 mock.patch.object(remote, "answering", self.answering), mock.patch.object(cli, "main", inner), \
                 mock.patch.object(cli, "changed_since_apply", lambda *a, **k: ["lychee"] + ["papaya"] * (not gone)), \
+                mock.patch.object(cli, "restore_from", lambda *a, **k: ""), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             try:
                 args.fn(args)
@@ -280,9 +291,16 @@ class Lab:
                             rec = ps.taken(state, name, line.split()[0])
                             if rec and not ps.there(rec):
                                 continue
-                            may = ps.may_run(f.raw, state, name, line.split()[0]) and has != f.hosts[name].hostname
-                            if may != (line.split()[1] == "open"):
-                                on(name, "/usr/local/sbin/kiwi-standby %s vault 'the control node'" % ("open" if may else "close"))
+                            part, how, standby = line.split()[:3]
+                            may = ps.may_run(f.raw, state, name, part) and has != f.hosts[name].hostname
+                            where = (rec or {}).get("to") or next((n for n in f.hosts if n != name and part in ps._listed(f.hosts[n])), "")
+                            if may and how == "closed":
+                                on(name, "/usr/local/sbin/kiwi-standby open vault 'the control node'")
+                            elif not may and (how == "open" or where not in ("", standby)):
+                                on(name, "/usr/local/sbin/kiwi-standby close vault 'the control node' '%s' '%s'" % ((rec or {}).get("when") or "", where))
+                        for part, was in ((state.get(ps.STALE) or {}).get(name) or {}).items():
+                            on(name, "/usr/local/sbin/kiwi-standby-pull --leave %s %s" % (part, was))
+                        on(name, "mkdir -p /run/kiwi-server; : > /run/kiwi-server/heard")
 
     def state(self):
         return cli.fleet_state(config.Fleet.load(self.path))
@@ -292,9 +310,9 @@ class Lab:
         text = on(name, "cat /var/lib/book") if up(name) else sh("podman", "cp", "%s:/var/lib/book" % name, "-", ok=False).stdout.decode(errors="replace")
         return [(float(x[0]), int(x[2])) for x in (ln.replace("\0", "").split() for ln in text.splitlines()) if len(x) == 3 and re.match(r"^\d+\.\d+$", x[0])]
 
-    def together(self, since=0):
+    def together(self, since=0, names=("papaya", "lychee")):
         """Seconds in which both machines wrote (their clocks are one: the same kernel)."""
-        a, b = [[x for x, _n in self.book(n) if x >= since] for n in ("papaya", "lychee")]
+        a, b = [[x for x, _n in self.book(n) if x >= since] for n in names]
         both = {int(x * 2) for x in a} & {int(x * 2) for x in b}
         return len(both) / 2
 
@@ -673,10 +691,61 @@ if "--again" in CASES:              # (case_twice: this process is one of the tw
     rc, said = Same(*CASES[1:3]).command("--yes")
     print("%s\n%s" % (said, rc))
     sys.exit(0 if rc == 0 else 1)
+def case_elsewhere(lab):
+    """papaya is dead, and the app goes to quince from its backup, not to its warm standby lychee (`move --gone`)."""
+    argv = ["move", lab.path, "vault", "papaya", "quince", "--gone", "--yes"]
+    ours = ("papaya", "quince")
+
+    def fetches():
+        return "vault" in on("lychee", "cat /etc/kiwi-server/standby/pull.conf 2>/dev/null")
+    lab.fresh(lab.wide)
+    lab.kill("papaya")
+    silent()
+    rc, said = lab.command(argv=argv)
+    check(rc == 0 and lab.runs("quince"), "elsewhere: moved to quince", said)
+    check(not fetches(), "elsewhere: lychee keeps no copy of it any more")
+    lab.control = False                 # (nobody but lychee could say anything to papaya)
+    lab.boot("papaya")
+    time.sleep(25)
+    check(not lab.runs("papaya") and lab.together(names=ours) == 0, "elsewhere: papaya is back, and lychee's word does not start it there")
+
+    # lychee is away as well: it cannot be told, and comes back together with papaya
+    for control in (True, False):
+        what = "elsewhere, the control node %s: " % ("there" if control else "away")
+        lab.fresh(lab.wide)
+        lab.kill("papaya", "lychee")
+        silent()
+        rc, said = lab.command(argv=argv)
+        check(rc == 0 and lab.runs("quince") and lab.state().get(ps.STALE) == {"lychee": {"vault": "papaya.kiwi"}},
+              what + "moved while lychee is away too, and that is remembered", said)
+        lab.control = control
+        lab.boot("lychee", "papaya")
+        time.sleep(30)
+        if control:
+            check(not lab.runs("papaya") and lab.together(names=ours) == 0 and not fetches(), what + "lychee hears it first, and says nothing to papaya",
+                  on("papaya", "journalctl -n 20 --no-pager -t kiwi-standby"))
+            continue
+        say(what + "both ran for %.1f s so far (nobody can tell lychee, and its word counts)" % lab.together(names=ours))
+        lab.control = True
+        end = time.time() + 40
+        while time.time() < end and (lab.runs("papaya") or fetches()):
+            time.sleep(0.5)
+        since = time.time() + 1
+        time.sleep(30)
+        check(not lab.runs("papaya") and lab.together(since, ours) == 0, what + "back, its word stops the app on papaya, and nothing starts it again",
+              on("papaya", "journalctl -n 20 --no-pager -t kiwi-standby"))
+    lab.apply("lychee")
+    check(not lab.state().get(ps.STALE) and not fetches(), "elsewhere: nothing is left to remember after lychee's apply")
+    lab.kill("papaya")
+    lab.boot("papaya")
+    time.sleep(20)
+    check(not lab.runs("papaya") and lab.runs("quince"), "elsewhere: nor does it start at papaya's next boot")
+
+
 lab = Lab()
 lab.make()
 ALL = {"boot": case_boot, "early": case_early, "dead": case_dead, "beside": case_beside, "cutoff": case_cutoff, "slow": case_slow,
-       "twice": case_twice, "apart": case_apart, "older": case_older, "ordinary": case_ordinary, "seal": case_seal, "control": case_control}
+       "twice": case_twice, "apart": case_apart, "older": case_older, "ordinary": case_ordinary, "seal": case_seal, "control": case_control, "elsewhere": case_elsewhere}
 try:
     for c in CASES or ALL:
         say("---- %s" % c)

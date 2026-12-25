@@ -5766,7 +5766,7 @@ def make_app(control: Control):
         (partstandby.offers), with the question first: [{part, to, copied, heard, backup, can, why, line, ask}]."""
         m = next((x for x in page_net()[0]["machines"] if x["name"] == name), None) or {}
         return [dict({k: x[k] for k in ("part", "to", "copied", "heard", "backup", "can", "why")},
-                     line="Replica from %s on %s" % (partstandby.clock_words(x["copied"]), x["to"]) if x["can"] else x["why"],
+                     line=uimod.replica_line(x) if x["can"] else x["why"],
                      ask=uimod.start_there(x)["ask"][1] if x["can"] else "") for x in m.get("starts") or []]
 
     def plan_of(name, part, to, gone):

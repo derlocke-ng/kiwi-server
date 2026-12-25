@@ -403,9 +403,15 @@ def start_there(x, label=""):
     sentences: how old the replica is and what is lost, the app that may still run, what becomes of the machine."""
     on, part, pair = x["on"], x["part"], x.get("pair")
     return button(label or "Start on %s" % x["to"], "switch-gone:%s:%s" % (part, on), "suggested",
-                  ["Start %s on %s?" % (part, x["to"]), "Its replica is from %s: what %s wrote after that is lost (%s). %s When %s answers, it %s." % (
-                      partstandby.clock_words(x["copied"]), on, "kept there for 14 days" if pair else "it stays there", still_runs(part, on), on,
+                  ["Start %s on %s?" % (part, x["to"]), "Its replica is from %s: what %s wrote after that is lost (%s). %s%s When %s answers, it %s." % (
+                      partstandby.clock_words(x["copied"]), on, "kept there for 14 days" if pair else "it stays there",
+                      partstandby.files_words(x["files"], x.get("newer")) + ". " if x.get("files") else "", still_runs(part, on), on,
                       "becomes the warm standby" if pair else "no longer runs %s" % part), "Start"])
+
+
+def replica_line(x):
+    return "Replica from %s on %s%s" % (partstandby.clock_words(x["copied"]), x["to"],
+                                        ", files in part from %s" % partstandby.clock_words(x["files"]) if x.get("files") else "")
 
 
 def standby_app_rows(m, move=True):
@@ -430,7 +436,7 @@ def standby_app_rows(m, move=True):
                 go="/hosts/%s" % x["to"], info="%s does not start it again. What it wrote after the replica stays there, for 14 days at least." % name))
     starts = m.get("starts") or []
     for x in starts:
-        rows.append(row(x["part"], "Replica from %s on %s" % (partstandby.clock_words(x["copied"]), x["to"]), buttons=[start_there(x)]) if x["can"] else
+        rows.append(row(x["part"], replica_line(x), buttons=[start_there(x)]) if x["can"] else
                     row(x["part"], x["why"], dot="warn", info=STANDBY_WHY))
     if starts:
         at = known.get("backup")

@@ -140,8 +140,7 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
 # after 180 seconds of silence at the earliest (partstandby.QUIET). "no" always stops it
 asked=$(cut -d. -f1 /proc/uptime)
 standby_word() {
-    local kind part what at sign want now gate=${KIWI_GATE_BIN:-/usr/local/sbin/kiwi-standby}
-    [ -x "$gate" ] || return 0
+    local kind part what at sign want now gate=${KIWI_GATE_BIN:-/usr/local/sbin/kiwi-standby} pull=${KIWI_PULL_BIN:-/usr/local/sbin/kiwi-standby-pull}
     while read -r kind part what at sign; do
         [ "$kind" = standby ] || continue
         case $part in ""|*[!a-z0-9-]*) continue ;; esac
@@ -151,8 +150,10 @@ standby_word() {
         now=$(date +%s)
         if [ $((now - at)) -gt 300 ] || [ $((at - now)) -gt 300 ]; then continue; fi
         case $what in
+            leave:*) [ ! -x "$pull" ] || "$pull" --leave "$part" "${what#leave:}" </dev/null >/dev/null 2>&1 ;;     # (the app went on from there)
+            may|no:*:*) [ -x "$gate" ] || continue ;;&
             may) if [ $(($(cut -d. -f1 /proc/uptime) - asked)) -le 60 ] && [ $((now - at)) -le 120 ]; then "$gate" open "$part" "said by the control node"; fi ;;
-            no|no:*) "$gate" close "$part" "said by the control node" "${what#no}" ;;
+            no:*:*) what=${what#no:}; "$gate" close "$part" "said by the control node" "${what%%:*}" "${what#*:}" ;;     # no:SINCE:WHERE
         esac
     done < "$1"
 }
@@ -206,15 +207,27 @@ apply_lock() {  # an apply over SSH runs (cli.run_role takes this lock too): wha
     [ -z "$(find "${KIWI_AGENT_RUN:-/run}/kiwi-server/switching" -mmin -30 2>/dev/null)" ] || return 1
     exec 7>"${KIWI_AGENT_RUN:-/run}/kiwi-apply.lock" && flock -n 7
 }
-# The app this machine took over while the other one was away (partstandby.SEAL: its containers behind the mark), and pieces
-# that only keep it ready here: they are from before that (a control node that lost its last change), and would stop it
+# This machine's own records of its apps with a warm standby (partstandby.py), their containers behind them. Pieces that do not fit are
+# from before that (a control node that lost its last change, or was restored from an older network backup) and are left. The app it
+# took over (state/APP.taken): they only keep it ready here, or do not have it at all, and would stop it. (One that went elsewhere
+# since then: the control node said so before, and its gate ended the record. Without a gate here nobody can say it: they count.) The
+# app that went from here (state/APP.went): they bring it back. An apply over SSH does that, and ends the record first
 before_take() { # DIR
-    local f c list
-    list=" $(sed -n 's/^KS_STACK_READY=(\(.*\))$/\1/p' "$1/stack.sh" 2>/dev/null | tr -d "'\"") "
-    for f in "${KIWI_STANDBY_DIR:-/etc/kiwi-server/standby}"/state/*.taken; do
+    local f c p on=${KIWI_STANDBY_DIR:-/etc/kiwi-server/standby} ready runs
+    ready=" $(sed -n 's/^KS_STACK_READY=(\(.*\))$/\1/p' "$1/stack.sh" 2>/dev/null | tr -d "'\"") "
+    runs=" $(sed -n 's/^KS_STACK_SERVICES=(\(.*\))$/\1/p' "$1/stack.sh" 2>/dev/null | tr -d "'\"") "
+    for f in "$on"/state/*.taken; do
+        [ -s "$f" ] || continue
+        p=$(basename "$f" .taken)
+        for c in $(cut -d' ' -f3- "$f"); do
+            case $ready in *" $c "*) engine_said="they are from before $p was started here"; return 0 ;; esac
+            case $runs in *" $c "*) ;; *) if grep -q "^$p " "$on/gate.conf" 2>/dev/null; then engine_said="they are from before $p was started here"; return 0; fi ;; esac
+        done
+    done
+    for f in "$on"/state/*.went; do
         [ -s "$f" ] || continue
         for c in $(cut -d' ' -f3- "$f"); do
-            case $list in *" $c "*) engine_said="they are from before $(basename "$f" .taken) was started here"; return 0 ;; esac
+            case $runs in *" $c "*) engine_said="they are from before $(basename "$f" .went) went to $(cut -d' ' -f1 "$f")"; return 0 ;; esac
         done
     done
     return 1
@@ -817,6 +830,7 @@ if [ "$out" = 200 ]; then
     near_take "$resp"   # the machines and PCs at its site, for the mesh app's direct connections. First: one that lost its
     #                     rights is out now, not after an order or an apply that takes minutes
     standby_word "$resp"    # its apps with a warm standby: may they run here? Before an order that takes minutes
+    mkdir -p "${KIWI_RUN:-/run/kiwi-server}" && : > "${KIWI_RUN:-/run/kiwi-server}/heard"       # (since the boot: partstandby.PULL waits for it)
     orders "$resp"
     engine_ran=""
     zone_take "$resp"   # a master or a site's gateway: the network's names

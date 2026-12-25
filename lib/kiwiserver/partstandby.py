@@ -70,25 +70,40 @@ GATE = r'''#!/bin/bash
 # started there while this one was away, and it must never run twice.
 #   kiwi-standby                         each app, and whether it may run here
 #   kiwi-standby start APP [--anyway]    a person starts it although nobody could be asked
-# (open: the control node says that it may run here. may: its standby says so. close APP WHO [WHEN]: it runs on its standby, taken
-# over at WHEN. gate.conf: runtime R, then APP STANDBY UNIT... a line)
-# state/APP.went, "STANDBY WHEN": it went there, on the disk: this machine's own record, which an apply from an older copy of the
-# network does not get past. Its standby's own word ends it, a person's, or an apply that knows of it (partstandby.CLEAR)
+# (open: the control node says that it may run here. may: its standby says so. close APP WHO [WHEN] [WHERE]: it runs on WHERE since
+# WHEN, on its standby when nothing is said. gate.conf: runtime R, then APP STANDBY UNIT... a line)
+# state/APP.went, "WHERE WHEN UNIT...": it went there, on the disk: this machine's own record, which an apply from an older copy of the
+# network does not get past. The word of the machine it went to ends it, a person's, or an apply that knows of it
+# (partstandby.CLEAR). Not its standby's when it went elsewhere: a standby that was away meanwhile says "may" all the same
 d=${KIWI_STANDBY_DIR:-/etc/kiwi-server/standby}
 run=${KIWI_GATE_RUN:-/run/kiwi-server}
 conf=$d/gate.conf
 app=${2:-}
-line() { awk -v a="$app" '$1 == a && $1 != "runtime"' "$conf" 2>/dev/null | head -n 1; }
+# a container that waits although gate.conf does not name its app (the file is lost, or from before a power cut): it would wait at
+# every boot and nobody would hear of it. What its drop-in says is its line
+orphans() {
+    local f p s u; local -A n=()
+    for f in "${KIWI_SYSTEMD_DIR:-/etc/systemd/system}"/*.service.d/50-kiwi-standby.conf; do
+        p=$(sed -n 's|^ConditionPathExists=.*/||p' "$f" 2>/dev/null)
+        [[ $p =~ ^[a-z0-9-]+$ ]] && ! grep -q "^$p " "$conf" 2>/dev/null || continue
+        s=$(sed -n 's/^# .* until \([^ ,]*\), its warm standby.*/\1/p' "$f"); u=${f%.service.d/*}
+        n[$p]="${n[$p]:-${s:-nobody}} ${u##*/}"
+    done
+    for p in "${!n[@]}"; do echo "$p ${n[$p]}"; done
+}
+rows() { cat "$conf" 2>/dev/null; orphans; }
+line() { rows | awk -v a="$app" '$1 == a && $1 != "runtime"' | head -n 1; }
 rt=$(awk '$1 == "runtime" {print $2}' "$conf" 2>/dev/null)
 [[ -r $d ]] || { echo "kiwi-standby: as root (sudo kiwi-standby)" >&2; exit 1; }
 known() {       # sets standby and units; a container's name is taken for its app
-    [[ $app == *[!a-zA-Z0-9_.-]* || -n $(line) ]] || app=$(awk -v u="$app" '$1 != "runtime" {for (i = 3; i <= NF; i++) if ($i == u) print $1}' "$conf" 2>/dev/null | head -n 1)
+    [[ $app == *[!a-zA-Z0-9_.-]* || -n $(line) ]] || app=$(rows | awk -v u="$app" '$1 != "runtime" {for (i = 3; i <= NF; i++) if ($i == u) print $1}' | head -n 1)
     [[ $app =~ ^[a-z0-9-]+$ ]] && read -r _ standby units < <(line) && [[ -n $units ]] && return 0
     echo "kiwi-standby: no app $app with a warm standby on this machine" >&2; exit 1
 }
 # (docker starts its containers itself at a boot, before anybody can be asked: no gate there, and kiwi-server starts the app
 # of such a machine nowhere else while it is away)
 closed() { [[ $rt != docker && ! -e $run/may/$app ]]; }
+went() { cut -d' ' -f1 "$d/state/$app.went" 2>/dev/null; }      # where it went
 runs() {        # any container of it, also one that is on its way down
     local u
     for u in $units; do
@@ -114,27 +129,30 @@ show|lines)     # (lines: for the machine's report. closed: it may not run here,
         [[ -n $units && $app != runtime ]] || continue
         how=open; closed && ! runs && how=closed
         if [[ ${1:-} == lines ]]; then echo "$app $how $standby $units"
-        elif [[ $how == open ]] && closed; then echo "$app stops here: it runs on $standby now"
+        elif [[ $how == open ]] && closed; then echo "$app stops here: it runs on $(went | grep . || echo "$standby") now"
         elif [[ $how == closed ]]; then echo "$app waits: neither $standby, its warm standby, nor the control node said that it runs here"
         else echo "$app may run here (warm standby: $standby)"; fi
-    done < "$conf" ;;
+    done < <(rows) ;;
 open)
     known
-    [[ ! -s $d/state/$app.went ]] || { echo "kiwi-standby: $app went to $standby: it does not start here before $standby says so" >&2; exit 1; }
+    to=$(went); [[ -z $to ]] || { echo "kiwi-standby: $app went to $to: it does not start here with the control node's word alone" >&2; exit 1; }
     allow "${3:-kiwi-server}" ;;
 may)
-    known; rm -f "$d/state/$app.went"; allow "${3:-$standby}" ;;
+    known; to=$(went)
+    [[ -z $to || $to == "$standby" ]] || { echo "kiwi-standby: $app went to $to: the word of $standby does not start it here" >&2; exit 1; }
+    rm -f "$d/state/$app.went"; allow "${3:-$standby}" ;;
 close)          # it runs elsewhere now: never here, until its standby says otherwise. Ends well only when nothing of it runs here
     known; bad=''
     # (that first: a word of the control node's that comes in between is not taken any more)
     at=${4:-}; at=${at#:}; [[ $at =~ ^[0-9]{1,12}$ ]] || at=''
-    if [[ -n $at || ! -s $d/state/$app.went ]]; then
-        { mkdir -p "$d/state" && echo "$standby ${at:-$(date +%s)}" > "$d/state/$app.went.new" && sync "$d/state/$app.went.new" \
+    to=${5:-$standby}; [[ $to =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || to=$standby
+    if [[ -n $at || $(went) != "$to" ]]; then
+        { mkdir -p "$d/state" && echo "$to ${at:-$(date +%s)} $units" > "$d/state/$app.went.new" && sync "$d/state/$app.went.new" \
             && mv -f "$d/state/$app.went.new" "$d/state/$app.went" && sync "$d/state"; } || bad=1
     fi
     rm -f "$run/may/$app" || bad=1
     if runs; then
-        logger -t kiwi-standby "$app runs on $standby now (${3:-kiwi-server}): it stops here" 2>/dev/null
+        logger -t kiwi-standby "$app runs on $to now (${3:-kiwi-server}): it stops here" 2>/dev/null
         for u in $units; do
             if [[ $rt == docker ]]; then docker stop "$u" >/dev/null 2>&1; else systemctl stop --no-block "$u.service"; fi
         done
@@ -183,6 +201,9 @@ if [[ $cmd =~ ^(may|no)\ ([a-z0-9-]+)(\ ([0-9]{1,12}))?$ ]]; then
         echo "kiwi-standby: $part is not kept ready by ${1:-this key}" >&2; exit 1
     fi
     if [[ $verb == may ]]; then exec /usr/local/sbin/kiwi-standby may "$part" "said by $1, its warm standby"; fi
+    # (since when is that machine's word, by its clock: never more than five minutes from now. A time of the next century was later than
+    # anything the network knows, and every apply was refused as one from an older copy)
+    now=$(date +%s); [[ -z $at ]] || (( 10#$at <= now + 300 )) || at=$now
     exec /usr/local/sbin/kiwi-standby close "$part" "said by $1, its warm standby" "$at"
 fi
 # what rsync asks its other side for when it only reads: its flags, and of the long options none but
@@ -295,7 +316,25 @@ PULL = r'''#!/bin/bash
 #   kiwi-standby-pull              every minute
 #   kiwi-standby-pull --last PART  a switchover's last copy of that part, which does not run anywhere now: it waits for a copy
 #                                  under way, makes one of its own, and ends with 0 only when that one is whole
+#   kiwi-standby-pull --leave PART [MACHINE]
+#                                  the part went to another machine than this one: no copy of it any more, and no word that it may run
 d=/etc/kiwi-server/standby
+if [[ ${1:-} == --leave ]]; then
+    part=${2:?which part?} its="^$2 ${3:+$3 }"
+    grep -q "$its" "$d/pull.conf" 2>/dev/null || { echo kiwi-gone; exit 0; }
+    exec 9>/run/kiwi-standby.lock
+    # (a copy under way says every minute that it may run there: it ends first)
+    if ! flock -n 9; then
+        systemctl stop kiwi-standby.timer kiwi-standby.service 2>/dev/null
+        flock -w 180 9 || { systemctl start kiwi-standby.timer 2>/dev/null; echo "kiwi-no another copy still runs"; exit 1; }
+    fi
+    while read -r _ _ _ here kind; do [[ $kind != frozen || -z $here ]] || rm -rf "$here.kiwi-next"; done < <(grep "$its" "$d/pull.conf")
+    if { grep -v "$its" "$d/pull.conf" || true; } > "$d/pull.conf.new" && sync "$d/pull.conf.new" \
+            && mv -f "$d/pull.conf.new" "$d/pull.conf" && sync "$d"; then said=kiwi-gone; else said="kiwi-no its state could not be written"; fi
+    exec 9>&-; systemctl start kiwi-standby.timer 2>/dev/null
+    logger -t kiwi-standby "$part went to another machine: no copy of it is kept here any more" 2>/dev/null
+    echo "$said"; [[ $said == kiwi-gone ]]; exit
+fi
 only=''; [[ ${1:-} != --last ]] || only=${2:?which part?}
 exec 9>/run/kiwi-standby.lock
 if [[ -n $only ]]; then flock -w 900 9 || { echo "another copy still runs" >&2; exit 1; }
@@ -327,12 +366,16 @@ if [[ -z $only ]]; then
             logger -t kiwi-standby "$part: $(cat "$f") does not run it any more: it runs here"; rm -f "$f"
         fi
     done
-    # and a part that is still the other one's: said every minute. After a boot it starts there with this word
+    # and a part that is still the other one's: said every minute. After a boot it starts there with this word. After a boot of its own
+    # this machine knows only what was so before: it asks whether the other one is there, and says no more until the control node
+    # was heard (machineagent: the part may have gone elsewhere, and it says so), or for a minute and a half without it
     words() {
-        local part from _; there=()
+        local part from _ verb; there=()
+        verb=may; [[ -e ${KIWI_RUN:-/run/kiwi-server}/heard || $(cut -d. -f1 /proc/uptime) -ge ${KIWI_STANDBY_EARLY:-90} ]] || verb=here
         while read -r part from _; do
             [[ -n $from && -z ${there[$part]:-} && ! -e $d/state/$part.taken ]] || continue
-            if tell "$from" may "$part" 2>"$d/state/$part.word"; then there[$part]=yes; date +%s > "$d/state/$part.seen"
+            if { if [[ $verb == here ]]; then tell "$from" here; else tell "$from" may "$part"; fi; } 2>"$d/state/$part.word"; then there[$part]=yes
+                echo "$(date +%s) $(cut -d. -f1 /proc/uptime) $(cat /proc/sys/kernel/random/boot_id)" > "$d/state/$part.seen"
             else there[$part]=no; fi
         done < "$d/pull.conf"
     }
@@ -360,9 +403,11 @@ while read -r part from dir here kind; do
     [[ -z $only || $part == "$only" ]] || continue
     # taken over here by its permission (lease.py): the folder is the part now, nothing is fetched over it
     if [[ -e $d/state/$part.taken ]]; then [[ $kind != frozen || -z $here ]] || rm -rf "$here.kiwi-next"; continue; fi
+    here=${here:-$dir}                  # a volume lies elsewhere on each machine; a folder at the same place
+    # (the power went between the two steps of an exchange. A take looks for it too: partstandby.SEAL)
+    if [[ ! -e $here && -d $here.kiwi-old ]]; then mv -T "$here.kiwi-old" "$here"; fi
     # (a pause that was long puts the next one off, for the whole part: its database and its files are of one time)
     if [[ -z $only && $(cat "$d/state/$part.next" 2>/dev/null || echo 0) -gt $(date +%s) ]]; then continue; fi
-    here=${here:-$dir}                  # a volume lies elsewhere on each machine; a folder at the same place
     seen[$part]=1
     # its disk is not mounted here: the copy would go onto the system disk, and be gone once the disk is back
     why=$(PATH=$PATH:/usr/local/bin kiwi-stack mounted "$here" 2>&1); why=${why#kiwi-stack: }
@@ -372,8 +417,6 @@ while read -r part from dir here kind; do
         [[ $why == "$(cat "$d/state/$part.said" 2>/dev/null)" ]] || { logger -t kiwi-standby "$part: $why"; echo "$why" > "$d/state/$part.said"; }
         continue
     fi
-    # (the power went between the two steps of an exchange)
-    if [[ ! -e $here && -d $here.kiwi-old ]]; then mv -T "$here.kiwi-old" "$here"; fi
     # The first fetch of a part over a folder that holds data already (this machine ran the part
     # before a switch, and may have written after the copy it now fetches was made): what it holds
     # is kept beside it first, linked, not copied, for 14 days. --delete would take it for good.
@@ -403,8 +446,11 @@ while read -r part from dir here kind; do
         fi
     fi
     mkdir -p "$here"
-    to=$here more=()
+    # files go into their place one by one, each of them whole. What went on the other machine goes here when all that is new has
+    # come: a file that was moved there, or a repository's new pack, was on neither side when the copy was cut off in between
+    to=$here more=(--delete-delay)
     if [[ $kind == frozen ]]; then
+        more=()
         # beside it, unless that cannot be: a folder that is a disk of its own, or a disk without room for a second copy
         # (all of it may have changed, and the disk's other apps need some, too)
         free=$(df --output=avail -k "$here" 2>/dev/null | tail -1 | tr -dc 0-9); size=$(du -sk "$here" 2>/dev/null | cut -f1)
@@ -439,6 +485,12 @@ while read -r part from dir here kind; do
         fi
     fi
     began=$(ms)
+    # files are written into their place while the database of before is still here: marked with the time until all of it came, so
+    # that a start with this replica says it (no fault: they are newer than the database in any copy)
+    if [[ $kind != frozen && ${there[$part]:-} != no ]]; then
+        echo "$(( began / 1000 ))$(! grep -q "^$part .* frozen$" "$d/pull.conf" || echo " database")" > "$d/state/$part.files"
+        sync "$d/state/$part.files"
+    fi
     # (the replica is from the moment its copying began, its first folder's: what was written later may not be in it)
     [[ -n ${began_at[$part]:-} ]] || began_at[$part]=$(( began / 1000 ))
     fetch "$dir/" "$to" "$d/state/$part.err" "${more[@]}"; rc=$?
@@ -461,6 +513,11 @@ for part in "${!seen[@]}"; do
     # (taken over here while this ran: it runs on what is here)
     if [[ -e $d/state/$part.taken ]]; then continue; fi
     if [[ -z ${bad[$part]:-} && -n ${swaps[$part]:-} ]]; then
+        # (several of them take their place one after the other: marked, or the power goes in between and two times pass for one)
+        n=$(grep -c . <<<"${swaps[$part]}")
+        if (( n > 1 )) && ! { date +%s > "$d/state/$part.half" && sync "$d/state/$part.half" "$d/state"; }; then
+            bad[$part]=1 swaps[$part]=''; echo "its state could not be written" | tee "$d/state/$part.err" > "$d/state/$part.said"
+        fi
         while IFS= read -r here; do
             [[ -z $here ]] || swap "$here" || { bad[$part]=1; echo "$here could not be exchanged for the new copy" | tee "$d/state/$part.err" > "$d/state/$part.said"; }
         done <<<"${swaps[$part]}"
@@ -472,7 +529,7 @@ for part in "${!seen[@]}"; do
         if (( wait > 60 )); then echo $(( $(date +%s) + wait - 30 )) > "$d/state/$part.next"; else rm -f "$d/state/$part.next"; fi
     fi
     if [[ -n ${full[$part]:-} ]]; then echo $(( $(date +%s) + 3600 )) > "$d/state/$part.next"; fi
-    [[ -n ${bad[$part]:-} ]] || { echo "${began_at[$part]}" > "$d/state/$part.ok"; rm -f "$d/state/$part.said" "$d/state/$part.keeping" "$d/state/$part.half" "$d/state/$part.was-ok"; }
+    [[ -n ${bad[$part]:-} ]] || { echo "${began_at[$part]}" > "$d/state/$part.ok"; rm -f "$d/state/$part.said" "$d/state/$part.keeping" "$d/state/$part.half" "$d/state/$part.files" "$d/state/$part.was-ok"; }
 done
 [[ -n $only ]] || exit 0
 [[ -n ${seen[$only]:-} ]] || { echo "$only has no replica here" >&2; exit 1; }
@@ -535,6 +592,7 @@ waits() { # UNIT APP
         | grep -qF "\"ConditionPathExists\" false false \"$may/$2\""
 }
 sd=${KIWI_SYSTEMD_DIR:-/etc/systemd/system} may=%(may)s new=
+had=$(cut -d' ' -f1 %(dir)s/gate.conf 2>/dev/null)
 cat > %(dir)s/gate.conf.new <<'KIWI_EOF' || exit 1
 %(gate)sKIWI_EOF
 free=" %(free)s "
@@ -542,10 +600,15 @@ rt=$(sed -n 's/^runtime //p' %(dir)s/gate.conf.new)
 cat > %(path)s.new <<'KIWI_EOF' || exit 1
 %(script)sKIWI_EOF
 chmod 0755 %(path)s.new && mv -f %(path)s.new %(path)s && mkdir -p "$may" || exit 1
+# gate.conf first, on the disk, with what it had beside what it gets: a container that waits must be named there at any moment.
+# (The power went between its drop-in and this file: the app stayed down at every boot, and nobody was told)
+{ cat %(dir)s/gate.conf.new; grep -v "^runtime " %(dir)s/gate.conf 2>/dev/null | while read -r part rest; do
+      grep -q "^$part " %(dir)s/gate.conf.new || echo "$part $rest"; done; } > %(dir)s/gate.conf.all \
+    && sync %(dir)s/gate.conf.all && mv -f %(dir)s/gate.conf.all %(dir)s/gate.conf && sync %(dir)s || exit 1
 while read -r part standby units; do
     [ -n "$units" ] || continue
     # (the first time, while it runs: it runs on. Not one that this machine knows to have gone to its standby)
-    grep -q "^$part " %(dir)s/gate.conf 2>/dev/null || [ -s "%(dir)s/state/$part.went" ] || echo "$(date +%%s) an apply" > "$may/$part"
+    printf '%%s\n' "$had" | grep -qx "$part" || [ -s "%(dir)s/state/$part.went" ] || echo "$(date +%%s) an apply" > "$may/$part"
     [ "$rt" != docker ] || continue
     for u in $units; do
         f=$sd/$u.service.d/%(dropin)s
@@ -564,7 +627,7 @@ for f in "$sd"/*.service.d/%(dropin)s; do
     case "$free" in *" $p "*) [ -e "$may/$p" ] || was="$was $u.service" ;; esac
     gone="${gone:-} $p"; rm -f "$f"; rmdir "${f%%/*}" 2>/dev/null; new=1
 done
-[ -z "$new" ] || systemctl daemon-reload
+[ -z "$new" ] || { sync -f "$sd" 2>/dev/null; systemctl daemon-reload; }
 # said to who logs in on the machine, also when it reaches nobody
 at=${KIWI_PROFILE_DIR:-/etc/profile.d}/kiwi-standby.sh
 if [ "$rt" != docker ] && grep -qv "^runtime " %(dir)s/gate.conf.new; then
@@ -578,16 +641,17 @@ else rm -f "$at"; fi
 # shellcheck disable=SC2086
 [ -z "$was" ] || systemctl start --no-block $was
 for p in ${gone:-}; do grep -q "^$p " %(dir)s/gate.conf.new || rm -f "$may/$p"; done
-mv -f %(dir)s/gate.conf.new %(dir)s/gate.conf || exit 1
+sync %(dir)s/gate.conf.new; mv -f %(dir)s/gate.conf.new %(dir)s/gate.conf || exit 1
 [ "$rt" = docker ] || while read -r part standby units; do
     [ -n "$units" ] && [ "$part" != runtime ] || continue
     bad=
     for u in $units; do waits "$u" "$part" || bad="$bad $u"; done
     if [ -z "$bad" ]; then echo "kiwi-gate $part"; else echo "kiwi-ungated $part$bad"; fi
 done < %(dir)s/gate.conf
-) || echo "kiwi-standby: its gate could not be set" >&2
+) && gate_done=1 || { gate_done=; echo "kiwi-standby: its gate could not be set" >&2; }
 '''
-CLEAR_GATE = "[ -e %(dir)s/gate.conf ] || exit 0\n" + SET_GATE + "rm -f %(path)s %(dir)s/gate.conf\n"
+CLEAR_GATE = ("[ -e %(dir)s/gate.conf ] || ls ${KIWI_SYSTEMD_DIR:-/etc/systemd/system}/*.service.d/%(dropin)s >/dev/null 2>&1 || exit 0\n"
+              "mkdir -p %(dir)s\n") + SET_GATE + '[ -z "$gate_done" ] || rm -f %(path)s %(dir)s/gate.conf\n'
 REMOVE_SEND = ("[ -e %s ] || exit 0; rm -f %s %s/send.conf %s; "
                "[ -f /root/.ssh/authorized_keys ] && { grep -v ' %s$' /root/.ssh/authorized_keys > /root/.ssh/authorized_keys.new || true; "
                "chmod 600 /root/.ssh/authorized_keys.new; mv /root/.ssh/authorized_keys.new /root/.ssh/authorized_keys; }; "
@@ -674,6 +738,7 @@ REMOVE_PULL = ("[ -e %s ] || exit 0; systemctl disable --now -q %s.timer 2>/dev/
 # has the part already; and whether that machine answers it now: its word, a ping, its SSH port
 LOOK = r'''d=%(dir)s p=%(part)s
 for k in ok half seen taken; do [ -s "$d/state/$p.$k" ] && echo "kiwi-$k $(head -c 60 "$d/state/$p.$k" | cut -d" " -f1)"; done
+[ ! -s "$d/state/$p.files" ] || echo "kiwi-files $(head -c 60 "$d/state/$p.files")"
 # (put aside by a take: only while there is no newer one)
 [ -s "$d/state/$p.ok" ] || [ ! -s "$d/state/$p.was-ok" ] || echo "kiwi-ok $(cat "$d/state/$p.was-ok")"
 echo "kiwi-now $(date +%%s)"
@@ -704,6 +769,10 @@ end() { [ -z "$1" ] || echo "$1"; exec 9>&-; systemctl start %(unit)s.timer 2>/d
 SEAL = LOCKED + r'''from=%(host)s gone=%(gone)s
 no() { end "kiwi-no $1"; }
 if [ -s "$d/state/$p.taken" ]; then
+    # (one from before the app last changed machines is over, and says nothing of what lies here)
+    read -r had when _ < "$d/state/$p.taken"
+    { [ "$had" = "$from" ] && [ "${when:-0}" -ge %(after)d ]; } || grep -qxF "$run" "$d/state/$p.run" 2>/dev/null \
+        || no "it still holds $p from an earlier start, of $had: apply it first"
     grep -qxF "$run" "$d/state/$p.run" 2>/dev/null || echo "$run" >> "$d/state/$p.run" || no "its state could not be written"
     [ -z "$gone" ] || echo "$from" > "$d/state/$p.tell" || no "its state could not be written"
     sync "$d/state/$p.run" "$d/state" || no "its state could not be written"
@@ -713,10 +782,22 @@ if [ -n %(data)s ]; then
     grep -q "^$p $from " "$d/pull.conf" 2>/dev/null || no "it keeps no copy of $p of $from"
     [ ! -s "$d/state/$p.half" ] || no "its replica of $p is broken: it was cut off while the database was copied"
     [ -s "$d/state/$p.ok" ] || [ -s "$d/state/$p.was-ok" ] || no "it has no whole replica of $p yet"
+    while read -r _ _ _ here _; do
+        [ -n "$here" ] || continue
+        [ -e "$here" ] || [ ! -d "$here.kiwi-old" ] || mv -T "$here.kiwi-old" "$here"       # (the power went in the middle of an exchange)
+        [ -d "$here" ] || no "its replica of $p is not whole: $here is not there"
+    done <<KIWI_EOF
+$(grep "^$p $from " "$d/pull.conf")
+KIWI_EOF
 fi
 if [ -n "$gone" ]; then
-    seen=$(cat "$d/state/$p.seen" 2>/dev/null || echo 0)
-    if [ $(( $(date +%%s) - seen )) -lt %(quiet)d ] || timeout 15 ssh -n -i "$d/key" -o UserKnownHostsFile="$d/known_hosts" \
+    seen=0 up='' boot=''; [ ! -s "$d/state/$p.seen" ] || read -r seen up boot < "$d/state/$p.seen"
+    quiet=$(( $(date +%%s) - ${seen:-0} ))
+    # (by the uptime since then when that is less: a clock that was set forward meanwhile made a moment of it three minutes)
+    if [ -n "$boot" ] && [ "$boot" = "$(cat /proc/sys/kernel/random/boot_id)" ]; then
+        up=$(( $(cut -d. -f1 /proc/uptime) - up )); [ "$up" -ge "$quiet" ] || quiet=$up
+    fi
+    if [ "$quiet" -lt %(quiet)d ] || timeout 15 ssh -n -i "$d/key" -o UserKnownHostsFile="$d/known_hosts" \
             -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=8 -o IdentitiesOnly=yes "root@$from" here 2>/dev/null; then
         no "$from answers again"
     fi
@@ -782,12 +863,15 @@ def look_script(part, addresses, port):
 
 
 def looked(text):
-    """{ok (when the copying of the last whole replica began), half, seen, taken, now, sees} of what LOOK prints: times by the standby's clock, None where it has none."""
-    out = {"ok": None, "half": None, "seen": None, "taken": None, "now": None, "sees": False}
+    """{ok (when the copying of the last whole replica began), half, files (when a copy of its files alone was cut off), newer (it has
+    a database, older than those), seen, taken, now, sees} of what LOOK prints: times by the standby's clock, None where it has none."""
+    out = {"ok": None, "half": None, "files": None, "newer": False, "seen": None, "taken": None, "now": None, "sees": False}
     for line in (text or "").splitlines():
         w = line.split()
         if w == ["kiwi-sees"]:
             out["sees"] = True
+        elif w[:1] == ["kiwi-files"] and len(w) > 1 and w[1].isdigit():
+            out["files"], out["newer"] = int(w[1]), len(w) > 2
         elif len(w) == 2 and w[0].startswith("kiwi-") and w[0][5:] in out:
             out[w[0][5:]] = int(w[1]) if w[1].isdigit() else w[1] if w[0] == "kiwi-taken" else None
     return out
@@ -803,6 +887,14 @@ def seal_script(part, host, units, run, gone=True, data=True, after=0):
 
 def unseal_script(part, run):
     return UNSEAL % {"dir": DIR, "part": shlex.quote(part), "unit": UNIT, "run": shlex.quote(run), "locked": "kiwi-left"}
+
+
+# An app goes to another machine than its warm standby: that one says "it may run there" no more, to a machine that comes back
+LEAVE = "if [ -x %s ]; then %s --leave %%s %%s; else echo kiwi-gone; fi" % (PULL_PATH, PULL_PATH)
+
+
+def leave_script(part, host):
+    return LEAVE % (shlex.quote(part), shlex.quote(host))
 
 
 class NotTaken(KiwiError):
@@ -828,6 +920,7 @@ def close_script(part, standby, at):
 TAKEN = "standby_taken"
 LEFT = "standby_left"       # {standby: its run}: a start was undone and the standby could not be told: it holds the app until its next apply
 KNOWN = "standby_known"      # {part: when it last changed machines, as this copy of the network knows}: `outdated`
+STALE = "standby_stale"     # {standby: {part: the hostname it was on}}: they went elsewhere, and it could not be told: it waits for its apply (LEAVE, REMOVE_PULL)
 GATED = "standby_gate"      # {machine: [its parts that wait after a boot]}: as its last apply set it up
 TRIES = 3                   # how often the control node goes on by itself with a start that was cut off
 
@@ -911,8 +1004,16 @@ def outdated(host, state, said):
     return older_than, over
 
 
+def told(state, name):
+    """A machine has its part in the standby links as the fleet says (after_apply): it says nothing for an app that went elsewhere."""
+    (state.get(STALE) or {}).pop(name, None)
+    if not state.get(STALE):
+        state.pop(STALE, None)
+
+
 def forget_machine(state, name):
     """A machine is out of the network, and what was remembered of its parts with it."""
+    told(state, name)
     for machine, part, rec in takes(state):
         if name in (machine, rec.get("to")):
             forget(state, machine, part)
@@ -942,6 +1043,11 @@ def for_list(host, state):
         return None
     return {"asks": list((state.get(GATED) or {}).get(host.name) or []), "backup": (state.get("backup_last") or {}).get(host.name),
             "docker": str((getattr(host, "role_settings_raw", None) or {}).get("runtime") or "") == "docker", "started": started}
+
+
+def files_words(at, newer, now=None):
+    """The files of a replica whose last copy was cut off while they came."""
+    return "Its files were copied in part at %s%s" % (clock_words(at, now), " and are newer than the database" if newer else "")
 
 
 def clock_words(at, now=None):
@@ -975,6 +1081,7 @@ def offers(m, others, now=None):
                "Its replica was cut off halfway" if k.get("half") else
                "Replica from %s, older than the backup" % clock_words(copied, now) if backup and backup > copied else "")
         out.append({"part": part, "on": m["name"], "to": to, "copied": copied, "heard": heard, "backup": backup, "can": not why, "why": why,
+                    "files": k.get("files"), "newer": bool(k.get("newer")),
                     # (its own report says so: Kiwi Server has no list of its apps here)
                     "pair": bool((there.get("facts") or {}).get("backup"))})
     return out

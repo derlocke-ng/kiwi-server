@@ -12702,7 +12702,7 @@ def cmd_prune(args):
         raise KiwiError("--ssh goes with exactly one machine")
     flags = {"daily": args.keep_daily, "weekly": args.keep_weekly, "monthly": args.keep_monthly,
              "yearly": getattr(args, "keep_yearly", None)}
-    failed, failed_by = [], {}
+    failed, failed_by, later = [], {}, set()
     stores = [h for h in fleet.hosts.values() if h.hostname in by_hostname and "backup-server" in h.modules]
     state, asked = fleet_state(fleet), {}
 
@@ -12746,6 +12746,7 @@ def cmd_prune(args):
             raise KiwiError("%s: keeping 0 days, weeks, months and years would keep nothing" % h.name)
         tgt = remote.reach(h, args.ssh)
         offsite = "%s/kiwi/backup-offsite.sh" % (h.role_settings.get("docker_dir") or "/home/user/docker")
+        lock = "%s/kn-backup-server/offsite.lock" % (h.role_settings.get("docker_dir") or "/home/user/docker")
         for name in cfg.get("clients") or []:
             client = by_hostname.get(name)
             if client is None or "backup" not in client.modules:
@@ -12754,8 +12755,13 @@ def cmd_prune(args):
             moved = [dict(x, later=later_of(h, x["part"], x["since"])) for x in partmove.left_behind(state, client.name)]
             try:
                 r = backupmod.prune_repository(tgt, *repo_of(h, client), keep, args.dry_run, moved=moved, fewer=(
-                    "[ ! -x %(f)s ] || %(f)s fewer %(n)s </dev/null || :" % {"f": shlex.quote(offsite), "n": shlex.quote(name)}))
+                    "[ ! -x %(f)s ] || %(f)s fewer %(n)s </dev/null || :" % {"f": shlex.quote(offsite), "n": shlex.quote(name)}),
+                    lock=lock if cfg.get("offsite_url") else "")
             except KiwiError as e:
+                if util.named(e, "offsite-busy"):           # (no failure: its record stays as it was, the next try prunes)
+                    util.say("%s: %s: %s" % (h.name, name, e))
+                    later.add(h.name)
+                    continue
                 util.warn("%s: %s: %s" % (h.name, name, e))
                 failed.append(name)
                 failed_by.setdefault(h.name, []).append(name)
@@ -12765,7 +12771,7 @@ def cmd_prune(args):
                 h.name, name, r["kept"], r["removed"], "would go" if args.dry_run else "removed", freed,
                 ", %d of them of apps that moved away" % r["moved"] if r.get("moved") else ""))
     if not args.dry_run:
-        backupmod.record_prune(fleet, [h.name for h in servers], failed, failed_by=failed_by)
+        backupmod.record_prune(fleet, [h.name for h in servers if h.name not in later or h.name in failed_by], failed, failed_by=failed_by)
     if failed:
         raise KiwiError("not pruned: %s" % ", ".join(failed))
 

@@ -295,8 +295,11 @@ several. Each night takes the store as it was when the run began, in three steps
 only after the one before ended whole: the data (restic's packs), then the indexes, then
 the backups (snapshots). A copy that stopped anywhere holds only backups whose data is
 there: the offsite host alone restores each. A backup that ends while the copy runs
-waits for the next night; a prune meanwhile keeps that machine's last whole state there
-until the next night. A run that
+waits for the next night. The control node's prune and the copy do not meet: the prune
+waits up to ten minutes for a copy under way and else leaves its turn to the next try,
+and a copy waits up to twenty minutes for a prune and else leaves the night out, each
+with a line and no failure. A prune by another hand while the copy runs keeps that
+machine's last whole state there until the next night, and the run fails with a line. A run that
 ended by the clock is no failure: the backup server's row on **Backups** says
 *Copied 34.0 of 61.2 GiB · rest next night*. Where the last complete copy is older
 than last night, the row says when (*Last complete: 3 days ago*); after 7 days without

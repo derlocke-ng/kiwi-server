@@ -10118,6 +10118,30 @@ class TestPrune(Base):
         self.assertIn("--keep-daily 7 --keep-weekly 4 --keep-monthly 6", calls[1][0])
         self.assertIn(" prune", calls[2][0])
 
+    def test_the_prune_waits_for_the_offsite_copy_and_leaves_its_turn_out(self):
+        """The backup server's offsite copy holds offsite.lock while it runs; what deletes takes it too and leaves its turn out
+        after ten minutes: no failure, the next try prunes (a prune during the copy kept a repository's new backups off the
+        offsite host and failed that night's run; backlog 472)."""
+        calls = []
+
+        def runner(argv, input=None, capture_output=True):
+            calls.append(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, self.FORGET if " forget " in argv[-1] else b"", b"")
+        backup.prune_repository("c@n", "podman", "/d/x", "r:1", "p", lock="/srv/docker/kn-backup-server/offsite.lock", runner=runner)
+        self.assertNotIn("flock", calls[0])                                      # (the unlock deletes nothing)
+        self.assertTrue(all("exec 8>>/srv/docker/kn-backup-server/offsite.lock && flock -w 600 8" in c for c in calls[1:]), calls)
+        calls.clear()
+        backup.prune_repository("c@n", "podman", "/d/x", "r:1", "p", dry_run=True, lock="/l", runner=runner)
+        self.assertNotIn("flock", calls[0])                                      # (a dry run deletes nothing: it never waits)
+
+        def busy(argv, input=None, capture_output=True):
+            if "flock" in argv[-1]:
+                return subprocess.CompletedProcess(argv, 75, b"", b"%s: the offsite copy of this store runs\n" % backup.BUSY.encode())
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        with self.assertRaises(KiwiError) as e:
+            backup.prune_repository("c@n", "podman", "/d/x", "r:1", "p", lock="/l", runner=busy)
+        self.assertTrue(util.named(e.exception, "offsite-busy"), e.exception)
+
     def test_a_dry_run_frees_nothing(self):
         calls = []
 

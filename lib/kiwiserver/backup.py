@@ -835,16 +835,32 @@ def snapshots_in(tgt, runtime, repo, image, password, host, part, runner=subproc
     return [s for s in _answer(out.splitlines(), tgt, repo) if part in (s.get("tags") or [])]
 
 
-def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), fewer="", runner=subprocess.run):
+BUSY = "kiwi-offsite-busy"
+
+
+def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), fewer="", lock="", runner=subprocess.run):
     """Forget what the rules no longer keep in one machine's repository and free the space.
 
     A machine can only add to its repository, so this happens on the backup node, on the
     files themselves, from the operator's machine: the node does not hold the password. It
     comes in on stdin and lives in the container for as long as this takes.
     `moved`: the apps that left this machine (outlived); `fewer`: the shell line that tells the offsite copy that this
-    repository shrinks on purpose."""
+    repository shrinks on purpose. `lock`: the backup server's offsite.lock, which its offsite copy holds while it runs:
+    what deletes waits for it ten minutes, then leaves its turn out (NamedError offsite-busy, no failure: the next try
+    prunes). A prune during the copy kept that repository's new backups off the offsite host for a night, and the night's
+    run failed (backlog 472)."""
     keep = keep or KEEP
     restic = _restic(runtime, repo, image)
+    held = ("exec 8>>%s && flock -w 600 8 || { echo '%s: the offsite copy of this store runs' >&2; exit 75; }\n" % (shlex.quote(lock), BUSY)
+            if lock and not dry_run else "")
+
+    def run(script):
+        try:
+            return remote.run(tgt, held + script, data, runner=runner)
+        except KiwiError as e:
+            if BUSY in str(e):
+                raise util.NamedError("offsite-busy", "the offsite copy of this store runs: pruned at the next try") from None
+            raise
     rules = " ".join("--keep-%s %d" % (k, n) for k, n in keep.items())
     script = "[ -d %s ] || { echo '[]'; exit 0; }\n%s forget --json --group-by host,tags %s%s" % (
         shlex.quote(repo), restic, rules, " --dry-run" if dry_run else "")
@@ -853,18 +869,18 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
         # A restic killed half way, a power cut say, leaves its lock and this would wait on it
         # for nothing. Only those go: a lock in use is refreshed and is never old enough.
         remote.run(tgt, "[ -d %s ] || exit 0\n%s unlock" % (shlex.quote(repo), restic), data, runner=runner)
-    groups = _answer(remote.run(tgt, script, data, runner=runner).decode(errors="replace").splitlines(), tgt, repo)
+    groups = _answer(run(script).decode(errors="replace").splitlines(), tgt, repo)
     old = outlived(groups, moved, keep) if moved else []
     if old and not dry_run:
         if not all(re.fullmatch(r"[0-9a-f]{64}", i) for i in old):
             raise KiwiError("%s: restic's answer about %s could not be read" % (tgt, repo))
-        remote.run(tgt, "%s%s forget %s" % (fewer + "\n" if fewer else "", restic, " ".join(old)), data, runner=runner)
+        run("%s%s forget %s" % (fewer + "\n" if fewer else "", restic, " ".join(old)))
     result = {"kept": sum(len(g.get("keep") or []) for g in groups) - len(old),
               "removed": sum(len(g.get("remove") or []) for g in groups) + len(old), "freed": ""}
     if moved:
         result["moved"] = len(old)
     if result["removed"] and not dry_run:
-        out = remote.run(tgt, restic + " prune", data, runner=runner).decode(errors="replace")
+        out = run(restic + " prune").decode(errors="replace")
         result["freed"] = " ".join(ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.startswith("total prune:"))
     return result
 

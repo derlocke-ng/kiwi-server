@@ -15,6 +15,9 @@ from a checkout of kiwi-server whose modules/backup-server is the one to try. No
 - A backup that ends while the copy runs (after its first step, the packs), and the window ends right after: its snapshot
   waits for the next night, and the place's copy alone passes `restic check --read-data` and restores its newest snapshot,
   that night and the next.
+- A prune here while the copy runs (restic forget --prune), between its first steps and right before its deletions: the run
+  fails with its word, nothing of that repository is deleted there that night and no new index or snapshot goes there, the
+  place's copy alone passes restic check and restores; the next night brings it whole.
 - Full, twice: Offsite space 60 MiB above what is there (rclone stops at that byte count, the new backup's snapshot is not
   there, every file there whole); and an offsite host that is smaller than the store and says nothing of its size: Apache's
   WebDAV, which answers 507 when its disk is full (rclone's own WebDAV server answers 405 then, and nothing tells that
@@ -183,7 +186,9 @@ def render(net, stack, nets):
 
 
 RT = """#!/bin/bash
-# podman, and W/hook once after the copy's first step (the packs): what happens here while the copy runs
+# podman, and W/hook once after the copy's first step (the packs), W/hook-gone once before its deletions: what happens here
+# while the copy runs
+if [[ -e %(w)s/hook-gone && " $* " == *' lsf -R '* ]]; then mv %(w)s/hook-gone %(w)s/hook.run; bash %(w)s/hook.run; fi
 podman "$@"; rc=$?
 if [[ -e %(w)s/hook && " $* " == *' --exclude /*/snapshots/** '* ]]; then mv %(w)s/hook %(w)s/hook.run; bash %(w)s/hook.run; fi
 exit $rc
@@ -357,6 +362,46 @@ check(not (new & at_place) and before <= at_place, "its snapshot waits for the n
 window(script, 30)
 rc, said, state = night(script)
 check(rc == 0 and state.get("result") == "done" and new <= fetched_check("the next night"), "the next night brings it, whole")
+
+# ---- a prune here while the copy runs: between its first steps, and right before its deletions -----------------------------
+def at_place():
+    """The files of app.drill at the place, by name (decrypted)."""
+    r = sh(["podman", "run", "--rm", "--network", "host", "--env-file", "%s/env" % W, "-v", "%s/kn-backup-server/offsite-ca.pem:/ca.pem:ro,z" % stack,
+            IMAGE, "lsf", "-R", "--files-only", "kiwi:app.drill", "--ca-cert", "/ca.pem"])
+    return set(r.stdout.split())
+
+
+def two_backups(tag):
+    for n in (1, 2):
+        sh("head -c 8M /dev/urandom > %s/appdata/%s-%d.bin" % (W, tag, n))
+        restic(repo, password, "backup", W + "/appdata", "--host", "app.drill")
+
+
+PRUNE = "RESTIC_PASSWORD_FILE=%s/repo.pw restic -r %s --no-cache forget --keep-last 1 --prune -q\n" % (W, repo)
+for where, hook in (("between the packs and the indexes", "hook"), ("right before the deletions", "hook-gone")):
+    two_backups(hook)
+    held = at_place()
+    with open(W + "/" + hook, "w") as f:
+        f.write(PRUNE)
+    window(script, 30)
+    rc, said, state = night(script)
+    now = at_place()
+    if hook == "hook":
+        check(rc != 0 and "app.drill changed here during the copy (a prune)" in said and not os.path.exists(W + "/hook"),
+              "a prune %s: the run fails with its word" % where)
+        check(held <= now and not [n for n in now - held if n.startswith(("index/", "snapshots/"))],
+              "%s: no new index or snapshot of it there, nothing of it deleted there" % where)
+    else:
+        check(rc != 0 and "a prune here while the copy deleted what was pruned" in said and not os.path.exists(W + "/hook-gone"),
+              "a prune %s: the run fails with its word" % where)
+        pruned = {n for n in held if not os.path.exists("%s/%s" % (repo, n))}
+        check(pruned and pruned <= now, "%s: what it pruned meanwhile is still there tonight (%d files)" % (where, len(pruned)))
+    fetched_check("a prune %s, that night" % where)
+    window(script, 30)
+    rc, said, state = night(script)
+    store_snaps = {x["id"] for x in json.loads(restic(repo, password, "snapshots", "--json").stdout)}
+    check(rc == 0 and state.get("result") == "done" and fetched_check("a prune %s, the next night" % where) == store_snaps,
+          "a prune %s: the next night brings it whole, as the store has it" % where)
 
 # ---- full: Offsite space just above what is there, and a new backup of 100 MB ----------------------------------------
 sh("head -c 100M /dev/urandom > %s/appdata/more.bin" % W)

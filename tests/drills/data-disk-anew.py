@@ -152,8 +152,9 @@ def installed(disks, what):
 
 def tang(run=True):
     """The stand-in Tang server on the VM, with the keys it had: what is another machine's in a real network."""
-    vm("ip addr add %s/32 dev lo 2>/dev/null; command -v tangd-keygen >/dev/null || ls /usr/libexec/tangd-keygen >/dev/null 2>&1 || "
-       "{ export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -y -q tang curl; } >/dev/null 2>&1; "
+    # (Clevis with it: kiwi-server's binding of the system disk brings it, which this drill has not: unlock.bind)
+    vm("ip addr add %s/32 dev lo 2>/dev/null; dpkg -s tang curl clevis clevis-luks >/dev/null 2>&1 || "
+       "{ export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -y -q tang curl clevis clevis-luks; } >/dev/null 2>&1; "
        "printf '[Unit]\\nDescription=drill: an address for the Tang server\\n[Service]\\nType=oneshot\\nRemainAfterExit=yes\\nExecStart=-/usr/sbin/ip addr add %s/32 dev lo\\n"
        "[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/drill-address.service; systemctl enable -q drill-address.service; "
        "mkdir -p /etc/systemd/system/tangd.socket.d; printf '[Socket]\\nListenStream=\\nListenStream=7500\\n' > /etc/systemd/system/tangd.socket.d/port.conf; systemctl daemon-reload"

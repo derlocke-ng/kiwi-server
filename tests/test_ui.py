@@ -984,7 +984,7 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual([(r["title"], r["sub"], r["pills"][0][0]) for r in g["rows"]],
                          [("Samsung SSD 980 250GB", "250 GB · NVMe · nvme0n1", "system"),
                           ("ST2000DM008", "2.0 TB · SATA · sda", "data disk"),
-                          ("sdb", "4.0 TB · SATA", "empty")])
+                          ("sdb", "4.0 TB · SATA", "no filesystem")])
         self.assertEqual(g["rows"][1]["info"], "Mounted at /var/mnt/data.")
         self.assertEqual(ui.disks_group([])["rows"][0]["title"], "No disk reported yet")
 

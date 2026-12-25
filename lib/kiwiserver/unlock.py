@@ -1650,7 +1650,7 @@ def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False):
 # slots changes and nothing is kept on the machine. After them "PLACE DISK" a line, as the machine's settings name its data
 # disks: one installed anew has no table before its first role, which has to find the disk open when its Tang servers are
 # away. stdout, a line per locked disk: "data PLACE opened|refused|missing", then "now PLACE STATE WAY" of every data disk
-# (STATE open: opened, and mounted by the next apply).
+# (STATE open: opened, and mounted by the next apply). "opened N": with the password of line N, 0 the present one.
 OPEN_DATA_SCRIPT = luks._PRELUDE + r"""
 table=%s
 IFS= read -r pw; IFS= read -r nold
@@ -1673,12 +1673,13 @@ while read -r name uuid at way <&3; do
     if [ -z "$name" ] || [ "$uuid" = - ] || [ -e "/dev/mapper/$name" ]; then continue; fi
     dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null) || dev=
     [ -b "$dev" ] || { echo "data $at missing"; [ "$way" != new ] || echo "now $at missing new"; continue; }
-    said=refused
-    for k in "$d"/pw*; do
-        if [ -s "$k" ] && cryptsetup open --key-file="$k" "$dev" "$name" >/dev/null 2>&1; then said=opened; break; fi
+    said=refused i=0
+    while [ "$i" -le "${nold:-0}" ]; do
+        if [ -s "$d/pw$i" ] && cryptsetup open --key-file="$d/pw$i" "$dev" "$name" >/dev/null 2>&1; then said="opened $i"; break; fi
+        i=$((i + 1))
     done
     echo "data $at $said"
-    [ "$way" != new ] || echo "now $at $([ "$said" = opened ] && echo open || echo locked) new"
+    [ "$way" != new ] || echo "now $at $([ "$said" != refused ] && echo open || echo locked) new"
 done 3< "$d/rows"
 %s --once >/dev/null 2>&1
 sed 's/^/now /' /run/kiwi-server/data-disks 2>/dev/null
@@ -1686,19 +1687,26 @@ true
 """ % (luks.DATA_TABLE, luks.DATA_OPENER)
 
 
-def open_data(host, tgt):
+def open_data(host, tgt, keep=lambda: None):
     """The locked data disks of a running machine, opened with its LUKS password and mounted. How many were opened.
-    A disk that is still locked then is an error, with its place."""
+    A disk that is still locked then is an error, with its place. The passwords it had before are tried too, those set
+    aside last (luks.aside_keys): one that opens a disk counts as an earlier one again, so the next apply gives the disk
+    the present one (`keep` writes the store to the disk here)."""
     pw = luks.current_key(host)
     if not pw:
         raise KiwiError("%s: its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
     before = [p for p in luks.earlier_keys(host) if p and p != pw]
+    before += [p for p in luks.aside_keys(host) if p != pw and p not in before]
     from . import config
     way = data_way(host)
     named = ["%s %s" % (at, dev) for dev, at, _f, enc in config.mounts_of(host.cfg, system_plain=not way) if enc and way]
     said = remote.run(tgt, OPEN_DATA_SCRIPT, ("\n".join([pw, str(len(before))] + before + named) + "\n").encode()).decode(errors="replace")
     rows = [ln.split() for ln in said.splitlines()]
-    opened = [r[1] for r in rows if r[:1] == ["data"] and r[2:] == ["opened"]]
+    opened = [r[1] for r in rows if r[:1] == ["data"] and r[2:3] == ["opened"]]
+    for r in rows:
+        if r[:1] == ["data"] and r[2:3] == ["opened"] and r[3:] and 0 < int(r[3]) <= len(before):
+            luks.keep_earlier(host, before[int(r[3]) - 1])
+            keep()
     for at in opened:
         util.say("%s: its data disk at %s is open%s" % (host.name, at, ": the next apply mounts it" if ["now", at, "open", "new"] in rows else ""))
     bad = ["%s %s" % (r[1], {"locked": "does not open with its LUKS password", "missing": "is not there",

@@ -31,11 +31,39 @@ SAID = 6        # so many of a disk's filesystems are named in a sentence, then 
 _STABLE = re.compile(r"^/dev/disk/by-(id|path)/[A-Za-z0-9._:-]+$")       # (what a mounts line takes as a disk)
 
 
-def mark_of(ids):
+# What is on a disk beside what lsblk knows of it, read from the disk itself: "unreadable", or "N SUM": so many lines of
+# signatures (wipefs), and a sum of its first 8 MB and last 4 MB, - when they hold nothing. Nothing: zeros, or ones (a
+# flash disk after a discard). An encrypted volume without a header (VeraCrypt, plain dm-crypt) and a disk whose signatures
+# were wiped show no filesystem and no signature, and are full of data. Read past the cache, whole: a disk that gives read
+# errors shows nothing either (the review of #1003). In a POSIX shell; also in the role, under set -e.
+LOOK_SH = r"""kiwi_look() {     # DISK
+    kl_size=$(blockdev --getsize64 "$1" 2>/dev/null) || kl_size=0
+    kl_n=$((${kl_size:-0} / 1048576)); kl_head=8; kl_len=$((8388608 + kl_size - (kl_n - 4) * 1048576))
+    if [ "$kl_n" -lt 12 ]; then kl_head=$kl_n; kl_len=$((kl_n * 1048576)); fi
+    [ "$kl_n" -gt 0 ] && kiwi_ends "$1" > /dev/null && kl_s=$(wipefs -n "$1" 2>/dev/null) || { echo unreadable; return 0; }
+    kl_s=$(printf '%s' "$kl_s" | awk 'END {print NR}')
+    if [ "$(kiwi_ends "$1" | tr '\377' '\000' | sha256sum)" = "$(head -c "$kl_len" /dev/zero | sha256sum)" ]; then echo "$kl_s -"
+    else echo "$kl_s $(kiwi_ends "$1" | sha256sum | cut -c1-16)"; fi
+}
+kiwi_ends() {     # DISK: its first and last megabytes, where every signature lies
+    dd if="$1" bs=1M count="$kl_head" iflag=direct 2>/dev/null || return 1
+    [ "$kl_n" -lt 12 ] || dd if="$1" bs=1M skip=$((kl_n - 4)) iflag=direct 2>/dev/null
+}
+"""
+
+
+def look_of(words):
+    """What LOOK_SH said of a disk: (how many signatures, the sum of what it holds or ""); None: it cannot be read."""
+    m = re.fullmatch(r"(\d+) (-|[0-9a-f]{16})", str(words or "").strip())
+    return (int(m.group(1)), m.group(2).replace("-", "")) if m else None
+
+
+def mark_of(ids, look=None):
     """The mark of what is on a disk: of the UUIDs of its partition table, filesystems and other signatures, as lsblk
-    gives them (UUID, PTUUID); "" when it shows none. The machine works out the same (ERASE_SH)."""
+    gives them (UUID, PTUUID); when it shows none, the sum of what it holds (`look`: look_of), "" when that is nothing
+    or was not asked. The machine works out the same (ERASE_SH)."""
     ids = sorted({str(i) for i in ids if i})
-    return hashlib.sha256(("\n".join(ids) + "\n").encode()).hexdigest()[:16] if ids else ""
+    return hashlib.sha256(("\n".join(ids) + "\n").encode()).hexdigest()[:16] if ids else look[1] if look else ""
 
 
 def name_of(drive):
@@ -66,7 +94,7 @@ def what_is_on(drive):
         said = said[:SAID] + ["and more"]
     head = "%d partition%s" % (parts, "" if parts == 1 else "s") if parts else ""
     if not said:
-        return head or "a partition table, no partition"
+        return head or ("a partition table, no partition" if drive.get("table") else "data without a filesystem known here")
     return (head + ": " if head else "") + "; ".join(said)
 
 
@@ -112,8 +140,8 @@ def ways(drive, mounts):
     if _STABLE.match(drive.get("id") or "") and drive.get("mark"):
         out.append("erase")
     if not out:
-        return [], ("nothing on it has a UUID, so what is on it cannot be told from anything else: erase it on the machine itself"
-                    if not drive.get("mark") else "it has no name that stays, and it holds more than one filesystem")
+        return [], ("nothing on it has a UUID, and what it holds was not read" if not drive.get("mark")
+                    else "it has no name that stays, and it holds more than one filesystem")
     return out, ""
 
 
@@ -153,14 +181,15 @@ def confirm(drive, typed, mark):
 # On the machine, as root: erase the disk $1 if it still holds what the mark $2 is of. One line says how it ended
 # (ERASED: the words). Never a disk of which something is mounted, or that carries LVM, RAID or an opened LUKS volume.
 # One erase at a time on a machine: a second one, started while the first runs (a second click), ends at once.
-ERASE_SH = r"""dev=%s; mark=%s
+# After the signatures its first and last megabytes are zeroed, so it is an empty disk to every look after it (LOOK_SH);
+# wipefs goes first: it does not touch a disk that something else holds (a btrfs of several disks, a ZFS pool).
+ERASE_SH = LOOK_SH.replace("%", "%%") + r"""dev=%s; mark=%s
 lock=${KIWI_ERASE_LOCK:-/run/kiwi-erase.lock}
 if ( : >> "$lock" ) 2>/dev/null; then exec 9>> "$lock"; flock -n 9 || { echo "kiwi-erase: busy"; exit 0; }; fi
 [ -b "$dev" ] || { echo "kiwi-erase: gone"; exit 0; }
 case $dev in /dev/disk/by-id/*|/dev/disk/by-path/*) ;; *) echo "kiwi-erase: unnamed"; exit 0 ;; esac
 ids=$(lsblk -rno UUID,PTUUID "$dev" 2>/dev/null | tr ' ' '\n' | grep . | LC_ALL=C sort -u)
-now=
-[ -z "$ids" ] || now=$(printf '%%s\n' "$ids" | sha256sum | cut -c1-16)
+if [ -n "$ids" ]; then now=$(printf '%%s\n' "$ids" | sha256sum | cut -c1-16); else now=$(kiwi_look "$dev"); now=${now#* }; fi
 [ "$now" = "$mark" ] || { echo "kiwi-erase: changed"; exit 0; }
 held=$(lsblk -rno TYPE,MOUNTPOINTS "$dev") || { echo "kiwi-erase: unreadable"; exit 0; }
 [ -z "$(printf '%%s\n' "$held" | awk '($1 != "disk" && $1 != "part") || NF > 1')" ] || { echo "kiwi-erase: in-use"; exit 0; }
@@ -168,7 +197,12 @@ for part in $(lsblk -rnpo NAME "$dev" | sed '1!G;h;$!d'); do
     wipefs -a "$part" >/dev/null || { echo "kiwi-erase: failed $part"; exit 0; }
 done
 udevadm settle 2>/dev/null || true
-[ -z "$(wipefs -n "$dev" 2>/dev/null)" ] || { echo "kiwi-erase: failed $dev"; exit 0; }
+size=$(blockdev --getsize64 "$dev"); n=$((size / 1048576)); h=8; [ "$n" -ge 12 ] || h=$n
+[ "$n" -lt 12 ] || dd if=/dev/zero of="$dev" bs=1M seek=$((n - 4)) count=$((size - (n - 4) * 1048576)) iflag=count_bytes conv=fsync 2>/dev/null
+dd if=/dev/zero of="$dev" bs=1M count="$h" conv=fsync 2>/dev/null
+blockdev --rereadpt "$dev" 2>/dev/null || true
+udevadm settle 2>/dev/null || true
+[ "$(kiwi_look "$dev")" = "0 -" ] || { echo "kiwi-erase: failed $dev"; exit 0; }
 echo "kiwi-erase: done"
 """
 ERASED = {"gone": "it is not there any more", "unnamed": "it is not named by its by-id name",

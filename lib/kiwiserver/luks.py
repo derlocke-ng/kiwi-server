@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import sys
+import time
 
 from . import remote, util
 from .util import KiwiError
@@ -144,8 +145,34 @@ def set_aside(fleet, name, day):
         aside = os.path.join(d, "removed", day)
         os.makedirs(aside, mode=0o700, exist_ok=True)
         for f in mine:
-            os.replace(os.path.join(d, f), os.path.join(aside, f))
+            _aside(os.path.join(d, f), os.path.join(aside, f))
     return mine
+
+
+def _aside(path, to):
+    """A file of LUKS passwords set aside: beside those that went there earlier the same day, never over them."""
+    have, mine = _read(to).splitlines(), _read(path).splitlines()
+    if have and to.rsplit(".", 1)[-1] in _KEYS:
+        util.write_bytes(to, ("\n".join(have + [ln for ln in mine if ln not in have]) + "\n").encode(), 0o600)
+        os.remove(path)
+    else:
+        os.replace(path, to)
+
+
+_KEYS = ("before", "key", "renew", "next", "once")
+
+
+def aside_keys(host, most=12):
+    """LUKS passwords set aside under this machine's name, the newest first: a data disk that was not among its data disks
+    when they went, or was the data disk of a machine of its name that was removed, still opens with one
+    (unlock.open_data)."""
+    if getattr(host, "fleet", None) is None:
+        return []
+    d, out = host.fleet.resolve_path("secrets/luks/removed"), []
+    for day in sorted(os.listdir(d) if os.path.isdir(d) else [], reverse=True):
+        for kind in _KEYS:
+            out += [ln for ln in _read(os.path.join(d, day, "%s.%s" % (host.name, kind))).splitlines() if ln and ln not in out]
+    return out[:most]
 
 
 def _read(path):
@@ -235,9 +262,13 @@ def keep_earlier(host, key):
 
 
 def forget_earlier(host):
+    """No data disk of it opens with an earlier LUKS password any more: they are tried no longer, and are set aside. (A disk
+    that was taken out of its data disks while it was away was not looked at, and may have one: aside_keys.)"""
     path = _path(host.fleet, host.name, "before")
     if os.path.isfile(path):
-        os.remove(path)
+        aside = host.fleet.resolve_path("secrets/luks/removed/" + time.strftime("%Y-%m-%d"))
+        os.makedirs(aside, mode=0o700, exist_ok=True)
+        _aside(path, os.path.join(aside, os.path.basename(path)))
 
 
 def make_key(host):
@@ -360,5 +391,5 @@ def renew(host, tgt, keep=lambda: None, anew=False):
         left = sorted(at for at, words in got.items() if words not in unlock.DATA_FINE)
     util.say("%s has a new LUKS password; the old one opens its disk no longer" % host.name)
     if left:
-        raise KiwiError("%s: its data disk at %s still opens with the old LUKS password: it takes the new one at the next "
-                        "apply that finds it there" % (host.name, ", ".join(left)))
+        raise util.NamedError("data-disk-old-password", "%s: its data disk at %s still opens with the old LUKS password: it takes "
+                              "the new one at the next apply that finds it there" % (host.name, ", ".join(left)))

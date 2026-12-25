@@ -465,11 +465,12 @@ def disks_of(text, bypath=None, signs=None, byid=None):
     """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model,
     serial, wwn, tran, usb, is, mounts, parts, holds, mark}. `is`: system (it carries what the machine runs on), data (a
     filesystem of it is mounted elsewhere: a data disk), empty (no partition, no filesystem, no partition table:
-    nothing with a UUID, and nothing wipefs finds where it was asked, `signs`: {path: its signatures}), has-data
-    (anything else that is not mounted), unreadable (it gives read errors, `signs` -1: never offered), or usb (a stick: not offered). `id`: /dev/disk/by-id/… or
-    /dev/disk/by-path/…, the name that stays; "" when it has none. `holds`: its partitions and filesystems, [{name,
-    type, fstype, label, size, uuid}]; `mark`: the mark of what is on it (datadisk.mark_of; "" when nothing on it
-    has a UUID). Not loop, zram, CD drives or device-mapper devices themselves."""
+    nothing with a UUID; and, where the disk itself was read, `signs`: {path: what datadisk.LOOK_SH said of it}, no
+    signature and nothing at its beginning and end), has-data (anything else that is not mounted), unreadable (it gives
+    read errors, or was not read where the others were: never offered), or usb (a stick: not offered). `id`:
+    /dev/disk/by-id/… or /dev/disk/by-path/…, the name that stays; "" when it has none. `holds`: its partitions and
+    filesystems, [{name, type, fstype, label, size, uuid}]; `table`: it has a partition table; `mark`: the mark of what
+    is on it (datadisk.mark_of). Not loop, zram, CD drives or device-mapper devices themselves."""
     from . import datadisk
     try:
         devs = json.loads(text).get("blockdevices") or []
@@ -490,16 +491,17 @@ def disks_of(text, bypath=None, signs=None, byid=None):
         ids = [v for x in all_ for v in (x.get("uuid"), x.get("ptuuid")) if v]
         path = str(d.get("path") or "/dev/" + str(d.get("name") or ""))
         usb = d.get("tran") == "usb" or bool(d.get("rm"))
+        look = datadisk.look_of((signs or {}).get(path))
         if any(m in SYSTEM_MOUNTS or m.startswith("/sysroot") for m in mounts):
             is_ = "system"
         elif usb:
             is_ = "usb"
         elif mounts:
             is_ = "data"
-        elif (signs or {}).get(path) == -1:
+        elif signs is not None and look is None:
             is_ = "unreadable"      # (it gives read errors, and then shows nothing, as an empty one does)
-        elif len(all_) == 1 and not fs and not ids and not (signs or {}).get(path):
-            is_ = "empty"           # (as the role tells an empty disk: no filesystem, and nothing for wipefs)
+        elif len(all_) == 1 and not fs and not ids and look in (None, (0, "")):
+            is_ = "empty"           # (as the role tells an empty disk; look None: the report does not read the disk)
         else:
             is_ = "has-data"
         ident = ("/dev/disk/by-id/" + byid[path]) if path in (byid or {}) else (
@@ -513,7 +515,7 @@ def disks_of(text, bypath=None, signs=None, byid=None):
                                "fstype": str(x.get("fstype") or ""), "label": str(x.get("label") or ""),
                                "size": int(x.get("size") or 0), "uuid": str(x.get("uuid") or "")}
                               for x in all_ if x is not d or x.get("fstype")][:32],
-                    "mark": datadisk.mark_of(ids)})
+                    "table": bool(d.get("ptuuid")), "mark": datadisk.mark_of(ids, look)})
     return out
 
 

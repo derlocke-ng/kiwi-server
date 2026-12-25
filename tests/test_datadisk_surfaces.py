@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_kiwiserver  # noqa: E402     (its classes by this name: one imported here would run here too)
 from test_kiwiserver import ROOT, _have_web, have  # noqa: E402
 import test_api_node_writes  # noqa: E402
-from test_datadisk import BYID_LINKS, DRIVES, LSBLK, SSD  # noqa: E402
+from test_datadisk import BYID_LINKS, DRIVES, LSBLK, SIGNS, SSD  # noqa: E402
 from kiwiserver import cli, config, datadisk, facts, remote, ui, unlock, util  # noqa: E402
 
 WD = "ata-WDC_WD20EFAX-68B2RN1_WD-WX12D80"
@@ -24,7 +24,8 @@ ARCHIVE = "ata-ST4000VN008-2DR166_ZDH1ABCD"
 # what the machine answers `disks`: its filesystems, the mark, its whole disks as JSON, its by-path names
 ANSWER = ('NAME="sdc" SIZE="3.6T" TYPE="disk" FSTYPE="xfs" LABEL="archive" UUID="66666666-ffff" MOUNTPOINT=""\n'
           + cli.DRIVES_MARK + "\n" + json.dumps(LSBLK) + "\nbypath virtio-pci-0000:04:00.0 /dev/vdb\n"
-          "bypath virtio-pci-0000:04:00.0-part1 /dev/vdb1\nsigns /dev/sda 0\nsigns /dev/sdb 3\n"
+          "bypath virtio-pci-0000:04:00.0-part1 /dev/vdb1\n"
+          + "".join("signs %s %s\n" % pair for pair in SIGNS.items())
           + "".join("byid %s %s\n" % pair for pair in BYID_LINKS)).encode()
 PLAIN = "this machine's system disk is not"         # (the tests' machines: no Tang server, no LUKS password on record)
 
@@ -57,7 +58,7 @@ class TestTheCommand(test_kiwiserver.Base):
 
         def run(tgt, script, *a, **kw):         # the machine: its disks, or the one act of erasing one
             if "kiwi-erase" in script:
-                self.erased.append(script.splitlines()[0])
+                self.erased.append(next(ln for ln in script.splitlines() if ln.startswith("dev=")))
                 return b"kiwi-erase: done\n"
             return self.answer
         for target, name, fn in ((remote, "run", run), (remote, "reach", lambda h, o=None: "core@x")):

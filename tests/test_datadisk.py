@@ -53,7 +53,9 @@ BYID_LINKS = [(d["id-link"], d["path"]) for d in LSBLK["blockdevices"] if d.get(
 BYID = facts.by_id(BYID_LINKS)
 for _d in LSBLK["blockdevices"]:
     _d.pop("id-link", None)                 # (lsblk is not asked for it: util-linux before 2.39 has no such column)
-DRIVES = {d["name"]: d for d in facts.disks_of(json.dumps(LSBLK), {"/dev/vdb": "virtio-pci-0000:04:00.0"}, None, BYID)}
+# what the look at each disk itself said (datadisk.LOOK_SH): so many signatures, and a sum of what it holds
+SIGNS = {d["path"]: "0 -" if d["name"] in ("sda", "vdb") else "2 %016x" % n for n, d in enumerate(LSBLK["blockdevices"])}
+DRIVES = {d["name"]: d for d in facts.disks_of(json.dumps(LSBLK), {"/dev/vdb": "virtio-pci-0000:04:00.0"}, SIGNS, BYID)}
 SSD = "ata-Samsung_SSD_870_EVO_1TB_S5Y1NX0R"
 
 
@@ -68,7 +70,8 @@ class TestWhatTheMachineSaid(unittest.TestCase):
         self.assertEqual(datadisk.what_is_on(DRIVES["sdf"]), "1 partition")
         self.assertEqual(datadisk.name_of(DRIVES["sdb"]), SSD)
         self.assertEqual(DRIVES["sdb"]["mark"], datadisk.mark_of(["33333333-cccc", "44444444-dddd", "55555555EEEE"]))
-        self.assertEqual((DRIVES["sda"]["mark"], DRIVES["sdf"]["mark"]), ("", ""))      # nothing on it that has a UUID
+        self.assertEqual(DRIVES["sda"]["mark"], "")
+        self.assertEqual(DRIVES["sdf"]["mark"], SIGNS["/dev/sdf"].split()[1])           # nothing on it has a UUID: the sum of what it holds
         self.assertRegex(DRIVES["sdb"]["mark"], r"^[0-9a-f]{16}$")
         self.assertNotEqual(DRIVES["sdb"]["mark"], DRIVES["sdc"]["mark"])
 
@@ -105,7 +108,7 @@ class TestWhatTheMachineSaid(unittest.TestCase):
         tests/drills/data-disk-vm.py). What is lost is said by the number it has."""
         blk = {"blockdevices": [{"name": "sdz", "path": "/dev/sdz", "size": 10 ** 12, "type": "disk", "ptuuid": "pt-z", "children": [
             {"name": "sdz%d" % i, "type": "part", "fstype": "swap", "size": 8 * 10 ** 6, "uuid": "u-%d" % i} for i in range(1, 101)]}]}
-        d = facts.disks_of(json.dumps(blk), {}, {}, {"/dev/sdz": "ata-Z"})[0]
+        d = facts.disks_of(json.dumps(blk), {}, None, {"/dev/sdz": "ata-Z"})[0]
         self.assertEqual((d["parts"], len(d["holds"]), d["is"]), (100, 32, "has-data"))
         said = datadisk.what_is_on(d)
         self.assertTrue(said.startswith("100 partitions: swap, 8 MB; "), said)
@@ -123,10 +126,23 @@ class TestWhatTheMachineSaid(unittest.TestCase):
         # and what only wipefs finds (asked on the machine by `disks`): not empty either
         bare, name = {"blockdevices": [{"name": "sdh", "path": "/dev/sdh", "size": 1, "type": "disk"}]}, {"/dev/sdh": "ata-H"}
         self.assertEqual(facts.disks_of(json.dumps(bare), None, None, name)[0]["is"], "empty")
-        self.assertEqual(facts.disks_of(json.dumps(bare), None, {"/dev/sdh": 0}, name)[0]["is"], "empty")
-        found = facts.disks_of(json.dumps(bare), None, {"/dev/sdh": 2}, name)[0]
-        self.assertEqual(found["is"], "has-data")
-        self.assertIn("nothing on it has a UUID", datadisk.ways(found, [])[1])          # not erased from here: no mark
+        self.assertEqual(facts.disks_of(json.dumps(bare), None, {"/dev/sdh": "0 -"}, name)[0]["is"], "empty")
+        found = facts.disks_of(json.dumps(bare), None, {"/dev/sdh": "2 00112233445566ff"}, name)[0]
+        self.assertEqual((found["is"], found["mark"], datadisk.ways(found, [])), ("has-data", "00112233445566ff", (["erase"], "")))
+
+    def test_a_disk_full_of_data_without_a_signature_is_not_empty(self):
+        """An encrypted volume without a header (VeraCrypt, plain dm-crypt), a disk whose signatures were wiped: lsblk and
+        wipefs find nothing, and the disk was offered as empty. What it holds is looked at."""
+        bare, name = {"blockdevices": [{"name": "sdh", "path": "/dev/sdh", "size": 10 ** 12, "type": "disk"}]}, {"/dev/sdh": "ata-H"}
+        d = facts.disks_of(json.dumps(bare), None, {"/dev/sdh": "0 00112233445566ff"}, name)[0]
+        self.assertEqual((d["is"], d["mark"], datadisk.ways(d, [])), ("has-data", "00112233445566ff", (["erase"], "")))
+        self.assertEqual(datadisk.what_is_on(d), "data without a filesystem known here")
+        with self.assertRaisesRegex(KiwiError, "is not empty"):
+            datadisk.line(d, [], "use")
+        # read errors, and a disk nothing was said of while the others were read: never offered
+        for signs in ({"/dev/sdh": "unreadable"}, {}, {"/dev/sdh": ""}):
+            d = facts.disks_of(json.dumps(bare), None, signs, name)[0]
+            self.assertEqual((d["is"], datadisk.ways(d, [])[0]), ("unreadable", []), signs)
 
     def test_the_ways_a_disk_can_become_a_data_disk(self):
         ways = {n: datadisk.ways(d, []) for n, d in DRIVES.items()}
@@ -137,7 +153,8 @@ class TestWhatTheMachineSaid(unittest.TestCase):
         self.assertEqual(ways["nvme0n1"], ([], "it is the system disk"))
         self.assertEqual(ways["sdd"], ([], "a USB drive is no disk for data"))
         self.assertEqual(ways["sde"], ([], "it is a data disk already"))
-        self.assertIn("nothing on it has a UUID", ways["sdf"][1])
+        self.assertEqual(ways["sdf"], (["erase"], ""))                      # nothing on it has a UUID: by the sum of what it holds
+        self.assertIn("nothing on it has a UUID", datadisk.ways(dict(DRIVES["sdf"], mark=""), [])[1])
         self.assertIn("no name that stays", datadisk.ways(dict(DRIVES["sda"], id=""), [])[1])
         for named in ("/dev/disk/by-id/ata-ST4000VN008-2DR166_ZDH1ABCD", "UUID=66666666-ffff", "LABEL=archive"):
             self.assertEqual(datadisk.ways(DRIVES["sdc"], [(named, "/mnt/data", "", True)]), ([], "it is a data disk already"))
@@ -182,7 +199,7 @@ class TestTheLine(unittest.TestCase):
                 datadisk.line(d, [], "use")
             self.assertIn("is not empty", str(e.exception))
             self.assertIn(datadisk.what_is_on(d), str(e.exception))         # it says what is on it
-        for d in (DRIVES["nvme0n1"], DRIVES["sdd"], DRIVES["sde"], DRIVES["sdf"]):
+        for d in (DRIVES["nvme0n1"], DRIVES["sdd"], DRIVES["sde"], dict(DRIVES["sdf"], mark="")):
             for how in datadisk.WAYS:
                 with self.assertRaisesRegex(KiwiError, "cannot become a data disk"):
                     datadisk.line(d, [], how)
@@ -270,11 +287,16 @@ class TestOnTheMachine(unittest.TestCase):
         self.state("uuids", self.UUIDS)
         self.state("held", "disk \npart \npart \n")
         self.state("signatures", "gpt\n")
+        self.image()
         stubs = {
             "lsblk": 'case " $* " in *" UUID,PTUUID "*) cat %(t)s/uuids ;; *" TYPE,MOUNTPOINTS "*) cat %(t)s/held; exit $(cat %(t)s/lsblk-rc 2>/dev/null || echo 0) ;;'
                      ' *" NAME "*) printf "%%s\\n" /dev/fake /dev/fake1 /dev/fake2 ;; esac\n',
             "wipefs": 'echo "wipefs $*" >> %(t)s/said\ncase " $* " in *" -a "*) [ -e %(t)s/cut ] && [ "$2" = /dev/fake1 ] && exit 1; : > %(t)s/uuids; [ "$2" = /dev/fake ] && : > %(t)s/signatures; exit 0 ;; *) cat %(t)s/signatures ;; esac\n',
             "udevadm": "exit 0\n",
+            "blockdev": '[ "$1" != --getsize64 ] || stat -c %%s %(t)s/image\n',
+            # (the real dd, on the file that is the disk here)
+            "dd": 'rc=$(cat %(t)s/dd-rc 2>/dev/null); [ -z "$rc" ] || exit $rc\nn=$#; for x in "$@"; do case $x in if=/dev/disk/*) x=if=%(t)s/image ;; of=/dev/disk/*) x=of=%(t)s/image ;; '
+                  'iflag=direct) x=iflag=fullblock ;; conv=fsync) x=conv=notrunc ;; esac; set -- "$@" "$x"; done; shift $n; exec /usr/bin/dd "$@"\n',
         }
         for n, body in stubs.items():
             with open(os.path.join(self.t, "bin", n), "w") as f:
@@ -298,6 +320,58 @@ class TestOnTheMachine(unittest.TestCase):
             env = dict(os.environ, PATH=os.path.join(self.t, "bin") + ":" + os.environ["PATH"])
             return subprocess.run(["sh", "-c", script.replace('[ -b "$dev" ]', '[ -n "$dev" ]')], env=env, capture_output=True).stdout
         return datadisk.erase(run, "core@x", drive or self.drive)
+
+    def image(self, *parts, size=14 * 1048576 + 4096):
+        """The disk itself, a file here: (offset, bytes) written into zeros. (Its size: no whole number of megabytes, as real ones.)"""
+        with open(os.path.join(self.t, "image"), "wb") as f:
+            f.truncate(size)
+            for at, what in parts:
+                f.seek(at)
+                f.write(what)
+
+    def look(self):
+        r = subprocess.run(["sh", "-c", datadisk.LOOK_SH + "kiwi_look /dev/disk/by-id/x"], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=os.path.join(self.t, "bin") + ":" + os.environ["PATH"]))
+        return r.stdout.strip()
+
+    def test_the_look_at_a_disk_reads_its_beginning_and_its_end(self):
+        self.state("signatures", "")
+        end = 14 * 1048576 + 4096
+        for parts, size in (((), end), (((0, b"\xff" * end),), end), ((), 3 * 1048576)):      # zeros, ones, a small disk
+            self.image(*parts, size=size)
+            self.assertEqual(self.look(), "0 -")
+        seen = set()
+        for parts in ((0, b"x"), (8 * 1048576 - 1, b"x"), (end - 1, b"x"), (end - 4 * 1048576, b"x")):     # one byte is enough
+            self.image(parts)
+            self.assertRegex(self.look(), r"^0 [0-9a-f]{16}$")
+            seen.add(self.look())
+        self.assertEqual(len(seen), 4)                                          # other content, another mark
+        self.state("signatures", "DEVICE OFFSET\nsdh 0x438\n")
+        self.assertRegex(self.look(), r"^2 [0-9a-f]{16}$")
+        self.state("dd-rc", "1")                                                # a read error
+        self.assertEqual(self.look(), "unreadable")
+
+    def test_an_erased_disk_is_an_empty_one_to_every_look(self):
+        """wipefs takes the signatures only: what else is at its beginning and end (a boot loader, GPT entries) goes too."""
+        end = 14 * 1048576 + 4096
+        self.image((0, b"boot loader"), (1024, b"entries"), (end - 512, b"EFI PART"), (9 * 1048576, b"in the middle"))
+        self.run_erase()
+        self.assertEqual(self.look(), "0 -")
+        with open(os.path.join(self.t, "image"), "rb") as f:
+            self.assertEqual(len(f.read()), end)
+
+    def test_data_without_a_signature_is_erased_by_the_mark_of_what_it_holds(self):
+        for n in ("uuids", "signatures"):
+            self.state(n, "")
+        self.state("held", "disk \n")
+        self.image((0, b"a volume without a header"))
+        d = dict(self.drive, mark=self.look().split()[1])
+        self.image((0, b"another one"))
+        with self.assertRaisesRegex(KiwiError, "nothing was erased: it holds something else now"):
+            self.run_erase(d)
+        self.assertEqual(self.said(), [])
+        self.run_erase(dict(self.drive, mark=self.look().split()[1]))
+        self.assertEqual(self.look(), "0 -")
 
     def test_the_machine_works_out_the_mark_the_report_gave(self):
         self.assertEqual(datadisk.mark_of(self.UUIDS.split()), DRIVES["sdb"]["mark"])

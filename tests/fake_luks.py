@@ -2,7 +2,7 @@
 """Stand-ins for the disk tools the data disks' scripts call (tests/test_datadisk_keys.py): cryptsetup, clevis, blkid,
 findfs, wipefs, mkfs.*, findmnt, mount and systemctl, as one program (its first argument: the tool). The disks are a JSON file
 ($FAKE_LUKS): {"disks": {DEVICE: {"uuid", "luks", "slots": {SLOT: sha256 of the key}, "clevis": {SLOT: {"cfg", "key"}},
-"fs", "open", "mounted"}}, "tang": does a Tang server answer}. A key slot opens with the key whose sum it holds, as LUKS
+"fs", "open", "mounted", "content": bytes at its beginning that no tool knows}}, "tang": does a Tang server answer}. A key slot opens with the key whose sum it holds, as LUKS
 does, so the tests see what really opens a disk after a script ran. Every call is a line of $FAKE_LUKS.log."""
 import hashlib
 import json
@@ -70,6 +70,10 @@ def cryptsetup(args, s):
     cmd = args.pop(0)
     if cmd == "luksFormat":
         d = disk(s, args[0])
+        if s.get("cut") == "wipe":                      # (the power goes while the place of the header is overwritten)
+            d["content"] = "a piece of it"
+            s["cut"] = ""
+            return 1
         if s.get("cut") == "luks":                      # (the power goes: a header, no key slot yet)
             d.update(luks=True, slots={}, clevis={}, fs="", uuid=uuid)
             s["cut"] = ""
@@ -228,7 +232,10 @@ def main():
         dev = args[-1]
         inner = next((d for d in s["disks"].values() if d.get("open") and dev.endswith("/" + d["open"])), None)
         d = inner if inner is not None else disk(s, dev)
-        if d.get("fs") and not flags(args, "-f", "-F"):
+        if s.get("cut") == "mkfs":              # (the power goes before anything of the filesystem is written)
+            s["cut"] = ""
+            rc = 1
+        elif d.get("fs") and not flags(args, "-f", "-F"):
             rc = 1                          # (mkfs.xfs: it appears to contain an existing filesystem)
         else:
             cut, s["cut"] = s.get("cut") == "fs", ""
@@ -255,8 +262,10 @@ def main():
         d = next((x for x in s["disks"].values() if x.get("open") and dev.endswith("/" + x["open"])), None) or disk(s, dev)
         rc = 1 if d.get("unreadable") else 0
         if tool == "blockdev":
-            print(4194304)
+            print(1048576)
             rc = 0
+        elif not rc:
+            sys.stdout.buffer.write((d.get("content") or "").encode().ljust(1048576, b"\0"))
     elif tool == "mount":
         look = opt(args, "-o")
         if look:                    # a look, read-only

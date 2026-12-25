@@ -94,8 +94,9 @@ def check(ok, what, more=""):
 
 def on(cmd, timeout=900, stdin=None):
     """A command on the VM host."""
+    # (errors: a VM's console holds bytes of its firmware and its boot menu that are no UTF-8)
     r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", VMHOST, cmd], capture_output=True, text=True,
-                       timeout=timeout, input=stdin)
+                       errors="replace", timeout=timeout, input=stdin)
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
@@ -340,6 +341,15 @@ def slow(target, iops=300):
     return on("%s blkdeviotune %s %s --total-iops-sec %d --live" % (V, VM, target, iops))
 
 
+# (the VM's disks are 2 GB) all signatures off a device, and its first and last megabytes zero: as a new disk has them
+CLEAN = "{ wipefs -qa %(dev)s; dd if=/dev/zero of=%(dev)s bs=1M count=32 conv=fsync; dd if=/dev/zero of=%(dev)s bs=1M seek=2016 count=32 conv=fsync; udevadm settle; } 2>/dev/null"
+
+
+def held(dev):
+    """A sum of what a disk holds, all of it, worked out without kiwi-server."""
+    return vm("dd if=%s bs=4M iflag=direct 2>/dev/null | sha256sum" % dev)[1].split()[0]
+
+
 def free_disks(*serials):
     """These disks as they came: off the machine's Data disks, unmounted, closed, nothing on them. (The drill's own
     cleaning between steps, on the machine itself; Use for data never does this.)"""
@@ -350,7 +360,7 @@ def free_disks(*serials):
         p = names[k]["path"]
         vm("for m in $(lsblk -rno MOUNTPOINTS %s | grep .); do umount $m; done; for c in $(lsblk -rno NAME,TYPE %s | awk '$2 == \"crypt\" {print $1}'); do "
            "cryptsetup close $c; done; vgchange -an >/dev/null 2>&1; for x in $(lsblk -rnpo NAME %s | sed '1!G;h;$!d'); do wipefs -qa $x; done; "
-           "udevadm settle; true" % (p, p, p))
+           "%s; true" % (p, p, p, CLEAN % {"dev": p}))
     apply()
 
 
@@ -413,7 +423,7 @@ def refusals(name, what, said):
     d = drives()[name]
     check(d["is"] == "has-data" and "erase" in d["ways"] and re.fullmatch(r"[0-9a-f]{16}", d["mark"] or "") and said in d["what"],
           "%s: shown as what it holds (%s), with a mark" % (what, d["what"]), d)
-    before = vm("lsblk -rno NAME,FSTYPE,UUID,PTUUID %s" % d["path"])[1]
+    before = held(d["path"])
     tries = [(("--use",), "is not empty"), (("--erase", ""), "needs its name typed"), (("--erase", "yes", "--mark", d["mark"]), "needs its name typed"),
              (("--erase", os.path.basename(d["path"]), "--mark", d["mark"]), "needs its name typed"),
              (("--erase", name.upper() if name != name.upper() else name.lower(), "--mark", d["mark"]), "needs its name typed"),
@@ -423,7 +433,7 @@ def refusals(name, what, said):
         rc, out = kiwi("disks", FLEET, HOST, name, *(more if more[0] == "--use" else ("--use",) + more), "--ssh", ssh_target())
         if rc == 0 or why not in out:
             bad.append((more, out[-300:]))
-    after = vm("lsblk -rno NAME,FSTYPE,UUID,PTUUID %s" % d["path"])[1]
+    after = held(d["path"])
     check(not bad and before == after and name not in str(mounts()),
           "%s: refused as an empty disk, without its name, with another name, with /dev's name, in another case, without the mark and "
           "with another mark; nothing on it changed, no line" % what, bad or (before, after))
@@ -442,7 +452,9 @@ def refuse():
             ("a disk in LUKS", "printf %%s drillsecret7 > /run/k; cryptsetup luksFormat --batch-mode --type luks2 --key-file /run/k %s; rm -f /run/k" % dev, "crypto_LUKS", ""),
             ("a disk with a partition table and no partition (finding 4)", "echo 'label: gpt' | sfdisk -q %s" % dev, "a partition table, no partition", ""),
             ("a disk that is an LVM member", "pvcreate -qq -ff -y %s; vgcreate -qq kiwidrill %s; lvcreate -qq -y -L 64M -n lv kiwidrill" % (dev, dev), "LVM2_member",
-             "vgchange -an kiwidrill")):
+             "vgchange -an kiwidrill"),
+            ("a disk full of data without a signature (a volume of VeraCrypt or plain dm-crypt)", "%s; dd if=/dev/urandom of=%s bs=1M count=64 conv=fsync 2>/dev/null; "
+             "[ -z \"$(wipefs -n %s)$(blkid -p %s)\" ]" % (CLEAN % {"dev": dev}, dev, dev, dev), "data without a filesystem known here", "")):
         rc, out = vm("set -e; %s; udevadm settle" % make, 300)
         if rc != 0:
             check(False, "%s: made for the drill" % what, out)
@@ -454,11 +466,13 @@ def refuse():
                   "%s, while its volume group is active: not erased with its name either (in use)" % what, out)
             vm(in_use)
             d = drives()[name]
+        before = held(dev)
         rc, out = use(name, "--erase", name, "--mark", d["mark"], "--dry-run")
-        check(rc == 0 and "is erased now: " in out and d["title"] in out and vm("wipefs -n %s | grep -c ." % dev)[1] != "0",
+        check(rc == 0 and "is erased now: " in out and d["title"] in out and held(dev) == before,
               "%s: the dry run names it (model or name, size, serial number) and what is lost, and erases nothing" % what, out)
         rc, out = use(name, "--erase", name, "--mark", d["mark"])
-        left = vm("wipefs -n %s; lsblk -rno NAME,FSTYPE %s | tail -n +2" % (dev, dev))[1]
+        left = vm("wipefs -n %s; lsblk -rno NAME,FSTYPE %s | tail -n +2; { dd if=%s bs=1M count=8; dd if=%s bs=1M skip=2044; } 2>/dev/null | tr -d '\\0' | head -c 20 | od -c | head -n 1 | grep -v '^0000000$'"
+                  % (dev, dev, dev, dev))[1]
         line = "/dev/disk/by-id/%s " % name
         check(rc == 0 and not left and any(m.startswith(line) for m in mounts()), "%s: erased with its name and the mark shown; its line "
               "is the line of an empty disk" % what, out + left)
@@ -573,16 +587,17 @@ def as_installed_anew(places):
 
 def format_cuts(serial, target, way, moments):
     """The power cut while an apply formats a data disk: at each of `moments` (what the disk holds by then: words,
-    a shell test on $dev and $name) the VM is killed, started again, and the next apply has to finish the disk."""
+    a shell test on $dev and $name) the VM is killed, started again, and the next apply has to finish the disk. A third word: so many operations a
+    second the disk makes meanwhile."""
     name = by_id(serial)
-    for words, test in moments:
+    for words, test, *iops in moments:
         free_disks(serial)
         dev = drives()[name]["path"]
         rc, out = use(name)
         at = vm("realpath -m %s" % next((m.split()[1] for m in mounts() if name in m), "/nonexistent"))[1]
         mapper = "kiwi-data" + at.replace("/", "-")
         vm("rm -f /etc/kiwi-server/disks/%s.*" % mapper)
-        slow(target, 40)
+        slow(target, *(iops or [40]))
         p = subprocess.Popen([KIWI, "apply", FLEET, HOST, "--ssh", ssh_target()], env=dict(os.environ, KIWI_SSH_JUMP=VMHOST, KIWI_SSH_REUSE="0"),
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         seen = vm("dev=%s name=%s; n=0; until %s; do n=$((n + 1)); [ $n -lt 9000 ] || exit 9; sleep 0.05; done 2>/dev/null" % (dev, mapper, test), 300)[0]
@@ -611,6 +626,10 @@ def format_cuts(serial, target, way, moments):
 # (the magic alone, read past nothing: a blkid in a loop took all the operations a slow disk has)
 FS_THERE = "[ \"$(head -c 4 $dev | tr -d '\\0')\" = XFSB ]"
 LUKS_THERE = "[ \"$(head -c 4 $dev | tr -d '\\0')\" = LUKS ]"
+# (cryptsetup fills the place of the key slots with noise before it writes the header: nothing any tool knows)
+NOISE_THERE = "[ \"$(dd if=$dev bs=4k skip=64 count=1 2>/dev/null | tr -d '\\0' | wc -c)\" != 0 ]"
+# (its UUID is noted, and hardly anything of the filesystem is on the disk)
+INNER_NOTED = "grep -q '^fs ' /etc/kiwi-server/disks/$name.making"
 INNER_THERE = "[ -e /dev/mapper/$name ] && [ \"$(head -c 4 /dev/mapper/$name | tr -d '\\0')\" = XFSB ]"
 
 
@@ -676,7 +695,13 @@ def again():
     rc, out = apply()
     check(rc != 0 and "is not empty and has no filesystem kiwi-server knows" in out and "gpt" in vm("wipefs -n %s" % dev)[1],
           "a partition table under a data disk's line: the apply stops and says so; nothing is formatted", out[-600:])
-    vm("wipefs -qa %s; udevadm settle" % dev)
+    # data without a signature under its line: nothing any tool knows, and no empty disk
+    rc, out = vm("%s; dd if=/dev/urandom of=%s bs=1M count=64 conv=fsync 2>/dev/null; wipefs -n %s; blkid -p %s" % (CLEAN % {"dev": dev}, dev, dev, dev))
+    before = held(dev)
+    rc, said = apply()
+    check(not out and rc != 0 and "is not empty and has no filesystem kiwi-server knows: nothing was done to it" in said and held(dev) == before,
+          "data without a signature under a data disk's line: the apply stops and says so; the disk is byte for byte as before", out + said[-600:])
+    vm(CLEAN % {"dev": dev})
     rc, out = apply()
     check(rc == 0, "with the disk empty the apply goes through again", out[-600:])
 
@@ -793,7 +818,8 @@ def key():
     said = vm("cat %s/proof; cat /run/kiwi-server/data-disks" % at)[1]
     check("kiwi-data" not in left and rc == 0 and said.startswith("kept") and " ok file" in said,
           "the system installed anew: the first apply brings the key again, opens the disk and keeps what is on it", (left, out[-500:], said))
-    format_cuts("KIWIDATA4", "vdg", "file", [("the LUKS header begun", LUKS_THERE), ("the filesystem in it begun", INNER_THERE)])
+    format_cuts("KIWIDATA4", "vdg", "file", [("before the LUKS header", NOISE_THERE), ("the LUKS header begun", LUKS_THERE),
+                                             ("before the filesystem in it", INNER_NOTED, 8), ("the filesystem in it begun", INNER_THERE)])
     free_disks("KIWIDATA4")
 
 
@@ -892,7 +918,7 @@ def tang():
     check("kiwi-data" not in left and rc == 0 and said.startswith("kept") and said.count(" ok tang\n") == len(places) and ".key" not in said,
           "the system installed anew: at the first apply the Tang server opens the disks, what is on them is kept, no key file is made",
           (left, out[-500:], said))
-    format_cuts("KIWISCSI1", "sda", "tang-file", [("the LUKS header begun", LUKS_THERE)])
+    format_cuts("KIWISCSI1", "sda", "tang-file", [("before the LUKS header", NOISE_THERE), ("the LUKS header begun", LUKS_THERE)])
     free_disks("KIWISCSI1")
     # its Tang server has new keys and the old ones are gone, and the disk was not there for the rotation
     tree = tang_new_keys()

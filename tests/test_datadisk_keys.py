@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_kiwiserver  # noqa: E402     (its classes by this name: one imported here would run here too)
 from test_kiwiserver import write  # noqa: E402
-from kiwiserver import config, facts, luks, machineagent, remote, roles as rolesmod, unlock, util  # noqa: E402
+from kiwiserver import cli, config, facts, luks, machineagent, remote, roles as rolesmod, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -371,8 +371,9 @@ class TestRotateLuks(test_kiwiserver.Base):
         self.assertEqual(luks.earlier_keys(h), [])
         # a data disk that is not there keeps the old one: said, and the old one stays on record for it
         answers["data"] = "data /mnt/data missing\n"
-        with mock.patch.object(remote, "run", run), self.assertRaisesRegex(KiwiError, "its data disk at /mnt/data still opens with the old LUKS password"):
+        with mock.patch.object(remote, "run", run), self.assertRaisesRegex(KiwiError, "its data disk at /mnt/data still opens with the old LUKS password") as e:
             luks.renew(h, "core@x")
+        self.assertTrue(util.named(e.exception, "data-disk-old-password"))      # (`rotate luks` does not say "stays as it was" then)
         self.assertEqual(luks.earlier_keys(h), [new])
         self.assertNotEqual(luks.current_key(h), new)                           # the system disk has its new one all the same
 
@@ -396,7 +397,37 @@ class TestRotateLuks(test_kiwiserver.Base):
             said = "data /mnt/data password replaced\ndata /mnt/data password added\ndata /mnt/data file\n"
             self.assertEqual(unlock.data_disks(h, "t"), {"/mnt/data": "file"})
             self.assertEqual(sent[-1].splitlines()[-1], "/mnt/data file %s" % util.b64(unlock.data_key(h, "/mnt/data")))
-            self.assertEqual(luks.earlier_keys(h), [])                          # every disk has the present one: forgotten
+            self.assertEqual(luks.earlier_keys(h), [])                          # every disk has the present one: tried no longer
+
+    def test_an_earlier_password_is_set_aside_and_still_opens_a_disk_that_was_not_looked_at(self):
+        """A disk taken out of the data disks while it was away has an earlier LUKS password. It was deleted once the
+        disks that were left had the present one, and nothing opened that disk any more."""
+        h = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {
+            "role": "bare", "target": "debian", "debian": {"encrypt": True, "passphrase": PW}, "mounts": ["/dev/disk/by-id/ata-A /mnt/data xfs"]}}}).hosts["x"]
+        for old in ("older", OLD):                                              # twice on one day: both are kept
+            luks.keep_earlier(h, old)
+            with mock.patch.object(remote, "run", return_value=b"data /mnt/data password\n"):
+                unlock.data_disks(h, "t", password_only=True)
+            self.assertEqual(luks.earlier_keys(h), [])
+        self.assertEqual(sorted(luks.aside_keys(h)), sorted(["older", OLD]))
+        self.assertEqual(luks.current_key(h), PW)
+        kept = []
+        with mock.patch.object(util, "say"), mock.patch.object(remote, "run", return_value=b"data /mnt/data opened 2\nnow /mnt/data ok tang\n") as run:
+            unlock.open_data(h, "t", keep=lambda: kept.append(1))
+        tried = run.call_args[0][2].decode().splitlines()
+        self.assertEqual((tried[0], tried[1], sorted(tried[2:4])), (PW, "2", sorted(["older", OLD])))
+        self.assertEqual((luks.earlier_keys(h), kept), ([tried[3]], [1]))       # and the next apply gives the disk the present one
+
+    def test_rotate_luks_says_which_disk_has_the_old_password(self):
+        """It said "the LUKS password stays as it was" of a machine whose system disk had the new one."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"x": {"role": "bare", "target": "debian", "debian": {"encrypt": True, "passphrase": PW}}}})
+        for error, said in ((util.NamedError("data-disk-old-password", "x: its data disk"), "the LUKS password is new, but not on a data disk: x"),
+                            (KiwiError("x: no answer"), "the LUKS password stays as it was: x")):
+            with mock.patch.object(luks, "renew", side_effect=error), mock.patch.object(remote, "reach", return_value="t"), \
+                    mock.patch.object(cli, "share"), mock.patch.object(cli, "ssh_configure"):
+                rc, _out, err = test_kiwiserver.TestManage.run_cli(self, "rotate", f.path, "luks", "x")
+            self.assertNotEqual(rc, 0)
+            self.assertEqual([ln.split("error: ")[-1] for ln in err.splitlines() if "LUKS password" in ln], [said])
 
     def test_the_system_disks_scripts_leave_the_data_disks_out(self):
         """A data disk in LUKS opens with the machine's LUKS password too. The scripts that look for "the disk this
@@ -487,6 +518,7 @@ class TestTheRole(OnTheMachine):
         # (-E and the trap: as in the role, where a command that fails inside <(…) says that the role stopped)
         script = ("set -Eeuo pipefail\ntrap 'echo \"the role stopped: $BASH_COMMAND\" >> %s' ERR\n" % os.path.join(self.t, "stopped") + "ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { echo \":: $*\"; }\n"
                   + lines.replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")).replace("/dev/mapper/", os.path.join(self.t, "mapper") + "/")
+                  .replace("== /dev/disk/by-id/*", "== %s*" % self.dev(""))
                   + "\nks_mounts\n")
         env = dict(self.env, **({"KS_BUNDLE_DIR": bundle} if bundle else {}))
         write(os.path.join(self.t, "role.sh"), script)
@@ -530,7 +562,7 @@ class TestTheRole(OnTheMachine):
         """A LUKS header without a key slot, or a filesystem that does not mount, passed for data: every apply after it
         ended there, and no surface offers to erase a disk that has its line (tests/drills/data-disk-vm.py)."""
         at = os.path.join(self.t, "mnt", "data")
-        for cut, way in (("luks", "tang"), ("fs", "tang"), ("fs", ""), ("luks", "file")):
+        for cut, way in (("luks", "tang"), ("fs", "tang"), ("fs", ""), ("luks", "file"), ("wipe", "tang"), ("wipe", "file"), ("mkfs", "tang"), ("mkfs", "")):
             with self.subTest(cut=cut, way=way):
                 shutil.rmtree(os.path.join(self.t, "mapper"))
                 os.mkdir(os.path.join(self.t, "mapper"))
@@ -545,10 +577,25 @@ class TestTheRole(OnTheMachine):
                 self.assertFalse(self.disk("a").get("mounted"))
                 r = self.run_role(*row)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                self.assertIn("made again", r.stdout)
+                if cut != "mkfs":
+                    self.assertIn("made again", r.stdout)
                 d = self.disk("a")
                 self.assertEqual((d["fs"], d["broken"], d["mounted"], len(d["slots"])), ("xfs", False, at, 1 if way else 0))
                 self.assertEqual([f for f in os.listdir(os.path.join(self.t, "keys")) if "making" in f], [])
+
+    def test_a_disk_full_of_data_without_a_signature_is_never_formatted(self):
+        """An encrypted volume without a header, a disk whose signatures were wiped: blkid and wipefs find nothing on it."""
+        at = os.path.join(self.t, "mnt", "data")
+        note = os.path.join(self.t, "keys", unlock.data_name(at) + ".making")
+        for said in ("", "luks 0000-1\non 1048576 %s-another\n" % self.dev("a"), "luks 0000-1\non 2097152 %s\n" % self.dev("a")):     # (a note of another disk)
+            for way in ("tang", ""):
+                with self.subTest(said=said, way=way):
+                    self.put(a={"content": "a volume without a header"})
+                    write(note, said)
+                    r = self.run_role([(self.dev("a"), at, "xfs", bool(way))], {at: way} if way else {})
+                    self.assertNotEqual(r.returncode, 0, r.stdout)
+                    self.assertIn("is not empty and has no filesystem kiwi-server knows: nothing was done to it", r.stdout)
+                    self.assertEqual([c for c in self.calls() if c.startswith("mkfs") or "luksFormat" in c], [])
 
     def test_only_what_was_being_made_here_is_made_again(self):
         """The note of a formatting that was cut off, and a disk that is not the half-made one: nothing is formatted."""
@@ -609,7 +656,7 @@ class TestTheRole(OnTheMachine):
         d = self.disk("a")
         self.assertEqual((list(d["slots"].values()), d["mounted"]), ([sha("key-from-the-seed")], at))
         self.assertIn("%s UUID=%s %s luks,nofail" % (unlock.data_name(at), d["uuid"], kf), self.etc("crypttab"))
-        self.assertIn(" %s auto nofail,x-systemd.device-timeout=30s 0 2" % at, self.etc("fstab"))
+        self.assertIn(" %s auto nofail,x-systemd.device-timeout=30s,x-systemd.before=kiwi-stack.service 0 2" % at, self.etc("fstab"))
         self.assertIn(" %s file\n" % at, util.read_text(os.path.join(self.t, "keys", "table")))
 
     def test_a_disk_that_was_taken_out_is_not_an_empty_one(self):
@@ -721,7 +768,7 @@ class TestInstalledAnew(OnTheMachine):
         self.put(tang=False, a={"slots": [OLD], "fs": "xfs", "clevis": {"1": {"cfg": "{}", "key": "k"}}})
         r = subprocess.run(["sh", "-c", self.here(unlock.OPEN_DATA_SCRIPT)], input="%s\n1\n%s\n%s %s\n%s %s\n" % (PW, OLD, at, self.dev("a"), self.p("no"), "/nowhere"),
                            env=self.env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.stdout.splitlines()[:4], ["data %s opened" % at, "now %s open new" % at, "data %s missing" % self.p("no"), "now %s missing new" % self.p("no")])
+        self.assertEqual(r.stdout.splitlines()[:4], ["data %s opened 1" % at, "now %s open new" % at, "data %s missing" % self.p("no"), "now %s missing new" % self.p("no")])
         r = self.run_role([(self.dev("a"), at, "xfs", True)], {at: "tang"})     # and the role goes on, its Tang servers still away
         self.assertEqual((r.returncode, self.disk("a")["mounted"]), (0, at), r.stdout + r.stderr)
 
@@ -748,9 +795,9 @@ class TestInstalledAnew(OnTheMachine):
         self.assertFalse([c for c in self.calls() if c.startswith("mkfs") or "luksFormat" in c])
         lsblk = json.dumps({"blockdevices": [{"name": "sdb", "path": "/dev/sdb", "type": "disk", "size": 10 ** 12}]})
         from kiwiserver import datadisk
-        d = facts.disks_of(lsblk, {}, {"/dev/sdb": -1}, {"/dev/sdb": "ata-B"})[0]
+        d = facts.disks_of(lsblk, {}, {"/dev/sdb": "unreadable"}, {"/dev/sdb": "ata-B"})[0]
         self.assertEqual((d["is"], datadisk.ways(d, [])[0], datadisk.what_is_on(d)), ("unreadable", [], "cannot be read"))
-        self.assertEqual(facts.disks_of(lsblk, {}, {"/dev/sdb": 0}, {"/dev/sdb": "ata-B"})[0]["is"], "empty")
+        self.assertEqual(facts.disks_of(lsblk, {}, {"/dev/sdb": "0 -"}, {"/dev/sdb": "ata-B"})[0]["is"], "empty")
 
 
 class TestTheInstallMedia(unittest.TestCase):
@@ -886,7 +933,7 @@ class TestAPersonOpensThem(OnTheMachine):
         before = [self.disk(x)["slots"] for x in "abc"]
         r = self.run_open(old=[OLD])
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["data %s opened" % a, "data %s opened" % b, "data %s refused" % c,
+        self.assertEqual(r.stdout.splitlines(), ["data %s opened 0" % a, "data %s opened 1" % b, "data %s refused" % c,
                                                  "now %s ok tang" % a, "now %s ok tang" % b, "now %s locked tang" % c])
         self.assertEqual([self.disk(x)["mounted"] for x in "abc"], [a, b, None])
         self.assertEqual([self.disk(x)["slots"] for x in "abc"], before)
@@ -898,10 +945,10 @@ class TestAPersonOpensThem(OnTheMachine):
 
     def test_what_a_person_is_told(self):
         host = mock.Mock(target="debian", cfg={"unlock": {"rings": []}, "debian": {"encrypt": True}, "mounts": ["/dev/disk/by-id/ata-A /mnt/data xfs"]})
-        host.name = "x"
+        host.name, host.fleet = "x", None
         with mock.patch.object(luks, "current_key", return_value=PW), mock.patch.object(luks, "earlier_keys", return_value=[OLD]), \
                 mock.patch.object(remote, "run") as run, mock.patch.object(util, "say") as say:
-            run.return_value = b"data /mnt/data opened\nnow /mnt/data ok tang\n"
+            run.return_value = b"data /mnt/data opened 0\nnow /mnt/data ok tang\n"
             self.assertEqual(unlock.open_data(host, "core@x"), 1)
             self.assertEqual(run.call_args[0][2].decode(), "%s\n1\n%s\n/mnt/data /dev/disk/by-id/ata-A\n" % (PW, OLD))
             self.assertNotIn(PW, run.call_args[0][1])

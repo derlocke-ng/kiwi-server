@@ -9396,7 +9396,7 @@ def cmd_rotate(args):
         if not hosts:
             return
         ssh_configure(fleet)
-        st, left = store.Store.for_fleet(fleet.path), []
+        st, left, behind = store.Store.for_fleet(fleet.path), [], []
         for h in hosts:
             try:
                 if unlock._way(h) in ("not encrypted", "in RAM"):
@@ -9404,11 +9404,14 @@ def cmd_rotate(args):
                 luks.renew(h, remote.reach(h), keep=lambda: st.exists() and st.sync(),
                            anew=h.name in [n for n in (args.anew or "").split(",") if n])
             except KiwiError as e:
-                left.append(h.name)
+                (behind if util.named(e, "data-disk-old-password") else left).append(h.name)
                 util.error(e)
         share(args.fleet, "push")
-        if left:
-            raise KiwiError("the LUKS password stays as it was: %s" % ", ".join(left))
+        # (`behind`: the system disk has the new one)
+        said = [what % ", ".join(names) for names, what in (
+            (left, "the LUKS password stays as it was: %s"), (behind, "the LUKS password is new, but not on a data disk: %s")) if names]
+        if said:
+            raise KiwiError("; ".join(said))
         return
     if args.action == "ca":         # docs/design/rotate-ca-vpn.md: a new CA beside the old one, or the end of it
         if sum(bool(x) for x in (args.finish, args.undo)) > 1:
@@ -10341,10 +10344,8 @@ def cmd_disks(args):
     # its filesystems, then its whole disks with what is on each (as its status report has them: facts.disks_of)
     out, _mark, whole = remote.run(tgt, "lsblk -P -o NAME,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINT -e 7,11; echo %s; %s 2>/dev/null; "
                                    "for p in /dev/disk/by-path/*; do [ -e \"$p\" ] && echo \"bypath ${p##*/} $(readlink -f \"$p\")\"; "
-                                   "done 2>/dev/null; %s; for d in $(lsblk -dnpo NAME 2>/dev/null); do "
-                                   "if dd if=\"$d\" of=/dev/null bs=1M count=8 iflag=direct 2>/dev/null && s=$(wipefs -n \"$d\" 2>/dev/null); then "
-                                   "echo \"signs $d $(printf '%%s' \"$s\" | grep -c .)\"; else echo \"signs $d unreadable\"; fi; done; true"
-                                   % (DRIVES_MARK, facts.DRIVES_LSBLK, facts.DRIVES_BYID % "echo byid")).decode().partition(DRIVES_MARK)
+                                   "done 2>/dev/null; %s; %sfor d in $(lsblk -dnpo NAME -e 1,2,7,11 2>/dev/null); do echo \"signs $d $(kiwi_look \"$d\")\"; done; true"
+                                   % (DRIVES_MARK, facts.DRIVES_LSBLK, facts.DRIVES_BYID % "echo byid", datadisk.LOOK_SH)).decode().partition(DRIVES_MARK)
     rows = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in out.splitlines() if line.strip()]
     plain = datadisk.why_plain(host.cfg, unlock.plain_system(host))      # why a new data disk here is not encrypted
     keyed = unlock.data_way(host)                                        # else: how its key is kept (file, tang)
@@ -10356,10 +10357,8 @@ def cmd_disks(args):
             bypath.setdefault(ln.split()[2], ln.split()[1])
         elif ln.startswith("byid ") and len(ln.split()) == 3:
             byid.append(tuple(ln.split()[1:]))
-        elif ln.startswith("signs ") and len(ln.split()) == 3 and ln.split()[2].isdigit():
-            signs[ln.split()[1]] = int(ln.split()[2])       # (what the role's own test of an empty disk looks at)
-        elif ln.startswith("signs ") and ln.endswith(" unreadable") and len(ln.split()) == 3:
-            signs[ln.split()[1]] = -1
+        elif ln.startswith("signs ") and len(ln.split()) > 2:
+            signs[ln.split()[1]] = " ".join(ln.split()[2:])     # (what the role's own test of an empty disk looks at)
     drives = facts.disks_of("".join(ln for ln in whole.splitlines() if not ln.startswith(("bypath ", "signs ", "byid "))),
                             bypath, signs, facts.by_id(byid))
     for d in drives:        # what Use for data… can do with each (datadisk.py), in the words every surface shows
@@ -11821,7 +11820,9 @@ def cmd_unlock(args):
         return
     hosts = fleet.select([args.host])
     if getattr(args, "data", False):    # it runs, and a data disk of it is locked: its Tang servers are away
-        unlock.open_data(hosts[0], remote.reach(hosts[0]))
+        st = store.Store.for_fleet(fleet.path)
+        unlock.open_data(hosts[0], remote.reach(hosts[0]), keep=lambda: st.exists() and st.sync())
+        share(args.fleet, "push")
         return
     if getattr(args, "window", False):  # auto-unlock off: the watchdog opens it for a while (docs/design/unlock.md)
         h = hosts[0]

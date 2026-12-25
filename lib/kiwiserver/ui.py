@@ -925,9 +925,10 @@ def machine_overview(m, first=""):
     return parts
 
 
-# what each disk is, as a machine reports it (facts.disks_of; docs/design/disks.md): (pill, its colour)
+# what each disk is, as a machine reports it (facts.disks_of; docs/design/disks.md): (pill, its colour). The report does
+# not read the disk: one without a filesystem may hold data all the same, and Use for data… looks (datadisk.LOOK_SH)
 TRAN = {"nvme": "NVMe", "sata": "SATA", "sas": "SAS", "ata": "ATA", "mmc": "eMMC"}
-DISK_IS = {"system": ("system", "dim"), "data": ("data disk", "ok"), "empty": ("empty", "acc"), "has-data": ("has data", "warn"), "unreadable": ("unreadable", "bad")}
+DISK_IS = {"system": ("system", "dim"), "data": ("data disk", "ok"), "empty": ("no filesystem", "acc"), "has-data": ("has data", "warn"), "unreadable": ("unreadable", "bad")}
 
 
 def size_word(n):

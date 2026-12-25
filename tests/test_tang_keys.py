@@ -65,7 +65,9 @@ class Sandbox:
         self.host = os.path.join(self.root, "kiwi-tang-keys")
         with open(self.host, "w") as f:
             f.write(tangkeys.HOST_SCRIPT.replace(tangkeys.SCRIPT.rstrip("\n"), here(tangkeys.SCRIPT).rstrip("\n"))
-                    .replace(tangkeys.CONF, self.conf).replace(tangkeys.PATH, self.host))
+                    .replace(tangkeys.CONF, self.conf).replace(tangkeys.PATH, self.host)
+                    .replace(tangkeys.PEER_FILE, os.path.join(self.root, "peer-lists"))
+                    .replace('"$p" %d' % tangkeys.PEER_PORT, '"$p" "$KT_PEER_PORT"'))
         os.chmod(self.host, 0o755)
         self.env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], KT_ROOT=self.root, KIWI_AGENT_DIR=self.agent)
 
@@ -252,6 +254,73 @@ class TestTheScriptOnTheMachine(unittest.TestCase):
         self.assertIn("kn-tang-home: silent: it waits", got.stdout)
         self.assertFalse(self.s.answers("quince"))
 
+    def test_it_keeps_the_other_tang_hosts_lists_to_serve_them(self):
+        lines = [tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 9, ["quince"]),
+                 tangkeys.line("k-lime", "lime", "kn-tang-home", 4, ["papaya"]), "opens 5 x"]
+        self.assertEqual(self.take("\n".join(lines) + "\n").returncode, 0)
+        self.assertTrue(self.s.answers("quince", "kn-tang-infra"))
+        with open(os.path.join(self.s.root, "peer-lists")) as f:
+            self.assertEqual(f.read(), lines[1] + "\n")                  # lime's, as the control node signed it; not its own
+
+    def serve(self, text):
+        """Another Tang host of the site: what it holds, as its kiwi-tang-lists.socket gives it."""
+        import socket
+        import threading
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        self.addCleanup(srv.close)
+
+        def run():
+            while True:
+                try:
+                    c, _a = srv.accept()
+                except OSError:
+                    return
+                with c:
+                    c.sendall(text.encode())
+        threading.Thread(target=run, daemon=True).start()
+        self.s.env["KT_PEER_PORT"] = str(srv.getsockname()[1])
+        with open(self.s.conf, "a") as f:
+            f.write('peers="127.0.0.1"\n')
+
+    def started(self, c="kn-tang-infra"):
+        shutil.rmtree(self.s.ram(c))
+        os.makedirs(self.s.ram(c))
+
+    def test_after_a_start_it_asks_the_other_tang_hosts_for_its_newest_list(self):
+        self.s.t("may", "3", "papaya")
+        self.started()
+        self.serve("\n".join([tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 4, ["quince"]),
+                              tangkeys.line("k-lime", "lime", "kn-tang-home", 8, ["papaya"])]) + "\n")
+        got = self.s.h("timer")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual((self.s.answers("quince"), self.s.answers("papaya")), (True, False))      # the newest, at once
+        self.assertIn("n:4", self.s.t("said").stdout)
+
+    def test_what_another_tang_host_gives_is_checked(self):
+        self.s.t("may", "6", "papaya")
+        self.started()
+        self.serve("\n".join([tangkeys.line("k-lime", "lychee", "kn-tang-infra", 9, ["quince"]),      # not its key
+                              tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 5, ["quince"])])    # older
+                   + "\n" + "x" * 100000)
+        got = self.s.h("timer")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("did not sign", got.stdout)
+        self.assertIn("silent: it waits", got.stdout)                       # nothing taken: it waits on, then its own
+        self.assertFalse(self.s.answers("quince") or self.s.answers("papaya"))
+        self.assertIn("n:6", self.s.t("said").stdout)
+
+    def test_no_other_tang_host_answers(self):
+        self.s.t("may", "3", "papaya")
+        self.started()
+        with open(self.s.conf, "a") as f:
+            f.write('peers="127.0.0.1"\n')
+        self.s.env["KT_PEER_PORT"] = "9"                                   # (nothing listens)
+        got = self.s.h("timer")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("kn-tang-infra: silent: it waits", got.stdout)
+
     def test_install_is_shell(self):
         self.assertEqual(subprocess.run(["sh", "-n"], input=tangkeys.INSTALL, text=True).returncode, 0)
         self.assertIn("kiwi-tang-keys.timer", tangkeys.INSTALL)
@@ -273,6 +342,29 @@ class TestWhoMay(unittest.TestCase):
         hs.update({n: host(n, u) for n, u in hosts.items()})
         return types.SimpleNamespace(hosts=hs, defaults=defaults or {}, resolve_path=lambda rel: os.path.join(d, rel),
                                      raw={"clients": {"yuzu": {"unlock": {"rings": ["home"], "at_boot": "on-demand"}}, "fig": {}}})
+
+    def test_the_other_tang_hosts_of_its_site(self):
+        def at(name, address, site="home", dhcp=False):
+            h = host(name, tang={"rings": {name: "7500"}})
+            h.cfg["network"] = {"dhcp": dhcp, "address": address, "site": site}
+            return h
+        lime, lychee, far, moving = at("lime", "192.168.1.64/24"), at("lychee", "192.168.1.65/24"), \
+            at("medlar", "192.168.1.66/24", site="mum"), at("sloe", "", dhcp=True)
+        other_lan = at("damson", "10.0.0.5/24")
+        servers = {h.name: (h, 7500) for h in (lime, lychee, far, moving, other_lan)}
+        self.assertEqual(tangkeys.peers(lime, servers), [("192.168.1.65", "lychee")])       # (a LAN of the same numbers elsewhere: no)
+        self.assertEqual(tangkeys.peers(lychee, servers), [("192.168.1.64", "lime")])
+        self.assertEqual(tangkeys.peers(moving, servers), [])
+        self.assertEqual(tangkeys.peers(lime, None), [])
+
+    def test_the_control_nodes_answer_carries_the_other_hosts_lists(self):
+        from kiwiserver import control as controlmod
+        c = controlmod.Control.__new__(controlmod.Control)
+        with mock.patch.object(c, "_tangs", lambda: {"lime": [], "lychee": []}, create=True), \
+                mock.patch.object(c, "_tang_peers", lambda: {"lime": ["lychee"], "lychee": ["lime"]}, create=True), \
+                mock.patch.object(c, "_tang_lines_of", lambda n: ["tang %s ..." % n], create=True):
+            self.assertEqual(c.tang_lines("lime"), ["tang lime ...", "tang lychee ..."])
+            self.assertEqual(c.tang_lines("quince"), [])                        # (it runs no Tang server)
 
     def test_at_boot_is_the_machines_then_the_networks(self):
         self.assertEqual(tangkeys.mode({}), "automatic")

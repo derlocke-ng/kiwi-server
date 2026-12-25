@@ -8720,8 +8720,17 @@ class Control:
 
     def tang_lines(self, name):
         """The lists of whom this machine's Tang servers may always answer for, numbered and signed with its key (tangkeys.line),
-        with every answer to its report: one that was off while a setting changed has the newest a minute after its start. [] for a
-        machine that runs none."""
+        with every answer to its report: one that was off while a setting changed has the newest a minute after its start. With
+        them those of the other Tang hosts of its site, signed with their keys: it keeps them and serves them to those hosts, read
+        only, for a start while this node is away (docs/design/unlock.md). [] for a machine that runs none."""
+        if name not in self._tangs():
+            return []
+        out = self._tang_lines_of(name)
+        for peer in self._tang_peers().get(name) or []:
+            out += self._tang_lines_of(peer)
+        return out
+
+    def _tang_lines_of(self, name):
         import types
         from . import facts, machineagent as agent, tangkeys
         mine = self._tangs().get(name)
@@ -8747,6 +8756,16 @@ class Control:
                 out.setdefault(s.name, []).append((ring, ringsmod.container(s, ring), tangkeys.allowed(fleet, ring, ring in ringsmod.stopped(s))))
             return out
         return self._read_once("tangs", read)
+
+    def _tang_peers(self):
+        """{machine with Tang servers: [the other ones of its site, in its LAN]} (tangkeys.peers)."""
+        def read():
+            from . import cli, config, roles as rolesmod, tangkeys, unlock
+            fleet, roles = config.Fleet.load(self.fleet_path), rolesmod.discover()
+            ms = cli.modset(fleet)
+            servers = unlock.ring_servers(fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None)
+            return {s.name: [n for _a, n in tangkeys.peers(s, servers)] for _r, s in tangkeys.servers_of(servers)}
+        return self._read_once("tang_peers", read)
 
     PLANNED_MINUTES = 15    # a planned restart: its Tang servers answer for it so long at least (a big server takes minutes to start)
 

@@ -87,7 +87,10 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
   quince*.
 - **Another Tang host** serves the signed lists it has, read-only: it takes nothing in but the request, only the site's
   Tang hosts reach it, and its answer has a size limit. The reader checks the signature and the number before it uses
-  anything, so the way there needs no trust.
+  anything, so the way there needs no trust. Built so: the control node's answer to a Tang host's report carries the lists of
+  the other Tang hosts of its site and LAN too, each signed with that host's key; the host keeps them on its disk and
+  `kiwi-tang-lists.socket` gives them out on port 7591 (systemd: only those hosts' addresses, 64 KB, nothing read). A Tang
+  host that starts and is silent asks them once a minute until it has its list or its 90 seconds are over.
 - **Emergency key**: where more than one Tang server is required, the disk has a second binding, to a second key of its own on
   each of them, any one enough. It answers only after a person's Unlock disk or *Unlock it too*: opens = (N of its Tang
   servers) or its emergency key on any of them. A planned restart does not open it: every required Tang server must give

@@ -27,6 +27,8 @@ ALONE = 90                              # seconds without a word of the control 
 FRESH = 24 * 60                         # minutes: ...if the control node confirmed that so lately
 PATH = "/usr/local/sbin/kiwi-tang-keys"
 CONF = "/etc/kiwi-server/tang-keys.conf"   # its runtime and its Tang servers' containers (INSTALL)
+PEER_PORT = 7591                        # a Tang host serves the lists it holds for the other Tang hosts of its site here (read only)
+PEER_FILE = "/var/lib/kiwi-tang-lists/lists"   # ...those lists, as the control node's last answer had them
 LISTS = "secrets/tang_lists.json"              # {"MACHINE/TANG SERVER": [number, [names]]}: the lists as the control node numbered them
 
 # in the Tang server's container (sh -s -- COMMAND ARG...). Never set -x: it handles private keys. The folder in memory is
@@ -138,6 +140,9 @@ HOST_SCRIPT = r'''#!/bin/sh
 #   kiwi-tang-keys RUNTIME CONTAINER MINUTES COMMAND ARG...   the control node, over SSH
 #   kiwi-tang-keys timer                                      every minute: after a start the memory is empty
 #   kiwi-tang-keys take FILE                                  the lists in the control node's answer (the machine agent)
+# The lists of the other Tang hosts of its site in that answer it keeps (PEER_FILE) and serves them read-only (kiwi-tang-lists.socket):
+# a Tang host that starts while the control node is away asks them for its own (`timer`). No trust is needed on that way: each
+# list is signed with the machine's own key, and a lower number than it has is refused.
 set -eu
 agent=${KIWI_AGENT_DIR:-/etc/kiwi-server/agent}
 keys() {    # RUNTIME CONTAINER COMMAND ARG...
@@ -166,13 +171,33 @@ take() {
         keys "$run" "$c" may "$n" $(printf '%s' "$names" | tr , ' ') >/dev/null || true
     done < "$1"
 }
+keep() {        # FILE: the other Tang hosts' lines of the control node's answer, to serve them
+    me=$(sed -n 's/^NAME=//p' "$agent/conf" 2>/dev/null | tr -d "\"'" | head -n 1)
+    f=PEER_FILE; mkdir -p "${f%/*}"; chmod 0755 "${f%/*}"
+    grep '^tang ' "$1" 2>/dev/null | awk -v me="$me" '$2 != me' | head -n 200 > "PEER_FILE.new" || true
+    chmod 0644 "PEER_FILE.new"; mv -f "PEER_FILE.new" "PEER_FILE"
+}
+ask_peers() {   # what the other Tang hosts of this site hold for this one
+    [ -n "${peers:-}" ] || return 0
+    f=$(mktemp); for p in $peers; do
+        timeout 5 bash -c 'exec 3<>"/dev/tcp/$0/$1" && head -c 65536 <&3' "$p" PEER_PORT >> "$f" 2>/dev/null || true
+    done
+    take "$f" 2>&1 | sed 's/^/from the other Tang hosts: /' || true; rm -f "$f"
+}
 case ${1:-} in
 timer)
-    . CONF_FILE
-    for c in $containers; do keys "$run" "$c" fill 2>&1 | sed "s/^/$c: /" || true; done
+    . CONF_FILE; asked=
+    for c in $containers; do
+        said=$(keys "$run" "$c" fill 2>&1) || true
+        case $said in
+            "silent: it waits for the newest list"*)
+                if [ -z "$asked" ]; then asked=1; ask_peers; said=$(keys "$run" "$c" fill 2>&1) || true; fi ;;
+        esac
+        [ -z "$said" ] || printf '%s\n' "$said" | sed "s/^/$c: /"
+    done
     exit 0 ;;
 take)
-    . CONF_FILE; take "$2"; exit 0 ;;
+    . CONF_FILE; take "$2"; keep "$2"; exit 0 ;;
 esac
 run=$1 name=$2 min=$3 cmd=$4; shift 4
 keys "$run" "$name" "$cmd" "$@"
@@ -186,17 +211,30 @@ for n in $(for x in "$@"; do echo "${x%.now}"; done | sort -u); do
         echo "$n: no timer to end its minutes here, so it is closed again" >&2; exit 1
     fi
 done
-'''.replace("KIWI_SCRIPT_HERE", SCRIPT.rstrip("\n")).replace("SELF_PATH", PATH).replace("CONF_FILE", CONF)
+'''.replace("KIWI_SCRIPT_HERE", SCRIPT.rstrip("\n")).replace("SELF_PATH", PATH).replace("CONF_FILE", CONF) \
+    .replace("PEER_FILE", PEER_FILE).replace("PEER_PORT", str(PEER_PORT))
 
-# stdin: HOST_SCRIPT. $1: the runtime, then its Tang servers' containers
+# stdin: HOST_SCRIPT. $1: the other Tang hosts of its site (their addresses), $2: the runtime, then its Tang servers' containers
 INSTALL = "set -eu\n" + unitsh.PRELUDE + r'''
 install -d /usr/local/sbin /etc/kiwi-server; kiwi_put SELF_PATH 0755; wrote=$kiwi_wrote
-run=$1; shift
-printf 'run=%s\ncontainers="%s"\n' "$run" "$*" | kiwi_put CONF_FILE 0644
+peers=$1 run=$2; shift 2
+printf 'run=%s\ncontainers="%s"\npeers="%s"\n' "$run" "$*" "$peers" | kiwi_put CONF_FILE 0644
+# the lists it holds for the other Tang hosts of its site, for them alone and read only
+if [ -n "$peers" ]; then
+    allow=$(for p in $peers; do printf 'IPAddressAllow=%s\n' "$p"; done)
+    printf '[Unit]\nDescription=kiwi-server: the lists of the Tang servers of this site, for its other Tang hosts (read only)\n\n[Socket]\nListenStream=PEER_PORT\nAccept=yes\nMaxConnections=8\nIPAddressDeny=any\n%s\n\n[Install]\nWantedBy=sockets.target\n' "$allow" \
+        | kiwi_unit kiwi-tang-lists.socket; lists=$kiwi_wrote
+    printf '[Unit]\nDescription=kiwi-server: the lists of the Tang servers of this site, for its other Tang hosts (read only)\n\n[Service]\nExecStart=/usr/bin/head -c 65536 PEER_FILE\nStandardInput=socket\nStandardOutput=socket\nStandardError=null\nDynamicUser=yes\nRuntimeMaxSec=10\n' \
+        | kiwi_unit kiwi-tang-lists@.service
+    kiwi_reload; kiwi_enable --now kiwi-tang-lists.socket; [ -z "$lists" ] || systemctl restart kiwi-tang-lists.socket
+elif [ -e /etc/systemd/system/kiwi-tang-lists.socket ]; then
+    systemctl disable --now -q kiwi-tang-lists.socket 2>/dev/null || true
+    rm -f /etc/systemd/system/kiwi-tang-lists.socket /etc/systemd/system/kiwi-tang-lists@.service; kiwi_changed=1
+fi
 printf '[Unit]\nDescription=kiwi-server: whom the Tang servers here answer for, after a start\n\n[Service]\nType=oneshot\nExecStart=SELF_PATH timer\n' | kiwi_unit kiwi-tang-keys.service
 printf '[Unit]\nDescription=kiwi-server: whom the Tang servers here answer for, looked at every minute\n\n[Timer]\nOnBootSec=20s\nOnUnitActiveSec=60s\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n' | kiwi_unit kiwi-tang-keys.timer
 wrote=$wrote$kiwi_wrote; kiwi_reload; kiwi_enable --now kiwi-tang-keys.timer; kiwi_timer kiwi-tang-keys.timer "$wrote"
-'''.replace("SELF_PATH", PATH).replace("CONF_FILE", CONF)
+'''.replace("SELF_PATH", PATH).replace("CONF_FILE", CONF).replace("PEER_FILE", PEER_FILE).replace("PEER_PORT", str(PEER_PORT))
 
 _LOCK, _HEARD, _TTL = threading.Lock(), {}, 120
 _NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.now)?\Z")
@@ -206,12 +244,31 @@ def _runtime(server):
     return server.role_settings.get("runtime") or "podman"
 
 
-def install(server, tgt, run=remote.run):
-    """The script and its timer on a machine that runs Tang servers (with its apply)."""
+def install(server, tgt, run=remote.run, servers=None):
+    """The script and its timer on a machine that runs Tang servers (with its apply); with the other Tang hosts of its site
+    (`servers`: unlock.ring_servers()), the way they ask it for their lists."""
     from . import rings
     names = [rings.container(server, r) for r in ((server.module_settings.get("tang") or {}).get("rings") or {})]
     if names:
-        run(tgt, "set -- %s\n%s" % (" ".join(shlex.quote(a) for a in [_runtime(server)] + names), INSTALL), HOST_SCRIPT.encode())
+        args = [" ".join(a for a, _n in peers(server, servers)), _runtime(server)] + names
+        run(tgt, "set -- %s\n%s" % (" ".join(shlex.quote(a) for a in args), INSTALL), HOST_SCRIPT.encode())
+
+
+def peers(server, servers):
+    """[(LAN address, machine)] of the other machines with Tang servers at its site, in its LAN: they hold its lists, it holds
+    theirs (docs/design/unlock.md)."""
+    from . import unlock
+    mine = unlock._lan(server) if hasattr(server, "cfg") else None
+    if not mine:
+        return []
+    out = {}
+    for s, _p in (servers or {}).values():
+        if not hasattr(s, "cfg") or s.name == server.name:
+            continue
+        theirs = unlock._lan(s)
+        if theirs and theirs.ip in mine.network and unlock._site(s) == unlock._site(server):
+            out[str(theirs.ip)] = s.name
+    return sorted(out.items())
 
 
 def ask(server, ring, command, names, minutes=0, number=None):

@@ -23,7 +23,7 @@ def stopped(server):
 def after_apply(server, tgt, fleet=None, servers=None):
     """Its Tang servers' keys for each machine (tangkeys.py): the script and its timer there, then the lists as they hold now."""
     from . import tangkeys
-    tangkeys.install(server, tgt)
+    tangkeys.install(server, tgt, servers=servers)
     if fleet is not None and servers:
         mine = [r for r, (s, _p) in servers.items() if s is server]
         for (ring, _name), why in sorted(tangkeys.settle(fleet, servers, only=mine).items()):

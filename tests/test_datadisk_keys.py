@@ -182,6 +182,15 @@ class OnTheMachine(unittest.TestCase):
     def table(self, *rows):
         write(os.path.join(self.t, "keys", "table"), "".join("%s %s %s %s\n" % (unlock.data_name(at), uuid, at, way) for at, uuid, way in rows))
 
+    def role_script(self, rows, ways):
+        """The role's part for these data disks (none: what it does without any), on this machine's stand-ins."""
+        lines = "\n".join(rolesmod.mount_lines(rows, ways))
+        # (-E and the trap: as in the role, where a command that fails inside <(…) says that the role stopped)
+        return ("set -Eeuo pipefail\ntrap 'echo \"the role stopped: $BASH_COMMAND\" >> %s' ERR\n" % os.path.join(self.t, "stopped") + "ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { echo \":: $*\"; }\n"
+                  + lines.replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")).replace("/dev/mapper/", os.path.join(self.t, "mapper") + "/")
+                  .replace("== /dev/disk/by-id/*", "== %s*" % self.dev(""))
+                  + "\nks_mounts\n")
+
     def here(self, script):
         """A script of the product with this folder in place of the machine's own places. A stand-in disk is a file,
         so the test for a block device asks for a file."""
@@ -527,15 +536,6 @@ class TestTheAgent(OnTheMachine):
 class TestTheRole(OnTheMachine):
     """roles.mount_lines, run for real (bash)."""
 
-    def role_script(self, rows, ways):
-        """The role's part for these data disks (none: what it does without any), on this machine's stand-ins."""
-        lines = "\n".join(rolesmod.mount_lines(rows, ways))
-        # (-E and the trap: as in the role, where a command that fails inside <(…) says that the role stopped)
-        return ("set -Eeuo pipefail\ntrap 'echo \"the role stopped: $BASH_COMMAND\" >> %s' ERR\n" % os.path.join(self.t, "stopped") + "ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { echo \":: $*\"; }\n"
-                  + lines.replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")).replace("/dev/mapper/", os.path.join(self.t, "mapper") + "/")
-                  .replace("== /dev/disk/by-id/*", "== %s*" % self.dev(""))
-                  + "\nks_mounts\n")
-
     def run_role(self, rows, ways, bundle=None):
         script = self.role_script(rows, ways)
         env = dict(self.env, **({"KS_BUNDLE_DIR": bundle} if bundle else {}))
@@ -761,7 +761,7 @@ class TestTheWayBack(OnTheMachine):
     """Pieces that did not apply: the agent runs the ones before again. Those can be from before a data disk was in the network's
     settings (an apply over SSH brought it, and the agent's own pieces are older), and their role took the disk's lines out of
     crypttab and fstab as a disk that is no data disk any more (seen in a lab, 25 Dec 2026: a disk that did not open at a start)."""
-    run_role, role_script, etc = TestTheRole.run_role, TestTheRole.role_script, TestTheRole.etc
+    run_role, etc = TestTheRole.run_role, TestTheRole.etc
 
     def engine(self, before, new):
         """The agent's engine is told to run the pieces whose role is `new`, and runs the ones with the role `before`."""
@@ -822,7 +822,7 @@ class TestTheWayBack(OnTheMachine):
 class TestInstalledAnew(OnTheMachine):
     """The review of #1003: a new installation has a new system disk, no table, no key file and no Clevis, and its data
     disk opens with the LUKS password of the installation before."""
-    run_role, role_script = TestTheRole.run_role, TestTheRole.role_script
+    run_role = TestTheRole.run_role
 
     def drop(self, tool, script=None):
         path = os.path.join(self.t, "bin", tool)

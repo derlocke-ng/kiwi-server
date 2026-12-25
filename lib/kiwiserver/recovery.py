@@ -37,18 +37,22 @@ ORDER = {False: 0, None: 1, True: 2}    # gaps first
 
 
 # ---- where the network's copy went ------------------------------------------------------
-def record_copy(fleet, hosts=(), local=None, fetched=False, now=None):
+def record_copy(fleet, hosts=(), local=None, fetched=False, now=None, data=None):
     """Note where the network's copy was just stored: on these machines, in a folder
-    (`backup --local`), or handed to a browser ("Fetch a copy"). Names and times only.
-    A note that cannot be written costs the copy nothing."""
+    (`backup --local`), or handed to a browser ("Fetch a copy"). Names and times only, and for each place which recovery key
+    opens that copy: read from the copy itself (`data`), else from the store now. A note that cannot be written costs the copy nothing."""
     from . import cli
     now = int(now if now is not None else time.time())
-    key = recovery_public(fleet)
+    try:
+        key = _recovery_in(data) if data is not None else recovery_public(fleet)
+    except (KiwiError, OSError):
+        key = None
 
     def note(state):
         rec = state.setdefault("copy", {})
-        if key:
-            rec["recovery"] = key       # (the newest one opens with this recovery key; copy_check)
+        places = ["host " + n for n in hosts] + (["local"] if local else []) + (["fetched"] if fetched else [])
+        for place in places:            # (unknown: no word for it, rather than the word of another copy)
+            rec.setdefault("keys", {})[place] = key or "?"
         for name in hosts:
             rec.setdefault("hosts", {})[name] = now
         if local:
@@ -61,14 +65,25 @@ def record_copy(fleet, hosts=(), local=None, fetched=False, now=None):
         util.warn("where the network backup went is not noted (%s): kiwi-server recovery will not know it" % e)
 
 
-def recovery_public(fleet):
-    """Which recovery key opens the store now (a sum of its public half), or None."""
-    st = storemod.Store.for_fleet(fleet.path)
+def _sum(public):
+    return hashlib.sha256(public.encode()).hexdigest()[:16]
+
+
+def _recovery_in(data):
+    """Which recovery key opens a network backup (a sum of its public half), by its own list of keys; None for the passphrase kind."""
     try:
-        key = dict(st.ways()).get("recovery") if st.exists() else None
-    except OSError:
+        files = backupmod.read_copy(data)[1]
+    except KiwiError:
         return None
-    return hashlib.sha256(key.encode()).hexdigest()[:16] if key else None
+    key = dict(storemod.list_ways(files[storemod.RECIPIENTS].decode(errors="replace"))).get("recovery")
+    return _sum(key) if key else None
+
+
+def recovery_public(fleet):
+    """Which recovery key opens the store now (a sum of its public half), or None. OSError: it cannot be told."""
+    st = storemod.Store.for_fleet(fleet.path)
+    key = dict(st.ways()).get("recovery") if st.exists() else None
+    return _sum(key) if key else None
 
 
 def age(seconds):
@@ -220,9 +235,18 @@ def copy_check(fleet, state, applied, fleet_arg, now):
         where += ". Every network backup is on your own machines: keep one somewhere else too"
     if now - newest > COPY_LATE:
         return _check("copy", False, ago, "The newest network backup is %s old (%s)." % (age(now - newest), where), fix, do)
-    if rec.get("recovery") and recovery_public(fleet) not in (None, rec["recovery"]):        # (a review, 25 Dec 2026)
+    # which recovery key opens the newest one, place by place (a review, 25 Dec 2026)
+    keys = rec.get("keys") or {}
+    newest_at = ["host " + n for n, t in (rec.get("hosts") or {}).items() if t == newest and n in fleet.hosts]
+    newest_at += [p for p, t in (("local", (rec.get("local") or {}).get("time")), ("fetched", rec.get("fetched"))) if t == newest]
+    try:
+        now_key = recovery_public(fleet)
+    except OSError:
+        now_key = "?"
+    said = [keys[p] for p in newest_at if p in keys]
+    if now_key and said and any(k != now_key for k in said):
         return _check("copy", False, ("Network backup", "For the old recovery key"), "The newest network backup opens with the old "
-                      "recovery key only. Back up now, and keep the old one until then.", fix, do)
+                      "recovery key only, or that cannot be told. Back up now, and keep the old one until then.", fix, do)
     gone = backupmod.missing(fleet)
     if gone:
         return _check("copy", False, ("Network backup", "Incomplete: %s missing" % factsmod.listed(gone, 30)),

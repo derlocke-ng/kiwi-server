@@ -9553,7 +9553,7 @@ def auto_backup(fleet):
         try:
             backupmod.store_remote(data, backupmod.ssh_target(h), name, int(cfg.get("keep") or 10))
             util.say("network backup on %s (%s)" % (h.name, name))
-            recoverymod.record_copy(fleet, [h.name])
+            recoverymod.record_copy(fleet, [h.name], data=data)
             copy_login(fleet, h, backupmod.ssh_target(h))
         except KiwiError as e:
             util.warn("network backup to %s failed: %s" % (h.name, e))
@@ -9606,13 +9606,13 @@ def cmd_backup(args):
     name = backupmod.archive_name(fleet)
     if args.local:
         util.say("%s (%d files, %d KB)" % (backupmod.store_local(data, args.local, name), n, len(data) >> 10))
-        recoverymod.record_copy(fleet, local=args.local)
+        recoverymod.record_copy(fleet, local=args.local, data=data)
     failed = []
     for h in hosts:                         # a machine that is off does not keep the others from their copy
         try:
             kept = backupmod.store_remote(data, backupmod.ssh_target(h, args.ssh), name, int(cfg.get("keep") or 10))
             util.say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
-            recoverymod.record_copy(fleet, [h.name])
+            recoverymod.record_copy(fleet, [h.name], data=data)
             copy_login(fleet, h, backupmod.ssh_target(h, args.ssh))
         except KiwiError as e:
             if len(hosts) == 1:

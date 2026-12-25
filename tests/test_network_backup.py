@@ -56,6 +56,11 @@ class TestNetworkBackup(StoreBase):
             return read(path, *a, **kw)
         with mock.patch.object(util, "read_text", unreadable), self.assertRaises(OSError):
             backup.create_copy(fleet)
+        path = fleet.resolve_path("secrets/" + backup.storemod.COPY_KEY)
+        for empty in ("", "  \n"):                 # there and empty: no unsigned one in its place
+            with mock.patch.object(util, "read_text", lambda p, *a, **kw: empty if p == path else read(p, *a, **kw)), \
+                    self.assertRaisesRegex(KiwiError, "signing key"):
+                backup.create_copy(fleet)
 
     def test_a_network_backup_for_the_recovery_key_of_before_is_said(self):
         fleet = self.fleet_with()
@@ -69,6 +74,50 @@ class TestNetworkBackup(StoreBase):
         c = recovery.copy_check(fleet, state, [], "f", time.time())
         self.assertIs(c["ok"], False)
         self.assertIn("old recovery key", c["text"])
+
+    def rotated(self, fleet):
+        st = backup.storemod.Store.for_fleet(fleet.path)
+        secret, public = backup.storemod.keygen(st.pq())
+        st.take_recovery(public, backup.storemod.copy_key_from(secret))
+
+    def check(self, fleet):
+        from kiwiserver import cli
+        return recovery.copy_check(fleet, cli.fleet_state(fleet), [], "f", time.time())
+
+    def test_the_recovery_key_noted_is_the_one_of_the_backup_itself(self):
+        """Made before the recovery key changed, stored after: it opens with the old one, and that is said."""
+        fleet = self.fleet_with()
+        data = backup.create_copy(fleet)
+        self.rotated(fleet)
+        recovery.record_copy(fleet, local=os.path.join(self.tmp, "stick"), data=data)
+        c = self.check(fleet)
+        self.assertIs(c["ok"], False)
+        self.assertIn("old recovery key", c["text"])
+        recovery.record_copy(fleet, local=os.path.join(self.tmp, "stick"), data=backup.create_copy(fleet))
+        self.assertIs(self.check(fleet)["ok"], True)
+
+    def test_each_place_keeps_the_recovery_key_of_its_own_backup(self):
+        """The newest one, in a folder, is for the old key; one fetched a moment before is for the new: the newest counts."""
+        fleet, now = self.fleet_with(), time.time()
+        data = backup.create_copy(fleet)
+        self.rotated(fleet)
+        recovery.record_copy(fleet, fetched=True, now=now - 10)
+        recovery.record_copy(fleet, local=os.path.join(self.tmp, "stick"), data=data, now=now)
+        c = self.check(fleet)
+        self.assertIs(c["ok"], False)
+        self.assertIn("old recovery key", c["text"])
+
+    def test_a_recovery_key_that_cannot_be_told_is_no_pass(self):
+        fleet = self.fleet_with()
+        with mock.patch.object(backup.storemod.Store, "ways", side_effect=OSError(5, "Input/output error")):
+            recovery.record_copy(fleet, fetched=True)
+        c = self.check(fleet)
+        self.assertIs(c["ok"], False)
+        self.assertIn("cannot be told", c["text"])
+        recovery.record_copy(fleet, local=os.path.join(self.tmp, "stick"), data=backup.create_copy(fleet), now=time.time() + 5)
+        self.assertIs(self.check(fleet)["ok"], True)
+        with mock.patch.object(backup.storemod.Store, "ways", side_effect=OSError(5, "Input/output error")):
+            self.assertIs(self.check(fleet)["ok"], False)
 
     def test_one_too_large_for_the_page_is_said(self):
         self.assertEqual(backup.COPY_MOST, web.COPY_MAX)

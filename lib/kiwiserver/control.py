@@ -1996,13 +1996,20 @@ class Control:
                 raise KiwiError("the network data was just pushed: try again")
             util.write_text(self._keys_note, "", 0o600)
             self.store.take_recovery(public, copy_key)
-            self.audit(user, "a new recovery key", address=address)
-            self.cred_reset().proved(user)
+            failed = None                   # (from here on the new one is in place: whatever fails, both are kept)
+            try:
+                self.audit(user, "a new recovery key", address=address)
+                self.cred_reset().proved(user)
+            except (KiwiError, OSError) as e:
+                failed = e
             try:
                 self._for_the_keys_now()    # (without them the new recovery key opened the store and not the network's settings)
             except (KiwiError, OSError) as e:       # (a full disk; the note stays)
                 raise util.NamedError("recovery-not-sent", "keep both recovery keys: the new one is in place, but the network's settings are not encrypted for it "
                                                            "yet (%s). The next change of a setting does it" % e)
+            if failed is not None:
+                raise util.NamedError("recovery-not-sent", "keep both recovery keys until the next sync: the new one is in place, but not all of it was "
+                                                           "noted here (%s)" % failed)
 
     MOVES_KEPT = "moves.json"   # in control/: the ids given up for good (no secret), across restarts
 

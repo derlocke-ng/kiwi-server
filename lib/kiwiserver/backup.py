@@ -385,7 +385,9 @@ def create_copy(fleet, when=None):
         try:
             key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
         except FileNotFoundError:
-            key = ""            # a store made before 2.170.0: unsigned until `secrets copy-key`
+            key = None          # a store made before 2.170.0: unsigned until `secrets copy-key`
+        if key == "":           # (there and empty: a write cut off, not a store without one; a review, 25 Dec 2026)
+            raise KiwiError("the network backup's signing key (secrets/%s) is empty: nothing was made" % storemod.COPY_KEY)
     data = pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet) + left)
     read_copy(data)             # read back before it counts: it holds the fleet file and the store (a review, 25 Dec 2026)
     return data
@@ -688,13 +690,15 @@ def store_remote(data, target, name, keep=10, runner=subprocess.run):
     Returns what the node keeps afterwards. It takes its name only when all of it came, as long and with the sum it had here, and is
     on the disk before an older one goes (a review, 25 Dec 2026)."""
     d, n = REMOTE_DIR, shlex.quote(name)
-    script = ("set -e; d=%s; install -d -m 0700 \"$d\"; find \"$d\" -maxdepth 1 -name '.incoming.*' -mtime +0 -exec rm -f {} + 2>/dev/null || true; t=$(mktemp \"$d\"/.incoming.XXXXXX); cat > \"$t\"; "
+    # (the one just stored is never pruned, whatever time the others have; one name a line)
+    script = ("set -e; d=%s; install -d -m 0700 \"$d\"; find \"$d\" -maxdepth 1 -name '.incoming.??????' -mtime +0 -exec rm -f {} + 2>/dev/null || true; "
+              "t=$(mktemp \"$d\"/.incoming.XXXXXX); cat > \"$t\"; "
               "if [ \"$(wc -c < \"$t\")\" -ne %d ] || [ \"$(sha256sum < \"$t\" | cut -c1-64)\" != %s ]; then "
               "rm -f \"$t\"; echo 'the network backup came cut short or changed: nothing was replaced' >&2; exit 1; fi; "
-              "chmod 0600 \"$t\"; sync \"$t\" 2>/dev/null || sync; mv -f \"$t\" \"$d\"/%s; sync -f \"$d\" 2>/dev/null || sync; "
-              "%s | tail -n +%d | xargs -r rm -f; "
-              "ls -1t \"$d\"" % (d, len(data), hashlib.sha256(data).hexdigest(), n, _LIST % ('"$d"', '"$d"'), int(keep) + 1))
-    return _ssh(target, script, data, runner).decode(errors="replace").split()
+              "chmod 0600 \"$t\"; sync \"$t\"; mv -f \"$t\" \"$d\"/%s; sync -f \"$d\"; "
+              "{ %s || true; } | grep -vxF -- \"$d\"/%s | tail -n +%d | while IFS= read -r f; do rm -f -- \"$f\"; done; "
+              "ls -1t \"$d\"" % (d, len(data), hashlib.sha256(data).hexdigest(), n, _LIST % ('"$d"', '"$d"'), n, max(int(keep), 1)))
+    return _ssh(target, script, data, runner).decode(errors="replace").splitlines()
 
 
 def list_remote(target, runner=subprocess.run):

@@ -204,7 +204,8 @@ def push(fleet, host, tgt, force=False, identity=None, keep=None):
               # forced to the disk before a file takes its name, and the folder after: a power cut
               # a moment after a push left every file here empty
               "find \"$d/.incoming\" -type f -exec sync {} + 2>/dev/null || sync; %(now)scd \"$d\"; "
-              "[ -s .incoming/fleet.yaml.age ] && [ -s .incoming/secrets.age ] || { rm -rf .incoming; echo 'the push came incomplete' >&2; exit 1; }; "
+              "for f in fleet.yaml.age secrets.age secrets.recipients control/salt; do [ -s \".incoming/$f\" ] || { rm -rf .incoming; "
+              "echo 'the push came incomplete' >&2; exit 1; }; done; "
               "for f in %(files)s; do if [ -f \".incoming/$f\" ]; then mv -f \".incoming/$f\" \"$f\"; else rm -f \"$f\"; fi; done; "
               # nothing of an older layout stays in the clear: a plain fleet file, job logs on disk
               "for f in %(plain)s; do if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then rm -f \"$f\"; fi; done; "
@@ -1062,9 +1063,10 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP):
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
-    if "secrets.age" in got:
-        from . import merge
-        merge.store_tree(got["secrets.age"], key)
+    if not ("secrets.age" in got and "fleet.yaml.age" in got):
+        raise KiwiError("the network data that came is not whole (the fleet file or the secret store is missing): nothing was replaced")
+    from . import merge
+    merge.store_tree(got["secrets.age"], key)
     was_open, had = st.is_open(), st.exists()
     before = _tree(fleet_dir, fleet_name, key) if had and way == FOLDER_STAMP and remote_of(fleet_dir) else None
     _unfinished(fleet_dir, way)
@@ -1633,28 +1635,25 @@ def _moved(fleet_dir, fleet_name, sid, key, dropped, recovery=None):
     if here and os.path.isfile(_local(fleet_dir, fleet_name, "fleet.yaml")) and here_digest(fleet_dir, fleet_name) != here:
         util.warn("the network data here changed while the control node's answer was awaited: those changes give way to the "
                   "control node's network data, which has the new keys")
+    # the key of before and the note stay until the store here is the node's and opens with the new key: until then it opens with
+    # the key of before alone, and the next sync settles it again (a review, 25 Dec 2026)
     if key:
-        # the key of before and the note stay until this copy is the node's: the store here opens with that key alone until then,
-        # and the next sync settles it again (a review, 25 Dec 2026)
         try:
             with one_sync(fleet_dir):
                 trade_state(fleet_dir, _pull_api(fleet_dir, fleet_name, force=True, key=key)[1])
+                storemod.decrypt_file(key, st.file)
+                if (move_pending(fleet_dir) or {}).get("id") == (p or {}).get("id"):     # (not another move's note)
+                    storemod.keyring_clear(sid + storemod.BEFORE)
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(pending)
+                if storemod.is_wrapped(held) and st.is_open():
+                    storemod.remember_key(sid, key)         # the open store's copy of this computer's key: the new one
         except KiwiError as e:
             util.warn("the control node's secret store has hybrid keys now; this controller's network data follows with the next sync, "
                       "and it keeps its controller key of before until then (%s)" % e)
-            return {"dropped": [n for n in dropped or [] if isinstance(n, str)]}
-        storemod.keyring_clear(sid + storemod.BEFORE)
-        if os.path.exists(pending):
-            os.remove(pending)
-        if storemod.is_wrapped(held) and st.is_open():
-            storemod.remember_key(sid, key)         # the open store's copy of this computer's key: the new one
-    else:                                           # its password is needed for the new key: asked at the next sync
-        storemod.keyring_clear(sid + storemod.BEFORE)
-        if os.path.exists(pending):
-            os.remove(pending)
-        cached = storemod._cached_key(sid)
-        if os.path.exists(cached):
-            os.remove(cached)
+    else:                                           # its password is needed for the new key: the next sync with it settles it
+        util.warn("the control node's secret store has hybrid keys now; this controller's network data follows with the next sync that has "
+                  "the password of its new key, and it keeps its controller key of before until then")
     if recovery:
         try:
             storemod.decrypt_file(recovery, st.file)
@@ -2030,8 +2029,11 @@ def recovery_api(fleet_dir, fleet_name, password, recovery, key=None):
                               "new one (%d)" % status)                                                                         # of it)
     if status != 200:
         raise KiwiError("%s: the old recovery key is still the one" % _said(status, out))
+    if not (isinstance(out, dict) and out.get("changed") is True):      # (a 200 that is not the node's yes: a portal, a proxy)
+        raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node did not say that it took the new one")
     try:
         pull_api(fleet_dir, fleet_name, key=key)
+        storemod.decrypt_file(recovery, storemod.Store(fleet_dir).file)
     except (KiwiError, OSError) as e:
         raise util.NamedError("recovery-not-sent", "keep both recovery keys: the control node opens with the new one, and the secret store of this "
                               "controller still opens with the old one, until a sync with it has gone through (%s)" % e)

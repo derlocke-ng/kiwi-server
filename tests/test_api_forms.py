@@ -251,7 +251,7 @@ class TestApiForms(WebBase):
         self.assertEqual(may.job_needs("address-allow", "198.51.33.20"), "controllers")       # admins alone
         self.assertEqual(may.takes("GET", "/hosts/{name}/new-address"), "controllers")         # and its button is offered to them alone
         # its page: each address with its button, and a field for one that is not listed, both the same job
-        ask = dict(x, first=1, last=2, near="", site=[], wait=None, here=False, beside=[], others=[], more=1, copied=False, changes=False)
+        ask = dict(x, first=1, last=2, near="", site=[], wait=None, here=False, beside=[], let=[], others=[], more=1, copied=False, changes=False)
         with mock.patch.object(self.c, "new_addresses", lambda name: {"asks": [ask], "allowed": [], "silent": []}):
             with urllib.request.urlopen(urllib.request.Request(self.url + "/hosts/papaya/new-address", headers={"Cookie": self.cookie})) as r:
                 html = r.read().decode()

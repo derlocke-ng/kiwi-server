@@ -6937,8 +6937,11 @@ class Control:
         --addresses`): {asks, allowed, silent}, or {error}."""
         if self.locked():
             return {"error": "the secret store is closed: log in"}
-        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--addresses", "--porcelain"], capture_output=True,
-                           text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
+        try:
+            r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--addresses", "--porcelain"], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=90)
+        except subprocess.TimeoutExpired:
+            return {"error": "The masters took too long to answer."}
         if r.returncode != 0:
             return {"error": str(util.failed(r.stderr or r.stdout, "no master answered"))}
         try:
@@ -6951,9 +6954,12 @@ class Control:
         for a controller that sends it itself; `master`: the one its VPN goes through."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--tunnel", "--porcelain"]
-                           + (["--through", master] if master else []), capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                           cwd=self.fleet_dir, env=self._env(), timeout=90)
+        try:
+            r = subprocess.run(list(self.kiwi) + ["unlock", self.fleet_path, name, "--tunnel", "--porcelain"]
+                               + (["--through", master] if master else []), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               cwd=self.fleet_dir, env=self._env(), timeout=90)
+        except subprocess.TimeoutExpired:
+            raise KiwiError("the masters took too long to answer")
         if r.returncode != 0:
             raise KiwiError(str(util.failed(r.stderr or r.stdout, "no master answered")))
         got = json.loads(r.stdout or "{}")
@@ -6963,8 +6969,9 @@ class Control:
         """The same of the machines that wait so as the last look had it, out of the masters' reports: {addresses, allowed,
         silent} (bootrelay.dials; GET /api/unlock, for who may allow one)."""
         from . import bootrelay, config, machineagent as agent
+        # (locked: one that this node reaches through one master may be unknown to the one a phone comes over)
         names = {h.get("host") for h in (self.status() or {}).get("hosts") or []
-                 if any(p.get("key") in ("new-address", "new-addresses", "elsewhere") for p in h.get("problems") or [])}
+                 if any(p.get("key") in ("new-address", "new-addresses", "elsewhere", "locked") for p in h.get("problems") or [])}
         if not names:
             return {"addresses": [], "allowed": [], "silent": []}
         fleet = config.Fleet.load(self.fleet_path)

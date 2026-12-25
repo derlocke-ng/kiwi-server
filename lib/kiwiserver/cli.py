@@ -8073,12 +8073,15 @@ def cmd_status(args):
             human, data = facts.split(said)
         except KiwiError as e:
             place = unlock.waiting_place(h)     # (first: a machine that is off on demand and was switched on waits too)
-            if place is None and asleepmod.now_asleep(h):       # sleeping, as it should by its window: no problem, no message
+            # (it may dial its masters from an address they do not know, and then it is neither asleep nor off)
+            here = place is not None or ((asleepmod.now_asleep(h) or h.cfg.get("on_demand"))
+                                         and h.name in relaymod.participants(fleet) and any(dials_from(h)))
+            if not here and asleepmod.now_asleep(h):       # sleeping, as it should by its window: no problem, no message
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["suspended until %s (by its clock; Wake-on-LAN wakes it earlier)"
                                                   % asleepmod.window(h)[1]], "facts": {},
                         "details": [{"title": "Suspended", "line": "Until %s" % asleepmod.window(h)[1], "info": "Wake-on-LAN wakes it earlier."}]}
-            if place is None and h.cfg.get("on_demand"):        # off unless someone wants it (a workstation's AI): its normal state
+            if not here and h.cfg.get("on_demand"):        # off unless someone wants it (a workstation's AI): its normal state
                 return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "state": "asleep", "locked": False,
                         "problems": [], "notes": ["off: on demand"], "facts": {},
                         "details": [{"title": "Off", "line": "Runs on demand", "info": ""}]}
@@ -12221,7 +12224,8 @@ def cmd_unlock(args):
         if got["silent"]:
             util.warn("%s could not be asked: what it knows is missing here" % ", ".join(got["silent"]))
         if not got["asks"] and not got["allowed"]:
-            print("no machine dials a master from an unknown address")
+            print("not known: does a machine dial a master from an unknown address?" if got["silent"]
+                  else "no machine dials a master from an unknown address")
         elif any(not x["site"] and not x["wait"] for x in got["asks"]):
             print("%s Then: kiwi-server unlock %s <machine> --allow-address ADDRESS" % (relaymod.COMPARE, args.fleet))
         return 0
@@ -12290,7 +12294,7 @@ def cmd_unlock(args):
         # no Tang server could be brought to it (its Tang server's machine is gone): its LUKS password opens it, where
         # the boot system takes it over SSH. The button ended with "type the LUKS password at its console" (the
         # research of 13 Dec 2026)
-        if args.ring or not unlock.password_over_ssh(h):
+        if args.ring or not unlock.password_over_ssh(h) or isinstance(e, unlock.NotKnown):
             raise
         if isinstance(e, unlock.NotForwarded):      # its Tang servers are elsewhere or switched off: nothing went wrong
             util.say("%s: no Tang server of it can be brought to it from here: its LUKS password opens it" % h.name)

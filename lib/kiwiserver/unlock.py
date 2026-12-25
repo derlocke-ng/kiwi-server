@@ -1527,6 +1527,10 @@ def _forward(host, servers, ring=None):
     return name, "127.0.0.1:%d:%s:%d" % (inside, ring_at, port)
 
 
+class NotKnown(KiwiError):
+    """The connection to a waiting boot system ended, and whether its disk is open is not known."""
+
+
 class NotForwarded(KiwiError):
     """None of a machine's Tang servers is forwarded to it (unlock.via): this computer cannot bring one to its boot
     system. Usual for a machine whose Tang servers are elsewhere, or whose own one is switched off on purpose."""
@@ -1745,14 +1749,51 @@ def _as_new_installation(host, address, port, runner):
         return runner(argv, input=once.encode(), capture_output=True)
 
 
-def _goes_away(address, port, clock=time.monotonic, sleep=time.sleep, within=60):
-    """The boot system's SSH stops answering within a minute: it has handed over to the system."""
-    end = clock() + within
-    while clock() < end:
-        if not remote._answers(address, port):
-            return True
-        sleep(3)
-    return False
+QUIET, QUIET_THROUGH = 10, 40       # seconds without an answer, on its LAN and through a master (bootrelay.RETRY: 20 s)
+LOOKS = 90          # seconds a boot system is looked at after its session ended, at least
+ANSWERS = "its boot system answers still"
+
+
+def _waits_at(host, address, port, via, used=False):
+    """Does its boot system answer there now? Through a master something has to speak: one takes a connection for a tunnel
+    that is dead already. Elsewhere its boot key says it, because on CoreOS the running system has the same port; where a
+    session went before (`used`), on Debian's own port, any answer does."""
+    if via:
+        return remote.speaks_ssh(address, port)
+    return remote._answers(address, port) and (
+        used and debian_like(host) or remote.shows_key_from(address, port, _known_hosts(host)))
+
+
+def _over(host, used, deadline, clock=time.monotonic, sleep=time.sleep, again=False):
+    """After a session with a boot system that was given what opens its disk: "" when the disk is open, else why that is not
+    known. The end of a session alone says nothing: the LAN, a master or the VPN can end it too. Looked at until `deadline`.
+    Open: its boot system answers nowhere any more, for QUIET seconds (QUIET_THROUGH through a master), and the masters hear
+    nothing of it; or the machine is on the VPN. `used`: where the session went, as ways_in() has it. `again`: it is said at
+    once when the boot system is back, for a caller that may bring its Tang server once more."""
+    from . import bootrelay
+    via, others = used[2], [w for w in ways_in(host) if w != used]
+    began, since, end = clock(), time.time(), max(deadline, clock() + LOOKS)
+    quiet, why, held = None, ANSWERS, False
+    while True:
+        there, wait = _waits_at(host, *used, used=True) or any(_waits_at(host, *w) for w in others), 3
+        now = clock()
+        if there:
+            if again and (quiet is not None or now - began > 60):
+                return ANSWERS
+            quiet, since, why, held = None, time.time(), ANSWERS, False
+        elif quiet is None:
+            quiet = now
+        if quiet is not None and now - quiet >= (QUIET_THROUGH if via else QUIET):
+            state, said = bootrelay.heard_since(host, since, within=bootrelay.ASKED if via else 20)
+            # (on its LAN a master that says nothing is no doubt: at home it works without the Internet)
+            if state == "runs" or not held and (not state or state == "silent" and not via):
+                return ""
+            # a tunnel that nobody closed: its line went, not its boot system. Only the VPN says then that the machine runs
+            held = held or state == "up" and clock() - quiet >= QUIET_THROUGH
+            why, wait = said or why, 15
+        if clock() >= end:
+            return why
+        sleep(wait)
 
 
 TYPED_TAKES = 150    # seconds a boot system gets to open the disk with the password it was sent (it gives up itself after 90)
@@ -1766,7 +1807,7 @@ def _not_sure(host, a, sshport, doubts, clock):
     from an address that is let in (bootrelay.tunnel_doubt)? True: not now, nothing may be sent there; asked again after a
     while. `doubts`: {(address, port): (since, asked, why)}."""
     from . import bootrelay
-    since, asked, _why = doubts.get((a, sshport)) or (clock(), None, "")
+    since, asked, _why = doubts.get((a, sshport)) or (None, None, "")
     if asked is not None and (asked - since > DOUBTED or clock() - asked < 10):
         return True
     why = bootrelay.tunnel_doubt(host, a, sshport)
@@ -1775,13 +1816,24 @@ def _not_sure(host, a, sshport, doubts, clock):
         return False
     if asked is None:
         util.warn("%s: nothing sent through a master: %s" % (host.name, why))
-    doubts[(a, sshport)] = (since, clock(), why)
+    now = clock()           # (since the first answer: a master may take a minute for it)
+    doubts[(a, sshport)] = (now if since is None else since, now, why)
     return True
 
 
-def _given_up(doubts):
-    """Did a tunnel stay unproven for good?"""
-    return any(asked - since > DOUBTED for since, asked, _why in doubts.values())
+LAN_STILL = 60      # seconds its LAN is tried on once no tunnel is left
+
+
+def _until(ways, wrong, doubts, deadline):
+    """Until when to go on: a tunnel that stayed unproven or shows another key is not tried again, the other ways are. With
+    no way left: no longer; with its LAN alone, after a tunnel that stayed unproven: LAN_STILL more at most."""
+    over = {k for k, (since, asked, _why) in doubts.items() if asked - since > DOUBTED}
+    left = [via for a, p, via in ways if (a, p) not in over and (a, p) not in wrong]
+    if (over or wrong) and not left:
+        return float("-inf")
+    if over and not any(left):
+        return min(deadline, max(doubts[k][1] for k in over) + LAN_STILL)
+    return deadline
 
 
 def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep,
@@ -1808,7 +1860,7 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
     # tunnels where another key answered: nothing sent there, and not asked again; the others and the LAN are tried on,
     # one wrong tunnel does not stop the unlock (the review of 18 Dec 2026)
     wrong, doubts = {}, {}
-    while clock() < deadline:
+    while clock() < _until(ways, wrong, doubts, deadline):
         for a, sshport, via in ways:
             if (a, sshport) in wrong or not remote._answers(a, sshport):
                 continue
@@ -1830,8 +1882,12 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             if r.returncode == 0:
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
-            if r.returncode == 255 and GIVEN.encode() in (r.stdout or b"") and _goes_away(a, sshport, clock, sleep):
-                # CoreOS: it handed over to the system, and took the session with it, before the last word came
+            if r.returncode == 255 and GIVEN.encode() in (r.stdout or b""):
+                # CoreOS: it handed over to the system, and took the session with it, before the last word came. Or the
+                # connection was lost: its boot system has the password and counts the tries, so it is never sent twice
+                why = _over(host, (a, sshport, via), deadline, clock, sleep)
+                if why:
+                    raise _not_known(host, why, "its boot system has the LUKS password")
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
             if r.returncode == 255:         # ssh's own failure: no session, so no try was counted
@@ -1841,12 +1897,10 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             # Debian 13's cryptroot-unlock can give up waiting for its own helper after the disk
             # opened (an Armbian board, 23 Nov 2026: "Timeout reached while waiting for PID"):
             # a boot system that goes away has opened the disk
-            if "Timeout reached" in said[0] and _goes_away(a, sshport, clock, sleep):
+            if "Timeout reached" in said[0] and not _over(host, (a, sshport, via), clock(), clock, sleep):
                 util.say("%s: the disk is open; the machine goes on booting" % host.name)
                 return True
             raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again" % (host.name, said[0]))
-        if _given_up(doubts) or (wrong and all((a, p) in wrong for a, p, _v in ways)):
-            break
         sleep(3)
     if doubts:
         raise KiwiError("%s: nothing sent: %s" % (host.name, next(iter(doubts.values()))[2]))
@@ -1857,6 +1911,10 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
         raise util.NamedError("boot-unreachable", "%s: boot system unreachable from the control node (site %s). Unlock it from "
                               "its site, via a Tang server, or at its console." % (host.name, _site(host)))
     raise KiwiError("%s: no initramfs answered within %d s%s" % (host.name, timeout, " (ssh: %s)" % last if last else ""))
+
+
+def _not_known(host, why, before="the connection to its boot system ended"):
+    return NotKnown("%s: %s, and whether its disk is open is not known: %s. See the console before trying again" % (host.name, before, why))
 
 
 TANG_TAKES = 90     # seconds a Tang server that is there gets to open a disk: the boot system asks it every few seconds
@@ -1877,8 +1935,8 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
     # ends when the initramfs does, which can be seconds later: how long it lasted says nothing.
     command = ["wait"]
     deadline, last = clock() + timeout, ""
-    wrong, doubts = {}, {}      # tunnels where another key answered: no Tang server forwarded there, the others tried on
-    while clock() < deadline:
+    wrong, doubts, unsure = {}, {}, ""      # tunnels where another key answered: no Tang server forwarded there, the others tried on
+    while clock() < _until(ways, wrong, doubts, deadline):
         for a, sshport, via in ways:
             if (a, sshport) in wrong or not remote._answers(a, sshport):
                 continue
@@ -1907,12 +1965,15 @@ def open_disk(host, servers, ring=None, address=None, port=None, timeout=300, ru
                                   "to it. Installed anew by you: Boot key, on its page, puts its key on record" % (host.name, a))
             if r.returncode == 255:
                 last = _last_words(r)
-            if _CONNECTED.encode() in r.stdout:
-                util.say("%s: the disk is open; the machine goes on booting" % host.name)
-                return True
-        if _given_up(doubts) or (wrong and all((a, p) in wrong for a, p, _v in ways)):
-            break
+            if _CONNECTED.encode() in r.stdout:         # (it was forwarded: whether that opened the disk, its boot system shows)
+                unsure = _over(host, (a, sshport, via), deadline, clock, sleep, again=True)
+                if not unsure:
+                    util.say("%s: the disk is open; the machine goes on booting" % host.name)
+                    return True
+                util.warn("%s: the connection ended, and its disk may be locked still: %s" % (host.name, unsure))
         sleep(3)
+    if unsure:
+        raise _not_known(host, unsure)
     if doubts:
         raise KiwiError("%s: no Tang server forwarded: %s" % (host.name, next(iter(doubts.values()))[2]))
     if wrong:

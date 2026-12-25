@@ -120,17 +120,18 @@ may)
     known; rm -f "$d/state/$app.went"; allow "${3:-$standby}" ;;
 close)          # it runs elsewhere now: never here, until its standby says otherwise. Ends well only when nothing of it runs here
     known; bad=''
+    # (that first: a word of the control node's that comes in between is not taken any more)
+    at=${4:-}; at=${at#:}; [[ $at =~ ^[0-9]{1,12}$ ]] || at=''
+    if [[ -n $at || ! -s $d/state/$app.went ]]; then
+        { mkdir -p "$d/state" && echo "$standby ${at:-$(date +%s)}" > "$d/state/$app.went.new" && sync "$d/state/$app.went.new" \
+            && mv -f "$d/state/$app.went.new" "$d/state/$app.went" && sync "$d/state"; } || bad=1
+    fi
     rm -f "$run/may/$app" || bad=1
     if runs; then
         logger -t kiwi-standby "$app runs on $standby now (${3:-kiwi-server}): it stops here" 2>/dev/null
         for u in $units; do
             if [[ $rt == docker ]]; then docker stop "$u" >/dev/null 2>&1; else systemctl stop --no-block "$u.service"; fi
         done
-    fi
-    at=${4:-}; at=${at#:}; [[ $at =~ ^[0-9]{1,12}$ ]] || at=''
-    if [[ -n $at || ! -s $d/state/$app.went ]]; then
-        { mkdir -p "$d/state" && echo "$standby ${at:-$(date +%s)}" > "$d/state/$app.went.new" && sync "$d/state/$app.went.new" \
-            && mv -f "$d/state/$app.went.new" "$d/state/$app.went" && sync "$d/state"; } || bad=1
     fi
     if [[ -e $d/state/$app.taken ]]; then       # (it took it over itself once: that is over)
         ( flock -n 9 || { trap 'exec 9>&-; systemctl start kiwi-standby.timer' EXIT; systemctl stop kiwi-standby.timer kiwi-standby.service; flock -w 10 9; } \

@@ -5755,12 +5755,14 @@ def refuse_older_copy(fleet, h, tgt):
     unknown, over = partstandby.outdated(h, fleet_state(fleet), (said or b"").decode(errors="replace"))
     if unknown:
         part, runs_on, at = unknown[0]
-        raise KiwiError("%s: %s runs on %s since %s, and this copy of the network does not know it: it is an older one, and nothing was "
-                        "changed. %s" % (h.name, part, runs_on, partstandby.clock_words(at),
-                                         "Take the newer one first: kiwi-server control pull %s" % typed_path(fleet.path)
-                                         if to_control_node(fleet.dir) and not os.environ.get("KIWI_CONTROL_HOST") else
-                                         "Apply from the copy that it was switched over with; if that is lost: kiwi-server switchover %s %s "
-                                         "--gone --yes" % (typed_path(fleet.path), part)))
+        why = "%s: %s runs on %s since %s, and this copy of the network does not know it: it is an older one, and nothing was changed" % (
+            h.name, part, runs_on, partstandby.clock_words(at))
+        joined, on_control = to_control_node(fleet.dir), os.environ.get("KIWI_CONTROL_HOST")
+        raise util.Worded("%s. %s" % (why, "Take the newer one first: kiwi-server control pull %s" % typed_path(fleet.path) if joined and not on_control else
+                                      "Apply from the copy that it was switched over with; if that is lost: kiwi-server switchover %s %s --gone --yes"
+                                      % (typed_path(fleet.path), part)),
+                          "%s. %s" % (why, "Sync now takes the newer one" if joined and not on_control else
+                                      "Restore the newest network backup" if on_control else "Apply from the controller that switched it over"))
     if over:
         remote.run(tgt, partstandby.CLEAR % {"dir": partstandby.DIR, "unit": partstandby.UNIT, "over": " ".join(over)})
 

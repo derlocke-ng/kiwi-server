@@ -408,11 +408,13 @@ def answers():
         next(w for w in said if w["host"] == "lychee")["engine"] = {
             "state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}
     # apps with a warm standby (KIWI_PREVIEW_STANDBY, partstandby.py): medlar does not answer, and kumquat has a replica of its git that
-    # a person may start, and one of its onion that is older than the backup; quince's vault waits for a word after a reboot
+    # a person may start, and one of its onion that is older than the backup, and its paste was being switched over when it went;
+    # quince's vault waits for a word after a reboot
     if os.environ.get("KIWI_PREVIEW_STANDBY"):
         now, by, on = int(time.time()), {h["name"]: h for h in hosts}, {w["host"]: w for w in said}
         by["medlar"].update(keep_ready={"git": "kumquat", "onion": "kumquat"},
-                            standby={"asks": ["git", "onion"], "docker": False, "backup": now - 9 * 3600, "started": []})
+                            standby={"asks": ["git", "onion"], "docker": False, "backup": now - 9 * 3600, "started": [
+                                {"part": "paste", "to": "kumquat", "at": now - 700, "gone": False, "done": None, "tries": 1, "copied": None, "folders": []}]})
         for h in ("medlar", "kumquat"):
             by[h]["modules"] = by[h]["modules"] + [x for x in ("backup",) if x not in by[h]["modules"]]
         on["kumquat"]["facts"].setdefault("backup", {"last": now - 5 * 3600, "age": 5 * 3600})

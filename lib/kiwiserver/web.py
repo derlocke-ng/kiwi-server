@@ -5869,7 +5869,7 @@ def make_app(control: Control):
             return login_page()
         try:
             jid = control.start("remove-erase", [name], user=u, at=str(form.get("typed") or ""),
-                                module=",".join(sorted(k[len("lose:"):] for k in form if k.startswith("lose:"))))
+                                module=",".join(sorted(k[len("lose:"):] for k in form if k.startswith("lose:")) + ["seen-" + str(form.get("seen") or "")]))
         except KiwiError as e:
             return went(request, "/hosts/%s/remove" % name, error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -9273,7 +9273,8 @@ def make_app(control: Control):
                 j = uimod.rotate_job(rest)
                 return {"post": "/run", "fields": j["fields"]} if j else None
             if verb == "remove-erase":
-                return {"post": "/hosts/%s/remove" % host}
+                machine, _c, seen = rest.partition(":")
+                return {"post": "/hosts/%s/remove" % machine, "fields": {"seen": seen}}
             if verb == "luks-new-save":
                 return {"post": "/hosts/%s/luks-new" % host}
             if verb == "machine":

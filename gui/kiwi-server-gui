@@ -13646,9 +13646,10 @@ class Window(Adw.ApplicationWindow):
             self._after_spawn = lambda: self.open_path(path, sync=False)
             self.spawn(["remove", path, name] + argv, said)
 
-        def erase(_name, typed):
+        def erase(rest, typed):         # (NAME:MARK, what is shown here: wipe.shown_as)
             lose = [k[len("lose:"):] for k in typed if k.startswith("lose:") and typed[k]]
-            start(["--erase", typed["typed"].strip()] + (["--lose", ",".join(lose)] if lose else []), "Erasing and removing %s…" % name)
+            start(["--erase", typed["typed"].strip(), "--seen", rest.partition(":")[2]] + (["--lose", ",".join(lose)] if lose else []),
+                  "Erasing and removing %s…" % name)
 
         def draw(place):
             while box.get_first_child() is not None:

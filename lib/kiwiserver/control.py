@@ -4806,9 +4806,14 @@ class Control:
             if at != hosts[0]:
                 raise KiwiError("Type the machine's name, %s, to erase it. Nothing was done" % hosts[0])
             lose = [x for x in (module or "").split(",") if x]
+            seen = [x for x in lose if re.fullmatch(r"seen-[0-9a-f]{16}", x)]      # (what was shown when it was typed: wipe.shown_as)
+            lose = [x for x in lose if not x.startswith("seen-")]
             if not all(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,100}", x) for x in lose):
                 raise KiwiError("which data is only there?")
-            return list(self.kiwi) + ["remove", self.fleet_path, hosts[0], "--erase", at] + (["--lose", ",".join(lose)] if lose else [])
+            if len(seen) != 1:
+                raise KiwiError("Look at what is erased on %s first, then type its name. Nothing was done" % hosts[0])
+            return list(self.kiwi) + ["remove", self.fleet_path, hosts[0], "--erase", at, "--seen", seen[0][len("seen-"):]] + (
+                ["--lose", ",".join(lose)] if lose else [])
         if action in ("reboot", "poweroff"):    # the page asked first, with what it means
             if len(hosts) != 1 and (action == "poweroff" or not hosts):
                 raise KiwiError("which machine?")

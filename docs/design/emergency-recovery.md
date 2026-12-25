@@ -61,7 +61,7 @@ Why SLIP-39 and not a format of our own:
 [python-shamir-mnemonic](https://github.com/trezor/python-shamir-mnemonic): MIT, pure Python, no dependency outside the
 standard library (`click` only for its own command line), about 40 KB with its word list. Packaged as
 [python-shamir-mnemonic](https://packages.debian.org/source/trixie/python-shamir-mnemonic) in Debian 13 and later and as
-[`python3-shamir-mnemonic`](https://src.fedoraproject.org/rpms/python-shamir-mnemonic) in Fedora (0.3.0 in both; upstream is at 0.3.1). Kiwi vendors one pinned version instead of
+[`python3-shamir-mnemonic`](https://src.fedoraproject.org/rpms/python-shamir-mnemonic) in Fedora (0.3.0 in both; upstream is at 0.3.1). Kiwi vendors one pinned version (approved 25 December) instead of
 depending on the package: Ubuntu's and macOS controllers have none. What it costs: those files under the MIT licence, a look
 at upstream with each release, and the specification's `vectors.json` in the tests. Upstream says plainly that it "should not
 be used for handling sensitive secrets": it is not hardened against side channels (timing, memory). The parts meet in one
@@ -84,8 +84,8 @@ network backup without it is opened by the stick only after a warning.
 ## What each person gets
 
 - **A sheet of paper**: what it is for, that it opens nothing alone, how many are needed, the words and the QR code, and
-  five steps for somebody who has never seen Kiwi. The names of the others are not on it unless the admin wants that:
-  whoever finds one sheet should not learn where the next one is.
+  five steps for somebody who has never seen Kiwi. The names of the others are not on it *(25 Dec: decided, also not as an
+  option)*: whoever finds one sheet should not learn where the next one is.
 - **A USB stick**: the starter stick with the network backup of that day on it, encrypted. It is of no use without two parts.
 
 ### The sheet *(25 Dec)*
@@ -104,7 +104,7 @@ One page, printed from the Recovery plan, one per holder. On it:
 - where the data is: the stick, every machine, the offsite host's name and address (not its login);
 - who can help: a person the admin names who knows Kiwi and holds no part, and that nobody who calls asks for the words.
 
-Not on it: who holds the other parts (unless the admin wants it), any password or login, the recovery key, the machines'
+Not on it: who holds the other parts, any password or login, the recovery key, the machines'
 addresses, the network password.
 
 ### Where the program comes from, and how the family knows it is the real one *(25 Dec)*
@@ -265,4 +265,4 @@ turn over the years: parts 1 and 2, then 2 and 3, then 3 and 1.
 ## To decide
 
 1. How many parts, and how many are needed? Answered 23 December: 3, any 2.
-2. Does the sheet name the other holders? Proposed: no.
+2. Does the sheet name the other holders? Decided 25 December: no.

@@ -53,7 +53,8 @@ class TestVendored(unittest.TestCase):
 
     def test_it_is_the_vendored_one(self):
         """The import is the copy beside kiwiserver, not a distribution's package of another version."""
-        self.assertEqual(os.path.dirname(shamir_mnemonic.__file__), os.path.join(ROOT, "lib", "shamir_mnemonic"))
+        self.assertEqual(os.path.realpath(os.path.dirname(shamir_mnemonic.__file__)),
+                         os.path.realpath(os.path.join(ROOT, "lib", "shamir_mnemonic")))
 
     def test_the_specifications_vectors(self):
         """vectors.json of the specification (passphrase "TREZOR"): each valid set gives its secret, each invalid one is

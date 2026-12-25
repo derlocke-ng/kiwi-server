@@ -2179,11 +2179,11 @@ class TestArmbian(Base):
         with self.assertRaises(KiwiError):
             armbian_build.Builder(f.hosts["n2"])                              # no control node: said
         # Debian 13's cryptroot-unlock may time out after the disk opened: its boot system going away says so
-        answers = iter([True, True, False])
-        with mock.patch.object(unlock.remote, "_answers", lambda a, p: next(answers)), \
+        answers, t = iter([True, True, False]), iter(range(0, 10000, 3))
+        with mock.patch.object(unlock.remote, "_answers", lambda a, p: next(answers, False)), \
                 mock.patch.object(unlock.remote, "addresses", lambda host: ["192.168.2.5"]):
             r = types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"Please unlock disk armbian-root\nError: Timeout reached while waiting for PID 169.\n")
-            self.assertTrue(unlock.type_key(h, runner=lambda *a, **k: r, sleep=lambda s: None))
+            self.assertTrue(unlock.type_key(h, runner=lambda *a, **k: r, sleep=lambda s: None, clock=lambda: next(t)))
 
     def test_first_boot_files(self):
         fs = armbian_t.files(self.host(), "#!/bin/bash\necho role\n")
@@ -10642,8 +10642,10 @@ class TestUnlock(Base):
         def runner(argv, stdin=None, capture_output=True, timeout=None):
             calls.append(("ssh", argv))
             return subprocess.CompletedProcess(argv, 255, b"kiwi-unlock-connected\n", b"Connection reset")
-        with a, b, mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.61" or addr == "192.168.2.30"):
-            self.assertTrue(unlock.open_disk(h, self.servers(f), runner=runner, clock=lambda: 0.0, sleep=lambda s: None))
+        t = iter(range(0, 10000, 3))                                            # (its boot system is gone with the session)
+        with a, b, mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.30" or (
+                addr == "192.168.2.61" and "ssh" not in [c[0] for c in calls])):
+            self.assertTrue(unlock.open_disk(h, self.servers(f), runner=runner, clock=lambda: next(t), sleep=lambda s: None))
         argv = [c[1] for c in calls if c[0] == "ssh"][0]
         self.assertIn("127.0.0.1:7500:192.168.2.30:7500", argv)
         self.assertEqual(argv[-2], "root@192.168.2.61")

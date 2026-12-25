@@ -5790,7 +5790,7 @@ def cmd_apply(args):
     if not args.no_run and len(hosts) == len(fleet.hosts):
         over = namesmod.settle(fleet)
         if over:            # (rendered without them: the names are in the settings as they are loaded)
-            util.say("no desktop uses %s any more: the control page is no longer served there" % ", ".join(over))
+            util.say("no desktop or controller uses %s any more: the control page is no longer served there" % ", ".join(over))
             args.hosts = [h.name for h in hosts]
             fleet, roles, ms = load(args)
             hosts = fleet.select(args.hosts)

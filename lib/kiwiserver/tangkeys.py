@@ -41,7 +41,8 @@ mkdir -p machines /dev/shm/kiwi; chown "$own" machines /dev/shm/kiwi 2>/dev/null
 cmd=$1; shift
 # one at a time: the timer, the machine agent's `take` and the control node over SSH come at any moment, and a run in between
 # saw a list half changed (the outside review, 1.2)
-exec 9> /dev/shm/kiwi/.lock; flock -w 60 9 || { echo "another run holds it" >&2; exit 4; }
+# (the image's flock is BusyBox's, without -w: the lock is the open file's, so it stays when the flock that took it ends)
+exec 9> /dev/shm/kiwi/.lock; timeout 60 flock 9 || { echo "another run holds it" >&2; exit 4; }
 up() { cut -d. -f1 /proc/uptime; }
 thp() { cat "machines/$1.thp" 2>/dev/null || true; }
 mine() { for x in "$1" "$1.old"; do [ ! -s "machines/$x.adv" ] || echo "$x"; done; }    # NAME or NAME.now, and the key before it
@@ -111,7 +112,7 @@ may|heard)  # NUMBER NAME...: the control node's list of whom it may always answ
         rm -f machines/may.new; [ "$cmd" = heard ] || touch machines/may
     else
         if [ "$cmd" = heard ]; then
-            if [ -e machines/may ]; then touch -r machines/may machines/may.new; else touch -d @0 machines/may.new; fi
+            if [ -e machines/may ]; then touch -r machines/may machines/may.new; else touch -d "1970-01-02 00:00:00" machines/may.new; fi
         fi
         echo "$n" > machines/may.n.new; chown "$own" machines/may.new machines/may.n.new; sync
         mv -f machines/may.new machines/may; mv -f machines/may.n.new machines/may.n; sync

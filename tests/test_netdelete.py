@@ -466,7 +466,13 @@ class TestDeleteNetwork(Base):
         wipe.note(fleet, fleet.hosts["plum"], wipe.ERASED)
         self.down |= {"plum", "quince"}             # (silent over the VPN; its LAN address is the one kept)
         pulled = mock.Mock(side_effect=util.KiwiError("the control node does not answer"))
-        with mock.patch.object(controlsync, "pull_api", pulled):
+        wipe.note(fleet, fleet.hosts["quince"], wipe.SENT)
+        with mock.patch.object(controlsync, "pull_api", pulled), mock.patch.object(remote, "speaks_ssh", lambda a, p=22, timeout=4: False):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone), (1, []), out)         # (silent there too: what it is, told to erase, is said. The lab, 25 Dec 2026)
+        self.assertIn("quince was told to erase its disks", out)
+        wipe.forget(fleet, "quince")
+        with mock.patch.object(controlsync, "pull_api", pulled), mock.patch.object(remote, "speaks_ssh", lambda a, p=22, timeout=4: True):
             rc, out = self.cli(path, "--no-backup", "--name", "orchard")
         self.assertEqual((rc, self.gone, self.ways[-1], pulled.call_count), (0, ["quince"], way, 0), out)
         self.assertIn("the last master is erased: nothing joins the network any more", out)

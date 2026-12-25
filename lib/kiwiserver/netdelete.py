@@ -176,7 +176,9 @@ def _asked(fleet, roles, ms, h, end, say=None, near_kept=None):
             raise KiwiError("the control node runs another release of Kiwi Server than this controller: update the network first")
         return q
     kept = (near_kept or {}).get(h.name)
-    tgt, opts = (kept[0], tuple(kept[1])) if kept and not remote.answering(h) else (None, ())
+    # (only where it answers: one that is silent there too is what it is, told to erase or not. The lab, 25 Dec 2026)
+    there = bool(kept) and not remote.answering(h) and remote.speaks_ssh(remote.address_of(kept[0]), remote.port_of(kept[0]))
+    tgt, opts = (kept[0], tuple(kept[1])) if there else (None, ())
     seen = wipe.ask(fleet, roles, ms, h.name, ssh={h.name: tgt} if tgt else None, options={h.name: opts} if tgt else None, say=say)
     q = wipe.question(fleet, roles, ms, h.name, seen, last=True)
     q["way"] = None

@@ -312,7 +312,8 @@ question says what will happen on that machine:
   later maintenance window.
 - A machine whose disk unlocks only with its LUKS password does not reboot
   automatically, because its disk would then wait for the LUKS password. The update is
-  finished at its next reboot.
+  finished at its next reboot. With [Self-unlock for updates](security-reference.md#self-unlock) its TPM
+  unlocks the disk, and it reboots in its maintenance window; for a firmware update it does not.
 - Fedora CoreOS (`target: coreos`) reboots in its maintenance window for a new OS
   image only, so the firmware is finished at its next reboot.
 
@@ -1236,12 +1237,14 @@ the name of the machine. `--erase lime` gives the name on the command line; `--y
 Kiwi Server it is "Remove and erase", under "Remove…" in the machine's menu. `--erase --dry-run` lists it and changes
 nothing.
 
-- **Every disk and what becomes of it.** The LUKS disks under `/` lose all their key slots, also under LVM, RAID or btrfs,
-  then the data disks from the machine's settings, each by the LUKS id that Kiwi wrote for it. Then the machine is told to
-  power off; until it is off, its open disks stay open, so look whether it is. Another LUKS disk is named and stays. A disk
-  that is not encrypted is named and stays readable. When the system disk is not encrypted, nothing is erased: the command
-  says what is possible instead. When two disks have the LUKS id of a data disk (one is a copy), the mounted one is erased;
-  when none of them is mounted, both stay and are named.
+- **Every disk and what becomes of it.** The data disks from the machine's settings lose all their key slots, each by the
+  LUKS id that Kiwi wrote for it, then the LUKS disks under `/`, also under LVM, RAID or btrfs. When the power goes in
+  between, the machine still starts, and the same command goes on. No key opens an erased disk any more. Its LUKS header
+  stays, without a key: the LUKS id, the cipher and, with *Disk unlock*, the addresses and public keys of its Tang servers.
+  Then the machine is told to power off; until it is off, its open disks stay open, so look whether it is. Another LUKS disk
+  is named and stays. A disk that is not encrypted is named and stays readable. When the system disk is not encrypted,
+  nothing is erased: the command says what is possible instead. When two disks have the LUKS id of a data disk (one is a
+  copy), the mounted one is erased; when none of them is mounted, both stay and are named.
 - **What no other place has:** apps without a fresh copy on another machine, files on data disks and on other volumes of the
   system's LUKS disk (also LVM volumes that are not active), the backups of other machines, backups that stayed when the
   backup server moved to another machine, the network backup. Each place that is supposed to hold a copy is asked at that

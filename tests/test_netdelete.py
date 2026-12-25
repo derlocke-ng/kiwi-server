@@ -34,7 +34,7 @@ class TestDeleteNetwork(Base):
         for target, name, new in (
                 (remote, "answering", lambda h: None if h.name in self.down | set(self.gone) else "core@" + h.name),
                 (remote, "run", lambda *a, **k: b""), (cli, "forward_to_control", lambda *a, **k: False),
-                (wipe, "look", lambda h, tgt, mark, options=(): self.disks(h.name)), (wipe, "erase", erase), (wipe, "ask", self.asked),
+                (wipe, "look", lambda h, tgt, mark, was=None, options=(): self.disks(h.name)), (wipe, "erase", erase), (wipe, "ask", self.asked),
                 (wipe, "only_here", lambda f, r, m, name, seen, state=None: self.lost.get(name, [])),
                 (backup, "has_store", lambda f: True), (backup, "create_copy", lambda f: b"a network backup"),
                 (backup, "shortfalls", lambda f, d: []), (backup, "read_copy", self.opened)):

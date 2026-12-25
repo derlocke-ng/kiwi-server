@@ -25,7 +25,7 @@ from . import facts, fleettext, form as formmod, logins as loginsmod, onion as o
 from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import careful as carefulmod, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
-from . import osimage as osimagemod, renew as renewmod
+from . import osimage as osimagemod, renew as renewmod, selfunlock
 from .areas import NOT_REMOVED
 from .config import TARGETS
 from .targets import armbian as armbian_t, armbian_build, coreos as coreos_t, debian as debian_t, ram as ram_t
@@ -6192,13 +6192,21 @@ def cmd_apply(args):
                 # its system's update waits for a restart: now, and the next machine waits until it is back with
                 # its disk open, its rings answering and its sites and services well (careful.py)
                 needs, boot = carefulmod.needs_restart(h, remote.reach(h))
+                itself = needs and self_unlock_for_update(h)
                 why = carefulmod.kept_from_restart(h, remote.reach(h)) if needs else ""
                 if why:
+                    if itself:
+                        self_unlock_over(h)
                     util.say("%s: its OS update waits for a reboot, but %s: not rebooted (Restart on its page when it can "
                              "be unlocked)" % (h.name, why))
                 elif needs:
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
-                    carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
+                    try:
+                        carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
+                    except KiwiError:
+                        if itself:              # (it runs on, or it is away: then the next start ends it)
+                            self_unlock_over(h)
+                        raise
                     ports = carefulmod.ring_ports(h)
                     bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
                     if bad:
@@ -6256,6 +6264,7 @@ def cmd_apply(args):
     if not args.no_run:
         own_keys_heard(args, fleet, [h.name for h in hosts if h.name not in failed])
         mastersmod.applied(fleet, [h.name for h in hosts if h.name not in failed + away + alone])
+        accounts_again(args, fleet, roles, ms, {h.name for h in hosts if h.name not in failed + away + alone})
     for server, new in sorted(backup_untold(fleet).items()):
         util.warn("%s does not take the backups of %s yet: %s"
                   % (server, ", ".join(new), util.do("Apply on its page", "kiwi-server apply %s %s" % (shown_path(fleet.path), server))))
@@ -6270,6 +6279,27 @@ def cmd_apply(args):
         raise KiwiError("; ".join(([("were unreachable and skipped: %s" % ", ".join(away))] if away else [])
                                   + ([("left alone as the only master: %s" % ", ".join(alone))] if alone else [])
                                   + ([("not on the newest OS image: %s" % ", ".join(behind))] if behind else [])))
+
+
+def self_unlock_for_update(h, run=remote.run, reach=remote.reach):
+    """Self-unlock for updates, right before the restart an update needs: is it on? Not: said, and it is the update as without it."""
+    if not selfunlock.updates(h) or unlock._way(h) in ("not encrypted", "in RAM"):
+        return False
+    try:
+        selfunlock.turn_on(h, reach(h), why=selfunlock.UPDATE, run=run)
+    except KiwiError as e:
+        util.say(str(e).splitlines()[-1])
+        return False
+    util.say("%s: Self-unlock is on for its reboot" % h.name)
+    return True
+
+
+def self_unlock_over(h, run=remote.run, reach=remote.reach):
+    """Self-unlock for an update that does not restart the machine after all: taken back, a person's own left on."""
+    try:
+        selfunlock.turn_off(h, reach(h), selfunlock.UPDATE, run=run)
+    except KiwiError as e:
+        util.warn(str(e).splitlines()[-1])
 
 
 def renew_boot_ssh(h, tgt, servers):
@@ -7381,7 +7411,10 @@ def cmd_accounts(args):
             "public " if public else "", ", ".join(h.name for h in found)))
     h = found[0]
     prefix = "km" if roles[h.role].node_type == "master" else "kn"
+    runtime = shlex.quote(str((h.role_settings or {}).get("runtime") or "podman"))
     what, rest = args.what, [a for a in (args.arg or [])]
+    if what == "group" and len(rest) > 102:         # (the rest was left out without a word)
+        raise KiwiError("accounts group: %d names, at most 100 at once. Nothing was changed" % (len(rest) - 2))
     if public and what not in PUBLIC_OPS:           # (no admins, desktops, groups or directory: these accounts give no rights)
         raise KiwiError("accounts --public: %s" % ", ".join(PUBLIC_OPS))
     script = "S=$(ls /home/*/docker/kiwi/%s.sh /var/home/*/docker/kiwi/%s.sh 2>/dev/null | head -1); " % (module, module)
@@ -7411,8 +7444,8 @@ def cmd_accounts(args):
         if what not in ACCOUNT_PAGE_OPS:
             raise KiwiError("accounts --jabber: %s (the XMPP accounts themselves are in its admin page)" % ", ".join(ACCOUNT_PAGE_OPS))
         extra = ["--uses", str(args.uses), "--days", str(args.days), "--note", args.note or ""] if what == "invite" else []
-        cmd = "sudo podman exec %s-xmpp-join kiwi-server signup %s --state /state" % (
-            prefix, " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
+        cmd = "sudo %s exec %s-xmpp-join kiwi-server signup %s --state /state" % (
+            runtime, prefix, " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
         print(remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip())
         return
     if what == "connect":
@@ -7467,16 +7500,16 @@ def cmd_accounts(args):
         extra = []
         if what == "invite":
             extra = ["--uses", str(args.uses), "--days", str(args.days), "--note", args.note or ""]
-        cmd = "sudo podman exec %s-signup%s kiwi-server signup %s --state /state" % (
-            prefix, "-public" if public else "", " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
+        cmd = "sudo %s exec %s-signup%s kiwi-server signup %s --state /state" % (
+            runtime, prefix, "-public" if public else "", " ".join(shlex.quote(x) for x in [what] + rest[:1] + extra))
     elif what == "role":
         cmd = ""                    # (accounts_role: three groups, one after the other)
     elif what in ACCOUNT_OPS:
         name = {"link": "reset"}.get(what, what)
-        # (group GROUP add|remove takes up to a hundred names at once; create four words (--no-link, SCIM's); the others
-        # three at most)
-        most = 102 if what == "group" else 4 if what == "create" else 3
-        cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in [name] + rest[:most])
+        words = [name] + (rest if what == "group" else rest[:3])
+        if what == "create" and args.no_link:
+            words += [""] * (4 - len(words)) + ["--no-link"]
+        cmd = script + 'sudo sh "$S" %s' % " ".join(shlex.quote(x) for x in words)
     else:
         raise KiwiError("accounts: %s" % ", ".join(ACCOUNT_PAGE_OPS + ACCOUNT_OPS + ("where", "erase", "export", "access")))
     got = {}
@@ -7497,6 +7530,13 @@ def cmd_accounts(args):
             ends = []
         if not public and ends:         # (their logins at the control page end with this, whatever the apps do)
             change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), ends, time.time()))
+        # (who left the game page's group; "*": the group itself went)
+        play = "" if public else peoplemod.play_group(fleet.hosts.values())
+        left = [] if not play else rest[1:2] if what == "member" and rest[:1] == [play] and rest[2:3] == ["off"] else \
+            rest[2:] if what == "group" and rest[:2] == [play, "remove"] else ["*"] if what == "group" and rest[:2] == [play, "delete"] else []
+        if left:
+            change_state(fleet, lambda s: peoplemod.over(s.setdefault("people", {}), left, time.time(), "play_ended"))
+        if not public and (ends or left):
             state_told(fleet)
         if not args.later:
             try:                    # (done already: what an app did not take is said, and is no failure of this)
@@ -7667,6 +7707,31 @@ def accounts_access(args, fleet, roles, acc, every=False, erased=None):
     for line in peoplemod.words(got):
         util.warn(line)
     return got
+
+
+def accounts_again(args, fleet, roles, ms, up):
+    """Without a control node nobody asks an app again that was not told yet whose access ended, or was told a day ago (its data
+    may be an older copy since): `status` and `apply` do, once they found its machine up (`up`: names). Never an error of theirs."""
+    if args.ssh or os.environ.get("KIWI_CONTROL_HOST"):
+        return
+    from . import people as peoplemod
+    now, state = time.time(), fleet_state(fleet)
+    if not any(peoplemod.owed(state.get(key) or {}, now) for key, _module, _client in peoplemod.KINDS.values()):
+        return
+    try:
+        hosts = [x for x in fleet.hosts.values() if x.role in roles and not x.validate(roles)]
+        for x in hosts:
+            rolesmod.resolve_settings(roles[x.role], x, ms)
+        if control_hosts(fleet):            # (it asks every five minutes)
+            return
+        for public, (key, module, _client) in peoplemod.KINDS.items():
+            acc = [x for x in hosts if module in (x.modules or [])]
+            peoplemod.connected(fleet, hosts, public)
+            if len(acc) == 1 and up & peoplemod.waits(state.get(key) or {}, now, peoplemod.apps(hosts, public), acc[0].name):
+                change_state(fleet, lambda s, key=key: s.setdefault(key, {}).update(tried=int(now)))
+                accounts_access(argparse.Namespace(public=public, ssh=None), fleet, roles, acc[0])
+    except (KiwiError, OSError) as e:
+        util.warn("the apps do not have it yet: %s" % e)
 
 
 def accounts_erase(args, fleet, roles, acc, what, rest):
@@ -8131,9 +8196,11 @@ def cmd_status(args):
         return {"host": h.name, "target": tgt, "ok": True, "output": human, "state": state,
                 "problems": problems, "notes": notes, "details": facts.details(notes), "facts": measured}
     if each or getattr(args, "stream", False):  # each machine's row as one line of JSON, as it answers (the control node's look)
+        up = set()
         with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
             for fut in concurrent.futures.as_completed([pool.submit(ask, h) for h in hosts]):
                 o = fut.result()
+                up |= {o["host"]} if o["ok"] else set()
                 if o["ok"] and o["facts"].get("applied"):
                     record_applied(fleet, o["host"], only_new=True)
                 record_backed_up(fleet, o)
@@ -8142,6 +8209,7 @@ def cmd_status(args):
                 print(json.dumps(o), flush=True)
         if late and late[0]:        # it knows more than the machines say here: its emergencies, services that do not answer
             print(json.dumps(late[0]), flush=True)
+        accounts_again(args, fleet, roles, ms, up)
         return
     with concurrent.futures.ThreadPoolExecutor(max_workers=at_once(len(hosts))) as pool:
         out = list(pool.map(ask, hosts))
@@ -8150,8 +8218,10 @@ def cmd_status(args):
     for o in out:                       # one after the other: the renderer is not shared between threads
         if any(p.get("key") in facts.CONTAINER_KEYS for p in o["problems"]):
             name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
+    up = {o["host"] for o in out if o["ok"]}
     if args.porcelain:
-        print(json.dumps({"hosts": out}, indent=2))
+        print(json.dumps({"hosts": out}, indent=2), flush=True)
+        accounts_again(args, fleet, roles, ms, up)
         return
     for o in out:
         print("== %s (%s)%s" % (o["host"], o["target"], "" if o["ok"] else " — waiting for unlock" if o.get("locked") else " — unreachable"))
@@ -8164,6 +8234,7 @@ def cmd_status(args):
         elif o.get("story"):
             print("   ! %s" % o["story"])
             print("     %s" % facts.HINTS["rebuilt"])
+    accounts_again(args, fleet, roles, ms, up)
 
 
 def mesh_settings(fleet, host, role):
@@ -12120,12 +12191,15 @@ def cmd_power(args):
     from . import power as powermod
     fleet, roles, ms = load(args)
     hosts = fleet.select(list(dict.fromkeys(args.host)))
+    self_on = getattr(args, "self_unlock", False)
+    if self_on and (args.action != "restart" or len(hosts) > 1):
+        raise KiwiError("--self-unlock goes with restart, one machine at a time")
     if len(hosts) > 1:
         return reboot_several(args, fleet, roles, ms, hosts)
     host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
-    words = powermod.what(host, roles, args.action)
+    words = powermod.what(host, roles, args.action, self_on)
     if args.porcelain:
         print(json.dumps({"host": host.name, "action": args.action, "what": words}))
         return
@@ -12136,6 +12210,8 @@ def cmd_power(args):
         return
     if not args.yes:
         raise KiwiError("nothing done: add --yes to %s %s" % ("power off" if args.action == "off" else "reboot", host.name))
+    if self_on and not args.ssh and forward_to_control(fleet, "reboot", [host.name], "", at="self"):
+        return                      # (its audit log says who)
     in_use = [m.name for m in fleet.masters()]
     if host.name in in_use and len(in_use) > 1:
         # two masters in use are never away at once (docs/design/two-masters.md): with a control node this is its job,
@@ -12158,7 +12234,15 @@ def cmd_power(args):
     if args.action == "off":
         # off on purpose: not gone. Nothing switches its parts away and nothing restarts it, until it answers again
         mark_off(fleet, host.name, True)
-    powermod.run(host, args.action, args.ssh)
+    if self_on:                     # tried before the reboot: without it nothing is rebooted
+        selfunlock.turn_on(host, remote.reach(host, args.ssh), 1)
+        util.say("%s: Self-unlock is on" % host.name)
+    try:
+        powermod.run(host, args.action, args.ssh)
+    except KiwiError:
+        if self_on:                 # refused: it runs on, and nothing of it is left on
+            selfunlock.turn_off(host, remote.reach(host, args.ssh))
+        raise
 
 
 def cmd_firmware(args):
@@ -12226,6 +12310,8 @@ def cmd_firmware(args):
     for w in got["words"]:                  # what was installed, and what had nothing to install; the rest below
         if w.startswith(host.name + ": "):
             util.say(w)
+    if firmwaremod.waits(got["installed"]) and (args.now or not got["restart"]):
+        remote.run(tgt, firmwaremod.WAITS)          # (MARK says it too)
     if got["restart"]:
         if args.now:
             powermod.run(host, "restart", args.ssh, why="firmware updates installed (kiwi-server firmware)")
@@ -12246,9 +12332,33 @@ def boot_systems(fleet, names=()):
             if h.name not in new and unlock.takes_password(h) and unlock._way(h) != "not encrypted"]
 
 
+def self_unlock(args, fleet):
+    """Self-unlock (selfunlock.py): its TPM unlocks its disk at its next restart, once: on, off, or for the update that waits."""
+    if not args.host:
+        raise KiwiError("which machine?")
+    h, state = fleet.select([args.host])[0], args.self_unlock or "on"
+    if args.hours is not None and state != "on":
+        raise KiwiError("--hours goes with --self on")
+    if (state == "update") != bool(args.question):
+        raise KiwiError("--self update goes with --question: what its maintenance window asks with")
+    hours = selfunlock.hours(h, args.hours)
+    if state != "update" and forward_to_control(fleet, "self-unlock-%s" % state, [h.name], "", at=str(hours) if state == "on" else ""):
+        return
+    if state == "off":
+        selfunlock.turn_off(h, remote.reach(h))
+        util.say("%s: Self-unlock is off" % h.name)
+        return
+    until = selfunlock.turn_on(h, remote.reach(h), hours, selfunlock.UPDATE if state == "update" else selfunlock.RESTART, args.question or "")
+    util.say("%s: Self-unlock until %s, for one reboot. %s" % (h.name, util.at(until), selfunlock.INFO))
+
+
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
+    if getattr(args, "self_unlock", None):
+        return self_unlock(args, fleet)
+    if getattr(args, "hours", None) is not None or getattr(args, "question", None):
+        raise KiwiError("--hours goes with --self on, --question with --self update")
     if getattr(args, "boot_key", False) or getattr(args, "accept_boot_key", None):
         # a boot system that shows a key not on record (installed anew): its fingerprint, and on the person's yes
         # that key on record (the research of 13 Dec 2026: "boot key not on record" had no button)
@@ -13638,6 +13748,7 @@ def build_parser():
                    help="erase: only these apps (as where lists them), else the ticked ones; the account always. export: only these, else all")
     s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
     s.add_argument("--later", action="store_true", help=argparse.SUPPRESS)      # the control node tells the apps itself, after its answer
+    s.add_argument("--no-link", action="store_true", help=argparse.SUPPRESS)    # create: no reset link, which nobody would read (SCIM)
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--out", metavar="FILE", help="export: the AES-256 zip to write (on the control node: into control/exports/)")
     s.add_argument("--password-stdin", action="store_true",
@@ -13930,6 +14041,7 @@ def build_parser():
     s.add_argument("action", choices=["off", "restart"], help="off: power off; restart: reboot (several machines: one after the other)")
     s.add_argument("--yes", action="store_true", help="do it (without: only say what it means)")
     s.add_argument("--dry-run", action="store_true", help="only say what it means: nothing is done, also with --yes")
+    s.add_argument("--self-unlock", action="store_true", help="restart: its TPM unlocks its disk, once (Self-unlock)")
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("firmware", cmd_firmware); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--yes", action="store_true", help="install them (without: only say which fwupd offers)")
@@ -13952,6 +14064,11 @@ def build_parser():
                    help="Tang servers on site for machines that wait for their LUKS password at boot, as a new network has; a second one there serves the first")
     s.add_argument("--automated", choices=("on", "off"),
                    help="network unlock on or off for this machine alone, where its Tang servers unlock others too")
+    s.add_argument("--self", dest="self_unlock", nargs="?", const="on", choices=("on", "off", "update"),
+                   help="Self-unlock: its TPM unlocks its disk at its next reboot, once; off takes it back "
+                        "(update: for the update that waits)")
+    s.add_argument("--question", metavar="WORD", help="with --self update: what its maintenance window asks with (the control node's)")
+    s.add_argument("--hours", type=int, metavar="N", help="with --self: how long it waits for that reboot, 1 to 168 (default: unlock.self_hours, 8)")
     s.add_argument("--ring", metavar="NAME", help="which Tang server, when unlock.via forwards more than one")
     s.add_argument("--manual", action="store_true", help="type its LUKS password instead of forwarding a Tang server")
     s.add_argument("--boot-key", action="store_true",

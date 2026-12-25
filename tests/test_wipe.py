@@ -188,8 +188,8 @@ class OnMachine(unittest.TestCase):
         self.addCleanup(p.stop)
         return m
 
-    def look(self):
-        return wipe.look(self.host, "x", MARK)
+    def look(self, was=None):
+        return wipe.look(self.host, "x", MARK, was)
 
     def erase(self, found=None):
         return wipe.erase(self.host, "x", found or self.look(), MARK)
@@ -207,12 +207,27 @@ class OnMachine(unittest.TestCase):
                          (["/dev/sdc1"], [], [], [], ["/dev/vda3"]))
         self.assertEqual(m.slots(), {SYS: 2, DATA: 1, USB: 1})
 
-    def test_the_erase_takes_kiwis_disks_the_system_first_and_no_other(self):
+    def test_the_erase_takes_kiwis_disks_the_system_last_and_no_other(self):
+        """The system last: 25 Dec 2026, a machine in the lab lost its power between the two disks. It did not start any more, which is what an
+        erased one does, and its data disk still had its key."""
         m = self.machine()
-        self.assertEqual(self.erase(), {"gone": [SYS, DATA], "left": [], "unsure": []})
+        self.assertEqual(self.erase(), {"gone": [DATA, SYS], "left": [], "unsure": []})
         self.assertEqual(m.slots(), {SYS: 0, DATA: 0, USB: 1})
-        self.assertEqual([w[-1] for w in m.ran("cryptsetup") if w[1] == "luksErase"], ["/dev/vda4", "/dev/sdb1"])
+        self.assertEqual([w[-1] for w in m.ran("cryptsetup") if w[1] == "luksErase"], ["/dev/sdb1", "/dev/vda4"])
         self.assertIn("poweroff", m.ran("systemd-run")[0])
+
+    def test_after_a_cut_between_its_disks_it_goes_on(self):
+        m = self.machine()
+        now = m.state
+        now["luks"]["/dev/sdb1"]["slots"] = []          # (the data disk is erased, and the machine started again: it is not open)
+        now["mounts"].pop("/mnt/data")
+        now["crypttab"] = ""                            # (the machine's own apply could not open it, and took its line out)
+        m.set(now)
+        self.assertEqual(self.look()["missing"], ["/mnt/data"])
+        found = self.look({"data": {"/mnt/data": DATA}})
+        self.assertEqual([(d["dev"], d["slots"]) for d in found["data"]], [("/dev/sdb1", 0)])
+        self.assertEqual(self.erase(found), {"gone": [DATA, SYS], "left": [], "unsure": []})
+        self.assertEqual(m.slots(), {SYS: 0, DATA: 0, USB: 1})
 
     # ---- which machine it is ----
     def test_both_go_over_a_strict_connection_of_their_own(self):
@@ -299,12 +314,16 @@ class OnMachine(unittest.TestCase):
         self.assertEqual((got["/dev/sdb1"], got["/dev/sdf1"]), (("stays", "other"), ("goes", "data")))
 
     # ---- the erase, when something does not go as it should ----
-    def test_a_system_disk_that_does_not_go_leaves_a_machine_that_works(self):
+    def test_a_system_disk_that_does_not_go_is_said_with_what_went_before_it(self):
         m = self.machine(refuse=["/dev/vda4"])
+        with self.assertRaisesRegex(KiwiError, "its system disk still has its LUKS keys, its data disks were erased") as e:
+            self.erase()
+        self.assertNotIsInstance(e.exception, wipe.Nothing)
+        self.assertEqual((m.slots(), m.ran("systemd-run")), ({SYS: 2, DATA: 0, USB: 1}, []))
+        m = self.machine(refuse=["/dev/vda4", "/dev/sdb1"])         # and where nothing went, that is said
         with self.assertRaisesRegex(wipe.Nothing, "works as before"):
             self.erase()
-        self.assertEqual(m.slots(), {SYS: 2, DATA: 1, USB: 1})
-        self.assertEqual(m.ran("systemd-run"), [])
+        self.assertEqual((m.slots(), m.ran("systemd-run")), ({SYS: 2, DATA: 1, USB: 1}, []))
 
     def test_a_disk_that_went_away_since_the_look_stops_it_before_the_first(self):
         m = self.machine()
@@ -337,7 +356,7 @@ class OnMachine(unittest.TestCase):
 
     def test_a_connection_that_ends_does_not_stop_it_halfway(self):
         m = self.machine(hangup=True)
-        self.assertEqual(self.erase(), {"gone": [SYS, DATA], "left": [], "unsure": []})
+        self.assertEqual(self.erase(), {"gone": [DATA, SYS], "left": [], "unsure": []})
         self.assertEqual(len(m.ran("systemd-run")), 1)
 
     def test_a_machine_in_ram_whose_data_disk_does_not_go_powers_off_all_the_same(self):
@@ -365,9 +384,10 @@ class OnMachine(unittest.TestCase):
         self.assertEqual((m.state["luks"]["/dev/sda1"]["slots"], m.state["luks"]["/dev/sdb1"]["slots"]), ([0], [0]))
 
     def test_a_disk_that_is_another_one_by_its_turn_is_left(self):
-        m = self.machine(swap={"/dev/vda4": {"/dev/sdb1": {"uuid": "77777777-eeee", "slots": [0]}}})       # as soon as the system's went
-        got = self.erase()
-        self.assertEqual((m.state["luks"]["/dev/sdb1"]["slots"], got["left"] + got["unsure"]), ([0], [DATA]))
+        m = self.machine(swap={"/dev/sdb1": {"/dev/vda4": {"uuid": "77777777-eeee", "slots": [0]}}})       # as soon as the data disk's went
+        with self.assertRaisesRegex(KiwiError, "its system disk still has its LUKS keys"):
+            self.erase()
+        self.assertEqual((m.state["luks"]["/dev/vda4"]["slots"], m.ran("systemd-run")), ([0], []))
 
     def test_sysroot_counts_only_where_the_system_lives_there(self):
         s = disks()
@@ -509,10 +529,28 @@ class TestRemoveAndErase(Base):
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 1)
         self.assertIn("has not answered since: not confirmed", said)
+        self.assertIn("Its data disks go before it: that each one did is not confirmed", said)
         self.up, self.m.cut = True, ""
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertEqual(rc, 0, said)
         self.assertFalse(self.there(f))
+
+    def test_a_data_disk_that_an_earlier_try_erased_is_known_by_its_record(self):
+        """25 Dec 2026, the lab: after the restart the machine's own apply could not open the disk and took its line out of the crypttab. The
+        second try called it "Not attached", and the same disk one that Kiwi did not set up."""
+        f = self.net()
+        self.m.cut = "erase"
+        self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 1)
+        self.assertEqual(self.rec(f)["data"], {"/mnt/data": DATA})
+        self.m.cut, now = "", disks(crypttab="")
+        now["luks"]["/dev/sdb1"]["slots"] = []
+        now["mounts"].pop("/mnt/data")
+        self.m.set(now)
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("/dev/sdb1, /mnt/data: Data disk", said)
+        self.assertNotIn("Not attached", said)
+        self.assertIn("the LUKS keys of 2 disks are gone", said)
 
     def test_cut_off_after_its_answer_it_is_shown_as_erased_and_not_asked_again(self):
         f = self.net()
@@ -629,7 +667,7 @@ class TestRemoveAndErase(Base):
         self.assertEqual(seen, [True])
         self.assertIn("quince", cli.fleet_state(f)["off"])
         self.m.cut = ""
-        self.m.set(disks(refuse=["/dev/vda4"]))         # it says that nothing was erased: it is a machine as any other
+        self.m.set(disks(refuse=["/dev/vda4", "/dev/sdb1"]))        # it says that nothing was erased: it is a machine as any other
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
         self.assertIn("works as before", said)
         self.assertEqual((cli.fleet_state(f).get("off") or {}, self.rec(f)), ({}, {}))

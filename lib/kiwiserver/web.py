@@ -2009,7 +2009,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 <input type="hidden" name="name" value="{{ p.name }}"><input type="hidden" name="note" value="{{ 'off' if p.admin else 'on' }}">
 <button title="An admin of Forgejo, Nextcloud and Immich, from the next login there">{{ "Admin · Revoke" if p.admin else "Make admin" }}</button></form></td>
 <td style="white-space:nowrap"><form class="inline" method="post" action="/accounts/link">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Reset link</button></form>
-<form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer log in anywhere. What they shared in Nextcloud stops for colleagues too.')">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
+<form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer log in anywhere. Their public links close, and what they shared in Nextcloud stops for colleagues too.')">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
 <form class="inline" method="post" action="/accounts/erase/list">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Erase everywhere…</button></form></td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="muted">No accounts yet.</p>{% endif %}
 <form class="row" method="post" action="/accounts/erase/list" style="justify-content:flex-start;align-items:flex-end">{{ tok }}
@@ -3710,7 +3710,7 @@ def make_app(control: Control):
         return await call_next(request)
 
     def play_person(request):
-        return playmod.who(control._session_key, request.cookies.get(playmod.COOKIE), ended=control.ended_since)
+        return playmod.who(control._session_key, request.cookies.get(playmod.COOKIE), ended=control.play_ended_since)
 
     def play_page(request, **kw):
         tok = request.cookies.get(playmod.COOKIE) or ""
@@ -6453,10 +6453,11 @@ def make_app(control: Control):
         from_page = "/hosts/" + hosts[0] if len(hosts) == 1 and HOST.match(hosts[0]) else "/machines"
         if action not in ACTIONS:
             return went(request, from_page, error="unknown action")
+        at, module = at.strip(), module.strip()         # (once, before the role is asked: " self" is "self" to the job)
         need_job(request, action, at)
         if len(hosts) > 1 and action not in MANY:       # (the last one was taken alone, without a word: Kiwi's session, 20 Dec 2026)
             return went(request, from_page, error="%s takes one machine at a time, not %d" % (action, len(hosts)))
-        why_not = not_taken(action, hosts, at.strip(), module.strip(), bool(only))
+        why_not = not_taken(action, hosts, at, module, bool(only))
         if why_not:
             return went(request, from_page, error=why_not)
         try:
@@ -6684,12 +6685,12 @@ def make_app(control: Control):
         hosts = [str(h) for h in hosts]
         if action not in ACTIONS:
             return JSONResponse({"error": "unknown action"}, status_code=400)
-        at, module = str(body.get("at") or ""), str(body.get("module") or "")
+        at, module = str(body.get("at") or "").strip(), str(body.get("module") or "").strip()     # (before the role is asked, as in /run)
         need_job(request, action, at)
         if action in ("adopt-debian", "router"):        # each needs a password, which only these routes carry
             route = "/api/routers" if action == "router" else "/api/machines/adopt"
             return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
-        why_not = not_taken(action, hosts, at.strip(), module.strip(), bool(body.get("only")))
+        why_not = not_taken(action, hosts, at, module, bool(body.get("only")))
         if why_not:
             return JSONResponse({"error": why_not}, status_code=400)
         try:

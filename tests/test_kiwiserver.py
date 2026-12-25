@@ -28991,7 +28991,7 @@ class TestRecovery(Base):
             rc, out, err = self.run_cli("power", f.path, "quince", "restart", "--yes")
             self.assertEqual(rc, 0, err)
             self.assertEqual(len(told), 1)
-            self.assertTrue(told[0].endswith("systemctl reboot --no-block; echo ok"), told)
+            self.assertTrue(told[0].endswith("systemctl reboot --no-block || { rm -f /run/kiwi-server/going-down; exit 1; }; echo ok"), told)
             self.assertIn("/run/kiwi-server/going-down", told[0])          # its last report says why (machineagent.py)
             rc, out, err = self.run_cli("power", f.path, "sorbet", "off", "--porcelain")
             self.assertIn("It is the master", " ".join(json.loads(out)["what"]))

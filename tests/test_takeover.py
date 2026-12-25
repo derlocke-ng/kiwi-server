@@ -983,6 +983,81 @@ class TestBackSooner(unittest.TestCase):
         self.assertEqual(self.wait("control-spare.kiwi:443:192.168.1.40"), ["systemctl is-active --quiet kn-control.service"])
 
 
+class TestHowItEnds(Two):
+    """Backlog 465: the control node before starts again once the spare says `taking` false (takeover.SOON). However a
+    takeover ends on the spare, what it had to say to the one before (finish, undo) was said while `taking` was still true."""
+
+    def ends(self, **more):
+        """The takeover, with each step to the one before and what `taking` was then; and `taking` after its end."""
+        t, said = self.taker(), []
+        real = t._cli
+
+        def cli(net, what, *rest):
+            said.append((what, t.state()["taking"]))
+            return real(net, what, *rest)
+        t._cli = cli
+        with contextlib.ExitStack() as on:
+            for target, name, how in more.get("patch", ()):
+                on.enter_context(mock.patch.object(target, name, how))
+            try:
+                th = t.start(PASSWORD, "10.8.6.2", **({"anyway": True} if more.get("anyway") else {}))
+            except util.KiwiError:
+                return said, t.state()["taking"]
+            th.join(120)
+        return said, t.state()["taking"]
+
+    def test_done(self):
+        self.sent()
+        self.close_old()
+        self.assertEqual(self.ends(), ([("hand", True), ("finish", True)], True))      # (true until this process is the control node)
+        self.assertEqual(self.starts, [1])
+
+    def test_failed_before_the_step_that_decides(self):
+        self.sent()
+        self.close_old()
+        said, taking = self.ends(patch=[(takeover, "lay_out", mock.Mock(side_effect=OSError("no space left")))])
+        self.assertEqual((said, taking), ([("hand", True), ("undo", True)], False))
+        self.assertTrue(os.path.exists(self.at("papaya", "runs")))
+
+    def test_failed_right_after_it(self):
+        """It is the control node: it starts anew as one, and the one before learns that once it runs (SOON sees role acting)."""
+        self.sent()
+        self.close_old()
+        real = charge.write
+
+        def write_(*a, **k):
+            real(*a, **k)
+            raise OSError("input/output error")
+        self.assertEqual(self.ends(patch=[(charge, "write", write_)]), ([("hand", True)], True))
+        self.assertEqual(self.starts, [1])
+
+    def test_the_one_before_does_not_answer(self):
+        self.sent()
+        self.close_old()
+        write(self.at("papaya", "off"), "")
+        said, taking = self.ends()
+        self.assertEqual((said[0], taking), (("hand", True), True))     # (it takes over without it: no step to it any more)
+        self.assertEqual(said[1:], [])
+
+    def test_a_wrong_password_reaches_nobody(self):
+        self.sent()
+        t = self.taker()
+        with self.assertRaises(util.KiwiError):
+            t.start("not the password", "10.8.6.2")
+        self.assertFalse(t.state()["taking"])
+        self.assertEqual(self.did("papaya"), [])
+
+    def test_a_restart_of_its_process_in_the_middle(self):
+        """The power cut of d10: what was begun is gone with the process. The next one says false at once, and its charge says
+        what it is: the spare as before, or the control node."""
+        self.sent()
+        self.close_old()
+        with mock.patch.object(takeover, "lay_out", side_effect=Cut()), mock.patch("threading.excepthook", lambda a: None):
+            self.taker().start(PASSWORD, "10.8.6.2").join(120)
+        self.assertFalse(self.taker().state()["taking"])
+        self.assertEqual(charge.read(self.new, spare=True)["role"], charge.SPARE)
+
+
 class TestCutOff(Two):
     """The spare's machine loses its power after each step; then it starts again."""
 
@@ -1514,7 +1589,7 @@ class TestTheSparesPage(unittest.TestCase):
         self.assertEqual(json.loads(self.ask("GET", "/api/status", head={"Host": "control.kiwi"})[1]),
                          {"error": "not-in-charge", "charge": "quince", "url": "https://control-spare.kiwi"})
         got = json.loads(self.ask("GET", "/api/charge", head={"Host": "control.kiwi"})[1])
-        self.assertEqual((got["role"], got["acts"], got["url"]), (charge.SPARE, False, "https://control-spare.kiwi"))
+        self.assertEqual((got["role"], got["acts"], got["url"], got["taking"]), (charge.SPARE, False, "https://control-spare.kiwi", False))
         for method, path in (("POST", "/api/report"), ("GET", "/api/pieces/role"), ("POST", "/api/v1/client/report"), ("GET", "/api/client/ca")):
             self.assertEqual(self.ask(method, path)[0], 421, path)          # an agent goes on to its next address
 

@@ -45,6 +45,7 @@ RINGS_ANSWER = "/usr/local/sbin/kiwi-rings-answer"     # unlock.RINGS_ANSWER_PAT
 AGENT = "/usr/local/sbin/kiwi-agent"                  # machineagent.SCRIPT_PATH
 KEY_ONLY = "/usr/local/sbin/kiwi-key-only"             # unlock.KEY_ONLY_PATH (as RINGS_ANSWER)
 GATE = "/usr/local/sbin/kiwi-standby"                  # partstandby.GATE_PATH (as RINGS_ANSWER)
+GATE_ASKS = "kiwi-standby heard 2"                     # partstandby.HEARD: a gate that answers the window's question
 # the backup jobs a restart waits for (modules backup and backup-server): running, not waiting to try again
 BACKUP_JOBS = "kn-backup.service kn-backup-test.service '*-backup-offsite.service'"
 # logind's locks (busctl's answer: a(ssssuu) N "what" "who" "why" "mode" uid pid ...) read token by token:
@@ -114,6 +115,35 @@ self_ask() {
 }
 left() { echo $((end - 60 - $(date +%%s))); }       # seconds until its window's last minute
 stay() { [ ! -x %(unlock)s ] || %(unlock)s off update; exit 0; }
+# an app here with a warm standby waits after the boot for the word of its standby or the control node (partstandby.py): the
+# restart only while one of them answers. Asked of a gate that knows the question (%(asks)s; an older one, until its next apply,
+# is not asked: as before). 0: they answer, or nothing here waits for them; 1: silent, $told the apps (APP:STANDBY, as many
+# as fit the held line); 2: the check failed, $told its exit status
+ask() {
+    [ -x %(gate)s ] && grep -qF '%(asks)s' %(gate)s 2>/dev/null || return 0
+    told=$(%(gate)s heard%(only)s 2>/dev/null); rc=$?
+    case $rc in
+        0) [ "$(cut -d' ' -f2 %(held)s 2>/dev/null)" != standby ] || rm -f %(held)s; return 0 ;;     # (that reason is gone)
+        3) apps=''; for a in $told; do [ $((${#apps} + ${#a})) -lt 90 ] || break; apps="$apps $a"; done
+           told=${apps# }; [ -n "$told" ] || told="?:?"; return 1 ;;
+        *) told=$rc; return 2 ;;
+    esac
+}
+# the window left out for them (HELD_FILE "FIRST standby N BEGIN APP:STANDBY..." or "... BEGIN failed STATUS": since when, how
+# many windows in a row, each window once; gone with the next boot or with an answer), and why
+left_out() {
+    first=$(date +%%s) n=1 t='' k='' c='' b=''
+    [ ! -f %(held)s ] || read -r t k c b _ < %(held)s
+    if [ "$k" = standby ]; then case "$t$c$b" in ''|*[!0-9]*) ;; *) first=$t n=$c; [ "$b" = "$begin" ] || n=$((c + 1)) ;; esac; fi
+    if [ "$1" = 1 ]; then what=$told; else what="failed $told"; fi
+    mkdir -p /run/kiwi-server && echo "$first standby $n $begin $what" > %(held)s.new && mv -f %(held)s.new %(held)s
+    if [ "$1" = 1 ]; then echo "$why, but neither the warm standby ($told) nor the control node answers: the next window"
+    else echo "$why, but the check whether its warm standby answers failed (kiwi-standby heard: exit $told): the next window"; fi
+    stay
+}
+# waited for first, until the window's last minute, before its turn among two masters or Self-unlock is asked for
+while ask; r=$?; [ "$r" != 0 ] && [ "$(left)" -gt 0 ]; do sleep 30; done
+[ "$r" = 0 ] || left_out "$r"
 %(turn)swhile :; do
     who=$(held); job=$(busy)
     [ -n "$who$job" ] || %(free)s
@@ -131,24 +161,13 @@ stay() { [ ! -x %(unlock)s ] || %(unlock)s off update; exit 0; }
     sleep 30
 done
 if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
-# an app here with a warm standby waits after the boot for the word of its standby or the control node (partstandby.py): the
-# restart only while one of them answers, waited for until the window's last minute. Else the window is left out, and said
-# (HELD_FILE "FIRST standby N APP:STANDBY...": since when, how many windows in a row; gone with the next boot)
-silent=''
-if [ -x %(gate)s ]; then
-    while silent=$(%(gate)s heard 2>/dev/null); [ -n "$silent" ] && [ "$(left)" -gt 0 ]; do sleep 30; done
-fi
-if [ -n "$silent" ]; then
-    first=$(date +%%s) n=1 t='' k='' c=''
-    [ ! -f %(held)s ] || read -r t k c _ < %(held)s
-    if [ "$k" = standby ]; then case "$t$c" in ''|*[!0-9]*) ;; *) first=$t n=$((c + 1)) ;; esac; fi
-    mkdir -p /run/kiwi-server && echo "$first standby $n $silent" > %(held)s
-    echo "$why, but neither the warm standby ($silent) nor the control node answers: the next window"
-    stay
-fi
+# its warm standby or the control node, asked again now: they may have gone while it waited (what it claimed is given back)
+ask; r=$?
+[ "$r" = 0 ] || left_out "$r"
 # its rings, asked again now (0: none needed, or enough answer); a disk with its LUKS password only
 if [ -x %(rings)s ] && ! %(rings)s; then echo "$why, but the rings that open its disk do not answer: a later window"; stay; fi
 if [ -x %(key)s ] && ! %(key)s; then echo "$why, but nobody would unlock its disk: a later window"; stay; fi
+if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
 rm -f %(held)s %(skipped)s
 echo "$why, rebooting"
 mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
@@ -189,7 +208,9 @@ def window_restart_sh(host):
                              "self": "updates" if itself else "", "unlock": selfunlock.PATH,
                              "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY, "agent": AGENT,
                              "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "jobs": BACKUP_JOBS,
-                             "skipped": SKIPPED_FILE, "gate": GATE,
+                             "skipped": SKIPPED_FILE, "gate": GATE, "asks": GATE_ASKS,
+                             # the control node itself: its own answer says nothing about the time after its boot
+                             "only": " standby" if "control" in (getattr(host, "modules", None) or ()) else "",
                              "turn": WINDOW_TURN % {"path": turns.PATH, "held": HELD_FILE} if two else "",
                              "free": free, "go": "trap - EXIT\n" if two else "",
                              "back": "/bin/bash %s done\n" % turns.PATH if two else ""}

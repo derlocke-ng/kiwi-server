@@ -62,7 +62,8 @@ Tried in a local VM, 16–17 November (`tests/drills/standin-vm.sh`):
   came up by itself. Then, as a first apply does it (`unlock.bind`): the LUKS password added from
   the TPM's slot, a Tang server bound, the TPM's slot removed, `rd.neednet=1`. After that it was
   unlocked by the Tang server in 25 s, and with the LUKS password when the Tang server was off. The
-  TPM unlocks nothing once the machine is adopted, so the decision "no TPM" stands.
+  TPM unlocks nothing once the machine is adopted, so the decision "no TPM" stands, but for
+  one restart at a time that an admin turns on ([Self-unlock](self-unlock.md)).
 - A Tang server whose Tang keys are thrown away, for a machine without a TPM: not possible.
   Ignition asks the Tang server at the first start even when it is given the Tang server's
   advertisement, and waits for it forever.

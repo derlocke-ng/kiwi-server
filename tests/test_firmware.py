@@ -28,7 +28,7 @@ KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEh+test+kiwi+server+key+000000000000
 BASE = "now=1000\napplied=x\nos=Debian GNU/Linux 13 (trixie)\nclock=yes\nuptime=99999\n"
 WINDOW = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}
 BIOS, DB = "a45df35ac0e948ee180fe216a5f703f32dda163f", "5bc922b7c0e948ee180fe216a5f703f32dda1640"
-HOST = types.SimpleNamespace(updates=lambda: dict(WINDOW))         # a machine's settings, as window_restart_sh reads them
+HOST = types.SimpleNamespace(cfg={}, updates=lambda: dict(WINDOW))         # a machine's settings, as window_restart_sh reads them
 
 # what `fwupdmgr get-updates --json` prints (json-glib's layout): a BIOS with two newer releases, newest
 # first, that needs a restart; the key database, which does not; a device without a release
@@ -580,14 +580,16 @@ class TestTheJob(unittest.TestCase):
         self.assertIn("quince: It reboots in its maintenance window (Sunday from 03:30) to finish them.", out)
         rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--now", "--only", self.only)
         self.assertEqual(rc, 0, err)
-        self.assertTrue(sent[-1].endswith("systemctl reboot --no-block; echo ok"), sent)
+        self.assertTrue(sent[-1].endswith("systemctl reboot --no-block || { rm -f /run/kiwi-server/going-down; exit 1; }; echo ok"), sent)
         self.assertIn("'firmware updates installed (kiwi-server firmware)' > /run/kiwi-server/going-down", sent[-1])
         # only the db, which needs no restart: nothing is marked, nothing restarts
         only_db = firmware.tokens(self.found[1:])
         for more in ([], ["--now"]):
             rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", only_db, *more)
             self.assertEqual(rc, 0, err)
-            self.assertEqual(sent[1:], [firmware.install_script([DB]), firmware.LIST, firmware.KEEP])
+            # (but its Secure Boot keys are others from the next start on: Self-unlock is told, and nothing else)
+            self.assertEqual(sent[1:], [firmware.install_script([DB]), firmware.LIST, firmware.KEEP, firmware.WAITS])
+            self.assertNotIn("reboot-required", firmware.WAITS)
             self.assertIn("quince: none of them needs a reboot", out)
         # its disk opens with its key only: no window restart comes, and it says so
         rc, out, err, sent = self.run_cli("firmware", self.path, "quince", "--yes", "--only", self.only, how="key")

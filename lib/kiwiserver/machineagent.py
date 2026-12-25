@@ -226,7 +226,8 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 ring_bind() {   # DEV FILE: DEV bound as FILE says. 0: it is (now, or was); 1: not, and why is in $ring_why
     local dev=$1 f=$2 listing slots slot want_t want_u have_t have_u tmp
     ring_why=; ring_bound=
-    listing=$(clevis luks list -d "$dev" 2>/dev/null)
+    # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
+    listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
     slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
     have_t=$(printf '%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
     have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')

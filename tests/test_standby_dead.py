@@ -968,7 +968,8 @@ class TestCommand(Base):
                     rc, said, did = self.switch()
                     self.assertIn(how, str(rc) + said)
                     self.assertEqual((did, self.applied), ((["back"] if at else []) + ["stop"] + before + back, []))
-                    self.assertEqual(bool(self.state().get(ps.TAKEN)), at == (cli, "_run_there"))
+                    rec = (self.state().get(ps.TAKEN) or {}).get("papaya/vault")
+                    self.assertEqual((rec or {}).get("tries"), 2 if at == (cli, "_run_there") else None)           # (each try is counted)
 
     def test_a_copy_of_the_network_that_does_not_know_of_it(self):
         """Another computer's older copy, applied: it stopped the app where it runs and started it with old data (a review)."""
@@ -1279,13 +1280,15 @@ class TestWhatIsShown(unittest.TestCase):
         self.assertEqual([(r["title"], r["go"]) for r in rows], [("vault on medlar", "/hosts/medlar")])
         self.assertIn("stays there, for 14 days at least", rows[0]["info"])
         rows = ui.standby_app_rows(self.pair(started=[dict(rec, done=None)])[0])
-        self.assertEqual([(r["title"], r["sub"], r["buttons"]) for r in rows], [("vault: start cut off", "It goes on within minutes", [])])
-        rows = ui.standby_app_rows(self.pair(started=[dict(rec, done=None, tries=ps.TRIES)])[0])
-        self.assertEqual(rows[0]["buttons"][0]["do"], "switch-gone:vault:quince")
+        self.assertEqual([(r["title"], r["sub"], r["buttons"]) for r in rows], [("vault: start cut off", "Nothing runs it now", rows[0]["buttons"])])
+        self.assertEqual(rows[0]["buttons"][0]["do"], "switch-gone:vault:quince")               # (without a control node nobody else goes on with it)
         # an ordinary switchover waits for quince, which has to stop the app first; a person can start it all the same
         r = ui.standby_app_rows(self.pair(started=[dict(rec, done=None, gone=False)])[0])[0]
         self.assertEqual((r["title"], r["sub"], r["buttons"][0]["do"]), ("vault: switchover cut off", "Goes on when quince answers", "switch-gone:vault:quince"))
         self.assertIn("vault may still run there", r["buttons"][0]["ask"][1])
+        m = self.pair(started=[dict(rec, done=None, gone=False)])[0]
+        r = ui.standby_app_rows(dict(m, ok=True))[0]
+        self.assertEqual((r["sub"], r["buttons"][0]["label"], r["buttons"][0]["do"]), ("Nothing runs it now", "Switch over", "switch:vault:quince"))
 
     def test_an_app_that_waits_is_said_with_its_button(self):
         text = "now=1700000000\nuptime=900\napplied=1 x\ngate=vault closed medlar kn-vault\n"

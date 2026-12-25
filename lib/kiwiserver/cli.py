@@ -12032,6 +12032,8 @@ def _switch(args, held):
         remember(False)
         taken_when = seal(False)
     else:
+        if again:               # (counted before anything can fail: the control node tries it three times, not for ever)
+            change_state(fleet, lambda now: partstandby.begin(now, src_name, part, tried=int(began), tries=int(again.get("tries") or 0) + 1))
         if again and b"kiwi-left" in remote.run(d_tgt, partstandby.unseal_script(part, again.get("run") or run)):
             raise KiwiError("%s: %s was switched over from elsewhere too, or another copy still runs: nothing was done" % (dst_name, part))
 

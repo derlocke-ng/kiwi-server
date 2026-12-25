@@ -530,7 +530,8 @@ def case_ordinary(lab):
             return
         rec = ps.taken(lab.state(), "papaya", "vault") or {}
         started = lab.runs("lychee")
-        if rec.get("done"):
+        if rec.get("done") or (not rec and "vault" in cli_listed(config.Fleet.load(lab.path).hosts["lychee"])):
+            check(lab.settle() == "lychee" and lab.together() == 0, "ordinary, cut off before call %d: it had come to its end" % n)
             continue
         lab.kill("papaya")
         lab.boot("papaya")
@@ -542,7 +543,11 @@ def case_ordinary(lab):
         rc, said = lab.command("--yes", gone=False)
         check(rc == 1 and "papaya is unreachable" in said and lab.runs("lychee") == started, "ordinary, cut off before call %d: papaya does not answer: nothing goes on" % n, said)
         lab.hides = set()
-        rc, said = lab.command("--yes", gone=False)
+        for _ in range(3):              # (the last copy can fail right after papaya's boot: then nothing runs it, and it says so)
+            rc, said = lab.command("--yes", gone=False)
+            if "nothing runs vault until this switchover is done: try it again" not in str(rc) + said:
+                break
+            check(not lab.runs("papaya") and not lab.runs("lychee"), "ordinary, cut off before call %d: the last copy did not come: nothing runs it, and it says so" % n)
         where, first = lab.settle(), (lab.book("lychee") or [(0, 0)])[0][1]
         check(rc == 0 and where == "lychee" and lab.together() == 0 and (started or first > mine), "ordinary, cut off before call %d: it answers: the app is on %s, with all "
               "that papaya wrote meanwhile (line %d after %d), never twice" % (n, where, first, mine), "%s\n%s" % (said, rc))

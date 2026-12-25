@@ -664,3 +664,37 @@ class TestHasNotHeardIt(unittest.TestCase):
         self.assertEqual(control.heard_of({}, "lime", serve, facts(5)), {})           # no list given yet
         rows = ui.tang_rows([{"name": "lime", "serves": [dict(serve, heard=False)], "way": "LUKS"}])
         self.assertEqual(rows[0]["sub"], "Not heard yet: a restart goes by its old list")
+
+
+class TestTheMachinesOwnWindow(unittest.TestCase):
+    """The outside review of 25 Dec 2026: (4.2) a machine's ask for its planned restart opened its Tang servers at any time,
+    as often as it came; (4.1) nothing took them back when it came back from that restart: they stayed open for minutes."""
+
+    def control(self, now):
+        from kiwiserver import control as controlmod
+        c = controlmod.Control.__new__(controlmod.Control)
+        c.fleet_path, c._boots, c.started = "/x/fleet.yaml", {}, []
+        c.clock = lambda: now
+        c.start = lambda action, hosts, user="", at="": c.started.append((action, hosts[0], at)) or "j1"
+        return c
+
+    def test_only_within_its_window_once_and_taken_back_when_it_is_back(self):
+        import datetime
+        from kiwiserver import config
+        quince = types.SimpleNamespace(name="quince", cfg={"unlock": {"rings": ["infra"], "at_boot": "planned"}},
+                                       updates=lambda: {"days": ["sun"], "time": "03:30", "length_minutes": 60})
+        fleet = types.SimpleNamespace(hosts={"quince": quince}, defaults={"timezone": "UTC"})
+        sunday = datetime.datetime(2026, 12, 27, tzinfo=datetime.timezone.utc).timestamp()
+        ask = lambda q: ("tang_ask=%s\n" % q).encode()      # noqa: E731
+        with mock.patch.object(config.Fleet, "load", lambda path: fleet):
+            c = self.control(sunday + 12 * 3600)                                    # Sunday noon: not its window
+            c._tang_ask_seen("quince", ask("a" * 36), "boot-1")
+            self.assertEqual(c.started, [])
+            c = self.control(sunday + 3 * 3600 + 40 * 60)                           # 03:40: within it
+            c._tang_ask_seen("quince", ask("b" * 36), "boot-1")
+            c._tang_ask_seen("quince", ask("c" * 36), "boot-1")                     # once in a window
+            self.assertEqual(c.started, [("unlock", "quince", "planned")])
+            c._tang_planned_over("quince", "boot-1")                                # still the same start: open
+            c._tang_planned_over("quince", "boot-2")                                # back from its restart: closed at once
+            c._tang_planned_over("quince", "boot-3")
+            self.assertEqual(c.started, [("unlock", "quince", "planned"), ("unlock", "quince", "over")])

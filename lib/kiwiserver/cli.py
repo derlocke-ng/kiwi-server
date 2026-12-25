@@ -12431,6 +12431,10 @@ def cmd_unlock(args):
         h = fleet.select(names[:1])[0]
         unlock.bind(h, remote.reach(h), servers)
         return
+    if getattr(args, "over", False):    # a planned restart is over (the control node saw the new boot): its minutes end now
+        for h in fleet.select(names):
+            planned_over(fleet, roles, ms, h)
+        return
     tunnels = not getattr(args, "no_tunnel", False)
     if args.manual:
         h = fleet.select(names[:1])[0]
@@ -14196,6 +14200,7 @@ def build_parser():
                    help="Pause automatic unlock, the whole network's: Automatic acts as Planned restarts while it is on")
     s.add_argument("--minutes", type=int, metavar="N", help="how long its Tang servers answer for it (default: unlock.minutes, 5)")
     s.add_argument("--planned", action="store_true", help="the control node's own, before a planned restart: no emergency key")
+    s.add_argument("--over", action="store_true", help="the control node's own: the planned restart is over, its minutes end now")
     s.add_argument("--bind", action="store_true", help="its disk bound to its Tang servers now, nothing else applied")
     s.add_argument("--settle", action="store_true", help="every Tang server told whom it may answer for now, after a change of the fleet file")
     s.add_argument("--tang", action="store_true",

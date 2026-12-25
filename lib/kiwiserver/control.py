@@ -4705,9 +4705,10 @@ class Control:
         if action == "unlock":              # Unlock disk: machines that wait at boot now, or that restart within the minutes
             if not hosts:
                 raise KiwiError("which machine?")
-            if at not in (None, "", "planned", "no-emergency"):
-                raise KiwiError("unlock: at is planned (this node's own, before a planned restart) or nothing")
-            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + (["--planned"] if at == "planned" else [])
+            if at not in (None, "", "planned", "over", "no-emergency"):
+                raise KiwiError("unlock: at is planned (this node's own, before a planned restart), over (after it) or nothing")
+            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + (
+                ["--planned"] if at == "planned" else ["--over"] if at == "over" else [])
         if action == "nbde-bind":
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -8797,11 +8798,11 @@ class Control:
 
     PLANNED_MINUTES = 15    # a planned restart: its Tang servers answer for it so long at least (a big server takes minutes to start)
 
-    def _tang_ask_seen(self, name, body):
+    def _tang_ask_seen(self, name, body, boot=""):
         """Its maintenance window asks before a planned restart (targets.TANG_ASK): where its At boot lets it (planned, or
         automatic while paused), its Tang servers answer for it for some minutes, as this node's own job. Not on demand: that
         machine's update waits for a person (docs/design/unlock.md). One question once."""
-        from . import config, selfunlock, tangkeys
+        from . import config, pieces, selfunlock, tangkeys
         question = selfunlock.asked(body, "tang_ask")
         if not question or self.__dict__.setdefault("_tang_asked", {}).get(name) == question:
             return
@@ -8809,10 +8810,33 @@ class Control:
         try:
             fleet = config.Fleet.load(self.fleet_path)
             host = fleet.hosts.get(name)
-            if host is not None and tangkeys.acts(fleet, host.cfg.get("unlock") or {}) == "planned":
-                self.start("unlock", [name], user="control", at="planned")
+            if host is None or tangkeys.acts(fleet, host.cfg.get("unlock") or {}) != "planned":
+                return
+            # only within its own maintenance window, and once in it: an ask at another time, or again, opens nothing (the
+            # outside review of 25 Dec 2026, 4.2: whoever has its agent's key kept its Tang servers open for it)
+            now, tz = self.clock(), host.cfg.get("timezone") or fleet.defaults.get("timezone") or "UTC"
+            ends = pieces.window_ends(pieces.window_of(host.updates()), now, tz)
+            if ends is None or self.__dict__.setdefault("_tang_window", {}).get(name) == ends:
+                util.warn("control: %s asked for its planned restart %s: nothing opened" % (
+                    name, "again in its maintenance window" if ends is not None else "outside its maintenance window"))
+                return
+            self._tang_window[name] = ends
+            self.start("unlock", [name], user="control", at="planned")
+            self.__dict__.setdefault("_tang_planned", {})[name] = boot or self._boots.get(name)     # (its minutes end once it is back)
         except (KiwiError, OSError, ValueError) as e:       # (its window goes on without it: it stays up)
             util.warn("control: the planned restart of %s: %s" % (name, e))
+
+    def _tang_planned_over(self, name, boot):
+        """It came back from the restart its maintenance window asked for: what was opened for it is taken back now, not at
+        the end of its minutes (the outside review, 4.1)."""
+        planned = self.__dict__.setdefault("_tang_planned", {})
+        if name not in planned or not boot or planned[name] == boot:
+            return
+        del planned[name]
+        try:
+            self.start("unlock", [name], user="control", at="over")
+        except KiwiError as e:          # (its timer on the Tang server's machine ends them)
+            util.warn("control: the planned minutes of %s end by their timer: %s" % (name, e))
 
     BIND_AGAIN = 1800       # a disk whose binding did not work (its machine restarted just then) is tried again after this
     #                         long, then after twice as long each time, up to a day
@@ -10056,7 +10080,7 @@ class Control:
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
         path = os.path.join(self.reports_dir, name + ".txt")
         self._self_unlock_seen(name, body, path)
-        self._tang_ask_seen(name, body)
+        self._tang_ask_seen(name, body, boot)
         tmp = "%s.%d.tmp" % (path, threading.get_ident())
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
             fh.write(body)
@@ -10078,6 +10102,7 @@ class Control:
                 self._restart_news[name] = {"boot": boot, "since": self.clock(),
                                             "at": int(self.clock() - up) if isinstance(up, int) else int(self.clock())}
         self._boots[name] = boot
+        self._tang_planned_over(name, boot)
         for n in sorted(({name} if before != boot else set()) | set(self._opened_ask)):
             try:                    # (before the restart's job says that it is back)
                 with self._opened_lock:

@@ -817,12 +817,17 @@ def when_silent(host):
 
 
 # ---- the record -----------------------------------------------------------------------------------------------
+# An apply this soon after the record is none: its agent, applying pieces that changed shortly before (another machine removed), in
+# the seconds before it powered off. A machine installed anew takes longer (the lab, 25 Dec 2026: a master's record was dropped so)
+AGENT_LATE = 300
+
+
 def record(state, host, server=None):
     """What an erase that was cut off left of this machine. One from before its last apply is none: it was installed anew
     since, and has data again. Nor is one of another machine that had the name (its mark), or that was another server at the provider: by
     the id in its settings, and by the server that is there now (`server`), where that is known."""
     r = (state.get("erase") or {}).get(host.name)
-    if not isinstance(r, dict) or float((state.get("applied") or {}).get(host.name) or 0) > float(r.get("at") or 0):
+    if not isinstance(r, dict) or float((state.get("applied") or {}).get(host.name) or 0) > float(r.get("at") or 0) + AGENT_LATE:
         return {}
     if r.get("mark") != host.fleet.machine_mark(host) or r.get("vps") != _ref(host):
         return {}

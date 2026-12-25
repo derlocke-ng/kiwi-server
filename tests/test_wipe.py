@@ -583,7 +583,9 @@ class TestRemoveAndErase(Base):
         f = self.net()
         self.cut_after_its_answer(f)
         self.installed_anew()
-        cli.change_state(f, lambda s: s.setdefault("applied", {}).__setitem__("quince", time.time() + 5))
+        cli.change_state(f, lambda s: s.setdefault("applied", {}).__setitem__("quince", time.time() + 1))
+        self.assertNotEqual(self.rec(f), {})        # its agent's last report, in the seconds before it powered off (the lab, 25 Dec 2026)
+        cli.change_state(f, lambda s: s.setdefault("applied", {}).__setitem__("quince", time.time() + wipe.AGENT_LATE + 5))
         self.assertEqual(self.rec(f), {})
         self.up = False
         rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)

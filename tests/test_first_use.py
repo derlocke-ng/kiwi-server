@@ -75,7 +75,8 @@ class FirstUse(unittest.TestCase):
         said = self.readiness()
         self.assertNotIn("only on itself", said)
         self.assertIn("papaya backs up every night, to itself, with an offsite copy", said)
-        self.assertIn("ok Every machine with data keeps two copies of it, one of them elsewhere (3-2-1).", said)
+        # set up is not seen: no status check has reported a copy yet, and none is claimed
+        self.assertIn("? 3-2-1 (two copies, one elsewhere) is set up. The last status check did not say that every copy is there: papaya.", said)
         # and the server lets it in: it is on its own list of clients
         f = config.Fleet.load(self.path)
         self.assertEqual(cli.backup_clients_of(f.hosts["papaya"]), ["papaya.home"])
@@ -96,7 +97,9 @@ class FirstUse(unittest.TestCase):
         self.assertIn("offsite_url", data["hosts"]["papaya"]["node"]["backup-server"])
         self.assertNotIn("backup-server", data["hosts"]["lychee"]["node"]["modules"])
         self.valid()
-        self.assertIn("ok Every machine with data keeps two copies", self.readiness())
+        said = self.readiness()
+        self.assertIn("did not say that every copy is there: lychee and papaya.", said)
+        self.assertNotIn("keeps two copies", said)
 
     def test_without_backups_nothing_says_all_is_well(self):
         self.network(answers(("papaya", "cloud-gateway")))
@@ -128,11 +131,11 @@ class FirstUse(unittest.TestCase):
         data = self.network(a)
         mods = data["hosts"]["papaya"]["node"]["modules"]
         self.assertEqual(len(mods), len(set(mods)))             # tang, control: ticked and given anyway
-        self.assertEqual(set(mods), set(names) | {"vpn-client"})
+        self.assertEqual(set(mods), set(names) | {"mesh"})
         self.valid()
         a["nodes"][0]["apps"] = next(s["apps"] for s in starts if s["preset"] == "cloud")
         data, _made = setup.make(a, self.tmp)
-        self.assertEqual(data["hosts"]["papaya"]["node"]["modules"], ["vpn-client", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "tang"])
+        self.assertEqual(data["hosts"]["papaya"]["node"]["modules"], ["mesh", "reverse-proxy", "cloud", "vault", "portainer", "accounts", "tang"])
         # photos on a gateway are files too: they are what is backed up
         a = answers(("papaya", "gateway"), ("lychee", "minimal"), backup="machine")
         a["nodes"][0]["apps"] = ["reverse-proxy", "gateway", "dns", "immich"]

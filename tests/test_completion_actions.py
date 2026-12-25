@@ -129,7 +129,7 @@ class TestCompletionOfActions(unittest.TestCase):
         for word in ('opts="', "ssh seed ring", "init sign trust", "status build", "add remove qr seen"):
             self.assertNotIn(word, script)
         self.assertEqual(self.complete("kiwi-server", "toolchain", ""), ["status", "build"])
-        self.assertEqual(self.complete("kiwi-server", "sshca", "fleet.yaml", ""), ["init", "sign", "trust"])
+        self.assertEqual(self.complete("kiwi-server", "sshca", "fleet.yaml", ""), ["sign", "trust"])
 
     def test_the_table_is_asked_once_a_shell(self):
         fake = os.path.join(self.tmp, "bin")

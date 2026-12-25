@@ -4,10 +4,15 @@ Documentation=https://github.com/derlocke-ng/kiwi-server
 After=systemd-journald.service
 
 [Service]
-# sshd logs to the journal only (Debian 13, CoreOS); fail2ban's image reads files. A day's worth:
-# the unit ends after a day and starts again on an empty file
+# sshd logs to the journal only (Debian 13, CoreOS); fail2ban's image reads files. The unit ends after a day and
+# starts again; the file is emptied at a start only once it has grown past 5 MB, or when its first entry is older than
+# {{ f2b_days or 1 }} day(s) (privacy.logs_days, a day without it): it names who logged in and from where. Every start emptied it before,
+# and every restart of this unit took the failed logins of the last hours from fail2ban's sight. ($$ and %% are
+# systemd's way to write a dollar and a percent sign)
 ExecStartPre=/usr/bin/install -d -m 0755 /var/log/kiwi
-ExecStartPre=/bin/sh -c ': > /var/log/kiwi/sshd.log'
+ExecStartPre=/bin/sh -c 'test -e /var/log/kiwi/sshd.log || : > /var/log/kiwi/sshd.log'
+ExecStartPre=/bin/sh -c 'test "$$(stat -c %%s /var/log/kiwi/sshd.log)" -lt 5242880 || : > /var/log/kiwi/sshd.log'
+ExecStartPre=/bin/sh -c 'a=$$(sed -n "/^[0-9]/{s/ .*//p;q}" /var/log/kiwi/sshd.log); test -z "$$a" || test "$$(date -d "$$a" +%%s || echo 0)" -gt "$$(($$(date +%%s) - {{ f2b_days or 1 }} * 86400))" || : > /var/log/kiwi/sshd.log'
 # OpenSSH 9.8 and later log as sshd-session, which fail2ban 1.1.0's filter does not know yet
 ExecStart=/bin/sh -c 'journalctl -f -n 0 -o short-iso _COMM=sshd _COMM=sshd-session | sed -u "s/ sshd-session\\[/ sshd[/" >> /var/log/kiwi/sshd.log'
 RuntimeMaxSec=1d

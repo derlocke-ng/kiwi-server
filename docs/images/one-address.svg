@@ -39,6 +39,6 @@
   <!-- names -->
   <rect x="24" y="396" width="712" height="68" rx="10" fill="#fbf6ee" stroke="#d9b98a"/>
   <text x="44" y="421" font-weight="700">lime</text><text x="130" y="421">10.8.0.5</text><text x="236" y="421">the running machine, the same answer at every site and from both masters</text>
-  <text x="44" y="447" font-weight="700">lime-boot</text><text x="130" y="447">10.8.250.5</text><text x="236" y="447">its boot system while it waits for its LUKS password; refused once it runs</text>
-  <text x="736" y="486" text-anchor="end" fill="#777" font-size="11">Proposal, 22 December 2026</text>
+  <text x="44" y="447" font-weight="700">lime-boot</text><text x="130" y="447">10.8.240.5</text><text x="236" y="447">its boot system while it waits for its LUKS password; refused once it runs</text>
+  <text x="736" y="486" text-anchor="end" fill="#777" font-size="11">Built December 2026</text>
 </svg>

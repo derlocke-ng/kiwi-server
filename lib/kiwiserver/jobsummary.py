@@ -175,7 +175,11 @@ KEEP = {"errors": re.compile(r"^(?:error:|warning:)|\b(?:failed|not well|do not 
         "changes": re.compile(r"^::\s|\b(?:changed|restarted|applied|updated|rebooting|pulled|installed|removed)\b", re.I)}
 
 
+# what a line says went well, in words an error has too: left out before it is looked at
+_WELL = re.compile(r"\bno container reports unhealthy\b|\bits reports are refused from now on\b", re.I)
+
+
 def shown(lines, show="all"):
     """The log as asked for: all of it, only its errors and warnings, or only what changed (`show`)."""
     pick = KEEP.get(show)
-    return list(lines) if pick is None else [ln for ln in lines if pick.search(ln)]
+    return list(lines) if pick is None else [ln for ln in lines if pick.search(_WELL.sub("", ln))]

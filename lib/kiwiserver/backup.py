@@ -18,6 +18,13 @@ but tar and age is needed to open one by hand:
 A fleet without a store keeps the older kind: a gzipped tar encrypted by
 openssl (AES-256-CBC, PBKDF2 key from a passphrase):
   openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 -in X | tar xz
+
+A backup server with an offsite copy gets the newest network backups for its offsite host too (backlog 473): each
+one whole, encrypted once more with age for the same keys and named by its time only, for its list and its file names
+say which network it is, its controllers and its version. Its backup-offsite.sh puts them there beside the copy of
+the store, outside that copy's encryption (its key is in them): the offsite host and the recovery key alone bring the
+network back (offsite.py, kiwi-server restore --offsite):
+  age -d -i KEYFILE 20261225T030000Z.age > X
 """
 import datetime
 import io
@@ -28,17 +35,22 @@ import shutil
 import hashlib
 import hmac
 import shlex
+import stat
 import subprocess
 import sys
 import tarfile
 import zlib
 import tempfile
 import time
+import yaml
 
 from . import VERSION, remote, store as storemod, util
 from .util import KiwiError
 
 REMOTE_DIR = "/var/lib/kiwi-server/backups"
+OFFSITE_DIR = REMOTE_DIR + "/offsite"       # on a backup server with an offsite copy: what goes to its offsite host
+OFFSITE_KEEP = 3                            # the newest network backups kept there, and at the offsite host
+OFFSITE_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z\.age")
 SUFFIX = ".tar"             # a fleet with a store: opened by its recovery key
 OLD_SUFFIX = ".tar.enc"     # a fleet without one: opened by a passphrase
 ENC_ARGS = ["-aes-256-cbc", "-md", "sha256", "-pbkdf2", "-iter", "600000"]
@@ -76,38 +88,99 @@ def decrypt(data, passphrase):
         raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup")
 
 
-def _walk(path):
-    if os.path.isfile(path):
-        yield path
+def _regular(path):
+    """Is it a file, or a link to one? A link that leads nowhere, a FIFO or a socket is not. A name that is gone meanwhile counts
+    as one: whoever reads it finds out (util.whole)."""
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return not os.path.islink(path)
+
+
+def _walk(path, files, left):
+    """The files at `path` go into `files`; into `left` what is there and is no file (_regular), and the folders below it that this
+    user cannot read."""
+    if not os.path.isdir(path):
+        (files if _regular(path) else left).append(path)
         return
-    for root, dirs, files in os.walk(path):
-        dirs[:] = sorted(d for d in dirs if d not in EXCLUDE_DIRS)
-        for f in sorted(files):
-            if not f.endswith(EXCLUDE_SUFFIXES):
-                yield os.path.join(root, f)
+    dirs = []
+    for name in util.names(path):
+        p = os.path.join(path, name)
+        if os.path.isdir(p):
+            if name not in EXCLUDE_DIRS:
+                dirs.append(p)
+        elif not name.endswith(EXCLUDE_SUFFIXES):
+            (files if _regular(p) else left).append(p)
+    for p in dirs:
+        if os.path.islink(p) or not os.access(p, os.R_OK | os.X_OK) and os.path.isdir(p):
+            left.append(p)
+        else:
+            _walk(p, files, left)
+
+
+def _below(fleet, roots, skip):
+    """([(path, name in the network backup)] of the files at `roots`, each once, [the names of what is left out there (_walk)]).
+    `skip(name, real path)`: not that one."""
+    files, left, out, without, seen = [], [], [], [], set()
+    for root in roots:
+        if os.path.exists(root):
+            _walk(root, files, left)
+
+    def name(path):
+        rel = os.path.relpath(path, fleet.dir)
+        if rel.startswith(".."):        # outside the fleet directory: kept under outside/<path>
+            rel = os.path.join("outside", os.path.abspath(path).lstrip("/"))
+        return rel
+    for f in files:
+        real = os.path.realpath(f)
+        if real not in seen and not skip(name(f), real):
+            seen.add(real)
+            out.append((f, name(f)))
+    taken = tuple(os.path.realpath(r) + os.sep for r in roots)
+    for p in left:
+        there = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+        folder = os.path.islink(p) and os.path.isdir(p) and (os.path.realpath(p) + os.sep).startswith(taken)     # (taken by its own name)
+        if not folder and name(p) not in without and not skip(name(p), there):
+            without.append(name(p))
+    return out, sorted(without)
+
+
+def _content(path):
+    """(bytes, mode, time) of a file. When something else is in its place meanwhile, the file is gone (util.whole): a FIFO would
+    hold the reader."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        now = os.fstat(fd)
+        if not stat.S_ISREG(now.st_mode):
+            raise FileNotFoundError("%s is no file any more" % path)
+        with open(fd, "rb", closefd=False) as f:
+            return f.read(), stat.S_IMODE(now.st_mode), int(now.st_mtime)
+    finally:
+        os.close(fd)
+
+
+def _read(fleet, listed):
+    """([(name, bytes, mode, time)], [the names left out]) of what `listed(fleet)` says, every file, also while others put files in
+    their place (util.whole)."""
+    def read(_dir):
+        files, without = listed(fleet)
+        return [(name, *_content(path)) for path, name in files], without
+    return util.whole(fleet.dir, read)
+
+
+def _fleet_files(fleet):
+    cfg = fleet.defaults.get("backup") or {}
+    tls = fleet.defaults.get("tls") or {}
+    roots = [fleet.path, fleet.resolve_path("secrets"), fleet.resolve_path(tls.get("ca_dir") or "secrets/ca")]
+    roots += [fleet.resolve_path(str(x)) for x in (cfg.get("extra") or [])]
+    out, without = _below(fleet, roots, lambda _name, _real: False)
+    return sorted(out, key=lambda t: t[1]), without
 
 
 def fleet_files(fleet):
     """(path, name in the archive) for what the fleet needs: the fleet file,
     secrets/, the CA directory and backup.extra. Never output/ or an ISO."""
-    cfg = fleet.defaults.get("backup") or {}
-    tls = fleet.defaults.get("tls") or {}
-    roots = [fleet.path, fleet.resolve_path("secrets"), fleet.resolve_path(tls.get("ca_dir") or "secrets/ca")]
-    roots += [fleet.resolve_path(str(x)) for x in (cfg.get("extra") or [])]
-    out, seen = [], set()
-    for root in roots:
-        if not os.path.exists(root):
-            continue
-        for f in _walk(root):
-            real = os.path.realpath(f)
-            if real in seen:
-                continue
-            seen.add(real)
-            rel = os.path.relpath(f, fleet.dir)
-            if rel.startswith(".."):   # outside the fleet directory: kept under outside/<path>
-                rel = os.path.join("outside", os.path.abspath(f).lstrip("/"))
-            out.append((f, rel))
-    return sorted(out, key=lambda t: t[1])
+    return util.whole(fleet.dir, lambda _dir: _fleet_files(fleet))[0]
 
 
 def archive_name(fleet, when=None):
@@ -124,8 +197,10 @@ def is_name(name):
 def create(fleet, passphrase):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for path, arc in fleet_files(fleet):
-            tar.add(path, arcname=arc, recursive=False)
+        for name, data, mode, when in _read(fleet, _fleet_files)[0]:
+            info = tarfile.TarInfo(name)
+            info.size, info.mode, info.mtime = len(data), mode, when
+            tar.addfile(info, io.BytesIO(data))
     return encrypt(buf.getvalue(), passphrase)
 
 
@@ -149,7 +224,7 @@ def _gunzip(raw, most, too_large):
 
 
 def restore(data, passphrase, into, most=None):
-    """Unpack an archive into a directory (created 0700); every file 0600. `most`: the bytes its
+    """Unpack an archive into a directory (created 0700); every file 0600, and 0700 a script from outside secrets/. `most`: the bytes its
     files may unpack to, and then MEMBERS_MOST files at most (a control node unpacks it in RAM):
     gunzipped with that limit first, then looked at member by member."""
     raw = decrypt(data, passphrase)
@@ -192,10 +267,12 @@ def restore(data, passphrase, into, most=None):
                 raise KiwiError("the network backup could not be unpacked (%s): %s" % (m.name[:80], getattr(e, "strerror", None) or e))
             if m.isfile():
                 names.append(m.name)
+    runs = {os.path.normpath(m.name) for m in members if m.isfile() and m.mode & 0o100}
     for root, dirs, files in os.walk(into):
         os.chmod(root, 0o700)
         for f in files:
-            os.chmod(os.path.join(root, f), 0o600)
+            name = os.path.relpath(os.path.join(root, f), into)
+            os.chmod(os.path.join(root, f), 0o700 if name in runs and name.split(os.sep)[0] != "secrets" else 0o600)
     return names
 
 
@@ -223,6 +300,7 @@ _KEY = re.compile(r"age1[0-9a-z]{20,200}|age1pq1[0-9a-z]{1952}")     # classic, 
 _STORE_ID = re.compile(r"# store: [0-9a-f]{16}")
 
 
+NAMED_MOST = 10              # names of what is left out, in one sentence
 COPY_MOST = 64 << 20         # bytes of a network backup that the control page and a machine's copy login take
 
 
@@ -233,9 +311,18 @@ def missing(fleet):
     return [str(x) for x in extra if not os.path.exists(fleet.resolve_path(str(x)))]
 
 
+def left_out(fleet):
+    """The names of what is there and does not go into the network backup, for it is no file, or cannot be read (_walk)."""
+    return util.whole(fleet.dir, lambda _dir: (_copy_files if has_store(fleet) else _fleet_files)(fleet))[1]
+
+
 def shortfalls(fleet, data):
     """What is short of whole in a network backup just made, a sentence each: said where it is made."""
     out = ["it is without %s: named in backup.extra, and not there" % x for x in missing(fleet)]
+    left = left_out(fleet)
+    if left:
+        out.append("it is without %s%s: not a file (a link that leads nowhere or to a folder, a socket), or a folder that cannot be read"
+                   % (", ".join(left[:NAMED_MOST]), " and %d more" % (len(left) - NAMED_MOST) if len(left) > NAMED_MOST else ""))
     if len(data) > COPY_MOST:
         out.append("it is %d MB, more than the %d MB the control page takes: restore it with Kiwi Server or kiwi-server restore"
                    % (len(data) >> 20, COPY_MOST >> 20))
@@ -246,13 +333,10 @@ def has_store(fleet):
     return storemod.Store.for_fleet(fleet.path).exists()
 
 
-def copy_files(fleet):
-    """(path, name in the copy) of the plain files a copy takes, each encrypted on the way:
-    the fleet file, federation.yaml, backup.extra, and a CA kept outside secrets/. What is in
-    secrets/ travels in the store."""
+def _copy_files(fleet):
     from . import federation
     st = storemod.Store.for_fleet(fleet.path)
-    inside = os.path.realpath(st.link) + os.sep
+    inside, own = os.path.realpath(st.link) + os.sep, {os.path.realpath(st.file), os.path.realpath(st.recipients)}
     cfg = fleet.defaults.get("backup") or {}
     tls = fleet.defaults.get("tls") or {}
     # (and the fleet's state: what was set up and applied, names and times; a control node restored from the copy
@@ -260,22 +344,15 @@ def copy_files(fleet):
     roots = [fleet.path, os.path.join(fleet.dir, federation.FILE), fleet.resolve_path(tls.get("ca_dir") or "secrets/ca"),
              os.path.join(fleet.dir, ".kiwi-state.json")]
     roots += [fleet.resolve_path(str(x)) for x in (cfg.get("extra") or [])]
-    out, seen = [], {os.path.realpath(st.file), os.path.realpath(st.recipients)}
-    for root in roots:
-        if not os.path.exists(root):
-            continue
-        for f in _walk(root):
-            real = os.path.realpath(f)
-            if real in seen or real.startswith(inside):
-                continue
-            seen.add(real)
-            rel = os.path.relpath(f, fleet.dir)
-            if rel.startswith(".."):   # outside the fleet directory: kept under outside/<path>
-                rel = os.path.join("outside", os.path.abspath(f).lstrip("/"))
-            if rel.split("/")[0] == "secrets":
-                continue                # (the store's place: nothing plain belongs there)
-            out.append((f, rel))
-    return out
+    # (secrets/ is the store's place: nothing plain belongs there)
+    return _below(fleet, roots, lambda name, real: real in own or real.startswith(inside) or name.split("/")[0] == "secrets")
+
+
+def copy_files(fleet):
+    """(path, name in the copy) of the plain files a copy takes, each encrypted on the way:
+    the fleet file, federation.yaml, backup.extra, and a CA kept outside secrets/. What is in
+    secrets/ travels in the store."""
+    return util.whole(fleet.dir, lambda _dir: _copy_files(fleet))[0]
 
 
 def _signature(key, manifest):
@@ -310,14 +387,20 @@ def create_copy(fleet, when=None):
     if not st.exists():
         raise KiwiError("this network has no secret store: its network backup is encrypted with a backup passphrase")
     st.sync()                   # what changed in the open store, into secrets.age first
-    files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
-    for path, name in copy_files(fleet):
-        files[name + ".age"] = storemod.encrypt_bytes(st.recipients, util.read_bytes(path))
-    try:
-        key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
-    except OSError:
-        key = ""            # a store made before 2.170.0: unsigned until `secrets copy-key`
-    return pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet))
+    with st.settled():          # (all of it for the same keys, else no recovery key opened the whole backup)
+        files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
+        read, left = _read(fleet, _copy_files)
+        for name, data, _mode, _time in read:
+            files[name + ".age"] = storemod.encrypt_bytes(st.recipients, data)
+        try:
+            key = util.read_text(fleet.resolve_path("secrets/" + storemod.COPY_KEY)).strip()
+        except FileNotFoundError:
+            key = None          # a store made before 2.170.0: unsigned until `secrets copy-key`
+        if key == "":           # (there and empty: a write cut off, not a store without one; a review, 25 Dec 2026)
+            raise KiwiError("the network backup's signing key (secrets/%s) is empty: nothing was made" % storemod.COPY_KEY)
+    data = pack(os.path.basename(fleet.path), files, when, key or None, missing(fleet) + left)
+    read_copy(data)             # read back before it counts: it holds the fleet file and the store (a review, 25 Dec 2026)
+    return data
 
 
 UNSIGNED = ("this network backup has no signature. Network backups are signed since 2.170.0, once the secret store has "
@@ -384,13 +467,13 @@ def read_copy(data):
                     raise KiwiError("the network backup holds something that is not allowed: %r" % m.name[:80])
                 files[m.name] = tar.extractfile(m).read()
     except (tarfile.TarError, EOFError):
-        raise KiwiError("this is not a network backup, or it is cut short")
+        raise util.NamedError("copy", "this is not a network backup, or it is cut short")
     try:
         manifest = json.loads(files.pop(MANIFEST))
         fmt, fleet_name = manifest["format"], manifest["fleet"]
         listed = {f["name"]: f["sha256"] for f in manifest["files"]}
     except (KeyError, ValueError, TypeError):
-        raise KiwiError("this is not a network backup: it has no list of its files")
+        raise util.NamedError("copy", "this is not a network backup: it has no list of its files")
     if fmt != FORMAT:
         raise KiwiError("this network backup is of a kind this version does not know (%r): a newer kiwi-server opens it" % (fmt,))
     if set(listed) != set(files):
@@ -400,7 +483,7 @@ def read_copy(data):
             raise KiwiError("the network backup is damaged: %s is not what its list says" % name)
     needed = (storemod.FILE, storemod.RECIPIENTS)
     if not _safe(fleet_name) or "/" in fleet_name or not all(n in files for n in needed + (fleet_name + ".age",)):
-        raise KiwiError("this is not a network backup: the secret store or the fleet file is missing")
+        raise util.NamedError("copy", "this is not a network backup: the secret store or the fleet file is missing")
     for name in files:
         plain = name[:-4]
         if name not in needed and (not name.endswith(".age") or not plain or plain in needed
@@ -408,6 +491,15 @@ def read_copy(data):
             raise KiwiError("the network backup holds something that is not allowed: %r" % name[:80])
     _check_recipients(files[storemod.RECIPIENTS])
     return manifest, files
+
+
+def made_at(data):
+    """When a copy was made (seconds since the epoch), as its list says; None where it does not."""
+    import calendar
+    try:
+        return calendar.timegm(time.strptime(str(read_copy(data)[0].get("time")), "%Y-%m-%dT%H:%M:%SZ"))
+    except (KiwiError, ValueError):
+        return None
 
 
 def open_copy(data, identity, unsigned_ok=False):
@@ -469,6 +561,61 @@ def restore_copy(data, identity, into, unsigned_ok=False):
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         util.write_bytes(path, blob, 0o600)
     return fleet_name, sorted(list(kept) + list(plain))
+
+
+WHOSE = "controllers.json"      # in the secret store: whose the controllers are, and whether roles count (Control._whose)
+
+
+def _with_accounts(fleet_path):
+    """Is the accounts app in this network, whose groups give the roles? True as well when that cannot be told."""
+    from . import config, modules as modmod, roles as rolesmod
+    try:
+        if not (yaml.safe_load(util.read_text(fleet_path)) or {}).get("hosts"):
+            return False                                # (no machine yet, so no app: Fleet.load refuses such a file)
+        fleet, roles, ms = config.Fleet.load(fleet_path), rolesmod.discover(), modmod.discover()
+        unsure = False
+        for h in fleet.hosts.values():
+            if h.role in roles and not h.standby_of:
+                try:
+                    rolesmod.resolve_settings(roles[h.role], h, ms)
+                except KiwiError:       # (a module of the network's own sources, a file that is not here: its apps are not known)
+                    unsure = True
+            if "accounts" in (h.modules or []) or "accounts" in ((h.role_settings_raw or {}).get("modules") or []):
+                return True
+        return unsure
+    except yaml.YAMLError as e:         # (its message quotes the line, and a line of a fleet file may hold a secret)
+        mark = getattr(e, "problem_mark", None)
+        util.warn("restore: whether this network has the accounts app could not be told: the fleet file is no YAML%s"
+                  % (" (line %d)" % (mark.line + 1) if mark else ""))
+        return True
+    except (KiwiError, OSError, ValueError, AttributeError, TypeError) as e:
+        util.warn("restore: whether this network has the accounts app could not be told: %s" % e)
+        return True
+
+
+def roles_restored(fleet_path, st):
+    """Whether roles count for the controllers of a network just restored, by its own switch in its secret store (`st`,
+    open): True, False (an admin had turned them off, or there is no accounts app), or "again". That is a network backup
+    from before the first person was set, or without the record: nobody can tell whether roles counted later, so they are
+    turned on here. No controller is an admin by a restore; the persons are set again with the network password."""
+    path = os.path.join(st.dir, "secrets", WHOSE)
+    try:
+        got = json.loads(util.read_text(path))
+        controllers = got["controllers"]
+        roles = got.get("roles")
+        if not isinstance(controllers, dict) or roles not in (True, False, None):
+            raise ValueError
+    except FileNotFoundError:
+        controllers, roles = {}, None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "again"          # (there but unreadable: no controller has a role by it)
+    if roles is not None:
+        return roles
+    if not _with_accounts(fleet_path):
+        return False
+    util.write_text(path, json.dumps({"roles": True, "controllers": controllers}, sort_keys=True) + "\n", 0o600)
+    st.sync()
+    return "again"
 
 
 def recovery_key(path=None, passphrase_path=None):
@@ -550,12 +697,18 @@ _LIST = "ls -1t %s/fleet-*" + SUFFIX + " %s/fleet-*" + OLD_SUFFIX + " 2>/dev/nul
 
 def store_remote(data, target, name, keep=10, runner=subprocess.run):
     """Into REMOTE_DIR on the node (root, 0700); the newest `keep` stay.
-    Returns what the node keeps afterwards."""
+    Returns what the node keeps afterwards. It takes its name only when all of it came, as long and with the sum it had here, and is
+    on the disk before an older one goes (a review, 25 Dec 2026)."""
     d, n = REMOTE_DIR, shlex.quote(name)
-    script = ("set -e; d=%s; install -d -m 0700 \"$d\"; cat > \"$d\"/%s.tmp; chmod 0600 \"$d\"/%s.tmp; "
-              "mv -f \"$d\"/%s.tmp \"$d\"/%s; %s | tail -n +%d | xargs -r rm -f; "
-              "ls -1t \"$d\"" % (d, n, n, n, n, _LIST % ('"$d"', '"$d"'), int(keep) + 1))
-    return _ssh(target, script, data, runner).decode(errors="replace").split()
+    # (the one just stored is never pruned, whatever time the others have; one name a line)
+    script = ("set -e; d=%s; install -d -m 0700 \"$d\"; find \"$d\" -maxdepth 1 -name '.incoming.??????' -mtime +0 -exec rm -f {} + 2>/dev/null || true; "
+              "t=$(mktemp \"$d\"/.incoming.XXXXXX); cat > \"$t\"; "
+              "if [ \"$(wc -c < \"$t\")\" -ne %d ] || [ \"$(sha256sum < \"$t\" | cut -c1-64)\" != %s ]; then "
+              "rm -f \"$t\"; echo 'the network backup came cut short or changed: nothing was replaced' >&2; exit 1; fi; "
+              "chmod 0600 \"$t\"; sync \"$t\"; mv -f \"$t\" \"$d\"/%s; sync -f \"$d\"; "
+              "{ %s || true; } | grep -vxF -- \"$d\"/%s | tail -n +%d | while IFS= read -r f; do rm -f -- \"$f\"; done; "
+              "ls -1t \"$d\"" % (d, len(data), hashlib.sha256(data).hexdigest(), n, _LIST % ('"$d"', '"$d"'), n, max(int(keep), 1)))
+    return _ssh(target, script, data, runner).decode(errors="replace").splitlines()
 
 
 def list_remote(target, runner=subprocess.run):
@@ -573,6 +726,58 @@ def fetch_remote(target, name=None, runner=subprocess.run):
     if not is_name(name):
         raise KiwiError("not a network backup name: %r" % name)
     return name, _ssh(target, "cat %s/%s" % (REMOTE_DIR, shlex.quote(name)), None, runner)
+
+
+# ---- the network backups for an offsite copy --------------------------------------
+
+def offsite_name(when=None):
+    """A network backup's name at the offsite host: the time it was made, nothing else."""
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(when)) + ".age"
+
+
+def offsite_hosts(fleet, set_up=None):
+    """The machines whose backup server keeps an offsite copy (backup-server.offsite_url), of those that are set up."""
+    return [h for h in fleet.hosts.values() if "backup-server" in (h.modules or []) and not h.standby_of
+            and str((h.module_settings.get("backup-server") or {}).get("offsite_url") or "")
+            and (set_up is None or h.name in set_up)]
+
+
+def for_offsite(fleet, data):
+    """A network backup (create_copy) as its offsite host gets it: whole, encrypted once more for the secret store's keys.
+    Needs the public keys only."""
+    st = storemod.Store.for_fleet(fleet.path)
+    return storemod.encrypt_bytes(st.recipients, data, " the network backup for the offsite copy")
+
+
+def store_offsite(data, target, name, keep=OFFSITE_KEEP, runner=subprocess.run):
+    """Into OFFSITE_DIR on a backup server (root, 0700); the newest `keep` stay. Returns what it keeps."""
+    if not OFFSITE_NAME.fullmatch(name):
+        raise KiwiError("not a name of a network backup for an offsite copy: %r" % name)
+    d = OFFSITE_DIR
+    script = ("set -e; d=%s; install -d -m 0700 %s \"$d\"; cat > \"$d\"/%s.tmp; chmod 0600 \"$d\"/%s.tmp; mv -f \"$d\"/%s.tmp \"$d\"/%s; "
+              "ls -1 \"$d\" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | sort -r | tail -n +%d | sed \"s|^|$d/|\" | xargs -r rm -f; "
+              "ls -1 \"$d\"" % (d, REMOTE_DIR, name, name, name, name, int(keep) + 1))
+    return _ssh(target, script, data, runner).decode(errors="replace").split()
+
+
+def from_offsite(data, identity):
+    """The network backup inside one from an offsite host, opened with the recovery key (or a controller's key). What it
+    holds is checked as any network backup is (read_copy, its signature in open_copy)."""
+    tmp = tempfile.mkdtemp(prefix="kiwi-offsite-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
+    try:
+        staged = os.path.join(tmp, "one.age")
+        util.write_bytes(staged, data, 0o600)
+        try:
+            inner = storemod.decrypt_file(identity, staged)
+        except storemod.AgeTooOld:
+            raise
+        except KiwiError:
+            raise util.NamedError("copy-key-wrong", "that key does not open the network backup at the offsite host")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if kind(inner) != "store":
+        raise util.NamedError("copy", "what the offsite host holds is no network backup")
+    return inner
 
 
 # ---- old snapshots of the machines' data (the backup and backup-server modules) ----------
@@ -645,16 +850,32 @@ def snapshots_in(tgt, runtime, repo, image, password, host, part, runner=subproc
     return [s for s in _answer(out.splitlines(), tgt, repo) if part in (s.get("tags") or [])]
 
 
-def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), fewer="", runner=subprocess.run):
+BUSY = "kiwi-offsite-busy"
+
+
+def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=False, moved=(), fewer="", lock="", runner=subprocess.run):
     """Forget what the rules no longer keep in one machine's repository and free the space.
 
     A machine can only add to its repository, so this happens on the backup node, on the
     files themselves, from the operator's machine: the node does not hold the password. It
     comes in on stdin and lives in the container for as long as this takes.
     `moved`: the apps that left this machine (outlived); `fewer`: the shell line that tells the offsite copy that this
-    repository shrinks on purpose."""
+    repository shrinks on purpose. `lock`: the backup server's offsite.lock, which its offsite copy holds while it runs:
+    what deletes waits for it ten minutes, then leaves its turn out (NamedError offsite-busy, no failure: the next try
+    prunes). A prune during the copy kept that repository's new backups off the offsite host for a night, and the night's
+    run failed (backlog 472)."""
     keep = keep or KEEP
     restic = _restic(runtime, repo, image)
+    held = ("exec 8>>%s && flock -w 600 8 || { echo '%s: the offsite copy of this store runs' >&2; exit 75; }\n" % (shlex.quote(lock), BUSY)
+            if lock and not dry_run else "")
+
+    def run(script):
+        try:
+            return remote.run(tgt, held + script, data, runner=runner)
+        except KiwiError as e:
+            if BUSY in str(e):
+                raise util.NamedError("offsite-busy", "the offsite copy of this store runs: pruned at the next try") from None
+            raise
     rules = " ".join("--keep-%s %d" % (k, n) for k, n in keep.items())
     script = "[ -d %s ] || { echo '[]'; exit 0; }\n%s forget --json --group-by host,tags %s%s" % (
         shlex.quote(repo), restic, rules, " --dry-run" if dry_run else "")
@@ -663,18 +884,18 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
         # A restic killed half way, a power cut say, leaves its lock and this would wait on it
         # for nothing. Only those go: a lock in use is refreshed and is never old enough.
         remote.run(tgt, "[ -d %s ] || exit 0\n%s unlock" % (shlex.quote(repo), restic), data, runner=runner)
-    groups = _answer(remote.run(tgt, script, data, runner=runner).decode(errors="replace").splitlines(), tgt, repo)
+    groups = _answer(run(script).decode(errors="replace").splitlines(), tgt, repo)
     old = outlived(groups, moved, keep) if moved else []
     if old and not dry_run:
         if not all(re.fullmatch(r"[0-9a-f]{64}", i) for i in old):
             raise KiwiError("%s: restic's answer about %s could not be read" % (tgt, repo))
-        remote.run(tgt, "%s%s forget %s" % (fewer + "\n" if fewer else "", restic, " ".join(old)), data, runner=runner)
+        run("%s%s forget %s" % (fewer + "\n" if fewer else "", restic, " ".join(old)))
     result = {"kept": sum(len(g.get("keep") or []) for g in groups) - len(old),
               "removed": sum(len(g.get("remove") or []) for g in groups) + len(old), "freed": ""}
     if moved:
         result["moved"] = len(old)
     if result["removed"] and not dry_run:
-        out = remote.run(tgt, restic + " prune", data, runner=runner).decode(errors="replace")
+        out = run(restic + " prune").decode(errors="replace")
         result["freed"] = " ".join(ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.startswith("total prune:"))
     return result
 
@@ -995,12 +1216,13 @@ def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=Fals
                     "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
                     "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
                     "n=0\nuntil ex true >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; sleep 10; done\n"
-                    "ex wg set wg0 peer %s remove || exit 1\n"
-                    "f=%s\n[ -f \"$f\" ] && awk -v k=%s 'BEGIN{RS=\"\";ORS=\"\\n\\n\"} index($0, \"PublicKey = \" k \"\\n\") == 0' "
+                    "k=%s\nf=%s\n%s"      # (the list of what is not loaded: wg0.conf may come back as it was until the control node knows)
+                    "ex wg set wg0 peer \"$k\" remove || exit 1\n"
+                    "[ -f \"$f\" ] && awk -v k=%s 'BEGIN{RS=\"\";ORS=\"\\n\\n\"} index($0, \"PublicKey = \" k \"\\n\") == 0' "
                     "\"$f\" > \"$f.new\" && mv \"$f.new\" \"$f\"\n"
                     "systemctl stop %s.timer 2>/dev/null\nsystemctl disable %s.timer 2>/dev/null\n"
                     "rm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
-                    % (client, shlex.quote(public), conf, shlex.quote(public), unit, unit, unit, unit, client))
+                    % (client, shlex.quote(public), conf, wgplain.NEVER_LOAD_SH, shlex.quote(public), unit, unit, unit, unit, client))
     script = plain_script if plain else ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\n"
               "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
               "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
@@ -1054,6 +1276,8 @@ def give_key(host, tgt, client, private, public, runner=subprocess.run):
             raise KiwiError("%s: something else on its VPN server has the WireGuard key of %s" % (host.name, client))
         if not peers.give_key(client, private, public):
             return False
+        if tgt is None:             # (the caller brings the network's peers onto the master when it is through)
+            return "kept"
         wgplain.push(host, tgt, runner)
         return "live"
     state = wireguard_state(host, tgt, runner)

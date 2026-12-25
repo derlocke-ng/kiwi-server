@@ -46,6 +46,58 @@ linked network's DNS already), and the Network map draws what the linked network
 it. The status page and the registry (`linked` in `/api/registry`) list its services under
 *Shared by* its name, like this network's own. These are names, not secrets: anyone on the linked network's VPN who asks gets them.
 
+## What the masters tell each other
+
+Built in December 2026 (kiwi-modules' vpn-server 1.11.0, `lib/kiwiserver/linkinfo.py`), so that a
+rotated CA needs no new link file. The master's VPN server answers `GET /link` on port 51824
+(`fed-link`), on the link and nowhere else. Who asks is told by the address, which WireGuard ties to
+the linked network's link key; each linked network gets its own part and no other. All of it is
+public: certificates, certificate requests and fingerprints.
+
+| It says | For |
+|---|---|
+| `ca`, `cross` | this network's CA, and its cross certificate while a rotation is under way |
+| `trusts` | the fingerprint of the linked network's CA this network knows |
+| `machines`, `requests` | one domain on both sides: the machines here, and a certificate request for each one that needs a certificate for the name the other side gives it |
+| `signed`, `chain` | the certificates this network's CA signed for the other side's requests, those it does not have yet |
+| `has`, `serves` | which of the other side's certificates are here, and which of them the machines' web servers show (`alias_cert` in each one's report; without a control node, whether the machine was applied since) |
+
+A report holds about 35 requests and 25 certificates at a time (RSA-4096); the next ones follow as soon as those
+are taken, so a rotation reaches 100 machines within minutes.
+
+Each master asks the others with its report, once a minute (`link_info`, whole when it changed and every
+ten minutes), and the control node takes what is proven:
+
+- **Another CA** only when the CA it knows, or the one before it (`ca_was`: a rotation undone and begun
+  again before the linked network heard of it), signed the cross certificate of the new one: a CA's
+  certificate, for the new one's name and key, permitting no name that CA may not sign. Until
+  the rotation ends it keeps the one before (`ca_was`), and goes back to it when the rotation is undone.
+- **A CA nothing proves** changes nothing. *Linked networks* says *Its CA changed: take its link
+  file again*, and the audit log has it.
+- **A certificate for a machine here** as from a link file: signed by the linked network's CA, for the
+  machine's key now and its names there, and one a web server starts with.
+- **Requests** are signed for the names this network gives the other one's machines, and no others.
+
+**A rotation of the CA, step by step.** One network rotates, the other one is linked to it:
+
+| Step | A power cut or restart after it |
+|---|---|
+| 1. The new CA beside the old one, cross-signed; the machines' certificates issued again | the linked network knows the old CA; every chain leads to both |
+| 2. The master tells the new CA and the cross certificate | nothing is lost: it says so again with every question |
+| 3. The linked network keeps the new CA and, as `ca_was`, the old one | the same: it hears it again within ten minutes |
+| 4. It says which CA it knows; the rotating one signs its machines' names again | the old certificates stay in place until then: the rotating network's devices trust both CAs |
+| 5. The linked network's machines take the new certificates, and their reports say that they show them | a machine that is off takes them when it is back; until then *Finish* waits for it |
+| 6. *Finish* waits for every linked network (steps 3 and 5), then the old CA goes | finishing again takes the rest; the cross certificate goes last |
+| 7. The linked network hears of no cross certificate: `ca_was` goes | it keeps both until it hears it |
+
+A network without a control node answers what its last apply put on its master, and takes nothing over
+the link: it takes a new link file, as before. A linked network that is gone for good, or whose admin takes
+a link file, is left out: *Skip* beside *Undo* under *Rotate keys*, or
+`kiwi-server rotate NETWORK ca --skip NAME`.
+
+`tests/test_link_ca.py` makes two networks and cuts each step at every write; the drill
+`tests/drills/translate-netns.py` asks over a real WireGuard link in network namespaces.
+
 ## Names and certificates
 
 Each Pi-hole forwards the linked network's domain to the linked network's DNS over the link.
@@ -258,7 +310,9 @@ How A's devices come to trust B's certificates, two cases, decided on 19 Novembe
   machine (public: the TLS key's public half); the side that sees the other translated signs them
   on `--accept` into `<it>.signed-for-<partner>.yaml`, which goes back and is taken with
   `--accept` too, only for this network, signed by the CA in the linked network's link file, for
-  the machine's TLS key and its names.
+  the machine's TLS key and its names. Between two control nodes the certificates go over the link and
+are signed again before they run out ([what the masters tell each
+other](#what-the-masters-tell-each-other)); no file has to go back.
 
 **What does not change.** `share` and `from` are written in the linked network's own words, as
 now; the TXT records, the Network map and Access rules show the alias names.
@@ -279,7 +333,8 @@ move.py): it lists each machine's new VPN address and name, the groups' new VPN 
 passwords and data disks' LUKS keys that would be kept (pinned first), the devices that need a
 new WireGuard config, the linked networks that link again, whether the CA needs replacing (its
 name constraint), and refuses a VPN subnet that overlaps a LAN at home or a domain that cannot
-work. It changes nothing. The apply is not built yet. What it has to carry:
+work. It changes nothing. The apply is not built yet; how it would run is in
+[renumber.md](renumber.md). What it has to carry:
 
 - **VPN subnet:** every node's and device's VPN address in it, the groups' VPN subnets, the
   access rules written as addresses. While it moves, the master's VPN server serves both VPN

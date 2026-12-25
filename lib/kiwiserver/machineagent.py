@@ -15,7 +15,7 @@ import re
 import secrets as pysecrets
 import time
 
-from . import facts, modules as modmod, names as namesmod, remote, spare, unitsh, util
+from . import atrest, facts, modules as modmod, names as namesmod, remote, spare, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-server/agent"
@@ -70,8 +70,7 @@ SCRIPT = r'''#!/bin/bash
 d=${KIWI_AGENT_DIR:-/etc/kiwi-server/agent}
 . "$d/conf" || exit 0
 st=${KIWI_AGENT_STATE:-/var/lib/kiwi-server/agent}; mkdir -p -m 0700 "$st" 2>/dev/null
-''' + WAYS.strip("\n") + r'''
-body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
+''' + WAYS.strip("\n") + "\n" + atrest.OWN_DISKS + r'''body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
 sig() { openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1; }
 # from install media: a key of the media's own (media-key, media-id), good for this once. The control node answers it
 # with the machine's own key, sealed and signed with the media's; the media's key goes, and a second use of the same
@@ -115,6 +114,10 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
         case $what in
             restart|start|stop)
                 case $services in *" $target "*) ;; *) echo "kiwi-done $id 2 no such service here: $target" >> "$st/told"; continue ;; esac
+                # (an app that waits for its warm standby's word: systemd skips its start and says nothing)
+                if [ "$what" != stop ] && "${KIWI_GATE_BIN:-/usr/local/sbin/kiwi-standby}" lines 2>/dev/null | grep -Eq "^[^ ]+ closed .* $target( |\$)"; then
+                    echo "kiwi-done $id 2 $target waits for a word from its warm standby" >> "$st/told"; continue
+                fi
                 said=$(timeout 180 systemctl "$what" "$target.service" 2>&1); rc=$? ;;
             update)
                 said=$(systemd-run --quiet --collect --unit="kiwi-order-$id" /usr/local/bin/kiwi-stack update 2>&1); rc=$?
@@ -129,6 +132,30 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
         echo "kiwi-done $id $rc $(printf '%s' "$said" | tr '\n' ' ' | cut -c1-200)" >> "$st/told"
     done < "$1"
     if [ -f "$st/done" ]; then tail -n 200 "$st/done" > "$st/done.new" && mv -f "$st/done.new" "$st/done"; fi
+}
+# ---- an app of this machine that another one keeps ready (partstandby.py, "Never twice"): the control node's answer to a
+# report that says "gate=APP closed" (after a boot), the line "standby APP may|no AT SIGNATURE": it still runs here, or it
+# was started on its warm standby meanwhile. Said in this answer or not at all: one that is minutes old says nothing.
+# "may" counts for 60 seconds after this machine asked, by its own uptime, whatever the two clocks say: its standby takes the app
+# after 180 seconds of silence at the earliest (partstandby.QUIET). "no" always stops it
+asked=$(cut -d. -f1 /proc/uptime)
+standby_word() {
+    local kind part what at sign want now gate=${KIWI_GATE_BIN:-/usr/local/sbin/kiwi-standby} pull=${KIWI_PULL_BIN:-/usr/local/sbin/kiwi-standby-pull}
+    while read -r kind part what at sign; do
+        [ "$kind" = standby ] || continue
+        case $part in ""|*[!a-z0-9-]*) continue ;; esac
+        case $at in ""|*[!0-9]*) continue ;; esac
+        want=$(printf 'standby\n%s\n%s\n%s\n%s' "$NAME" "$part" "$what" "$at" | sig)
+        if [ -z "$want" ] || [ "$want" != "$sign" ]; then logger -t kiwi-agent "whether $part runs here is not signed by the control node: left"; continue; fi
+        now=$(date +%s)
+        if [ $((now - at)) -gt 300 ] || [ $((at - now)) -gt 300 ]; then continue; fi
+        case $what in
+            leave:*) [ ! -x "$pull" ] || "$pull" --leave "$part" "${what#leave:}" </dev/null >/dev/null 2>&1 ;;     # (the app went on from there)
+            may|no:*:*) [ -x "$gate" ] || continue ;;&
+            may) if [ $(($(cut -d. -f1 /proc/uptime) - asked)) -le 60 ] && [ $((now - at)) -le 120 ]; then "$gate" open "$part" "said by the control node"; fi ;;
+            no:*:*) what=${what#no:}; "$gate" close "$part" "said by the control node" "${what%%:*}" "${what#*:}" ;;     # no:SINCE:WHERE
+        esac
+    done < "$1"
 }
 # ---- the pieces this machine runs (docs/design/engine.md): the control node's answer names two
 # checksums, of its stack's folder without its secrets and of the secrets; what differs from what runs
@@ -180,6 +207,31 @@ apply_lock() {  # an apply over SSH runs (cli.run_role takes this lock too): wha
     [ -z "$(find "${KIWI_AGENT_RUN:-/run}/kiwi-server/switching" -mmin -30 2>/dev/null)" ] || return 1
     exec 7>"${KIWI_AGENT_RUN:-/run}/kiwi-apply.lock" && flock -n 7
 }
+# This machine's own records of its apps with a warm standby (partstandby.py), their containers behind them. Pieces that do not fit are
+# from before that (a control node that lost its last change, or was restored from an older network backup) and are left. The app it
+# took over (state/APP.taken): they only keep it ready here, or do not have it at all, and would stop it. (One that went elsewhere
+# since then: the control node said so before, and its gate ended the record. Without a gate here nobody can say it: they count.) The
+# app that went from here (state/APP.went): they bring it back. An apply over SSH does that, and ends the record first
+before_take() { # DIR
+    local f c p on=${KIWI_STANDBY_DIR:-/etc/kiwi-server/standby} ready runs
+    ready=" $(sed -n 's/^KS_STACK_READY=(\(.*\))$/\1/p' "$1/stack.sh" 2>/dev/null | tr -d "'\"") "
+    runs=" $(sed -n 's/^KS_STACK_SERVICES=(\(.*\))$/\1/p' "$1/stack.sh" 2>/dev/null | tr -d "'\"") "
+    for f in "$on"/state/*.taken; do
+        [ -s "$f" ] || continue
+        p=$(basename "$f" .taken)
+        for c in $(cut -d' ' -f3- "$f"); do
+            case $ready in *" $c "*) engine_said="they are from before $p was started here"; return 0 ;; esac
+            case $runs in *" $c "*) ;; *) if grep -q "^$p " "$on/gate.conf" 2>/dev/null; then engine_said="they are from before $p was started here"; return 0; fi ;; esac
+        done
+    done
+    for f in "$on"/state/*.went; do
+        [ -s "$f" ] || continue
+        for c in $(cut -d' ' -f3- "$f"); do
+            case $runs in *" $c "*) engine_said="they are from before $(basename "$f" .went) went to $(cut -d' ' -f1 "$f")"; return 0 ;; esac
+        done
+    done
+    return 1
+}
 run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is another, else its stack alone
     if whole "$1" "$2"; then
         echo "kiwi-agent: the whole role (the machine's own part is another than before, or this is its first)"
@@ -224,14 +276,62 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 # has (clevis luks pass: those Tang servers must answer), binds the new one (Clevis checks each Tang server's key against
 # the thumbprint named), then removes the old one. No LUKS password travels. What it could not do waits in $eng/rings
 # ("waits WHY"), which its report says; an apply from the control node binds it with the LUKS password on record
+ring_bind() {   # DEV FILE: DEV bound as FILE says. 0: it is (now, or was); 1: not, and why is in $ring_why
+    local dev=$1 f=$2 listing slots slot want_t want_u have_t have_u tmp fresh
+    ring_why=; ring_bound=
+    # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
+    listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
+    slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
+    have_t=$(printf '%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
+    have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')
+    want_t=$(sed -n 's/.*"t":\([0-9]*\)}$/\1/p' "$f" | tail -n 1)          # (sorted keys: the outer threshold is last)
+    want_u=$(grep -o '"url":"[^"]*"' "$f" | sort -u | tr '\n' ' ')
+    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ]; then return 0; fi
+    apply_lock || { ring_why=busy; return 1; }      # an apply over SSH runs: it may bind it right now
+    # (a new binding that did not give the disk's key went again: the next try waits 15 minutes, each writes to the LUKS header)
+    ring_why="its new Tang servers do not give its key from this machine now"
+    [ -z "$(find "$eng/rings.tried" -mmin -15 2>/dev/null)" ] || return 1
+    tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || { ring_why=busy; return 1; }
+    chmod 0700 "$tmp"
+    for slot in $slots; do
+        # (the last line: cryptsetup's warning on a machine low on memory comes before the key, unlock.ADD_KEY_SCRIPT)
+        clevis luks pass -d "$dev" -s "$slot" 2>/dev/null > "$tmp/said" && tail -n 1 "$tmp/said" > "$tmp/key" && [ -s "$tmp/key" ] && break
+        : > "$tmp/key"
+    done
+    if [ ! -s "$tmp/key" ]; then
+        rm -rf "$tmp"
+        ring_why="none of the Tang servers its disk is bound to answers now"; return 1
+    fi
+    if ! clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$(cat "$f")" > "$tmp/log" 2>&1; then
+        ring_why="the new binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-160)"
+        rm -rf "$tmp"; return 1
+    fi
+    fresh=                          # (the old bindings go only when the new one gave the key, as unlock.DATA_SCRIPT)
+    for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p'); do
+        case " $slots" in *" $slot "*) ;; *) fresh=$slot ;; esac
+    done
+    if [ -z "$fresh" ] || ! clevis luks pass -d "$dev" -s "$fresh" 2>/dev/null > "$tmp/said" || ! tail -n 1 "$tmp/said" > "$tmp/key" \
+        || ! cryptsetup open --test-passphrase --key-file="$tmp/key" "$dev" >/dev/null 2>&1; then
+        [ -z "$fresh" ] || clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
+        rm -rf "$tmp"; touch "$eng/rings.tried"
+        ring_why="its new Tang servers do not give its key from this machine now"; return 1
+    fi
+    rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
+    rm -f "$eng/rings.tried"
+    for slot in $slots; do
+        clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || logger -t kiwi-agent "its old Tang binding in slot $slot stays: clevis luks unbind failed"
+    done
+    ring_bound=1
+    logger -t kiwi-agent "$dev is bound to the Tang servers its pieces name: $want_u"
+}
 rings() {
-    local f dev devs listing slots slot want_t want_u have_t have_u tmp
+    local f dev devs uuid name at way table=${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}
     [ -s "$eng/current" ] || return 0
     f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/unlock/tree.json"
     [ -s "$f" ] || { rm -f "$eng/rings"; return 0; }
     command -v clevis >/dev/null 2>&1 || { echo "waits Clevis is not on this machine" > "$eng/rings"; return 0; }
-    devs=""
-    for dev in $(blkid -c /dev/null -t TYPE=crypto_LUKS -o device 2>/dev/null); do
+    devs=""         # (its data disks are not among these: they follow below)
+    for dev in $(own_disks); do
         clevis luks list -d "$dev" 2>/dev/null | grep -q '^[0-9]*: sss ' && devs="$devs $dev"
     done
     set -- $devs
@@ -240,38 +340,22 @@ rings() {
         else echo "waits more than one disk has a Tang binding:$devs" > "$eng/rings"; fi
         return 0
     fi
-    dev=$1
-    listing=$(clevis luks list -d "$dev" 2>/dev/null)
-    slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
-    have_t=$(printf '%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
-    have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')
-    want_t=$(sed -n 's/.*"t":\([0-9]*\)}$/\1/p' "$f" | tail -n 1)          # (sorted keys: the outer threshold is last)
-    want_u=$(grep -o '"url":"[^"]*"' "$f" | sort -u | tr '\n' ' ')
-    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ]; then
-        [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"
+    if ring_bind "$1" "$f"; then
+        if [ -n "$ring_bound" ]; then echo "bound $(date +%s)" > "$eng/rings"
+        else [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"; fi
+    else
+        [ "$ring_why" = busy ] || echo "waits $ring_why" > "$eng/rings"
         return 0
     fi
-    apply_lock || return 0          # an apply over SSH runs: it may bind it right now
-    tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || return 0
-    chmod 0700 "$tmp"
-    for slot in $slots; do
-        clevis luks pass -d "$dev" -s "$slot" > "$tmp/key" 2>/dev/null && [ -s "$tmp/key" ] && break
-        : > "$tmp/key"
-    done
-    if [ ! -s "$tmp/key" ]; then
-        rm -rf "$tmp"
-        echo "waits none of the Tang servers its disk is bound to answers now" > "$eng/rings"; return 0
-    fi
-    if ! clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$(cat "$f")" > "$tmp/log" 2>&1; then
-        echo "waits the new binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-160)" > "$eng/rings"
-        rm -rf "$tmp"; return 0
-    fi
-    rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
-    for slot in $slots; do
-        clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || logger -t kiwi-agent "its old Tang binding in slot $slot stays: clevis luks unbind failed"
-    done
-    echo "bound $(date +%s)" > "$eng/rings"
-    logger -t kiwi-agent "its disk is bound to the Tang servers its pieces name: $want_u"
+    # its data disks that are bound to Tang servers follow the same tree (the first binding of one is the control
+    # node's: unlock.data_disks)
+    [ -s "$table" ] || return 0
+    while read -r name uuid at way; do
+        [ "$way" = tang ] || continue
+        dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null </dev/null) || continue
+        clevis luks list -d "$dev" 2>/dev/null </dev/null | grep -q '^[0-9]*: sss ' || continue
+        ring_bind "$dev" "$f" </dev/null || { [ "$ring_why" = busy ] || logger -t kiwi-agent "its data disk at $at keeps its Tang binding: $ring_why"; }
+    done < "$table"
 }
 engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW WINDOW SIGNATURE"
     local kind plain secret at how window sign want now tries new rc prev x applied=0 hold=0
@@ -300,11 +384,11 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         engine_said=""; rc=1
         if fetch plain "$plain" "$eng/plain.tgz" && fetch secret "$secret" "$eng/secret.tgz"; then
             if tar -xzf "$eng/plain.tgz" -C "$new.new" --no-same-owner 2>/dev/null \
-                    && tar -xzf "$eng/secret.tgz" -C "$new.new" --no-same-owner 2>/dev/null; then
+                    && tar -xzf "$eng/secret.tgz" -C "$new.new" --no-same-owner 2>/dev/null && ! before_take "$new.new"; then
                 applied=1; rc=0
                 run_pieces "$new.new" "$prev" "$hold" > "$eng/last.log" 2>&1 || rc=$?
                 [ "$rc" = 0 ] || engine_said="applying them ended with $rc: $(tail -n 1 "$eng/last.log" | tr -d '\r' | cut -c1-160)"
-            else
+            elif [ -z "$engine_said" ]; then
                 engine_said="the pieces did not unpack"
             fi
         fi
@@ -325,12 +409,16 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             echo "$plain $secret $tries $engine_said" > "$eng/failed"
             logger -t kiwi-agent "the pieces $plain $secret did not apply: $engine_said"
             # an apply that stopped halfway: back to the folder it ran before, which is still here (its whole
-            # role, when the ones that failed brought another)
+            # role, when the ones that failed brought another). What was held for the update window stays held on the way back.
+            # KS_WAY_BACK: that role takes no data disk out, it may be older than the disk (roles.mount_lines)
             if [ "$applied" = 1 ] && [ -n "$prev" ] && [ -f "$eng/$prev/stack.sh" ]; then
                 if whole "$new.new" "$prev" && [ -f "$eng/$prev/role.sh" ]; then
-                    ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    KS_WAY_BACK=1 KS_HOLD_RESTARTS=$hold ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    if [ -s "${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}" ]; then
+                        echo "$plain $secret $tries $engine_said; its data disks stayed as they were" > "$eng/failed"
+                    fi
                 elif [ -x "$stack" ]; then
-                    "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    KS_HOLD_RESTARTS=$hold "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
                 fi
             fi
             rm -rf "$new.new"
@@ -386,7 +474,11 @@ near_take() {
             if [ -e "$z/peers" ]; then rm -f "$z/peers"; logger -t kiwi-agent "no neighbour at its site any more"; fi
             return 0
         fi
-        [ -s "$z/peers" ] && [ "$(sha256sum < "$z/peers" | cut -d' ' -f1)" = "$sum" ] && return 0       # it has them
+        if [ -s "$z/peers" ] && [ "$(sha256sum < "$z/peers" | cut -d' ' -f1)" = "$sum" ]; then     # it has them. (the file's
+            # time says when they were last named: the mesh app drops the PCs in it after an hour without that)
+            [ -z "$(find "$z/peers" -mmin +10 2>/dev/null)" ] || touch "$z/peers"
+            return 0
+        fi
         mkdir -p "$eng" "$z" 2>/dev/null; chmod 0700 "$eng" "$z" 2>/dev/null
         if ! (umask 077; fetch near "$sum" "$z/peers.new"); then
             rm -f "$z"/peers.new*
@@ -585,6 +677,8 @@ rot_says() {
         [ -n "$k" ] && all="$all $k"
     done
     echo "kiwi-engine wg$all"
+    # the machine's own keys (their public halves) that its masters answered with (kiwi-stack wg-key)
+    echo "kiwi-engine own$("$stack" wg-key state 2>/dev/null | awk '$3 == "works" && $2 ~ /=$/ {printf " %s", $2}')"
     if [ -s "$eng/current" ]; then
         f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/wireguard-next"
         [ -s "$f" ] && nx=$(awk '{printf " %s", $3}' "$f")
@@ -598,6 +692,92 @@ rot_says() {
         k=$(sed -n '/"server"/,/}/s/.*"publicKey"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9+/=]*\)".*/\1/p' "$f" | head -n 1)
     fi
     if [ -n "$k" ]; then echo "kiwi-engine server $k"; fi
+}
+# ---- who logged in by SSH since the last report, and the programs they ran with sudo at a terminal (sshlogins.py), from the
+# journal. sshd's and logind's lines count only from root's processes (_UID 0, journald's own word: any user writes
+# entries that call themselves sshd, with any text). sudo writes with the user id of who called it: its line belongs to a
+# login through its session (_SYSTEMD_SESSION, which journald sets from the process's cgroup, so nobody else's entry has
+# it). One JSON object a line: a text with blank lines and fields in it is no record of its own, and the cursor is the
+# journal's own field. Only this machine's admin and root (ADMIN in conf): the accounts of an app are left out before
+# anything is counted. Not the machines' own (root with a forced command: backups, standbys). The sessions that are
+# open are kept in $st/logins.sessions. At most 100 lines a report: it stops there, and the next report goes on after
+# the last entry read. The cursor moves once the control node has the lines (logins_taken)
+logins() {
+    local cur="$st/logins.cursor" old="$st/logins.sessions" lost="$st/logins.lost" err="$st/logins.err" from=(--since -1min) at try
+    command -v journalctl >/dev/null 2>&1 || return 0
+    rm -f "$cur.next"               # (of a report the control node did not take)
+    if [ -s "$cur" ]; then from=("--after-cursor=$(cat "$cur")")
+    elif [ -s "$lost" ]; then       # (the cursor was dropped, below, and no report was taken since)
+        at=$(cat "$lost"); case $at in ''|*[!0-9]*) ;; *) from=(--since "@$at") ;; esac
+    fi
+    : >> "$old"
+    for try in 1 2; do
+        timeout 15 journalctl -q "${from[@]}" -t sshd-session -t sshd -t sudo -t systemd-logind --no-pager -o json \
+            --output-fields=MESSAGE,SESSION_ID,LEADER,_SYSTEMD_SESSION,_PID,_COMM,_UID 2>"$err" \
+        | awk -v old="$old" -v cur="$cur.next" -v keep="$old.next" -v admin="${ADMIN:-}" '
+            # a string field of one object (flat, as journalctl writes it; a quote inside a text is \", so "KEY":" is found
+            # only where a field begins). What is no string (null, bytes as numbers) is "". Line ends in a text become spaces
+            function field(line, key,    c, s, out) {
+                if (!match(line, "\"" key "\" *: *\"")) return ""     # (older journalctl writes spaces around the colon)
+                s = substr(line, RSTART + RLENGTH); out = ""
+                while (s != "") {
+                    c = substr(s, 1, 1)
+                    if (c == "\"") break
+                    if (c == "\\") {
+                        c = substr(s, 2, 1); s = substr(s, 2)
+                        if (c == "n" || c == "t" || c == "r") c = " "
+                        else if (c == "u") { c = "?"; s = substr(s, 5) }
+                    }
+                    out = out c; s = substr(s, 2)
+                }
+                return out
+            }
+            BEGIN { while ((getline l < old) > 0) { i = index(l, " "); by[substr(l, 1, i - 1)] = substr(l, i + 1) } }
+            {
+                if (sent >= 100) exit               # (not read: the next report begins with it)
+                # journalctl was stopped inside a line (its 15 seconds): no entry, and its cursor is half a one, which
+                # journalctl refuses ever after. A whole line ends its object outside of any text
+                t = $0; gsub(/\\./, "", t)
+                if ($0 !~ /\}$/ || gsub(/"/, "", t) % 2) next
+                m = field($0, "MESSAGE"); s = field($0, "SESSION_ID"); lead = field($0, "LEADER")
+                ses = field($0, "_SYSTEMD_SESSION"); pid = field($0, "_PID"); c = field($0, "_COMM"); root = field($0, "_UID") == "0"
+                at = field($0, "__REALTIME_TIMESTAMP"); at = substr(at, 1, length(at) - 6)
+                last = field($0, "__CURSOR")
+                if (root && c ~ /^sshd/ && m ~ /^Root login accepted for forced command/) forced[pid] = 1
+                else if (root && c ~ /^sshd/ && m ~ /^Accepted / && !(pid in forced)) {
+                    n = split(m, w, " ")            # Accepted METHOD for USER from ADDRESS port N ssh2: TYPE KEY [ID NAME (serial N) CA TYPE KEY]
+                    if (w[3] != "for" || w[5] != "from" || at !~ /^[0-9]+$/) next
+                    if (admin != "" && w[4] != admin && w[4] != "root") next
+                    id = ""
+                    if (w[10] ~ /-CERT$/ && match(m, / ID .* \(serial [0-9]+\) CA /)) { id = substr(m, RSTART + 4, RLENGTH - 8); sub(/ \(serial [0-9]+\)$/, "", id) }
+                    who = w[4] " " w[6] " " w[2] " " (n > 10 && w[11] ~ /^SHA256:/ ? w[11] : "-") (id != "" ? " " substr(id, 1, 80) : "")
+                    came[pid] = who; sent++; print "kiwi-login in " at " " who
+                }
+                else if (root && c == "systemd-logind" && s ~ /^[A-Za-z0-9_]+$/ && (lead in came)) by[s] = came[lead]
+                else if (c == "sudo" && ses != "" && (ses in by) && m ~ /TTY=/ && match(m, /COMMAND=[^ ]+/) && at ~ /^[0-9]+$/) {
+                    p = substr(m, RSTART + 8, RLENGTH - 8); sub(/.*\//, "", p)
+                    if (p != "" && !((ses, p) in ran)) { ran[ses, p] = 1; sent++; print "kiwi-login sudo " at " " substr(p, 1, 40) " " by[ses] }
+                }
+            }
+            END {
+                if (last != "") print last > cur
+                printf "" > keep
+                for (x in by) if ((getline l < ("/run/systemd/sessions/" x)) >= 0) print x " " by[x] >> keep
+            }'
+        # a cursor journalctl cannot read (its file was cut, the journal is another one) is refused every time, and no login
+        # came from this machine again: begin without it, from when it was written, and say so until a report is taken
+        [ "${PIPESTATUS[0]}" != 0 ] && [ "$try" = 1 ] && [ -s "$cur" ] && grep -qi cursor "$err" 2>/dev/null || break
+        at=$(stat -c %Y "$cur" 2>/dev/null); case $at in ''|*[!0-9]*) at=$(($(date +%s) - 60)) ;; esac
+        echo "$at" > "$lost"; rm -f "$cur" "$cur.next"; from=(--since "@$at")
+    done
+    rm -f "$err"
+    [ -f "$old.next" ] && mv -f "$old.next" "$old"
+    if [ -s "$lost" ]; then echo "kiwi-login lost $(date +%s)"; fi
+}
+# the control node took the report with these lines: the next one goes on after them
+logins_taken() {
+    [ -f "$st/logins.cursor.next" ] && mv -f "$st/logins.cursor.next" "$st/logins.cursor"
+    rm -f "$st/logins.lost"
 }
 if [ "${1:-}" = last ]; then
     # its last report, when the machine goes down (kiwi-agent-last.service stops): why, so that a
@@ -623,8 +803,11 @@ else
     # the pieces it runs, and the ones that did not apply (agent 2: it runs the whole role its pieces bring; agent 3:
     # it says what a rotation of the CA or a master's WireGuard key waits for; agent 4: it binds its disk to the Tang
     # servers its pieces name; agent 5: it takes the network's names, and says which zone it holds; agent 6: it says
-    # where the machines at its site reach it, and takes its neighbours)
-    echo "kiwi-engine agent 6" >> "$body"
+    # where the machines at its site reach it, and takes its neighbours; agent 8: it says who logged in by SSH;
+    # agent 9: it reports to the control page's address before while a new one does not take its reports;
+    # agent 10: the WireGuard keys its tunnels run with)
+    echo "kiwi-engine agent 10" >> "$body"
+    (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
     [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/names/zone.tsv" ] && echo "kiwi-engine names $(sha256sum < "$eng/names/zone.tsv" | cut -d' ' -f1)" >> "$body"
@@ -649,7 +832,7 @@ else
     fi
     wait=20
 fi
-now=$(date +%s); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+now=$(date +%s); asked=$(cut -d. -f1 /proc/uptime); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
 sign=$(printf '%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$sum" | openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1)
 send() {
@@ -657,18 +840,36 @@ send() {
         -H "Content-Type: text/plain" -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" \
         -H "X-Kiwi-Sign: $sign" -H "X-Kiwi-Orders: 1" -H "X-Kiwi-Engine: 1" --data-binary @"$body" "$URL/api/report" 2>&1 | tail -1
 }
-if [ -z "$sign" ]; then out="no signature (is openssl there?)"; else
-by send
+# The control page's name changed (control_hostname): the control node may be applied last, and its web server does not serve
+# the new name until then. The address that took the last report is kept ($st/url), and while the new one does not take a
+# report the one before gets it, checked against the same CA; the new one is asked first each time, and counts once it took one
+before=$(cat "$st/url" 2>/dev/null)
+case $before in https://*[!A-Za-z0-9.:-]*|https://) before= ;; https://*) ;; *) before= ;; esac
+if [ -z "$sign" ]; then out="no signature (is openssl there?)"
+elif [ -n "$before" ] && [ "$before" != "$URL" ]; then
+    now_url=$URL first=000
+    [ -n "${quick:-}" ] || { by send; first=$out; }     # (going down: seconds are left, for the one that answered a minute ago)
+    if [ "$first" != 200 ]; then
+        URL=$before; way "$at"; by send
+        [ "$out" = 200 ] || [ -n "${quick:-}" ] || { URL=$now_url; way "$at"; out=$first; }
+    fi
+else
+    by send
 fi
+if [ "$out" = 200 ] && [ "$URL" != "$before" ]; then printf '%s\n' "$URL" > "$st/url.new" && mv -f "$st/url.new" "$st/url"; fi
 [ "${1:-}" = last ] && { logger -t kiwi-agent "last report to $URL ($(cut -d' ' -f2- "$body")): $out"; exit 0; }
 if [ "$out" = 200 ]; then
     : > "$st/told"                  # it has them
+    logins_taken
+    near_take "$resp"   # the machines and PCs at its site, for the mesh app's direct connections. First: one that lost its
+    #                     rights is out now, not after an order or an apply that takes minutes
+    standby_word "$resp"    # its apps with a warm standby: may they run here? Before an order that takes minutes
+    mkdir -p "${KIWI_RUN:-/run/kiwi-server}" && : > "${KIWI_RUN:-/run/kiwi-server}/heard"       # (since the boot: partstandby.PULL waits for it)
     orders "$resp"
     engine_ran=""
     zone_take "$resp"   # a master or a site's gateway: the network's names
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     zone_view           # and its view of them, as its pieces say
-    near_take "$resp"   # the machines at its site, for the mesh app's direct connections
     opener_take "$resp" # a machine whose disk the control node opens at boot: it is there for it
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
     (ssh_cert) || true  # its SSH host certificate, as its pieces bring it
@@ -686,7 +887,7 @@ if [ "$out" = 200 ]; then
         case $0 in */kiwi-agent) exec 9>&-; KIWI_AGENT_AGAIN=1 exec "$0" ;; esac
     fi
 fi
-[ "$out" = "$(cat "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last" 2>/dev/null)" ] || { logger -t kiwi-agent "report to $URL: $out"; echo "$out" > "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last"; }
+[ "$URL: $out" = "$(cat "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last" 2>/dev/null)" ] || { logger -t kiwi-agent "report to $URL: $out"; echo "$URL: $out" > "${KIWI_AGENT_RUN:-/run}/kiwi-agent.last"; }
 '''
 SERVICE = ("[Unit]\nDescription=kiwi-server: tell the control node how this machine is\nAfter=network-online.target\n\n"
            "[Service]\nType=oneshot\nExecStart=%s\n" % SCRIPT_PATH)
@@ -713,6 +914,7 @@ kiwi_put %(dir)s/conf <<'KIWI_EOF'
 URL=%(url)s
 NAME=%(name)s
 AT="%(at)s"
+ADMIN=%(admin)s
 KIWI_EOF
 kiwi_put %(dir)s/ca.pem <<'KIWI_EOF'
 %(ca)sKIWI_EOF
@@ -769,6 +971,11 @@ def order_signature(key_text, name, oid, what, target, at):
     have it. 'order' first: a report's signature can never pass for one."""
     text = "order\n%s\n%s\n%s\n%s\n%s" % (name, oid, what, target, at)
     return hmac.new(key_text.encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def standby_signature(key_text, name, part, what, at):
+    """What signs whether an app with a warm standby may run on a machine ("may") or runs elsewhere ("no"): 'standby' first."""
+    return hmac.new(key_text.encode(), ("standby\n%s\n%s\n%s\n%s" % (name, part, what, at)).encode(), hashlib.sha256).hexdigest()
 
 
 def opens_signature(key_text, name, at):
@@ -937,6 +1144,15 @@ def places(host):
     return [a for a in (str(lan.ip) if lan is not None else "", vpn_address(host)) if a]
 
 
+def seen_from(host, other):
+    """Where the machine `host` reaches `other`: its fixed LAN address on the same LAN only (the same network, or the same site
+    where one of them has no fixed address), then its VPN address. One of another site is somebody else's there."""
+    site = lambda h: str((h.cfg.get("network") or {}).get("site") or "home")     # noqa: E731
+    mine, theirs = lan_address(host), lan_address(other)
+    near = mine.ip in theirs.network if mine is not None and theirs is not None else site(host) == site(other)
+    return [a for a in (str(theirs.ip) if theirs is not None and near else "", vpn_address(other)) if a]
+
+
 def addresses(fleet, host=None):
     """Where an agent asks for the control page when its name gives no answer: the control node's fixed LAN address, then
     its VPN one. `host`: a machine; it gets the LAN address where it stands on that LAN (its own fixed address in the same
@@ -966,8 +1182,10 @@ def install_text(fleet, host, ms):
         return None
     ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
     from . import clientagent
+    admin = str((host.admin or {}).get("user") or "")       # (whose SSH logins its agent tells: logins in SCRIPT)
     return INSTALL % {"dir": DIR, "url": where, "name": host.name, "ca": ca if ca.endswith("\n") else ca + "\n",
                       "at": " ".join(addresses(fleet, host)),
+                      "admin": admin if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}", admin) else "",
                       "salt": clientagent.salt(fleet),
                       "facts": facts.SCRIPT, "path": SCRIPT_PATH, "script": SCRIPT, "unit": UNIT,
                       "service": SERVICE, "timer": TIMER, "last": LAST_SERVICE}

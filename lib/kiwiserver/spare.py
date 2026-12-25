@@ -2,7 +2,7 @@
 
 It runs the control node's container (the module control-spare), which waits. The control node sends it what changed as it
 lies on its own disk: the secret store, fleet.yaml and federation.yaml encrypted, and the small files of its control
-folder (all but STAYS) encrypted for the same keys. Nothing on the spare opens any of it; the control page's password does.
+folder (all but STAYS) encrypted for the same keys. Nothing on the spare opens any of it; the network password does.
 
 On the spare, in <docker_dir>/kn-control:
 
@@ -18,10 +18,11 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import tarfile
 import time
 
-from . import controlsync, remote, store as storemod, util
+from . import VERSION, controlsync, remote, selfupdate, shape as shapemod, store as storemod, util
 from .util import KiwiError
 
 MODULE = "control-spare"
@@ -31,7 +32,7 @@ SUMS = "SUMS"
 STATE_FILE = "state.age"
 # What the control node knows besides the network's settings (who did what, what waits, who is refused) goes along: these two and
 # every file in its folder control/ and the folders there, also one that only a later release writes. But not these, because:
-KNOWN = (".kiwi-state.json", ".kiwi-state-times.json")
+KNOWN = (".kiwi-state.json", ".kiwi-state-times.json", storemod.CHANGING)
 STAYS = {
     "auto.key": "opens the store at boot, on this machine alone", "auto.jwe": "opens the store at boot, on this machine alone",
     "auto.jwe.json": "opens the store at boot, on this machine alone",
@@ -40,8 +41,10 @@ STAYS = {
     "handed-over.json": "an update that waits for this machine's own restart", "own-update.said": "what happened to this machine's own update",
     "exports": "personal data for one download", "netboot": "install media, made again when asked for",
     "netboot-said.json": "about the install media here",
-    "synced": "a controller's push to this machine", "synced-folder": "a controller's", "folder": "a controller's", "remote": "a controller's",
-    "base.age": "a controller's", "state-out.json": "a controller's", "state-handed": "a controller's",
+    "synced": "a controller's", "synced-folder": "a controller's", "folder": "a controller's", "remote": "a controller's",
+    "base.age": "a controller's", "base-folder.age": "a controller's", "folder-revisions": "a controller's", "folder-saving": "a controller's",
+    "folder-came.age": "a controller's",
+    "synced.unfinished": "a controller's", "synced-folder.unfinished": "a controller's", "state-out.json": "a controller's", "state-handed": "a controller's",
     "move-pending.json": "a controller's", "move-push.json": "a controller's",
 }
 SLOW = ("control/audit.jsonl", "control/kiwi-phones.json")      # they change all the time: every STATE_EVERY seconds, or with the rest
@@ -59,14 +62,34 @@ def travels(name):
                              and not name.endswith((".tmp", ".new")) and path[0] not in STAYS and name not in controlsync.ON_NODE)
 
 
+def _along(folder, get):
+    """{name: get(path)} of the files in the network folder `folder` that go along beside the network data: every one, also while
+    others put files in their place there (util.whole)."""
+    def read(control):
+        out = {}
+        for base, dirs, files in util.walk(control):
+            at = os.path.relpath(base, folder)
+            dirs[:] = [d for d in dirs if at != "control" or d not in STAYS]
+            for name, path in [(os.path.join(at, n), os.path.join(base, n)) for n in files]:
+                if travels(name) and stat.S_ISREG(os.lstat(path).st_mode):
+                    out[name] = get(path)
+        return out
+    control = os.path.join(folder, "control")
+    out = util.whole(control, read) if os.path.isdir(control) else {}
+    for name, path in [(n, os.path.join(folder, n)) for n in KNOWN]:
+        if os.path.isfile(path) and not os.path.islink(path):
+            out[name] = get(path)
+    return out
+
+
 def state_names(folder):
-    """The files in the network folder `folder` that go along beside the network data."""
-    names = list(KNOWN)
-    for base, dirs, files in os.walk(os.path.join(folder, "control")):
-        at = os.path.relpath(base, folder)
-        dirs[:] = sorted(d for d in dirs if at != "control" or d not in STAYS)
-        names += [os.path.join(at, n) for n in sorted(files)]
-    return [n for n in names if travels(n) and os.path.isfile(os.path.join(folder, n)) and not os.path.islink(os.path.join(folder, n))]
+    """The names of the files that go along beside the network data."""
+    return sorted(_along(folder, lambda _path: None))
+
+
+def state_files(folder):
+    """{name: bytes} of them."""
+    return _along(folder, util.read_bytes)
 
 
 def _has(host, module):
@@ -141,7 +164,7 @@ def _read(folder, names):
 
 
 def state_blob(fleet_dir, recipients, work, fresh=False, now=None):
-    """The files of state_names as one encrypted file, kept in `work` (RAM): made again when they changed; for the SLOW ones
+    """The files of state_files as one encrypted file, kept in `work` (RAM): made again when they changed; for the SLOW ones
     alone at most every STATE_EVERY seconds unless `fresh`."""
     kept, note = os.path.join(work, STATE_FILE), os.path.join(work, "state.json")
     now = time.time() if now is None else now
@@ -150,7 +173,7 @@ def state_blob(fleet_dir, recipients, work, fresh=False, now=None):
     except (OSError, ValueError):
         was = {}
     keys = hashlib.sha256(util.read_bytes(recipients)).hexdigest()
-    files = _read(fleet_dir, state_names(fleet_dir))
+    files = state_files(fleet_dir)
     quick = hashlib.sha256(_tar({n: v for n, v in files.items() if n not in SLOW})).hexdigest()
     if was.get("keys") == keys and was.get("quick") == quick and not fresh and 0 <= now - float(was.get("at") or 0) < STATE_EVERY:
         return util.read_bytes(kept)
@@ -209,6 +232,7 @@ tar -xz --no-same-owner -C spare/.in; mv spare/.in/about.json spare/about.new
 find spare/.in -type f -exec sync {} +; sync spare/about.new
 was=$(cat spare/now 2>/dev/null || true); rm -rf spare/%(digest)s; mv spare/.in spare/%(digest)s; sync -f spare
 echo %(digest)s > spare/now.new; sync spare/now.new; mv -f spare/now.new spare/now; mv -f spare/about.new spare/about.json; sync -f spare
+r=$(sha256sum < spare/%(digest)s/secrets.recipients); { [ "$(sha256sum < "spare/$was/secrets.recipients")" = "$r" ]; } 2>/dev/null || was=          # (a key that opens it no more opened the one before)
 for d in spare/*/; do d=${d%%/}; case ${d#spare/} in %(digest)s|"$was") ;; *) rm -rf "$d" ;; esac; done
 echo kept'''
 
@@ -239,13 +263,15 @@ def net_digest(folder):
     return hashlib.sha256(_sums(_read(folder, controlsync.ON_NODE))).hexdigest()
 
 
-def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0):
-    """What `stage` laid out to the spare `host`, when it does not have it. "kept" (it had it), "sent", "none": its
+def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0, page="", mark=""):
+    """What `stage` laid out to the spare `host`, when it does not have it. `url`: the control page's address; `page`: the
+    spare's own; `mark`: the shape of its folder (shape.py), readable without a key. "kept" (it had it), "sent", "none": its
     container is not there yet, or "acting": it is a control node by its own file (charge.py)."""
     out = os.path.join(work, "out")
     files = {os.path.relpath(os.path.join(base, f), out): util.read_bytes(os.path.join(base, f)) for base, _d, fs in os.walk(out) for f in fs}
     digest = hashlib.sha256(files[SUMS]).hexdigest()
-    about = json.dumps({"control": me, "spare": host.name, "url": url, "digest": digest, "number": int(number),
+    about = json.dumps({"control": me, "spare": host.name, "url": url, "page": page, "digest": digest, "number": int(number), "shape": mark, "release": VERSION,
+                        "timezone": str(util.zone() or ""),
                         "at": int(time.time() if now is None else now)}).encode() + b"\n"
     names = {"dir": shlex.quote(controlsync.remote_dir(host)), "digest": digest}
     said = run(tgt, TICK % names, about, timeout=60).decode().split()
@@ -257,22 +283,31 @@ def send(host, tgt, work, url="", me="", now=None, run=remote.run, number=0):
 
 
 # ---- the spare's side ----------------------------------------------------------------------
+def about(fleet_dir):
+    """The control node's last word (ABOUT), {} without one."""
+    try:
+        got = json.loads(util.read_text(os.path.join(fleet_dir, FOLDER, ABOUT)))
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def received(fleet_dir):
-    """What the control node sent: {control, url, at, digest, dir, wrong}. `at`: when it last said that this is its newest;
-    `wrong`: why nobody can take over with it, "" when it is whole. None: nothing came yet."""
+    """What the control node sent: {control, url, timezone, release, at, digest, dir, wrong, newer}. `at`: when it last said that this is its newest;
+    `wrong`: why nobody can take over with it, "" when it is whole; `newer`: because a newer release wrote it. None: nothing
+    came yet."""
     folder = os.path.join(fleet_dir, FOLDER)
     try:
         digest = util.read_text(os.path.join(folder, "now")).strip()
     except OSError:
         return None
-    try:
-        about = json.loads(util.read_text(os.path.join(folder, ABOUT)))
-        about = about if isinstance(about, dict) else {}
-    except (OSError, ValueError):
-        about = {}
-    out = {"control": str(about.get("control") or ""), "url": str(about.get("url") or ""), "digest": digest, "number": int(about.get("number") or 0),
-           "at": int(about.get("at") or 0) if about.get("digest") == digest else 0, "dir": os.path.join(folder, digest)}
-    return dict(out, wrong=wrong(out["dir"], digest))
+    word = about(fleet_dir)
+    out = {"control": str(word.get("control") or ""), "url": str(word.get("url") or ""), "digest": digest, "number": int(word.get("number") or 0),
+           "timezone": str(word.get("timezone") or ""), "release": str(word.get("release") or "")[:20],
+           "at": int(word.get("at") or 0) if word.get("digest") == digest else 0, "dir": os.path.join(folder, digest)}
+    # (a mark sent later than the folder is no way around this: takeover.readable looks at the one in the folder too)
+    newer = shapemod.unread(str(word.get("shape") or ""), str(word.get("spare") or ""))
+    return dict(out, newer=bool(newer), wrong=newer or wrong(out["dir"], digest))
 
 
 def wrong(folder, digest):
@@ -291,7 +326,7 @@ def wrong(folder, digest):
         if lacking:
             return "%s is missing" % lacking[0]
         if not re.search(r"^# control\b", util.read_text(os.path.join(folder, storemod.RECIPIENTS)), re.M):
-            return "the control page's password does not open it"
+            return "the network password does not open it"
     except (OSError, ValueError) as e:
         return "it is not whole (%s)" % (getattr(e, "strerror", None) or e)
     return ""
@@ -342,16 +377,24 @@ def swapped(raw, fleet, old, new):
     return named(data)
 
 
+def behind(runs, control):
+    """The words for a spare on the release `runs` while the control node runs the newer `control`; "" when it does not. It takes
+    over all the same: one that could not read the network data says that (received, newer)."""
+    return "%s, the control node %s" % (runs, control) if selfupdate.newer(runs, control) else ""
+
+
 def said(state, now=None):
     """What the control node says of its spare, ("", "warn" or "bad", words). `state`: Control.spare_state()."""
     sent = "network data sent %s" % heard(state.get("sent"), now) if state.get("sent") else "no network data sent yet"
     if state.get("unsent"):
         sent += "; it keeps changes of %s that never came here" % ", ".join(
-            time.strftime("%d %b %H:%M", time.localtime(t)) for t in state["unsent"][:3])
+            util.at(t, "%d %b %H:%M") for t in state["unsent"][:3])
     if state.get("why"):
         return "bad" if not state.get("sent") else "warn", "%s: %s" % (state["why"], sent)
     if state.get("none"):
         return "warn", "not set up yet"
     if state.get("acting"):
         return "warn", "it still acts as the control node: %s" % sent
+    if state.get("behind"):
+        return "warn", "Kiwi Server %s: %s" % (state["behind"], sent)
     return "", sent

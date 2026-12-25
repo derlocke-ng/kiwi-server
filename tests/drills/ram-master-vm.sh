@@ -83,7 +83,9 @@ check_up() {
     [[ -z $(vm "lsblk -dno NAME,TYPE | grep -w disk") ]] || fail "the VM has a disk"
 }
 
-[[ -f secrets/ssh_ca ]] || "$KS" sshca fleet.yaml init >/dev/null
+# every network has its SSH CA from its first run (setup.make); this one was written by hand
+mkdir -p -m 0700 secrets
+[[ -f secrets/ssh_ca ]] || ssh-keygen -q -t ed25519 -N "" -C "kiwi ssh ca (home)" -f secrets/ssh_ca
 say "build ($COPY_TO_RAM copy to RAM, $MEM MiB, no disk)"
 rm -f secrets/known_hosts watch.log
 "$KS" build fleet.yaml trifle --no-backup -o out >/dev/null

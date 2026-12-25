@@ -1,7 +1,10 @@
 """The runbook (runbook.py, docs/design/runbook.md): the table in the fleet file, checked, and what
 it says per machine. Nothing acts by it yet."""
+import fcntl
 import os
+import shutil
 import sys
+import tempfile
 import types
 import unittest
 
@@ -31,7 +34,7 @@ class TestRunbook(unittest.TestCase):
                          (None, "restart"))
         self.assertEqual(runbook.sentence("part-down", medlar["part-down"]),
                          "When an app is down: restarted after 2 minutes, at most 3 times, then you are told.")
-        self.assertEqual(runbook.sentence("disk-full", medlar["disk-full"]), "When its disk fills up: container images no container uses are removed at 90 %.")
+        self.assertEqual(runbook.sentence("disk-full", medlar["disk-full"]), "When its disk fills up: old images of its apps are removed at 90 %.")
         self.assertEqual(runbook.sentence("machine-gone", None), "When it is unreachable: you are told; nothing is done.")
         self.assertEqual(runbook.errors(f), [])
 
@@ -100,7 +103,7 @@ class MachineBase(unittest.TestCase):
         self.put("now", str(self.now))
         env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], NET=self.net, KIWI_RUNBOOK_DIR=os.path.join(self.net, "conf"),
                    KIWI_RUNBOOK_RUN=os.path.join(self.net, "run"), KIWI_RUNBOOK_KEEP=os.path.join(self.net, "keep"),
-                   KIWI_STOPPED_DIR=os.path.join(self.net, "stopped"))
+                   KIWI_STOPPED_DIR=os.path.join(self.net, "stopped"), KIWI_APPLY_LOCK=os.path.join(self.net, "apply.lock"))
         subprocess.run([os.path.join(self.bin, "kiwi-runbook")], env=env, check=True, timeout=30)
 
     def did(self):
@@ -192,13 +195,14 @@ class TestApply(unittest.TestCase):
 
 @unittest.skipUnless(__import__("shutil").which("bash") and __import__("shutil").which("flock"), "bash and flock needed")
 class TestDiskFull(MachineBase):
-    """disk-full on the machine: `df` says how full, `podman image prune` is written down."""
+    """disk-full on the machine: `df` says how full, what is asked of kiwi-stack and of podman is written down."""
 
     def setUp(self):
         super().setUp()
         self.put("conf/conf", runbook.conf([("-", "disk-full", "prune-images", 90, 0)]))
         for name, text in (("df", '#!/bin/bash\necho " Use%%"; echo " $(cat "$NET/pct")%%"\n'),
-                           ("podman", '#!/bin/bash\necho "podman $*" >> "$NET/did"; [ "$1" = image ] && echo 70 > "$NET/pct"; exit 0\n')):
+                           ("podman", '#!/bin/bash\necho "podman $*" >> "$NET/did"\n'),
+                           ("kiwi-stack", '#!/bin/bash\necho "kiwi-stack $*" >> "$NET/did"; echo 70 > "$NET/pct"\n')):
             with open(os.path.join(self.bin, name), "w") as fh:
                 fh.write(text.replace("%%", "%"))
             os.chmod(os.path.join(self.bin, name), 0o755)
@@ -209,17 +213,78 @@ class TestDiskFull(MachineBase):
         self.assertEqual(self.did(), [])
         self.put("pct", "93")
         self.tick()
-        self.assertEqual(self.did(), ["podman image prune -af --filter until=24h"])
-        self.assertIn("the disk was at 93 %: images no container uses removed, now at 70 %", self.log())
+        self.assertEqual(self.did(), ["kiwi-stack old-images quiet"])      # the stack's own only, never the runtime's prune
+        self.assertIn("the disk was at 93 %: old images of its apps removed, now at 70 %", self.log())
         self.put("pct", "95")
         self.tick(10)
         self.assertEqual(len(self.did()), 1)                    # once an hour at most
         self.tick(60)
         self.assertEqual(len(self.did()), 2)
 
+    def test_not_while_an_apply_runs(self):
+        """An image the apply has just pulled looks old until its container is made: the next minute looks again."""
+        self.put("pct", "93")
+        with open(os.path.join(self.net, "apply.lock"), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.tick()
+            self.assertEqual((self.did(), os.path.exists(os.path.join(self.net, "keep", "log"))), ([], False))
+        self.tick(1)
+        self.assertEqual(self.did(), ["kiwi-stack old-images quiet"])
+
     def test_the_line_for_the_machine(self):
         f = fleet([{"case": "disk-full", "for": "all", "do": "prune-images", "at": 85}])
         self.assertEqual(runbook.machine_lines(f.hosts["medlar"], {"kn-git": "git"}), [("-", "disk-full", "prune-images", 85, 0)])
+
+
+class TestKernelStuck(unittest.TestCase):
+    """A CPU stuck in the kernel (damson, 23 Dec 2026: half an hour, and the page called the machine healthy)."""
+
+    LOCKUP = "watchdog: BUG: soft lockup - CPU#0 stuck for %ds! [ping:2612756]"
+    STALL = "rcu: INFO: rcu_preempt self-detected stall on CPU"
+
+    def probe(self, *lines):
+        """What the machine reports of a kernel log: (seconds ago, line) each."""
+        import shutil
+        import subprocess
+        import tempfile
+        from kiwiserver import facts
+        if not shutil.which("bash") or not os.path.exists("/proc/uptime"):
+            self.skipTest("bash and /proc needed")
+        part = facts.SCRIPT[facts.SCRIPT.index('kv kernel_stuck "'):].split("# Packets cut into pieces")[0]
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        with open("/proc/uptime") as fh:
+            up = float(fh.read().split()[0])
+        with open(os.path.join(d, "log"), "w") as fh:
+            fh.write("".join("[%12.6f] %s\n" % (up - ago, line) for ago, line in lines))
+        with open(os.path.join(d, "dmesg"), "w") as fh:
+            fh.write('#!/bin/bash\ncat "$D/log"\n')
+        os.chmod(os.path.join(d, "dmesg"), 0o755)
+        out = subprocess.run(["bash", "-c", 'kv() { [ -n "$2" ] && echo "$1=$2"; }\n' + part], capture_output=True, text=True,
+                             env=dict(os.environ, D=d, PATH=d + ":" + os.environ["PATH"]))
+        self.assertEqual(out.stderr, "")
+        return facts.parse("now=10000\nos=Debian\nclock=yes\n" + out.stdout, local_now=10000)["kernel_stuck"]
+
+    def test_the_probe_tells_a_stuck_cpu_from_a_pause(self):
+        got = self.probe((300, self.LOCKUP % 900), (240, self.STALL), (180, "eth0: link up"), (120, self.LOCKUP % 1080))
+        self.assertEqual(got["count"], 3)
+        self.assertAlmostEqual(got["at"], 9880, delta=3)
+        # a virtual machine that was paused: every CPU says it once, at the same time
+        self.assertIsNone(self.probe((60, self.LOCKUP % 40), (59.9, self.LOCKUP % 40), (59.8, self.STALL)))
+        self.assertIsNone(self.probe((5000, self.LOCKUP % 40), (4000, self.LOCKUP % 80)))        # long over
+        self.assertIsNone(self.probe((10, "eth0: link up")))
+
+    def test_it_is_a_fault_until_the_kernel_is_quiet_again(self):
+        from kiwiserver import facts
+        f = facts.parse("now=10000\nos=Debian\nclock=yes\nkernel_stuck=60 21\n", local_now=10000)
+        state, problems, _notes = facts.assess(f, now=10000)
+        got = [p for p in problems if p["key"] == "kernel-stuck"]
+        self.assertEqual((state, len(got), got[0]["level"]), ("bad", 1, "bad"))
+        self.assertEqual(got[0]["title"], "Kernel stuck")
+        self.assertIn("Reboot", got[0]["hint"])
+        self.assertEqual([a["label"] for a in facts.actions("kernel-stuck")], ["Reboot…"])
+        _state, problems, _notes = facts.assess(f, now=9940 + facts.STUCK_SHOWN + 1)
+        self.assertFalse([p for p in problems if p["key"] == "kernel-stuck"])
 
 
 class TestCrashLoop(unittest.TestCase):
@@ -315,6 +380,34 @@ class TestSshReuse(unittest.TestCase):
             del os.environ["KIWI_SSH_REUSE"]
         self.assertIn("ControlMaster=no", " ".join(seen[2]))
         self.assertEqual(remote.ssh_opts().count("ControlMaster=no"), 1)  # probes and the others as before
+
+    def test_a_kept_connection_is_one_networks_own(self):
+        """Two networks with a machine of the same name: ssh's %C is the same for both, and a kept connection asks for no host key."""
+        from kiwiserver import remote
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.addCleanup(remote.configure, remote.KNOWN_HOSTS, remote.IDENTITIES, remote.CERTIFICATES)
+        key = os.path.join(d, "id")
+        with open(key, "w") as f:
+            f.write("one")
+
+        def way(net, identities=()):
+            remote.configure(os.path.join(d, net, "known_hosts"), identities)
+            got = [o for o in remote._reused(remote.ssh_opts()) if o.startswith("ControlPath=")]
+            self.assertEqual(len(got), 1)
+            return got[0]
+        a, b = way("a"), way("b")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, way("a"))                                  # its own next command still goes through it
+        self.assertTrue(a.endswith("-%C"), a)
+        with_key = way("a", [key])
+        self.assertNotEqual(a, with_key)
+        os.rename(key, key + ".old")                                   # the key is exchanged: it logs in anew
+        with open(key, "w") as f:
+            f.write("two, longer")
+        os.utime(key, ns=(1, 1))
+        self.assertNotEqual(with_key, way("a", [key]))
+        self.assertLess(len(a.split("=", 1)[1].replace("%C", "c" * 40)) + 17, 104)     # what a socket's path may be, with ssh's own ending
 
 
 @unittest.skipUnless(__import__("shutil").which("bash") and __import__("shutil").which("flock"), "bash and flock needed")

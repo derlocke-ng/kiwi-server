@@ -40,8 +40,8 @@ class Setting:
         # A mapping says how it is changed where it lives, before the restart:
         #   rotate: { in: immich-db, run: "psql … PASSWORD '$NEW'" }
         # `in` is a container of the module (after the prefix; `name` instead for a container
-        # with a name of its own), `run` a shell command in it with the new value in $NEW. It
-        # must work whatever the value is now, and twice. A list of such mappings runs in
+        # with a name of its own), `run` a shell command in it with the new value in $NEW and the
+        # one before in $OLD. It must work whatever the value is now, and twice. A list of such mappings runs in
         # order: all of them must work before the secret counts as changed.
         rot = d.get("rotate") if self.generate else None
         self.rotate_steps = []
@@ -51,7 +51,7 @@ class Setting:
                 ok = isinstance(step, dict) and not set(step) - {"in", "name", "run"}
                 where = (str(step.get("in") or ""), str(step.get("name") or "")) if ok else ("", "")
                 run = str(step.get("run") or "") if ok else ""
-                if not ok or bool(where[0]) == bool(where[1]) or "$NEW" not in run:
+                if not ok or bool(where[0]) == bool(where[1]) or not re.search(r"\bNEW\b", run):
                     raise KiwiError("%s: setting %s: rotate needs in: or name: (a container) and run: (a command with $NEW)"
                                     % (owner, self.key))
                 self.rotate_steps.append({"in": where[0], "name": where[1], "run": run})

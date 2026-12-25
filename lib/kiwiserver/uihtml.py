@@ -228,9 +228,47 @@ def row(r, ctx):
         ('<span class="subtitle">%s</span>' % sub) if sub else "", ('<span class="adw-rs">%s</span>' % tail) if tail else ""))
 
 
+def refused(ctx, do):
+    """Is this left out because the role of who looks may not do it (and not because the page has no way for it)?"""
+    return do in (getattr(ctx.act, "refused", None) or {})
+
+
+TAG = r"""(?:[^>"']|"[^"]*"|'[^']*')*"""
+FORM = re.compile(r"<form\b(%s)>(.*?)</form>" % TAG, re.S)
+LINK = re.compile(r"<a\b(%s)>(.*?)</a>" % TAG, re.S)
+FIELD = re.compile(r"<(?:input|button)\b(%s)>" % TAG, re.S)
+
+
+def _attr(tag, name):
+    m = re.search(r"""(?:^|\s)%s=(?:"([^"]*)"|'([^']*)')""" % name, tag)
+    return html.unescape(m.group(1) if m.group(1) is not None else m.group(2)) if m else ""
+
+
+def only(text, may):
+    """A page without the forms and links its reader's role may not use. `may(method, url, fields)`. For the page's own
+    templates; what kiwiserver.ui says is left out where it is drawn (ctx.act). A button goes, a link in a text stays as text."""
+    def form(m):
+        fields = {}
+        for f in FIELD.findall(m.group(2)):
+            if _attr(f, "name") and _attr(f, "type") not in ("checkbox", "radio"):
+                fields.setdefault(_attr(f, "name"), _attr(f, "value"))
+        return m.group(0) if may((_attr(m.group(1), "method") or "get").upper(), _attr(m.group(1), "action"), fields) else ""
+
+    def link(m):
+        if may("GET", _attr(m.group(1), "href"), {}):
+            return m.group(0)
+        cls = _attr(m.group(1), "class")
+        if {"btn", "adw-btn", "mi", "nav"} & set(cls.split()):
+            return ""
+        return '<span class="%s">%s</span>' % (esc(cls), m.group(2)) if cls else m.group(2)
+    return LINK.sub(link, FORM.sub(form, text))
+
+
 def switch(s, ctx, title):
     """A GtkSwitch: a form whose button looks like the switch and turns it (its `do` says to on or off)."""
     a = ctx.act(s["do"], title)
+    if a is None and refused(ctx, s["do"]):         # (how it is, for who may not turn it)
+        return '<span class="adw-value dim">%s</span>' % ("On" if s.get("on") else "Off")
     if a is None or "post" not in a:
         return ""
     on = bool(s.get("on"))
@@ -305,24 +343,23 @@ def table(p, ctx):
             'name="q" value="%s" placeholder="%s" aria-label="Filter the machines"%s></form>%s%s</div>' % (
                 theme_icon("system-search-symbolic"), esc(f["q"]), esc(f["placeholder"]), " autofocus" if f["q"] else "", buttons, more))
     bar = p["bar"]
+    many, desks = ([b for b in (bar or {}).get(k) or [] if not (ctx.act(b["do"], b["label"]) is None and refused(ctx, b["do"]))] for k in ("machines", "desktops"))
     # (GNOME HIG's selection mode, the UX review of 8 Dec 2026: the bar comes up at the foot when something is ticked)
     bar_html = ('<div class="adw-mbar" hidden><span id="mn" class="dim" data-hint="%s">%s</span><span id="mbm">%s</span><span id="mbd" hidden>%s</span></div>' % (
         esc(bar["hint"]), esc(bar["hint"]),
         "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s" disabled%s%s>%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""),
-            asks(["Apply to the ticked machines now?", "Apps that changed restart for a moment.", "Apply"]
-                 if b["do"] == "ticked:apply" else b.get("ask")),
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")),
             ' data-several="%s"' % esc(_js([power.ONE, power.EACH, power.WAITS, power.CONTROL])) if b["do"] == "ticked:reboot" else "",
-            esc(b["label"])) for b in bar["machines"]),
+            esc(b["label"])) for b in many),
         "".join('<button class="adw-btn" form="mt" name="action" value="%s" title="%s"%s>%s</button>' % (
-            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")), esc(b["label"])) for b in bar["desktops"]))) if bar else ""
+            esc(b["do"].split(":", 1)[1]), esc(b.get("tip") or ""), asks(b.get("ask")), esc(b["label"])) for b in desks))) if many or desks else ""
     hide = " ".join("hide-%s-%s" % (w, k) for w, keys in p["hide"].items() for k in keys)
     sites = []
     for g in p["groups"]:
         state = '<span class="caption ok-t">all OK</span>' if g["fine"] else "".join(
             '<span class="caption %s">%s%s</span>' % ({"ok": "ok-t", "warn": "warn-t", "bad": "bad-t"}.get(lv, "dim"), "· " if i else "", esc(w))
             for i, (w, lv) in enumerate(g["counts"]))
-        ticks = bool(g["machines"] or g["desktops"])
+        ticks = bool(g["machines"] and many or g["desktops"] and desks)
         head = '<div class="adw-tr adw-thead">%s</div>' % "".join(
             ('<label class="c-tick"><input type="checkbox" aria-label="Tick all of %s"%s onclick="mtall(this)"></label>' % (
                 esc(g["title"]), "" if ticks else " disabled")) if k == "tick" else
@@ -332,7 +369,7 @@ def table(p, ctx):
             a = ctx.act(r["go"], r["name"]) or {}
             tick = ('<input type="checkbox" name="%s" value="%s" aria-label="Tick %s" onclick="mtn()"%s%s%s>' % (
                 "desk" if r.get("desk") else "host", esc(r["name"]), esc(r["name"]), " data-waits" if r.get("waits") else "",
-                " data-control" if r.get("control") else "", "" if r["tick"] else " disabled"))
+                " data-control" if r.get("control") else "", "" if r["tick"] and (desks if r.get("desk") else many) else " disabled"))
             who = '<span class="c-name"><span class="n1"><a class="heading" href="%s">%s</a>%s</span><span class="caption dim">%s</span></span>' % (
                 esc(a.get("href") or "#"), esc(r["name"]), ('<span class="caption dim">%s</span>' % esc(" · ".join(r["tags"]))) if r["tags"] else "",
                 esc(r["sub"]))
@@ -457,6 +494,8 @@ def form(p, ctx):
     head = '<div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2>%s</div>%s</div>' % (
         esc(p.get("title") or ""), said, ('<div class="adw-hs">%s</div>' % suffix) if suffix else "") if p.get("title") or suffix else ""
     rows = []
+    # a tick that goes with another one (`with`): on whenever that one is, in the browser; the server does the same
+    needs = {f["with"]: f["name"] for f in p["fields"] if f.get("with")}
     for f in p["fields"]:
         kind = f.get("kind")
         if kind == "text":
@@ -470,14 +509,20 @@ def form(p, ctx):
                             '<option value="%s"%s>%s</option>' % (esc(v), " selected" if str(v) == str(f.get("value") or "") else "", esc(lb))
                             for v, lb in f.get("options") or [])))
         elif kind == "check":
+            tie = ""
+            if f.get("with"):
+                tie = ' onchange="var o=this.form.elements[%s];if(o&amp;&amp;o.checked)this.checked=true"' % esc(_js(f["with"]))
+            elif f["name"] in needs:
+                tie = ' onchange="var t=this.form.elements[%s];if(t&amp;&amp;this.checked)t.checked=true"' % esc(_js(needs[f["name"]]))
             rows.append('<label class="adw-row adw-set"><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">'
-                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="1"%s></span></label>' % (
+                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="1"%s%s%s></span></label>' % (
                             esc(f["label"]), ('<span class="subtitle">%s</span>' % esc(f["hint"])) if f.get("hint") else "", esc(f["name"]),
-                            " checked" if f.get("value") else ""))
+                            " checked" if f.get("value") else "", " required" if f.get("required") else "", tie))
         elif kind == "password":        # (AdwPasswordEntryRow: nothing typed comes back into the page)
             rows.append('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input type="password" name="%s" '
-                        'autocomplete="%s"%s%s></label>' % (
+                        'autocomplete="%s"%s%s%s></label>' % (
                             esc(f["label"]), esc(f["name"]), esc(f.get("autocomplete") or "new-password"),
+                            (' placeholder="%s"' % esc(f["hint"])) if f.get("hint") else "",
                             (' minlength="%d"' % int(f["minlength"])) if f.get("minlength") else "", " required" if f.get("required") else ""))
         else:
             rows.append('<label class="adw-row adw-entry"><span class="adw-elabel">%s</span><input name="%s" placeholder="%s" value="%s"%s%s%s></label>' % (
@@ -492,12 +537,12 @@ def form(p, ctx):
                     % (esc(f.get("accept") or ".yaml,.yml,.txt,text/plain"), esc(_js(f["name"])))
                     for f in p["fields"] if f.get("kind") == "text" and f.get("file"))
     # (a button whose `ask` says what follows: the page's alert dialog first, as Kiwi Server's)
-    return ('<section class="adw-group"%s><form class="adw-form" method="%s" action="%s"%s>%s%s%s<div class="boxed-list">%s</div>'
+    return ('<section class="adw-group"%s><form class="adw-form" method="%s" action="%s"%s>%s%s%s%s'
             '<div><button class="adw-btn pill%s">%s</button>%s</div></form></section>' % (
                 (' id="%s"' % esc(p["key"])) if p.get("key") else "", method, esc(action), asks(b.get("ask"), label=b["label"]),
                 ctx.tok if method == "post" else "",
                 "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items()),
-                head, "".join(rows), " suggested" if b.get("style") == "suggested" else "", esc(b["label"]), opens))
+                head, '<div class="boxed-list">%s</div>' % "".join(rows) if rows else "", " " + b["style"] if b.get("style") in ("suggested", "destructive") else "", esc(b["label"]), opens))
 
 
 # ---- Settings (ui.settings): Kiwi Server's list of sections beside the section one looks at, in one form ----
@@ -519,6 +564,11 @@ def setting(r, ctx):
     if f["kind"] in ("entry", "password"):
         extra = ' type="password" autocomplete="new-password"' if f["kind"] == "password" else (
             ' inputmode="numeric"' if f["type"] == "int" else "")
+        extra += "".join(' %s="%s"' % (k, esc(v)) for k, v in (("pattern", f.get("pattern")), ("maxlength", f.get("most"))) if v) + (
+            " required" if f.get("required") else "")
+        if f.get("suggestions"):
+            extra += ' list="s-%s"' % esc(f["name"])
+            tail += '<datalist id="s-%s">%s</datalist>' % (esc(f["name"]), "".join('<option value="%s">' % esc(x) for x in f["suggestions"]))
         clear = ('<label class="adw-check"><input type="checkbox" name="clear:%s" value="1"> Remove it</label>' % esc(f["name"])
                  if f["kind"] == "password" and f.get("set") else "")
         # (empty and not being typed in: the title in the row and the inherited value as a dim hint at its end, as
@@ -544,8 +594,11 @@ def setting(r, ctx):
                     mark, esc(r["title"]), esc(said), error, tail, theme_icon("pan-end-symbolic", "ico sym adw-exparrow"),
                     esc(f["name"]), inner or '<div class="adw-row"><span class="adw-rt dim">No machine runs a Tang server yet (the tang app)</span></div>'))
     if f["kind"] == "choice":
-        opts = "".join('<option value="%s"%s>%s</option>' % (esc(o["value"]), " selected" if str(o["value"]) == str(f["value"]) else "",
-                                                            esc(o["label"])) for o in f["options"])
+        # (what a form's script goes by: the apps a preset ticks, whether a group opens the admin services)
+        data = lambda o: "".join(' data-%s="%s"' % (k, esc(v)) for k, v in (     # noqa: E731
+            ("apps", " ".join(o["apps"]) if "apps" in o else None), ("admin", int(o["admin"]) if "admin" in o else None)) if v is not None)
+        opts = "".join('<option value="%s"%s%s>%s</option>' % (esc(o["value"]), data(o), " selected" if str(o["value"]) == str(f["value"]) else "",
+                                                              esc(": ".join(x for x in (o["label"], o.get("sub")) if x))) for o in f["options"])
         return ('<label class="adw-row adw-set"%s><span class="adw-rt"><span class="title">%s</span>%s</span><span class="adw-rs">%s'
                 '<select class="adw-combo" name="%s">%s</select></span></label>' % (mark, esc(r["title"]), error, tail, esc(name), opts))
     hint = esc(f["hint"])                   # (a text: AdwExpanderRow with a text box inside, open where it is set)
@@ -558,11 +611,16 @@ def setting(r, ctx):
 
 
 def apps(p, ctx):
-    """Add or remove apps: a field that finds one, then every app on offer by what it is for, each a switch row."""
+    """Add or remove apps: a field that finds one, then every app on offer by what it is for, each a switch row. `fold`: a
+    new machine's (ui.add_machine_place), each category folded but the ones its preset ticks something in."""
     on = set(p["on"])
-    out = ['<section class="adw-group"><div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2><p class="adw-desc dim">%s</p>'
-           '</div></div><input type="hidden" name="shown:%s" value="1"><input class="adw-search" type="search" placeholder="Find an app: '
-           'files, photos, backup, vpn …" oninput="ksAppFind(this)"></section>' % (esc(p["title"]), esc(p["desc"]), esc(p["name"]))]
+    name = p.get("post") or "f:" + p["name"]
+    if p.get("fold"):
+        out = ['<input type="hidden" name="parts_shown" value="1">']
+    else:
+        out = ['<section class="adw-group"><div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2><p class="adw-desc dim">%s</p>'
+               '</div></div><input type="hidden" name="shown:%s" value="1"><input class="adw-search" type="search" placeholder="Find an app: '
+               'files, photos, backup, vpn …" oninput="ksAppFind(this)"></section>' % (esc(p["title"]), esc(p["desc"]), esc(p["name"]))]
     for c in p["categories"]:
         rows = []
         for o in c["apps"]:
@@ -570,13 +628,32 @@ def apps(p, ctx):
                 ["from the module source " + o["source"]] if o.get("source") else [])
             rows.append('<label class="adw-row adw-set" data-find="%s"><span class="adw-rt"><span class="title">%s</span>'
                         '<span class="subtitle">%s</span></span><span class="adw-rs"><span class="caption dim mono">%s</span>'
-                        '<input class="adw-sw" type="checkbox" role="switch" name="f:%s" value="%s"%s data-module="%s"></span></label>' % (
+                        '<input class="adw-sw" type="checkbox" role="switch" name="%s" value="%s"%s data-module="%s"></span></label>' % (
                             esc(" ".join((o["label"], o["value"], o.get("help") or "", c["title"])).lower()), esc(o["label"]),
-                            esc(" · ".join(b for b in bits if b)), esc(o["value"]), esc(p["name"]), esc(o["value"]),
+                            esc(" · ".join(b for b in bits if b)), esc(o["value"]), esc(name), esc(o["value"]),
                             " checked" if o["value"] in on else "", esc(o["value"])))
+        if p.get("fold"):
+            out.append('<details class="adw-exp"%s><summary><div class="adw-row activatable"><span class="adw-rt"><span class="title">%s</span>'
+                       '</span><span class="adw-rs">%s</span></div></summary><div class="adw-exp-in">%s</div></details>' % (
+                           " open" if any(o["value"] in on for o in c["apps"]) else "", esc(c["title"]),
+                           theme_icon("pan-end-symbolic", "ico sym adw-exparrow"), "".join(rows)))
+            continue
         out.append('<section class="adw-group adw-cat"><div class="adw-gh"><div class="adw-gl"><h2 class="heading">%s</h2></div></div>'
                    '<div class="boxed-list">%s</div></section>' % (esc(c["title"]), "".join(rows)))
+    if p.get("fold"):
+        return '<section class="adw-group"><div class="boxed-list">%s</div></section>%s' % ("".join(out[1:]), out[0]) + PRESET_JS
     return "".join(out)
+
+
+# another preset: its apps ticked, and the categories they are in open (Kiwi Server's Add machine does the same)
+PRESET_JS = """<script>(function(){var f=document.currentScript.closest('form'),p=f.elements.preset;if(!p)return;p.addEventListener('change',function(){
+var on=(p.selectedOptions[0].dataset.apps||'').split(' ');f.querySelectorAll('input[data-module]').forEach(function(x){x.checked=on.indexOf(x.value)>=0});
+f.querySelectorAll('details.adw-exp').forEach(function(d){if(d.querySelector('input[data-module]'))d.open=!!d.querySelector('input[data-module]:checked')})})})()</script>"""
+# a new device's form: Controller goes with a group that opens the admin services until it was set by hand ("auto"), and
+# only for a phone that is one the admin says whether its person may change the tunnel
+CONTROLLER_JS = """<script>(function(){var f=document.currentScript.closest('form'),e=f.elements,g=e.group,m=e.manage,t=e.tunnel_choice,by=false;if(!m)return;
+function show(){if(t)t.closest('.adw-row').hidden=!m.checked}m.addEventListener('change',function(){by=true;show()});
+if(g)g.addEventListener('change',function(){if(!by){m.checked=g.selectedOptions[0].dataset.admin==='1';show()}});show()})()</script>"""
 
 
 # (at a phone's width the sections are a list of their own: one opens its page, whose back button, or the browser's,
@@ -651,6 +728,8 @@ def form_of(p, ctx, inside, cls, here=False):
     posts by a form after this one (posted(): HTML has no form in a form), so Enter in a field is the first button of
     the bar at the foot, Save; the bar's buttons say which they are by then= (Save and apply: "apply")."""
     save = ctx.act(p["buttons"][0]["do"], p["buttons"][0]["label"])
+    if save is None and refused(ctx, p["buttons"][0]["do"]):     # (it is read, and nothing of it is changed)
+        return '<fieldset class="%s adw-readonly" disabled>%s</fieldset>' % (cls, inside())
     if save is None or "post" not in save:
         return ""
     ctx.outside, ctx.here = [], here
@@ -670,7 +749,7 @@ def form_of(p, ctx, inside, cls, here=False):
 
 def sheet(p, ctx):
     """Groups of setting rows saved together (Access rules, Linked networks): one form, Save at its foot."""
-    return form_of(p, ctx, lambda: str(draw(p["parts"], ctx)), "adw-sheet adw-col")
+    return form_of(p, ctx, lambda: str(draw(p["parts"], ctx)) + (CONTROLLER_JS if p.get("controller") else ""), "adw-sheet adw-col")
 
 
 TABLE_JS = """<script>function mtn(){var t=document.getElementById('mt');if(!t)return;var m=t.querySelectorAll('input[name=host]:checked').length,
@@ -703,6 +782,8 @@ def draw(parts, ctx):
                 theme_icon(p["icon"], "ico sym big"), esc(p["title"]), esc(p["desc"]), ('<div>%s</div>' % buttons) if buttons else ""))
         elif p["kind"] == "sheet":
             out.append(sheet(p, ctx))
+        elif p["kind"] == "apps":
+            out.append(apps(p, ctx))
         elif p["kind"] == "banner":          # AdwBanner: a machine's one state on top, with its one next step
             out.append('<div class="adw-banner" data-level="%s" role="status"><span>%s</span>%s</div>' % (
                 esc(p.get("level") or ""), esc(p["title"]), control(p["button"], ctx, "adw-btn") if p.get("button") else ""))
@@ -787,7 +868,7 @@ textarea{padding:6px 9px}
 .boxed-list>.adw-row:first-child{border-radius:12px 12px 0 0}.boxed-list>.adw-row:last-child{border-radius:0 0 12px 12px}
 .boxed-list>.adw-row:only-child{border-radius:12px}
 /* a row: AdwActionRow: at least 50 px, 12 px in, 6 px between its pieces; the title box 6 px from top and bottom */
-.adw-row{display:flex;align-items:center;gap:6px;min-height:50px;padding:2px 14px;box-sizing:content-box}
+.adw-row{display:flex;align-items:center;gap:6px;min-height:50px;padding:2px 14px;box-sizing:content-box}.adw-row[hidden]{display:none}
 .adw-row.activatable{cursor:pointer}.adw-row.activatable:hover{background-color:color-mix(in srgb,currentColor 3%,transparent)}
 .adw-rt{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;margin:6px 0;overflow-wrap:anywhere}
 .adw-rt .subtitle{font-size:smaller;opacity:.55}

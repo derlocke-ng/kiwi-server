@@ -1,7 +1,7 @@
 # The master's VPN server without wg-easy
 
-Status: decided by the owner on 12 Dec 2026 (both questions: yes). Built as an option per master (vpn-server's
-`wg_easy` off, kiwi-server 2.344, kiwi-modules 0.166); wg-easy stays the default until the lab proof.
+Status: decided by the owner on 12 Dec 2026 (both questions: yes). It is the default from
+vpn-server 1.10.0; a master runs wg-easy only when vpn-server's `wg_easy` is on.
 
 ## Why
 
@@ -62,7 +62,8 @@ page goes with it. #590 (wg-easy 15) is not needed.
   a device or a phone reads the same on both).
 - **The master's wg0.conf** is rendered from them into `secrets/wg-easy/<name>.conf` for the master and each standby;
   vpn-server ships it (`server_config`) and its `run.sh` brings it up with wg-quick. A changed file is loaded with
-  `wg syncconf` within ten seconds; a new peer is also pushed onto the master at once.
+  `wg syncconf` within ten seconds; a new peer is also pushed onto the master at once. What `cut-keys` beside it names is
+  left out ([controllers.md](controllers.md), *A VPN device*).
 - **No longer needed** for such a master: the tunnel to port 51821, wg-easy's password, keeping a copy from the master,
   giving keys back after each change, the Node.js in the one-time place's timer (it removes the peer with `wg set`).
 - **Rotation** changes the key in the data and loads it without a restart. The machine agent reports the server's key
@@ -73,5 +74,5 @@ page goes with it. #590 (wg-easy 15) is not needed.
 ## Switching a master
 
 1. Apply it once with wg-easy, so that the network's copy has every peer (also one added on wg-easy's page).
-2. Set vpn-server's `wg_easy` off and apply it: its peers keep their keys and addresses, no device needs a new config.
+2. Take vpn-server's `wg_easy` out (or set it to `false`) and apply it: its peers keep their keys and addresses, no device needs a new config.
 

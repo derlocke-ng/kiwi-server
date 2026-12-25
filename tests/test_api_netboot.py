@@ -343,8 +343,9 @@ class TestNetbootApi(StoreBase):
         self.ended(jid)
         self.assertIn("--yes --restart", self.c.log(jid)[0])
         self.assertEqual(self.c.audit_tail(1)[0]["user"], "admin")
-        self.assertEqual(self.form("/hosts/kiwi/netboot", {"csrf": csrf}, cookie)[0], 400)      # (its MAC is not known)
-        self.assertEqual(self.form("/hosts/fig/netboot/cancel", {"csrf": csrf}, cookie)[0], 400)  # (nothing waits)
+        for path in ("/hosts/kiwi/netboot", "/hosts/fig/netboot/cancel"):       # (its MAC is not known; nothing waits)
+            st, to, _c = self.form(path, {"csrf": csrf}, cookie)
+            self.assertEqual((st, "?answer=" in to), (303, True), path)         # why is said on the page it leads to
         piece = {"boot.ipxe": "", "grub.cfg": "", "id": "abc", "loader": "fedora", "https": "", "efi": {}, "public": {},
                  "secret": {}, "fetch": []}
         netboot.enqueue(self.c.netboot_dir, MAC, netboot.tar(self.f.hosts["fig"], piece, mac=MAC, via="lime"), self.c.netboot_book)

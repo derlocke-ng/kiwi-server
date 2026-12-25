@@ -2,6 +2,7 @@
 # {{ hostname }}'s Immich gets its admin here. A new Immich makes whoever opens it first its admin, so anybody in the network
 # could have been that (the security scan of 20 Dec 2026). This asks it from inside its container as soon as it answers, makes
 # the admin with the password of the settings, and changes nothing on an Immich that has one.
+# After it, what a new PostgreSQL version leaves to do: Immich's search index, and the old version's copy of the database.
 # kn-immich-admin.service runs it after every start of the stack.
 set -euo pipefail
 
@@ -20,16 +21,30 @@ const api = "http://127.0.0.1:2283/api";
   console.log("refused " + r.status + " " + (await r.text()).slice(0, 200));
 })().catch(() => process.exit(1));
 '
+done=''
 for i in {1..1000}; do
     if said=$(printf '%s\n%s\n' "$KIWI_EMAIL" "$KIWI_PASSWORD" | {{ runtime }} exec -i {{ container_prefix }}-immich node -e "$ask" 2>/dev/null); then
         case $said in
-            there) echo "kiwi: Immich has its admin"; exit 0 ;;
-            made) echo "kiwi: Immich's admin is made: $KIWI_EMAIL"; exit 0 ;;
+            there) echo "kiwi: Immich has its admin"; done=1; break ;;
+            made) echo "kiwi: Immich's admin is made: $KIWI_EMAIL"; done=1; break ;;
             *) echo "kiwi: Immich did not take its admin ($said): whoever opens it first becomes the admin" >&2; exit 1 ;;
         esac
     fi
     (( i < 300 )) && sleep 1 || sleep 2         # (often at first: the page is open from the moment it answers)
 done
+if [[ -n $done ]]; then
+    # the image of a new PostgreSQL version takes the data along without the index, and Immich makes it at its own start only:
+    # one that was up before its database is started once more (tried on 22 Dec 2026)
+    db() { {{ runtime }} exec {{ container_prefix }}-immich-db "$@"; }
+    index=$(db psql -U immich -d immich -qAtc "select count(*) from pg_indexes where indexname = 'clip_index'" 2>/dev/null) || index=''
+    if [[ $index == 0 ]]; then
+        {{ runtime }} restart {{ container_prefix }}-immich >/dev/null
+        echo "kiwi: Immich makes its search index anew (restarted)"
+    fi
+    # and it keeps the old version's copy beside the new one, for a way back: 14 days
+    db find /var/lib/postgresql/data -maxdepth 1 -name '[0-9][0-9].bak' -mtime +14 -exec rm -rf {} + 2>/dev/null || true
+    exit 0
+fi
 # (kept for another machine, or switched off: its own start comes with this again)
 [[ $({{ runtime }} inspect -f '{% raw %}{{.State.Running}}{% endraw %}' {{ container_prefix }}-immich 2>/dev/null) == true ]] || { echo "kiwi: Immich does not run here now"; exit 0; }
 echo "kiwi: Immich does not answer: its admin is not made" >&2

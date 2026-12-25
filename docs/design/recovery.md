@@ -102,4 +102,5 @@ data) is what the Recovery area lists.
 Notifications are built (2.108.0): mail, ntfy and a webhook, for a machine or app that is
 unreachable, a problem a machine reports, and what the control node did by itself
 (`notify.py`, `health.py`; [control.md](../control-reference.md#the-status-page-and-notifications)).
-Open: a Nostr message as one more place; who may answer an `ask` from a phone.
+Open: a Nostr message as one more place; who may answer an `ask` from a phone. Both, and step 4,
+are looked at in [Tor, Nostr and answers from the road](emergency-channel.md).

@@ -9,6 +9,9 @@
 {% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
 {% set host_ips = {} %}
 {% for ip, name in dns_records %}{% set _ = host_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
+{# the machines among them: kiwi-server gives an address's own machine first, then its pages #}
+{% set machine_ips = {} %}
+{% for ip, name in dns_records if ip not in machine_ips.values() %}{% set _ = machine_ips.update({name: ip}) %}{% endfor %}
 {# what answers here besides the names, for the groups below: Tor's SOCKS port, Jabber, Pi-hole's own page #}
 {% set tor_cfg = module_config.get('tor') or {} %}
 {% set tor_port = ((tor_cfg.get('socks_bind') or '9050') | string).rpartition(':')[2] if has_tor and tor_cfg.get('network_mode') == 'vpn-server' else '' %}
@@ -20,8 +23,11 @@
 {% set control_ips = [] %}
 {% for ip, name in dns_records if name.split('.')[0] == 'control' and ip != server_ip %}{% set _ = control_ips.append(ip) %}{% endfor %}
 {% set rules %}
+{# ... and the answers of a connection this master does not know: one that was open through the other master when that one
+   went away (kiwi-server docs/design/one-address.md: a transfer stopped otherwise). TCP without SYN opens nothing either #}
 {% for ip in control_ips | unique %}
 -A KIWI_GROUPS_FWD -d {{ ip }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A KIWI_GROUPS_FWD -d {{ ip }} -p tcp ! --syn -j ACCEPT
 {% endfor %}
 {% for gname, g in all_groups.items() %}
 {% set subnet = g.get('subnet') %}
@@ -44,16 +50,22 @@
 
 # group {{ gname }} ({{ subnet }}): reach {{ reach | join(', ') if reach else 'nothing' }}; other clients {{ 'yes' if peers else 'no' }}; internet {{ 'yes' if internet else 'no' }}; admin pages {{ 'yes' if admin else 'no' }}
 -A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ server_ip }} -j ACCEPT
-{% if not admin %}
--A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport 51821 -j DROP
--A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport 80 -j DROP
--A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport 443 -j DROP
+{# the admin pages here: the web server, wg-easy's page, Pi-hole's own #}
+{% set pages = (['51821', '80', '443'] + ([pihole_port] if pihole_port else [])) | unique | list %}
+{# open with the switch, and Pi-hole's also as a port that the reach names (NAME:8081). By name for a group with all of this
+   master too: start.sh closes them behind this chain when admin_from_mesh is off, for the clients outside every group #}
+{% for port in pages %}
+{% if not admin and (port not in mine.ports or port in ['51821', '80', '443']) %}
+-A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport {{ port }} -j DROP
+{% elif mine.whole %}
+-A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport {{ port }} -j ACCEPT
 {% endif %}
+{% endfor %}
 {% if not mine.whole %}
 {# what of this master the group has: Tor is a way to the Internet; Jabber here is one of the apps (a group
    with every app or every node used it before); the admin pages with the switch; the ports its reach names #}
 {% set open = ([tor_port] if tor_port and internet else []) + (['5222', '5223'] if has_xmpp and ('apps' in reach or 'nodes' in reach) else [])
-              + (['51821', '80', '443'] + ([pihole_port] if pihole_port else []) if admin else []) + mine.ports %}
+              + (pages if admin else []) + mine.ports %}
 # this master itself, at each of its own addresses: answers, the names (DNS) and ping{{ (', and ' ~ (open | unique | join(', '))) if open else '' }}
 -A KIWI_GROUPS_IN -s {{ subnet }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A KIWI_GROUPS_IN -s {{ subnet }} -p udp --dport 53 -j ACCEPT
@@ -86,7 +98,10 @@
 {% set rs = r | string %}
 {% set rhost, _, rport = rs.partition(':') %}
 {% set full = rhost if rhost.endswith('.' ~ domain) else rhost ~ '.' ~ domain %}
-{% set ip = host_ips.get(full) or host_ips.get(rhost) %}
+{# a page with a name of its own (the control page is control.home on whatever machine): no record says control.papaya, so
+   the machine it names; that machine's nginx knows the page's name and refuses the group the others #}
+{% set of = full.partition('.')[2] if '.' in full[:-(domain | length + 1)] and not rport else '' %}
+{% set ip = host_ips.get(full) or host_ips.get(rhost) or machine_ips.get(of) %}
 {% if rs == 'nodes' %}{% for ip in mesh_ips %}{% set _ = allowed.append(ip) %}{% endfor %}
 {% elif rs == 'apps' %}{% for ip in mesh_ips %}{% set _ = parts.append((ip, '80')) %}{% set _ = parts.append((ip, '443')) %}{% endfor %}
 {% elif ip and rport %}{% set _ = parts.append((ip, rport)) %}

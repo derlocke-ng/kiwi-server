@@ -37,7 +37,7 @@ If you have a machine at another site, make it a second backup server instead. T
 
 ### The file you keep yourself
 
-On the control page, open **Backups** and press **Download network backup**. Put the file on a USB stick away from your machines. Keep your
+On the control page, open **Backups** and press **Backup to file**. Put the file on a USB stick away from your machines. Keep your
 **recovery key** on paper: only that key opens the file.
 
 ## Bring something back
@@ -49,6 +49,9 @@ On the control page, open **Backups** and press **Download network backup**. Put
 | a whole machine | install it again under the same name. It restores its data automatically: [Recovery](recovery.md#a-machine-is-lost-or-was-replaced) |
 | the backup server | install it again under the same name. With an offsite copy, its backups come back from there automatically |
 | the network itself | [Recovery](recovery.md#the-controller-or-control-node-with-the-network-data-is-lost) |
+
+An upload to Nextcloud that is cut off can damage the file it was to replace ([a fault in Nextcloud](https://github.com/nextcloud/server/issues/62853)).
+Its older version in Nextcloud and the backups of earlier days still have it whole: take the version, or restore the app from a day before.
 
 ## Know that it works
 

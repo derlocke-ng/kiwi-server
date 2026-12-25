@@ -63,12 +63,13 @@ NOUNS = {
     ),
     "app": (
         ("move", "<app> <from> <to>", "an app to another machine, with its data", "move"),
-        ("switchover", "<app>", "switch an app over to its warm standby", "switchover"),
+        ("switchover", "<app>", "switch an app over to its warm standby (--gone: its machine does not answer)", "switchover"),
         ("warm-standby", "", "the apps another machine keeps a warm standby of", "warm-standby"),
         ("list", "[machine...]", "what happens to each app when its machine stops", "parts"),
     ),
     "disk": (
         ("list", "<machine>", "its disks", "disks"),
+        ("use", "<machine> <disk>", "Use for data: a disk becomes a data disk", "disks --use"),
         ("unlock", "<machine>", "unlock it at boot", "unlock"),
     ),
 }
@@ -98,6 +99,7 @@ OLD = {
     ("app", "warm-standby"): ("warm-standby", (), None),
     ("app", "list"): ("parts", (), None),
     ("disk", "list"): ("disks", (), None),
+    ("disk", "use"): ("disks", ("--use",), None),
     ("disk", "unlock"): ("unlock", (), None),
 }
 THIS_COMPUTER = "--this-computer"       # device add|remove --this-computer: connect, connect --remove
@@ -242,10 +244,10 @@ READS = {
     "preview": lambda g, d: True,                   # what an apply would change, changing nothing
     "check": lambda g, d: True,                     # the name check: asks every name, changes nothing
     "history": lambda g, d: True,                   # what a machine remembers
-    "disks": lambda g, d: True,                     # a machine's disks
+    "disks": lambda g, d: "use" not in d or "dry_run" in d,         # a machine's disks; --use makes one a data disk
     "parts": lambda g, d: True,                     # what happens to each app when its machine stops
     "warm-standby": lambda g, d: True,              # the apps kept ready, and how old each replica is
-    "masters": lambda g, d: "in_use" not in d,      # the masters and standby masters; --in-use changes the fleet file
+    "masters": lambda g, d: "dry_run" in d or not {"in_use", "places", "standby"} & set(d),       # these change the network
     "recovery": lambda g, d: True,                  # the readiness report
     "nbde": lambda g, d: True,                      # which Tang servers unlock which machine
     "renumber": lambda g, d: True,                  # a preview only
@@ -254,7 +256,7 @@ READS = {
     "next": lambda g, d: "dry_run" in d or "yes" not in d,          # without --yes it asks before each step itself
     "ssh-config": lambda g, d: "write" not in d,    # prints; --write writes ~/.ssh/config.d
     "mtu": lambda g, d: "write" not in d,           # measures; --write changes the fleet file
-    "backups": lambda g, d: not d & {"now", "new", "restore", "from_offsite"},   # the snapshots' list
+    "backups": lambda g, d: not d & {"now", "new", "restore", "start_anyway", "from_offsite"},   # the snapshots' list
     "prune": lambda g, d: "dry_run" in d,           # says what would go
     "runbook": lambda g, d: "dry_run" in d,         # says what it would do
     # --dry-run only says, on every command that has it, also with --yes (cli.main)
@@ -269,7 +271,8 @@ READS = {
     "update": lambda g, d: "dry_run" in d,          # the preview
     "rotate": lambda g, d: not g,                   # without a kind: what is due
     "sshca": lambda g, d: not g,                    # without an action: shows the SSH CA
-    "unlock": lambda g, d: not g and not d & {"boot_keys", "accept_boot_key", "window", "manual", "boot_key"},  # = nbde
+    "unlock": lambda g, d: "allow_address" not in d and (d & {"addresses", "tunnel"} or not g and not d & {
+        "boot_keys", "accept_boot_key", "window", "manual", "boot_key", "allow_logins", "allow_log"}),       # = nbde; these two ask the masters
     "compliance": lambda g, d: "checks" in d,       # the measures as JSON; else it writes documents
     "link": lambda g, d: "ca" in d and not g,       # prints a linked network's CA certificate
     "onion": lambda g, d: not d & {"client", "remove", "new_address", "anyway"} and (not g or "show" in d),
@@ -284,11 +287,12 @@ READS = {
     "accounts": lambda g, d: "dry_run" in d or g[:1] in (["list"], ["requests"], ["where"]),
     "control": lambda g, d: (g[:1] in (["diff"], ["requests"], ["activity"], ["orders"], ["events"], ["watch"])
                              or (g[:1] == ["invites"] and "withdraw" not in d)
-                             or (g[:1] == ["controllers"] and "remove" not in d)),
+                             or (g[:1] == ["controllers"] and "remove" not in d)
+                             or (g[:1] == ["offboard"] and "mark" not in d and ("dry_run" in d or "yes" not in d))),
 }
 # every form of these changes something: a machine, the network's data, a key, this computer, a file of it
 ASKS = {"add", "build", "ca", "openwrt", "serve", "adopt", "take-in", "ram-watch", "connect",
-        "enroll", "backup", "wake", "ring", "notify", "bundle",
+        "enroll", "backup", "wake", "ring", "notify", "bundle", "ssh",
         "old-data"}         # (the control node's job: a moved app's old data off the machine it left)
 
 

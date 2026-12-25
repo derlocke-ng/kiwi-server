@@ -30,10 +30,16 @@ fi
 # below stopped what came back out: the host's tunnel never came up (kiwi2's mango, 18 Dec 2026). Only UDP to each
 # endpoint's port leaves straight through the LAN's router; everything else keeps to the VPN.
 ENDPOINT_PREF=32700
+# The LAN's own rules by number, behind the mesh app's (151 to 153) and behind the endpoints': without one the kernel puts a rule
+# before every other there is
+LAN_PREF=32710 REPLY_PREF=32705
 endpoints() {   # "IP PORT" of each master's WireGuard endpoint this machine knows: its VPN client's config, the mesh's peers
     {
         sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' /home/user/docker/kn-vpn-client/wg0*.conf 2>/dev/null
     } | sed -n 's/^\([0-9]\{1,3\}\(\.[0-9]\{1,3\}\)\{3\}\):\([0-9]\{1,5\}\)$/\1 \3/p' | sort -u
+}
+endpoints_there() {     # what the rules below have, as `endpoints` says it
+    ip rule show pref "$ENDPOINT_PREF" 2>/dev/null | sed -n 's/.* to \([0-9.]*\)\(\/32\)\{0,1\} .*dport \([0-9]*\) .*/\1 \3/p' | sort -u
 }
 endpoints_del() {
     while ip rule del pref "$ENDPOINT_PREF" 2>/dev/null; do :; done
@@ -68,6 +74,8 @@ rules_del() {
     # restart (found on paper, 13 Dec 2026)
     iptables -D FORWARD -i "$PUB_IFACE" -o kiwi-mesh-+ -j ACCEPT 2>/dev/null || true
     iptables -D FORWARD -i kiwi-mesh-+ -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+    iptables -D FORWARD -i kiwi-mesh-site -o kiwi-mesh-+ -j ACCEPT 2>/dev/null || true
+    iptables -D FORWARD -i kiwi-mesh-+ -o kiwi-mesh-site -j ACCEPT 2>/dev/null || true
     iptables -t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE 2>/dev/null || true
     iptables -t mangle -D FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
     iptables -F KIWI_GW_LAN 2>/dev/null || true
@@ -95,7 +103,7 @@ rules_del() {
 REPLY=0x4b000000/0xff000000
 replies_rule() {
     while ip rule del iif "$PUB_IFACE" fwmark "$REPLY" table main 2>/dev/null; do :; done
-    ip rule add iif "$PUB_IFACE" fwmark "$REPLY" table main suppress_prefixlength 0 || true
+    ip rule add pref "$REPLY_PREF" iif "$PUB_IFACE" fwmark "$REPLY" table main suppress_prefixlength 0 || true
 }
 replies_mark() {
     iptables -t mangle -C PREROUTING -i "$PUB_IFACE" -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j MARK --set-xmark "$REPLY" 2>/dev/null ||
@@ -115,7 +123,7 @@ case "${1:-start}" in
         # someone restarted it. Looked at twice a minute and put back.
         while sleep 30; do
             if ! ip rule show | grep -q "iif $PUB_IFACE lookup 128"; then
-                ip rule add iif "$PUB_IFACE" table 128 && echo "[kiwi-gw] the rule for the LAN was gone: put back"
+                ip rule add pref "$LAN_PREF" iif "$PUB_IFACE" table 128 && echo "[kiwi-gw] the rule for the LAN was gone: put back"
                 replies_rule
             elif ! ip rule show | grep "iif $PUB_IFACE" | grep -q "lookup main suppress"; then
                 replies_rule
@@ -128,8 +136,8 @@ case "${1:-start}" in
             if ! iptables -C FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP 2>/dev/null; then
                 iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP && echo "[kiwi-gw] the rule that keeps LAN clients inside the VPN was gone: put back"
                 endpoints_del; endpoints_add                # (in front of it again)
-            elif [[ -n $(endpoints) ]] && ! ip rule show pref "$ENDPOINT_PREF" | grep -q .; then
-                endpoints_del; endpoints_add                # (a new endpoint, a rule the network manager dropped)
+            elif want=$(endpoints); [[ -n $want && $want != "$(endpoints_there)" ]]; then
+                endpoints_del; endpoints_add                # (a master at another address, a rule the network manager dropped)
             fi
         done
         exit 0 ;;
@@ -164,7 +172,7 @@ if systemctl is-active -q firewalld 2>/dev/null; then
     fi
 fi
 # policy routing: what comes in on the LAN interface leaves via the VPN client
-ip rule add iif "$PUB_IFACE" table 128
+ip rule add pref "$LAN_PREF" iif "$PUB_IFACE" table 128
 ip route add table 128 default via "$CONTAINER_IP"
 ip route add table 128 throw "$DOCKER_SUBNET"
 replies_rule

@@ -200,9 +200,41 @@ def public_key(pem, private=False):
     return _openssl(["x509", "-noout", "-pubkey"], input=pem).stdout
 
 
+def subject(pem):
+    """The name of the first certificate of PEM text, as openssl prints it."""
+    return _openssl(["x509", "-noout", "-subject", "-nameopt", "RFC2253"], input=str(pem)).stdout.strip()
+
+
 def request_for(key_path, cn):
     """A certificate request (PEM text, public) for the key at key_path: what a partner's CA signs."""
     return _openssl(["req", "-new", "-key", key_path, "-subj", "/O=kiwi/CN=%s" % cn]).stdout
+
+
+def request_key(request):
+    """The public key (PEM text) of a certificate request."""
+    return _openssl(["req", "-noout", "-pubkey"], input=str(request)).stdout
+
+
+def is_ca(pem):
+    """May the first certificate of PEM text sign others (basicConstraints CA:TRUE)?"""
+    try:
+        return "CA:TRUE" in _openssl(["x509", "-noout", "-ext", "basicConstraints"], input=str(pem)).stdout
+    except KiwiError:
+        return False
+
+
+def loads(pem, key_path):
+    """Would a web server start with this fullchain (PEM text) and the private key at key_path? A certificate it cannot
+    read, one for another key or a key too short for it keeps nginx down, every page of the machine with it."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="kiwi-loads-") as tmp:
+        path = os.path.join(tmp, "fullchain.pem")
+        util.write_text(path, str(pem))
+        try:
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(path, key_path)
+        except (OSError, ValueError):       # (ssl.SSLError is an OSError)
+            return False
+    return True
 
 
 def sign_request(ca_dir, request, names, days=CERT_DAYS):
@@ -234,13 +266,14 @@ def sign_for(ca_dir, key_path, names, days=CERT_DAYS):
 
 
 def signed_by(cert_pem, ca_pem):
-    """Was the first certificate of cert_pem (PEM text) signed by the CA ca_pem (PEM text)?"""
+    """Was the first certificate of cert_pem (PEM text) signed by the CA ca_pem (PEM text)? By that one: the CAs this
+    computer trusts do not count."""
     import tempfile
     with tempfile.TemporaryDirectory(prefix="kiwi-verify-") as tmp:
         c, a = os.path.join(tmp, "cert.pem"), os.path.join(tmp, "ca.pem")
         util.write_text(c, str(cert_pem))
         util.write_text(a, str(ca_pem))
-        return subprocess.run(["openssl", "verify", "-CAfile", a, c], capture_output=True).returncode == 0
+        return subprocess.run(["openssl", "verify", "-no-CApath", "-no-CAstore", "-CAfile", a, c], capture_output=True).returncode == 0
 
 
 def cert_valid(pem_path, min_days=30):
@@ -503,12 +536,12 @@ def finish_rotation(ca_dir):
             raise KiwiError("no rotation of the CA is under way")
         pem = os.path.join(ca_dir, "kiwiCA.pem")
         util.write_text(pem, first_cert(util.read_text(pem)), 0o644)
-        os.unlink(os.path.join(ca_dir, CROSS))
-        _rechain(ca_dir)
-        for n in (OLD_KEY, OLD_PEM, "kiwiCA.old.srl"):
+        # the cross certificate last: while it is there the rotation is under way, and finishing again takes the rest
+        for n in (OLD_KEY, OLD_PEM, "kiwiCA.old.srl", CROSS):
             p = os.path.join(ca_dir, n)
             if os.path.isfile(p):
                 os.unlink(p)
+        _rechain(ca_dir)
 
 
 def undo_rotation(ca_dir):

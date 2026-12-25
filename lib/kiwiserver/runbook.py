@@ -23,7 +23,7 @@ CASES = {
     "certificate-due": ("control", ("apply", "tell"), "a certificate runs out"),
 }
 KEYS = ("case", "for", "do", "after", "tries", "at")
-DOING = {"restart": "restarted", "tell": "you are told", "prune-images": "container images no container uses are removed",
+DOING = {"restart": "restarted", "tell": "you are told", "prune-images": "old images of its apps are removed",
          "roll-back": "it goes back to the OS image before when an app that ran does not run any more",
          "keep-running": "it keeps running", "stop": "its apps with a permission stop",
          "backup-now": "a backup starts", "apply": "it is applied"}
@@ -92,7 +92,7 @@ def for_machine(host):
 # the cases as rows: a title, and what is done under it
 TITLES = {"part-down": "App down", "disk-full": "Disk fills up", "update-failed": "Update fails", "cut-off": "Cut off",
           "machine-gone": "Unreachable", "backup-overdue": "Backup overdue", "certificate-due": "Certificate expires"}
-ACTS = {"restart": "Restart", "tell": "You are told", "prune-images": "Unused images removed", "roll-back": "Back to the OS image before",
+ACTS = {"restart": "Restart", "tell": "You are told", "prune-images": "Old images removed", "roll-back": "Back to the OS image before",
         "keep-running": "Keeps running", "stop": "Apps with a permission stop", "backup-now": "Back up", "apply": "Apply"}
 
 
@@ -186,10 +186,10 @@ down() {    # CONTAINER: is it down? (0: yes)
     [ "$h" = unhealthy ]
 }
 say() { logger -t kiwi-runbook "$*" 2>/dev/null; echo "$now $*" >> "$keep/log"; }
-disk_full() {   # AT: the disk of the images at AT % or more: images no container uses, a day old, go
-    local at=$1 where pct now_pct rt
-    if command -v podman >/dev/null 2>&1; then rt=podman; where=/var/lib/containers/storage
-    else rt=docker; where=/var/lib/docker; fi
+disk_full() {   # AT: the disk of the images at AT % or more: the stack's old images go, never one of somebody else's
+    local at=$1 where pct now_pct rc=0 stack lock=${KIWI_APPLY_LOCK:-/run/kiwi-apply.lock}
+    if command -v podman >/dev/null 2>&1; then where=/var/lib/containers/storage
+    else where=/var/lib/docker; fi
     [ -d "$where" ] || where=/
     pct=$(df --output=pcent "$where" 2>/dev/null | tail -1 | tr -dc 0-9)
     [ -n "$pct" ] && (( pct >= at )) || { rm -f "$run/disk.told"; return 0; }
@@ -199,10 +199,16 @@ disk_full() {   # AT: the disk of the images at AT % or more: images no containe
     fi
     last=$(cat "$keep/disk.pruned" 2>/dev/null || echo 0)
     (( now - last >= 3600 )) || return 0            # once an hour at most
-    "$rt" image prune -af --filter until=24h >/dev/null 2>&1
+    # (not while an apply runs: an image it has just pulled looks old until its container is made)
+    stack=$(command -v kiwi-stack || echo /usr/local/bin/kiwi-stack)
+    if [ -x "$stack" ]; then
+        if command -v flock >/dev/null 2>&1; then flock -n -E 75 "$lock" "$stack" old-images quiet >/dev/null 2>&1 </dev/null || rc=$?
+        else "$stack" old-images quiet >/dev/null 2>&1 </dev/null || rc=$?; fi
+        [ "$rc" != 75 ] || return 0
+    fi
     echo "$now" > "$keep/disk.pruned"
     now_pct=$(df --output=pcent "$where" 2>/dev/null | tail -1 | tr -dc 0-9)
-    say "the disk was at $pct %: images no container uses removed, now at ${now_pct:-?} %"
+    say "the disk was at $pct %: old images of its apps removed, now at ${now_pct:-?} %"
     if [ -n "$now_pct" ] && (( now_pct >= at )) && [ ! -e "$run/disk.told" ]; then
         say "the disk is still at $now_pct %: left to a person"; touch "$run/disk.told"
     fi

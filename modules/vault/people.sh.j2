@@ -1,0 +1,39 @@
+#!/usr/bin/bash
+# {{ hostname }}'s Vaultwarden: what a person of the network's accounts may do here (docs/modules.md, "When a person leaves").
+#   vault.sh end ID…       the user disabled: no sign-in with the accounts, the master password or an API key; every device signed out
+#   vault.sh begin ID…     the user enabled again
+#   vault.sh noadmin ID…   nothing: the admin page has a token, no people
+# Only Vaultwarden's admin page does it, with vault.admin_token. Without a plain token there: "open ID byhand"
+set -euo pipefail
+C={{ container_prefix }}-vault
+[[ $({{ runtime }} container inspect -f '{{ '{{.State.Running}}' }}' "$C" 2>/dev/null) == true ]] || { echo "Vaultwarden does not run" >&2; exit 75; }
+{{ runtime }} exec -i "$C" sh -s "$@" <<'SH'
+set -eu
+op=$1; shift
+case $op in noadmin) echo "done"; exit 0 ;; end|begin) ;; *) exit 2 ;; esac
+[ $# -gt 0 ] || { echo "done"; exit 0; }
+u=http://127.0.0.1:${ROCKET_PORT:-80}/admin
+case ${ADMIN_TOKEN:-} in
+''|'$argon2'*)
+    for id; do      # who never signed in here with the accounts is in none of its files
+        [ -f /data/db.sqlite3 ] && ! cat /data/db.sqlite3 /data/db.sqlite3-wal 2>/dev/null | grep -aqF "/$id" || echo "open $id byhand"
+    done
+    echo "done"; exit 0 ;;
+esac
+# the token reaches curl on its input, the session stays in this script
+jar=$(printf '%s' "$ADMIN_TOKEN" | curl -fsS -m 30 -o /dev/null -c - --data-urlencode token@- "$u") \
+    || { echo "Vaultwarden's admin page refused (it takes three sign-ins, then one every 5 minutes)" >&2; exit 75; }
+api() { path=$1; shift; printf '%s\n' "$jar" | curl -fsS -m 30 -b - "$@" "$u/$path"; }
+page=$(api users/overview)
+case $page in *"SSO Identifier"*) ;; *) echo "Vaultwarden's list of users has no sign-in ids" >&2; exit 1 ;; esac
+for id; do
+    user=$(printf '%s\n' "$page" | sed -n "\\|/$id</span>|,\\|data-vw-user-uuid|s|.*data-vw-user-uuid=\"\\([0-9a-f-]*\\)\".*|\\1|p" | head -n 1)
+    [ -n "$user" ] || continue
+    case $(api "users/$user") in *'"userEnabled":true'*) on=1 ;; *'"userEnabled":false'*) on= ;; *) exit 1 ;; esac
+    if [ "$op" = begin ]; then
+        [ -n "$on" ] || { api "users/$user/enable" -X POST -H 'Content-Type: application/json' >/dev/null; echo "changed $id"; }
+    elif [ -n "$on" ]; then api "users/$user/disable" -X POST -H 'Content-Type: application/json' >/dev/null; echo "changed $id"
+    else echo "already $id"; fi
+done
+echo "done"
+SH

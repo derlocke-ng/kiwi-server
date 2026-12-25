@@ -60,6 +60,18 @@ class TestTheTimer(Base):
         self.assertFalse(unlock.opened_unasked(m(opens="by-a-person")))     # (its own guard holds it: kiwi-key-only)
 
 
+    def test_the_control_nodes_own_machine_alone_on_site_waits_for_a_person(self):
+        """Boot SSH lets Kiwi unlock it, but nobody does it unasked: the one that would is this machine. No update and no
+        maintenance window restarts it, or the control node stays away until somebody unlocks it."""
+        from kiwiserver import careful
+        write(os.path.join(self.tmp, "secrets", "luks", "papaya.key"), "words of the disk\n")
+        for system in ({"target": "ucore"}, {"target": "coreos"}, {"target": "debian", "debian": {"encrypt": True}}):
+            h = self.fleet(rings=[], via={}, home=dict(system, unlock={"ssh": True})).hosts["papaya"]
+            self.assertTrue(unlock.ssh_only(h) and unlock.takes_password(h), system)
+            self.assertFalse(unlock.opened_unasked(h), system)
+            self.assertEqual(careful.kept_from_restart(h), careful.PERSON, system)
+
+
 class TestTheControlNodesWord(Base):
     @unittest.skipUnless(have("openssl"), "openssl not installed")
     def test_it_comes_while_the_tang_server_answers(self):
@@ -135,6 +147,16 @@ class TestTheControlNodesWord(Base):
             row["facts"] = {"encryption": "bound", "tang_urls": ["http://127.0.0.1:7509"]}
             self.assertEqual(c.bind_tick(), "job-1")            # to others than the network says: bound again
             jobs.pop()
+            # a data disk of it that a key file still opens (the role made it; docs/design/disks.md): bound the same way
+            now[0] += c.BIND_AGAIN * 2
+            row["facts"] = {"encryption": "bound", "tang_urls": ["http://127.0.0.1:7500"],
+                            "data_disks": [{"at": "/mnt/data", "state": "ok", "way": "tang-file"}]}
+            self.assertEqual(c.bind_tick(), "job-1")
+            self.assertEqual(jobs.pop(), ("nbde-on", ["sorbet"], "control"))
+            now[0] += c.BIND_AGAIN * 4
+            row["facts"]["data_disks"] = [{"at": "/mnt/data", "state": "ok", "way": "tang"}]
+            self.assertIsNone(c.bind_tick())                    # bound: nothing to do
+            now[0] += c.BIND_AGAIN * 4
             row["facts"] = {"encryption": "key"}
             now[0] += c.BIND_AGAIN
             row["state"] = "gone"
@@ -227,6 +249,25 @@ class TestTwoTangServersAtHome(Base):
         self.assertNotIn("unlock", hosts["papaya"])
         self.assertEqual({n: hosts[n]["unlock"] for n in before}, before)
 
+    def test_the_first_machine_on_site_takes_its_password_over_the_network(self):
+        """Backlog 133: nothing unlocks it yet, so its boot system takes its LUKS password over SSH. A second machine's Tang
+        server unlocks it then, and Boot SSH stays. Not on a disk that is not encrypted, nor without an address of its own."""
+        def network():
+            path = self.fleet().path
+            raw = yaml.safe_load(util.read_text(path))
+            del raw["hosts"]["papaya"]
+            raw["hosts"]["sorbet"]["unlock"] = {"ssh": True}
+            write(path, yaml.safe_dump(raw))
+            return path
+        path = network()
+        first = setupmod.add_home_machine(path, "minimal", "192.168.2.30", "papaya", gateway="192.168.2.1")
+        self.assertEqual(self.hosts()[first]["unlock"], {"ssh": True})
+        self.assertTrue(unlock.takes_password(config.Fleet.load(path).hosts[first]))
+        plain = setupmod.add_home_machine(network(), "minimal", "192.168.2.30", "quince", as_is=True, gateway="192.168.2.1", accept_plain=True)
+        self.assertNotIn("unlock", self.hosts()[plain])
+        moving = setupmod.add_home_machine(network(), "minimal", "", "fig")
+        self.assertNotIn("unlock", self.hosts()[moving])
+
     def test_what_a_person_chose_stays(self):
         path = self.fleet(rings=["home"], via={"home": "http://203.0.113.9:7600"}).path
         setupmod.add_home_machine(path, "minimal", "192.168.2.31", "quince", gateway="192.168.2.1")
@@ -266,6 +307,26 @@ class TestNetworksThatExist(Base):
         self.assertEqual(f.hosts["sorbet"].cfg["unlock"]["via"], {"home": "http://127.0.0.1:7500", "house": "http://127.0.0.1:7502"})
         self.assertTrue(f.hosts["papaya"].cfg["unlock"]["ssh"])      # (what it had stays)
         self.assertEqual(f.errors, [])
+
+    def test_who_counts_on_a_machine_that_leaves(self):
+        """What an erase says before its name is typed (wipe.others): whose disks it opens, and the only gateway of a site."""
+        from kiwiserver import wipe
+        f, got = self.network(("quince", {}))
+        rings.write_plan(f, got)
+        raw = yaml.safe_load(util.read_text(f.path))
+        raw["clients"] = {"desk": {"unlock": {"rings": ["house"]}}, "lap": {"unlock": {"rings": ["home"]}}}
+        raw["hosts"]["papaya"]["node"]["modules"] += ["gateway", "dns"]
+        write(f.path, yaml.safe_dump(raw))
+        f, roles = config.Fleet.load(f.path), rolesmod.discover()
+
+        def others(name):
+            return {x["who"]: x["what"] for x in wipe.others(f, roles, cli.modset(f), name)}
+        waits, less = "Its disk needs its LUKS password at boot", "One Tang server less for its disk"
+        self.assertEqual(others("quince"), {"papaya": waits, "sorbet": less, "desk": waits})
+        got = others("papaya")
+        self.assertEqual({k: v for k, v in got.items() if k != "Site home"}, {"quince": waits, "sorbet": less, "lap": waits})
+        self.assertIn("Site home", got)
+        self.assertEqual(others("sorbet"), {"Every machine and device": "The last master in use: no VPN without it"})
 
     def test_one_machine_at_home(self):
         _f, got = self.network()

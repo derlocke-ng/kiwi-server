@@ -187,7 +187,7 @@ def script(win):
             menus = {n for n, r in rows.items() if any(getattr(m, "ks_for", "") == "controller" for m in walk(r))}
             if sorted(rows) != ["bens-pixel", "control", "desktop", "office-laptop", "recovery"] or menus != {"bens-pixel", "office-laptop"} \
                     or not any(isinstance(x, Gtk.Label) and x.get_label() == "this controller" for x in walk(rows["desktop"])) \
-                    or rows["control"].get_subtitle() != "Control node password":
+                    or rows["control"].get_subtitle() != "Network password":
                 raise RuntimeError("Controllers lists %s, with ⋮ on %s" % (sorted(rows), sorted(menus)))
             # Add controller… in the header of Controllers, the invites not used yet a group of their own, each with
             # ⋮ Revoke…; no "Add controller" or "In sync" group any more, and Network data says where it is kept
@@ -203,6 +203,13 @@ def script(win):
             if d is None or not d.get_heading().startswith("Revoke the controller invite for annas-pixel"):
                 raise RuntimeError("Revoke… asks %r" % (d.get_heading() if d else None))
             close_dialogs(win)
+            # a credential reset that begins and ends while the page is open: its row comes and goes
+            asked = {"state": "waiting", "by": "office-laptop", "at": 1766500000, "left": 80000, "can": ["confirm", "stop"]}
+            for state, there in ((asked, True), ({"state": "none", "can": ["ask"]}, False)):
+                win.answer_reset(win.generation, state)
+                yield from settled(600)
+                if ("Asked by office-laptop" in words(win.area_columns[key].widget)) != there:
+                    raise RuntimeError("Controllers: a credential reset that is %s: %s" % (state["state"], "not shown" if there else "still shown"))
         if key in win.area_bins:
             area = win.area_bins[key].get_child()
             if not isinstance(area, gui.AREA_CLASSES[key]):
@@ -222,9 +229,13 @@ def script(win):
                 # networks of this walk another group sorts first; the app dropped the listing's default until 1 Dec 2026)
                 # The first device of a new network is its maker's: there the group that opens them (access.suggested_group)
                 want = win.fleet_info.get("default_group")
+                area.show_form("phone")
+                yield from settled(300)
                 if not want or (area.groups[0] == want) != FRESH or area.groups[area.group.get_selected()] != want:
                     raise RuntimeError("Add a phone or laptop offers the group %r of %s; the network's default is %r"
                                        % (area.groups[area.group.get_selected()], area.groups, want))
+                area.nav.pop_to_tag("devices")
+                yield 300
             if isinstance(area, gui.ActivityDialog):    # each of its filters: one of them has nothing to show
                 chips = [x for x in walk(area) if isinstance(x, Gtk.ToggleButton)]
                 if len(chips) < 2 or not all(x.get_mapped() for x in chips):
@@ -300,10 +311,10 @@ def script(win):
                         raise RuntimeError("the join code's dialog shows a command: %s" % shown)
                     close_dialogs(win)
                     at("Devices: Add desktop")
-                    area.add_computer_page()
+                    area.show_form("desktop")
                     yield from settled(400)
                     form = area.nav.get_visible_page()
-                    if form.get_title() != "Add desktop":
+                    if form.get_title() != "Desktop":
                         raise RuntimeError("Add desktop… opens %r" % form.get_title())
                     # a name that exists: said in the form, and the button is there again (it stayed on "Adding…")
                     name = next(x for x in walk(form) if isinstance(x, Adw.EntryRow))
@@ -332,23 +343,25 @@ def script(win):
                         raise RuntimeError("a smartphone's Group offers %s" % names)
                     if area.manage.get_title() != "Controller":
                         raise RuntimeError("a smartphone's switch is called %r, not Controller" % area.manage.get_title())
-                    if area.manage.get_active() or not area.traffic.get_visible():
-                        raise RuntimeError("a smartphone in the default group may manage the network: %s" % area.manage.get_active())
+                    if area.manage.get_active() or not area.traffic.get_visible() or area.tunnel_choice.get_visible():
+                        raise RuntimeError("a smartphone in the default group: may manage %s, tunnel choice asked %s"
+                                           % (area.manage.get_active(), area.tunnel_choice.get_visible()))
                     area.group.set_selected(area.groups.index("admins"))
                     yield 200
-                    if not area.manage.get_active() or area.traffic.get_visible():
-                        raise RuntimeError("a smartphone in admins: may manage %s, traffic asked %s"
-                                           % (area.manage.get_active(), area.traffic.get_visible()))
+                    if not area.manage.get_active() or not area.traffic.get_visible() or not area.tunnel_choice.get_visible() \
+                            or area.tunnel_choice.get_active():         # (an admin says so; off as it starts)
+                        raise RuntimeError("a smartphone in admins: may manage %s, traffic asked %s, tunnel choice asked %s, on %s"
+                                           % (area.manage.get_active(), area.traffic.get_visible(), area.tunnel_choice.get_visible(),
+                                              area.tunnel_choice.get_active()))
                     area.add_one("pc")
                     yield from settled(400)
                     ways = [x.get_title() for x in walk(area.nav.get_visible_page()) if isinstance(x, Adw.ActionRow)]
                     if ways != ["Desktop", "Managed desktop", "VPN only"]:
                         raise RuntimeError("PC or laptop offers %s" % ways)
-                    area.add_computer_page(managed=True)
+                    area.show_form("managed")
                     yield from settled(400)
                     form = area.nav.get_visible_page()
-                    if not any(isinstance(x, Adw.SwitchRow) and x.get_title() == "Managed desktop" and x.get_active() for x in walk(form)) \
-                            or not any(isinstance(x, Adw.ComboRow) and x.get_title() == "VPN traffic" for x in walk(form)):
+                    if form.get_title() != "Managed desktop" or not any(isinstance(x, Adw.ComboRow) and x.get_title() == "VPN traffic" for x in walk(form)):
                         raise RuntimeError("a managed desktop's form: %s" % [x.get_title() for x in walk(form) if isinstance(x, Adw.PreferencesRow)])
                     area.nav.pop_to_tag("devices")
                     yield 300
@@ -444,12 +457,23 @@ def script(win):
                 raise RuntimeError("a machine's Actions are %s" % rows)
             rented = bool((win.status.get(node) or {}).get("provider"))     # (Restart at provider: a rented machine's only)
             rarer = [n for k, n, _l, _s in gui.areasmod.MACHINE_MENU
-                     if (k != "mtu" or win.value_of(node, "role", "") == "node") and (k not in ("vps-restart", "vps-server") or rented) and k not in ("luks", "luks-new")]
+                     if (k != "mtu" or win.value_of(node, "role", "") == "node") and (k not in ("vps-restart", "vps-server") or rented) and k not in ("luks", "luks-new", "in-use", "standby")]
             if [n for n in menu if n in rarer] != rarer or menu[-1] != "Remove…":
                 raise RuntimeError("a machine's ⋮ offers %s" % menu)
         win.fleet_info["changed"] = []
         win.update_changes()
         yield 200
+
+    at("a shared row's switch does what it says")   # (until 22 Dec 2026 it did nothing: its handler was gone by the click)
+    did, real = [], win.ui_action
+    win.ui_action = lambda do, *_a, **_kw: (lambda: did.append(do))
+    try:
+        row = win.ui_row({"title": "A switch", "switch": {"on": False, "do": "nothing:on"}})
+    finally:
+        win.ui_action = real
+    next(x for x in walk(row) if isinstance(x, Gtk.Switch)).set_active(True)
+    if did != ["nothing:on"]:
+        raise RuntimeError("a row's switch did %s" % did)
 
     if FRESH:           # Access rules with something to switch (the made-up network's file cannot be read by the real command)
         at("Access rules: a change, and the window's bar")
@@ -829,6 +853,26 @@ def script(win):
             raise RuntimeError("a machine that is not set up yet could be ticked: %s" % sorted(win.ticked))
     elif not win.ticked or not all(b.get_sensitive() for b in win.m_bar_buttons):
         raise RuntimeError("ticking machines does not offer Check, Preview and Apply for them (%s)" % sorted(win.ticked))
+    # the same buttons as the control page's bar, each with a way here (22 Dec 2026: Update and a desktop's Restart were the page's alone)
+    bar = gui.uimod.ticked_bar()
+    for what, mine in (("machines", win.m_bar_buttons), ("desktops", win.m_desk_buttons)):
+        want, have = [b["label"] for b in bar[what]], [(b.get_label() or "").replace("Apply again", "Apply") for b in mine]
+        if have != want:
+            raise RuntimeError("the bar for ticked %s has %s, the control page's %s" % (what, have, want))
+        for b in bar[what]:
+            if win.ui_then(b["do"], b["label"], b.get("ask")) is None:
+                raise RuntimeError("the bar's %s has no way in the app" % b["label"])
+    if not FRESH:
+        for x in bar["machines"]:
+            if x["label"] not in ("Update", "Reboot"):
+                continue
+            next(b for b in win.m_bar_buttons if b.ks_do == x["do"]).emit("clicked")
+            yield from settled(300)
+            asked = win.get_visible_dialog()        # (its own question, with the machines' names; not the page's before it)
+            if asked is None or not asked.get_heading().startswith(x["label"] + " ") or asked.get_heading() == x["ask"][0]:
+                raise RuntimeError("%s for the ticked machines asks %r" % (x["label"], asked and asked.get_heading()))
+            asked.force_close()
+            yield from settled(300)
     win.ticked.clear()
     win.render_machines()
     yield 200
@@ -935,8 +979,8 @@ def script(win):
     yield from settled(600)
     area = win.area_bins["devices"].get_child()
     form = area.nav.get_visible_page()
-    if form.get_title() != "Add desktop" or not any(isinstance(x, Adw.SwitchRow) and x.get_title() == "Managed desktop" for x in walk(form)):
-        raise RuntimeError("Add machine, A desktop… opens %r without the switch for a managed one" % form.get_title())
+    if form.get_title() != "Desktop":
+        raise RuntimeError("Add machine, A desktop… opens %r" % form.get_title())
     area.nav.pop()
     yield 300
 
@@ -1063,15 +1107,16 @@ def script(win):
     from kiwiserver import addflow
     for kind, title, _text in addflow.KINDS:
         at("Add a machine, %s" % title)
-        add.ways_page(kind, title)
+        if kind == "desktop":                 # (Add device's)
+            continue
+        add.step(kind)
         yield from settled(300)
         for w in addflow.ways(kind, not add.master, add.master):
-            if w.get("form") != "desktop":            # (the desktop's form is Devices')
-                at("Add a machine, %s, %s" % (title, w["title"]))
-                add.go(w)
-                yield from settled(300)
-                add.nav.pop()
-                yield 100
+            at("Add a machine, %s, %s" % (title, w["title"]))
+            add.step(kind, w["key"])
+            yield from settled(300)
+            add.nav.pop()
+            yield 100
         add.nav.pop()
         yield 100
     add.force_close()

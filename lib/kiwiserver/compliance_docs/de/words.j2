@@ -10,12 +10,15 @@
 {% set UPDATES = {"ucore": "rpm-ostree legt das neue Image bereit; es startet mit dem nächsten Neustart im Wartungsfenster",
                   "coreos": "Zincati holt Updates und legt sie bereit; Neustart nur im Wartungsfenster",
                   "debian": "unattended-upgrades", "armbian": "unattended-upgrades",
-                  "coreos-ram": "ein neues Image mit neuen Installationsmedien; jeder Start beginnt mit dem Image"} %}
+                  "coreos-ram": "der Control Node erstellt das neue Image und startet die Maschine im Wartungsfenster damit neu"} %}
 {% set DAYS = {"Mon": "Mo", "Tue": "Di", "Wed": "Mi", "Thu": "Do", "Fri": "Fr", "Sat": "Sa", "Sun": "So"} %}
 {% set DATA = {
   "accounts": {"name": "Konten (Kanidm)", "purpose": "ein Login für die Dienste des Netzwerks",
                "who": "Personen mit einem Konto im Netzwerk; Personen, die eines beantragen",
                "data": "Name, Benutzername, E-Mail-Adresse, Passwort-Hash, Passkeys und Schlüssel für den zweiten Faktor, Gruppenmitgliedschaften, Anträge auf ein Konto und Einladungscodes"},
+  "accounts-public": {"name": "Öffentliche Konten (Kanidm)", "purpose": "Konten für Personen von außen, getrennt von denen des Netzwerks",
+                      "who": "Personen, die sich aus dem Internet anmelden; Personen, die ein Konto beantragen",
+                      "data": "Name, Benutzername, Passwort-Hash, Passkeys und Schlüssel für den zweiten Faktor, Anträge auf ein Konto und Einladungscodes"},
   "cloud": {"name": "Dateien (Nextcloud)", "purpose": "Dateien, Kontakte und Kalender ablegen und teilen",
             "who": "Die Benutzer; Personen, die in den Dateien genannt sind oder sie teilen",
             "data": "Dateien und ihre Versionen, Kontakte, Kalender, Freigaben, die Aktivitätsliste; Chats und Anrufe, wenn Talk an ist; Anmeldungen"},
@@ -44,11 +47,11 @@
              "data": "Rechnungen, Zahlungen, was ein Shop von seinen Käufern erfragt, Bitcoin-Adressen und Transaktionen"},
   "vpn": {"name": "VPN und Namensauflösung", "signin": "ein Schlüssel je Gerät (WireGuard)", "purpose": "das VPN, über das Geräte die Dienste und das Internet erreichen",
           "who": "Personen mit einem Gerät im VPN", "data": "Gerätenamen und Schlüssel, die Adresse, von der aus sich jedes Gerät verbindet, die Namen, die jedes Gerät abfragt (Pi-hole)"},
-  "control": {"name": "Kontrollseite", "signin": "das Passwort der Kontrollseite; jeder Computer, der das Netzwerk verwaltet, hat einen eigenen Schlüssel", "purpose": "den Betrieb des Netzwerks", "who": "Personen, die das Netzwerk verwalten",
+  "control": {"name": "Kontrollseite", "signin": "das Netzwerkpasswort; jeder Computer, der das Netzwerk verwaltet, hat einen eigenen Schlüssel", "purpose": "den Betrieb des Netzwerks", "who": "Personen, die das Netzwerk verwalten",
               "data": "Anmeldungen, das Audit-Log (was wann getan wurde), die Berichte der Maschinen, die Liste der Geräte"},
 } %}
 {% set PROCESSOR = {
-  "hoster": "Betreibt den Server des Masters %s. Alles, was über den Master läuft, läuft über seine Hardware.",
+  "hoster": "Betreibt den Server %s. Alles, was dieser Server speichert oder weiterleitet, liegt auf seiner Hardware.",
   "exit": "Leitet den Verkehr des Netzwerks für %s ins Internet (der Ausgang). Er sieht, wohin der Verkehr geht, nicht welches Gerät im Netzwerk ihn geschickt hat. Manche Anbieter sehen sich als Verantwortliche, nicht als Auftragsverarbeiter: eine Frage für Ihre Rechtsberatung.",
   "resolver": "Beantwortet die Namensabfragen des Netzwerks (DNS over TLS) für %s, über den Ausgang.",
   "offsite": "Bewahrt an einem anderen Ort eine Kopie der Sicherungen auf, die %s hält. Sie werden verschlüsselt, bevor sie gehen: er hat nichts, was er lesen könnte.",

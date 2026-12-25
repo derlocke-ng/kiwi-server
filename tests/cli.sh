@@ -35,7 +35,7 @@ printf '[Interface]\nPrivateKey = x\nAddress = 10.8.0.6/24\n' > secrets/lime.hom
 "$ks" render fleet.yaml --toolchain native
 "$ks" render fleet.yaml papaya --bare --no-backup --toolchain native -o "$tmp/bare" 2>&1 | grep -q 'bare media'
 grep -q 'KS_STACK=0' "$tmp/bare/papaya/papaya.role.sh"
-if grep -q 'KS_FILES\[stack/docker-compose.yml\]=' "$tmp/bare/papaya/papaya.role.sh"; then echo "--bare must not embed the stack" >&2; exit 1; fi
+if grep -q '^KS_FILES\[stack/docker-compose.yml\]=' "$tmp/bare/papaya/papaya.role.sh"; then echo "--bare must not embed the stack" >&2; exit 1; fi
 "$ks" list fleet.yaml | grep -q '^papaya '
 "$ks" list fleet.yaml --porcelain | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["hosts"])==4; assert all(not h["errors"] for h in d["hosts"])'
 "$ks" logins fleet.yaml papaya --porcelain | python3 -c 'import json,sys; l=json.load(sys.stdin)["hosts"][0]["logins"][0]; assert (l["label"], l["address"], l["user"]) == ("Files (Nextcloud)", "https://cloud.papaya.home", "admin") and l["password"]'

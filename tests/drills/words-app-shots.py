@@ -100,7 +100,7 @@ def script(win):
     area.add_one()                                                # Add: what it is first
     yield from settled(500)
     yield from shot("25-add", win)
-    area.add_computer_page()
+    area.show_form("desktop")
     yield from settled(500)
     yield from shot("25b-add-desktop", win)
     area.nav.pop_to_tag("devices")

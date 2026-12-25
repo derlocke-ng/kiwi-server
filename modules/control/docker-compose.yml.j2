@@ -56,6 +56,10 @@ services:
       - {{ docker_dir }}/{{ container_prefix }}-control-public:/public:z
 {% endif %}
     restart: unless-stopped
+    # an update that leaves the page without an answer goes back to the image it had (kiwi-stack), and does not take
+    # that image again while the registry has it: its unit names a release whose image is built anew every week
+    labels:
+      kiwi.update.go-back: "true"
     # the page answers
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8740/healthz', timeout=5)"]
@@ -98,6 +102,9 @@ services:
     volumes:
       - {{ docker_dir }}/{{ container_prefix }}-control-public:/public:ro,z
     restart: unless-stopped
+    # (as the control page, whose image it shares: going back points the image's name at the one before, for both)
+    labels:
+      kiwi.update.go-back: "true"
     # the public pages answer
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8741/healthz', timeout=5)"]

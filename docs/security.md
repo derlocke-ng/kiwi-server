@@ -5,7 +5,7 @@ What protects your network, what you have to do yourself, and where the limits a
 ## What you keep safe
 
 - **The recovery key**, on paper. With a network backup it opens everything. Nobody can give you another one.
-- **The control page's password.** Make it long: at least 12 characters.
+- **The network password.** Make it long: at least 12 characters.
 - **Install media.** A machine's USB stick or ISO file holds that machine's passwords, and starting from it erases a disk. Label it, and
   delete it when the machine is installed.
 
@@ -34,6 +34,10 @@ Open **Disk unlock** on the control page. It shows which machine unlocks which, 
 
 If no Tang server answers, the machine shows *Waiting for unlock*, and you press **Unlock disk** on its page.
 
+For a reboot while nobody is there, a machine with a TPM 2.0 can unlock its own disk once: *Self-unlock*. You turn it on before that reboot,
+for some hours at most, or for its updates (its *Settings*, *Disk unlock*, **Self-unlock for updates**). Whoever gets the machine while it is on
+can read its disk and keep its key, so it is off by default. The [security reference](security-reference.md#self-unlock) has the details.
+
 After a power cut at a site all its machines are off at once. The page says which one then needs its password from you.
 
 ## Admins
@@ -43,6 +47,43 @@ audit log names them. Controllers lists them with their last login; **Add admin�
 stays as the emergency login: with **Network password · Emergency only** it works only while the secret store is closed
 or the accounts are down, and each use is in the audit log.
 
+The audit log also has who logged in to a machine by SSH, and which programs they ran there with `sudo`. It names the
+controller and its person. The [security reference](security-reference.md#ssh-logins-in-the-audit-log) says
+how, and names its limits.
+
+## What each role may do
+
+An account's group at the accounts gives its role. Set it under **Accounts**, the ⋮ of the person: **Make admin…**, **Make operator**,
+**Make viewer** or **Take role away**. Each role can do all that the one before it can.
+
+| | Viewer (`viewers`) | Operator (`operators`) | Admin (`admins`) |
+|---|---|---|---|
+| See machines, services, devices, access rules, backups, the audit log | yes | yes | yes |
+| See how a job ended | yes | yes | yes |
+| Start, stop and retry jobs: check, apply, restart, power off, wake, unlock, back up now | | yes | yes |
+| Read a job's log | | yes | yes |
+| Update machines, firmware and the control node | | yes | yes |
+| Change settings, machines, devices, access rules, linked networks; restore a backup | | | yes |
+| See and change accounts, groups and invites | | | yes |
+| Manage controllers, the network password, the secret store; rotate keys | | | yes |
+| See or download a secret: passwords, logins, install media, the network's data | | | yes |
+
+Roles count for phones and computers from the first person you set there. Before that, every phone needs Kiwi v0.1.407 or newer.
+
+The control page shows people only what their role may do. Each time a secret is shown or downloaded, the audit log names
+the person. A phone or computer that manages the network has the role of the person set for it under **Controllers**.
+
+What a role does not do:
+
+- **It takes back nothing already read.** Whoever was an admin knows what they saw. If you do not trust them any more, rotate the keys:
+  **Controllers**, the ⋮ at their phone or computer, **Lost or stolen…**.
+- **A change needs a moment.** A role changed in the accounts app itself counts within ten minutes, or within an hour when that person
+  was away. Changed on the control page it counts at once.
+- **While the accounts are down,** viewers and operators keep their role for twelve hours, admins for seven
+  days. After that, log in with the network password or the recovery key.
+- **A log can hold a secret.** An app that writes a password into its log shows it to operators too.
+- **A shared computer** counts as an operator's at most, unless an admin turns on **Admin here** for it.
+
 ## Keys that may be known
 
 If a phone, a computer or a machine is lost or stolen, remove it first and then rotate the keys it knew: **Controllers**, the ⋮ at the lost one,
@@ -50,6 +91,9 @@ If a phone, a computer or a machine is lost or stolen, remove it first and then 
 
 If you told somebody a machine's or a desktop's LUKS password, so that they could type it at the machine, give it a new one afterwards:
 its ⋮ menu, **New LUKS password…**. It goes on running.
+
+A machine's LUKS password can be one of your own, 12 characters or more: type it there. Leave the fields empty and one is generated. For a
+machine that is not installed yet the entry is **LUKS password…**, and its first apply puts yours on the disk.
 
 ## If you run it for a company
 

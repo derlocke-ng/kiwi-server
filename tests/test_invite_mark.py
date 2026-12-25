@@ -115,7 +115,8 @@ class TestInviteMark(unittest.TestCase):
         self.assertEqual(len(clientagent.code_mac(code, REAL)), 64)
         # a linked network's CA, as Linked networks and /api/federation show its fingerprint
         from kiwiserver import certs, control as controlmod, federation as fedmod
-        node = types.SimpleNamespace(fleet_info=lambda: {"domain": "home"}, federation=lambda: {"kiwi2": {"ca": REAL}})
+        node = types.SimpleNamespace(fleet_info=lambda: {"domain": "home"}, federation=lambda: {"kiwi2": {"ca": REAL}},
+                                     _links_refused={})
         with mock.patch.object(certs, "ca_permitted", lambda pem: ["kiwi2"]), \
                 mock.patch.object(fedmod, "ca_offer", lambda p, own, permitted, **_kw: (True, "its names only")):
             self.assertEqual(controlmod.Control.partner_cas(node)["kiwi2"]["mark"], sha(REAL)[:32])

@@ -56,6 +56,13 @@ echo $! > /run/kiwi-groups.pid
 # machines come from (fail2ban there never bans them): port 80 has nothing else but redirects
 # the admin pages for clients outside every group (the plain mesh, 10.8.0.0/24)
 
+# This master's DNS server at one more address, the same on every master of the network (kiwi-server
+# docs/design/one-address.md): who asks 10.8.254.53 is answered by the master its VPN goes through, and has nothing to change
+# when that is another one (Android ends every connection of a VPN whose name servers change). It is on this interface
+# only and no master sends it on. Names and ping, nothing else of this master.
+ip addr add 10.8.254.53/32 dev wg0 2>/dev/null || true
+for proto in udp tcp; do iptables -I INPUT 1 -i wg0 -d 10.8.254.53 -p $proto ! --dport 53 -j REJECT; done
+
 # stock wg-easy post-up
 iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o eth0 -j MASQUERADE
 iptables -A INPUT -p udp -m udp --dport 51820 -j ACCEPT

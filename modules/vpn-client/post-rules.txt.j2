@@ -38,6 +38,10 @@ iptables -t nat -A PREROUTING -d {{ vpn_ip }} -p tcp --dport 22 -j DNAT --to-des
 {# a range A-B is --dport A:B; a destination without a port keeps the port #}
 iptables -t nat -A PREROUTING -d {{ vpn_ip }} -p {{ portproto.split('/')[1] if '/' in portproto else 'tcp' }} --dport {{ portproto.split('/')[0] | replace('-', ':') }} -j DNAT --to-destination {{ dest }}
 {% endfor %}
+{% for p in (vpn_ports if mesh_here else []) %}
+{# the machine itself; a destination without a port keeps the port, a range as well #}
+iptables -t nat -A PREROUTING -d {{ vpn_ip }} -p {{ p.split('/')[1] }} --dport {{ p.split('/')[0] | replace('-', ':') }} -j DNAT --to-destination {{ docker_gateway }}
+{% endfor %}
 {% for rule in (module_rules if mesh_here else []) %}
 iptables {{ rule }}
 {% endfor %}

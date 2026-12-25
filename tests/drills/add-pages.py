@@ -112,7 +112,7 @@ def main():
 
     def pick_admins(body):     # what the page's script does when admins is picked: May manage the network ticks itself
         body = body.replace(' selected>', '>').replace('<option value="admins" data-admin="1"', '<option value="admins" data-admin="1" selected')
-        return body.replace('class="manage">', 'class="manage" checked>', 1)
+        return body.replace('name="manage" value="yes">', 'name="manage" value="yes" checked>', 1)
 
     keep("home", case.ask("/")[1])
     keep("devices", case.ask("/devices")[1])

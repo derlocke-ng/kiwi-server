@@ -47,6 +47,10 @@ class WatchTest(WebBase):
                     mock.patch.object(self.c, "note_phone", lambda n, v: told.append((n, v))):
                 self.assertEqual(self.call("GET", "/api/watch?device=Pixel", watch), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "joining": [], "vpn_next": nxt}))
                 self.assertEqual(told, [("pixel", nxt)])
+                for role, notes in (("viewer", 1), ("operator", 1), ("admin", 2)):  # (a master's switch goes by the note: read by all, noted
+                    with mock.patch.object(self.c, "role_of", lambda *_a, **_kw: role):     # noqa: B023     for an admin's controller only)
+                        self.assertEqual(self.call("GET", "/api/watch?device=pixel", watch)[1]["vpn_next"], nxt)
+                    self.assertEqual(len(told), notes, role)
                 self.assertEqual(self.call("GET", "/api/watch?device=nobody", watch), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "joining": []}))
             # the watch token reads the list, and nothing else: it is no controller's token
             self.assertEqual(self.call("POST", "/api/watch", watch, {})[0], 401)

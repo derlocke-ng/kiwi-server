@@ -42,6 +42,45 @@ if [ -r /proc/swaps ]; then
 fi
 '''
 
+# `own_disks`: the encrypted disks this machine's own system is on: what / (or /sysroot, where / is an image) stands on, and
+# nothing else. A machine may have other LUKS disks: a system of somebody's own on a laptop's inner disks, a disk plugged in.
+# No step of Kiwi Server writes to those, and none tries the machine's LUKS password on them (25 Dec 2026). Its own data disks
+# (`mounts:`) are not among these either: the role's table has their LUKS UUIDs (roles.mount_lines, unlock.data_disks).
+# `own_disk`, for what tries a password or picks the disk to bind: sets $dev; else it says "none" (not encrypted) or "several"
+# and the disks, since nobody can choose from here, and ends the script: nothing is changed.
+# `boot_disks`: own_disks, and what else its /etc/crypttab opens at boot and waits for. POSIX sh, as root; a running system's.
+OWN_DISKS = r'''own_disks() {
+    for kiwi_at in / /sysroot; do
+        kiwi_on=$(findmnt -n -o SOURCE --target "$kiwi_at" 2>/dev/null </dev/null | sed 's/\[.*//')
+        case $kiwi_on in /dev/*) echo "$kiwi_on" ;; *) continue ;; esac
+        # (btrfs on several disks names one of them)
+        [ "$(findmnt -n -o FSTYPE --target "$kiwi_at" 2>/dev/null </dev/null)" = btrfs ] || break
+        for kiwi_on in /sys/fs/btrfs/"$(findmnt -n -o UUID --target "$kiwi_at" 2>/dev/null </dev/null)"/devices/*; do
+            [ ! -e "$kiwi_on" ] || echo "/dev/${kiwi_on##*/}"
+        done
+        break           # (/sysroot only where / is an image: elsewhere it is a folder somebody may mount another system at)
+    done | sort -u | while read -r kiwi_on; do
+        lsblk -n -s -p -r -o NAME,TYPE "$kiwi_on" 2>/dev/null </dev/null | awk 'f && $2 != "crypt" { print $1; f = 0 } $2 == "crypt" { f = 1 }'
+    done | sort -u
+}
+own_disk() {
+    dev=$(own_disks)
+    case $(printf '%s\n' "$dev" | grep -c .) in
+    0) echo none; exit 0 ;;
+    1) ;;
+    *) echo several $dev; exit 0 ;;
+    esac
+}
+boot_disks() {
+    { own_disks
+      grep -v '^[[:space:]]*#' /etc/crypttab 2>/dev/null </dev/null | while read -r _ kiwi_on _ kiwi_how _; do
+          case ",$kiwi_how," in *,noauto,*|*,nofail,*) continue ;; esac
+          case $kiwi_on in *=*) kiwi_on=$(blkid -c /dev/null -t "$kiwi_on" -o device 2>/dev/null </dev/null | head -n 1) ;; esac
+          [ -z "$kiwi_on" ] || echo "$kiwi_on"
+      done; } | while read -r kiwi_on; do readlink -f "$kiwi_on"; done | sort -u
+}
+'''
+
 
 def written(host):
     """True when the network writes this machine with an encrypted system disk."""
@@ -102,6 +141,14 @@ def check(host, tgt=None):
     """KiwiError when no secret may go to this machine. `tgt`: its login, to ask the machine itself."""
     if not carries_secrets(host):
         return
-    why = refusal(host, measured(tgt) if tgt else "")
+    state = measured(tgt) if tgt else ""
+    why = refusal(host, state)
     if why:
         raise KiwiError(why)
+    # a person can accept a plain disk for the machine's secrets; the key of an encrypted data disk is none of those: it lay
+    # in the clear beside the disk it opens, and the data disk passed for encrypted
+    from . import unlock
+    rows = unlock.data_rows(host) if state == "none" else []
+    if rows:
+        raise KiwiError("%s: its system disk is not encrypted, so the key of its data disk at %s does not go there. Its settings say that it "
+                        "is encrypted: correct them (encryption: false), or add `plain` to the data disk's line" % (host.name, rows[0][0]))

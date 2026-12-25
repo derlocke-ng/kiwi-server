@@ -57,8 +57,17 @@ Some PCs also offer new firmware (BIOS). Then the machine's page has **Install f
 
 ## More disks
 
-The installation takes one disk. To use a second one for your files, open *Settings*, *Data disks*, and press **Add data disk** at the
-disk in the list.
+The installation takes one disk, the system disk. A second disk can be a data disk. It holds files and no part of the system.
+
+1. Open the machine's page. **Disks** lists each disk with its model, its size and what is on it.
+2. Press **Use for data…** at the disk. An empty disk gets a filesystem. A disk with data is kept as it is, or erased after you type its name.
+3. Press **Apply**. The disk is mounted at `/mnt/data`.
+
+The page says before you confirm whether the disk will be encrypted. The apps do not move their data to a data disk yet.
+
+When you install the machine anew, only the system disk is erased. Make the install media again first: they name the data disks, and the
+installer stops when the disk it would take is one of them. The first apply mounts the data disk again with everything on it. A data
+disk is not a backup: when the disk fails, what was on it is lost. [Data disks in detail](machines-reference.md#a-second-disk-for-the-data)
 
 ## Restart, rebuild, remove
 
@@ -70,6 +79,15 @@ These are behind the ⋮ on the machine's page. Each asks first.
 | **Wake it** | starts a machine at your site that is off, if you allowed that in its settings and the PC can do it |
 | **Rebuild…** | installs it anew under the same name. Press *Back up now* first: it gets its data back from the last backup |
 | **Remove…** | takes it out of the network. The machine itself is not erased, so wipe it or keep it safe |
+
+A rented server has two more, which work without a login on it:
+
+| | |
+|---|---|
+| **Restart at provider…** | off and on at its hosting provider, for a server that does not answer any more |
+| **Server snapshots…** | a copy of its disk at the provider: *Take* one before a risky change, and *Go back…* to it. What the server wrote since is gone then. They go with the server, so they are no backup. The same page starts the provider's *rescue system*, for a server that does not boot |
+
+The commands: [a server at netcup](getting-started-reference.md#a-server-at-netcup).
 
 ## More
 

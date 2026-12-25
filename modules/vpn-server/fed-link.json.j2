@@ -1,0 +1,8 @@
+{# each linked network: where its master answers from here ("" where it cannot be asked), its mesh as WireGuard has it (start.sh's
+   allowed-ips; what it is seen as here is no address it comes from), and what it is told (link_info) #}
+[
+{%- for pname, p in (federation or {}).items() %}
+  {"name": {{ pname | tojson }}, "at": {{ ((p.seen_as or {}).dns or p.dns or '') | tojson }}, "mesh": {{ p.mesh | tojson }},
+   "tell": {{ (link_info or {}).get(pname, {}) | tojson }}}{{ ',' if not loop.last }}
+{%- endfor %}
+]

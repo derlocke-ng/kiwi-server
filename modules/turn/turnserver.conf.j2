@@ -9,16 +9,20 @@ external-ip={{ external_ip }}
 realm={{ turn_host }}
 server-name={{ turn_host }}
 
-# one login, which the hub's pages are given (HUB_ICE_USERNAME, HUB_ICE_CREDENTIAL)
-lt-cred-mech
-user={{ username }}:{{ password }}
+# no login of its own: the hub signs one for each call (HUB_ICE_SECRET, its /ice.json), "<end>:hub-<random>", which is
+# refused once its time is over
+use-auth-secret
+static-auth-secret={{ secret }}
+# started as root, which alone may read this file; it serves as nobody
+proc-user=nobody
+proc-group=nogroup
 fingerprint
 user-quota={{ user_quota }}
-total-quota={{ user_quota }}
+total-quota={{ total_quota }}
 stale-nonce=600
 
-# bandwidth: whoever has the login (every visitor of the hub) gets no more than a call needs per session, so one cannot
-# take the master's uplink (the security scan of kiwi-framework, December 2026). Bytes per second, each way
+# bandwidth: a session gets no more than a call needs, so one visitor of the hub cannot take the master's uplink
+# (the security scan of kiwi-framework, December 2026). Bytes per second, each way
 max-bps={{ (session_kbps | int) * 125 }}
 {% if total_mbps | int > 0 %}
 bps-capacity={{ (total_mbps | int) * 125000 }}

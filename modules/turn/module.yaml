@@ -4,8 +4,8 @@ module:
   name: turn
   title: TURN server (coturn)
   summary: "Gets calls through where networks block them"
-  version: 1.0.2
-  description: "coturn on a master's public address: a hub's calls get through where two networks allow no direct path (two phones on mobile data, a strict firewall). It passes the browsers' encrypted media on and cannot hear them; a hub on the same machine names it to its pages by itself"
+  version: 1.1.0
+  description: "coturn on a master's public address: a hub's calls get through where two networks allow no direct path (two phones on mobile data, a strict firewall). It passes the browsers' encrypted media on and cannot hear them; a hub on the same machine finds it, and makes each call a login that expires"
   category: network
   node_types: [master]
 
@@ -30,8 +30,8 @@ templates:
   turnserver_conf: turnserver.conf.j2
 
 outputs:
-  # world-readable: coturn runs as nobody. The login in it is no secret from the hub's visitors: their pages are given it
-  turnserver_conf: { path: "{{ container_prefix }}-turn/turnserver.conf", mode: 0644 }
+  # it holds the shared secret: coturn reads it as root and runs as nobody afterwards (proc-user)
+  turnserver_conf: { path: "{{ container_prefix }}-turn/turnserver.conf", mode: 0600 }
 
 storage:
   bind_mounts:
@@ -52,7 +52,7 @@ validate:
   - { when: "relay_min | int <= port | int <= relay_max | int", error: "turn.port is inside turn.relay_ports" }
 
 urls:
-  - "TURN for the hub's calls: turn:{{ turn_host }}:{{ port }} (user {{ username }})"
+  - "TURN for the hub's calls: turn:{{ turn_host }}:{{ port }}"
 
 settings:
   - key: turn_domain
@@ -75,27 +75,30 @@ settings:
     help: "The ports the server relays calls through: one or two per call. They must reach this machine from the internet, as the port above does."
     default: "49160-49200"
     pattern: '[0-9]+-[0-9]+'
-  - key: username
-    label: User name
-    help: "The login the hub's pages use. It is in every page of the hub, so it is a login for this server alone."
-    default: kiwi
-    pattern: '[A-Za-z0-9._-]+'
-  - key: password
+  - key: secret
     type: secret
     generate: true
-    label: Password
-    help: "Empty: generated from the network's seed. The hub's pages are given it; a TURN server only relays for those who have it."
+    rotate: restart
+    label: Shared secret
+    help: "The hub signs a login for each call with it, and coturn checks the login and its end (static-auth-secret). It never reaches a page. Empty: generated from the network's seed."
+    pattern: '[A-Za-z0-9+/=._~-]+'
   - key: user_quota
     type: int
     group: Advanced
-    label: Calls per login at once
-    help: "Sessions one login may have at the same time (a call between two is two). Everyone uses the one login, so this is the hub's limit too."
+    label: Sessions per login
+    help: "Each person in a call has a login of their own. It takes up to two sessions for every other person in the call."
+    default: 12
+  - key: total_quota
+    type: int
+    group: Advanced
+    label: Sessions in all
+    help: "Sessions of all calls together. Each takes one of the relay ports."
     default: 40
   - key: session_kbps
     type: int
     group: Advanced
     label: Bandwidth per call session (kbit/s)
-    help: "At most this much each way for one session; a video call needs about 1500 to 2500. It keeps one holder of the login, which every visitor of the hub has, from taking the uplink."
+    help: "At most this much each way for one session; a video call needs about 1500 to 2500. It keeps one visitor of the hub from taking the uplink."
     default: 3000
   - key: total_mbps
     type: int

@@ -1,0 +1,22 @@
+[Unit]
+Description=kiwi stack: the ports this machine opens on the VPN
+DefaultDependencies=no
+RequiresMountsFor=/var/lib/kiwi-mesh
+Wants=network-pre.target
+Before=network-pre.target kn-mesh.service kiwi-stack.service
+# (rules that do not load are tried several times in one apply: the next apply, with the right ones, starts it all the same)
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# (at boot the stack's folder may lie on a disk that opens later, over the network: the rules loaded last are the same ones)
+ExecStart=/bin/bash -c 'if [ -r /home/user/docker/kiwi/vpn-ports.sh ]; then exec /bin/bash /home/user/docker/kiwi/vpn-ports.sh; fi; set -o pipefail; cat /var/lib/kiwi-mesh/vpn-ports.nft | nft -f -'
+# (its rules stay when it stops: a stopped stack is on the VPN as well)
+
+[Install]
+WantedBy=multi-user.target
+
+# an apply in which this unit does not start ends with an error (kiwi-stack)
+[X-Kiwi]
+Needed=yes

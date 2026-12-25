@@ -227,6 +227,11 @@ def window_open(window, now, tz="UTC"):
     return any(a <= now < b for a, b in _window_starts(window, now, tz))
 
 
+def window_ends(window, now, tz="UTC"):
+    """When the window that is open at `now` closes (seconds), or None while it is closed."""
+    return next((b for a, b in _window_starts(window, now, tz) if a <= now < b), None)
+
+
 def window_next(window, now, tz="UTC"):
     """When the window opens next (seconds; `now` while it is open), or None without one."""
     for a, b in _window_starts(window, now, tz):
@@ -440,5 +445,5 @@ def said(body):
         elif parts[1] == "failed":
             out["failed"] = {"plain": parts[2][:64], "secret": parts[3][:64],
                              "tries": int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0,
-                             "said": (parts[5] if len(parts) > 5 else "")[:200]}
+                             "said": (parts[5] if len(parts) > 5 else "")[:240]}
     return out

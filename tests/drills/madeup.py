@@ -7,9 +7,10 @@ Its domain is `.example`, which resolves nowhere: the app and the page look at t
 services by name (is this computer on the VPN, does a page answer), and until 2 Dec 2026 this
 network's names were `sorbet.home`, `papaya.home` …, which are real machines where the previews run.
 
-KIWI_PREVIEW_TWO=1: a second master in use, gelato, with a range of its own (docs/design/two-masters.md):
-every machine and device has an address on both. KIWI_PREVIEW_TWO=failover: sorbet, the first, does not
+KIWI_PREVIEW_TWO=1: a second master in use, gelato, with a range of its own for phones
+(docs/design/one-address.md): every machine and device has its one address on both. KIWI_PREVIEW_TWO=failover: sorbet, the first, does not
 answer, and the desktop's agent says its Internet goes through gelato.
+KIWI_PREVIEW_BROKE=1: papaya's Paperless stays down, its restore broke off.
 KIWI_PREVIEW_WELL=1: nothing is wrong: every machine and service answers, every backup is of last night."""
 import os
 import time
@@ -19,13 +20,20 @@ import sys
 GB = 1048576
 
 
+GIB = 1 << 30
+OFFSITE_RUNS = {"clock": {"result": "clock", "copied": 34 * GIB, "total": 61 * GIB, "used": 35 * GIB, "size": 50 * GIB},
+                "done": {"result": "done", "copied": 61 * GIB, "total": 61 * GIB, "used": 41 * GIB, "size": 50 * GIB},
+                "near": {"result": "done", "copied": 61 * GIB, "total": 61 * GIB, "used": 46 * GIB, "size": 50 * GIB},
+                "full": {"result": "full", "copied": 48 * GIB, "total": 61 * GIB, "used": 49 * GIB, "size": 50 * GIB}}
+
+
 def facts(load, cpus, mem, disks, running, backup=None, up=400000, drives=None):
-    f = {"applied": "2026-11-15T06:10:00+00:00", "role_failed": "", "box": "", "mac": "", "kernel": "6.17.7-200.fc43.x86_64", "clock_synced": True,
+    f = {"applied": "2026-11-15T06:10:00+00:00", "role_failed": "", "box": "", "mac": "", "kernel": "6.17.7-200.fc43.x86_64", "kernel_stuck": None, "clock_synced": True,
          "clock_back": None, "fragmented": None, "skew": 0, "reboot": False, "reboot_age": None, "update_postponed": "", "update_missed": [], "went_back": [], "failed_units": [], "secureboot_ca_missing": False, "kiwi_units": [{"name": "kiwi-stack-update", "active": "inactive", "sub": "dead"}, {"name": "kiwi-runbook", "active": "inactive", "sub": "dead"}], "runtime": "podman", "opened": {}, "partner_masters": {},
          "os": "Fedora CoreOS 43", "uptime": up, "load": [load, load, load], "cpus": cpus,
          "memory": {"total": mem[0] * GB, "available": int((mem[0] - mem[1]) * GB)},
          "disks": [{"mount": m, "size": s * GB, "used": int(u * GB)} for m, s, u in disks],
-         "running": running, "expected": running, "services": [], "asleep": []}
+         "running": running, "expected": running, "services": [], "asleep": [], "kept_down": []}
     if backup is not None:
         f["backup"] = {"last": 1, "age": backup, "held": "", "copies": []}
     if drives:                              # (facts.disks_of: each whole disk the machine has)
@@ -44,10 +52,31 @@ PAPAYA_DRIVES = [
      "model": "SanDisk Ultra", "tran": "usb", "usb": True, "is": "usb", "mounts": []}]
 
 
+def disks():
+    """What `kiwi-server disks NETWORK papaya --porcelain` answers: the disks above as they are when they are looked at, one
+    of them empty, one with files that can be kept, one with two partitions that can only be erased. The words are datadisk's."""
+    from kiwiserver import datadisk
+    mounts = [["/dev/disk/by-id/ata-ST2000DM008-2UB102_ZK20", "/var/mnt/data", "xfs", True]]
+    more = [{"name": "sdd", "path": "/dev/sdd", "id": "/dev/disk/by-id/ata-ST4000VN008-2DR166_ZDH1", "size": 4000787030016, "model": "ST4000VN008-2DR166",
+             "serial": "ZDH1", "tran": "sata", "usb": False, "is": "has-data", "mounts": [], "parts": 1, "table": "gpt", "mark": "0da67a461f7d003c",
+             "holds": [{"name": "sdd1", "type": "part", "fstype": "xfs", "label": "archive", "size": 4000785960960, "uuid": "66666666-0001"}]},
+            {"name": "sde", "path": "/dev/sde", "id": "/dev/disk/by-id/ata-CT1000MX500SSD1_2045E4", "size": 1000204886016, "model": "CT1000MX500SSD1",
+             "serial": "2045E4", "tran": "sata", "usb": False, "is": "has-data", "mounts": [], "parts": 2, "table": "gpt", "mark": "5b1c9a7734e0d2f1",
+             "holds": [{"name": "sde1", "type": "part", "fstype": "vfat", "label": "EFI", "size": 536870912, "uuid": "66666666-0002"},
+                       {"name": "sde2", "type": "part", "fstype": "ext4", "label": "photos", "size": 999666966528, "uuid": "66666666-0003"}]}]
+    drives = [dict(d, serial=d["id"].rsplit("_", 1)[-1]) for d in PAPAYA_DRIVES if not d["usb"]] + more
+    for d in drives:
+        can, why = datadisk.ways(d, mounts)
+        d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
+                 at=datadisk.place(mounts) if can else "", plain="", keyed="tang", says={w: datadisk.said(d, mounts, w, plain="", keyed="tang") for w in can},
+                 lines={w: datadisk.line_of(w, datadisk.place(mounts), "", "tang") for w in can})
+    return {"host": "papaya", "disks": [], "mounts": mounts, "drives": drives}
+
+
 MACHINES = [
     ("sorbet", "master", ["vpn-client", "vpn-server", "dns", "reverse-proxy", "backup"], ["wg", "pihole"], "ok", [],
      facts(0.21, 2, (4, 1.3), [("/var", 60, 14)], 9, 7 * 3600)),
-    ("papaya", "node", ["vpn-client", "reverse-proxy", "cloud", "vault", "immich", "paperless", "gateway", "backup", "backup-server", "control", "accounts", "netboot"],
+    ("papaya", "node", ["vpn-client", "reverse-proxy", "cloud", "vault", "immich", "paperless", "gateway", "backup", "backup-server", "control", "accounts", "netboot"] + (["accounts-public"] if os.environ.get("KIWI_SHOTS_PUBLIC") else []),
      ["cloud", "vault", "photos", "paperless", "control", "id"], "ok", [], facts(0.9, 4, (16, 9.2), [("/var", 230, 61), ("/var/mnt/data", 1800, 1210)], 21, 5 * 3600, drives=PAPAYA_DRIVES)),
     ("lychee", "node", ["vpn-client", "reverse-proxy", "portainer", "backup-server", "tang", "backup"], ["portainer"], "ok", [],
      facts(0.1, 2, (4, 1.1), [("/var", 480, 395)], 6, 6 * 3600)),
@@ -70,10 +99,28 @@ MACHINES = [
 ]
 ASLEEP = "off: on demand"       # as cli.py's status says it
 UPDATES = {"enabled": True, "days": ["Sun"], "time": "03:30", "length_minutes": 90}  # each one's update window, as listed
+# KIWI_PREVIEW_STANDBY: apps with a warm standby; =overlap: quince keeps a time of its own that meets papaya's (the control node);
+# lychee, which keeps its vault ready, starts when quince's window ends
+READY = {"medlar": {"git": "kumquat", "onion": "kumquat"}, "quince": {"vault": "lychee"}}
 
 
-# a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites
+def planned():
+    """The maintenance windows of the made-up fleet file as kiwi-server works them out (windows.py): {machine: entry}."""
+    _facts()
+    import yaml
+    from kiwiserver import windows
+    return windows.from_data(yaml.safe_load(fleet_yaml()))
+
+
+# a company's size (docs/design/ui.md): KIWI_PREVIEW_MANY=1 adds 72 machines at five sites, and 350 devices. A number above 1:
+# that many machines at forty sites, with 2000 people and 4000 devices (300, for the design of long lists)
 SITES = (("Main building", 30), ("IT department", 10), ("Building 2", 10), ("Building 3", 2), ("China HQ", 20))
+LARGE = int(os.environ["KIWI_PREVIEW_MANY"]) if os.environ.get("KIWI_PREVIEW_MANY", "").isdigit() and int(os.environ["KIWI_PREVIEW_MANY"]) > 1 else 0
+CITIES = ("Berlin Hamburg Munich Cologne Frankfurt Stuttgart Dortmund Leipzig Dresden Nuremberg Vienna Graz Linz Zurich Basel Geneva Paris Lyon "
+          "Toulouse Nantes Madrid Valencia Seville Lisbon Porto Rome Turin Naples Warsaw Krakow Prague Brno Oslo Bergen Stockholm Uppsala "
+          "Helsinki Tampere Dublin Rotterdam").split()
+if LARGE:
+    SITES = tuple((c, LARGE // 40 + (1 if i < LARGE % 40 else 0)) for i, c in enumerate(CITIES))
 ODD = {3: ("warn", [{"level": "warn", "key": "reboot-waits", "text": "an update has waited 16 days for a reboot", "line": "An update has waited 16 days"}], {}),
        11: ("down", [], {"locked": True}), 17: ("down", [], {}), 23: ("asleep", [], {}),
        34: ("down", [], {"stage": "installing", "story": "Its install media were made 12 minutes ago and it has not answered since."}),
@@ -95,12 +142,12 @@ def many(hosts, said):
     n = 0
     for site, count in SITES:
         for i in range(count):
-            name = "%s%02d" % ("".join(w[0] for w in site.lower().split())[:2].ljust(2, "x"), i + 1)
+            name = "%s%02d" % (site.lower()[:4] if LARGE else "".join(w[0] for w in site.lower().split())[:2].ljust(2, "x"), i + 1)
             modules = PARTS[n % len(PARTS)]
-            state, problems, more = ODD.get(n, ("ok", [], {}))
+            state, problems, more = ODD.get(n % 97 if LARGE else n, ("ok", [], {}))
             hosts.append({"name": name, "hostname": name + ".example", "role": "node", "modules": modules, "phase": "applied", "site": site,
                           "sites": ["%s.%s.example" % (m, name) for m in modules if m in ("cloud", "git")], "site_labels": {},
-                          "vpn_ip": "10.9.1.%d" % (n + 1), "next": "", "errors": [], "target": "ucore", "provider": "",
+                          "vpn_ip": "10.9.%d.%d" % (100 + n // 250, n % 250 + 2) if LARGE else "10.9.1.%d" % (n + 1), "next": "", "errors": [], "target": "ucore", "provider": "",
                           "address": "10.%d.0.%d" % (20 + len(site), 10 + i), "logins": []})
             f = facts(0.2 + (n % 7) / 10, 4, (16, 4 + n % 8), [("/var", 500, 500 * (0.86 if n == 58 else 0.2 + (n % 6) / 10))], len(modules),
                       backup=3600 * (1 + n % 30) if "backup" in modules else None) if state in ("ok", "warn", "bad") else {}
@@ -109,9 +156,9 @@ def many(hosts, said):
             n += 1
 
 
-# a second master in use (KIWI_PREVIEW_TWO): its name, its range, its own address there
+# a second master in use (KIWI_PREVIEW_TWO): its name, its range for phones, its own VPN address, and where a phone asks it
 TWO = os.environ.get("KIWI_PREVIEW_TWO") or ""
-SECOND = ("gelato", "10.11.0.0/16", "10.11.0.1")
+SECOND = ("gelato", "10.11.0.0/16", "10.9.0.2", "10.11.0.2")
 
 
 # nothing is wrong (KIWI_PREVIEW_WELL)
@@ -135,31 +182,26 @@ def well(hosts, said):
             x["backup"] = dict(x["backup"], age=age, copies=[dict(c, age=age) for c in x["backup"]["copies"]])
 
 
-def in_second(addr):
-    """An address of sorbet's range at the same place in gelato's: 10.9.3.2 -> 10.11.3.2."""
-    return "10.11." + addr.split(".", 2)[2]
-
-
 # (admins sorts first and is not the group a new device should get: answers() names family for that)
-GROUPS = (("admins", "10.9.2.0/24"), ("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.8.0/22"))
+GROUPS = (("admins", "10.9.2.0/24"), ("family", "10.9.3.0/24"), ("guests", "10.9.4.0/24"), ("staff", "10.9.32.0/19" if LARGE else "10.9.8.0/22"))
 
 
 def devices():
     """[(name, its file's text)]: three at home; with KIWI_PREVIEW_MANY 350 more, most of them staff.
     The keys are words, not keys."""
     def conf(addr, split=False):
-        if TWO:         # one config with both masters: an address in each range, the Internet through the first
-            return ("[Interface]\nPrivateKey = made-up\nAddress = %s/16, %s/16\nDNS = 10.9.0.1, %s\n\n[Peer]\nPublicKey = made-up\n"
+        if TWO:         # one config with both masters: its one address, the Internet through the first
+            return ("[Interface]\nPrivateKey = made-up\nAddress = %s/16\nDNS = 10.9.0.1, %s\n\n[Peer]\nPublicKey = made-up\n"
                     "AllowedIPs = %s\nEndpoint = sorbet.example:51820\n\n[Peer]\nPublicKey = made-up-too\nAllowedIPs = %s\n"
-                    "Endpoint = %s.example:51820\n" % (addr, in_second(addr), SECOND[2], "10.9.0.0/16" if split else "0.0.0.0/0, ::/0",
+                    "Endpoint = %s.example:51820\n" % (addr, SECOND[3], "10.9.0.0/16" if split else "0.0.0.0/0, ::/0",
                                                        SECOND[1], SECOND[0]))
         return ("[Interface]\nPrivateKey = made-up\nAddress = %s/32\nDNS = 10.9.0.1\n\n[Peer]\nPublicKey = made-up\n"
                 "AllowedIPs = %s\nEndpoint = sorbet.example:51820\n" % (addr, "10.9.0.0/16" if split else "0.0.0.0/0, ::/0"))
     out = [("annas-phone", conf("10.9.3.2")), ("laptop", conf("10.9.3.3", True)), ("tablet", conf("10.9.4.2"))]
     if os.environ.get("KIWI_PREVIEW_MANY"):
-        for i in range(350):
+        for i in range(4000 if LARGE else 350):
             kind = ("laptop", "phone", "desk", "tablet")[i % 4]
-            out.append(("%s-%03d" % (kind, i + 1), conf("10.9.%d.%d" % (8 + i // 250, 2 + i % 250), kind == "desk")))
+            out.append(("%s-%03d" % (kind, i + 1), conf("10.9.%d.%d" % ((32 if LARGE else 8) + i // 250, 2 + i % 250), kind == "desk")))
     return out
 
 
@@ -200,7 +242,7 @@ def page_clients(machine):
     box = "5f0c1e9a7b2d4c68"
     said = {
         "desk": "box 0d9e8f7a6b5c4d3e\nos Bluefin (Version: 43.20261126)\nhostname desk\nvpn wg0 10.9.0.40/32\ncrypt 1\nclevis 1\nupdates staged\nagent 3\nplace %s\n" % HOME
-                + ("vpn wg0-b 10.11.0.40/32\nexit %s\nexit_via %s\nagent 18\n" % (("b", SECOND[2]) if TWO == "failover" else ("a", "10.9.0.1"))
+                + ("vpn wg0-b 10.9.0.40/32\nexit %s\nexit_via %s\nagent 48\n" % (("b", SECOND[3]) if TWO == "failover" else ("a", "10.9.0.1"))
                    if TWO else ""),
         "pentest-1": "box %s\nos Kali GNU/Linux Rolling\nhostname kali\nvpn kiwi-pentest 10.9.8.2/32\ncrypt 1\nclevis 0\nupdates 37\nagent 1\nplace %s\n" % (box, FRIEND),
         "laptop": "box 1a2b3c4d5e6f7a8b\nos Debian GNU/Linux 13 (trixie)\nhostname laptop\ncrypt 1\nclevis 1\nupdates 0\nagent 1\n",
@@ -316,6 +358,8 @@ def answers():
                                         "health": "", "stack": True},
                                        {"name": "kn-game-doom", "state": "inactive", "running": False, "asleep": True, "status": "", "image": "",
                                         "health": "", "stack": True}]
+    # quince's disk was opened by lychee's Tang server at its last start, as the control node says it (Control.opened)
+    next(w for w in said if w["host"] == "quince")["opened"] = {"at": int(time.time()) - 5 * 60, "how": "tang", "by": ["lychee"]}
     # kumquat's fwupd offers a firmware update (firmware.py): Install firmware updates on its page and in the app
     for w in said:
         if w["host"] == "kumquat":
@@ -349,6 +393,11 @@ def answers():
                                  for x in f["services"]]
             w["problems"] = w["problems"] + [p for p in _facts().assess(f)[1] if p.get("target") == name]
             w["state"] = max([w["state"]] + [p["level"] for p in w["problems"]], key=("ok", "warn", "bad").index)
+        # papaya's Paperless stays down: its restore broke off (KIWI_PREVIEW_BROKE)
+        if w["host"] == "papaya" and os.environ.get("KIWI_PREVIEW_BROKE"):
+            f = w["facts"] = dict(w["facts"], backup=dict(w["facts"]["backup"], not_back=["paperless"]))
+            w["problems"] = w["problems"] + [p for p in _facts().assess(f)[1] if p["key"] == "restore-broke"]
+            w["state"] = "bad"
     # the backup servers: whose backups each keeps, and papaya's offsite copy (lychee has none yet)
     stores = {"papaya": ("/var/mnt/data", 590, [("lychee", 2.1, 34), ("kumquat", 0.4, 28)], "dav.offsite.example"),
               "lychee": ("/var", 85, [("papaya", 182, 96), ("quince", 11, 40), ("sorbet", 0.2, 34)], "")}
@@ -358,6 +407,12 @@ def answers():
             w["facts"]["backup_store"] = {"mount": mount, "free_kib": free * GB, "repos": [
                 {"client": n + ".example", "kib": int(size * GB), "snapshots": k, "week_kib": 0} for n, size, k in kept]}
             h["offsite"] = {"place": place, "time": "05:30"}
+            run = OFFSITE_RUNS.get(os.environ.get("KIWI_PREVIEW_OFFSITE", "")) if place else None
+            if run:                 # how its last offsite copy ended (KIWI_PREVIEW_OFFSITE: clock, done, near, full)
+                h["offsite"]["until"] = "07:00"
+                w["facts"]["backup_store"]["offsite"] = {"last": 1, "age": 3600, "run": dict(run, at=1, networks=3)}
+                w["problems"] = w["problems"] + [p for p in _facts().assess(w["facts"])[1] if p["key"].startswith("offsite")]
+                w["state"] = max([w["state"]] + [p["level"] for p in w["problems"]], key=("ok", "warn", "bad").index)
         if (w["facts"].get("backup") or {}).get("last"):
             w["facts"]["backup"] = dict(w["facts"]["backup"], copies=[
                 {"server": "backup.%s.example" % s, "age": w["facts"]["backup"]["age"]} for s in stores
@@ -366,6 +421,8 @@ def answers():
     # reported from there for two days (the control node's `reported`, in `list`): its page offers Take friend
     for h in hosts:
         h["site"] = "friend" if h["name"] == "kumquat" else "home"
+        if h["name"] in ("papaya", "quince"):       # (their disks are encrypted: New LUKS password…)
+            h.update(luks_disk=True, luks_kept=True)
         if h["name"] == "lychee":
             h["reported"] = {"site": "friend", "since": int(time.time()) - 2 * 86400}
     hosts.append(dict(next(h for h in hosts if h["name"] == "sorbet"), name="sorbet-b", standby_of="sorbet", address="192.168.1.70"))
@@ -391,28 +448,56 @@ def answers():
                                                            "image": "", "health": "", "stack": True} for m in h["modules"]],
                          ai=ai_listing())
                 w.update(ok=True, state="ok", notes=[], facts=f)
+    # lychee keeps itself current and holds a restart for its maintenance window, as the control node says it in its last look
+    if os.environ.get("KIWI_SHOTS_HELD"):
+        next(w for w in said if w["host"] == "lychee")["engine"] = {
+            "state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}
+    # apps with a warm standby (KIWI_PREVIEW_STANDBY, partstandby.py): medlar does not answer, and kumquat has a replica of its git that
+    # a person may start, and one of its onion that is older than the backup, and its paste was being switched over when it went;
+    # quince's vault waits for a word after a reboot
+    if os.environ.get("KIWI_PREVIEW_STANDBY"):
+        now, by, on = int(time.time()), {h["name"]: h for h in hosts}, {w["host"]: w for w in said}
+        for name, e in planned().items():       # each one's window as it keeps it, why, and where it meets another's
+            if name in by:
+                from kiwiserver import windows
+                by[name].update(updates=e["updates"], updates_why=windows.why(e), updates_overlap=e["overlap"])
+        by["medlar"].update(keep_ready=READY["medlar"],
+                            standby={"asks": ["git", "onion"], "docker": False, "backup": now - 9 * 3600, "started": [
+                                {"part": "paste", "to": "kumquat", "at": now - 700, "gone": False, "done": None, "tries": 1, "copied": None, "folders": []}]})
+        for h in ("medlar", "kumquat"):
+            by[h]["modules"] = by[h]["modules"] + [x for x in ("backup",) if x not in by[h]["modules"]]
+        on["kumquat"]["facts"].setdefault("backup", {"last": now - 5 * 3600, "age": 5 * 3600})
+        on["kumquat"]["facts"]["standby"] = [{"part": "git", "from": "medlar.example", "age": 480, "copied": now - 480, "error": "", "pause": 0},
+                                             {"part": "onion", "from": "medlar.example", "age": 40000, "copied": now - 40000, "error": "", "pause": 0}]
+        by["quince"].update(keep_ready=READY["quince"], standby={"asks": ["vault"], "docker": False, "backup": now - 3 * 86400, "started": []})
+        on["quince"]["facts"]["gate"] = [{"part": "vault", "waits": True, "standby": "lychee", "containers": ["kn-vault"]}]
+        on["quince"]["problems"].insert(0, _facts().problem(
+            "bad", "vault waits: neither lychee, its warm standby, nor the control node has said that it still runs here", "standby-waits",
+            who="vault", target="kn-vault"))
     if WELL:
         well(hosts, said)
     if os.environ.get("KIWI_PREVIEW_MANY"):
         many(hosts, said)
-    masters = [{"name": "sorbet", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "wg_host": "sorbet.example"}]
+    masters = [{"name": "sorbet", "mesh": "10.9.0.0/16", "address": "10.9.0.1", "dns": "10.9.0.1", "wg_host": "sorbet.example"}]
     if TWO:             # a second master in use: every machine has a place on both
-        name, mesh, addr = SECOND
+        name, mesh, addr, asked = SECOND
         sorbet = next(h for h in hosts if h["name"] == "sorbet")
         sorbet["wg_host"] = "sorbet.example"
         for h in hosts:
             if h["role"] == "node" and h.get("vpn_ip"):
-                h["places"] = [{"master": "sorbet", "address": h["vpn_ip"]}, {"master": name, "address": in_second(h["vpn_ip"])}]
+                h["places"] = [{"master": "sorbet", "address": h["vpn_ip"]}, {"master": name, "address": h["vpn_ip"]}]
         hosts.insert(1, dict(sorbet, name=name, hostname=name + ".example", vpn_ip=addr, address="192.168.1.71", wg_host=name + ".example",
                              sites=["%s.%s.example" % (s, name) for s in ("wg", "pihole")],
                              site_labels={"%s.%s.example" % (s, name): label(s) for s in ("wg", "pihole")}))
         said.insert(1, dict(next(w for w in said if w["host"] == "sorbet"), host=name, target="core@%s.example" % name))
-        masters.append({"name": name, "mesh": mesh, "address": addr, "wg_host": name + ".example"})
+        masters.append({"name": name, "mesh": mesh, "address": addr, "dns": asked, "wg_host": name + ".example"})
         if TWO == "failover":           # the first master does not answer: gelato carries the network
             first = next(w for w in said if w["host"] == "sorbet")
             first.update(ok=False, state="down", problems=[{"level": "bad", "text": "It does not answer.", "key": "unreachable"}],
                          facts={})
     return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": {}, "default_group": "family",
+             # (KIWI_SHOTS_PUBLIC=1: with the accounts for people from outside too)
+             "accounts_at": dict({"accounts": "id.papaya.example"}, **({"accounts-public": "id.example.org"} if os.environ.get("KIWI_SHOTS_PUBLIC") else {})),
              "hosts": hosts, "module_sources": sources,
              # a newer kiwi-server release has steps for these two, and nothing else changed (the overview's quiet line)
              "changed": [], "newer_release": [] if WELL else ["kumquat", "lime"],
@@ -487,8 +572,57 @@ def health(now):
                            "from": now - 2400, "to": now - 1800 if WELL else None}]}
 
 
+def recovery(status_file):
+    """The made-up network's recovery report, `recovery --porcelain`'s own answer: its machines written as a fleet file
+    (each with its backup server, papaya's offsite copy, two disks that Tang servers unlock), with what they said last."""
+    import contextlib
+    import io
+    import tempfile
+    import types
+    from unittest import mock
+    from kiwiserver import cli, fleetstate, luks, recovery as recoverymod
+    to = {"sorbet": "lychee", "papaya": "lychee", "lychee": "papaya", "quince": "lychee", "kumquat": "papaya", "lime": "lychee"}
+    lines = ["defaults:", "  domain: example", "hosts:"]
+    standby = os.environ.get("KIWI_PREVIEW_STANDBY") or ""
+    for name, role, modules, _sites, _state, _problems, _f in MACHINES:
+        lines += ["  %s:" % name, "    role: %s" % role, "    target: ucore"]
+        if name in ("papaya", "quince"):
+            lines += ["    unlock: {rings: [lychee, lime]}"]
+        lines += ["    %s:" % role, "      modules: [%s]" % ", ".join(modules)]
+        if name in to:
+            lines += ["      backup: {servers: ['https://backup.%s.example'], restore_test: %s}" % (to[name], "weekly" if name == "papaya" else "'off'")]
+        if name == "papaya":
+            lines += ["      backup-server: {offsite_url: 'https://dav.offsite.example/kiwi', offsite_user: kiwi}"]
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "fleet.yaml")
+        with open(path, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        now = time.time()
+        fleetstate.change(d, lambda st: st.update(applied={m[0]: now - 40 * 86400 for m in MACHINES}, copy={"hosts": {"lychee": now - 7 * 3600}}))
+        out = io.StringIO()
+        # its secret store: who opens it, and a recovery key nobody tried yet (no key is made: the report asks for no more)
+        class Kept:
+            for_fleet = classmethod(lambda cls, _path: cls())
+            exists = lambda self: True          # noqa: E731
+            ways = lambda self: [("control", "age1a"), ("desktop", "age1b"), ("office-laptop", "age1c"), ("recovery", "age1r")]  # noqa: E731
+        with mock.patch.object(recoverymod, "storemod", types.SimpleNamespace(Store=Kept)), \
+                mock.patch.object(luks, "shown_key", lambda h: "on record"), contextlib.redirect_stdout(out):
+            cli.main(["recovery", path, "--porcelain", "--status", status_file])
+        return json.loads(out.getvalue())
+
+
+def snapshots(host):
+    """`backups HOST --porcelain`: a week of nights of the machine's apps, on its backup server."""
+    apps = {"papaya": ("cloud", "vault", "immich", "paperless"), "quince": ("vault",)}.get(host, ("vpn-server",))
+    night = time.time() - 5 * 3600
+    return {"servers": [{"server": "backup.lychee.example", "ok": True, "snapshots": [
+        {"module": m, "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(night - n * 86400 + i * 60))}
+        for i, m in enumerate(apps) for n in range(7)]}]}
+
+
 def fleet_yaml():
     lines = ["defaults:", "  domain: example", "hosts:"]
+    standby = os.environ.get("KIWI_PREVIEW_STANDBY") or ""
     for name, role, modules, _sites, _state, _problems, _f in MACHINES:
         lines += ["  %s:" % name, "    role: %s" % role, "    target: ucore", "    %s: {modules: [%s]}" % (role, ", ".join(modules))]
         if name == "sorbet":                    # its standby: the same master on a second machine
@@ -500,6 +634,10 @@ def fleet_yaml():
             lines += ["    network: {dhcp: true, site: friend}"]
         if name == "guava":                     # a workstation's AI: on only when someone wants it
             lines += ["    on_demand: true"]
+        if standby and name in READY:           # apps with a warm standby (KIWI_PREVIEW_STANDBY)
+            lines += ["    keep_ready: {%s}" % ", ".join("%s: %s" % kv for kv in sorted(READY[name].items()))]
+        if standby == "overlap" and name == "quince":   # a time of its own, where lychee and the control node restart too
+            lines += ["    updates: {time: \"04:00\"}"]
     if os.environ.get("KIWI_PREVIEW_MANY"):     # the large network: the same machines many() answers for
         more = []
         many(more, [])
@@ -561,7 +699,7 @@ def clients():
          "facts": dict({"hostname": "annas-laptop", "os": "Bluefin 43", "vpn": [{"link": "kiwi-home"}], "crypt": 1, "clevis": True, "place": HOME,
                         "updates": "none-staged", "agent": "3", "box": "made-up", "profile": "1f3a9c2"},
                        **({"vpn": [{"link": "kiwi-home"}, {"link": "kiwi-home-b"}], "exit": "b" if TWO == "failover" else "a",
-                           "exit_via": SECOND[2] if TWO == "failover" else "10.9.0.1", "agent": "18"}
+                           "exit_via": SECOND[3] if TWO == "failover" else "10.9.0.1", "agent": "48"}
                           if TWO else {}))},
         {"name": "pentest-stick", "state": "away", "seen": now - 3 * 86400, "box_of": "annas-laptop",
          "facts": {"hostname": "pentest", "os": "Fedora Silverblue 45", "vpn": [], "crypt": 1, "updates": "4", "agent": "3", "place": FRIEND}},
@@ -600,6 +738,14 @@ def access(listed):
             "who": accessmod.view(groups, partners, found, listed["domain"], addresses), "machines": found}
 
 
+def staff():
+    """The rest of the 2000 of a large network: (name, display name, Jabber, role), sixty of them admins or operators."""
+    first = "Ada Ben Cleo Dan Eva Finn Gina Hugo Ines Jan Kira Leo Mia Nils Olga Paul Rita Sam Tara Uwe Vera Will Yara Zoe Ali".split()
+    last = "Adler Brandt Conrad Dorn Engel Falk Graf Hahn Iven Jung Kern Lang Moor Nagel Ott Pohl Quast Roth Sommer Thiel".split()
+    return [("%s.%s%s" % (f.lower(), n.lower(), k or ""), "%s %s" % (f, n), i % 3 == 0, "admins" if i < 12 else "operators" if i < 60 else "")
+            for i, (k, n, f) in enumerate((k, n, f) for k in range(4) for n in last for f in first) if i < 1997]
+
+
 def accounts(*argv, user="admin"):
     """What `kiwi-server accounts` would say about a made-up sign-up: three people, two waiting, codes."""
     now = time.time()
@@ -608,9 +754,16 @@ def accounts(*argv, user="admin"):
         return [{"hint": "1c2d", "name": "gustav", "why": "Gustav from the band, to chat on Jabber", "at": now - 600, "state": "waiting"}]
     if "--jabber" in argv and what == "invites":
         return [{"hint": "77aa", "uses": 5, "used": 2, "until": now + 5 * 86400, "note": "the band", "live": True}]
+    if "--public" in argv and what == "requests":
+        return [{"hint": "5e6f", "name": "hanna", "why": "Hanna, a customer: to get at the plans you share", "at": now - 1800, "state": "waiting"}]
+    if "--public" in argv and what == "invites":
+        return [{"hint": "88bb", "uses": 10, "used": 4, "until": now + 6 * 86400, "note": "customers", "live": True}]
+    if "--public" in argv and what == "list":
+        return [{"name": [n], "displayname": [d], "memberof": []} for n, d in (("ida", "Ida Example"), ("jonas", "Jonas"))]
     if what == "list":
-        return [{"name": [n], "displayname": [d], "memberof": (["jabber@id.papaya.example"] if j else [])}
-                for n, d, j in (("anna", "Anna Berg", True), ("bert", "Bert", False), ("carla", "Carla from the club", False))]
+        return [{"name": [n], "displayname": [d], "memberof": (["jabber@id.papaya.example"] if j else []) + ([r + "@id.papaya.example"] if r else [])}
+                for n, d, j, r in (("anna", "Anna Berg", True, "admins"), ("bert", "Bert", False, "operators"),
+                                   ("carla", "Carla from the club", False, ""), *(staff() if LARGE else ()))]
     if what == "invites":
         return [{"hint": "9c21", "uses": 3, "used": 1, "until": now + 9 * 86400, "note": "the climbing club", "live": True},
                 {"hint": "b0d4", "uses": 1, "used": 1, "until": now + 2 * 86400, "note": "Dora", "live": False}]
@@ -700,6 +853,9 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
         group = sys.argv[sys.argv.index("--group") + 1] if "--group" in sys.argv else ""
         print(json.dumps(phone_code(rest[1] if len(rest) > 1 else "phone", group)))
         sys.exit(0)
+    if what == "control" and sys.argv[2:3] == ["device"]:      # control device FLEET NAME [--traffic …] [--tunnel-choice on|off]
+        print("%s: changed" % (sys.argv[4] if len(sys.argv) > 4 else "phone"))
+        sys.exit(0)
     if what == "control" and sys.argv[2:3] == ["invites"]:     # control invites FLEET [--withdraw ID] --porcelain
         out = open_invites()
         if "--withdraw" in sys.argv:
@@ -757,7 +913,7 @@ if __name__ == "__main__":          # as a stand-in for kiwi-server: madeup.py l
 
 def compliance():
     """Compliance at a glance for the made-up network (conformity.checks on made-up facts): a store with hybrid keys,
-    backups everywhere but one at the same site, logs kept a week, the BSI profile on one proxy of two."""
+    backups everywhere but one at the same site, a copy at the other site nobody has seen yet, logs kept a week, the BSI profile on one proxy of two."""
     import types
     from kiwiserver import conformity
     machines = [{"name": n, "disk": "accepted" if n == "lime" else "encrypted", "public": n in ("sorbet", "papaya"),
@@ -772,5 +928,8 @@ def compliance():
     hosts = {n: types.SimpleNamespace(module_settings=s, role="master" if n == "sorbet" else "node", cfg={},
                                       target="coreos" if n == "quince" else "debian") for n, s in sets.items()}
     fleet = types.SimpleNamespace(defaults={"privacy": {"logs_days": 7, "dns_days": 7, "audit_days": 365}})
-    found = conformity.checks(facts, hosts, fleet, pq=True)
+    # the last look: every machine answered, both backups of last night are there, papaya's copy at the other site not yet
+    proof = {"said": {n: {"ok": True, "facts": {}} for n, *_ in MACHINES}, "data": {"papaya": True, "quince": True},
+             "copies": {"papaya": None, "quince": False}, "tests": {"papaya": True}}
+    found = conformity.checks(facts, hosts, fleet, pq=True, proof=proof)
     return {"checks": found, "score": conformity.score(found)}

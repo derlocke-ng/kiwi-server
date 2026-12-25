@@ -57,6 +57,13 @@ class UnlockKitTest(Base):
         kit = unlock.kit(f, "phone")["machines"]
         self.assertEqual([(m["name"], m["port"], m["password"], m["pq"]) for m in kit], [("damson", 22, "thediskkey", True)])
 
+    def test_the_job_writes_to_boot_systems_that_are_there(self):
+        from kiwiserver import cli
+        f = self.network()
+        self.assertEqual(cli.boot_systems(f), [])                       # not set up yet: its first apply writes them
+        cli.change_state(f, lambda s: s.setdefault("applied", {}).update(damson=1, plain=1))
+        self.assertEqual([h.name for h in cli.boot_systems(f)], ["damson"])          # not the one without encryption
+
     def test_which_dropbear_offers_a_hybrid_post_quantum_key_exchange(self):
         self.assertTrue(unlock.pq_kex("2025.89"))           # mlkem768x25519
         self.assertTrue(unlock.pq_kex("2022.83"))           # sntrup761x25519 (Debian 12)

@@ -5,6 +5,7 @@
 # backup: block of its module.yaml; what its `before:` says runs first (a database's dump).
 #   kiwi-stack backup [--new]       one run now (kn-backup.timer does it at {{ at }}); --new: a
 #                                   rebuilt machine starts a history of its own instead of restoring
+#   kiwi/backup.sh backup MODULE... these modules only: before an apply brings one of them a new version (kiwi-stack)
 #   kiwi-stack snapshots [MODULE...]           what is stored, server by server
 #   kiwi-stack restore [--at TIME] MODULE...    put the freshest copy back, from whichever server
 #                                   has it, or the freshest made at or before TIME ("2026-11-10
@@ -18,6 +19,8 @@
 #                                   RESTIC_PASSWORD=, RESTIC_REST_USERNAME=, RESTIC_REST_PASSWORD=, and
 #                                   KIWI_TARGETS= with that machine's servers. From then on the module
 #                                   is backed up here, among this machine's own.
+#   kiwi/backup.sh set-secrets      the service secrets in force go into the apps whose data holds others (after a
+#                                   restore from before a rotation; kn-backup.service does it at every start)
 #   kiwi/backup.sh start-anyway MODULE      an app whose restore broke off, started on what is there
 #   kiwi/backup.sh emptied MODULE   a folder of it is empty or gone on purpose: the next backup takes it so
 #   kiwi/backup.sh restore-test [MODULE]    a restore test now: that module's newest copy, or the one
@@ -72,7 +75,8 @@ dump() { # NAME CONTAINER COMMAND...
     shift 2
     { mkdir -p "$DUMPS" && chmod 0700 "$DIR/dumps" "$DUMPS"; } || return 1
     if [[ $({{ runtime }} inspect --format '{% raw %}{{.State.Status}}{% endraw %}' "$c" 2>/dev/null) != running ]]; then
-        echo "backup: $c is not running: its dump from before is kept" >&2
+        if [[ -f $file ]]; then echo "backup: $c is not running: its dump of $(date -u -r "$file" '+%F %H:%M UTC') is kept" >&2
+        else echo "backup: $c is not running and has no dump yet: its database's files alone are stored" >&2; fi
         return 0
     fi
     rm -f "$file".??????            # what a run killed half way left
@@ -161,9 +165,10 @@ had() { # MODULE KIND PATH
     [[ -n $id ]] || return 1
     json=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "${id##* }") || return 2
     [[ $json == *"\"$(recorded "$3")\""* ]] || return 1
-    # (what lies in it, not it: its own line comes first)
-    some=$(LIMIT=$ASK_LIMIT restic -- --no-lock ls "${id##* }" "$3" 2>/dev/null | grep -F -- "$3/" | head -n 1)
-    [[ -n $some ]]
+    # (what lies in it, not it: its own line comes first. restic lists what is right in it, no deeper. A listing that failed is
+    # no answer, not "nothing"; a review, 25 Dec 2026)
+    some=$(LIMIT=$ASK_LIMIT restic -- --no-lock ls "${id##* }" "$3" 2>/dev/null) || return 2
+    grep -qF -- "$3/" <<<"$some"
 }
 
 # Where a folder or a named volume lies on this machine; nothing when it is not there
@@ -173,15 +178,35 @@ lies() { # MOUNT
     [[ ! -e $src ]] || printf '%s' "$src"
 }
 
+# The disk this folder needs, as "MOUNT POINT (DEVICE)", when /etc/fstab names it and it is not mounted (nofail lets the machine
+# start without it). What lies there then is not the app's data, also when the app has written into the bare folder since. Its
+# containers ask the same before they start (kiwi-stack mounted)
+unmounted() { # PATH
+    local dev at opts path real
+    path=$(readlink -m -- "$1")
+    while read -r dev at _ opts _; do
+        [[ $at == /?* && ,$opts, != *,noauto,* ]] || continue
+        printf -v at '%b' "${at//\\0/\\00}"                   # (a space is \040 there)
+        real=$(readlink -m -- "$at")
+        [[ $path/ == "$real"/* || $real/ == "$path"/* ]] || continue
+        mountpoint -q "$at" || { printf '%s (%s)' "$at" "$dev"; return 0; }
+    done < <(grep -v '^[[:space:]]*#' /etc/fstab 2>/dev/null)
+    return 1
+}
+
 # One part of a module. 1: the server did not take it; 2: it is not stored, or not all of it, for a reason on this machine.
 # Either way the run counts as failed
 store() { # MODULE KIND MOUNTS
-    local module=$1 kind=$2 m list mounts=() paths=() lost=() rc said at
+    local module=$1 kind=$2 m list mounts=() paths=() lost=() rc said at gone st
     read -ra list <<<"$3"
     for m in "${list[@]}"; do
         # A folder that is gone or empty, and the last backup has something in it: its disk is not there, say (what starts
         # the stack makes the folder anew). Stored like that, the next restore would take a backup without it
         at=$(lies "$m")
+        if [[ ${m:0:1} == / ]] && gone=$(unmounted "${m%%:*}"); then
+            echo "backup: $module: the disk of $gone is not mounted. Nothing of $module's ${m%%:*} is stored until it is" >&2
+            return 2
+        fi
         if [[ -z $at || -z $(ls -A "$at" 2>/dev/null) ]] && [[ ! -e $DIR/emptied/$module ]]; then
             had "$module" "$kind" "${m##*:}"
             case $? in
@@ -201,15 +226,17 @@ store() { # MODULE KIND MOUNTS
     excludes "$module"
     said=$DIR/said
     # (--time: one moment for both parts of a module, the run's: whole_run knows by it what belongs together)
-    { restic "${mounts[@]}" -- backup --host "$HOST" --time "$RUN_AT" --tag "$module,$kind" "${EXCLUDES[@]}" "${paths[@]}" 2>&1 1>&3 3>&- | tee "$said" >&2 3>&-; rc=${PIPESTATUS[0]}; } 3>&1
+    { restic "${mounts[@]}" -- backup --host "$HOST" --time "$RUN_AT" --tag "$module,$kind" "${EXCLUDES[@]}" "${paths[@]}" 2>&1 1>&3 3>&- | tee "$said" >&2 3>&-; st=("${PIPESTATUS[@]}"); } 3>&1
+    rc=${st[0]}
     # 3: stored, without what could not be read. A file or two that went away while the machine was running is every
-    # night's business; a disk that gives errors or a folder that may not be read is not
+    # night's business; anything else is not: a disk that gives errors, a folder that may not be read, words no list here knew,
+    # and what restic said when it could not be kept to be read here (a full disk; a review, 25 Dec 2026)
     if (( rc == 3 )); then
-        if grep -qiE 'input/output error|permission denied|operation not permitted|structure needs cleaning|stale file handle|bad message|not connected' "$said"; then
+        if (( st[1] != 0 )) || ! awk '/^error: / {n++; if (!/: no such file or directory$/) bad = 1} END {exit !(n && !bad)}' "$said" 2>/dev/null; then
             echo "backup: $module: not all of it could be read (see above): what could be is stored, and the run counts as failed" >&2
             rc=2
         else
-            echo "backup: $module: some files could not be read, the rest is stored" >&2
+            echo "backup: $module: some files went away while they were read, the rest is stored" >&2
             rc=0
         fi
     fi
@@ -260,7 +287,7 @@ backup_to() { # every module to $TARGET
             break
         fi
         if [[ -e $DIR/not-back/$m ]]; then
-            echo "backup: $m: its last restore broke off, so what is here is not whole and is not stored (kiwi-stack restore $m)" >&2
+            echo "backup: $m: its last restore broke off, so what is here is not whole and is not stored ($(again "$m"))" >&2
             failed+=("$m")
             continue
         fi
@@ -295,7 +322,7 @@ backup_to() { # every module to $TARGET
         echo "backup: $at: failed: ${failed[*]}" >&2
         return 1
     fi
-    date -u +%FT%TZ > "$DIR/last-success.$at"
+    [[ -n ${some[*]:-} ]] || date -u +%FT%TZ > "$DIR/last-success.$at"
     echo "backup: ${MODULES[*]} stored at $at"
 }
 
@@ -304,6 +331,8 @@ backup() { # to each server in turn: one that fails costs only its own copy
     # what a module does first: once a run, the same for every server's copy. When it fails, the
     # module's files are stored all the same
     for m in "${MODULES[@]}"; do
+        # what its data holds goes with it: the ones in force too when they are not set in it yet
+        [[ -e $DIR/not-back/$m ]] || set_secrets 0 "$m" || true
         before "$m" && continue
         echo "backup: $m: what it does before its backup did not work (see above); its files are stored, the run counts as failed" >&2
         UNDONE[$m]=1
@@ -312,7 +341,8 @@ backup() { # to each server in turn: one that fails costs only its own copy
         TARGET=$t
         backup_to || rc=1
     done
-    (( rc == 0 )) && { date -u +%FT%TZ > "$DIR/last-success"; rm -rf "$DIR/emptied"; }
+    # (some modules only: the day's run is still to come)
+    (( rc == 0 )) && [[ -z ${some[*]:-} ]] && { date -u +%FT%TZ > "$DIR/last-success"; rm -rf "$DIR/emptied"; }
     return "$rc"
 }
 
@@ -468,34 +498,85 @@ put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT [look]      2: it did not begi
 }
 
 service() { # stop|start SERVICE...   stop: 1 when one of them still runs
-    local verb=$1 s rc=0
+    local verb=$1 s n rc=0
     shift
     for s; do
-{% if runtime == 'podman' %}
-        systemctl "$verb" "$s.service"
-        [[ $verb == stop ]] || continue
-        case $(systemctl is-active "$s.service" 2>/dev/null) in active|activating|reloading|deactivating) rc=1; echo "backup: $s still runs" >&2 ;; esac
-{% else %}
-        docker "$verb" "$s" >/dev/null
-        [[ $verb == stop ]] || continue
-        [[ $(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$s" 2>/dev/null) != true ]] || { rc=1; echo "backup: $s still runs" >&2; }
+{% if runtime != 'podman' %}
+        docker container inspect "$s" >/dev/null 2>&1 || continue       # left out of the stack while it was kept down: stack_up makes it
 {% endif %}
+        ask "$verb" "$s"
+        [[ $verb == stop ]] || continue
+        # a start that somebody else asks for in that moment cancels the stop (systemd's "Job canceled": a machine that was just
+        # applied, 24 Dec 2026), or comes right after it (docker): it is asked again
+        for n in 1 2 3 4 5; do
+            runs "$s" || continue 2
+            (( n == 5 )) || { sleep 1; ask stop "$s"; }
+        done
+        rc=1; echo "backup: $s still runs" >&2
     done
     return "$rc"
 }
+{% if runtime == 'podman' %}
+ask() { # stop|start SERVICE
+    systemctl "$1" "$2.service"
+}
+runs() { # SERVICE
+    case $(systemctl is-active "$1.service" 2>/dev/null) in active|activating|reloading|deactivating) ;; *) return 1 ;; esac
+}
+{% else %}
+ask() { # stop|start SERVICE
+    docker "$1" "$2" >/dev/null
+}
+runs() { # SERVICE
+    [[ $(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$1" 2>/dev/null) == true ]]
+}
+# One at a time with what starts the stack (kiwi-stack, in_turn): a `compose up` that had looked before the mark was there
+# started the app while its data was put back (tried on a machine, 24 Dec 2026). podman's masked unit refuses that
+in_turn() { # COMMAND...
+    local f=${KS_STARTS_LOCK:-/run/kiwi-stack/starts.lock}
+    mkdir -p "${f%/*}" || return 1
+    {
+        flock -w "${KS_STARTS_WAIT:-900}" 7 || { echo "backup: the stack has been starting for 15 minutes: nothing was restored" >&2; return 1; }
+        "$@" 7>&-
+    } 7>"$f"
+}
+{% endif %}
 
 # An app whose restore broke off has half of its data: it stays down until a restore went through, or a person says otherwise
 # (start-anyway). Started on that, a Nextcloud tells every computer that the rest was deleted, and they delete it too.
 # So it is marked before the first file is touched (a power cut in the middle leaves the mark), and where the mark cannot be
-# written, nothing is restored. not-back/MODULE names its services: kiwi-stack leaves them out of a docker start, a masked
+# written, nothing is restored. An app that was moving here has the machine its backups are of beside it, in .MODULE.from
+# (kiwi-server restores it from there again: this machine's own copy of it, from before, is an older one); without the mark
+# that file says nothing. not-back/MODULE names its services: kiwi-stack leaves them out of a docker start, a masked
 # unit is started by nobody.
 keep_down() { # MODULE
-    local s list f=$DIR/not-back/$1
+    local s list f=$DIR/not-back/$1 from=$DIR/not-back/.$1.from
     read -ra list <<<"${SERVICES[$1]}"
-    { mkdir -p "$DIR/not-back" && printf '%s\n' "${list[@]}" > "$f" && [[ -s $f ]] && sync "$f"; } || { rm -f "$f"; return 1; }
+    mkdir -p "$DIR/not-back" || return 1
+    [[ -e $f ]] || rm -f "$from"
+    # each written beside its place first: a second try on a full disk keeps the mark of the first
+    if [[ $REPO_HOST != "$HOST" ]]; then set_down "$from" "$1" "$REPO_HOST" || return 1; fi
+    set_down "$f" "$1" "${list[@]}" || return 1
+    [[ $REPO_HOST != "$HOST" ]] || rm -f "$from"
 {% if runtime == 'podman' %}
     for s in "${list[@]}"; do systemctl mask "$s.service" >/dev/null 2>&1 || { let_up "$1"; return 1; }; done
 {% endif %}
+}
+
+set_down() { # FILE MODULE LINE...: in one step, or not at all
+    local new=$DIR/not-back/.$2.new
+    { printf '%s\n' "${@:3}" > "$new" && [[ -s $new ]] && sync "$new" && mv -fT "$new" "$1"; } 2>/dev/null || { rm -f "$new" 2>/dev/null; return 1; }
+}
+
+moving_from() { [[ -e $DIR/not-back/$1 && -s $DIR/not-back/.$1.from ]] && head -n 1 "$DIR/not-back/.$1.from"; } # MODULE
+
+again() { # MODULE: how its restore is done again. Never the command for an app that was moving here: it takes the older copy
+    local from
+    if from=$(moving_from "$1"); then
+        echo "it was moving here, and its data is on $from: restore it from there, in Kiwi Server or on the control page"
+    else
+        echo "kiwi-stack restore $1"
+    fi
 }
 
 let_up() { # MODULE: may start again
@@ -504,7 +585,132 @@ let_up() { # MODULE: may start again
 {% if runtime == 'podman' %}
     for s in $(cat "$DIR/not-back/$1") ${SERVICES[$1]:-}; do systemctl unmask "$s.service" >/dev/null 2>&1; done
 {% endif %}
-    rm -f "$DIR/not-back/$1"
+    rm -f "$DIR/not-back/$1" "$DIR/not-back/.$1.from"
+}
+
+# ---- the service secrets an app keeps in its own data ------------------------------------------
+# A database's password and the first admin's lie in the app's data, so a restore brings back those of its day. When the
+# service secrets were rotated since, the app's settings have newer ones and it cannot log in to its database, and the admin's
+# password the network shows does not sign in. SECRETS (from the apply, never in a backup) says what each of them is and was:
+# MODULE KEY SUM:VALUE..., the one in force first, then the ones of before, each value in base64. holds/MODULE/secrets says which
+# one the app's data has, by its sum alone (KEY SUM; "?": not known), and is backed up and restored with that data: a copy holds no
+# password that signs in. Where it is not the one in force, the module's own command sets that (its `rotate:`), and then it is
+# written down: after a restore, and at every start of the stack, so a power cut in between costs nothing.
+SECRETS=$DIR/secrets
+HOLDS=$DIR/holds
+SET_WAIT=${KIWI_SET_WAIT:-900}  # seconds an app has after a restore until it takes them: a big database starts slowly
+SET_LIMIT=2m                    # one command
+
+inside() { # CONTAINER COMMAND: with NEW and OLD, never on a command line
+    timeout -k 10 "$SET_LIMIT" {{ runtime }} exec -e NEW -e OLD "$1" sh -c "$2" </dev/null >&2
+}
+
+set_secret() { # MODULE KEY, NEW and OLD in the environment. 0: NEW works in the app. 77: no value signs in, a person changed it
+    case "$1 $2" in
+{% for s in backup_sources %}
+{% for x in s.secrets %}
+        "{{ s.name }} {{ x.key }}")
+{% for container, command in x.steps %}
+            inside {{ container }} {{ command | shquote }} || return
+{% endfor %}
+            ;;
+{% endfor %}
+{% endfor %}
+        *) return 1 ;;
+    esac
+}
+
+in_force() { awk -v m="$1" '$1 == m {sub(/:.*/, "", $3); print $2, $3}' "$SECRETS" 2>/dev/null; } # MODULE: "KEY SUM" a line
+
+values() { awk -v m="$1" -v k="$2" '$1 == m && $2 == k {for (i = 3; i <= NF; i++) print $i}' "$SECRETS" 2>/dev/null; } # MODULE KEY: SUM:VALUE a line
+
+holds() { sed -n "s/^$2 //p" "$HOLDS/$1/secrets" 2>/dev/null; } # MODULE KEY: the sum of the one its data has
+
+hold() { # MODULE, its lines on standard input: written down in one step, or not at all
+    local d=$HOLDS/$1
+    { mkdir -p "$d" && chmod 0700 "$HOLDS" "$d" && ( umask 077; cat > "$d/.new" ) && sync "$d/.new" && mv -fT "$d/.new" "$d/secrets"; } \
+        || { rm -f "$d/.new" 2>/dev/null; return 1; }
+}
+
+hold_unknown() { # MODULE: before its data is replaced; the copy says it better, when it does
+    [[ -z $(in_force "$1") ]] || in_force "$1" | sed 's/ .*/ ?/' | hold "$1"
+}
+
+hold_line() { # MODULE KEY SUM: this line, the others as they are
+    { in_force "$1" | while read -r k _; do [[ $k == "$2" ]] || echo "$k $(holds "$1" "$k")"; done; echo "$2 $3"; } | hold "$1"
+}
+
+to_set() { # MODULE: the keys whose value in force its data does not have yet. An app new here has what its settings said at its
+    # first start; a key it did not have before, too
+    local k sum has
+    [[ -n $(in_force "$1") ]] || return 0
+    [[ -f $HOLDS/$1/secrets ]] || in_force "$1" | hold "$1" || return 0
+    while read -r k sum; do
+        has=$(holds "$1" "$k")
+        if [[ -z $has ]]; then hold_line "$1" "$k" "$sum"; elif [[ $has != "$sum" ]]; then echo "$k"; fi
+    done < <(in_force "$1")
+}
+
+# One try at one of them, with every value the data may have as OLD. A command cut off right after it has worked is run again,
+# and ends well: the app has the one in force then
+declare -A NOBODYS=()           # "MODULE KEY": none of the values signs in
+set_one() { # MODULE KEY      0: done, or none of them signs in; 1: not now
+    local x new rc all=()
+    mapfile -t all < <(values "$1" "$2")
+    new=${all[0]:-}
+    [[ -n $new ]] || return 1
+    # (none from before: a value nothing has)
+    [[ -n ${all[1]:-} ]] || all+=("none:$(head -c 24 /dev/urandom | base64 | base64 -w 0)")
+    for x in "${all[@]:1}"; do
+        NEW=$(base64 -d <<<"${new#*:}") OLD=$(base64 -d <<<"${x#*:}") set_secret "$1" "$2" 2>/dev/null
+        rc=$?
+        (( rc != 77 )) || continue
+        (( rc == 0 )) || return 1
+        hold_line "$1" "$2" "${new%%:*}" && echo "backup: $1: the $2 in force is set in it"
+        return
+    done
+    # (also when the copy's sum was one of the network's: a person had given it another one before that backup). Said once
+    grep -qsx "$1 $2 unknown" "$DIR/not-set" || echo "backup: $1: its $2 is none that the network had. Set the one the network shows in the app" >&2
+    NOBODYS["$1 $2"]=1
+}
+
+set_secrets() { # SECONDS MODULE...: tried until each has them, for so long. 1: not all of it yet. not-set says for kiwi-server
+    # what is left, "MODULE KEY waits" or "MODULE KEY unknown" (a person has to set it in the app)
+    local until=$(( SECONDS + $1 )) m k why left=() open=() was=''
+    shift
+    local asked=" $* "
+    while :; do
+        left=()
+        for m; do
+            [[ ! -e $DIR/not-back/$m ]] || continue             # (it stays down)
+            for k in $(to_set "$m"); do
+                [[ -n ${NOBODYS["$m $k"]:-} ]] || set_one "$m" "$k" || left+=("$m")
+            done
+        done
+        [[ -n ${left[*]:-} ]] && (( SECONDS < until )) || break
+        mapfile -t left < <(printf '%s\n' "${left[@]}" | sort -u)
+        set -- "${left[@]}"
+        sleep 3
+    done
+    [[ ! -e $DIR/not-set ]] || was=$(<"$DIR/not-set")
+    for m in "${MODULES[@]}"; do
+        [[ ! -e $DIR/not-back/$m ]] || continue
+        for k in $(to_set "$m"); do
+            why=waits
+            [[ -z ${NOBODYS["$m $k"]:-} ]] || why=unknown
+            [[ $asked == *" $m "* || $'\n'$was$'\n' != *$'\n'"$m $k unknown"$'\n'* ]] || why=unknown    # (not looked at now)
+            open+=("$m $k $why")
+        done
+    done
+    while read -r m k; do           # (a backup of some apps only does not look at the others)
+        [[ -z $m || " ${MODULES[*]} " == *" $m "* || ! -v "BULK[$m]" ]] || open+=("$m $k")
+    done <<<"$was"
+    if [[ -n ${open[*]:-} ]]; then printf '%s\n' "${open[@]}" > "$DIR/not-set"; else rm -f "$DIR/not-set"; fi
+    [[ -n ${left[*]:-} ]] || return 0
+    for m in $(printf '%s\n' "${left[@]}" | sort -u); do
+        echo "backup: $m: not every service secret in force is set in it yet ($(to_set "$m" | paste -sd ' ')): tried again at the next start of the stack and before the next backup" >&2
+    done
+    return 1
 }
 
 # Everything of the stack up again, a container in another's network included. Not `kiwi-stack
@@ -514,17 +720,35 @@ stack_up() {
 {% if runtime == 'podman' %}
     systemctl start kiwi-stack.target
 {% else %}
-    local m s down=()
-    for m in "${MODULES[@]}"; do            # (only what is in the stack now: compose refuses a name it does not know)
-        [[ -e $DIR/not-back/$m ]] || continue
-        for s in ${SERVICES[$m]}; do down+=(--scale "$s=0"); done
-    done
-    docker compose --file {{ docker_dir }}/docker-compose.yml up --detach "${down[@]}" >/dev/null
+    # (it leaves out what is in not-back, and an app that has to go through the VPN and has no way into it)
+    /usr/local/bin/kiwi-stack up >/dev/null
 {% endif %}
 }
 
+# Nothing is put under a container that still writes there (a review, 18 Dec 2026)
+take_down() { # MODULE, for restore (its list, was and held): stopped and marked. 1: it is as it was
+    if ! service stop "${list[@]}"; then
+        echo "backup: $1: not all of it stopped: nothing of it was restored" >&2
+        [[ -n $was ]] || service start "${list[@]}"
+        return 1
+    fi
+    held=$(cat "$HOLDS/$1/secrets" 2>/dev/null)
+    if ! hold_unknown "$1" || ! keep_down "$1"; then
+        echo "backup: $1: it could not be marked as being restored (is $DIR full?): nothing of it was restored" >&2
+        [[ -n $was ]] || service start "${list[@]}"
+        return 1
+    fi
+    # nobody starts it any more now: what came up again between the stop and the mark is stopped too
+    if ! service stop "${list[@]}"; then
+        echo "backup: $1: not all of it stopped: nothing of it was restored" >&2
+        [[ -z $held ]] || hold "$1" <<<"$held"
+        [[ -n $was ]] || { let_up "$1"; service start "${list[@]}"; }
+        return 1
+    fi
+}
+
 restore() { # [--at TIME] MODULE...
-    local m list kind at when rc=0 exact='' run broke touched was again back=()
+    local m list kind at when rc=0 exact='' run broke touched was again held gone back=()
     declare -A SNAP=()
     AFTER=0
     if [[ ${1:-} == --after ]]; then    # a move: the backup made there after the app stopped, by that machine's clock
@@ -593,8 +817,9 @@ restore() { # [--at TIME] MODULE...
     done
     if (( AFTER )); then
         for m; do
-            [[ -v "SNAP[$m,frozen]" || -v "SNAP[$m,bulk]" ]] && continue
-            echo "backup: $m: the backup made after it stopped is not there: nothing was restored" >&2
+            # every part it has: a database without its files is no move (a review, 25 Dec 2026)
+            [[ -n ${FROZEN[$m]} && ! -v "SNAP[$m,frozen]" || -n ${BULK[$m]} && ! -v "SNAP[$m,bulk]" ]] || continue
+            echo "backup: $m: the backup made after it stopped is not there, or not all of it: nothing was restored" >&2
             return 1
         done
     fi
@@ -605,8 +830,15 @@ restore() { # [--at TIME] MODULE...
         [[ -v "SNAP[$m,frozen]" || -v "SNAP[$m,bulk]" ]] || continue
         read -ra list <<<"${SERVICES[$m]}"
         was=''; [[ ! -e $DIR/not-back/$m ]] || was=1
-        # whether the snapshots fit what the app has now is asked before anything stops
+        # whether the snapshots fit what the app has now is asked before anything stops, and whether its disks are there: without
+        # one, its data would be put on the system disk
         broke=''
+        for run in ${FROZEN[$m]} ${BULK[$m]}; do
+            [[ ${run:0:1} == / ]] && gone=$(unmounted "${run%%:*}") || continue
+            echo "backup: $m: the disk of $gone is not mounted" >&2
+            broke=1
+            break
+        done
         for kind in frozen bulk; do
             [[ -v "SNAP[$m,$kind]" ]] || continue
             [[ $kind == frozen ]] && run=${FROZEN[$m]} || run=${BULK[$m]}
@@ -618,19 +850,7 @@ restore() { # [--at TIME] MODULE...
             rc=1
             continue
         fi
-        # nothing is put under a container that still writes there (a review, 18 Dec 2026)
-        if ! service stop "${list[@]}"; then
-            echo "backup: $m: not all of it stopped: nothing of it was restored" >&2
-            [[ -n $was ]] || service start "${list[@]}"
-            rc=1
-            continue
-        fi
-        if ! keep_down "$m"; then
-            echo "backup: $m: it could not be marked as being restored (is $DIR full?): nothing of it was restored" >&2
-            [[ -n $was ]] || service start "${list[@]}"
-            rc=1
-            continue
-        fi
+        if ! {% if runtime != 'podman' %}in_turn {% endif %}take_down "$m"; then rc=1; continue; fi
         touched=''
         for kind in frozen bulk; do
             [[ -v "SNAP[$m,$kind]" ]] || continue
@@ -649,25 +869,39 @@ restore() { # [--at TIME] MODULE...
             echo "backup: $m stays down: only a part of it came back. $again; or start it on what is there: {{ docker_dir }}/kiwi/backup.sh start-anyway $m" >&2
             continue
         fi
+        [[ -z $broke || -z $held ]] || hold "$m" <<<"$held"     # (nothing of it was touched)
+        if [[ -z $broke ]] && ! came "$m"; then
+            echo "backup: $m came back, and $DIR/came-back could not say so (is it full?): it stays down. Start it: {{ docker_dir }}/kiwi/backup.sh start-anyway $m" >&2
+            rc=1
+            continue
+        fi
         let_up "$m"
         service start "${list[@]}"
         [[ -n $broke ]] || back+=("$m")
     done
-    rm -f "$mark"; touch "$mark.ended" 2>/dev/null || true
     stack_up || rc=1
+    set_secrets "$SET_WAIT" "${back[@]}" || rc=1
+    rm -f "$mark"; touch "$mark.ended" 2>/dev/null || true
     for m in "${back[@]}"; do after_restore "$m"; done
+    set_secrets "$SET_WAIT" "${back[@]}" || rc=1        # (an apply that brought others meanwhile found the lock taken)
     if (( rc == 0 )); then settled "$@"; else settled "${back[@]}"; fi
     return "$rc"
 }
 
 # A rebuilt machine backs up again once every app a server has a copy of is back, not with the first one: the others' empty
 # folders would be their newest backup (a review, 20 Dec 2026). What came back is kept in came-back, so that a second try of
-# the automatic restore does not put last night's data over what was made since.
+# the automatic restore does not put last night's data over what was made since: each one on the disk before it starts (a review,
+# 25 Dec 2026)
+came() { # MODULE...: they came back
+    [[ $REPO_HOST == "$HOST" ]] && ! mine || return 0       # (a machine with a history of its own keeps no list)
+    { printf '%s\n' "$@" >> "$DIR/came-back" && sync "$DIR/came-back" "$DIR"; } 2>/dev/null
+}
+
 settled() { # MODULE...: they came back, or had nothing stored
-    local m kind now left=()
+    local m kind now left=() ways=() own=()
     [[ $REPO_HOST == "$HOST" ]] || return 0             # (another machine's app, moved here: restore_from says it)
     if mine; then rm -f "$DIR/held" "$DIR/came-back"; return 0; fi
-    (( $# == 0 )) || printf '%s\n' "$@" >> "$DIR/came-back"
+    (( $# == 0 )) || came "$@"
     has_mine || return 0                                # (nothing there yet, or it did not say: it goes on waiting)
     now=$(( $(date +%s%N) + 86400000000000 ))
     for m in "${MODULES[@]}"; do
@@ -680,11 +914,16 @@ settled() { # MODULE...: they came back, or had nothing stored
         done
     done
     if [[ -n ${left[*]:-} ]]; then
-        echo "backup: $HOST was rebuilt and is not whole yet: ${left[*]} still to come (kiwi-stack restore ${left[*]}), and nothing is backed up until then; or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
+        for m in "${left[@]}"; do
+            if moving_from "$m" >/dev/null; then ways+=("$m: $(again "$m")"); else own+=("$m"); fi
+        done
+        [[ -z ${own[*]:-} ]] || ways+=("kiwi-stack restore ${own[*]}")
+        echo "backup: $HOST was rebuilt and is not whole yet: ${left[*]} still to come ($(printf '%s\n' "${ways[@]}" | paste -sd ';' | sed 's/;/; /g')), and nothing is backed up until then; or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
         return 0
     fi
+    # what it backs up from now on continues what was restored. The mark first, then the list goes
+    touch "$DIR/restored" && sync "$DIR/restored" "$DIR" || return 1
     rm -f "$DIR/held" "$DIR/came-back"
-    touch "$DIR/restored"       # what it backs up from now on continues what was restored
 }
 
 # This machine has a history of its own here. own-history: it found none of itself when it began, so the snapshots that are
@@ -753,6 +992,10 @@ restore_all() { # every module this machine may restore; not one whose data came
             echo "backup: $m is left as it is: its data here is newer than its last backup (by hand: kiwi-stack restore $m)"
             continue
         fi
+        if moving_from "$m" >/dev/null; then
+            echo "backup: $m stays down: $(again "$m")"
+            continue
+        fi
         came_back "$m" || list+=("$m")
     done
     if [[ -z ${list[*]:-} ]]; then settled; return 0; fi
@@ -779,7 +1022,7 @@ held() { # true while this machine must not back up; says why on stderr. WAITING
         fi
         [[ $some == *'"short_id"'* ]] || continue
         if [[ -s $DIR/came-back && -s $DIR/held ]]; then cat "$DIR/held" >&2
-        else echo "backup: $(name "$t") holds snapshots of $HOST and this machine made none of them: rebuilt? Restore first (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2; fi
+        else echo "backup: $(name "$t") holds backups of $HOST and this machine made none of them: rebuilt? Restore first (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2; fi
         return 0
     done
     # none holds any, yet the network saw this machine's backups: its backup servers were rebuilt too and do not
@@ -788,7 +1031,7 @@ held() { # true while this machine must not back up; says why on stderr. WAITING
     # The same when it was held before: a server that had its snapshots then is only away
     if [[ $HAD_BACKUPS == yes || -f $DIR/held ]]; then
         WAITING=1           # (there is nothing to restore yet: restore_all would call that done, and the empty apps the newest backup)
-        echo "backup: no backup server has snapshots of $HOST, though it had backups: they are not back yet? Restore when they are (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
+        echo "backup: no backup server has backups of $HOST, though it had backups: they are not back yet? Restore when they are (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
         return 0
     fi
     return 1
@@ -841,6 +1084,7 @@ TEST_MISSED=$DIR/restore-test.missed
 TEST_PLACE=/var/tmp             # where the scratch folder is made
 TEST_LIMIT=20h                  # a test that takes longer has failed
 TEST_WAIT=$(( 6 * 3600 ))       # seconds a test waits for a backup or a restore that runs
+YIELD_WAIT=900                  # seconds a backup or a restore waits for another one that runs
 TEST_EVERY=$(( 13 * 43200 ))    # six and a half days: the daily timer makes that a week
 TEST_AGAIN=$(( 20 * 3600 ))     # a module that failed once: the next day
 TEST_WORK=''                    # the scratch folder, deleted when the script ends (test_clean)
@@ -973,14 +1217,29 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
     when=$(date +%s%N)
     for m in "${list[@]}"; do
         SNAP=()
-        for kind in frozen bulk; do
-            [[ $kind == frozen ]] && folders=${FROZEN[$m]} || folders=${BULK[$m]}
-            [[ -n $folders ]] || continue
-            found=$(freshest_of "$m" "$kind" "$when"); rc=$?
+        if [[ -n ${FROZEN[$m]} && -n ${BULK[$m]} ]]; then
+            # its database and its files of one run, as a restore takes them (a review, 25 Dec 2026)
+            found=$(freshest_run "$m" "$when"); rc=$?
             if (( rc == 2 )); then echo "restore test: the backup server $(silent) did not answer" >&2; return 1; fi
-            if (( rc == 0 )); then SNAP[$kind]=$found; fi
-        done
-        [[ -z ${SNAP[*]:-} ]] || break
+            if (( rc == 0 )); then
+                SNAP[frozen]="${found%% *} $(cut -d' ' -f2 <<<"$found")"
+                SNAP[bulk]="${found%% *} ${found##* }"
+                break
+            fi
+            if freshest_of "$m" frozen "$when" >/dev/null || freshest_of "$m" bulk "$when" >/dev/null; then
+                test_note "$m" failed 0 - - 0 0 - - "no backup holds its database and its files of one run"
+                return 2
+            fi
+        else
+            for kind in frozen bulk; do
+                [[ $kind == frozen ]] && folders=${FROZEN[$m]} || folders=${BULK[$m]}
+                [[ -n $folders ]] || continue
+                found=$(freshest_of "$m" "$kind" "$when"); rc=$?
+                if (( rc == 2 )); then echo "restore test: the backup server $(silent) did not answer" >&2; return 1; fi
+                if (( rc == 0 )); then SNAP[$kind]=$found; fi
+            done
+            [[ -z ${SNAP[*]:-} ]] || break
+        fi
         echo "restore test: $m: nothing stored yet"
     done
     [[ -n ${SNAP[*]:-} ]] || return 0
@@ -1088,19 +1347,20 @@ test_run() { # [MODULE]: a restore test, holding lock 9 from start to end
 }
 
 # A backup or a restore comes before a restore test: a test the timer started is stopped (it runs again
-# the next day); one started by hand is not. Takes lock 9, or says why not.
+# the next day); one started by hand is not. That one, and a backup or a restore that runs, are waited
+# for (YIELD_WAIT). Takes lock 9, or says why not.
 test_yield() {
+    local what="a backup or a restore"
     flock -n 9 && return 0
     if [[ -f $DIR/test-running ]] && systemctl is-active -q kn-backup-test.service 2>/dev/null; then
         echo "backup: a restore test is running: it is stopped, the backup or the restore comes first"
         systemctl stop kn-backup-test.service
         flock -w 900 9 && return 0
     fi
-    if [[ -f $DIR/test-running ]]; then
-        echo "backup: a restore test is running on this machine: try again when it is done" >&2
-    else
-        echo "backup: a backup or a restore is running on this machine: try again when it is done" >&2
-    fi
+    [[ ! -f $DIR/test-running ]] || what="a restore test"
+    echo "backup: $what is running on this machine: waiting for it, at most $(( YIELD_WAIT / 60 )) minutes"
+    flock -w "$YIELD_WAIT" 9 && return 0
+    echo "backup: $what still runs on this machine: try again when it is done" >&2
     return 1
 }
 
@@ -1114,6 +1374,10 @@ gone_apps() { # an app that left this machine while it was kept down: its name i
 exec 9>"$DIR/lock"
 case "${1:-}" in
     due)        due ;;
+    set-secrets)
+                # (never in the way of the backup after it; a restore that runs now does it itself)
+                flock -n 9 || exit 0
+                set_secrets "${KIWI_SET_WAIT:-120}" "${MODULES[@]}" || true ;;
     thaw)       flock -w 120 9 || exit 0; thaw_left ;;
     backup)     test_yield || exit 1
                 if [[ ${2:-} == --new ]]; then rm -f "$DIR/held" "$DIR/came-back"; touch "$DIR/new-history"; fi
@@ -1125,6 +1389,13 @@ case "${1:-}" in
                     mine || exit 1                          # (some of it is still to come: held says what)
                 fi
                 mine || touch "$DIR/own-history" || exit 1
+                some=()
+                for m in "${@:2}"; do
+                    [[ $m != --new ]] || continue
+                    [[ -v "BULK[$m]" ]] || { echo "backup: $m keeps nothing here that is backed up (${MODULES[*]})" >&2; exit 1; }
+                    some+=("$m")
+                done
+                [[ -z ${some[*]:-} ]] || MODULES=("${some[@]}")
                 backup ;;
     snapshots)  shift; snapshots "$@" ;;
     test-due)   test_due ;;
@@ -1137,7 +1408,10 @@ case "${1:-}" in
     start-anyway)
                 test_yield || exit 1
                 [[ -n ${2:-} && -e $DIR/not-back/${2:-} ]] || { echo "backup: no restore of ${2:-it} broke off here ($(ls "$DIR/not-back" 2>/dev/null | tr '\n' ' '))" >&2; exit 1; }
+                # (a part of its data came back, and maybe not what says which secrets it has: not known, never "those in force")
+                for k in $(in_force "$2" | cut -d' ' -f1); do [[ -n $(holds "$2" "$k") ]] || hold_line "$2" "$k" '?'; done
                 let_up "$2"; read -ra list <<<"${SERVICES[$2]:-}"; service start "${list[@]}"; stack_up
+                set_secrets "$SET_WAIT" "$2"
                 settled "$2" ;;                 # (its data is what is there now: no automatic restore goes over it)
     emptied)    [[ -n ${2:-} && -v "BULK[${2:-}]" ]] || { echo "usage: backup.sh emptied MODULE   (${MODULES[*]})" >&2; exit 1; }
                 mkdir -p "$DIR/emptied" && touch "$DIR/emptied/$2" && echo "backup: the next backup takes $2 as it is now" ;;

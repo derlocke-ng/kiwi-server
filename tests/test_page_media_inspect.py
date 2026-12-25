@@ -20,7 +20,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), os.path.join(ROOT, "tests")]
 
 from test_kiwiserver import KEY, Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import areas, cli, machineagent, masking, pieces, store, ui, uihtml, util  # noqa: E402
+from kiwiserver import areas, cli, machineagent, masking, pieces, store, ui, uihtml, unlock, util  # noqa: E402
 from kiwiserver import control as controlmod  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 import test_ui  # noqa: E402
@@ -50,7 +50,7 @@ def network(test):
                   "post_script": "curl -fsS -H 'Authorization: Bearer %s' https://x.example/ping\nmysql -p%s -e 'select 1'\n"
                                  % (PLANTED["bearer"], PLANTED["mysql"]),
                   "node-cloud": test.node_cloud(**node_more(PLANTED["umlaut"]))},
-            "gate": {"role": "master", "target": "debian", "debian": {"encrypt": True},
+            "gate": {"role": "master", "target": "debian", "debian": {"encrypt": True}, "mounts": ["LABEL=more /mnt/data xfs"],
                      "master": test.master(**{"vpn-client": {"wireguard_private_key": WRITTEN["master_wg"],
                                                              "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
                                               "vpn-server": {"wg_host": "vpn.example.org", "wg_password": WRITTEN["easy"]},
@@ -201,7 +201,11 @@ class TestMasking(Base):
         self.assertTrue(said["stack/kn-vpn-client/wg0.conf"].startswith("••••"))
         self.assertTrue(said["stack/kn-nginx/privkey.pem"].startswith("••••"))
         self.assertTrue(said["ca_cert"].startswith("…"))                 # (a certificate is public)
-        self.assertRegex(script, r"LABEL=data /mnt/data xfs 1 ••••\(disk key /mnt/data\)")
+        # a data disk's key is not in its role script at all: how it is kept is (roles.mount_lines)
+        self.assertRegex(script, r"(?m)^LABEL=data /mnt/data xfs 1 file$")       # (a new uCore machine is encrypted: a key file, which comes apart)
+        self.assertRegex(shown[("gate", ())], r"(?m)^LABEL=more /mnt/data xfs 1 file$")
+        self.assertNotIn(unlock.data_key(f.hosts["gate"], "/mnt/data"), shown[("gate", ())])
+        self.assertNotIn("disk key /mnt/data", script + shown[("gate", ())])
         # its Compose file: each secret by the name of its setting
         self.assertIn("ADMIN_PASSWORD=••••(cloud.admin_password)", compose)
         self.assertRegex(compose, r"POSTGRES_PASSWORD=••••\(cloud\.[a-z_]+\)")
@@ -324,7 +328,7 @@ class TestMasking(Base):
                                           ms).script(fleet.hosts[name])
             texts = {"script": "\n".join(x for x in script.split("\n") if not x.startswith("KS_FILES["))}
             for rel, (content, _m) in bundle.files.items():
-                if not re.search(r"\.env$|password|privkey|fullchain|\.crt$|\.pem$|wg0\.conf", rel):
+                if not re.search(r"\.env$|env/given$|password|privkey|fullchain|\.crt$|\.pem$|wg0\.conf", rel):
                     texts[rel] = content.decode() if isinstance(content, bytes) else str(content)
             for rel, text in texts.items():
                 for value in sorted(secrets, key=len, reverse=True):
@@ -536,7 +540,7 @@ class TestThePage(StoreBase):
         self.assertEqual(headers.get("cache-control") or headers.get("Cache-Control"), "no-store")      # (review, 8)
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "install media fetched")
         st, to, _c = self.form("/hosts/n/media/drop", {"csrf": self.csrf, "back": "media"}, self.cookie)
-        self.assertEqual((st, to), (303, "/hosts/n/install-media"))
+        self.assertEqual((st, to.partition("?answer=")[0]), (303, "/hosts/n/install-media"))
         self.assertFalse(os.path.exists(iso))
         self.assertEqual(self.c.audit_tail(1)[0]["what"], "install media removed")
 
@@ -544,13 +548,13 @@ class TestThePage(StoreBase):
         write(os.path.join(self.c.media_dir(), "n", "n.iso"), "ISO")
         for path in ("/hosts/n/inspect", "/hosts/n/inspect?show=script", "/hosts/n/install-media", "/hosts/n/media"):
             self.assertEqual(self.get(path, cookie="")[:2], (303, "/login"), path)                  # not logged in
-            self.assertEqual(self.get(path, token="stranger")[:2], (303, "/login"), path)          # no controller's key
+            self.assertEqual(self.get(path, token="stranger")[:2], (401, '{"error":"log in"}'), path)          # no controller's key
             self.assertEqual(self.get(path, cookie="kiwi_session=forged")[:2], (303, "/login"), path)
         n = len(self.c.audit_tail(50))
         # forms: the session's token, or a controller's key
         self.assertEqual(self.form("/run", {"action": "build", "host": "n"}, self.cookie)[:2], (303, "/login"))
         self.assertEqual(self.form("/run", {"action": "build", "host": "n", "csrf": "wrong"}, self.cookie)[:2], (303, "/login"))
-        self.assertEqual(self.form("/run", {"action": "build", "host": "n"}, token="stranger")[:2], (303, "/login"))
+        self.assertEqual(self.form("/run", {"action": "build", "host": "n"}, token="stranger")[:2], (401, ""))
         self.assertEqual(self.form("/hosts/n/media/drop", {"back": "media"}, self.cookie)[:2], (303, "/login"))
         self.assertTrue(os.path.exists(os.path.join(self.c.media_dir(), "n", "n.iso")))
         self.assertEqual(len(self.c.audit_tail(50)), n)          # nothing was done, nothing shown

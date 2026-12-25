@@ -116,7 +116,7 @@ class TestFirstRunApi(StoreBase):
         need no account come first, the providers follow under one heading. The values stay as they were."""
         _st, got, _h = self.call("GET", "/api/setup")
         ways = next(q for st in got["steps"] for q in st["questions"] if q["id"] == "exit")["options"]
-        self.assertEqual([o["value"] for o in ways if "group" not in o], ["riseup", "direct"])
+        self.assertEqual([o["value"] for o in ways if "group" not in o], ["direct", "riseup"])
         self.assertEqual({o["group"] for o in ways[2:]}, {"Through a VPN provider (more private; needs an account there)"})
         self.assertEqual([(o["value"], o["short"]) for o in ways[2:4]], [("mullvad", "Mullvad"), ("protonvpn", "Proton VPN")])
         with urllib.request.urlopen(self.url + "/setup") as r:
@@ -208,7 +208,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(st, 200)
         self.assertIn("logged in with its controller key", said)
         self.assertIn("this controller", said)
-        self.assertNotIn("logged in with the control page password", said)
+        self.assertNotIn("logged in with the network password", said)
         self.assertNotIn('"logout"', said)
         self.assertEqual(st, 200, ctl)
         self.assertEqual([r["name"] for r in ctl["controllers"] if r["me"]], ["phone"])
@@ -226,6 +226,25 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(self.closed(), [(409, "this machine has a network already: log in")] * 4)
         self.c.lock_store()
         self.assertTrue(self.c.login(PW))
+
+    def test_the_new_network_trusts_its_ssh_ca(self):
+        """The second review of the SSH logins, 2: the first run made the SSH CA's key and not the line that says ssh may
+        believe it (sshca.trust), so a machine's host certificate counted for nothing at an address it was not known at."""
+        _secret, public = store.keygen(False)
+        st, out, _h = self.setup(None, public)
+        self.assertEqual(st, 200, out)
+        secrets = os.path.join(self.dir, "secrets")
+        with open(os.path.join(secrets, "known_hosts")) as fh, open(os.path.join(secrets, "ssh_ca.pub")) as pub:
+            line = fh.read().strip().split(" ", 2)
+            self.assertEqual((line[0], line[2]), ("@cert-authority", pub.read().strip()))
+        self.assertIn("*.home", line[1].split(","))
+        self.assertIn("192.168.1.30", line[1].split(","))
+        # and it is in the secret store: there after the store was closed and opened again
+        self.c.lock_store()
+        self.assertFalse(os.path.exists(os.path.join(secrets, "known_hosts")))
+        self.assertTrue(self.c.login(PW))
+        with open(os.path.join(secrets, "known_hosts")) as fh:
+            self.assertTrue(fh.read().startswith("@cert-authority "))
 
     def test_a_combined_store_takes_a_post_quantum_controller_key(self):
         self.needs_pq()

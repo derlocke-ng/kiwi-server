@@ -10,6 +10,8 @@ with the next power cut. Nothing but age and tar is needed to open it by hand.
 Design: docs/design/control-plane.md, Secrets.
 """
 import base64
+import contextlib
+import errno
 import getpass
 import glob
 import hashlib
@@ -29,6 +31,7 @@ from . import util
 from .util import KiwiError
 
 FILE = "secrets.age"
+CHANGING = "secrets.changing"     # there while the list of keys is changed and the store is not encrypted for it yet (Store._finish)
 RECIPIENTS = "secrets.recipients"
 _BREW = "/home/linuxbrew/.linuxbrew/bin"     # not on PATH for a desktop launcher or a timer
 _KEYRING = ("service", "kiwi-server", "store")
@@ -55,7 +58,7 @@ def recovery_public(recipients_text):
     """The recovery key's public half, as a store's list of keys names it, or ""."""
     lines = [l.strip() for l in str(recipients_text).splitlines()]
     for i, line in enumerate(lines):
-        if line.lower().startswith("# recovery") and i + 1 < len(lines):
+        if re.match(r"# recovery\s*(\(|$)", line, re.I) and i + 1 < len(lines):
             return lines[i + 1]
     return ""
 
@@ -100,6 +103,7 @@ OLD = ".classic"                    # beside each file a move to combined keys r
 OLD_LIST = "secrets.classic.json"   # which those are, so they are deleted together
 NEW = ".pq-new"                     # a file of a move, written whole beside the one it replaces
 KEPT = ".before-move"               # a key file's content of before, beside it while a move is under way
+SWAP = "secrets.swap"               # a folder: files on their way to their places, all in one step (Store.swap)
 JOURNAL = "secrets.move.json"       # a move under way: what it replaces and how far it got (no secret in it)
 BEFORE = ":before-move"             # in the keyring beside this computer's key: its key of before, until a move is settled
 _MOVING = set()                     # the stores this process is moving now: recover_move leaves them alone
@@ -339,8 +343,9 @@ def encrypt_bytes(recipients_file, data, what=""):
 
 
 def encrypt_to(public, data):
-    """Data for one public key."""
-    r = _age(["age", "-e", "-r", public], is_pq(public), data)
+    """Data for one public key, or for each of a list."""
+    keys = [public] if isinstance(public, str) else list(public)
+    r = _age(["age", "-e"] + [x for k in keys for x in ("-r", k)], any(is_pq(k) for k in keys), data)
     if r.returncode != 0:
         raise KiwiError("age could not encrypt: %s" % r.stderr.decode(errors="replace").strip()[:200])
     return r.stdout
@@ -354,20 +359,26 @@ def decrypt_file(identity, path):
 
 
 def snapshot(root):
-    """The tree as a tar, byte for byte the same while the tree is the same."""
+    """The tree as a tar, byte for byte the same while the tree is the same. Others may write into it meanwhile: it holds every
+    file, the old one or the new one, or this ends with an error (util.whole). A store is never written with less."""
+    return util.whole(root, _pack)
+
+
+def _pack(root):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
-        for here, dirs, files in os.walk(root):
-            dirs.sort()
+        for here, dirs, files in util.walk(root):
             for name in sorted(dirs + files):
                 if name == ".kiwi-lock":        # a writer's lock (util.dir_lock), not a secret
                     continue
                 path = os.path.join(here, name)
+                tar.inodes.clear()              # (a second name of one file is a file too: extract takes no hard links)
                 info = tar.gettarinfo(path, arcname=os.path.relpath(path, root))
                 info.mtime, info.uid, info.gid, info.uname, info.gname = 0, 0, 0, "", ""
                 if info.isreg():
-                    with open(path, "rb") as f:
-                        tar.addfile(info, f)
+                    data = util.read_bytes(path)
+                    info.size = len(data)       # (of what was read: the file may have been replaced since it was looked at)
+                    tar.addfile(info, io.BytesIO(data))
                 else:
                     tar.addfile(info)
     return buf.getvalue()
@@ -435,6 +446,96 @@ def keyring_clear(store_id):
     return r.returncode == 0
 
 
+# ---- the list of keys (secrets.recipients) ---------------------------------------------------
+# Under its first lines a line for each key that was taken out: `# removed: SUM TAG`, the key's hash and a tag of that one
+# removal; when the key joins again, ` back` is added to it. So two copies of the list say which one knows more: a key that is
+# in one of them only has just joined, or was removed there (merge.merge_ways). For age, and for a release before, a comment.
+_REMOVED = re.compile(r"# removed: ([0-9a-f]{32}) ([0-9a-f]{8})( back)?")
+
+
+def key_sum(public):
+    return hashlib.sha256(str(public).strip().encode()).hexdigest()[:32]
+
+
+def list_ways(text):
+    """[(name, public key)] of a list of keys, in its order."""
+    out, name = [], ""
+    for line in text.splitlines():
+        if line.startswith("# ") and "who can open" not in line and not line.startswith(("# store: ", "# removed: ")):
+            name = line[2:].split("(")[0].strip()
+        elif line.startswith("age1"):
+            out.append((name or "unnamed", line.strip()))
+            name = ""
+    return out
+
+
+def list_removed(text):
+    """{(a key's hash, the removal's tag): whether the key joined again since}."""
+    out = {}
+    for m in map(_REMOVED.fullmatch, text.splitlines()):
+        if m:
+            out[m.group(1), m.group(2)] = bool(m.group(3)) or out.get((m.group(1), m.group(2)), False)
+    return out
+
+
+def list_id(text):
+    """The store's id: its `# store:` line, else the hash of the first key."""
+    lines = text.splitlines()
+    for line in lines:
+        if line.startswith("# store: "):
+            return line.split(":", 1)[1].strip()
+    keys = [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+    return hashlib.sha256(keys[0].encode()).hexdigest()[:16]
+
+
+def list_removals(before, ways, removed=None):
+    """The removals to write beside `ways`, after `before` [(name, key)] with the removals `removed`: a key that is gone gets
+    one, those of a key that is there are over."""
+    now, removed = {key_sum(k) for _n, k in ways}, dict(removed or {})
+    out = {(k, tag): back or k in now for (k, tag), back in removed.items()}
+    open_ = {k for (k, _tag), back in out.items() if not back}
+    for k in sorted({key_sum(k) for _n, k in before} - now - open_):
+        out[k, os.urandom(4).hex()] = False
+    return out
+
+
+# ---- the keys that sign a synced folder (docs/design/signed-folder.md) -------------------------
+FOLDER_KEYS = "folder-keys.json"        # in secrets/: {ID: {"key", "out": the removals in the list of keys it was made for}}; all of them sign
+
+
+def folder_keys_in(data):
+    """{ID: {"key", "out"}} of such a file, {} when it is none. A key's ID is worked out from the key: two keys never have the same."""
+    try:
+        got = json.loads(data or b"{}").values()
+    except (ValueError, AttributeError):
+        return {}
+    return {key_sum(v["key"]): {"key": str(v["key"]), "out": str(v.get("out") or "")} for v in got
+            if isinstance(v, dict) and re.fullmatch(r"[0-9a-f]{64}", str(v.get("key")))}
+
+
+def _folder_keys_text(keys):
+    return (json.dumps(keys, indent=1, sort_keys=True) + "\n").encode()
+
+
+def folder_keys(data, text, first=False, apart=False):
+    """The content of FOLDER_KEYS that goes with the list of keys `text`: `data`, with one key more unless one of them was made for
+    the removals in that list. None: as it is. Without any there is none, unless it is the `first`. `apart`: `data` is of two copies
+    that each had a key of their own; the one more is a key that nobody had who had only one of the two."""
+    keys = folder_keys_in(data)
+    out = hashlib.sha256("".join("%s %s\n" % r for r in sorted(list_removed(text))).encode()).hexdigest()
+    if not keys and not first or not apart and any(k["out"] == out for k in keys.values()):
+        return None
+    key = os.urandom(32).hex()
+    return _folder_keys_text({**keys, key_sum(key): {"key": key, "out": out}})
+
+
+def folder_keys_of_both(here, there):
+    """FOLDER_KEYS of two copies in one: every key of both."""
+    h, t = folder_keys_in(here), folder_keys_in(there)
+    both = {**t, **h}
+    return here if both == h else there if both == t else _folder_keys_text(both)
+
+
 class Store:
     def __init__(self, fleet_dir):
         self.dir = os.path.abspath(fleet_dir)
@@ -452,27 +553,45 @@ class Store:
     def store_id(self):
         """What each computer's keyring files its key under: the hash of the first key, or the
         `# store:` line written once that key had to go."""
-        with open(self.recipients) as f:
-            lines = f.read().splitlines()
-        for line in lines:
-            if line.startswith("# store: "):
-                return line.split(":", 1)[1].strip()
-        keys = [line.strip() for line in lines if line.strip() and not line.startswith("#")]
-        return hashlib.sha256(keys[0].encode()).hexdigest()[:16]
+        return list_id(util.read_text(self.recipients))
 
     # ---- who can open it: one key per computer, plus the recovery key ----------------------
 
+    def is_recovery(self, typed):
+        """Is `typed` this store's recovery key (its public half is on the list)? Opens nothing. KiwiError: age cannot say."""
+        key = "".join(str(typed or "").split()).upper()
+        return is_identity(key) and public_of(key) == dict(self.ways()).get("recovery")
+
     def ways(self):
         """[(name, public key)] in the order of secrets.recipients."""
-        out, name = [], ""
-        with open(self.recipients) as f:
-            for line in f.read().splitlines():
-                if line.startswith("# ") and "who can open" not in line and not line.startswith("# store: "):
-                    name = line[2:].split("(")[0].strip()
-                elif line.startswith("age1"):
-                    out.append((name or "unnamed", line.strip()))
-                    name = ""
-        return out
+        return list_ways(util.read_text(self.recipients))
+
+    ways_in = staticmethod(list_ways)
+
+    @classmethod
+    def ways_checked(cls, text):
+        """ways_in of a list from elsewhere, as a store writes it: KiwiError when a line is something else (age would take
+        an SSH key there as well, which no list here shows), or a name or a key stands there twice."""
+        ways = cls.ways_in(text)
+        lines = [x for x in text.splitlines() if x.strip() and not x.startswith("#")]
+        if not ways or lines != [k for _n, k in ways] or not all(is_public(k) for _n, k in ways):
+            raise KiwiError("the list of who opens the secret store (secrets.recipients) is not one a secret store writes")
+        for what, had in (("name", [n for n, _k in ways]), ("key", [k for _n, k in ways])):
+            if len(set(had)) != len(had):
+                raise KiwiError("the list of who opens the secret store (secrets.recipients) has a %s twice" % what)
+        return ways
+
+    def one_key_each(self, **keep):
+        """One key for each name, the rest out: the first one, or `keep`'s for its name where that is there. The names that
+        had another. A network backup can hold a list with a name twice; the store is open."""
+        ways, out = self.ways(), {}
+        for n, k in ways:
+            if n not in out or k == keep.get(n):
+                out[n] = k
+        if len(out) == len(ways):
+            return []
+        self._set_ways(list(out.items()), self.store_id())
+        return sorted({n for n, k in ways if out[n] != k})
 
     def pq(self):
         """Whether its keys are post-quantum. One kind per store: a key added is made of its kind."""
@@ -481,43 +600,92 @@ class Store:
         except OSError:
             return False
 
+    def alone(self):
+        """The open store for one process: its list of keys and its file change together, and no other command that ends in this
+        moment (sync) finishes the change in between. A closed one has no other writer."""
+        return util.dir_lock(self.runtime()) if self.is_open() else contextlib.nullcontext()
+
+    @contextlib.contextmanager
+    def settled(self):
+        """The list of keys and the store's file, read as they fit together. Refused after a cut in the middle of a change, while closed."""
+        with self.alone():
+            if self.is_open():
+                self._finish()
+            if os.path.exists(self.changing):
+                raise KiwiError("a change of the secret store's keys was cut off here: %s first" % util.do("open the secret store", "kiwi-server secrets open"))
+            yield
+
+    def _changed(self):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.changing)
+
     def _set_ways(self, ways, store_id):
+        with self.alone():
+            self._set_ways_alone(ways, store_id)
+
+    def _set_ways_alone(self, ways, store_id):
         """Who can open the store, written, and the store encrypted for them. When age refuses them, the
         list is as it was before: a list the store is not encrypted for locked the next save out too."""
         try:
             before = util.read_text(self.recipients)
         except OSError:
             before = None
+        util.write_text(self.changing, "", 0o600)
         self._write_ways(ways, store_id)
         try:
             self._reencrypt()
-        except KiwiError as e:
+            self._changed()
+        except (KiwiError, OSError) as e:       # (OSError: a full disk)
             if before is not None:
                 tmp = util.tmp_name(self.recipients)
                 with open(tmp, "w") as f:
                     f.write(before)
                 os.chmod(tmp, 0o644)
                 util.settle(tmp, self.recipients)
+                if isinstance(e, KiwiError):        # (else the store may be written already: the note stays, and it follows the list)
+                    self._changed()
             if "incompatible recipients" in str(e):
                 raise KiwiError("this secret store's keys and the new one are of two kinds (hybrid and classic), and age "
                                 "does not encrypt for both at once: nothing was changed")
+            if isinstance(e, OSError):
+                raise KiwiError("the secret store could not be written (%s): its keys are as before" % e)
             raise
 
+    @property
+    def changing(self):
+        return os.path.join(self.dir, CHANGING)
+
+    def _finish(self):
+        """The power went between the list of keys and the store: it is encrypted for the listed ones now that it is open."""
+        if os.path.exists(self.changing):
+            self._reencrypt()
+            self._changed()
+
     @staticmethod
-    def _ways_text(ways, store_id):
+    def _ways_text(ways, store_id, removed=None):
         lines = ["# who can open secrets.age: one public key per way of opening it", "# store: %s" % store_id]
+        lines += ["# removed: %s %s%s" % (k, tag, " back" if back else "") for (k, tag), back in sorted((removed or {}).items())]
         for name, key in ways:
             note = "its secret key is in the keyring" if name == "desktop" else (
                 "kept by the owner" if name == "recovery" else
-                "the control node's password makes its secret key" if name == "control" else
+                "the network password makes its secret key" if name == "control" else
                 "its secret key is in that controller's keyring")
             lines += ["# %s (%s)" % (name, note), key]
         return "\n".join(lines) + "\n"
 
+    def _next_text(self, ways, store_id):
+        """The list with these keys, after the one that is there: what left it is noted."""
+        try:
+            was = util.read_text(self.recipients)
+        except OSError:
+            was = ""
+        return self._ways_text(ways, store_id, list_removals(list_ways(was), ways, list_removed(was)))
+
     def _write_ways(self, ways, store_id):
+        text = self._next_text(ways, store_id)
         tmp = util.tmp_name(self.recipients)
         with open(tmp, "w") as f:
-            f.write(self._ways_text(ways, store_id))
+            f.write(text)
         os.chmod(tmp, 0o644)
         util.settle(tmp, self.recipients)
 
@@ -526,10 +694,19 @@ class Store:
         if not self.is_open():
             raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first", page=util.STORE_CLOSED)
         self._unchanged_on_disk()
+        self._folder_keys(self._tree(), util.read_text(self.recipients))
         data = snapshot(self._tree())
         self._encrypt(data)
         with open(self._digest_file(), "w") as f:
             f.write(hashlib.sha256(data).hexdigest())
+
+    @staticmethod
+    def _folder_keys(tree, text, first=False):
+        """FOLDER_KEYS in the open `tree`, as they go with the list of keys `text`."""
+        path = os.path.join(tree, FOLDER_KEYS)
+        new = folder_keys(util.read_bytes(path) if os.path.isfile(path) else None, text, first)
+        if new:
+            util.write_bytes(path, new, 0o600)
 
     def join(self):
         """A key for this computer, kept in its keyring; the public half goes to a computer that
@@ -583,14 +760,38 @@ class Store:
             secret, public = keygen(self.pq())
         if keep is not None and not keep(secret):
             raise KiwiError("nothing changed: the old recovery key is still the one")
+        with self.alone():          # (the copy key, the list and the store: one change)
+            self.take_recovery(public, copy_key_from(secret))
+            if self._decrypt(secret) != snapshot(self._tree()):
+                raise KiwiError("the secret store did not open with the new recovery key: keep the old one, and say so")
+        return secret
+
+    def take_recovery(self, public, copy_key):
+        """The recovery key's public half and the copy key made from it, in place of the old ones (its secret half stays where
+        it was made: a controller's new_recovery through the control node)."""
+        if not is_public(public) or not re.fullmatch(r"[0-9a-f]{64}", str(copy_key or "")):
+            raise KiwiError("that is not a recovery key's public half and its copy key")
+        other = kind_error(public, self.pq())
+        if other:
+            raise KindError(other)
+        if public in {k for _n, k in self.ways()}:
+            raise KiwiError("that key opens the secret store already")
+        with self.alone():
+            self._put_recovery(public, copy_key)
+
+    def _put_recovery(self, public, copy_key):
+        from . import answers
+        if not self.is_open():      # (closed while the key was being kept)
+            raise util.NamedError("store-locked", "the secret store is closed: nothing changed, the old recovery key is still the one", page=util.STORE_CLOSED)
         path = os.path.join(self._tree(), COPY_KEY)
         try:
             before = util.read_bytes(path)
         except OSError:
             before = None
-        self._write_copy_key(path, (copy_key_from(secret) + "\n").encode())
+        self._write_copy_key(path, (copy_key + "\n").encode())
         ways = [(n, k) for n, k in self.ways() if n != "recovery"] + [("recovery", public)]
         try:
+            answers.Answers(self).write_for(public)
             self._set_ways(ways, self.store_id())
         except Exception:
             # not put in place: the tree keeps the old copy key, so no copy is signed for a key nobody holds
@@ -599,10 +800,6 @@ class Store:
             else:
                 self._write_copy_key(path, before)
             raise
-        data = snapshot(self._tree())
-        if self._decrypt(secret) != data:
-            raise KiwiError("the secret store did not open with the new recovery key: keep the old one, and say so")
-        return secret
 
     @staticmethod
     def _write_copy_key(path, data):
@@ -614,7 +811,7 @@ class Store:
     # ---- a classic store moved to combined keys (docs/design/engine.md, Cryptography) ------
     # A choice a person makes per network, never asked for. age encrypts a file for one kind of
     # key only, so every way in gets a new key: the recovery key, the ways that stay (this computer,
-    # the control node's password), the copy key with the recovery key. The other ways go: those
+    # the network password), the copy key with the recovery key. The other ways go: those
     # computers join again. Copies made before open only with the old recovery key.
 
     def old_files(self):
@@ -641,7 +838,7 @@ class Store:
                 keep_before=False):
         """This classic store encrypted anew for combined keys only (ML-KEM-768 with X25519).
         `stay`: {way: its new combined key, secret or public}: the ways that go on opening it (this
-        computer, the control node's password); every other way but the recovery key is dropped.
+        computer, the network password); every other way but the recovery key is dropped.
         `recovery`: the new recovery key, made before and kept (shown and typed back first), or its
         public half together with `copy_key` (a control node that is given only that); None: made here.
         `also`: {path: plain bytes} of files beside it encrypted for the store's keys (a control node's
@@ -730,15 +927,18 @@ class Store:
         self._unchanged_on_disk()
         sid = self.store_id()
         tree = self._tree()
+        text = self._next_text(kept, sid)
         work = tempfile.mkdtemp(prefix="move-", dir=self.runtime())     # in RAM: the open tree as it will be
         try:
-            copy = os.path.join(work, "secrets")
-            shutil.copytree(tree, copy, symlinks=True)
+            copy, signs = os.path.join(work, "secrets"), None
+            extract(snapshot(tree), copy)           # (all of it, also while something writes into the open one)
             self._write_copy_key(os.path.join(copy, COPY_KEY), (copy_key + "\n").encode())
+            self._folder_keys(copy, text)
+            if os.path.isfile(os.path.join(copy, FOLDER_KEYS)):
+                signs = util.read_bytes(os.path.join(copy, FOLDER_KEYS))
             data = snapshot(copy)
         finally:
             shutil.rmtree(work, ignore_errors=True)
-        text = self._ways_text(kept, sid)
         # in the order they are put in place: the store first, the list of its keys after the files
         # encrypted for them, the salt last
         files = [self.file] + list(also) + [self.recipients] + list(writes)
@@ -793,6 +993,8 @@ class Store:
             raise
         # the open tree takes the new copy key: it is the store on disk again
         self._write_copy_key(os.path.join(tree, COPY_KEY), (copy_key + "\n").encode())
+        if signs:
+            util.write_bytes(os.path.join(tree, FOLDER_KEYS), signs, 0o600)
         with open(self._digest_file(), "w") as f:
             f.write(hashlib.sha256(data).hexdigest())
         self._remember_file()
@@ -922,9 +1124,106 @@ class Store:
         os.remove(path)
         return True
 
+    # ---- several files in one step ----------------------------------------------------------------------------------
+    def swap(self, files):
+        """{path: (bytes, mode)}, all of them put in place, or none: they are written beside the store first, with a list of
+        where they go. Once that list is there, a power cut in the middle is finished at the next start (finish_swap)."""
+        folder = os.path.join(self.dir, SWAP)
+        shutil.rmtree(folder, ignore_errors=True)
+        try:
+            os.makedirs(folder, mode=0o700)
+            for i, (data, mode) in enumerate(files.values()):
+                util.write_bytes(os.path.join(folder, str(i)), data, mode)
+            util.write_text(os.path.join(folder, "list"), json.dumps([[self._rel(p), mode] for p, (_data, mode) in files.items()]), 0o600)
+        except BaseException as e:
+            shutil.rmtree(folder, ignore_errors=True)
+            if isinstance(e, OSError):
+                raise KiwiError("the new files could not be written (%s): nothing changed" % e)
+            raise
+        try:
+            self._swap_in(folder)
+        except OSError as e:
+            raise util.NamedError("swap-begun", "the disk failed in the last step (%s). It is finished as soon as the disk takes it, at "
+                                                "the next start of the control node at the latest" % e)
+
+    def swap_begun(self):
+        """Is a swap under way whose list was written? Then what it brings is what counts, and is still to be put in place."""
+        return os.path.isfile(os.path.join(self.dir, SWAP, "list"))
+
+    def _swap_in(self, folder):
+        for i, (path, mode) in enumerate(json.loads(util.read_text(os.path.join(folder, "list")))):
+            new, path = os.path.join(folder, str(i)), self._abs(path)
+            if not os.path.exists(new):         # (in place before the cut)
+                continue
+            try:
+                util.settle(new, path)          # (a rename: it takes no room on a full disk)
+            except OSError as e:
+                if e.errno != errno.EXDEV:      # (another file system: a container's own mount)
+                    raise
+                util.write_bytes(path, util.read_bytes(new), mode)
+        os.remove(os.path.join(folder, "list"))
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def finish_swap(self):
+        """A swap that was cut off: finished when its list was there, else nothing was changed. The open tree is from before
+        it: it closes. True when one was finished."""
+        folder = os.path.join(self.dir, SWAP)
+        if self.dir in _MOVING or not os.path.isdir(folder):
+            return False
+        with util.dir_lock(os.path.join(self.dir, "control")):      # (another process at it holds it: wait for its end)
+            done = os.path.isfile(os.path.join(folder, "list"))
+            if done:
+                if self.is_open():
+                    ram = self.runtime()
+                    os.remove(self.link)
+                    shutil.rmtree(ram, ignore_errors=True)
+                self._swap_in(folder)
+            shutil.rmtree(folder, ignore_errors=True)
+        return done
+
+    def new_ways(self, ways, copy_key, opens, also=None, writes=None, inside=None):
+        """Other keys for the open store and what lies beside it, in one step (swap): `also` ({path: plain bytes}) is encrypted
+        for them too, `writes` ({path: bytes}) goes in place as it is, `inside` ({name: bytes}) into the store itself. `opens`:
+        the secret of one of the new keys, which opens the new file before anything is changed."""
+        with util.dir_lock(os.path.join(self.dir, "control")), self.alone():
+            self.sync()
+            self._unchanged_on_disk()
+            work = tempfile.mkdtemp(prefix="ways-", dir=self.runtime())      # (in RAM: the open tree as it will be)
+            try:
+                copy, listed, made = [os.path.join(work, n) for n in ("secrets", "recipients", "made")]
+                extract(snapshot(self._tree()), copy)
+                self._write_copy_key(os.path.join(copy, COPY_KEY), (copy_key + "\n").encode())
+                for name, data in (inside or {}).items():
+                    util.write_bytes(os.path.join(copy, name), data, 0o600)
+                data, text = snapshot(copy), self._next_text(ways, self.store_id())
+                util.write_text(listed, text)
+                blob = encrypt_bytes(listed, data, " the secret store")
+                util.write_bytes(made, blob, 0o600)
+                r = _decrypt(opens, made)
+                if r.returncode != 0 or r.stdout != data:
+                    raise KiwiError("the secret store did not open with its new keys: nothing changed")
+                files = {self.file: (blob, 0o600), self.recipients: (text.encode(), 0o644)}
+                files.update({p: (encrypt_bytes(listed, plain, " %s" % os.path.basename(p)), 0o600) for p, plain in (also or {}).items()})
+                files.update({p: (b, 0o600) for p, b in (writes or {}).items()})
+                _MOVING.add(self.dir)       # (its own cut-off is not to be finished by another look at the store meanwhile)
+                try:
+                    self.swap(files)
+                finally:
+                    _MOVING.discard(self.dir)
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+            # the open tree is the store on the disk again
+            self._write_copy_key(os.path.join(self._tree(), COPY_KEY), (copy_key + "\n").encode())
+            for name, b in (inside or {}).items():
+                util.write_bytes(os.path.join(self._tree(), name), b, 0o600)
+            util.write_text(self._digest_file(), hashlib.sha256(data).hexdigest())
+            self._remember_file()
+            self._changed()
+
     def recover_move(self):
         """A move to combined keys that was cut off (a crash, a power cut): finished when its new files
         were being put in place, else undone. "finished", "undone" or None (nothing to do)."""
+        self.finish_swap()
         path = os.path.join(self.dir, JOURNAL)
         if self.dir in _MOVING or not os.path.isfile(path):
             return None
@@ -959,6 +1258,10 @@ class Store:
             "it is undone, and the secret store keeps its classic keys"))
         return "finished" if done else "undone"
 
+    def replace(self, name, public):
+        """Another key for one of its names (or its first), in one step."""
+        self._set_ways([(n, k) for n, k in self.ways() if n != name] + [(name, public)], self.store_id())
+
     def remove(self, name):
         ways = self.ways()
         keep = [(n, k) for n, k in ways if n != name]
@@ -968,6 +1271,12 @@ class Store:
             raise KiwiError("%s is the last key that opens the secret store" % name)
         sid = self.store_id()        # kept in the file, so the other computers' keyrings still find it
         self._set_ways(keep, sid)
+
+    def set_ways(self, ways):
+        """The keys that open the store, as a whole: encrypted anew for them once, whatever joins and leaves."""
+        if not ways:
+            raise KiwiError("nothing would open the secret store")
+        self._set_ways(ways, self.store_id())
 
     # ---- the file on disk: another computer may have saved it since it was opened ----------
 
@@ -1049,9 +1358,14 @@ class Store:
         blob = encrypt_bytes(self.recipients, data, " the secret store")
         tmp = util.tmp_name(self.file)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(blob)
-        util.settle(tmp, self.file)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(blob)
+            util.settle(tmp, self.file)
+        except BaseException:           # on a full disk the half-written file would hold the last room: what comes next must fit
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            raise
         if os.path.isdir(self.runtime()):
             self._remember_file()
 
@@ -1143,14 +1457,24 @@ class Store:
         return recovery[0], saved
 
     def unlock(self, identity):
+        from . import answers
         self.recover_move()
-        self._open(self._decrypt(identity))
+        data, pairs = self._decrypt(identity), answers.Answers(self)
+        had = pairs._state()
+        self._open(data)
         self._remember_file()
         if os.path.islink(self.link):
             os.remove(self.link)
         elif os.path.exists(self.link):
             raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
         os.symlink(self._tree(), self.link)
+        pairs.opened(identity, had)             # (they lie behind the link)
+        if public_of(identity) in [k for _n, k in self.ways()]:     # (another one, an old password say: whoever opened it decides)
+            try:
+                with self.alone():
+                    self._finish()
+            except (KiwiError, OSError) as e:       # (a full disk: open all the same, the next time does it)
+                util.warn("the secret store is not encrypted for its new keys yet: %s" % e)
 
     def sync(self):
         """Encrypt what changed. Needs only the public keys, so it works from any command.
@@ -1161,6 +1485,7 @@ class Store:
         if not self.is_open():
             return False
         with util.dir_lock(self.runtime()):
+            self._finish()
             data = snapshot(self._tree())
             digest = hashlib.sha256(data).hexdigest()
             with open(self._digest_file()) as f:

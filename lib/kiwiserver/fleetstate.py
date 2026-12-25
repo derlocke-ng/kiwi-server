@@ -247,7 +247,7 @@ def hand_over(fleet_dir, theirs):
         if name not in (theirs.get("installed_media") or {}):
             steps.append(["set", ["installed_media", name], mid])
     # a machine switched off from here, a part held back from here: the keeper had no word of them
-    for key in ("off", "hold", "hold_parts", "renewed"):
+    for key in ("off", "hold", "hold_parts", "renewed", "os_image", "os_image_failed"):
         for name, v in (mine.get(key) or {}).items():
             if name not in (theirs.get(key) or {}):
                 steps.append(["set", [key, name], v])

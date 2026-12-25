@@ -53,7 +53,7 @@ class TestUnitsQuiet(unittest.TestCase):
         t = self.t
 
         def script(timer=agent.TIMER):
-            return agent.INSTALL % {"dir": t + "/agent", "url": "https://control.test", "name": "a", "ca": "CA\n", "lan": "", "at": "", "salt": "s",
+            return agent.INSTALL % {"dir": t + "/agent", "url": "https://control.test", "name": "a", "ca": "CA\n", "at": "", "admin": "core", "salt": "s",
                                     "facts": "echo kernel=test", "path": t + "/bin/kiwi-agent", "script": agent.SCRIPT, "unit": agent.UNIT,
                                     "service": agent.SERVICE, "timer": timer, "last": agent.LAST_SERVICE}
         first = self.run_it(script())
@@ -77,9 +77,9 @@ class TestUnitsQuiet(unittest.TestCase):
         t = self.t
 
         def script(conf="cloud papaya /srv/cloud /srv/cloud live\n", pull=partstandby.PULL):
-            return partstandby.INSTALL_PULL % {"dir": t + "/standby", "known": "papaya ssh-ed25519 AAAA\n", "conf": conf, "runtime": "podman",
+            return (partstandby.INSTALL_PULL % {"dir": t + "/standby", "known": "papaya ssh-ed25519 AAAA\n", "conf": conf, "runtime": "podman",
                                                "pull": t + "/bin/kiwi-standby-pull", "script": pull, "unit": partstandby.UNIT,
-                                               "service": partstandby.SERVICE, "timer": partstandby.TIMER}
+                                               "service": partstandby.SERVICE, "timer": partstandby.TIMER}).replace("/run/kiwi-standby.lock", t + "/lock")
         first = self.run_it(script())
         self.assertEqual(first, ["daemon-reload", "enable -q kiwi-standby.timer", "restart kiwi-standby.timer", "start --no-block kiwi-standby.service"])
         files = [t + "/units/kiwi-standby.timer", t + "/units/kiwi-standby.service", t + "/bin/kiwi-standby-pull", t + "/standby/pull.conf",

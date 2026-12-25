@@ -6,7 +6,8 @@
 
 A place is a `do` of kiwiserver.ui, as a row's button has it: a path (/backups, /hosts/quince?tab=settings&section=mod:cloud) or
 something that opens a dialog (move:papaya, snapshots:papaya). Pictures are numbered in the order given; `*-whole.png` is a
-place's whole content. KIWI_SHOTS_ON_VPN=1: as on a computer that is on the network's VPN. Nothing real is asked; what
+place's whole content. KIWI_SHOTS_ON_VPN=1: as on a computer that is on the network's VPN. KIWI_SHOTS_DETAILS=1: a
+machine's System fold open (its maintenance window, what is installed). Nothing real is asked; what
 would change something is not for here.
 """
 import os
@@ -31,6 +32,7 @@ def script(win):
         yield 500
         waited += 500
     BASE[0] = shots["threading"].active_count()
+    win.details_open = bool(os.environ.get("KIWI_SHOTS_DETAILS"))
     yield from settled()
     for n, do in enumerate(os.environ.get("KIWI_SHOTS_PLACES", "/").split(), 1):
         name = "%02d-%s" % (n, re.sub(r"[^a-z0-9]+", "-", do.lower()).strip("-") or "home")

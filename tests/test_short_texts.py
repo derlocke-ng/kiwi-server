@@ -77,7 +77,7 @@ NORMS = r"(?:\s*(?:DSGVO|GDPR|NIS2|BSI|GoBD|DIN SPEC|TR-\d+)[^·]*(?:·|$))+$"  
 
 def data(place):
     import madeup
-    said = {r.get("why") for r in madeup.accounts("requests") + madeup.accounts("requests", "--jabber")}
+    said = {r.get("why") for r in madeup.accounts("requests") + madeup.accounts("requests", "--jabber") + madeup.accounts("requests", "--public")}
     return lambda v: ".onion" in v or any(w and w[:30] in v for w in said)
 
 
@@ -117,6 +117,9 @@ class ShortTextsTest(unittest.TestCase):
         out += [("menu", "label", n) for n in rows if len(words(n, known)) > WORDS]
         self.assertEqual(["%s %s: %s" % x for x in out], [])
 
+    def test_the_limits_of_the_kill_switch_are_among_them(self):
+        self.assertEqual([x["title"] for x in test_ui.made_up_limits()], ["Masters", "Subnets", "DNS servers"])
+
     def test_every_place_keeps_its_texts_short(self):
         out, seen = [], set()
         for place, _sides in test_ui.places():
@@ -139,7 +142,7 @@ if __name__ == "__main__":
 class ShortTemplatesTest(unittest.TestCase):
     """The page's own templates that the default look still draws (Add, a phone's QR code, login, first run, logins,
     rebuild, the public status and game pages): no paragraph over 100 characters of words (look.md, Words)."""
-    DRAWN = ("add.html", "addone.html", "login.html", "setup.html", "logins.html", "rebuild.html", "status.html", "play.html")
+    DRAWN = ("hoster.html", "addone.html", "login.html", "setup.html", "logins.html", "rebuild.html", "status.html", "play.html")
 
     def test_no_long_paragraph_on_the_pages_people_see(self):
         import re

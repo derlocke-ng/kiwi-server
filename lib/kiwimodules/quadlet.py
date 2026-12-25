@@ -28,6 +28,10 @@ KNOWN_SERVICE_KEYS = {
     # folders on the host it binds that have to be there before it starts, made then (each start, so also after a
     # reboot for a folder in the machine's memory, /dev/shm); docker makes a missing bind folder by itself
     "x-kiwi-host-dirs",
+    # units of the machine that run before it (a part's own script): podman starts them first; docker's containers do not wait
+    "x-kiwi-after",
+    # a command on the machine that has to say yes before the container starts (kiwi-stack asks it on docker); several: A && B
+    "x-kiwi-check",
 }
 
 
@@ -38,6 +42,11 @@ def _esc(value):
     if v == "" or re.search(r"[\s\"'\\]", v):         # an empty argument stays one: ""
         v = '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
     return v
+
+
+def _json(words):
+    """A command as a JSON array, for a key quadlet passes on as it stands."""
+    return json.dumps([str(w).replace("$$", "$") for w in words], separators=(",", ":")).replace("%", "%%")
 
 
 def _seconds(value):
@@ -149,6 +158,8 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
         if d in services and d not in requires:
             unit.append("After=%s" % _unit_name(d))
             unit.append("Wants=%s" % _unit_name(d))
+    for u in body.get("x-kiwi-after") or []:
+        unit += ["After=%s" % u, "Wants=%s" % u]
     # It lives in r's network namespace, which goes when r does: stopped, crashed or replaced by an
     # update. Bound, it goes too, and r's start brings it back into the new namespace (Requires let
     # it run on, cut off, or left it stopped when r came back).
@@ -239,11 +250,12 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
         if isinstance(test, list) and test[:1] == ["CMD"] and test[1:]:
             # as a JSON array podman runs it directly; as a string it goes through /bin/sh,
             # which not every image has. Quadlet passes this value on as it stands: no quoting.
-            health = json.dumps([str(a).replace("$$", "$") for a in test[1:]], separators=(",", ":")).replace("%", "%%")
+            health = _json(test[1:])
         else:
             if isinstance(test, list):
                 test = " ".join(test[1:] if test[:1] == ["CMD-SHELL"] else test)
-            health = _esc(test) if test else ""
+            # quotes inside: podman 5.4 (Debian 13) takes off the outer ones and leaves the backslashes, and the check never ran
+            health = _json(["/bin/sh", "-c", test]) if re.search(r'["\\]', test or "") else _esc(test) if test else ""
         if health:
             container.append("HealthCmd=%s" % health)
             for key, opt in (("interval", "HealthInterval"), ("timeout", "HealthTimeout"),
@@ -265,6 +277,10 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
     if restart != "no":
         svc.append("RestartSec=15")
     svc.append("TimeoutStartSec=900")
+    if body.get("stop_grace_period"):       # systemd's own limit is 90 s: it ended podman's stop, and then the container, before that time
+        svc.append("TimeoutStopSec=%d" % (_seconds(body["stop_grace_period"]) + 15))
+    if body.get("x-kiwi-check"):
+        svc += ["ExecStartPre=%s" % c.replace("%", "%%") for c in str(body["x-kiwi-check"]).split(" && ")]
     for d in body.get("x-kiwi-host-dirs") or []:
         d = str(d)
         if not d.startswith("/") or any(c.isspace() for c in d) or ".." in d.split("/"):

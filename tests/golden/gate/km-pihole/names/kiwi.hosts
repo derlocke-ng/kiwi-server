@@ -1,7 +1,6 @@
 # kiwi-server: the fleet's names as gate.home answers for them (module.yaml says why a file).
 # An apply rewrites this file; dnsmasq reloads it by itself, Pi-hole goes on running.
 10.8.0.1 gate.home
-10.8.0.1 wg.gate.home
 10.8.0.1 pihole.gate.home
 10.8.0.6 m1.home
 10.8.0.6 pihole.m1.home

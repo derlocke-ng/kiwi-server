@@ -5,7 +5,12 @@
 #   kiwi-server-control-<version>.cdx.json  the control image of that version (amd64; arm64 has the
 #                                           same packages): its Fedora and Python packages
 # Made by Syft. It runs once the control image is pushed, as starter.yml does; the release workflow
-# makes the GitHub Release. A release that has the files already is left alone.
+# makes the GitHub Release. A release that has the files already is left alone, but for one thing:
+# the weekly build pushes the newest release's control image anew, on that week's packages, under
+# the release's own name (control-image.yml). After it the control image's SBOM is made anew and
+# takes the place of the one the release had, so the file always lists what the image under that
+# name holds. The run's summary says which image it listed and when the release got the file; it
+# fails when the image under the release's name is not this week's.
 name: sbom
 
 on:
@@ -25,12 +30,12 @@ concurrency:
 
 jobs:
   sbom:
-    # only after a push to this repository's main: the control image workflow also runs for pull
-    # requests, from forks too, and their code must never run here with the right to write
+    # only after a push to this repository's main, or its weekly run: the control image workflow also
+    # runs for pull requests, from forks too, and their code must never run here with the right to write
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule') &&
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     env:
@@ -44,8 +49,15 @@ jobs:
           persist-credentials: false
       - id: v
         name: the version, checked before anything uses it
+        env:
+          BUILT_BY: ${{ github.event.workflow_run.event }}
         run: |
           v=$(sed -n 's/^VERSION=//p' kiwi.manifest | head -1)
+          # after the weekly build: the release it built, which is the newest one (control-image.yml asks the same)
+          if [[ $BUILT_BY == schedule ]]; then
+              v=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" -q .tag_name); v=${v#v}
+              echo "weekly=1" >> "$GITHUB_OUTPUT"
+          fi
           if ! [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::VERSION is not a version: refusing"; exit 1; fi
           git rev-parse -q --verify "refs/tags/v$v" >/dev/null || { echo "::error::no tag v$v on main"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
@@ -60,7 +72,7 @@ jobs:
               echo "done=1" >> "$GITHUB_OUTPUT"
           fi
       - id: syft
-        if: steps.has.outputs.done != '1'
+        if: steps.has.outputs.done != '1' || steps.v.outputs.weekly == '1'
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: v1.57.2
@@ -106,21 +118,52 @@ jobs:
           print(f"{len(bom.get('components', []))} components, {len(refs)} of them vendored")
           PY
       - name: the control image of the release
-        if: steps.has.outputs.done != '1'
+        if: steps.has.outputs.done != '1' || steps.v.outputs.weekly == '1'
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
           V: ${{ steps.v.outputs.version }}
+          WEEKLY: ${{ steps.v.outputs.weekly }}
           SYFT_REGISTRY_AUTH_AUTHORITY: ghcr.io
           SYFT_REGISTRY_AUTH_USERNAME: ${{ github.actor }}
           SYFT_REGISTRY_AUTH_PASSWORD: ${{ github.token }}
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sbom"
           image="ghcr.io/${{ github.repository_owner }}/kiwi-server-control:$V"
+          # which image this is: when it was built (the amd64 one, as the SBOM's), and the digest its name has
+          read -r created digest < <(skopeo --override-os linux --override-arch amd64 inspect \
+              --creds "${{ github.actor }}:${{ github.token }}" "docker://$image" | jq -r '"\(.Created) \(.Digest)"')
+          echo "$image: built $created, $digest"
+          if [[ $WEEKLY == 1 ]]; then
+              # after the weekly build the image under the release's name is this week's. An older one: the weekly
+              # build did not push it under that name (tools/control-image-tags.sh), and this file would list
+              # the image from before under a new date
+              age=$(( $(date +%s) - $(date -d "$created" +%s) ))
+              if (( age > 2 * 86400 )); then
+                  echo "::error::$image was built $created, not by this week's build: its SBOM is not made anew"
+                  exit 1
+              fi
+          fi
           "$SYFT" scan "registry:$image" --platform linux/amd64 \
               --source-name kiwi-server-control --source-version "$V" \
               -o "cyclonedx-json=$RUNNER_TEMP/sbom/kiwi-server-control-$V.cdx.json"
+          n=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1])).get("components", [])))' \
+              "$RUNNER_TEMP/sbom/kiwi-server-control-$V.cdx.json")
+          {
+              echo "### The control image's SBOM"
+              echo "- image: \`$image\`, built $created"
+              echo "- digest: \`$digest\`"
+              echo "- components listed: $n"
+              if [[ $WEEKLY == 1 ]]; then echo "- after the weekly build: it takes the place of the file the release had"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: attach them to the release
-        if: steps.has.outputs.done != '1'
+        if: steps.has.outputs.done != '1' || steps.v.outputs.weekly == '1'
         run: |
           ls -l "$RUNNER_TEMP/sbom"
           gh release upload "${{ steps.v.outputs.tag }}" "$RUNNER_TEMP"/sbom/*.cdx.json --clobber
+          # what the release has now, and since when: in the summary, for whoever looks whether the weekly run worked
+          {
+              echo "### On the release ${{ steps.v.outputs.tag }}"
+              gh release view "${{ steps.v.outputs.tag }}" --json assets \
+                  -q '.assets[] | select(.name | endswith(".cdx.json")) | "- \(.name): \(.updatedAt)"'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -3,12 +3,17 @@
 #   kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart
 #   kiwi-stack update --go-back NAME | --forget NAME   back to the image an update kept for NAME; or forget its note
 #   kiwi-stack held               restart now what a change left for the update window
+#   kiwi-stack old-images         remove the images of the stack's own repositories that nothing needs any more
+#   kiwi-stack cache-near         is a cache on this machine's LAN there now? Images come from it then, else from elsewhere
+#   kiwi-stack cache-watch PID    while PID runs: a cache on the LAN that is gone holds no pull up (pulls start it themselves)
 #   kiwi-stack endpoint           a master that is named: where its name points now
 #   kiwi-stack mesh-route         the host's route of the mesh, set again (the unit of the container it goes through runs it)
 #   kiwi-stack names [ZONE]       a master's or a site gateway's view of the network's zone, for its Pi-hole (when its bundle says so)
+#   kiwi-stack wg-key make|has PUBLIC|state|tidy   WireGuard keys made on this machine (kiwi-server rotate NETWORK machine-key)
 #   kiwi-stack backup|snapshots|restore MODULE...   this machine's data (the backup module)
 #   kiwi-stack apply DIR          a rendered stack bundle, without a role script
 #   kiwi-stack address [ADDRESS/PREFIX GATEWAY [DNS...]]   this machine's fixed address at home
+#   kiwi-stack mounted FOLDER...   is every disk these folders need mounted? A container asks before it starts (x-kiwi-check)
 # runtime podman: the containers are systemd units (quadlets in /etc/containers/systemd)
 # runtime docker: docker compose with the rendered docker-compose.yml
 set -euo pipefail
@@ -25,6 +30,83 @@ if [[ ${1:-} == apply ]]; then
     # shellcheck disable=SC2034
     KS_STACK_LIB_SELF=$(readlink -f "$lib")
     ks_stack_standalone "$2"
+    exit 0
+fi
+if [[ ${1:-} == cache-near ]]; then
+    # Is the site's cache (kiwi-server's cache module) on this machine's own LAN, now? Asked right before images are
+    # fetched, so nothing is set per machine, a cache with an address from DHCP is found, and one that is off costs seconds
+    # and not half a minute per image. The cache says its LAN address itself (https://cache.NAME/lan, over the VPN; before
+    # the VPN is there, the address kiwi-server knew last or the one that answered last is tried). Whatever answers there
+    # has to hold that name's certificate of the network's CA, and the way there has to be the card this machine's router
+    # is on: over the VPN every byte would cross a master.
+    # There: its name leads to that address (the hosts file), and it is podman's first mirror. Not there: neither.
+    # The answer is kept (NAME ADDRESS near|away): apt's proxy goes by it (lib.sh, ks_apt_proxy), and so does the next question
+    full=${KS_MIRRORS_FULL:-/etc/kiwi-server/mirrors.conf} conf=${KS_MIRRORS_CONF:-/etc/containers/registries.conf.d/50-kiwi-mirrors.conf}
+    hosts_file=${KS_HOSTS_FILE:-/etc/hosts} kept=${KS_CACHE_NEAR:-/var/lib/kiwi-stack/cache-near}
+    begin='# >>> kiwi-stack: the cache on this LAN >>>' end='# <<< kiwi-stack: the cache on this LAN <<<'
+    private='^(10\.[0-9]+|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+$'
+    lan_card() { ip -4 route show default table main 2>/dev/null | awk '$1 == "default" { for (i = 2; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'; }
+    last_at() { [[ ! -f $kept ]] || awk -v n="$1" '$1 == n && NF == 3 { print $2; exit }' "$kept"; }       # NAME: where it was last
+    is_near() { # NAME ADDRESS
+        [[ $2 =~ $private ]] || return 1
+        local card way; card=$(lan_card); way=$(ip -4 -o route get "$2" 2>/dev/null) || return 1
+        [[ $way == "local "* || -n $card && " $way " == *" dev $card "* ]] || return 1      # (local: the cache's own machine)
+        [[ $(curl -s -m 3 --noproxy '*' --resolve "$1:443:$2" -o /dev/null -w '%{http_code}' "https://$1/v2/" 2>/dev/null) == 200 ]]
+    }
+    mapfile -t names < <({ sed -n 's|^location = "\(cache\.[^/"]*\)/.*|\1|p' "$full"; sed -n 's|^# cache \(cache\.[^ ]*\).*|\1|p' "$full"; } 2>/dev/null | sort -u)
+    said='' lines='' not_here=()
+    for name in ${names[@]+"${names[@]}"}; do
+        found=''
+        told=$(curl -s -f -m 5 --noproxy '*' "https://$name/lan" 2>/dev/null | head -c 64 | tr -d '[:space:]') || true
+        for at in "$told" "$(sed -n "s|^# cache $name \([0-9.]*\)\$|\1|p" "$full" | head -n 1)" "$(last_at "$name")"; do
+            [[ -n $at ]] || continue
+            if is_near "$name" "$at"; then found=$at; break; fi
+            [[ $at != "$told" ]] || break       # (it said itself where it is: no older address is right then)
+        done
+        if [[ -n $found ]]; then said+="$name $found near"$'\n'; lines+="$found $name"$'\n'
+        else not_here+=("$name"); said+="$name ${told:-$(last_at "$name")} away"$'\n'; fi
+    done
+    put() { # FILE TEXT: in one step and only when it changed; in place where it cannot be replaced
+        [[ "$(cat "$1" 2>/dev/null)" != "$2" || ! -e $1 ]] || return 0
+        mkdir -p "${1%/*}"; printf '%s\n' "$2" > "$1.kiwi-new" && chmod 0644 "$1.kiwi-new" && mv -f "$1.kiwi-new" "$1" 2>/dev/null || { printf '%s\n' "$2" > "$1"; rm -f "$1.kiwi-new"; }
+    }
+    if [[ -f $hosts_file ]]; then       # (before the network's own names: the first line counts)
+        rest=$(sed "/^${begin}\$/,/^${end}\$/d" "$hosts_file")
+        if [[ -n $lines ]]; then put "$hosts_file" "$begin"$'\n'"$lines$end"$'\n'"$rest"; else put "$hosts_file" "$rest"; fi
+    fi
+    if [[ -f $full ]]; then             # (a mirror is two lines and an empty one before: those of a cache that is away are left out)
+        put "$conf" "$(awk -v away=" ${not_here[*]:-} " '
+            /^\[\[registry\.mirror\]\]$/ { held = $0; next }
+            held != "" { h = $0; sub(/^location = "/, "", h); sub(/[\/"].*/, "", h); if (!index(away, " " h " ")) print held "\n" $0; held = ""; next }
+            { print }' "$full" | cat -s)"
+    fi
+    mkdir -p "${kept%/*}"; printf '%s' "$said" > "$kept"; chmod 0644 "$kept"
+    [[ -z $said ]] || printf 'the cache on this LAN: %s\n' "$(awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $1 ($NF == "near" ? " at " $2 : " is not there") }' <<<"${said%$'\n'}")"
+    exit 0
+fi
+if [[ ${1:-} == cache-watch ]]; then
+    # The LAN's cache is a machine that may go at any time, a laptop for one, and in the middle of a pull podman then waits
+    # about 16 minutes on the dead connection, as long as the kernel tries (measured, 25 Dec 2026). So while images are
+    # fetched the cache is asked every ten seconds whether it is there. After three misses the kernel closes what is still
+    # open to it: the pull goes on by itself, from the next mirror or the registry. No pull is killed here: podman
+    # auto-update restarts containers in the same run.
+    pid=${2:-0} conf=${KS_MIRRORS_CONF:-/etc/containers/registries.conf.d/50-kiwi-mirrors.conf}
+    mapfile -t hosts < <(sed -n 's|^location = "\(cache\.[^/"]*\)/.*|\1|p' "$conf" 2>/dev/null | sort -u)
+    [[ $pid =~ ^[1-9][0-9]*$ ]] && (( ${#hosts[@]} )) && command -v ss >/dev/null 2>&1 || exit 0
+    declare -A at=() missed=()
+    while kill -0 "$pid" 2>/dev/null; do
+        for host in "${hosts[@]}"; do       # (its address while the names still answer)
+            [[ -n ${at[$host]:-} ]] || at[$host]=$(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1; exit}') || true
+            [[ -n ${at[$host]} ]] || continue
+            if timeout 5 bash -c "</dev/tcp/${at[$host]}/443" 2>/dev/null; then missed[$host]=0; continue; fi
+            missed[$host]=$(( ${missed[$host]:-0} + 1 ))
+            (( missed[$host] >= 3 )) || continue
+            [[ -n $(ss -Htn state established dst "${at[$host]}" dport = :443 2>/dev/null) ]] || continue
+            ss -Ktn state established dst "${at[$host]}" dport = :443 >/dev/null 2>&1 || true
+            logger -t kiwi-stack "$host does not answer: its open connections are closed, images come from elsewhere" 2>/dev/null || true
+        done
+        sleep "${KS_CACHE_WATCH:-10}"
+    done
     exit 0
 fi
 if [[ ${1:-} == address ]]; then
@@ -115,10 +197,142 @@ if [[ ${1:-} == address ]]; then
     echo "kiwi-stack: $want did not work on $ifc (the router $gw was not there): what it had before is back" >&2
     exit 4
 fi
+# The disks /etc/fstab names, but those with noauto. DISK_AT its mount point as written there, DISK_REAL without links, DISK_DEV, and
+# DISK_ON "MAJOR:MINOR ROOT" while it is mounted ("MAJOR:MINOR autofs": it is mounted when somebody looks). Read from the kernel's table: a look at the folder itself waits for ever on an
+# NFS mount whose server does not answer, and a running app was taken for one without its disk (backlog 251)
+disks_look() {
+    local dev at opts root real more
+    declare -gA MOUNTS=()                                     # (the table: mount point -> "MAJOR:MINOR ROOT")
+    DISK_AT=() DISK_REAL=() DISK_DEV=() DISK_ON=()
+    while read -r _ _ dev root at more; do
+        [[ $more != *" - autofs "* ]] || root=autofs
+        [[ -z $at ]] || MOUNTS[$at]="$dev $root"
+    done < "${KS_MOUNTINFO:-/proc/self/mountinfo}"
+    while read -r dev at _ opts _; do                         # (a space is \040 in both)
+        [[ $at == /?* && ,$opts, != *,noauto,* ]] || continue
+        at=${at%/} real=$at
+        if [[ -z ${MOUNTS[$at]:-} ]]; then                         # (/mnt is a link on CoreOS, and the kernel's table has no links)
+            real=$(no_links "$(plain_path "$at")"); real=$(table_path "$real")
+        fi
+        DISK_AT+=("$(plain_path "$at")") DISK_REAL+=("$(plain_path "$real")") DISK_DEV+=("$dev") DISK_ON+=("${MOUNTS[$real]:-}")
+    done < <(grep -v '^[[:space:]]*#' "${KS_FSTAB:-/etc/fstab}" 2>/dev/null)
+    return 0
+}
+plain_path() { printf '%b' "${1//\\0/\\00}"; }
+table_path() { local p=${1//\\/\\134}; p=${p// /\\040}; printf '%s' "${p//$'\t'/\\011}"; }
+no_links() { timeout -k 1 5 readlink -m -- "$1" 2>/dev/null || printf '%s\n' "$1"; }
+real_folder() { # FOLDER, after disks_look: without links. What lies on a mounted network folder is not looked at, nor what is
+    local i p=''    # mounted when somebody looks. On a disk of the machine it is: a link there may lead to another disk, one that is away
+    for i in "${!DISK_AT[@]}"; do
+        [[ -n ${DISK_ON[i]} ]] || continue
+        if [[ $1/ == "${DISK_REAL[i]}"/* ]]; then p=$1
+        elif [[ $1/ == "${DISK_AT[i]}"/* ]]; then p=${DISK_REAL[i]}${1#"${DISK_AT[i]}"}
+        else continue; fi
+        if [[ ${DISK_DEV[i]} == *:/* || ${DISK_DEV[i]} == //* || ${DISK_ON[i]} == *" autofs" ]]; then printf '%s\n' "$p"; return; fi
+    done
+    no_links "${p:-$1}"
+}
+# The disk a folder lies on, or one below it, when it is not mounted (nofail lets the machine start without it). What lies there then
+# is not the app's data, also when something has written into the bare folder since. The backup and the restore look the same way
+# (kiwi-modules' backup.sh, unmounted)
+disks_away() { disks_look; [[ " ${DISK_ON[*]/#/x} " == *" x "* ]]; }      # is any of them not mounted?
+disk_gone() { disks_look; disk_missing "$@"; }
+disk_missing() { # FOLDER [above|all], after disks_look: "MOUNT POINT (DEVICE)" of the first; above: only one it lies on; all: a line for each. 1: none is missing
+    local i path='' rc=1
+    for i in "${!DISK_AT[@]}"; do
+        [[ -z ${DISK_ON[i]} ]] || continue
+        [[ -n $path ]] || path=$(real_folder "$1")
+        # (by its name as well: what lies in the bare folder may be a link to somewhere else)
+        [[ $path/ == "${DISK_REAL[i]}"/* || $1/ == "${DISK_REAL[i]}"/* || $1/ == "${DISK_AT[i]}"/* ]] || [[ ${2:-} != above && ${DISK_REAL[i]}/ == "$path"/* ]] || continue
+        printf '%s (%s)\n' "${DISK_AT[i]}" "${DISK_DEV[i]}"
+        [[ ${2:-} == all ]] || return 0
+        rc=0
+    done
+    return "$rc"
+}
+if [[ ${1:-} == mounted ]]; then
+    how=''; if [[ ${2:-} == --above ]]; then how=above; shift; fi       # (only the disk a folder lies on: lib.sh, before it writes the stack there)
+    (( $# > 1 )) || { echo "usage: kiwi-stack mounted [--above] FOLDER..." >&2; exit 2; }
+    for path in "${@:2}"; do
+        if gone=$(disk_gone "$path" "$how"); then echo "kiwi-stack: the disk of $gone is not mounted" >&2; exit 1; fi
+    done
+    exit 0
+fi
+# An app that is down for its disk starts once the disk is there. A unit of its own waits (kiwi-stack-disks): systemd gives a disk 30 s
+# at a boot, one that comes later is mounted by nobody, and podman's units are not tried again then either
+wait_for_disks() { # MOUNT POINT...; without: nobody waits any more
+    [[ -z ${KS_WAITER:-} ]] && command -v systemd-run >/dev/null 2>&1 || return 0
+    systemctl stop kiwi-stack-disks.service >/dev/null 2>&1 || true
+    (( ! $# )) || systemd-run --quiet --collect --unit=kiwi-stack-disks --description="Kiwi Server: apps that wait for their disk ($*)" \
+        /usr/local/bin/kiwi-stack when-mounted "$@" >/dev/null 2>&1 || echo "kiwi-stack: start them with kiwi-stack start once the disk is mounted" >&2
+}
+mount_late() { # after disks_look: a disk that is there now and was not mounted since the machine started. One that was, somebody
+    local i dev unit looks=$1       # has unmounted (to check or to copy it), or it broke off: that one is a person's to mount
+    for i in "${!DISK_AT[@]}"; do
+        [[ -z ${DISK_ON[i]} && " ${*:2} " == *" ${DISK_AT[i]} "* ]] || continue
+        dev=${DISK_DEV[i]}
+        # an encrypted one opens with its mount: whether the disk under it is there (LVM has its volumes in the same place, and no crypttab)
+        if [[ $dev == /dev/mapper/* && ! -e $dev ]]; then
+            unit=$(awk -v n="${dev#/dev/mapper/}" '$1 == n { print $2; exit }' "${KS_CRYPTTAB:-/etc/crypttab}" 2>/dev/null) || true
+            dev=${unit:-$dev}
+        fi
+        case $dev in
+            *:/*|//*) (( looks % 20 == 0 )) || continue ;;                   # (over the network: asked every five minutes)
+            /*) [[ -e $dev ]] || continue ;;                                 # (findfs says yes to every path)
+            *) timeout -k 1 10 findfs "$dev" >/dev/null 2>&1 || continue ;;
+        esac
+        unit=$(systemd-escape --path --suffix=mount "${DISK_REAL[i]}")
+        [[ $(systemctl show -p ActiveEnterTimestampMonotonic "$unit" 2>/dev/null) == *=0 ]] || continue
+        systemctl start --no-block "$unit" >/dev/null 2>&1 || true
+    done
+}
+if [[ ${1:-} == when-mounted ]]; then
+    left=("${@:2}") looks=0
+    while (( ${#left[@]} )); do
+        sleep "${KS_DISK_POLL:-15}"
+        disks_look
+        still=()
+        for path in "${left[@]}"; do if disk_missing "$path" above >/dev/null; then still+=("$path"); fi; done
+        if (( ${#still[@]} < ${#left[@]} )); then
+            left=("${still[@]}")
+            echo "kiwi-stack: a disk is mounted now: starting what waited for it"
+            case $(systemctl is-active kiwi-stack.service) in
+                active|activating) KS_WAITER=1 /usr/local/bin/kiwi-stack up || true ;;
+                *) systemctl start kiwi-stack.service || true ;;                 # (the stack itself lies on it)
+            esac
+        fi
+        mount_late "$(( ++looks ))" "${left[@]}"
+    done
+    exit 0
+fi
 [[ -f /etc/kiwi-server/stack.env ]] || { echo "kiwi-stack: no stack on this machine yet (/etc/kiwi-server/stack.env) — kiwi-stack apply DIR" >&2; exit 1; }
 # shellcheck disable=SC1091
 . /etc/kiwi-server/stack.env
+if gone=$(disk_gone "$STACK_DIR" above); then
+    # docker starts what ran when the power went, and makes the folders its containers mount anew, on the system disk
+    # shellcheck disable=SC2086   # names, one word each
+    case "$STACK_RUNTIME ${1:-}" in "docker start"|"docker up"|"docker stop") docker stop $STACK_SERVICES >/dev/null 2>&1 || true ;; esac
+    case ${1:-} in start|up) wait_for_disks "${gone%% (*}" ;; stop) wait_for_disks ;; esac
+    echo "kiwi-stack: the disk of $gone is not mounted, and the stack lies on it: nothing starts" >&2
+    exit 1
+fi
 cd "$STACK_DIR"
+if [[ ${1:-} == wg-key ]]; then
+    # this machine's own WireGuard keys: kiwi-server rotate NETWORK machine-key asks for them (lib.sh, ks_wg_script)
+    lib=${KIWI_STACK_LIB:-/usr/local/lib/kiwi-stack/lib.sh}
+    [[ -f $lib ]] || { echo "kiwi-stack: $lib is missing — reinstall kiwi-stack" >&2; exit 1; }
+    # shellcheck disable=SC1090
+    . "$lib"
+    if [[ ${2:-} == make ]]; then
+        ks_wg_install
+        pub=$("$KS_WG_SCRIPT" make)
+        ks_enable --now kiwi-wg-key.timer
+        echo "$pub"
+        exit 0
+    fi
+    if [[ ! -x $KS_WG_SCRIPT ]]; then [[ ${2:-} != has ]] || exit 1; ks_wg_script | bash -s -- "${@:2}"; exit; fi
+    exec "$KS_WG_SCRIPT" "${@:2}"
+fi
 case "${1:-}" in
     backup|snapshots|restore)
         [[ -x $STACK_DIR/kiwi/backup.sh ]] || { echo "kiwi-stack: this machine has no backup module" >&2; exit 1; }
@@ -126,16 +340,240 @@ case "${1:-}" in
 esac
 compose() { docker compose --file "$STACK_DIR/docker-compose.yml" "$@"; }
 # An app whose restore broke off has half of its data and stays down until it came back whole or a person starts it (kiwi-modules'
-# backup.sh, keep_down): its services, by the files it leaves. podman: their units are masked; docker: a compose up leaves
-# them out (--scale NAME=0).
-up_all() { # docker: every service of the stack, but those
-    local s kept=()
+# backup.sh, keep_down): its services, by the files it leaves. podman: their units are masked; docker: a compose up names
+# the others.
+#
+# docker: one start at a time with a restore that takes an app down (backup.sh, take_down). A start that had looked before the
+# restore marked the app ran it while its data was put back (tried on a machine, 24 Dec 2026). podman's masked unit refuses that
+in_turn() { # COMMAND...
+    local f=${KS_STARTS_LOCK:-/run/kiwi-stack/starts.lock}
+    if ! command -v flock >/dev/null 2>&1 || ! mkdir -p "${f%/*}" 2>/dev/null; then "$@"; return; fi
+    {
+        flock -w "${KS_STARTS_WAIT:-900}" 7 || { echo "kiwi-stack: a restore has been stopping an app for 15 minutes: nothing was started" >&2; return 1; }
+        "$@" 7>&-
+    } 7>"$f"
+}
+up_all() { in_turn up_all_now; }
+up_all_now() { # docker: every service of the stack, but those, those whose own check says no, and what needs one of them
+    local s no away=" " anew=" " stay=" " all=() rest=() rc=0
+    wait_for_stack_disks                # (before the look at what may start: a disk that comes between the two is waited for)
+    disks_look
+    no=" $(checked_no | tr '\n' ' ') "
     for s in $STACK_SERVICES; do        # (only what is in the stack now: compose refuses a name it does not know, and starts nothing)
-        ! grep -qxF -- "$s" "$STACK_DIR"/kiwi/backup/not-back/* 2>/dev/null || kept+=("--scale=$s=0")
+        if [[ $no == *" $s "* ]] || kept_down "$s" 2>/dev/null; then away+="$s "
+        elif [[ $no == *" ?$s "* ]]; then stay+="$s "; fi
     done
-    compose up --detach --remove-orphans "${kept[@]}"
+    away=$(with_what_needs "$away")
+    for s in $(off_disk); do [[ "$away$stay" == *" $s "* ]] || anew+="$s "; done
+    anew=$(with_what_needs "$anew")
+    if [[ -z ${away// } && -z ${anew// } && -z ${stay// } ]]; then compose up --detach --remove-orphans; return; fi
+    # these go first, then the others by their names: with --scale NAME=0 compose starts nothing at all when another container
+    # is in that one's network, or when nothing needs it
+    # shellcheck disable=SC2086   # names, one word each
+    [[ -z ${away// }${anew// } ]] || compose rm --stop --force $away $anew || rc=1         # (one that cannot be removed: said by its exit code, the others start)
+    mapfile -t all < <(compose config --services)
+    for s in "${all[@]}"; do [[ -z $s || "$away$stay" == *" $s "* ]] || rest+=("$s"); done
+    (( ! ${#rest[@]} )) || compose up --detach --remove-orphans "${rest[@]}" || rc=1
+    return "$rc"
+}
+with_what_needs() { # " SERVICE... ": these, and what needs one of them
+    local s need more=1 list=$1
+    while (( more )) && [[ -n ${list// } ]]; do
+        more=0
+        while IFS=$'\t' read -r s need; do
+            if [[ $list == *" $need "* && $list != *" $s "* ]]; then list+="$s "; more=1; fi
+        done < <(compose_needs)
+    done
+    printf '%s' "$list"
+}
+# docker starts what ran when the power went, before the disks are mounted, and a container keeps the folder it began with: an app
+# ran on what lay under its disk, with the disk mounted, until somebody restarted it (a review, 24 Dec 2026)
+off_disk() { # after disks_look: the running services that have another folder than the one that is there now
+    local s pid src dst more m i on real want have names=() said=" "
+    [[ -n ${DISK_ON[*]// } ]] || return 0
+    mapfile -t names < <(compose config --services 2>/dev/null)
+    while IFS=$'\t' read -r s pid src dst more; do
+        [[ ${pid:-0} != 0 && $said != *" ${s#/} "* ]] || continue
+        s=${s#/}
+        on=$(mounted_in "$pid" "$dst")
+        [[ -n $on ]] || continue                                      # (over since, or the container has it under another name)
+        real=$(real_folder "$src")
+        for i in "${!DISK_AT[@]}"; do
+            [[ -n ${DISK_ON[i]} && ${DISK_ON[i]} != *" autofs" ]] || continue
+            if [[ $real/ == "${DISK_REAL[i]}"/* ]]; then             # it lies on the disk, or on one mounted further down
+                want=$(there_now "$real")
+                have=$on
+                if ! same_folder "$want" "$have"; then               # (or behind a link on the disk: only now is it looked at)
+                    want=$(timeout -k 1 5 readlink -m -- "$src" 2>/dev/null) || continue      # (no answer is no "no")
+                    want=$(there_now "$want")
+                fi
+            elif [[ ${DISK_REAL[i]}/ == "$real"/* ]]; then           # the disk is mounted inside it
+                want=${DISK_ON[i]} have=$dst${DISK_REAL[i]#"$real"}
+                while read -r -d $'\t' m; do                         # (the container has something of its own there, as its compose file says)
+                    [[ $have/ != "$m"/* || $m/ != "$dst"/?* ]] || continue 2
+                done <<<"$more"$'\t'
+                have=$(mounted_in "$pid" "$have")
+            else continue; fi
+            ! same_folder "$want" "$have" || continue
+            echo "$s"; said+="$s "
+            echo "kiwi-stack: $s runs without the disk of ${DISK_AT[i]} (${DISK_DEV[i]}), which was mounted after it started: it starts again" >&2
+            break
+        done
+    done < <((( ! ${#names[@]} )) || docker inspect -f '{{$n := .Name}}{{$p := .State.Pid}}{{$all := ""}}{{range .Mounts}}{{$all = printf "%s\t%s" $all .Destination}}{{end}}{{range .Mounts}}{{if eq .Type "bind"}}{{printf "%s\t%d\t%s\t%s%s\n" $n $p .Source .Destination $all}}{{end}}{{end}}' "${names[@]}" 2>/dev/null | grep .)
+    return 0
+}
+# a network mount says "/" for each of its folders: the same device is all there is to compare then. What is mounted only when
+# somebody looks says nothing
+same_folder() { [[ $1 == "$2" || $2 == "${1%% *} /" || $1 == *" autofs"* ]]; }      # WHAT IS THERE NOW, WHAT THE CONTAINER HAS
+there_now() { # FOLDER without links, after disks_look: "MAJOR:MINOR ROOT" of what the machine has there
+    local at over=/ tail=$1 want flat
+    flat=$(table_path "$1")/
+    for at in "${!MOUNTS[@]}"; do [[ $flat != "$at"/* ]] || (( ${#at} <= ${#over} )) || over=$at; done
+    [[ $over == / ]] || tail=${1#"$(plain_path "$over")"}
+    want=${MOUNTS[$over]:-} tail=$(table_path "$tail")
+    [[ -z $tail ]] || want=${want%/}$tail
+    printf '%s' "$want"
+}
+mounted_in() { # PID FOLDER: "MAJOR:MINOR ROOT" of what a container has there
+    AT=$(table_path "$2") awk '$5 == ENVIRON["AT"] { x = $3 " " $4 } END { sub(/\/\/deleted$/, "", x); print x }' "${KS_PROC:-/proc}/$1/mountinfo" 2>/dev/null || true
+}
+kept_down() { # CONTAINER...: is one of them of an app whose restore broke off?
+    local s
+    for s; do grep -qxF -- "$s" "$STACK_DIR"/kiwi/backup/not-back/* 2>/dev/null && { echo "$s stays down: its restore broke off (kiwi-stack restore)" >&2; return 0; }; done
+    return 1
+}
+# docker: the services that may not start now. One may name a command that has to say yes first (x-kiwi-check in the compose
+# file: an app that goes out through the VPN only, and its rule on the machine; an app and the disk of its data); podman runs it
+# as the unit's ExecStartPre.
+# "?NAME": one that runs, and whose disk gave no answer in time. That is no "no": it is left as it runs
+checked_no() { # [SERVICE...]: which of these; without: of all but those in a profile (an `up` does not start them)
+    local s cmd said rc no=" "
+    while IFS=$'\t' read -r s cmd; do
+        [[ $# == 0 || " $* " == *" $s "* ]] || continue
+        said=$(timeout -k 5 "${KS_CHECK_LIMIT:-20}" bash -c "$cmd" 2>&1 </dev/null) && continue || rc=$?
+        if (( rc == 124 || rc == 137 )) && [[ $cmd == "/usr/local/bin/kiwi-stack mounted "* ]]; then
+            said="no answer whether its disk is mounted"
+            if [[ $(docker_state "$s") == running ]]; then echo "?$s"; echo "kiwi-stack: $s is left as it runs: $said" >&2; continue; fi
+        fi
+        echo "$s"; no+="$s "
+        said=${said##*$'\n'} said=${said#kiwi-stack: }
+        echo "kiwi-stack: $s does not start: ${said:-what it needs on this machine is not there ($cmd)}" >&2
+    done < <(compose_look x-kiwi-check ${1:+all})
+    # a disk mounted inside the stack's folder (Nextcloud's data there), or behind a link in it: what has a folder on it
+    disks_away || return 0
+    while IFS=$'\t' read -r s cmd; do
+        [[ $# == 0 || " $* " == *" $s "* ]] && [[ $no != *" $s "* && $cmd == "$STACK_DIR"/* ]] && said=$(disk_missing "$cmd") || continue
+        echo "$s"; no+="$s "
+        echo "kiwi-stack: $s does not start: the disk of $said is not mounted" >&2
+    done < <(compose_look volumes ${1:+all})
+}
+disk_of() { # SERVICE [all]: the disk its data needs and that is not there (the folders its check asks for, and those in the stack's own); all: each. 1: none
+    local ask p vol rc=1
+    disks_away || return 1
+    if [[ $STACK_RUNTIME == podman ]]; then
+        ask=$(grep '^ExecStartPre=' "${KS_QUADLET_DIR:-/etc/containers/systemd}/$1.container" 2>/dev/null) || true
+        vol=$(sed -n 's/^Volume=\(\/[^:]*\):.*/\1/p' "${KS_QUADLET_DIR:-/etc/containers/systemd}/$1.container" 2>/dev/null) || true
+    else
+        ask=$(compose_look x-kiwi-check all | grep "^$1"$'\t') || true
+        vol=$(compose_look volumes all | sed -n "s/^$1"$'\t'"//p") || true
+    fi
+    while read -r p; do
+        disk_missing "$p" "${2:-}" || continue
+        [[ ${2:-} == all ]] || return 0
+        rc=0
+    done < <(sed 's/ && /\n/g' <<<"$ask" | sed -n 's/.*kiwi-stack mounted //p' | xargs -rn 1 printf '%s\n'; grep "^$STACK_DIR/" <<<"$vol")       # (one with a space is quoted)
+    return "$rc"
+}
+wait_for_stack_disks() { # those the stack's services need and that are not there
+    local s disks=()
+    if disks_away; then mapfile -t disks < <(for s in $STACK_SERVICES; do disk_of "$s" all || true; done | sed 's/ (.*//' | sort -u); fi
+    wait_for_disks "${disks[@]}"
+}
+down_for_disk() { # SERVICE: the disk that keeps it down: its own data's, or that of one it needs
+    local s need more=1 list=" $1 "
+    disks_away || return 1
+    while (( more )); do
+        more=0
+        while IFS=$'\t' read -r s need; do
+            if [[ $list == *" $s "* && $list != *" $need "* ]]; then list+="$need "; more=1; fi
+        done < <(compose_needs)
+    done
+    for s in $list; do disk_of "$s" && return 0; done
+    return 1
+}
+compose_needs() { compose_look needs; }      # "SERVICE<tab>NEEDED" for each depends_on and each network_mode: service:NEEDED
+compose_look() { # x-kiwi-check|needs|volumes [all]: "SERVICE<tab>VALUE" from the compose file, as kiwi-modules writes it; all: a service in a profile too
+    awk -v what="$1" -v all="${2:-}" '
+        function plain(v) { return v ~ /^".*"$/ || v ~ /^\047.*\047$/ ? substr(v, 2, length(v) - 2) : v }
+        function add(v) { if (v != "") out[++n] = name "\t" v }
+        function flush(  i) { if (all || !profile) for (i = 1; i <= n; i++) print out[i]; n = profile = list = 0 }
+        /^[^ #]/ { flush(); on = /^services:/; next }
+        !on { next }
+        /^  [^ #]/ { flush(); name = $1; sub(/:$/, "", name); name = plain(name); next }
+        /^    [^ #-]/ { list = 0 }
+        /^    profiles:/ { profile = 1 }
+        what == "x-kiwi-check" && /^    x-kiwi-check: / { add(plain(substr($0, 19))) }
+        what == "volumes" && /^    volumes:/ { list = 1; next }
+        what == "volumes" && list && /^ +- / { v = $0; sub(/^ +- /, "", v); v = plain(v); if (v ~ /^\//) { sub(/:.*/, "", v); add(v) } }
+        what != "needs" { next }
+        /^    network_mode: / { v = plain($2); if (sub(/^service:/, "", v)) add(v) }
+        /^    depends_on: *\[/ { v = $0; gsub(/^[^[]*\[|\].*$|[ "\047]/, "", v); m = split(v, on_all, ","); for (i = 1; i <= m; i++) add(on_all[i]); next }
+        /^    depends_on:/ { list = 1; next }
+        list && /^ +- / { add(plain($2)); next }
+        list && /^      [^ #]/ { v = $1; sub(/:$/, "", v); add(plain(v)) }
+        END { flush() }' "$STACK_DIR/docker-compose.yml" 2>/dev/null || true
+}
+profile_up() { # PROFILE CONTAINER...: docker, started when none of them is kept down and none's check says no
+    local s need more=1 list=" ${*:2} " runs=" "
+    while (( more )); do                                      # (nor of those compose starts with them: what one of them needs and that does not run)
+        more=0
+        while IFS=$'\t' read -r s need; do
+            [[ "$list$runs" == *" $s "* && "$list$runs" != *" $need "* ]] || continue
+            if [[ $(docker_state "$need") == running ]]; then runs+="$need "; else list+="$need "; fi
+            more=1
+        done < <(compose_look needs all)
+    done
+    # shellcheck disable=SC2086   # names, one word each
+    ! kept_down $list && [[ -z $(checked_no $list) ]] && compose --profile "$1" up --detach "${@:2}"
 }
 units() { local s; for s in $STACK_SERVICES; do printf '%s.service\n' "$s"; done; }
+# In the order they stop: what needs another one before it. systemctl queues them one by one, and a unit that is stopping
+# already waits for none that is queued after it: Nextcloud's database and the proxy went away under an upload it was still
+# writing, which left the file damaged (backlog 225).
+units_down() {
+    local all
+    mapfile -t all < <(units)
+    systemctl show -p Id -p After "${all[@]}" 2>/dev/null | awk -v all="${all[*]}" '
+        BEGIN { n = split(all, x, " "); for (i = 1; i <= n; i++) { ours[x[i]] = 1; print x[i], x[i] } }
+        /^Id=/ { id = substr($0, 4) }
+        /^After=/ { after = substr($0, 7) }
+        function out(  i, n, x) { n = split(after, x, " "); for (i = 1; i <= n; i++) if (id in ours && x[i] in ours) print id, x[i]; id = after = "" }
+        /^$/ { out() }
+        END { out() }' | tsort 2>/dev/null || true      # (in a circle: all of them all the same)
+}
+# The proxy's files are written in place (the container mounts these very files), and the whole one lies beside as FILE.whole
+# meanwhile (lib.sh, ks_in_place). One a power cut left is put there again, before the proxy starts: nginx does not start
+# with half a file.
+proxy_whole() {
+    local f
+    for f in "$STACK_DIR/$STACK_PREFIX-nginx"/*.whole; do
+        [[ -f $f ]] || continue
+        cat -- "$f" > "${f%.whole}" && sync -- "${f%.whole}" && rm -f -- "$f"
+    done
+}
+# A start: that, and what an apply kept as the nginx.conf the proxy runs with goes, unless it runs
+proxy_start() {
+    local rt=docker
+    [[ $STACK_RUNTIME == podman ]] && rt=podman
+    proxy_whole || true       # (a full disk must not keep the stack from starting)
+    [[ $("$rt" inspect -f '{{.State.Running}}' "$STACK_PREFIX-nginx" 2>/dev/null) == true ]] || rm -f "${KS_CONF_BEFORE:-/etc/kiwi-server/nginx.conf-before}"
+}
+proxy_write() {   # FROM: into nginx.conf, the same way
+    local conf=$STACK_DIR/$STACK_PREFIX-nginx/nginx.conf
+    cp -p -- "$conf" "$conf.tmp" && cat -- "$1" > "$conf.tmp" && sync -- "$conf.tmp" && mv -f -- "$conf.tmp" "$conf.whole" || return 1      # (its mode and owner)
+    sync -- "${conf%/*}"
+    proxy_whole || true       # (a full disk must not keep the stack from starting)
+}
 # The proxy as it is once the parts kept ready run here (kiwi-modules writes it as nginx-ready.conf):
 # put in place and reloaded, so their names answer here at once. The apply that follows writes the
 # proxy's own config again; a config nginx refuses is put back as it was.
@@ -144,11 +582,11 @@ proxy_now() {
     [[ -f $d/nginx-ready.conf && -f $d/nginx.conf ]] || return 0
     [[ $STACK_RUNTIME == podman ]] && rt=podman
     keep=$(mktemp) && cp "$d/nginx.conf" "$keep" || return 0
-    cat "$d/nginx-ready.conf" > "$d/nginx.conf"       # in place: the container mounts this very file
+    proxy_write "$d/nginx-ready.conf" || { rm -f "$keep"; return 0; }
     if "$rt" exec "${STACK_PREFIX}-nginx" nginx -t >/dev/null 2>&1 && "$rt" exec "${STACK_PREFIX}-nginx" nginx -s reload >/dev/null 2>&1; then
         echo "the proxy answers for them now"
     else
-        cat "$keep" > "$d/nginx.conf"
+        proxy_write "$keep" || true
         echo "the proxy did not take their sites: they answer after the apply" >&2
     fi
     rm -f "$keep"
@@ -165,7 +603,7 @@ ready() {     # VERB [CONTAINER...]: those of the ready ones, or all of them
     if [[ $verb == list ]]; then
         for s in "$@"; do
             if [[ $STACK_RUNTIME == podman ]]; then printf '%s %s\n' "$s" "$(systemctl is-active "$s.service" 2>/dev/null)"
-            else printf '%s %s\n' "$s" "$(docker inspect -f '{{.State.Status}}' "$s" 2>/dev/null || echo missing)"; fi
+            else printf '%s %s\n' "$s" "$(docker_state "$s")"; fi
         done
         return 0
     fi
@@ -175,7 +613,7 @@ ready() {     # VERB [CONTAINER...]: those of the ready ones, or all of them
                    systemctl daemon-reload
                    for s in "$@"; do systemctl start "$s.service" || return 1; done
                else
-                   compose --profile kiwi-ready up --detach "$@" || return 1
+                   in_turn profile_up kiwi-ready "$@" || return 1
                fi
                echo "started: $*"
                proxy_now ;;
@@ -203,7 +641,7 @@ lease() {     # VERB [CONTAINER...]: those of the leased ones, or all of them
     if [[ $verb == list ]]; then
         for s in "$@"; do
             if [[ $STACK_RUNTIME == podman ]]; then printf '%s %s\n' "$s" "$(systemctl is-active "$s.service" 2>/dev/null)"
-            else printf '%s %s\n' "$s" "$(docker inspect -f '{{.State.Status}}' "$s" 2>/dev/null || echo missing)"; fi
+            else printf '%s %s\n' "$s" "$(docker_state "$s")"; fi
         done
         return 0
     fi
@@ -212,7 +650,7 @@ lease() {     # VERB [CONTAINER...]: those of the leased ones, or all of them
         start) if [[ $STACK_RUNTIME == podman ]]; then
                    for s in "$@"; do systemctl start "$s.service" || return 1; done
                else
-                   compose --profile kiwi-leased up --detach "$@" || return 1
+                   in_turn profile_up kiwi-leased "$@" || return 1
                fi ;;
         stop)  if [[ $STACK_RUNTIME == podman ]]; then
                    for s in "$@"; do systemctl stop "$s.service" || true; done
@@ -229,8 +667,8 @@ fi
 # The network's names as this machine answers them (kiwi-server's docs/design/names.md): its view of the network's
 # zone, which kiwi-server's machine agent keeps, in a file of the names folder its Pi-hole reads, as its bundle says
 # (STACK_NAMES_VIEW). The library has it (ks_names_write): an apply writes the view too, before the files that leave
-# the network's records out (backlog 4, 18 Dec 2026). The agent runs this with every report: a gateway answers in the
-# range of a master that answers now.
+# the network's records out (backlog 4, 18 Dec 2026). The agent runs this with every report: a new zone is answered
+# within a minute. Every name has one address (kiwi-server's docs/design/one-address.md).
 if [[ ${1:-} == names ]]; then
     # (every machine's agent holds the zone since backlog 4's PR 6: one that answers no names has nothing to write)
     if [[ -z ${STACK_NAMES_VIEW:-} && ! -e ${STACK_DIR:-}/${STACK_PREFIX:-}-pihole/names/zone.hosts ]]; then exit 0; fi
@@ -260,7 +698,9 @@ leave_first() {   # before an update (remember_images first): when the VPN serve
     [[ ${STACK_NAMES_VIEW:-} == master\ * ]] || return 0
     if [[ $STACK_RUNTIME == podman ]]; then
         while read -r unit state; do
-            if [[ $state == pending ]] && leans "${unit%.service}"; then "$0" leave || true; return 0; fi
+            # (one whose unit names its image otherwise than its container, RENAMED: podman asks by the container's name. It is
+            # said when it restarts: update_one_by_one)
+            if [[ $state == pending && -z ${RENAMED[${unit%.service}]:-} ]] && leans "${unit%.service}"; then "$0" leave || true; return 0; fi
         done < <(podman auto-update --dry-run --format '{{.Unit}} {{.Updated}}' 2>/dev/null || true)
     else
         for s in "${!WAS_REF[@]}"; do
@@ -275,14 +715,43 @@ leave_first() {   # before an update (remember_images first): when the VPN serve
 # and `start` is kiwi-stack.service's own ExecStart: a blocking restart from
 # here would wait for itself. --no-block queues the restart; systemd runs it
 # once this service is up.
+# A stop of the stack stops its parts' timers. A calendar timer started again counts from its last run, or its start before:
+# one whose time passed meanwhile starts at once (the VPN client restarted a moment after the stack had started). One that
+# asks for that (Persistent=true, the backup) keeps it. Any other counts from now: systemd forgets a unit that is stopped
+# and disabled when it reads its units again (lib.sh, ks_timer), and it is enabled anew
+timers_from_now() {
+    local u f past=()
+    for u in $STACK_UNITS; do
+        f=${KS_SYSTEMD_DIR:-/etc/systemd/system}/$u
+        [[ $u == *.timer ]] && grep -qi '^OnCalendar=' "$f" 2>/dev/null || continue
+        if grep -qix 'Persistent=\(true\|yes\|1\|on\)' "$f" || systemctl is-active -q "$u" 2>/dev/null; then continue; fi
+        # (0: it did not run since the machine started, there is nothing to forget)
+        [[ $(systemctl show -p InactiveExitTimestampMonotonic --value "$u" 2>/dev/null) == [1-9]* ]] || continue
+        past+=("$u")
+    done
+    (( ${#past[@]} )) || return 0
+    systemctl disable -q "${past[@]}" 2>/dev/null || true
+    systemctl daemon-reload || true
+    systemctl enable -q "${past[@]}" 2>/dev/null || true
+}
 host_units() { local verb=$1 u; shift; for u in $STACK_UNITS; do systemctl "$verb" "$@" "$u" 2>/dev/null || true; done; }
+before_stack() { [[ " $(systemctl show -p Before --value "$1" 2>/dev/null) " == *" kiwi-stack.service "* ]]; }      # UNIT
+# The ones that start before the stack (Before=kiwi-stack.service) run before any container does, also when a person starts a
+# stopped stack: the machine starts them in that order by itself, `kiwi-stack start` started the containers first
+units_before() {
+    local u
+    for u in $STACK_UNITS; do
+        before_stack "$u" || continue
+        systemctl start "$u" || echo "kiwi-stack: $u did not start: journalctl -u $u" >&2
+    done
+}
 # All of them stopped. One that starts before the stack (the machine's WireGuard, kn-mesh) is stopped by systemd after it:
 # waited for in kiwi-stack.service's own stop, each waits for the other until systemd gives up, and every restart of the
 # machine took 90 seconds longer (kiwi2, 20 Dec 2026). So that one is asked for, and not waited for
 host_units_stop() {
     local u
     for u in $STACK_UNITS; do
-        if [[ " $(systemctl show -p Before --value "$u" 2>/dev/null) " == *" kiwi-stack.service "* ]]; then
+        if before_stack "$u"; then
             systemctl stop --no-block "$u" 2>/dev/null || true
         else
             systemctl stop "$u" 2>/dev/null || true
@@ -376,14 +845,20 @@ own_dns() { # on|off
 # each container that got a new image. Going back to the image it had is the container's own choice (the label
 # kiwi.update.go-back=true): a part with data never moves by itself. Both runtimes answer the same templates.
 ctr() { if [[ $STACK_RUNTIME == podman ]]; then podman "$@"; else docker "$@"; fi; }
+docker_state() { docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null | grep . || echo missing; }     # (it prints an empty line for one that is not there)
 # STATE|HEALTH|START INTERVAL RETRIES (ns)|ID|STARTED|NETWORK|ERROR: HEALTH is healthy, unhealthy or starting, empty
 # without a check; STARTED in seconds (podman) or as docker writes it; NETWORK is container:ID for one in another's
 # network; ERROR what the runtime said when it could not start it
-LOOK='{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{with .Config.Healthcheck}}{{printf "%d %d %d" .StartPeriod .Interval .Retries}}{{end}}|{{.Id}}|'
+# (.ID, not .Id: docker does not know that one, takes its raw JSON instead, and no number in there is one for printf: every
+# container had KS_HEALTH_DEFAULT then, whatever its start period)
+LOOK='{{.State.Status}}|HEALTH|{{with .Config.Healthcheck}}{{printf "%d %d %d" .StartPeriod .Interval .Retries}}{{end}}|{{.ID}}|'
+# docker says unhealthy of one that was paused (a backup's freeze) until its next check, with no check failed: that is starting
+HEALTH='{{.State.Health.Status}}'
+HEALTH_DOCKER='{{if and (eq .State.Health.Status "unhealthy") (eq .State.Health.FailingStreak 0)}}starting{{else}}'$HEALTH'{{end}}'
 look() {
-    local started='{{.State.StartedAt}}'
-    if [[ $STACK_RUNTIME == podman ]]; then started='{{.State.StartedAt.Unix}}'; fi
-    ctr container inspect -f "$LOOK$started|{{.HostConfig.NetworkMode}}|{{.State.Error}}" "$1" 2>/dev/null
+    local started='{{.State.StartedAt}}' health=$HEALTH_DOCKER
+    if [[ $STACK_RUNTIME == podman ]]; then started='{{.State.StartedAt.Unix}}' health=$HEALTH; fi
+    ctr container inspect -f "${LOOK/HEALTH/"{{if .State.Health}}$health{{end}}"}$started|{{.HostConfig.NetworkMode}}|{{.State.Error}}" "$1" 2>/dev/null
 }
 epoch() { if [[ $1 =~ ^[0-9]+$ ]]; then echo "$1"; elif [[ -n $1 ]]; then date -d "$1" +%s 2>/dev/null || true; fi; }
 image_id() { local id; id=$(ctr image inspect -f '{{.Id}}' "$1" 2>/dev/null) || return 1; [[ -n $id ]] || return 1; echo "${id#sha256:}"; }
@@ -497,8 +972,20 @@ wait_well() {   # MODE NAME...
 WENT_BACK=${KS_WENT_BACK:-/var/lib/kiwi-server/update-went-back}
 KEEP_TAG=localhost/kiwi-stack-before
 GOBACK_LABEL='{{index .Config.Labels "kiwi.update.go-back"}}'
-declare -A WAS_IMAGE=() WAS_REF=() WAS_GOOD=() WAS_GOBACK=() WAS_HEALTH=()
+declare -A WAS_IMAGE=() WAS_REF=() WAS_GOOD=() WAS_GOBACK=() WAS_HEALTH=() RENAMED=()
+declare -A JUDGED=()      # the containers check_updated looked at since: the image one ran before may go again
 UPDATE_RC=0      # the update's exit: not 0 when it failed, or left a container that is not well
+# The image name NAME starts with next: the one its unit names (podman), else REF, the one its container was made with.
+# They differ after an apply that changed nothing of a unit but that name, to another name of the image its container runs:
+# nothing restarted then (lib.sh, ks_stack_images_now), and the container carries the name it was made with until it does.
+# The stack goes by the unit's name: an update asks the registry for it, and a go-back points it at the earlier image.
+starts_as() {   # NAME REF
+    local q=''
+    if [[ $STACK_RUNTIME == podman ]]; then
+        q=$(sed -n 's/^Image=//p' "${KS_QUADLET_DIR:-/etc/containers/systemd}/$1.container" 2>/dev/null | head -n 1) || true
+    fi
+    echo "${q:-$2}"
+}
 note_of() { awk -v n="$1" '$1 == n' "$WENT_BACK" 2>/dev/null | head -n 1; }
 note_write() {   # NAME REF NEW OLD KIND WHY...: in place of the note NAME had
     mkdir -p "${WENT_BACK%/*}"
@@ -515,19 +1002,22 @@ went_back_drop() {   # NAME: its note goes, and with a kept one the tag that kep
     return 0
 }
 remember_images() {   # [NAME...]: before an update, each running container's image, its image name, health and choice
-    local s id ref gb hs seen cid started n r old kind line lines=() field='{{.Config.Image}}'
+    local s id ref made gb hs seen cid started n r old kind line lines=() field='{{.Config.Image}}'
     [[ $STACK_RUNTIME == podman ]] && field='{{.ImageName}}'
-    if (( $# == 0 )); then WAS_IMAGE=() WAS_REF=() WAS_GOOD=() WAS_GOBACK=() WAS_HEALTH=() WAS_LIFE=() NEVER_RAN=(); set -- $STACK_SERVICES; fi
+    if (( $# == 0 )); then WAS_IMAGE=() WAS_REF=() WAS_GOOD=() WAS_GOBACK=() WAS_HEALTH=() WAS_LIFE=() NEVER_RAN=() RENAMED=() JUDGED=(); set -- $STACK_SERVICES; fi
     for s in "$@"; do
-        id='' ref='' gb='' hs=''
-        IFS='|' read -r id ref gb <<<"$(ctr container inspect -f "{{.Image}}|$field|$GOBACK_LABEL" "$s" 2>/dev/null || true)" || true
+        id='' made='' gb='' hs=''
+        IFS='|' read -r id made gb <<<"$(ctr container inspect -f "{{.Image}}|$field|$GOBACK_LABEL" "$s" 2>/dev/null || true)" || true
         id=${id#sha256:}
-        [[ -n $id && -n $ref ]] || continue
+        [[ -n $id && -n $made ]] || continue
         seen=$(look "$s") || continue      # (a runtime that cannot show its health: not judged, as before)
         IFS='|' read -r _ hs _ cid started _ <<<"$seen" || true
+        ref=$(starts_as "$s" "$made")
+        if [[ $ref != "$made" ]]; then RENAMED[$s]=$made; fi
         WAS_IMAGE[$s]=$id WAS_REF[$s]=$ref WAS_GOOD[$s]=$id WAS_GOBACK[$s]=$gb WAS_HEALTH[$s]=$hs
         WAS_LIFE[$s]="${cid:--} $(epoch "$started")"
     done
+    REMEMBERED=1
     # one an earlier update kept on its new image: to go back is to the image it had before that one
     [[ -s $WENT_BACK ]] || return 0
     mapfile -t lines < "$WENT_BACK"
@@ -536,6 +1026,27 @@ remember_images() {   # [NAME...]: before an update, each running container's im
         if [[ $kind == kept && ${WAS_REF[$n]:-} == "$r" ]]; then WAS_GOOD[$n]=$old; fi
     done
     return 0
+}
+# After an update the stack's own units (a part's script on the machine) start again: one may work inside a container that
+# is another one now. Only then: until 0.9.86 every update restarted every one of them, and every timer, also when no
+# image was newer (a master's blocklist and fail2ban timers, its conntrack and sshd-log services at every update of an
+# unchanged network, 22 Dec 2026; the sshd log fail2ban reads began empty each time). True when a container of the stack
+# is another one than when the update began, is gone, or is new; false for an update that did not look at the images at
+# all (auto_update off).
+REMEMBERED=0     # remember_images ran: the update looked at the containers before it changed anything
+any_restarted() {
+    local s seen cid started life
+    (( REMEMBERED )) || return 1
+    for s in $STACK_SERVICES; do
+        life=''
+        if seen=$(look "$s"); then
+            cid='' started=''
+            IFS='|' read -r _ _ _ cid started _ <<<"$seen" || true
+            life="${cid:--} $(epoch "$started")"
+        fi
+        [[ $life == "${WAS_LIFE[$s]:-}" ]] || return 0
+    done
+    return 1
 }
 moved() {   # the remembered containers that run another image now (or are gone, and their name points elsewhere)
     local s id
@@ -625,6 +1136,7 @@ may_go_back() {
         [[ -n $s ]] || continue
         ref='' gb=''
         IFS='|' read -r ref gb <<<"$(ctr container inspect -f "$field|$GOBACK_LABEL" "$s" 2>/dev/null || true)" || true
+        [[ -z $ref ]] || ref=$(starts_as "$s" "$ref")
         if [[ $ref == "${WAS_REF[$1]}" && $gb != true ]]; then return 1; fi
     done
     return 0
@@ -641,7 +1153,7 @@ name_held() {   # NAME
         [[ -n $s && $s != "$1" && -z ${NEVER_NOW[$s]:-} ]] || continue
         ref='' gb=''
         IFS='|' read -r ref gb <<<"$(ctr container inspect -f "$field|$GOBACK_LABEL" "$s" 2>/dev/null || true)" || true
-        if [[ -z $ref ]]; then ref=${WAS_REF[$s]:-} gb=${WAS_GOBACK[$s]:-}; fi
+        if [[ -z $ref ]]; then ref=${WAS_REF[$s]:-} gb=${WAS_GOBACK[$s]:-}; else ref=$(starts_as "$s" "$ref"); fi
         if [[ $ref == "${WAS_REF[$1]:-}" && $gb != true ]]; then echo "$s"; return 0; fi
     done
     return 1
@@ -734,6 +1246,7 @@ check_updated() {   # NAME...: the containers an update moved to a new image are
     for name in "${new[@]}"; do      # well on its new image: a note that kept it there goes
         if [[ -z ${sick[$name]:-} && $(note_of "$name" | awk '{print $6}') == kept ]]; then went_back_drop "$name"; fi
     done
+    for name in "${new[@]}"; do JUDGED[$name]=1; done
     (( ${#back[@]} )) || return 0
     if [[ $STACK_RUNTIME == docker ]]; then up_all </dev/null || UPDATE_RC=1; fi
     mapfile -t lines < <(wait_well verify "${back[@]}")
@@ -758,6 +1271,11 @@ from_before() {   # NAME ID
     if [[ $st != running || $hs == unhealthy || $hs == starting ]]; then return 0; fi    # not well at its start
     if [[ $id != "$2" || " ${KS_VERIFY_RESTARTED:-} " == *" $1 "* ]]; then return 1; fi   # it restarted it, or what it follows
     return 0
+}
+backup_waits_said() {     # status: the apps an apply left on their version, until a backup of them works (lib.sh, ks_stack_backup_first)
+    local app since why
+    [[ -s ${KS_WAITING:-/etc/kiwi-server/backup-waits} ]] || return 0
+    while read -r app since why; do echo "$app waits for its backup since $since and stays on the version it runs: $why"; done < "${KS_WAITING:-/etc/kiwi-server/backup-waits}"
 }
 went_back_said() {   # status: what updates found, while it stays so; first a container down on an image that never ran
     [[ -s $WENT_BACK ]] || return 0
@@ -796,6 +1314,253 @@ forget_note() {   # NAME (kiwi-stack update --forget): the note goes; the next u
     echo "the note for $1 is gone: the next update takes the newest image for it"
 }
 # (the end of the health part)
+# Old images. An image stays on the machine under every name it was pulled by: a control node held 80 images of its control
+# service, one for each release, 6.5 of 7.0 GB unused on an 18 GB disk (22 Dec 2026), and a master in RAM keeps its images
+# in its memory. After an update or an apply that ended well (every container running and healthy), the images of the
+# stack's own repositories go, but not one that
+#   - a container on the machine uses, running or not, the stack's or another,
+#   - an image name of the stack points at now (STACK_IMAGES: its containers' and its scripts'),
+#   - a container of the stack ran before the image it runs now (the one to put back by hand), or
+#   - a note of an update names (the image a container went back to; the one kept for update --go-back).
+# The stack's own repositories: those of the image names it has now, and those it had (IMAGES_STATE keeps one while an
+# image of it is here). An image with a name of another repository, or (podman) with a name by its digest only, is never
+# touched. One without a name is an old copy: its name points at a newer image now. It is the stack's own when everything
+# the runtime knows it by is: the names it had (podman keeps them), the digests it was pulled by (docker, which lists an
+# image pulled by its digest the same way). One that nothing is known of (made on the machine) is never touched.
+# Nothing is removed by force: name by name, one without a name by its ID, and the runtime refuses what something uses
+# after all.
+# Nothing else removes an image. Until 0.9.87 an update ran the runtime's own prune, and an apply removed every image
+# nothing used once the disk was 75 % full: both took images of any repository on the machine, which is more than a tool
+# may do on somebody's server. And the prune took the image before a release built anew under the same name, the one to
+# go back to.
+# On a disk that is nearly full more goes, and it says so. From 75 % on (tight): the old images also while a container is
+# not well. From 90 % on, when the other outcome is a full disk, and while all are well: the images the containers ran
+# before too, and the line names the containers. The one `update --go-back` uses is in a note, and stays at any level. Not
+# earlier: 75 % is normal for a machine with media; but when a pull finds no room (room), at any level, each container's
+# while that one is well.
+IMAGES_STATE=${KS_IMAGES_STATE:-/var/lib/kiwi-server/stack-images}     # "repository REPO" and "ran NAME NOW BEFORE" lines
+STILL_STARTING=0      # verify: a container's health check has not said healthy yet
+image_repo() {   # NAME: its repository, the same for both runtimes (docker lists docker.io's without that, and without library/)
+    local r=${1%%@*}
+    [[ ${r##*/} != *:* ]] || r=${r%:*}
+    r=${r#docker.io/}; echo "${r#library/}"
+}
+images_root() {   # the folder the runtime keeps its images in
+    if [[ $STACK_RUNTIME == podman ]]; then podman info --format '{{.Store.GraphRoot}}' 2>/dev/null
+    else docker info --format '{{.DockerRootDir}}' 2>/dev/null; fi
+}
+images_disk() {   # avail|pcent ROOT: the room on the disk under the images in bytes, or how full it is in percent; nothing when that cannot be told
+    [[ -n ${2:-} ]] || return 0
+    df --output="$1" -B1 "$2" 2>/dev/null | tail -n 1 | tr -dc 0-9 || true
+}
+# the images' disk, nearly full: a master in RAM keeps them in half its memory (crumble, 18 Nov 2026:
+# 95 %). podman auto-update pulls every new image before an old one goes; then there is no room.
+tight() { local use; use=$(images_disk pcent "$(images_root || true)"); (( ${use:-0} >= 75 )); }
+known_by() {   # ID...: "ID NAME..." for each, what the runtime knows an image without a name by
+    local f='{{.Id}}{{range .RepoDigests}} {{.}}{{end}}'
+    if [[ $STACK_RUNTIME == podman ]]; then f='{{.Id}}{{range .NamesHistory}} {{.}}{{end}}'; fi
+    ctr image inspect -f "$f" "$@" 2>/dev/null || true
+}
+old_images_go() {   # ID...: removed, name by name, one without a name by its ID (old_images' own lists: what went, and how many)
+    local id name plain a pairs=() lines=()
+    local -A of=()
+    for id in "$@"; do
+        if [[ -z ${names[$id]:-} ]]; then      # (shown by a name it had, or its digest's: not by the stack's mark for a go-back)
+            for name in ${known[$id]}; do [[ $(image_repo "$name") == "$KEEP_TAG" ]] || break; done
+            name=${name%%@*}; [[ ${name##*/} != *:* ]] || name=${name%:*}
+            of[$id]=$name; pairs+=("$(image_repo "$name"):$id - $id")
+            continue
+        fi
+        for name in ${names[$id]}; do pairs+=("$(image_repo "$name"):${name##*:} $name $id"); todo[$id]=$(( ${todo[$id]:-0} + 1 )); done
+    done
+    (( ${#pairs[@]} )) || return 0
+    mapfile -t lines < <(printf '%s\n' "${pairs[@]}" | LC_ALL=C sort -V)
+    for a in "${lines[@]}"; do
+        read -r _ name id <<<"$a" || continue
+        if [[ $name == - ]]; then
+            # (still without a name, and nothing uses it since: the runtime's own word)
+            [[ $(ctr image inspect -f '{{len .RepoTags}}' "$id" 2>/dev/null || true) == 0 ]] && ctr rmi "$id" >/dev/null 2>&1 </dev/null || continue
+            plain=$(image_repo "${of[$id]}"); byid[$plain]+=" ${id:0:12}"; shown[$plain]=${of[$id]}
+            gone[$id]=1; n=$(( n + 1 ))
+            continue
+        fi
+        # (still the name of that image, and nothing uses it since: the runtime's own word)
+        [[ $(image_id "$name" || true) == "$id" ]] && ctr rmi "$name" >/dev/null 2>&1 </dev/null || continue
+        plain=$(image_repo "$name"); tags[$plain]+=" ${name##*:}"; shown[$plain]=${name%:*}
+        todo[$id]=$(( todo[$id] - 1 ))
+        if (( ! todo[$id] )); then gone[$id]=1; n=$(( n + 1 )); fi
+    done
+}
+OLD_GONE=0       # how many images the last look removed
+is_well() {      # CONTAINER: it runs, and its health check, where it has one, says healthy
+    local st='' hs=''
+    IFS='|' read -r st hs _ <<<"$(look "$1" || true)" || true
+    [[ $st == running && ( -z $hs || $hs == healthy ) ]]
+}
+old_images() {   # [quiet|room]   quiet: nothing said when there is nothing to remove (an apply, an update); room: quiet, and
+    # a pull just found no room: the images the containers ran before go at any level, not only from 90 % full on
+    local quiet=${1:-} level=90 out kind a b c s id repo tag name plain prev now n=0 said root use='' well=0 told=0
+    local -A repos=() named=() keep=() before=() used=() runs=() ran_now=() ran_before=() names=() byname=() todo=() tags=() shown=() has=()
+    local -A nameless=() known=() byid=() gone=() cur=() pre=()
+    local ids=() order=() stale=() spare=() ids_ok=()
+    OLD_GONE=0
+    [[ $quiet != room ]] || { quiet=quiet; level=0; }
+    if [[ -z ${STACK_IMAGES:-} ]]; then      # (a stack.env no apply of this release wrote: what the stack names is not known)
+        [[ $quiet == quiet ]] || echo "kiwi-stack: the image names of this stack are not known here: an apply of this machine writes them" >&2
+        return 0
+    fi
+    # every container on the machine, and the image it was made from. No answer: nothing is judged
+    if ! out=$(ctr ps -aq 2>/dev/null); then echo "kiwi-stack: $STACK_RUNTIME does not answer: no image was looked at" >&2; return 1; fi
+    mapfile -t ids < <(grep . <<<"$out" || true)
+    if (( ${#ids[@]} )); then
+        while read -r name id; do
+            id=${id#sha256:}; [[ -n $id ]] || continue
+            used[$id]=1 runs[${name#/}]=$id
+        done < <(ctr container inspect -f '{{.Name}} {{.Image}}' "${ids[@]}" 2>/dev/null || true)
+        if (( ! ${#used[@]} )); then echo "kiwi-stack: $STACK_RUNTIME does not answer: no image was looked at" >&2; return 1; fi
+    fi
+    # the images here, each with its names
+    if ! out=$(ctr images --no-trunc --format '{{.ID}} {{.Repository}} {{.Tag}}' 2>/dev/null); then
+        echo "kiwi-stack: $STACK_RUNTIME does not answer: no image was looked at" >&2; return 1
+    fi
+    while read -r id repo tag; do
+        id=${id#sha256:}; [[ -n $id ]] || continue
+        if [[ $repo == "<none>" || $tag == "<none>" ]]; then
+            # without a name, or with one by its digest only (an image named NAME:TAG@sha256): judged by what it is known by
+            nameless[$id]=1
+            continue
+        fi
+        names[$id]+="$repo:$tag "; byname[$repo:$tag]=$id; has[$(image_repo "$repo:$tag")]=1
+    done <<<"$out"
+    ids=()
+    for id in "${!nameless[@]}"; do [[ -n ${names[$id]:-} ]] || ids+=("$id"); done
+    if (( ${#ids[@]} )); then
+        while read -r id out; do
+            id=${id#sha256:}; [[ -n $id && -n $out ]] || continue
+            known[$id]=$out
+            for name in $out; do has[$(image_repo "$name")]=1; done
+        done < <(known_by "${ids[@]}")
+    fi
+    while read -r kind a b c; do
+        case $kind in repository) repos[$a]=1 ;; ran) ran_now[$a]=$b ran_before[$a]=${c:-} ;; esac
+    done < <(cat "$IMAGES_STATE" 2>/dev/null || true)
+    # the image names the stack has now: their repositories are its own, and the images they point at stay
+    for name in $STACK_IMAGES; do
+        plain=$(image_repo "$name"); repos[$plain]=1 named[$plain]=1
+        id=${byname[$name]:-}; [[ -n $id ]] || id=$(image_id "$name" || true)
+        [[ -z $id ]] || keep[$id]=1
+    done
+    # each container of the stack: the image it runs, and the one it ran before that one (one without a container now, asleep
+    # or kept ready, keeps what was noted). In an update, the one it ran when the update began (remember_images)
+    for s in $STACK_SERVICES ${STACK_READY:-}; do
+        # (what it ran when this update began stays until the update has looked at it, whatever is noted: it may go back to that)
+        [[ -z ${WAS_IMAGE[$s]:-} || -n ${JUDGED[$s]:-} ]] || keep[${WAS_IMAGE[$s]}]=1
+        now=${runs[$s]:-} prev=''
+        if [[ -z $now ]]; then now=${ran_now[$s]:-} prev=${ran_before[$s]:-}
+        elif [[ -n ${WAS_IMAGE[$s]:-} && ${WAS_IMAGE[$s]} != "$now" ]]; then
+            prev=${WAS_IMAGE[$s]}
+        elif [[ $now == "${ran_now[$s]:-}" ]]; then prev=${ran_before[$s]:-}
+        else prev=${ran_now[$s]:-}; fi
+        [[ -n $now ]] || continue
+        order+=("$s"); cur[$s]=$now pre[$s]=$prev keep[$now]=1
+        [[ -z $prev ]] || before[$prev]=1
+    done
+    while read -r _ _ a b _; do
+        [[ -z ${a:-} ]] || keep[$a]=1
+        [[ -z ${b:-} ]] || keep[$b]=1
+    done < <(cat "$WENT_BACK" 2>/dev/null || true)
+    for id in "${!names[@]}" "${!known[@]}"; do
+        [[ -z ${used[$id]:-} && -z ${keep[$id]:-} ]] || continue
+        for name in ${names[$id]:-${known[$id]}}; do
+            plain=$(image_repo "$name")
+            # a name of another repository: not the stack's to remove (its own mark for a go-back is its own, where podman remembers it)
+            [[ -n ${repos[$plain]:-} ]] || [[ -z ${names[$id]:-} && $plain == "$KEEP_TAG" ]] || continue 2
+        done
+        if [[ -n ${before[$id]:-} ]]; then spare+=("$id"); else stale+=("$id"); fi
+    done
+    if (( ${#stale[@]} + ${#spare[@]} )); then
+        root=$(images_root || true); use=$(images_disk pcent "$root")
+        (( ${use:-0} >= level )) || spare=()      # (the ones they ran before stay until the disk is all but full)
+    fi
+    if (( ${#stale[@]} + ${#spare[@]} )); then
+        STILL_STARTING=0
+        if verify now >/dev/null 2>&1 && (( ! STILL_STARTING )); then well=1; fi
+        prev=$(images_disk avail "$root")
+        if (( ! well && ! level )); then
+            # room for a pull, and one container is not well: the update may be what repairs it. The earlier image of one
+            # that is well goes all the same; of one that is not, or of several of which one is not, it stays
+            old_images_go "${stale[@]}"
+            a=' '
+            for s in "${order[@]}"; do [[ -z ${pre[$s]} ]] || is_well "$s" || a+="${pre[$s]} "; done
+            for id in "${spare[@]}"; do [[ $a == *" $id "* ]] || ids_ok+=("$id"); done
+            spare=("${ids_ok[@]}")
+        elif (( well )); then
+            old_images_go "${stale[@]}"
+        fi
+        if (( well || ! level )); then
+            if (( n )); then use=$(images_disk pcent "$root"); fi      # (as full as it is now that those are gone)
+            if (( ${#spare[@]} )) && (( ${use:-0} >= level )); then
+                old_images_go "${spare[@]}"
+                said=''
+                for s in "${order[@]}"; do [[ -z ${pre[$s]} || -z ${gone[${pre[$s]}]:-} ]] || said+=" $s"; done
+                if [[ -n $said ]]; then
+                    said="earlier images of$said are removed; the one an update's Go back uses stays"
+                    if (( level )); then said="the disk under the images is ${use}% full: $said"; else said="a new image has no room on the disk: $said"; fi
+                    echo "$said"; told=1
+                    logger -t kiwi-stack "$said" 2>/dev/null || true
+                fi
+            fi
+        elif (( ! ${#stale[@]} )); then
+            :
+        elif (( ${use:-0} >= 75 )); then
+            echo "the disk under the images is ${use}% full: old images go although not every container is running and healthy"; told=1
+            old_images_go "${stale[@]}"
+        else
+            echo "old images stay for now: not every container is running and healthy"; told=1
+        fi
+        now=$(images_disk avail "$root"); OLD_GONE=$n
+        while read -r plain; do
+            [[ -n $plain ]] || continue
+            if [[ -n ${tags[$plain]:-} ]]; then echo "old images removed: ${shown[$plain]}${tags[$plain]}"; fi
+            if [[ -n ${byid[$plain]:-} ]]; then echo "old images without a name removed: ${shown[$plain]}${byid[$plain]}"; fi
+        done < <(printf '%s\n' "${!tags[@]}" "${!byid[@]}" | LC_ALL=C sort -u)
+        if (( n )); then
+            said="$n old image(s) removed"; told=1
+            if [[ -n $prev && -n $now ]] && (( now > prev )); then
+                a=$(( now - prev ))
+                if (( a >= 1000000000 )); then said+=": $(( a / 1000000000 )).$(( a % 1000000000 / 100000000 )) GB more room for images"
+                else said+=": $(( a / 1000000 )) MB more room for images"; fi
+            fi
+            echo "$said"
+            logger -t kiwi-stack "$said" 2>/dev/null || true
+        fi
+    fi
+    if (( ! told )) && [[ $quiet != quiet ]]; then echo "no old images of the stack here"; fi
+    # what is noted: a repository while the stack names it or an image of it is here, and what each container ran
+    if (( n )); then      # (which repositories still have an image)
+        has=()
+        while read -r _ repo tag; do
+            [[ $repo == "<none>" || $tag == "<none>" ]] || has[$(image_repo "$repo:$tag")]=1
+        done < <(ctr images --no-trunc --format '{{.ID}} {{.Repository}} {{.Tag}}' 2>/dev/null || true)
+        for id in "${!known[@]}"; do
+            [[ -z ${gone[$id]:-} ]] || continue
+            for name in ${known[$id]}; do has[$(image_repo "$name")]=1; done
+        done
+    fi
+    mkdir -p "${IMAGES_STATE%/*}"
+    {
+        for plain in "${!repos[@]}"; do
+            if [[ -n ${named[$plain]:-} || -n ${has[$plain]:-} ]]; then echo "repository $plain"; fi
+        done | LC_ALL=C sort
+        for s in "${order[@]}"; do      # (an image it ran before that went on a nearly full disk is not noted any more)
+            prev=${pre[$s]}; [[ -z $prev || -z ${gone[$prev]:-} ]] || prev=''
+            echo "ran $s ${cur[$s]}${prev:+ $prev}"
+        done
+    } > "$IMAGES_STATE.new"
+    if cmp -s "$IMAGES_STATE.new" "$IMAGES_STATE"; then rm -f "$IMAGES_STATE.new"; else mv -f "$IMAGES_STATE.new" "$IMAGES_STATE"; fi
+    return 0
+}
+# (the end of the old images)
 # A machine set up anew fetches its apps from the backup by itself (kn-backup), and that stops them: an apply that looked
 # in that moment failed although all went well (a machine without any of its data, 18 Dec 2026). The backup script writes
 # its PID into RESTORING while it stops and starts apps, and touches RESTORING.ended after it
@@ -832,12 +1597,12 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
     # Asked again for a minute: a restarted container's network is followed by the
     # containers sharing it a few seconds later (BindsTo), and the first look caught them
     # stopped (an apply that changed the WireGuard server failed, found with federation)
-    local s name down=() was=() asleep=() up=() off=() state tries=${KS_VERIFY_TRIES:-13}
+    local s name down=() was=() asleep=() up=() off=() nodisk=() gone state tries=${KS_VERIFY_TRIES:-13}
     # (status too looked for a minute when a service was stopped: kiwi-server gave up on the machine's answer before its end,
     # and its page said that no role had been applied there, 19 Dec 2026)
     if [[ ${1:-} == now ]]; then tries=1; fi
     while :; do
-        down=() was=() asleep=() up=() off=()
+        down=() was=() asleep=() up=() off=() nodisk=()
         for s in $STACK_SERVICES; do
             # stopped while nobody uses it, woken by the first who does (a game server): not down
             if [[ -e ${KS_SLEEPING:-/run/kiwi-stack/sleeping}/$s ]]; then
@@ -850,10 +1615,12 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
             if [[ $s == *-tang-* && -e ${KS_RINGS_STOPPED:-/etc/kiwi/rings-stopped}/${s#*-tang-} ]]; then off+=("$s"); continue; fi
             if [[ $STACK_RUNTIME == podman ]]; then
                 state=$(systemctl is-active "$s.service" 2>/dev/null || true)
-                if [[ $state == active ]]; then up+=("$s"); elif from_before "$s" -; then was+=("$s ($state)"); else down+=("$s ($state)"); fi
+                if [[ $state == active ]]; then up+=("$s"); elif gone=$(down_for_disk "$s"); then nodisk+=("$s ($state)|$gone")
+                elif from_before "$s" -; then was+=("$s ($state)"); else down+=("$s ($state)"); fi
             else
-                state=$(docker inspect -f '{{.State.Status}}' "$s" 2>/dev/null || echo missing)
-                if [[ $state == running ]]; then up+=("$s"); elif from_before "$s" -; then was+=("$s ($state)"); else down+=("$s ($state)"); fi
+                state=$(docker_state "$s")
+                if [[ $state == running ]]; then up+=("$s"); elif gone=$(down_for_disk "$s"); then nodisk+=("$s ($state)|$gone")
+                elif from_before "$s" -; then was+=("$s ($state)"); else down+=("$s ($state)"); fi
             fi
         done
         (( ${#down[@]} && --tries > 0 )) || break
@@ -863,6 +1630,12 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
     for state in "${STACK_DIR:-}"/kiwi/backup/not-back/*; do
         name=''; [[ ! -s $state ]] || read -r name < "$state"
         [[ " $STACK_SERVICES " != *" ${name:-/} "* ]] || echo "kept down: $(tr '\n' ' ' < "$state" | sed 's/ $//; s/ /, /g'): the restore of ${state##*/} broke off (kiwi-stack restore ${state##*/})" >&2
+    done
+    # one whose data's disk is not there. For an apply that is a report: failed, it was taken back with all it changed, for as
+    # long as the disk was missing (a review, 24 Dec 2026)
+    for state in "${nodisk[@]}"; do
+        echo "kept down: ${state%% *}: the disk of ${state#*|} is not mounted" >&2
+        [[ -n ${KS_VERIFY_SNAPSHOT:-} ]] || down+=("${state%%|*}")
     done
     # one that was between two of its restarts, or failed, when the apply began: named, and the apply goes on
     if (( ${#was[@]} )); then printf 'not running, from before this apply: %s\n' "${was[@]}" >&2; fi
@@ -879,9 +1652,10 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
     for line in "${lines[@]}"; do
         read -r name why id detail <<<"$line" || continue
         before=''
-        if from_before "$name" "$id"; then before=", from before this apply"; fi
+        if from_before "$name" "$id"; then before=", from before this apply"
+        elif [[ -n ${KS_VERIFY_SNAPSHOT:-} ]] && gone=$(down_for_disk "$name"); then before=" without the disk of $gone"; fi
         case $why in
-            starting)  echo "still starting: $name (its health check has not said healthy yet)" >&2; continue ;;
+            starting)  echo "still starting: $name (its health check has not said healthy yet)" >&2; STILL_STARTING=1; continue ;;
             unhealthy) said=$(health_said "$name")
                        echo "unhealthy$before: $name${said:+ (its check: $said)} — kiwi-stack logs $name" >&2 ;;
             slow)      echo "not healthy after ${detail}s$before: $name (its check never said healthy) — kiwi-stack logs $name" >&2 ;;
@@ -890,7 +1664,7 @@ verify() {   # [now]: the health checks looked at once and not waited for (statu
         [[ -n $before ]] || sick=1
     done
     (( sick == 0 )) || return 1
-    if (( ${#was[@]} )); then
+    if (( ${#was[@]} + ${#nodisk[@]} )); then
         echo "the others are running"
     else
         # what does not run on purpose is named for what it is, not among the running ones
@@ -943,18 +1717,37 @@ vpn_endpoint_watch() {      # the timer's: another address than before, and the 
     systemctl -q is-active kiwi-stack.service 2>/dev/null || return 0
     vpn_restart
 }
+# Apps that get a new version with the held restarts (lib.sh, ks_stack_backup_first; a line each: "APP CONTAINER..."): their
+# data as it is right before, each for itself. The containers of an app whose backup fails wait on (NOT_NOW), with their app;
+# KIWI_NO_BACKUP_FOR="APP..." leaves one's backup out, as with an apply.
+backup_held() {
+    local f=${KS_BACKUP_HELD:-/etc/kiwi-server/backup-pending} app list wait=()
+    NOT_NOW='' NOT_BACKED=''
+    [[ -s $f && -x $STACK_DIR/kiwi/backup.sh && -f $STACK_DIR/kiwi/backup/last-success && ${KIWI_UPDATE_NO_BACKUP:-} != 1 ]] || { rm -f "$f"; return 0; }
+    while read -r app list <&3; do
+        [[ " ${KIWI_NO_BACKUP_FOR:-} " != *" $app "* ]] || { echo "$app: without a backup, as asked"; continue; }
+        echo "a backup of $app first"
+        "$STACK_DIR/kiwi/backup.sh" backup "$app" </dev/null && continue
+        echo "the backup before the new version of $app failed: it is not restarted, and waits for a backup of it that works" >&2
+        wait+=("$app $list"); NOT_NOW+=" $list" NOT_BACKED+=" $app"
+    done 3< "$f"
+    if (( ${#wait[@]} )); then printf '%s\n' "${wait[@]}" > "$f"; else rm -f "$f"; fi
+}
 # What a change left for the update window (lib.sh, ks_stack_hold): restarted now. The agent runs this in the
 # machine's update window, and when a person says so on the control page.
 held() {
-    local f=/etc/kiwi-server/restart-pending svc failed=0 n=0
+    local f=/etc/kiwi-server/restart-pending svc failed=0 n=0 left=()
     [[ -s $f ]] || { echo "nothing is held"; return 0; }
-    [[ $STACK_RUNTIME == podman ]] || { systemctl restart kiwi-stack.service && rm -f "$f"; return; }
+    backup_held
+    # (docker starts the whole stack anew: not without that app)
+    [[ $STACK_RUNTIME == podman ]] || { [[ -z $NOT_NOW ]] && systemctl restart kiwi-stack.service && rm -f "$f"; return; }
     while read -r svc; do
         if leans "$svc"; then "$0" leave </dev/null || true; break; fi
     done < "$f"
     while read -r svc; do
         [[ -n $svc ]] || continue
         [[ " $STACK_SERVICES " == *" $svc "* ]] || continue     # taken off the machine since: nothing to restart
+        if [[ " $NOT_NOW " == *" $svc "* ]]; then left+=("$svc"); continue; fi
         if [[ " ${STACK_LEASED:-} " == *" $svc "* ]]; then systemctl try-restart "$svc.service" || failed=1
         else systemctl restart "$svc.service" || failed=1; fi
         n=$((n + 1))
@@ -962,6 +1755,11 @@ held() {
     if (( n )); then mesh_route; fi      # a VPN server restarted alone takes the host's route of the mesh with it
     "$0" stay || true
     if (( failed )); then echo "not all of them restarted: kiwi-stack status"; return 1; fi
+    if (( ${#left[@]} )); then
+        printf '%s\n' "${left[@]}" > "$f"
+        echo "restarted what was held: $n service(s). Still held:$NOT_BACKED, until a backup of it works (KIWI_NO_BACKUP_FOR=APP kiwi-stack held: without one)" >&2
+        return 1
+    fi
     rm -f "$f"
     host_units restart --no-block      # a part's own script on the machine, which waited with its container
     rm -f /etc/kiwi-server/units-pending
@@ -974,18 +1772,27 @@ vpn_restart() {
     # shellcheck disable=SC2086
     # One of a part with a standby is restarted only when it runs: a restart would start one that has
     # no permission (kiwi-lease).
-    local s running=()
+    local s
     if [[ $STACK_RUNTIME == podman ]]; then
         for s in $STACK_VPN_CONTAINER ${STACK_VPN_DEPENDENTS:-}; do
             if [[ " ${STACK_LEASED:-} " == *" $s "* ]]; then systemctl try-restart "$s.service"
             else systemctl restart "$s.service"; fi
         done
     else
-        for s in ${STACK_VPN_DEPENDENTS:-}; do
-            [[ " ${STACK_LEASED:-} " == *" $s "* && $(docker inspect -f '{{.State.Running}}' "$s" 2>/dev/null) != true ]] || running+=("$s")
-        done
-        docker restart "$STACK_VPN_CONTAINER" "${running[@]}"
+        in_turn vpn_restart_docker
     fi
+}
+vpn_restart_docker() {
+    local s running=() no=" "
+    # shellcheck disable=SC2086
+    [[ -z ${STACK_VPN_DEPENDENTS:-} ]] || no=" $(checked_no $STACK_VPN_DEPENDENTS | tr '\n' ' ') "
+    for s in ${STACK_VPN_DEPENDENTS:-}; do
+        # (docker restart starts one that is stopped; one that is held back has no container)
+        docker inspect -f '{{.Id}}' "$s" >/dev/null 2>&1 || continue
+        [[ $no != *" $s "* ]] && ! kept_down "$s" 2>/dev/null || continue
+        [[ " ${STACK_LEASED:-} " == *" $s "* && $(docker inspect -f '{{.State.Running}}' "$s" 2>/dev/null) != true ]] || running+=("$s")
+    done
+    docker restart "$STACK_VPN_CONTAINER" "${running[@]}"
 }
 # a backup before an update (the owner, 22 Nov 2026: "we backup before updates"): an update that
 # breaks a part leaves data as it was a moment before. A failed backup: nothing is updated
@@ -1001,14 +1808,6 @@ backup_first() {
     echo "a backup first"
     "$STACK_DIR/kiwi/backup.sh" backup || { echo "the backup before the update failed: nothing was updated (kiwi-stack backup says why)" >&2; return 1; }
 }
-# the images' disk, nearly full: a master in RAM keeps them in half its memory (crumble, 18 Nov 2026:
-# 95 %). podman auto-update pulls every new image before an old one goes; then there is no room.
-tight() {
-    local root use
-    root=$(podman info --format '{{.Store.GraphRoot}}' 2>/dev/null) || return 1
-    use=$(df --output=pcent "$root" 2>/dev/null | tail -1 | tr -dc 0-9)
-    (( ${use:-0} >= 75 ))
-}
 # a registry that does not answer (Docker Hub away for a minute, kiwi2 13 Dec 2026: the update failed and the machine
 # showed a warning): asked again twice; still away, the update waits for the next window and nothing fails. The
 # running containers stay as they are. Anything but a registry that cannot be reached is a failure, as before.
@@ -1022,21 +1821,31 @@ again_later() {
     command -v systemd-run >/dev/null 2>&1 || return 0
     # one retry waits at a time: a pending one gives way to this one. A name of its own each time: the retry that runs
     # now holds the name it came with, and a second retry under that name failed without a word (the review of 13 Dec)
-    local t
+    local t run=(/usr/local/bin/kiwi-stack update)
     for t in $(systemctl list-units --all --plain --no-legend 'kiwi-stack-update-again*.timer' 2>/dev/null | awk '{print $1}'); do
         systemctl stop "$t" >/dev/null 2>&1 || true
     done
-    systemd-run --quiet --collect --on-active="$AGAIN_IN" --unit="kiwi-stack-update-again-$(date +%s)" \
-        /usr/local/bin/kiwi-stack update >/dev/null 2>&1 || true
+    # through the weekly update's own service where there is one: what that one waits for holds for its retry too (of two
+    # masters in use, kiwi-server lets one update while the other one is up: a condition in a drop-in of that service)
+    ! systemctl cat kiwi-stack-update.service >/dev/null 2>&1 || run=(systemctl start --no-block kiwi-stack-update.service)
+    systemd-run --quiet --collect --on-active="$AGAIN_IN" --unit="kiwi-stack-update-again-$(date +%s)" "${run[@]}" >/dev/null 2>&1 || true
 }
 # an update that went through: neither mark stays (each path cleared only its own: the review of 13 Dec 2026)
 update_done() { [[ -e $POSTPONED ]] || rm -f "$NOT_UPDATED"; }
 REGISTRY_AWAY='pinging container registry|dial tcp|i/o timeout|connection refused|no such host|TLS handshake timeout|503 Service|502 Bad Gateway|429 Too Many|connection reset'
+no_room() { grep -qiE 'no space left on device|disk quota exceeded' <<<"$1"; }       # WHAT-A-PULL-SAID
 tries() {
-    local out rc wait
+    local out rc wait made=0
     for wait in $KS_UPDATE_WAITS last; do
         out=$("$@" 2>&1) && rc=0 || rc=$?
         [[ -z $out ]] || printf '%s\n' "$out"
+        if (( rc && ! made )) && no_room "$out"; then      # (its own words on stderr: the output is the command's)
+            made=1; old_images room >&2 || true
+            if (( OLD_GONE )); then
+                out=$("$@" 2>&1) && rc=0 || rc=$?
+                [[ -z $out ]] || printf '%s\n' "$out"
+            fi
+        fi
         if (( rc == 0 )); then rm -f "$POSTPONED"; return 0; fi
         grep -qiE "$REGISTRY_AWAY" <<<"$out" || return "$rc"
         [[ $wait == last ]] && break
@@ -1048,23 +1857,49 @@ tries() {
     echo "update postponed: a registry did not answer three times; the running containers stay; tried again in $AGAIN_IN"
     return 0
 }
-# one image at a time: pull it, restart what runs it, drop the old copy; room for one new image is enough.
+# one image at a time, on a nearly full disk (tight, with the old images): pull it, restart what runs it, drop the old
+# copies (old_images: from 90 % on the image a container ran before goes too).
 # `went-back`: the disk has room, but a container went back from an image, and podman auto-update would bring that one
 # again (it asks the registry for every container that runs, with no way to leave one out): each image is pulled here
-# and compared, and the old copies are dropped at the end. A restarted container is checked before its old copy goes.
+# and compared, and the old copies go at the update's end. A restarted container is checked before its old copy goes.
+# `renamed`: a unit names its image otherwise than its container (RENAMED). podman auto-update asks by the container's
+# name: it would miss a newer image of the unit's name, and restart the container for a newer one of the name it no longer
+# has. Such a one is asked for by its unit's name here, whatever podman's plan says of it.
 # podman's plan (it asks the registry and pulls nothing): "UNIT IMAGE pending|false" lines into FILE
 update_plan() { podman auto-update --dry-run --format '{{.Unit}} {{.Image}} {{.Updated}}' > "$1"; }
+pull_new() {   # IMAGE   (podman) one that finds no room is pulled once more, when earlier images could make some
+    local said
+    said=$(podman pull -q "$1" 2>&1 </dev/null >/dev/null) && return 0
+    printf '%s\n' "$said" >&2
+    no_room "$said" || return 1
+    old_images room </dev/null || true
+    (( OLD_GONE )) && podman pull -q "$1" </dev/null >/dev/null
+}
 update_one_by_one() {   # [went-back]   (remember_images first)
-    local why=${1:-tight} unit image state name plan now kind r rc=0 failed=() moved=() lines=() line
+    local why=${1:-tight} unit image state name plan now kind r rc=0 failed=() moved=() lines=() line forgiven=()
     local -A pulled=()
     plan=$(mktemp)
     tries update_plan "$plan" || rc=$?          # (a registry away: asked again, then postponed, as the whole update is)
     mapfile -t lines < "$plan"
     rm -f "$plan"
-    if (( rc )); then UPDATE_RC=$rc; return 0; fi
+    # podman's plan asks the registry by the name each container was made with. For one whose unit names its image
+    # otherwise (RENAMED) the registry may no longer have that name: "failed" for that one, and podman ends with an
+    # error. That is this one's alone, and nothing is lost: it is asked for by its unit's name below. Any other failure
+    # ends the update here, as before
+    if (( rc )); then
+        for line in "${lines[@]}"; do
+            read -r unit image state <<<"$line" || continue
+            [[ $state == failed ]] || continue
+            if [[ -n ${RENAMED[${unit%.service}]:-} ]]; then forgiven+=("${unit%.service}"); else forgiven=(); break; fi
+        done
+        if (( ! ${#forgiven[@]} )); then UPDATE_RC=$rc; return 0; fi
+        for name in "${forgiven[@]}"; do
+            echo "update: $name: the registry no longer has ${RENAMED[$name]}, the name its container was made with: asked by its unit's name"
+        done
+    fi
     for line in "${lines[@]}"; do               # the registry has the image it went back to: the other one is gone
         read -r unit image state <<<"$line" || continue
-        [[ $state == false ]] || continue
+        [[ $state == false && -z ${RENAMED[${unit%.service}]:-} ]] || continue
         read -r _ r _ _ _ kind _ <<<"$(note_of "${unit%.service}")" || true
         if [[ ${kind:-} == back && $r == "$image" ]]; then
             echo "update: ${unit%.service}: the registry has the image it went back to again: its note goes"
@@ -1073,11 +1908,12 @@ update_one_by_one() {   # [went-back]   (remember_images first)
     done
     for line in "${lines[@]}"; do
         read -r unit image state <<<"$line" || continue
-        [[ $state == pending ]] || continue
         name=${unit%.service}
+        if [[ -n ${RENAMED[$name]:-} ]]; then image=${WAS_REF[$name]} state=pending; fi
+        [[ $state == pending ]] || continue
         if [[ $why == tight ]]; then echo "update: $image (for $unit), one at a time: the disk is nearly full"; fi
         if [[ -z ${pulled[$image]:-} ]]; then
-            if podman pull -q "$image" </dev/null >/dev/null; then
+            if pull_new "$image"; then
                 if held_back "$image" complete </dev/null; then pulled[$image]=held; else pulled[$image]=new; fi
             else
                 echo "update: $image not updated: its pull failed ($unit keeps the image it has)"
@@ -1086,13 +1922,13 @@ update_one_by_one() {   # [went-back]   (remember_images first)
         fi
         now=$(image_id "$image" || true)
         if [[ ${pulled[$image]} == new && ( -z $now || $(runs_image "$name") != "$now" ) ]]; then
+            if [[ -n ${RENAMED[$name]:-} ]] && leans "$name"; then "$0" leave </dev/null || true; fi      # (leave_first left it out)
             if ! systemctl restart "$unit" </dev/null; then UPDATE_RC=1; NEVER_RAN[$name]=1; fi   # (judged below: it never ran)
             if [[ $why == tight ]]; then check_updated "$name" </dev/null; else moved+=("$name"); fi
         fi
-        if [[ $why == tight ]]; then podman image prune -f </dev/null >/dev/null 2>&1 || true; fi
+        if [[ $why == tight ]]; then old_images quiet </dev/null || true; fi      # (room for the next one)
     done
     if (( ${#moved[@]} )); then check_updated "${moved[@]}"; fi
-    if [[ $why != tight ]]; then podman image prune -f >/dev/null 2>&1 || true; fi
     mkdir -p "${NOT_UPDATED%/*}"
     if (( ${#failed[@]} )); then
         printf '%s\n' "${failed[@]}" > "$NOT_UPDATED"
@@ -1110,11 +1946,15 @@ update_podman() {
         echo "auto_update is off: images change with an apply"; rm -f "$POSTPONED" "$NOT_UPDATED"
         return 0
     fi
+    # (no child of this shell and none of its files: it must hold neither a `wait`, a lock nor an SSH session)
+    [[ ! -x /usr/local/bin/kiwi-stack ]] || /usr/local/bin/kiwi-stack cache-near || true
+    [[ ! -x /usr/local/bin/kiwi-stack ]] || ( /usr/local/bin/kiwi-stack cache-watch $$ </dev/null >/dev/null 2>&1 7>&- 8>&- & )
     remember_images
     went_back_tidy
     leave_first
-    if tight; then podman image prune -f >/dev/null 2>&1 || true; update_one_by_one; return 0; fi
+    if tight; then old_images quiet || true; update_one_by_one; return 0; fi
     if awk '$6 == "back" {f = 1} END {exit !f}' "$WENT_BACK" 2>/dev/null; then update_one_by_one went-back; return 0; fi
+    if (( ${#RENAMED[@]} )); then update_one_by_one renamed; return 0; fi
     # podman puts the old image back by itself when a unit does not start on the new one (it never ran on it: nothing
     # can have changed data): "rolled back" in its report (a word podman writes with a space)
     out=$(mktemp)
@@ -1126,7 +1966,6 @@ update_podman() {
     if (( rc )); then UPDATE_RC=$rc; else update_done; fi
     mapfile -t m < <(moved)
     check_updated "${m[@]}"
-    podman image prune -f >/dev/null 2>&1 || true
 }
 # podman put the old image back for NAME by itself. The new one is noted as one NAME went back from (not taken again while
 # the registry has it, as after a go-back): its ID is learnt by pointing the name at it a moment (its layers are here).
@@ -1185,6 +2024,26 @@ apply_lock() {   # again|once: again, the update is tried again later (6 h) when
     return 1
 }
 UPDATE_USAGE="usage: kiwi-stack update [--go-back NAME | --forget NAME]"
+# Has this update anything to take? A backup comes before every update ("we backup before updates"), and the backup
+# stops the apps that must stand still for it: a weekly update with nothing newer did that every week for nothing.
+# podman's plan says it: it asks the registry and pulls nothing. Whatever the plan cannot say counts as newer: no answer,
+# a line that is neither `false` nor `pending` (one it could not ask for), a container whose unit names its image
+# otherwise (podman asked by the name it was made with), a note of an earlier update. docker has no plan: its pull is
+# the question, so as before.
+# With auto_update off this update takes no image at all.
+update_due() {
+    local plan unit image state
+    [[ $STACK_RUNTIME == podman ]] || return 0
+    [[ ${STACK_AUTO_UPDATE:-registry} == registry ]] || return 1
+    [[ ! -s $WENT_BACK ]] || return 0      # (a note of an earlier update: the update looks at it, and may take it away)
+    plan=$(podman auto-update --dry-run --format '{{.Unit}} {{.Image}} {{.Updated}}' 2>/dev/null) || return 0
+    while read -r unit image state; do
+        [[ -n $unit ]] || continue
+        [[ $state == false ]] || return 0
+        [[ $(starts_as "${unit%.service}" "$image") == "$image" ]] || return 0
+    done <<<"$plan"
+    return 1
+}
 update_verb() {   # [--go-back NAME | --forget NAME]
     case ${1:-} in
         '') ;;
@@ -1195,6 +2054,14 @@ update_verb() {   # [--go-back NAME | --forget NAME]
         --go-back) apply_lock once || exit 75; go_back_by_hand "$2" || UPDATE_RC=1; return 0 ;;
         --forget) apply_lock once || exit 75; forget_note "$2" || exit 1; exit 0 ;;
     esac
+    # nothing newer: no backup, and no update either (what came meanwhile is the next update's, with its backup)
+    if ! update_due; then
+        echo "no newer image: nothing to update, and no backup made for it"
+        rm -f "$POSTPONED" "$NOT_UPDATED"       # (the registry answered: an update that was put off has nothing left to do)
+        # (while no apply runs: one may have pulled an image whose container is not made yet, and that image looks old)
+        if ! command -v flock >/dev/null 2>&1 || { { exec 8>"$APPLY_LOCK"; } 2>/dev/null && flock -n 8; }; then old_images quiet || true; fi
+        return 0
+    fi
     local began; began=$(mktemp)
     backup_first || { rm -f "$began"; exit 1; }     # (before the lock: a long backup does not hold an apply back)
     apply_lock again || { rm -f "$began"; exit 75; }     # (75: kiwi-stack-update.service counts it as done; it runs again in 6 h)
@@ -1206,39 +2073,46 @@ update_verb() {   # [--go-back NAME | --forget NAME]
     fi
     rm -f "$began"
     if [[ $STACK_RUNTIME == podman ]]; then update_podman; else update_docker; fi
+    # it ended well: the images nothing needs any more go
+    (( UPDATE_RC )) || old_images quiet || true
 }
 if [[ $STACK_RUNTIME == podman ]]; then
     case "${1:-}" in
-        start)   "$0" stay || true; vpn_endpoint || true; systemctl daemon-reload; systemctl start kiwi-stack.target; mesh_route; own_dns on; host_units restart --no-block ;;
-        up)      "$0" stay || true; vpn_endpoint || true
+        start)   proxy_start; "$0" stay || true; vpn_endpoint || true; systemctl daemon-reload; wait_for_stack_disks; units_before; systemctl start kiwi-stack.target; mesh_route; own_dns on; timers_from_now; host_units restart --no-block ;;
+        up)      proxy_whole || true; "$0" stay || true; vpn_endpoint || true
                  [[ -n ${KS_RELOADED:-} ]] || systemctl daemon-reload      # (an apply has done that itself, when it was due)
-                 systemctl start kiwi-stack.target; mesh_route; own_dns on ;;
-        stop)    "$0" leave || true; own_dns off; host_units_stop; systemctl stop kiwi-stack.target; mapfile -t u < <(units); systemctl stop "${u[@]}" ;;
+                 wait_for_stack_disks; units_before; systemctl start kiwi-stack.target; mesh_route; own_dns on ;;
+        stop)    "$0" leave || true; wait_for_disks; own_dns off; host_units_stop; systemctl stop kiwi-stack.target; mapfile -t u < <(units_down); systemctl stop "${u[@]}" ;;
         restart) "$0" stop; "$0" start ;;
-        update)  update_verb "${@:2}"; mesh_route; "$0" stay || true; host_units restart --no-block; exit "$UPDATE_RC" ;;
-        status)  went_back_tidy; went_back_said; podman ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'; unit_status | quiet_conmon; verify now || true ;;
+        update)  update_verb "${@:2}"; mesh_route; "$0" stay || true; if any_restarted; then host_units restart --no-block; fi; exit "$UPDATE_RC" ;;
+        status)  went_back_tidy; went_back_said; backup_waits_said; podman ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'; unit_status | quiet_conmon; verify now || true ;;
         verify)  verify_settled ;;
         logs)    if [[ -n ${2:-} ]]; then journalctl -f -u "$2.service"; else mapfile -t u < <(units); journalctl -f "${u[@]/#/-u}"; fi ;;
         vpn-restart) vpn_restart ;;
         endpoint) vpn_endpoint_watch ;;
         mesh-route) mesh_route ;;
         held) held ;;
-        *) echo "usage: kiwi-stack start|stop|restart|update [--go-back NAME|--forget NAME]|status|verify|logs [service]|vpn-restart|held|endpoint|mesh-route|names|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
+        old-images) old_images "${@:2}" ;;
+        *) echo "usage: kiwi-stack start|stop|restart|update [--go-back NAME|--forget NAME]|status|verify|logs [service]|vpn-restart|held|old-images|endpoint|mesh-route|names|ready|wg-key|backup|snapshots|restore|mounted|apply DIR" >&2; exit 1 ;;
     esac
 else
     case "${1:-}" in
-        start)   "$0" stay || true; vpn_endpoint || true; up_all; mesh_route; own_dns on; host_units restart --no-block ;;
-        up)      "$0" stay || true; vpn_endpoint || true; up_all; mesh_route; own_dns on ;;
-        stop)    "$0" leave || true; own_dns off; host_units_stop; compose down ;;
+        start)   proxy_start; "$0" stay || true; vpn_endpoint || true; rc=0; units_before; up_all || rc=1
+                 mesh_route; own_dns on; timers_from_now; host_units restart --no-block; exit "$rc" ;;
+        up)      proxy_whole || true; [[ -n ${KS_LEFT:-} ]] || "$0" stay || true      # (an apply has sent the names to the other master: ks_docker_up)
+                 vpn_endpoint || true; rc=0; units_before; up_all || rc=1
+                 mesh_route; own_dns on; exit "$rc" ;;
+        stop)    "$0" leave || true; wait_for_disks; own_dns off; host_units_stop; compose down ;;
         restart) "$0" stop; "$0" start ;;
-        update)  update_verb "${@:2}"; mesh_route; "$0" stay || true; docker image prune -f >/dev/null 2>&1 || true; host_units restart --no-block; exit "$UPDATE_RC" ;;
-        status)  went_back_tidy; went_back_said; compose ps; unit_status; verify now || true ;;
+        update)  update_verb "${@:2}"; mesh_route; "$0" stay || true; if any_restarted; then host_units restart --no-block; fi; exit "$UPDATE_RC" ;;
+        status)  went_back_tidy; went_back_said; backup_waits_said; compose ps; unit_status; verify now || true ;;
         verify)  verify_settled ;;
         logs)    compose logs --follow "${@:2}" ;;
         vpn-restart) vpn_restart ;;
         endpoint) vpn_endpoint_watch ;;
         mesh-route) mesh_route ;;
         held) held ;;
-        *) echo "usage: kiwi-stack start|stop|restart|update [--go-back NAME|--forget NAME]|status|verify|logs [service]|vpn-restart|held|endpoint|mesh-route|names|ready|backup|snapshots|restore|apply DIR" >&2; exit 1 ;;
+        old-images) old_images "${@:2}" ;;
+        *) echo "usage: kiwi-stack start|stop|restart|update [--go-back NAME|--forget NAME]|status|verify|logs [service]|vpn-restart|held|old-images|endpoint|mesh-route|names|ready|wg-key|backup|snapshots|restore|mounted|apply DIR" >&2; exit 1 ;;
     esac
 fi

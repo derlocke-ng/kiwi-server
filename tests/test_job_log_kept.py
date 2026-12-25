@@ -6,12 +6,13 @@ import json
 import os
 import shutil
 import sys
+import threading
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import control as controlmod, jobsummary, web  # noqa: E402
+from kiwiserver import control as controlmod, jobsummary, util, web  # noqa: E402
 from test_kiwiserver import WebBase, _have_web, eventually, have, serve_app  # noqa: E402
 
 # an update of two machines, as `apply --update --careful` says it
@@ -34,6 +35,13 @@ class TestJobLogKept(WebBase):
         self.addCleanup(env.stop)
         self.c = self.control()
         self.assertTrue(self.c.login(self.PW))
+
+    def over(self, jid):
+        """Waits until the job is through and its thread has written its entry and its log: not while they are taken away."""
+        eventually(lambda: self.c.job(jid)["state"] != "running")
+        for t in threading.enumerate():
+            if "(_run)" in t.name:
+                t.join(20)
 
     def control(self):
         fake = [sys.executable, "-c", "import sys; print('ran', *sys.argv[1:])"]
@@ -90,6 +98,23 @@ class TestJobLogKept(WebBase):
         self.assertEqual((got["text"], got["state"]), (whole, "ok"))
         self.assertNotIn("kept in memory only", self.ask("/jobs/" + jid)[1])
 
+    def test_the_job_list_is_there_after_the_service_restarted(self):
+        """22 Dec 2026: after a restart Activity and GET /api/jobs were empty, with every ended job on the disk."""
+        first, second = (self.c.start("apply", [h], wait=True) for h in "ab")
+        self.assertEqual([j["id"] for j in self.c.jobs()], sorted((first, second), reverse=True))      # (each once)
+        c = self.restarted()
+        self.assertEqual([(j["id"], j["state"]) for j in c.jobs()], [(j, "ok") for j in sorted((first, second), reverse=True)])
+        self.assertEqual(len(c.jobs(1)), 1)
+        third = c.start("apply", ["c"], wait=True)
+        self.assertEqual({j["id"] for j in c.jobs()}, {first, second, third})
+        # one whose file the full RAM disk refused: as it ended, not as its file says
+        with mock.patch.dict(c._unwritten, {third: dict(c.job(third), state="failed")}):
+            self.assertEqual({j["id"]: j["state"] for j in c.jobs()}[third], "failed")
+        self.c = c
+        self.page(c, "/audit")
+        listed = json.loads(self.ask("/api/jobs")[1])["jobs"]
+        self.assertEqual({j["id"] for j in listed}, {first, second, third})
+
     def test_a_restart_in_the_middle_keeps_what_was_said_until_then(self):
         go, middle = os.path.join(self.tmp, "go"), os.path.join(self.tmp, "middle")
         self.c.kiwi = [sys.executable, "-c", "import os, time\n" + UPDATE + "while not os.path.exists(%r): time.sleep(0.05)\n" % go]
@@ -99,7 +124,7 @@ class TestJobLogKept(WebBase):
         for d in (self.c.logs_dir, os.path.join(self.c.dir, "jobs")):
             shutil.copytree(d, os.path.join(middle, os.path.basename(d)))
         open(go, "w").close()
-        eventually(lambda: self.c.job(jid)["state"] != "running")
+        self.over(jid)
         for d in (self.c.logs_dir, os.path.join(self.c.dir, "jobs")):
             shutil.rmtree(d)
             shutil.copytree(os.path.join(middle, os.path.basename(d)), d)
@@ -117,6 +142,14 @@ class TestJobLogKept(WebBase):
         c = self.restarted()
         self.assertEqual(c.job(jid)["state"], "ok")
         self.assertRegex(c.log(jid)[0], r"^The log was kept in memory only and is gone\.\nBegan \d\d:\d\d:\d\d, ended \d\d:\d\d:\d\d: ok\.\n$")
+
+    def test_a_restart_of_several_keeps_each_machines_story(self):
+        """Backlog 277: of one machine its log said who unlocked it also when the log was gone; of several nothing."""
+        self.c._keep({"id": "20261222-100000-abc", "action": "reboot", "hosts": ["a", "b", "c"], "user": "x", "state": "failed", "started": 0, "ended": 400,
+                      "rc": 1, "went": {"a": 0, "b": 200}, "came": {"a": 100}, "unlocks": {"a": {"at": 60, "by": "anna"}}})
+        with mock.patch.object(util, "zone", return_value=util.zone_named("UTC")):
+            text = self.c.log("20261222-100000-abc")[0]
+        self.assertEqual(text.splitlines()[1:], ["a: restarted 00:00:00, unlocked 00:01:00 by anna, back 00:01:40.", "b: restarted 00:03:20."])
 
     # an update of b, c, d, a with a machine that prints a lot: b and c go through, then d fails (a review, 22 Dec 2026)
     LONG = ("import os, sys, time\n"
@@ -163,7 +196,7 @@ class TestJobLogKept(WebBase):
         for d in (self.c.logs_dir, os.path.join(self.c.dir, "jobs")):
             shutil.copytree(d, os.path.join(middle, os.path.basename(d)))
         open(go, "w").close()
-        eventually(lambda: self.c.job(jid)["state"] != "running")
+        self.over(jid)
         for d in (self.c.logs_dir, os.path.join(self.c.dir, "jobs")):
             shutil.rmtree(d)
             shutil.copytree(os.path.join(middle, os.path.basename(d)), d)

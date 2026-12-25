@@ -1,0 +1,31 @@
+#!/usr/bin/bash
+# {{ hostname }}'s Nextcloud: what a person of the network's accounts may do here (docs/modules.md, "When a person leaves").
+#   cloud.sh end ID…       no access any more: the user disabled (its public links stop too), its sessions and app passwords gone
+#   cloud.sh begin ID…     the user enabled again
+#   cloud.sh noadmin ID…   out of the group admin, open sessions too
+set -euo pipefail
+[[ $({{ runtime }} container inspect -f '{{ '{{.State.Running}}' }}' nextcloud-aio-nextcloud 2>/dev/null) == true ]] || { echo "Nextcloud does not run" >&2; exit 75; }
+{{ runtime }} exec -i --user 33 -e KIWI_PEOPLE="$*" nextcloud-aio-nextcloud php <<'PHP'
+<?php
+require "/var/www/html/lib/base.php";
+\OC_App::loadApps();
+$ids = array_values(array_filter(explode(" ", getenv("KIWI_PEOPLE"))));
+$op = array_shift($ids);
+if (!\OCP\Server::get(\OCP\App\IAppManager::class)->isEnabledForAnyone("user_oidc")) {      // (then it knows none of these users)
+    fwrite(STDERR, "Nextcloud's sign-in with the accounts (user_oidc) is switched off\n");
+    exit(75);
+}
+$people = \OCP\Server::get(\OCP\IUserManager::class);
+$tokens = \OCP\Server::get(\OC\Authentication\Token\IProvider::class);
+$admins = \OCP\Server::get(\OCP\IGroupManager::class)->get("admin");
+foreach ($ids as $id) {
+    $u = $people->get($id);
+    if ($u === null || $u->getBackendClassName() !== "user_oidc") continue;
+    if ($op === "noadmin") { if ($admins->inGroup($u)) { $admins->removeUser($u); echo "changed ", $id, "\n"; } continue; }
+    if ($op === "begin") { if (!$u->isEnabled()) { $u->setEnabled(true); echo "changed ", $id, "\n"; } continue; }
+    if ($op !== "end") exit(2);
+    if ($u->isEnabled()) { $u->setEnabled(false); echo "changed ", $id, "\n"; } else echo "already ", $id, "\n";
+    foreach ($tokens->getTokenByUser($id) as $t) $tokens->invalidateTokenById($id, $t->getId());
+}
+echo "done\n";
+PHP

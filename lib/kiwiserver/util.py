@@ -1,5 +1,6 @@
 """Small helpers shared by every module: output, hashing, files."""
 import base64
+import datetime
 import hashlib
 import os
 import re
@@ -37,6 +38,14 @@ class NamedError(KiwiError):
         self.cli, self.page = message, page or None
         super().__init__(page if page and from_an_app() else message)
         self.name = name
+
+
+PARENT_SAVES = "KIWI_PARENT_SAVES"      # in the environment of a command the control page runs: the page saves what it changed
+
+
+class Unsaved(NamedError):
+    """A change on the control node that was refused before it began, or was not saved at its end (control.Gate). Its text names
+    no file: the page says it to whoever asked."""
 
 
 NOT_INSTALLED = "not-installed"         # (a machine without its WireGuard config: its master has not issued it yet)
@@ -187,6 +196,54 @@ def tmp_name(path):
     return "%s.%d-%d.tmp" % (path, os.getpid(), threading.get_ident())
 
 
+NEXT = re.compile(r"\.\d+-\d{9,}\.tmp$")          # tmp_name's: a process and a thread (its number is an address)
+
+
+def names(folder):
+    """The names in `folder` while others put files in their place there (write_text: a next file, renamed): without the next files,
+    also one that a crash left. One look can miss a file that is replaced: its new entry lands where the look has been already
+    (23 Dec 2026: one look in ten on a disk that is written without a pause, none in RAM). So it looks until three looks in a row
+    say nothing new. A name that was there and is gone stays in the list: whoever reads it finds out (whole)."""
+    own, seen, same = set(), set(), 0
+    for _ in range(1000):
+        look = os.listdir(folder)
+        now = {NEXT.sub("", n) for n in look}
+        own |= {n for n in look if not NEXT.search(n)}
+        same = same + 1 if now <= seen else 1
+        seen |= now
+        if same == 3:
+            break
+    return sorted(n for n in seen if n in own or os.path.lexists(os.path.join(folder, n)))
+
+
+def walk(root):
+    """os.walk(root) with names(). A folder that goes away on the way is an error, not an empty one."""
+    here = names(root)
+    dirs = [n for n in here if os.path.isdir(os.path.join(root, n))]
+    yield root, dirs, [n for n in here if n not in dirs]
+    for d in dirs:
+        if not os.path.islink(os.path.join(root, d)):
+            yield from walk(os.path.join(root, d))
+
+
+def whole(root, read):
+    """read(root), a folder that others write into, with every file of it: when one goes away on the way (another writer renamed or
+    removed it), all is read once more. After five times, or when the folder itself is gone: FileNotFoundError, never a part."""
+    import time
+    for left in (4, 3, 2, 1, 0):
+        try:
+            was = os.stat(root)
+            got = read(root)
+            now = os.stat(root)
+            if (was.st_dev, was.st_ino) != (now.st_dev, now.st_ino):
+                raise FileNotFoundError("%s was put in another place while it was read" % root)
+            return got
+        except (FileNotFoundError, NotADirectoryError):
+            if not left:
+                raise
+        time.sleep(0.05)
+
+
 def settle(tmp, path):
     """`tmp` becomes `path`, and stays so through a power cut: its bytes are forced to the
     disk before the name changes, and the folder after. Without this a file written and
@@ -265,6 +322,57 @@ def _write(path, data, mode, binary):
     settle(tmp, path)
 
 
+def swaps_in_clear(proc="/proc/swaps", sys="/sys"):
+    """Can what lies in memory land on a disk that is not encrypted? True for any swap but zram without a disk behind it and one
+    on dm-crypt (also under LVM), and where it cannot be told (a swap file: in a container nobody sees which disk it is on)."""
+    try:
+        with open(proc) as fh:
+            rows = [line.split() for line in fh.read().splitlines()[1:] if line.strip()]
+    except OSError:
+        return True
+    for name, kind in [(os.path.basename(r[0]), r[1]) for r in rows]:
+        here = os.path.join(sys, "class", "block", name)
+        try:
+            if kind != "partition":
+                return True
+            if name.startswith("zram"):
+                # (zram writes pages to a disk where it is given one; a kernel that cannot has no such file)
+                if os.path.exists(os.path.join(here, "backing_dev")) and read_text(os.path.join(here, "backing_dev")).strip() != "none":
+                    return True
+            elif not crypted(*[int(x) for x in read_text(os.path.join(here, "dev")).strip().split(":")], sys=sys):
+                return True
+        except (OSError, ValueError, TypeError):
+            return True
+    return False
+
+
+def crypted(major, minor, sys="/sys", depth=0):
+    """Is this block device encrypted (dm-crypt), itself or everything under it (LVM on LUKS)? From /sys; what cannot be told: no."""
+    base = os.path.join(sys, "dev", "block", "%d:%d" % (major, minor))
+    try:
+        with open(os.path.join(base, "dm", "uuid")) as fh:
+            if fh.read().startswith("CRYPT-"):
+                return True
+    except OSError:
+        return False                            # not a device-mapper device: a plain disk or partition
+    if depth > 4:
+        return False
+    slaves = os.path.join(base, "slaves")
+    try:
+        names = os.listdir(slaves)
+    except OSError:
+        return False
+    found = []
+    for n in names:
+        try:
+            with open(os.path.join(slaves, n, "dev")) as fh:
+                ma, mi = fh.read().strip().split(":")
+            found.append(crypted(int(ma), int(mi), sys, depth + 1))
+        except (OSError, ValueError):
+            return False
+    return bool(found) and all(found)
+
+
 def on_encrypted_disk(path):
     """Is `path` on an encrypted disk (dm-crypt, LUKS), directly or under LVM? Read from /sys by the device the folder is
     on; whatever cannot be told counts as not encrypted."""
@@ -272,33 +380,8 @@ def on_encrypted_disk(path):
         dev = os.stat(path).st_dev
     except OSError:
         return False
-
-    def crypt(major, minor, depth=0):
-        base = "/sys/dev/block/%d:%d" % (major, minor)
-        try:
-            with open(os.path.join(base, "dm", "uuid")) as fh:
-                if fh.read().startswith("CRYPT-"):
-                    return True
-        except OSError:
-            return False                            # not a device-mapper device: a plain disk or partition
-        if depth > 4:
-            return False
-        slaves = os.path.join(base, "slaves")
-        try:
-            names = os.listdir(slaves)
-        except OSError:
-            return False
-        found = []
-        for n in names:
-            try:
-                with open(os.path.join(slaves, n, "dev")) as fh:
-                    ma, mi = fh.read().strip().split(":")
-                found.append(crypt(int(ma), int(mi), depth + 1))
-            except (OSError, ValueError):
-                return False
-        return bool(found) and all(found)
     if os.major(dev):
-        return crypt(os.major(dev), os.minor(dev))
+        return crypted(os.major(dev), os.minor(dev))
     # btrfs (and others) give their files a device of their own: the mount's source names the disk (/dev/mapper/NAME),
     # found in /sys by that name (also inside a container, which has no /dev/mapper)
     try:
@@ -322,12 +405,12 @@ def on_encrypted_disk(path):
                             continue
                     with open("/sys/block/%s/dev" % d) as fh:
                         ma, mi = fh.read().strip().split(":")
-                    return crypt(int(ma), int(mi))
+                    return crypted(int(ma), int(mi))
                 except (OSError, ValueError):
                     continue
         elif source.startswith("/dev/"):
             rdev = os.stat(source).st_rdev
-            return crypt(os.major(rdev), os.minor(rdev))
+            return crypted(os.major(rdev), os.minor(rdev))
     except (OSError, ValueError):
         pass
     return False
@@ -512,6 +595,65 @@ def failed(text, what, most=300):
     if line.startswith("error: "):
         line = line[len("error: "):]
     return NamedError(told.names[-1] if told.names else None, (without_command(line) or what)[:most])
+
+
+# ---- the time ----------------------------------------------------------------------------------
+_network = {"path": None, "read": None, "zone": None}      # the fleet file whose defaults.timezone counts, as last read
+
+
+def network_zone(path):
+    """Which network's time zone `at` uses: the one in this fleet file. Set by the control service, a command and the app."""
+    if path != _network["path"]:
+        _network.update(path=path, read=None, zone=None)
+
+
+def zone_named(name):
+    """The time zone of that name, or None."""
+    import zoneinfo
+    try:
+        return zoneinfo.ZoneInfo(str(name or ""))
+    except (OSError, ValueError, zoneinfo.ZoneInfoNotFoundError):
+        return None
+
+
+def zone():
+    """The network's time zone; None (this computer's own) without one in the file, or with a name nobody knows. A file that
+    is not there now (the secret store is closed): the zone it had."""
+    if not _network["path"]:
+        return None
+    import yaml
+    path = os.path.realpath(_network["path"])
+    try:
+        st = os.stat(path)
+        read = (path, st.st_mtime_ns, st.st_size)
+        if _network["read"] != read:
+            found = None
+            try:
+                data = yaml.safe_load(read_text(path)) or {}
+                found = zone_named((data.get("defaults") or {}).get("timezone"))
+            except (ValueError, AttributeError, yaml.YAMLError):
+                pass
+            _network.update(zone=found, read=read)
+    except (OSError, KiwiError):
+        pass
+    return _network["zone"]
+
+
+def local(t, tz=None):
+    """A moment (seconds) as the network's clocks have it: a datetime. `tz`: its zone, where its file is not to be had."""
+    return datetime.datetime.fromtimestamp(t, tz or zone())
+
+
+def at(t, form="%H:%M", tz=None):
+    """A moment (seconds) as people read it, in the network's time zone. Every time shown goes through here: the control
+    node's container runs in UTC, and a restart of 09:32 stood at 08:32 on its page (20 Dec 2026)."""
+    return local(t, tz).strftime(form)
+
+
+def bracketed(address):
+    """An address as it stands before a port: an IPv6 one in brackets, a name or an IPv4 one as it is."""
+    text = str(address)
+    return "[%s]" % text if ":" in text and not text.startswith("[") else text
 
 
 def count(n, word, many=None):

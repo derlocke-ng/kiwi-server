@@ -12,11 +12,11 @@ services:
 {% endif %}
     environment:
       - PAPERLESS_URL=https://{{ paperless_host }}
-{% set tor = (onion or {}).values() | list %}
-{% if tor %}
-      # as a hidden service: a login sent from that address is taken too (it would be refused as a forged one)
-      - PAPERLESS_CSRF_TRUSTED_ORIGINS={% for a in tor %}http://{{ a }}{{ ',' if not loop.last }}{% endfor %}
-
+{% set near = [] if (paperless_host ~ '.').endswith('.' ~ domain ~ '.') else ['https://paperless-public.' ~ hostname] %}
+{% for a in (onion or {}).values() %}{% set _ = near.append('http://' ~ a) %}{% endfor %}
+{% if near %}
+      # its other addresses, on the VPN and as a hidden service: a login sent from there would be refused as a forged one
+      - PAPERLESS_CSRF_TRUSTED_ORIGINS={{ near | join(',') }}
 {% endif %}
       - PAPERLESS_SECRET_KEY={{ secret_key }}
       - PAPERLESS_ADMIN_USER=admin

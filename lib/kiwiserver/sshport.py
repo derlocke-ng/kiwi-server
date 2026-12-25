@@ -4,7 +4,9 @@ port; fail2ban and a rate limit (the fail2ban module) deal with the rest.
 Moving the port never locks the fleet out: sshd listens on 22 and the new port at first, the
 host's firewall and SELinux are told, `sshd -t` checks the result; only once kiwi-server has
 logged in over the new port is 22 dropped. Back to 22: `ssh_port: 22` and one apply with
-`--ssh ssh://user@address:PORT`, the port it listens on now.
+`--ssh ssh://user@address:PORT`, the port it listens on now. Over the VPN 22 answers all the time, a redirect on the machine to
+sshd's own port (kiwi-modules, mesh): there sshd takes 22 too first, this apply's rules let the redirect go, and the first
+apply that comes in on sshd's own 22 closes the old port.
 """
 from . import remote, util
 
@@ -58,6 +60,30 @@ fi
 """
 
 
+_BACK = r"""
+set -e
+conf=%(conf)s
+[ -f "$conf" ] || exit 0              # never moved
+# the port sshd itself sees for this login (sudo drops SSH_CONNECTION: read from the session above)
+came="" p=$$
+while [ -z "$came" ] && [ "${p:-0}" -gt 1 ]; do
+    came=$(tr '\0' '\n' < "%(proc)s/$p/environ" 2>/dev/null | sed -n 's/^SSH_CONNECTION=.* //p')
+    p=$(sed -n 's/^PPid:[^0-9]*//p' "%(proc)s/$p/status" 2>/dev/null)
+done
+if [ "$came" = 22 ]; then echo alone; exit 0; fi
+if ! grep -qx "Port 22" "$conf"; then # 22 leads to its other port: it takes both, until nothing leads there any more
+    cp "$conf" "$conf.was"
+    { echo "Port 22"; cat "$conf.was"; } > "$conf.new"; mv "$conf.new" "$conf"
+    if ! sshd -t; then mv "$conf.was" "$conf"; echo "sshd refused port 22 beside its own: left as it was" >&2; exit 1; fi
+    rm -f "$conf.was"
+    if command -v nft >/dev/null && nft list table inet kiwi >/dev/null 2>&1; then nft add element inet kiwi ssh_ports "{ 22 }"; fi
+    svc=$(systemctl is-active -q sshd.service 2>/dev/null && echo sshd || echo ssh)
+    systemctl reload "$svc"
+fi
+echo both
+"""
+
+
 def _run(tgt, port, keep22):
     return remote.run(tgt, _SCRIPT % {"port": port, "keep22": 1 if keep22 else 0, "conf": DROP_IN})
 
@@ -67,8 +93,14 @@ def ensure(h, tgt):
     Returns the target to use from now on."""
     port = int(h.admin.get("ssh_port") or 22)
     if port == 22:
-        if remote.port_of(tgt) == 22:
-            return tgt                  # nothing moved; a fleet on 22 pays no extra call
+        if remote.port_of(tgt) == 22:   # there already, or over the VPN's redirect while sshd is on another port
+            state = remote.run(tgt, _BACK % {"conf": DROP_IN, "proc": "/proc"}) or b""
+            if b"both" in state:
+                util.say("%s: sshd listens on port 22 again; its other port closes with a later apply" % h.name)
+            elif b"alone" in state:
+                _run(tgt, 22, False)
+                util.say("%s: sshd listens on port 22 only" % h.name)
+            return tgt
         if b"moved-back" in (_run(tgt, 22, False) or b""):   # back to 22, over the port it is on now
             return remote.with_port(tgt, 22)
         return tgt                      # sshd was on 22 all along, behind a forwarded port

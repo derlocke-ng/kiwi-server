@@ -107,7 +107,7 @@ class TestMachinesAsk(Base):
         self.assertIn("\nKS_STACK_NAMES_ASK='kiwi - 192.168.1.6 10.8.0.1'\n", script)
         self.assertTrue(sh.endswith("\nKS_STACK_NAMES_ASK='kiwi - 192.168.1.6 10.8.0.1'\n"), sh[-200:])
         self.assertEqual(sorted(b.hosts), sorted(x for x in before["quince"][1].hosts if x[1] in control | {"quince.kiwi", "vault.quince.kiwi"}))
-        self.assertIn(("192.168.1.5", "ctl.kiwi"), b.hosts)                  # the control node: as before, its LAN address
+        self.assertIn(("10.8.0.5", "ctl.kiwi"), b.hosts)                     # the control node: at its one address
         self.assertIn(("127.0.0.1", "quince.kiwi"), b.hosts)                 # its own names: itself
         self.assertEqual(self.dns(before["quince"][1]), {})
         self.assertEqual(self.dns(b), {"kn-nginx": ["192.168.1.6", "10.8.0.1", "1.1.1.1"], "kn-vault": ["192.168.1.6", "10.8.0.1", "1.1.1.1"]})
@@ -144,8 +144,8 @@ class TestMachinesAsk(Base):
         f = self.network(two=True, quince={"node": {"modules": ["mesh", "reverse-proxy", "vault"]}})
         with self.holding("quince", "gate", "gate-b"):
             _s, b, _sh = self.rendered(f, "quince")
-            self.assertEqual(b.names_ask, "kiwi - 192.168.1.6 10.8.0.1 10.9.0.1")
-            self.assertEqual(self.dns(b)["kn-nginx"], ["192.168.1.6", "10.8.0.1", "10.9.0.1", "1.1.1.1"])
+            self.assertEqual(b.names_ask, "kiwi - 192.168.1.6 10.8.0.1 10.8.0.2")     # each master at its own address
+            self.assertEqual(self.dns(b)["kn-nginx"], ["192.168.1.6", "10.8.0.1", "10.8.0.2", "1.1.1.1"])
             self.assertEqual(self.rendered(f, "gate-b")[1].names_ask, "kiwi %s -" % self.rendered(f, "gate-b")[1].dns_ip)
 
     def test_with_two_masters_the_control_nodes_names_answer_on_either(self):
@@ -236,7 +236,7 @@ class TestMachinesAsk(Base):
         self.assertNotEqual(s1["lychee"], s2["lychee"])                                     # not moved: its hosts block
         self.assertNotEqual(k1["lychee"], k2["lychee"])
         self.assertNotEqual(k1["m1"], k2["m1"])                                             # its Pi-hole reads them all
-        self.assertIn("'192.168.1.5 pw.kiwi'", s3["quince"])                               # the control node's: kept
+        self.assertIn("'10.8.0.5 pw.kiwi'", s3["quince"])                                  # the control node's: kept
         self.assertNotEqual(k1["quince"], k3["quince"])
         # its agent's report moves it, and its fingerprint says so
         k4, s4 = keys("m1", "ctl", "papaya")

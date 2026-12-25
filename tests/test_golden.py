@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -20,7 +21,7 @@ os.environ["KIWI_SERVER_HOME"] = ROOT
 
 import yaml  # noqa: E402
 
-from kiwiserver import cli, config, modules as modmod, roles as rolesmod  # noqa: E402
+from kiwiserver import cli, config, modules as modmod, roles as rolesmod, wgeasy, wgplain  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 
 GOLDEN = os.path.join(HERE, "golden")
@@ -80,6 +81,11 @@ class TestGolden(unittest.TestCase):
         path = os.path.join(self.tmp, "fleet.yaml")
         with open(path, "w") as f:
             yaml.safe_dump(FLEET, f, sort_keys=False)
+        # the master's own VPN server key, made at its first render: always the same one here
+        k = "Z29sZGVuLW1hc3Rlci1rZXktbm90LXJlYWwtMDAwMDA="
+        key = mock.patch.object(wgplain, "new_key", lambda: (k, wgeasy.public_key(k)))
+        key.start()
+        self.addCleanup(key.stop)
         self.fleet = config.Fleet.load(path)
         self.roles = rolesmod.discover()
         self.ms = modmod.discover()

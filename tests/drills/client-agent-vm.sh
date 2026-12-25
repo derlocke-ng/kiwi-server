@@ -72,7 +72,9 @@ case $command in *"/api/client/join/"*"| sudo sh"*) rc=0 ;; *) rc=1 ;; esac; che
 installed=$(date +%s)
 vssh "bash -c $(printf '%q' "$command")" >/dev/null; check $? "the command run on the VM puts the agent on it"
 vssh "bash -c $(printf '%q' "$command")" >/dev/null 2>&1; [ $? != 0 ]; check $? "the same command a second time does nothing"
-vssh "sudo stat -c '%a %U' /etc/kiwi-client/key" | grep -qx "600 root"; check $? "its key is root's alone"
+n=12; while [ "$n" -gt 0 ]; do vssh "sudo test -s /etc/kiwi-client/sign.pem" 2>/dev/null && break; sleep 5; n=$((n - 1)); done
+[ "$n" -gt 0 ]; check $? "it made its signing key, and the control node has the public half"
+vssh "sudo stat -c '%a %U' /etc/kiwi-client/sign.pem /etc/kiwi-client/key" | sort -u | grep -qx "600 root"; check $? "its keys are root's alone"
 
 n=24; row=
 while [ "$n" -gt 0 ]; do
@@ -114,7 +116,7 @@ said() { vssh "sudo journalctl -t kiwi-client-agent --since '-10 min' --no-pager
 said | grep -q "report to $url: 200"; rc=$?; check $rc "the VM's journal says the control node took it"
 [ $rc = 0 ] || said | tail -n 5 | sed 's/^/          /' | cut -c1-200
 
-vssh "sudo sh -c 'cp /etc/kiwi-client/key /run/kiwi-key.keep; printf other > /etc/kiwi-client/key; rm -f /run/kiwi-client-agent.last; /usr/local/sbin/kiwi-client-agent; cp /run/kiwi-key.keep /etc/kiwi-client/key; rm -f /run/kiwi-key.keep'"
+vssh "sudo sh -c 'umask 077; cd /etc/kiwi-client && cp sign.pem sign.keep && openssl ecparam -name prime256v1 -genkey -noout -out sign.pem; rm -f /run/kiwi-client-agent.last; /usr/local/sbin/kiwi-client-agent; mv -f sign.keep sign.pem'"
 said | grep -q "report to $url: 403 .*not this client"; rc=$?; check $rc "a report signed with another key is refused (403, not this client's)"
 [ $rc = 0 ] || said | tail -n 5 | sed 's/^/          /' | cut -c1-200
 

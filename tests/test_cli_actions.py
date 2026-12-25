@@ -6,10 +6,11 @@ import io
 import os
 import sys
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import actions, cli, front  # noqa: E402
+from kiwiserver import actions, cli, front, util  # noqa: E402
 
 F = "/home/anna/kiwi/fleet.yaml"        # a network named on the command line: a path, not on this computer
 PARSER = cli.build_parser()
@@ -17,7 +18,7 @@ SUBS = front._subs(PARSER)
 COMMON = {"-o", "--output-dir", "--cache", "--toolchain", "--image", "--porcelain", "--quiet", "-v", "--verbose",
           "-h", "--help"}
 # commands whose action word the parser takes as any word: the handler knows its actions
-FREE = {"accounts": cli.ACCOUNT_PAGE_OPS + cli.ACCOUNT_OPS + ("where", "erase", "export", "import", "connect"),
+FREE = {"accounts": cli.ACCOUNT_PAGE_OPS + cli.ACCOUNT_OPS + ("where", "erase", "export", "import", "connect", "access"),
         "sources": ("list", "add", "update", "remove", "new")}
 
 
@@ -71,7 +72,7 @@ class TestTheTable(unittest.TestCase):
         import inspect
         self.assertIn('if what not in ("list", "add", "update", "remove", "new"):', inspect.getsource(cli.cmd_sources))
         src = inspect.getsource(cli.cmd_accounts)
-        for word in ("where", "erase", "export", "import", "connect"):
+        for word in ("where", "erase", "export", "import", "connect", "access"):
             self.assertIn('"%s"' % word, src)
         self.assertIn("elif what in ACCOUNT_OPS:", src)
         self.assertIn("if what in ACCOUNT_PAGE_OPS:", src)
@@ -223,6 +224,20 @@ class TestHelp(unittest.TestCase):
             with self.subTest(words):
                 self.assertEqual(front.rewrite(words, PARSER), words)
                 PARSER.parse_args(words)
+
+
+
+class OneAfterTheOther(unittest.TestCase):
+    def test_a_command_whose_stdout_is_a_value_silences_itself_alone(self):
+        """It sets util.QUIET. The next one in the same process (the tests; whoever calls main) said nothing at all."""
+        for ends in (None, util.KiwiError("no")):
+            def quiet(_args, ends=ends):
+                util.QUIET = True
+                if ends:
+                    raise ends
+            with self.subTest(ends=ends), mock.patch.object(cli, "cmd_secrets", quiet):
+                main("secrets", "status", "-")
+                self.assertFalse(util.QUIET)
 
 
 if __name__ == "__main__":

@@ -98,9 +98,15 @@ MACHINE_MENU = (("reboot", "Reboot…", "Down a few minutes", 1),
                 ("luks", "Show LUKS password…", "For its screen; each time in the audit log", 3),
                 # somebody was told it, or typed it on site (17 Dec 2026)
                 ("luks-new", "New LUKS password…", "The old one opens its disk no longer", 3),
+                # a standby master beside its first master, both in use (its preview first: ui.master_place)
+                ("in-use", "Use as master…", "Beside its first master, both in use", 4),
+                # the way back: the second master in use (its preview first: ui.standby_place)
+                ("standby", "Use as standby…", "The first master's standby again", 4),
                 ("netboot", "Netboot reinstall…", "Its disk is wiped at its next network boot", 4),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "Permanent", 4))
+# of these, what runs on the machine: no entries of one that is not installed yet (its Next step sets it up)
+MACHINE_MENU_INSTALLED = ("reboot", "poweroff", "apply", "update", "mtu")
 # what is made of a machine's settings, under its ⋮ before the last section: Kiwi Server's two submenus, the control
 # page's two places with their entries (14 Dec 2026, page parity): (key, name, one line, section, [(key, name)]). The
 # entries' keys are Kiwi Server's actions (build-host …); the page offers the ones it can, a file as a download
@@ -110,7 +116,7 @@ MACHINE_SUBMENUS = (("media", "Install media", "Its ISO or disk image", 3,
                      (("script", "Role script"), ("stack", "Compose file"), ("status", "Full status"), ("render", "Render"))))
 # what the list of controllers (Controllers, on the page and in Kiwi Server) says each one is: the keys that are not a
 # controller of their own, the first controller, and the others by what they joined as
-CONTROLLER_WORDS = {"control": "Control node password", "recovery": "Recovery key (paper)",
+CONTROLLER_WORDS = {"control": "Network password", "recovery": "Recovery key (paper)",
                     "desktop": "Kiwi Server, first controller"}
 CONTROLLER_KINDS = {"computer": "Kiwi Server", "phone": "Kiwi app"}
 

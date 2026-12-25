@@ -1,10 +1,261 @@
 # Changelog
 
-## Unreleased
+## 2.434.0 — Start an app on its warm standby; a reported disk becomes a data disk
 
-- **An apply that changes nothing no longer builds the SELinux policy anew or reloads sshd** on a Fedora CoreOS machine with a moved SSH port. On a small master the build took 16 seconds at every apply, and what the master forwards stalled for a few seconds at its end.
-- **Machines and desktops ask a master whether it is stopping only when it does not answer a ping** (kiwi-stack 0.9.86, kiwi-modules 0.219.0, machine agent 36). With two masters in use every machine asked every 10 seconds, and Pi-hole keeps its log for 91 days: about 48 MB per machine on each master.
+- **Start an app on its warm standby while its machine is dead:** *Start on NAME*, or `kiwi-server switchover NETWORK APP --gone`, with the replica that is there. It says first how old it is and what is lost. The machine that comes back does not start the app again and becomes the warm standby. **An app with a warm standby waits after a reboot** until its standby or the control node says that it runs nowhere else, normally less than a minute. *Start anyway…* starts it when neither can be asked. **The same switchover given twice at once** is done once. The second one could start the app on the old machine again. **An older copy of the network cannot undo a switchover:** its apply is refused on both machines and says which app runs where, since when. **A switchover that was cut off** begins again from its stop as soon as the machine it leaves answers. **A replica's age counts from when its copying began.** It counted from the end, which made it look newer than it was. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- **Data disks:** *Use for data…* makes a disk a machine reported its data disk: an empty one gets a filesystem, one with data is kept as it is or erased after you typed its name. A data disk of a machine that opens with Tang servers is bound to them, with the machine's LUKS password as the second way in; `unlock --data` opens it while they are away. A machine installed anew keeps its data disk. **Security:** no data disk key is in a role script, and a machine whose system disk is not encrypted keeps none. **Fixed:** a Debian 12 machine showed no disks; a data disk stays set up when a change does not apply on its machine. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- The Use for data windows say what happens in one short line; how the disk opens is behind an ⓘ. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+## 2.433.0 — The offsite host alone brings a network back; a spare control node proven
+
+- **Offsite copy and network backups (kiwi-modules 0.235.0, kiwi-stack 0.9.96):** the copy to the offsite host runs within a nightly window, stops before the offsite host is full and says how it ended; the LAN cache serves images and packages to its site.
+- The network backups go to a backup server's offsite host too, and `kiwi-server restore --offsite` (first page: From offsite copy…; Kiwi Server: Offsite copy) brings a network back from there with its login and the recovery key alone. The offsite copy's row says how its last night ended, how full the offsite host is and when the last complete copy was. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- Spare control node: a rotation on any controller goes on once the spare has the new keys and passwords; a new control node confirms itself by its spare's word right after a takeover; `control take-over` asks the new machine first; a job a takeover cut has its end in the audit log; an older release on the spare is shown on both sides. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- Taking over: a control node that handed over starts again as soon as its spare answers that no takeover runs there any more, instead of after 15 minutes. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- **Network data and network backups:** a push over SSH takes one at a time and installs only when it holds the fleet file, the store, its list of keys and the salt; a pull opens the store before anything is replaced and needs the fleet file and the store; a rekey keeps the controller key of before, its note and the open store's key until this copy is the node's and opens with the new key; a new recovery key counts only with the control node's yes; a network backup on a machine replaces an older one only once it is whole on the disk, and the one just stored is never pruned; an empty signing key makes no network backup; the recovery report knows, for each place, which recovery key opens the backup there. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- **An app with a database goes on within about a minute** when its warm standby loses power or connection in the middle of a copy. A slow standby still gets its copy. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- A controller that joined at a former name of the control page moves to the present one at its next login; a former name stays served while a controller still uses it. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- The control node and the controllers trust only the network's own CA when they ask who is in charge or log in: without its file nothing counts. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- An apply that waited for another apply of the same machine no longer finds its role script gone (exit 127). 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- **Two masters:** a machine that reaches a second master only through the first one, because that master's address is a LAN address, says so at once and names the cause. `validate` names the master. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+- Fixed: on a machine low on memory, adding the LUKS password for the console failed, because cryptsetup's memory warning was read as part of the key from the Clevis binding. The agents' rebinding and Self-unlock's check had the same fault. 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+## 2.432.0 — a removed machine loses its VPN access at every master
+
+- **Remove** takes a machine off the VPN of every master in use. Before, the second of two masters went on accepting its WireGuard key. A machine that was removed before this release from a network with two masters is still accepted there. The fleet file without the machine is checked before anything changes, and a machine whose name stands in quotes can be removed. A standby master can be removed again.
+- **Remove and erase** compares the machine, its disks and its server at the provider with what was shown when its name was typed. It lists more of what would be lost: apps without a copy of their own, old backups after a move, server snapshots, volumes that are not mounted, and a rented server nobody could look at. An erase counts as done only when every disk has said so. Data disks are erased first and the system disk last, so that an erase cut short by a power cut can be finished.
+- **Unlock from outside:** with two machines waiting after a power cut, unlocking the first no longer disturbs the second. A disk is reported open only once its boot system is gone, so the word comes about 10 seconds later on the LAN and 40 seconds later through a master. On CoreOS a lost connection no longer sends the LUKS password twice. With two masters, a new address is asked about on each one that does not know it, and another address takes the place of the allowed one only when a master accepts it.
+- **Self-unlock:** a machine with a TPM 2.0 can unlock its own disk at its next reboot, once, for a reboot while nobody is there. An admin turns it on before, with `kiwi-server unlock NETWORK MACHINE --self`, for 8 hours at most by default; *Self-unlock for updates* does it for the reboot of an update, off by default. Not secure if the machine is stolen meanwhile: it unlocks its own disk, also if it was switched off in between. The buttons on the page and in the app follow.
+- **A postponed image update** of one of two masters asks the other one before its retry too.
+- **When a person is disabled:** their public links in Immich and Paperless close too, and Enable opens them again. Whoever leaves the group of the game page is logged out there. Without a control node, `status` and `apply` ask an app again that has not confirmed it. An app whose script is missing counts as waiting.
+- **Fixed:** SCIM could not make an account (503). Invite codes, sign-up requests and SCIM work when the accounts app runs on Docker. More than 100 names in one `accounts group` command are refused; before, the rest was dropped without a word.
+- **Allow once by phone:** after a power cut at a home whose Internet address changed, an admin's phone can allow the new address at the masters while the control node waits at boot itself. It holds for 30 minutes and for the unlock tunnel alone. The Kiwi app gets its button in its own next release.
+- **Fixed:** setting up a standby master, installing it at a hoster and `ssh-config` use the standby's own address. They used the address of the master in use, so the set-up ran there.
+- **The control node keeps no change that it cannot save.** After a restart of its page it could accept a change while network data from a computer still waited to be opened; the change was shown as done and was gone after the next login. Now it takes that data first, or refuses the change and says why. The store's key stays in RAM beside the open store, so an update of the page needs no new login. Not on a machine that swaps to an unencrypted disk.
+- **IPv6 beside the VPN:** a PC without the kill switch that sends everything through the VPN refuses IPv6 beside it also when the site's router announces the Internet in two halves, and has its IPv6 back when the VPN goes down after NetworkManager was restarted; before, it stayed without IPv6 until its next start (machine agent 57). A gateway says when its site's router advertises IPv6 that bypasses the VPN. A Tang server at an IPv6 address gets a valid URL.
+- Needs kiwi-stack 0.9.95 and kiwi-modules 0.234.0.
+
+## 2.431.0 — only the machine's own encrypted disk, and two masters in turn
+
+- **Encrypted disks that are not Kiwi's:** a machine that has other LUKS disks in it, for example a laptop with a system of its own on its inner disks, has only the disk of its own system looked at and changed. Before, a step that sets up, renews or removes disk unlock went through all of them. A system on more than one encrypted disk gets no new LUKS password or binding: the disks are named.
+- **A new LUKS password** whose change was cut off is kept until the disk has confirmed it, also when the disk is not found meanwhile.
+- **Two masters never reboot at the same time:** in their maintenance windows each asks the other one first, also without the control node, and waits until the machines and devices have reached it. One that has been away for two days holds up no update. It works once both masters have this release applied.
+- **Update network** waits two minutes at most for devices that do not move, and an apply of both masters waits for the first one also without `--careful`.
+- **An app that needs two data disks** starts once both are there. Before, it waited for the first one only. A data disk on LVM, or one named by its path, that comes late is mounted and its app starts. An apply with the apps' folder on a disk that is not mounted ends before it writes anything.
+- **Retry of a failed restore** to the newest backup restores the newest from before you asked, not one made since. `backups --restore --before TIME` does the same.
+- **A job starts as it was asked for or not at all:** the page and `POST /api/jobs` refuse a machine, a time or an app that an action does not take, with the reason.
+- Two backup servers whose prune is due at the same time are both pruned, *Erase everywhere* takes every ticked part, and a restart of several machines keeps who unlocked each of them.
+- Needs kiwi-stack 0.9.94.
+
+## 2.430.0 — Remove and erase, and a new address at home
+
+- **Remove and erase:** a machine that leaves the network can lose the LUKS keys of its disks first and power off. Before you type its name, it lists every disk (it goes, it stays, or it cannot be made unreadable) and what is only on that machine. A rented server's disks are formatted at its hosting provider; that part is tested with stand-ins only, not at a real provider. A machine needs one apply with this release before it can be erased.
+- **A new public address at home:** after a power cut a home may come back with another one, and its machines that wait at boot could not be unlocked from outside. They are named with the new address now, and an admin allows it once: *Allow…* beside the machine, or `kiwi-server unlock NETWORK --addresses`. Several addresses at once are a warning.
+- **Unlock disk** asks the masters where an unlock tunnel comes from before it sends the LUKS password through it. A CoreOS machine's unlock tunnel works from its first apply on.
+- **An app whose data disk is missing stays down** and is neither backed up nor restored. The disk is named, the rest of an apply arrives, and the app starts by itself once the disk is mounted. Before, it could begin anew in the empty folder.
+- **Nextcloud:** a stop of the machine or of its apps lets it finish the upload it is writing.
+- **A second master's first update** brings its own VPN file. Before, it got the first master's, and the link between the two broke. *Apply all* names the step that is missing.
+- **Who unlocked it:** on Debian and Armbian, a disk that its Tang server opened is no longer told as "Unlocked at its console". It counts from the second restart after the update on.
+- **Audit log:** a new boot key that somebody accepts and an OpenWrt router's setup are in it now, with who did it.
+- **IPv6:** a home that reaches the master over IPv6 is never banned by fail2ban.
+- Needs kiwi-modules 0.233.0 (backup 1.7.2, cloud 2.8.2, mesh, fail2ban) and kiwi-stack 0.9.93.
+
+## 2.429.0 — A second master becomes a standby again
+
+- **A second master becomes a standby master again:** *Use as standby…* in its ⋮, or `kiwi-server masters NETWORK NAME --standby`. It says first what goes with it, and the second master stays in use until the first one carries the network without it.
+- **At home with two masters:** a PC or phone at home renews its place at the second master also where the site's gateway node reaches that one only through the first.
+- **Restore on a rebuilt machine:** an app that something else starts while the restore stops it is stopped again. Before, nothing of it was restored and the next try came an hour later.
+- **Two networks on one computer:** the SSH connection that Kiwi keeps for two minutes is kept per network, no longer only per machine name.
+- Needs kiwi-modules 0.232.1 (vpn-server 1.16.1, backup 1.7.1).
+
+## 2.428.0 — A phone at home, and Unlock disk after an update
+
+- **A phone at home:** a phone with Kiwi reaches the machines at home through its site's gateway node, as a PC does since 2.427.0, and keeps its one VPN address and its one name server. It asks the control node for the way with a key of its own VPN config (`GET /api/device/near`). Needs a Kiwi for Android with the same feature; until then nothing changes for phones.
+- **Unlock disk after an update:** an update renews the Boot SSH of a machine also when its Tang servers do not answer, and says so when it could not. A rebuild of a Debian machine's boot system that failed is done again with the next update. Until now such a machine could keep a boot system that takes no password over the network.
+- **Checking your machines:** the app shows each machine as soon as it answers. One that is off, or a control node that is off, no longer keeps the others back: a network of eight machines with six of them off now shows a machine that waits for its LUKS password after 5 seconds instead of not at all.
+- Machines and PCs whose control node was replaced by its spare go on to the next address with their question for the way home (421 instead of 409).
+- Needs kiwi-modules 0.232.0 (mesh 0.9.0, control 1.10.0, control-spare 1.2.0).
+
+## 2.427.0 — A PC at home
+
+- **A PC at home:** a PC keeps its VPN and its one address at home too. There its site's gateway node is the other end of its VPN, over the LAN; away from home, or when that node is silent, the masters are again, within seconds. Home is where the gateway node answers with its key: no LAN is trusted for its router any more.
+- **Split tunnel at home:** the Internet goes through the LAN's own router, never through the node. Names are always asked inside WireGuard.
+- **Full tunnel at home:** the node carries the Internet too, and other devices on the LAN stay closed. `lan_allow` in a desktop's block names what a managed PC may reach there.
+- Needs Kiwi Killswitch 0.7.0 on PCs that use it, and kiwi-modules 0.231.0 (vpn-server 1.16.0, mesh 0.8.0, gateway 1.4.0).
+
+## 2.426.0 — Credential reset, and CoreOS installs that spare a second disk
+
+- **Credential reset:** the network password and the recovery key are both lost, and a controller is still at hand. A controller of an admin asks for new ones in Kiwi Server or with `kiwi-server control credential-reset`. All other controllers and the notification channels are told. After 24 hours, or as soon as a second admin's controller confirms, both are replaced. Every controller can stop it.
+- **CoreOS and uCore install:** a second disk with another Linux system stops the install and is named. CoreOS could have taken its partition for its own and erased it.
+- **Fedora CoreOS and uCore:** a node on a system without systemd-networkd gets its VPN: it stayed without one before. Needs the mesh app 0.7.1 (kiwi-modules 0.230.1).
+- **A standby master that becomes the only first master:** the machines are connected to it at once. The VPN to it came back up to 15 seconds late.
+
+## 2.425.0 — PCs at home use the LAN, and synced folders are signed
+
+- **A PC at home uses the LAN:** a managed desktop on the LAN of one of the network's sites reaches the nodes there directly, encrypted, at the same VPN addresses and names, with the kill switch and without it. When a node does not answer there, the master takes over within seconds. A VPN group that is not given all of a node stays with the master and its rules. It belongs to *Auto-connect*. Needs the mesh app 0.7.0 (kiwi-modules 0.230.0).
+- **Auto-connect** is part of *The person may change it* now, with full and split tunnel. Its info text says what off means.
+- **Synced folders are signed:** a controller takes only what a controller of the network saved, asks when it was saved by one that does not know who was removed, and names whom it lets in or takes out. A controller that asks to join shows its key's fingerprint, and *Accept* lets in only that key. What is saved on a controller during a sync goes with the next one.
+- **Unlock disk** works on Fedora CoreOS and uCore when no Tang server answers: the LUKS password goes to the boot system's SSH on port 22. A machine with `on_demand` that was switched on and waits for its password says so, with *Unlock disk*, not Suspended.
+- **Add machine:** with two masters in use a new node's next step is *Connect to VPN* again, not a setting that is missing.
+- `kiwi-server ai load` no longer reports a failure when the model was loaded already.
+
+## 2.424.0 — DNS over TLS on every master, and restores that survive a rotation
+
+- **DNS on a master without a VPN client** goes over TLS (Cloudflare, port 853), as through a VPN client: the hosting provider no longer reads the names the network looks up. Apply the masters. A provider that blocks port 853: empty *Fallback resolvers over TLS* in the DNS app's settings.
+- **First run:** devices reach the Internet through the master's own connection by default; Riseup or a VPN provider is a choice. Networks that exist keep theirs.
+- **A PC with its own VPN behind a gateway node:** its tunnel to a master goes straight out through the router again, not inside the node's own tunnel. Apply the gateway nodes.
+- **A network restored from an older backup works again after a rotation:** when the service secrets were rotated after the network backup was made, *Rotate keys*, **Service secrets** brings every machine and app onto one set again. Until then an apply says so and changes nothing. A lost `secrets/seed` is refused before anything changes, by an apply and by a rotation.
+- **A restored app gets the service secrets in force,** also when its backup is older than the last rotation; one whose password a person had set in the app is named, with what to do. A backup holds none of these secrets.
+- **A data disk's LUKS key** on a machine is never replaced by one that does not open the disk.
+- **Two masters in use:** a warning while both use one WireGuard key at a VPN provider: give the second one its own, or take its VPN client out.
+- **Reboot and Power off** of the control node: says that Kiwi can send its LUKS password too. **Preview** shows one version where nothing changes, no arrow.
+
+## 2.423.0 — A phone joins from outside again, and two masters have a link
+
+- **Phones join from outside again:** a QR code works away from the LAN. Its one-time VPN key may reach the control page only, and the masters did not know that page by its own name. Apply the masters.
+- **Two masters in use have a link to each other** (UDP 51823, open at one of them at least): a machine or device that only one of them reaches is reached through the other one too, by the same VPN groups. Apply both masters, then the nodes. A master whose link is down says so, with the port.
+- **Access rules:** a VPN group or a linked network that is given a page with a name of its own, such as the control page, reaches it.
+- **Add a master:** a VPN provider that nodes used so far moves to the new master from the window too; page and window say what became of it.
+- **SSH port:** going back to port 22 over the VPN keeps both ports open until SSH itself is reached on 22.
+- **Restore a network:** a file that is no network backup is refused with a reason of its own (`copy`).
+- **Remove a master:** says which machines to apply next.
+- **Forgejo, when a person leaves:** its script no longer gives up when another temporary file goes at that moment.
+- **Docs:** restart, snapshots and rescue system of a rented server; *Erase deleted user*; what a master that was taken over can do.
+
+## 2.422.0 — Your own LUKS password, a recovery key you can try, and a recovery without dead ends
+
+- **LUKS password:** type your own for a machine, or leave the field empty and one is generated, before its install and later. Letters, digits and signs of a US keyboard only: a boot screen cannot type others.
+- **Recovery:** Move app from an unreachable machine on the control page, in Kiwi Server and in Kiwi; the case of a lost control node in the Recovery plan; a new network password with the recovery key in Kiwi Server and with `kiwi-server control new-password`; a check for a master whose public endpoint is an IP address; one row on Overview for data nobody backs up.
+- **Recovery key:** *Try…* in the Recovery plan compares the one you kept with the network's: nothing is opened or changed, and the day is kept. *Ways in* below lists every key and password and what it opens. Also `kiwi-server recovery NETWORK --try`.
+- **Restore a network** on a new control node from Kiwi (`POST /api/setup/restore`).
+- **First machine on a site:** it takes its LUKS password over Boot SSH from the start, so Kiwi can unlock it after a power cut.
+- **Second master:** *Use as master…* puts a standby master in use from the control page and Kiwi Server, with a preview first. *Give addresses* then gives every machine and device its VPN address there.
+- **Offboarding:** a VPN device that was cut off stays off, also when a master's VPN server starts anew, on every master and standby master. *Skip* puts it back, as does `kiwi-server device cut … --undo`. A rotation of the service secrets names the machines it skipped.
+- **Secret store:** a controller opens it with the network password also when the control node cannot tell yet whose that controller is, so no phone is locked out after an update.
+- **Network backup:** it gets every file, also one that is replaced in that moment; what is no file is left out and named.
+- **kiwi-modules 0.227.0** and **kiwi-stack 0.9.91**.
+
+## 2.421.0 — One way to add a machine, a recovery key that is asked back, rotations side by side
+
+- **Add machine and Add device are the same steps** on the control page, in Kiwi Server and for the phone app, with the same fields and words.
+- **A new recovery key is asked for once,** right after it was shown: its last 8 characters, on the control page, in Kiwi Server and in `kiwi-server init`.
+- **The network password** has one name on the control page, in Kiwi Server, on the command line and in the docs. Shorter texts in Backups, Recovery plan, Disk unlock and Activity.
+- **Rotations of different keys can run at the same time:** each keeps its own notes, and one that was cut off goes on with the same command.
+- **Two masters in use:** a machine that gets no answer from one of them says which one, and Overview names it beside that master. A careful update asks each master for the sites it can reach; the other master's own are no longer named as silent.
+- **After a failed change** a machine that goes back to its settings before it keeps waiting restarts for its maintenance window. Kiwi Server shows such a restart on the machine's page, with *Restart now*.
+- **The mesh app or the gateway not starting is an error of the apply** (mesh 0.6.2). An apply that is held back for the window no longer fails for a service that waits for it (kiwi-stack 0.9.90).
+- **A machine's page and the notification after a restart** say who unlocked its disk and when. *Disk unlock* says that the provider of a rented Tang server could unlock the disks too.
+- **A careful update and `check`** ask a master with Docker too, and say when no name could be asked. *Errors only* leaves out lines of success. The job list is there after a restart of the control service.
+- **Recovery plan and Compliance** count a rented node as standing at its hosting provider, not at your site.
+- **Removing a machine** sets the keys of its onion services aside with its other secrets.
+- **A full disk:** the runbook removes the old images of the machine's apps only, never an image of something else on it.
+- **Sync** names a controller that was removed on one side and is a controller again after the merge.
+- **`control former --remove`** asks before it ends a name that a desktop still uses (`--yes`: no question).
+- **Lock** on the control page waits for a desktop's report that is on its way; no signing key stays open in memory.
+
+## 2.420.1 — OS update of a master in RAM: Tang check and way back
+
+- **OS update of a master in RAM:** a master with a Tang server was taken for not well after its new image had started, and the update stopped there. The Tang server is asked behind its gate now, also after an ordinary reboot.
+- **Several Tang servers on one machine** are each asked after its reboot. With two or more, none was.
+- **The way back is checked first:** *Update network* looks whether the provider still has the image the master runs from, and says so when there is none. In a maintenance window the change is not started then.
+- An app that was not well before the change is not counted against the new image. A master whose VPN server or Pi-hole is not well gets no new image.
+
+## 2.420.0 — Roles on the control page, signed answers for desktops, OS updates for a master in RAM
+
+- **Roles:** an account in the group `operators` starts jobs and updates on the control page and in Kiwi, and changes no settings and no accounts; one in `viewers` only reads. Neither sees secrets. The role is under the account's ⋮, and people are shown only what their role may do. `GET /api/me` says what one may do.
+- **Controllers have their person's role.** A shared controller is an operator at most, unless an admin turns on *Admin here* for it. Only admins' controllers, the control node and the recovery key open the secret store.
+- **A role that ends takes with it** the admin's open controller invites and waiting jobs. The controllers of a deleted account belong to nobody.
+- **The last admin:** the network password logs in whenever no admin account could, also with *emergency only* on.
+- **Phones:** an admin decides per phone whether its person may change full or split tunnel; off unless turned on.
+- **The control node signs its answers to desktops with a key pair of its own.** Only the control node can use the private half, and a controller cannot put another pair in place. Desktops enrolled before this release need a new enrolment code.
+- **A master in RAM gets its newer OS image** with *Update network* and in its maintenance window, one master after the other: made on the control node, uploaded to the provider, and back to the image before when the new one does not start.
+- **New recovery key** from a controller: the control node puts it in place, with the network password. After a password change that was cut off, the recovery key opens the control node again.
+- **The proxy's log has no queries** (reverse-proxy 1.5.8): a password's reset link or a share's token is not in there any more.
+- **Kiwi Server:** the switches in the rows of NBDE, Controllers and an account's groups work again.
+- **Audit log:** each time a secret is shown or downloaded, with the account's name.
+- **Secret store:** saving it no longer stops when another job writes a secret at the same moment.
+
+## 2.419.0 — Access that ends with a person, machine keys that rotate, a restore that loses nothing
+
+- **When a person leaves:** *Disable*, *Delete* and *Offboard* end their access in Nextcloud, Forgejo, Immich, Paperless and Vaultwarden at once. Their files stay.
+- **The machines' WireGuard keys can be rotated** (*Rotate keys*, `kiwi-server rotate NETWORK machine-key`): each machine makes its new key itself, and the old one works until its master heard the new one. A machine that missed two rotations of the service secrets takes the third.
+- **Restore:** a control node restored from an older network backup keeps what controllers added since, and the differences are named. The backup's date and controllers are shown before *Publish network*, and removed controllers can be left out.
+- **Sync:** a folder put back to an older copy, and a sync that was cut off, no longer remove anything without a word.
+- **Kernel stuck** is a fault of a machine now: a CPU that hangs in the kernel turns it red, with *Reboot* beside it.
+- **A managed desktop's watch** uses under 0.5 % of a core at rest (it was 3 to 5 %), and two VPN connections of one name no longer make it reconnect without end.
+- **A second master with a linked network** answers a name with one address.
+
+## 2.418.0 — One address per device, public accounts, app passwords that follow a rotation
+
+- **One address per machine and device:** a machine, a desktop and a phone have one VPN address on both masters, and every name has one answer everywhere. Machines at one site talk directly. A phone that moves between two masters keeps its connections and its name server. A machine that waits at boot has a name (`lime-boot`) instead of a port; the unlock kit and `GET /api/devices/NAME` say so (`boot` replaces `tunnels`). **A network is set up anew for it.**
+- **A new node is on the VPN by the mesh app;** the VPN client is there for the apps that need it. Plain WireGuard is the VPN server's default, `wg_easy: true` brings wg-easy.
+- **Every app can go through the VPN** (`through_vpn`): what it opens on the Internet leaves through the machine's VPN client, or not at all.
+- **Public accounts:** people from outside have accounts of their own (the new app *Public accounts*), with sections on the Accounts page and in Kiwi Server, and `kiwi-server accounts --public`. The network's own accounts stay on the VPN.
+- **Accounts by their id:** Nextcloud knows people by their account's id, so a renamed account keeps its files and a new account with an old name starts empty. *Erase everywhere* and the export go by the id in Nextcloud, Forgejo, Immich and Paperless. What cannot be told to be theirs is shown, not ticked and not exported.
+- **Accounts, a name that was in use before:** creating or importing an account says when a deleted one had its name. The sign-up page gives such a name to nobody, and *Erase everywhere* frees it.
+- **People change their own display name** at `https://<accounts name>/display-name`.
+- **Rotate the service secrets changes the apps' passwords too:** the admin's in Nextcloud, Immich and Paperless while it is the generated one, Talk's secrets and Firefox Sync's database. A password you gave an admin yourself stays.
+- **Keys of the secret store:** when both sides changed who opens it, a sync makes the two lists one, key by key. It asks only when both gave one name another key. `control push` and `control pull` over SSH keep what another controller pushed in between.
+- **A first sync loses nothing:** a controller's first sync with a control node or a folder keeps everything of both copies and names what only one had. An answer to *Which side counts?* counts for what differs only; devices and settings that only one side has stay. A network with a synced folder and a control node no longer loses a change that went to the folder first.
+- **A push that removes the last linked network** no longer stops the control node's jobs.
+- **`kiwi-server secrets remove`** no longer removes the recovery key, nor the network password's key while there is a control node.
+- **Linked networks, a rotated CA:** the control nodes of two linked networks tell each other over the link: the new CA, and the certificates each signed for the other's machines. Finishing the rotation waits for them; *Skip* leaves one out. No new link file.
+- **A master in RAM says how old its OS image is:** its page, Kiwi Server and `status` name the image and its age, and warn when a newer one has been out for two weeks. Compliance counts OS updates that wait that long.
+
+## 2.417.0 — Logins by person, a rotation that loses nothing, desktops that look after themselves
+
+- **SSH logins by person.** The audit log records who logged in to a machine by SSH and which programs they ran there with `sudo`. Every new network gets an SSH CA at its first run. kiwi-server logs in with a one-day certificate that names the controller, and `kiwi-server ssh <network> <machine>` opens a shell named the same way. The control node's own logins are left out.
+- **Rotate the service secrets no longer cuts off desktops:** a desktop has a signing key of its own, made when it is enrolled, and a new seed does not touch it. Each takes a new LUKS password while it is on, however long it was off, and the page shows the one that opens its disk at any moment. Data disks, game servers' passwords, onion addresses and the virtual IP's password keep their value. The page names the desktops that have not taken theirs.
+- **A new seed loses nothing:** a machine that was skipped in one rotation takes the next one; an app that is switched off, a data disk that is away and a desktop that is removed keep their passwords in the secret store; a password changed halfway is tried again; *Rotate* pressed twice makes one new seed. Every seed from before stays in the secret store, set aside with its date.
+- **Offboarding:** *Service secrets* is done only when every machine and every app has the new ones; what kept its value is named, on *Rotate keys* too, with **Retry**. A spare control node that takes over during a rotation goes on with the offboarding.
+- **A new recovery key opens the network's data at once.** Before, it did only after the next change of a setting. The spare control node drops what the old key opened.
+- **A change of who opens the secret store reaches every copy:** a sync encrypts the store for the merged list, also when no secret changed.
+- **Desktops, full or split tunnel:** an admin sets it for each managed desktop, and whether its person may change it.
+- **Desktops, the kill switch looks after itself:** a managed desktop's agent installs kiwi-killswitch from its signed release and updates one that is too old. It puts the kill switch's file and the VPN connection back when they were changed or lost, starts a kill switch that was stopped, and runs no Tailscale there. *Enforce again* does it from the page. The page says when the kill switch refused the network's file, why, and when there is none.
+- **Desktops, two masters:** the Internet moves to the other master 6 to 7 seconds after a master is gone. A gateway stands in for the VPN only on a LAN the agent has checked, again every 20 seconds.
+- **Desktops, limits:** *Overview* says when the network has more gateways, machines on one moving address, subnets or DNS servers than the kill switch on its desktops takes.
+- **Desktops, IPv6:** with a full tunnel and without kiwi-killswitch no IPv6 traffic leaves beside the VPN.
+- **Backups and Recovery in plainer words:** what is late, what is lost and what to do. *Restore…* is a button of its own at each machine. The steps for a lost site no longer promise data of a machine without backups, and no longer reinstall the machines of another site. An offsite copy that is late is reported.
+- **Compliance counts what was seen:** a backup, an offsite copy or a restore test that is only set up is "no evidence" until a status check saw it.
+- **An app that stays down because its restore broke off** says so on Home and with its machine's backups, with *Restore again* and *Start anyway*.
+- **Restarts:** a restart of several machines says for each who unlocked its disk. After its own start the control node asks its machines first and lists nothing as open before they have reported. Open pages say when the control node restarts on purpose, by whom, and load again when it is back.
+- **The control page can change its name without losing anyone:** machines report to the address before until the new one takes their reports, the page is served at its former names until each desktop reported at the new one, and desktops move over by themselves. An apply says that the address changes.
+- **The spare control node:** a control node that was replaced refuses every read and change over the API by name and says where the control node is. During an update the spare does not take over data of a newer release that it cannot read; it says which machine to update.
+- **A word after every action,** once, on the page and in Kiwi Server: what came of it, or why it was not done.
+- **Times** on the control page, in the app and on the command line are in the network's time zone. The control node showed some in UTC and reported a sleeping machine as unreachable for the hour between.
+- **A setting saved while the list of machines is worked out** is no longer missing under *Not applied yet* for up to an hour.
+- **Public apps on the VPN** (kiwi-modules 0.222.0): Paste, Paperless and BTCPay with a public name answer directly on the VPN, under a second name that follows the app's own access rule.
+- **The reverse proxy takes a new address or certificate without a restart** (kiwi-stack 0.9.88), also while restarts wait for the update window. An apply on docker replaces only the containers that changed.
+- **A machine that is not installed yet** no longer offers Reboot, Power off, Apply and Update. **Data disks:** the last one taken out of `mounts` leaves the machine's `/etc/fstab` and `/etc/crypttab` too.
+- **The control service's unit names one exact release:** an update with no newer release restarts nothing.
+- **Erase everywhere with Immich 4:** the person's shared albums go at once.
+- **Docs:** proposals for IPv6, another VPN subnet or domain, read commands in one grammar, a security key for the secret store, and two accounts apps.
+
+## 2.416.0 — A spare control node, jobs that wait their turn
+
+- **A spare control node.** A second machine keeps the control node's data, encrypted, and says how old it is. It becomes the control node when a person says so: on its page, in Kiwi Server, on the command line or over the API. The one before becomes the spare when it comes back. Never two that act.
+- **The control page has one address:** `https://control.<domain>`, without the machine's name. It stays when another machine is the control node.
+- **Jobs wait in a queue** on the control node: in the order asked, yours before the ones it starts itself, past jobs on other machines. A waiting job says what it waits for, and *Stop* takes it out. A job's log is still there after the control service restarted, which is the end of every update.
+- **Two masters, never both away.** Update network takes the second master only when the first is back (VPN server, names, its peers, its report). A restart or a power off of one waits for the other, 10 minutes at most.
+- **One maintenance window for everything on a machine.** Where a network sets a window, the apps' weekly image update runs inside it (before: always Sunday 00:00). Two masters in use start theirs at least 30 minutes apart. A window moved to an earlier time no longer reboots a machine when the change arrives. A restart that waits for its window is no warning any more.
+- **A backup before a new version** (kiwi-stack 0.9.87, kiwi-modules 0.221.0): an app is backed up before its new version starts. If that backup fails, the app keeps the version it has and the rest of the apply goes on. When nothing is newer there is no backup and no restart.
+- **Reboot several machines at once:** tick them, or `kiwi-server machine restart NETWORK MACHINE MACHINE …`. One after the other, a master only while the other one is up, machines that wait for a LUKS password at the end, the control node last.
 - **The audit log says who, not only which controller.** Under Controllers each phone or computer gets its person: an account of the network, *Shared* (a computer names whoever is logged in there) or nobody. New entries, jobs and planned restarts name the person, and the entry keeps the controller behind its ⓘ. Older entries stay as they are.
+- **Roles, the rules:** every route and job of the control page has a rule for what a viewer, an operator and an admin may do. Nothing changes yet: every login is an admin's until the roles follow.
+- **Texts for people** on the control page, in Kiwi Server and in Kiwi: titles of at most three words, no cut sentences, no file names or setting keys. After an action one sentence says what was done, or why it was not.
+- **One name for each place** on the page, in Kiwi Server, on the command line and in the docs: *Disk unlock* (was NBDE), *Overview*, *Network settings*, *Activity*, *Recovery plan*. Settings and buttons say what they do, and Find still knows the old words.
+- **Command line:** each action has its own help (`kiwi-server secrets open --help`), a command shows only the common options it reads, and bash completion offers the actions. `--dry-run` says what a command would do and changes nothing, now also on `apply`, `update`, `remove`, `next`, `move`, `switchover`, `firmware`, `netboot`, `vps` and `accounts`. `kiwi-server device list` shows the devices on the VPN.
+- **Backups:** a move, a backup and a restore wait up to 15 minutes for a backup that runs on the machine, instead of failing. After an app moved, its old backups age out with the new ones. A backup server's page tells its own backups from those it stores for others.
+- **The offsite copy keeps its history through a power cut.** A backup store that was put aside and whose move finished without being noted ended, two nights later, with the new store over the old one: the old history could not be opened any more, and the run said it went well. Cut at every step of that move, the old store stays whole now.
+- **A user name stays with its person.** Only admins change it; everyone changes their own display name. Nextcloud knows people by the user name: whoever took a name somebody else had given up opened that person's files. `self_rename` brings the old way back.
+- **TURN with expiring logins:** the master's `turn` app and a hub share one secret; before, the login was fixed. `turn.username` and `turn.password` are gone: remove both from the master's `turn:` block in the fleet file; a login of your own becomes `turn.secret`.
+- **An apply that changes nothing leaves a machine alone:** no SELinux build and no sshd reload on a Fedora CoreOS machine with a moved SSH port (16 seconds on a small master), no restart of the machine agent's timer, no restart of systemd-resolved, no restart of a container whose image only has another name.
+- **Machines and desktops ask a master whether it is stopping only when it does not answer a ping.** With two masters in use every machine asked every 10 seconds, about 48 MB of Pi-hole log per machine on each master.
+- **Old images go** after an update that ended well: only those of the stack's own repositories, and never the one before. A control node held 80 images of its control service, 6.5 GB of them unused.
+- **The control node's own update** puts the image before back under the name its unit starts, when the new one does not answer.
+- **A machine that moved to another site** gets its new resolver and Tang server address within minutes, not with the next job.
+- **Security:** with `names: service`, Portainer's login page was open to VPN groups without the admin pages; it is closed to them. The control page no longer serves the list of its routes (`/openapi.json`) without a login. *Open in Kiwi app* names the app on Android, so no other app can take a phone's join code (Kiwi 0.1.344 or newer).
+- **Kiwi Server:** the action *invites* opens Controllers again instead of failing. Four pictures on its page in Kiwi Apps.
 
 ## 2.415.0 — Updates people do not notice
 

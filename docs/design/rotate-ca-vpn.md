@@ -50,7 +50,7 @@ window; the cross certificate covers it until then, and the finish waits for it.
 | The control page | `/api/ca` shows both | none |
 | Kiwi (the Android app) | `/api/ca` after each login, every half hour and when the registry names another CA; it takes a new CA only when the CA it trusts signed its cross certificate (kiwi-app 0.1.209) | a phone not opened during the whole overlap joins again |
 | Devices where a person imported `kiwiCA.pem` | by hand | they work through the cross certificate until *Finish* |
-| Linked networks | not built: their copy of this network's CA, and the certificates this network signed for their machines | a new link file before *Finish* |
+| Linked networks | over the link, from control node to control node: the new CA, and the certificates this network signed for their machines ([what the masters tell each other](federation.md#what-the-masters-tell-each-other)) | a linked network without a control node takes a new link file before *Finish* |
 
 ### The CA's kind of key
 
@@ -115,6 +115,8 @@ is behind, and the message names each with why:
 - a machine that was applied, or a desktop that reported once, and has not reported since the
   control node started;
 - the master or one of its standby masters whose VPN server does not answer with the new key;
+- the CA: a linked network that has not answered over the link since the control node started, does not
+  know the new CA yet, or whose machines still have certificates the old one signed;
 - the CA: a machine whose apps wait to restart in its maintenance window. An app that reads the
   CA or the proxy's certificate only when it starts (Vault, Paperless, Immich, the backup
   client, Kanidm) has the old one until then; the row names them ("deb2: accounts restarts in its

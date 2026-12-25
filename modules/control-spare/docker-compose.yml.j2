@@ -1,0 +1,45 @@
+# control-spare: the control node's container, waiting (docs/design/control-twice.md in kiwi-server). What it is, spare or
+# control node, is kept in its folder: a machine that restarts in the middle of a takeover goes on where it was
+services:
+  {{ container_prefix }}-control:
+    image: {{ image }}
+    container_name: {{ container_prefix }}-control
+    command: ["serve", "/fleet/fleet.yaml", "--listen", "0.0.0.0:8740", "--wait"]
+    init: true
+    # its folder in the machine's memory, made before each start (also after a reboot)
+    x-kiwi-host-dirs: ["/dev/shm/{{ container_prefix }}-control"]
+    environment:
+      - KIWI_CONTROL_HOST={{ hostname.split('.')[0] }}
+      # nothing in its folder yet: it waits as the spare, and offers no first-run setup
+      - KIWI_CONTROL_SPARE=1
+      - KIWI_CONTROLLER_LANS={{ controller_lans | join(' ') }}
+{% if proxy_ip %}
+      # the reverse proxy in front: the only one whose X-Real-IP the page believes
+      - KIWI_PROXY={{ proxy_ip }}
+{% endif %}
+      - XDG_RUNTIME_DIR=/run/kiwi
+      - KIWI_STORE_RAM=/store-ram
+    tmpfs:
+      - /run/kiwi:size={{ ram_mb }}m,mode=0700
+    volumes:
+      # fleet.yaml and the encrypted store (secrets.age): no secret is on this disk in the clear
+      - {{ docker_dir }}/{{ container_prefix }}-control:/fleet:Z
+      - /dev/shm/{{ container_prefix }}-control:/store-ram:Z
+    restart: unless-stopped
+    # as the control page: an update that leaves it without an answer goes back to the image it had (kiwi-stack)
+    labels:
+      kiwi.update.go-back: "true"
+    # the page answers
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8740/healthz', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      {{ network_name }}:
+        ipv4_address: {{ container_ip }}
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m

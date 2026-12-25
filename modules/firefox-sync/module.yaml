@@ -4,7 +4,7 @@ module:
   name: firefox-sync
   title: Firefox Sync
   summary: "Bookmarks, tabs and passwords between your Firefoxes"
-  version: 1.2.0
+  version: 1.3.0
   description: "Your own Firefox Sync server: bookmarks, tabs, passwords and history of your Firefox browsers are kept on this machine, not at Mozilla. Mozilla's own server (syncstorage-rs) with a PostgreSQL database. The login still goes through a Mozilla account; what is synced is stored here, encrypted by the browser"
   category: productivity
   node_types: [master, node]
@@ -68,11 +68,16 @@ settings:
   - key: master_secret
     type: secret
     generate: true
+    rotate: restart
     label: Server secret
     help: "What the server signs its tokens with. Empty: generated from the network's seed. A change logs every browser out of sync once."
   - key: db_password
     type: secret
     generate: true
+    rotate:
+      in: ffsync-db
+      run: |-
+        printf "ALTER USER sync WITH PASSWORD '%s';\n" "$NEW" | psql -v ON_ERROR_STOP=1 -U sync -d syncserver
     label: Database password
     help: "Empty: generated from the network's seed."
   - key: image

@@ -41,6 +41,7 @@ LogDriver=journald
 Restart=always
 RestartSec=15
 TimeoutStartSec=900
+TimeoutStopSec=1815
 
 [Install]
 WantedBy=kiwi-stack.target

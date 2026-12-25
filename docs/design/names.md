@@ -48,9 +48,13 @@ file dnsmasq reads already. dnsmasq reads the file again within a second; nothin
 
 | Server | Answers a name with |
 |---|---|
-| Master A | the address in A's range |
-| Master B | the address in B's range |
-| The site's gateway | the LAN address for a machine with a fixed address at its own site (not for a name that answers on the mesh only); else the mesh address, in the range of a master that answers now |
+| Each master | the machine's one VPN address |
+| The site's gateway | the same |
+| A second master, asked in its range for phones | the name's place in that range, which it translates |
+
+Since December 2026 a name has one address ([one-address.md](one-address.md)). Before that a master answered in a
+range of its own and a gateway with the LAN address of a machine with a fixed one; what this page says of those
+answers further down is how it was built first.
 
 - Every server answers the network's domain itself (`local=/home/`) and never sends it on. A
   gateway's Pi-hole stops sending it to the master. Names of the Internet go as today.

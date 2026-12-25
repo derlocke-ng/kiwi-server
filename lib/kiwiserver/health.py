@@ -18,7 +18,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
-from . import titles, util
+from . import bootopen, titles, util
 
 # What a service is called and what it is for. The first part of its name (cloud for
 # cloud.papaya.home) belongs to the module that serves it, and the service is called by that
@@ -75,7 +75,7 @@ PAGES = {}
 
 
 def register(pages):
-    """{first part of a site's name: {label, about, module}} of the fleet's modules."""
+    """{first part of a site's name, or the whole name: {label, about, module}} of the fleet's modules."""
     for key, page in (pages or {}).items():
         if isinstance(page, dict):
             PAGES[str(key)] = {"label": str(page.get("label") or ""), "about": str(page.get("about") or ""),
@@ -84,7 +84,7 @@ def register(pages):
 
 def _said(site, what):
     first = site.split(".", 1)[0]
-    return (PAGES.get(first) or {}).get(what) or (built_in().get(first) or {}).get(what) or ""
+    return (PAGES.get(site) or PAGES.get(first) or {}).get(what) or (built_in().get(first) or {}).get(what) or ""
 
 
 def about(site):
@@ -174,7 +174,7 @@ REMIND = (3600, 6 * 3600, 24 * 3600)    # seconds after the first word when the 
 EMERGENCY_AGAIN = 900   # seconds: an emergency nobody said "I have it" to is told again this often
 
 
-def update(state, machines, services, happened, now, after=600, acks=None):
+def update(state, machines, services, happened, now, after=600, acks=None, opened=None):
     """One look, written into `state` (changed in place). Returns what is to be told now:
     [{kind: wrong|fine|did, level: bad|warn|info, text}].
 
@@ -182,6 +182,7 @@ def update(state, machines, services, happened, now, after=600, acks=None):
     told after NEEDED_AFTER; wait, not told; policy.py);
     services: [{site, host, admin, ok}] or None when they could not be asked from here;
     happened: what the control node did by itself this look: [{host, kind, text}].
+    opened: {machine: who opened its disk at its last start} (bootopen.py), said when it is reachable again.
     A thing counts as wrong when it has been wrong for `after` seconds; it is told once then,
     and once more when it is fine again."""
     items, events, seen = state.setdefault("items", {}), [], {}
@@ -242,8 +243,9 @@ def update(state, machines, services, happened, now, after=600, acks=None):
             continue                    # not asked this time: nothing is known about it
         item = items.pop(key)
         if item["told"]:
+            who = bootopen.told((opened or {}).get(key.split(":", 1)[1]), item["since"], now) if key.startswith("machine:") else ""
             events.append({"kind": "fine", "level": "info",
-                           "text": "%s, after %s" % (item.get("fine") or item["text"], duration(now - item["since"]))})
+                           "text": "%s, after %s%s" % (item.get("fine") or item["text"], duration(now - item["since"]), who and ". %s" % who)})
             for inc in state.get("incidents") or []:
                 if inc["key"] == key and inc["to"] is None:
                     inc["to"] = now
@@ -284,7 +286,7 @@ def update(state, machines, services, happened, now, after=600, acks=None):
 
 
 def _day(t):
-    return time.strftime("%Y-%m-%d", time.localtime(t))
+    return util.at(t, "%Y-%m-%d")
 
 
 def record_days(state, rows, ms, now):
@@ -382,7 +384,7 @@ def public(state, now=None, strangers=False):
         "checked": state.get("checked") or 0,
         "services": sorted(rows, key=lambda s: (s["ok"], s["label"], s["site"])),
         "machines": {} if strangers else state.get("machines") or {},
-        "incidents": [dict(i, text=re.sub(r" \([^)]*\)$", "", i["text"]), when=time.strftime("%d %b, %H:%M", time.localtime(i["from"])))
+        "incidents": [dict(i, text=re.sub(r" \([^)]*\)$", "", i["text"]), when=util.at(i["from"], "%d %b, %H:%M"))
                       for i in reversed(state.get("incidents") or [])
                       if (i["to"] or now) > now - 7 * 86400 and (not strangers or any(n in i["text"] for n in names))][:20],
         "window": "" if strangers else state.get("window") or "",

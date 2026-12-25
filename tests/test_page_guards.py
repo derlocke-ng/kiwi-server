@@ -188,7 +188,7 @@ class WhatAStrangerMaySend(WebBase):
         from kiwiserver import controlsync, util
         answers = [(429, {}), (429, {}), (404, {"error": "unknown"})]
         api = controlsync.Api.__new__(controlsync.Api)
-        api.u, api.call, api.token = mock.Mock(netloc="control.x"), lambda *a, **k: answers.pop(0), None
+        api.u, api.call, api.token, api.again = mock.Mock(netloc="control.x"), lambda *a, **k: answers.pop(0), None, False
         with mock.patch.object(controlsync.time, "sleep"):
             with self.assertRaises(util.NamedError) as e:
                 api.login("lime", "key", self.tmp)
@@ -214,51 +214,51 @@ class HowLongALoginCounts(StoreBase):
 
     def test_no_admin_any_more_no_login_any_more(self):
         for argv in (("member", "admins", "mira", "off"), ("delete", "mira"), ("disable", "mira")):
-            mira, ben = self.c.login_person("mira"), self.c.login_person("ben")
+            mira, ben = self.c.login_person("mira", groups=["admins"]), self.c.login_person("ben", groups=["admins"])
             self.now[0] += 5
             self.assertEqual((self.c.session(mira), self.c.session(ben)), ("account:mira", "account:ben"))
             fresh = self.c.refresh(mira)
             self.c.accounts(*argv)
             self.assertEqual([self.c.session(t) for t in (mira, fresh, ben)], [None, None, "account:ben"], argv)
             self.assertIsNone(self.c.refresh(mira))
-            again = self.c.login_person("mira")                 # an admin again: a new login counts, at once
+            again = self.c.login_person("mira", groups=["admins"])                 # an admin again: a new login counts, at once
             self.assertEqual(self.c.session(again), "account:mira")
             self.now[0] += 5
         self.c.accounts("member", "games", "mira", "off")        # another group: nothing to do with it
         self.assertEqual(self.c.session(again), "account:mira")
 
     def test_changed_at_the_accounts_it_is_found_within_ten_minutes(self):
-        mira = self.c.login_person("mira")
+        mira = self.c.login_person("mira", groups=["admins"])
         self.c.session(mira)
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("mira", "ben")):
-            self.c.admins_tick()
+            self.c.roles_tick()
         self.assertEqual(self.c.session(mira), "account:mira")
         self.now[0] += 60
         with mock.patch.object(self.c, "accounts_read", side_effect=AssertionError("asked every minute")):
-            self.c.admins_tick()
+            self.c.roles_tick()
         self.now[0] += 600
         with mock.patch.object(self.c, "accounts_read", side_effect=KiwiError("no answer")), self.assertRaises(KiwiError):
-            self.c.admins_tick()
+            self.c.roles_tick()
         self.assertEqual(self.c.session(mira), "account:mira")   # accounts that are down throw nobody out
         self.now[0] += 601
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("ben")):
-            self.c.admins_tick()
+            self.c.roles_tick()
         self.assertIsNone(self.c.session(mira))
 
     def test_an_account_disabled_at_the_accounts_is_logged_out_too(self):
         """It stays in its groups, only its date says that it may not log in."""
-        mira, ben = self.c.login_person("mira"), self.c.login_person("ben")
+        mira, ben = self.c.login_person("mira", groups=["admins"]), self.c.login_person("ben", groups=["admins"])
         self.c.session(mira), self.c.session(ben)
         people = self.people("mira", "ben")
         people[0]["account_expire"] = ["1970-01-01T00:00:00Z"]
         people[1]["account_expire"] = ["2099-01-01T00:00:00Z"]
         with mock.patch.object(self.c, "accounts_read", lambda *a: people):
-            self.c.admins_tick()
+            self.c.roles_tick()
         self.assertEqual((self.c.session(mira), self.c.session(ben)), (None, "account:ben"))
 
     def test_an_invite_ends_with_who_made_it(self):
         self.c.ca_pem = lambda: "pem"
-        self.c.login_person("mira")
+        self.c.login_person("mira", groups=["admins"])
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("mira")):
             self.c.new_invite("https://x", "account:mira")
         self.c.new_invite("https://x", "admin")
@@ -268,11 +268,14 @@ class HowLongALoginCounts(StoreBase):
 
     def test_a_controller_invite_is_for_who_is_an_admin_now(self):
         self.c.ca_pem = lambda: "pem"
-        self.c.login_person("mira")
+        self.c.login_person("mira", groups=["admins"])
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("mira")):
             self.assertIn("#join=", self.c.new_invite("https://x", "account:mira"))
         with mock.patch.object(self.c, "accounts_read", lambda *a: self.people("ben")), self.assertRaises(KiwiError):
             self.c.new_invite("https://x", "account:mira")
+        self.c.login_person("olga", groups=["operators"])
+        with self.assertRaises(KiwiError):                                          # (a role, and not that one)
+            self.c.new_invite("https://x", "account:olga")
         self.assertIn("#join=", self.c.new_invite("https://x", "admin"))          # (the network's password)
 
     def test_a_controllers_token_is_kept_nowhere_and_bound_to_its_key(self):
@@ -316,7 +319,76 @@ class WhatARestoreLeft(unittest.TestCase):
         _state, problems, _notes = facts.assess(got)
         said = [p for p in problems if p["key"] == "restore-broke"]
         self.assertEqual([(p["level"], p["text"]) for p in said], [("bad", "%s stays down: its restore broke off" % n) for n in ("paperless", "cloud")])
-        self.assertTrue(all(p["hint"] for p in said))
+        self.assertTrue(all(p["hint"] and "backup.sh" not in p["hint"] for p in said))
+
+    def test_a_restored_app_that_keeps_the_secrets_of_its_backup_is_named(self):
+        from kiwiserver import facts, ui
+        got = facts.parse("kiwi-facts=1\nnow=100000\nbackup=99000\nbackup_not_set=paperless.db_password.waits "
+                          "paperless.admin_password.waits immich.admin_password.unknown ../x a.b.c \n", local_now=100000)
+        self.assertEqual(len(got["backup"]["not_set"]), 3)
+        wait, unknown = [p for p in facts.assess(got)[1] if p["key"].startswith("restore-")]
+        rows = ui.problem_rows([("papaya", wait), ("papaya", unknown)], False)
+        self.assertEqual([(p["level"], r["title"], [b["do"] for b in r["buttons"]]) for p, r in zip((wait, unknown), rows)],
+                         [("warn", "paperless: older secrets", ["backup-now:papaya"]), ("warn", "immich: unknown password", ["backup-now:papaya", "lost"])])
+        self.assertIn("next backup", rows[0]["info"])
+        self.assertIn("in the app", rows[1]["info"])
+        self.assertIn("another admin_password than any the network had", unknown["text"])
+
+    def test_the_facts_script_joins_what_is_left_to_set(self):
+        import subprocess
+        from kiwiserver import facts
+        (line,) = [x for x in facts.PROBE.splitlines() if "backup_not_set" in x]
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "kiwi", "backup"))
+            with open(os.path.join(d, "kiwi", "backup", "not-set"), "w") as f:
+                f.write("paperless db_password waits\nimmich admin_password unknown\n")
+            r = subprocess.run(["bash", "-c", 'kv() { echo "$1=$2"; }; STACK_DIR=$1; %s' % line, "x", d], capture_output=True, text=True)
+        got = facts.parse("kiwi-facts=1\nnow=100000\nbackup=99000\n" + r.stdout, local_now=100000)
+        self.assertEqual(got["backup"]["not_set"], [["paperless", "db_password", "waits"], ["immich", "admin_password", "unknown"]])
+
+    def test_a_password_a_person_set_is_not_named_after_a_rotation_looked_at_it(self):
+        from kiwiserver import rotate, seedline
+        pins = {rotate.THEIRS + "fig.kiwi/immich/admin_password": "1"}
+        fleet, host = mock.Mock(pins=lambda: pins, has_seed=lambda: False), mock.Mock(hostname="fig.kiwi")
+        m = {"backup": {"not_set": [["immich", "admin_password", "unknown"], ["paperless", "admin_password", "unknown"]]}}
+        seedline.newer(fleet, host, m)
+        self.assertEqual(m, {"backup": {"not_set": [["paperless", "admin_password", "unknown"]]}})
+
+    def test_a_machine_with_newer_secrets_than_a_restored_network_is_named(self):
+        from kiwiserver import facts, ui
+        raw = "kiwi-facts=1\nnow=100000\nseeds=%s\n"
+        self.assertEqual(facts.parse(raw % "seed cccccccccccc aaaaaaaaaaaa", local_now=100000)["seeds"], ["cccccccccccc", "aaaaaaaaaaaa"])
+        for odd in ("", "nothing", "seed ../x", "seed"):
+            self.assertNotIn("seeds", facts.parse(raw % odd, local_now=100000), odd)
+        (p,) = [p for p in facts.assess(dict(facts.parse(raw % "", local_now=100000), newer_secrets=True))[1] if p["key"] == "newer-secrets"]
+        (row,) = ui.problem_rows([("papaya", p)], False)
+        self.assertEqual((p["key"], p["level"], row["title"], [(b["label"], b["do"]) for b in row["buttons"]]),
+                         ("newer-secrets", "bad", "Newer service secrets", [("Rotate keys", "lost")]))
+        self.assertIn("older backup", row["info"])
+
+    def test_its_services_are_down_on_purpose_and_said_once(self):
+        """Home named each container of the app as a fault of its own, with a Restart that systemd refuses (masked)."""
+        from kiwiserver import facts
+        raw = ("kiwi-facts=1\nnow=100000\nbackup=99000\nbackup_not_back=paperless \nbackup_kept_down=kn-paperless kn-paperless-db \n"
+               "service=kn-paperless inactive\nservice=kn-paperless-db inactive\nservice=kn-vault inactive\n")
+        got = facts.parse(raw, local_now=100000)
+        self.assertEqual(got["kept_down"], ["kn-paperless", "kn-paperless-db"])
+        _state, problems, _notes = facts.assess(got)
+        self.assertEqual([(p["key"], p["target"]) for p in problems if p["key"] in ("service", "restore-broke")],
+                         [("service", "kn-vault"), ("restore-broke", "paperless")])
+
+    def test_home_and_its_backups_offer_both_ways_out(self):
+        from kiwiserver import facts, ui
+        got = facts.parse("kiwi-facts=1\nnow=100000\nbackup=99000\nbackup_not_back=paperless \n", local_now=100000)
+        problems = [p for p in facts.assess(got)[1] if p["key"] == "restore-broke"]
+        (row,) = ui.problem_rows([("papaya", p) for p in problems], False)
+        self.assertEqual((row["title"], row["sub"]), ("paperless stays down", "Its restore broke off"))
+        self.assertEqual([(b["label"], b["do"], b["ask"][0]) for b in row["buttons"]], [
+            ("Restore again", "restore-app:paperless:papaya", "Restore paperless again?"),
+            ("Start anyway", "start-anyway:paperless:papaya", "Start paperless on half of its data?")])
+        machine = {"name": "papaya", "facts": got, "problems": problems}
+        self.assertIn(row, ui.backup_rows(machine))
+        self.assertNotIn("paperless stays down", [r["title"] for r in ui.backup_rows(machine, listed=True)])
 
 
 class WhereTheAgentListens(unittest.TestCase):

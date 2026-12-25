@@ -10,13 +10,16 @@
 {% set UPDATES = {"ucore": "rpm-ostree stages the new image; it starts with the next restart in the window",
                   "coreos": "Zincati fetches and stages updates; it restarts only in the window",
                   "debian": "unattended-upgrades", "armbian": "unattended-upgrades",
-                  "coreos-ram": "a new image with new install media; every start begins from the image"} %}
+                  "coreos-ram": "the control node makes the new image and restarts the machine from it in the window"} %}
 {#- What each app's processing is, by module. Its name is its module's title (module.yaml), as the
     activity carries it (named below); only the VPN, which is no single app, has a name here. -#}
 {% set DATA = {
   "accounts": {"purpose": "one login for the network's services",
                "who": "People with an account on the network; people who ask for one",
                "data": "Name, user name, e-mail address, password hash, passkeys and second-factor keys, group memberships, sign-up requests and invite codes"},
+  "accounts-public": {"purpose": "accounts for people from outside, apart from the network's own",
+                      "who": "People who sign up from the Internet; people who ask for an account",
+                      "data": "Name, user name, password hash, passkeys and second-factor keys, sign-up requests and invite codes"},
   "cloud": {"purpose": "keeping and sharing files, contacts and calendars",
             "who": "Its users; people named in the files or sharing them",
             "data": "Files and their versions, contacts, calendars, shares, the activity list; chats and calls when Talk is on; logins"},
@@ -45,11 +48,11 @@
              "data": "Invoices, payments, what a shop asks of its buyers, Bitcoin addresses and transactions"},
   "vpn": {"name": "VPN and name lookups", "signin": "a WireGuard key per device", "purpose": "the VPN, through which devices reach the services and the Internet",
           "who": "People with a device on the VPN", "data": "Device names and keys, the address each device connects from, the names each device looks up (Pi-hole)"},
-  "control": {"signin": "the control page's password; each controller has a controller key of its own", "purpose": "running the network", "who": "People who manage the network",
+  "control": {"signin": "the network password; each controller has a controller key of its own", "purpose": "running the network", "who": "People who manage the network",
               "data": "Logins, the audit log (what was done and when), the machines' reports, the list of devices"},
 } %}
 {% set PROCESSOR = {
-  "hoster": "Runs the server of the master %s. Everything that passes the master passes its hardware.",
+  "hoster": "Runs the server %s. Everything that this server keeps or passes on is on its hardware.",
   "exit": "Carries the network's traffic to the Internet (the exit) for %s. It sees where traffic goes, not which device in the network sent it. Some exit providers call themselves controller, not processor: a question for your lawyer.",
   "resolver": "Answers the network's name lookups (DNS over TLS) for %s, through the exit.",
   "offsite": "Keeps a copy, at another place, of the backups %s holds. They are encrypted before they leave: it holds nothing it could read.",

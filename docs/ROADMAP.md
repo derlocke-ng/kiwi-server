@@ -28,7 +28,8 @@ The words this page uses are explained in [the glossary](words.md).
   connects to (the VPN), leaves to the Internet through a commercial VPN
   (Mullvad, Riseup) and can have a standby master: the same master on a second
   machine that takes over when the first is gone (failover). Two masters can
-  also be in use at once, each with its own VPN subnet and exit (2.336.0). A
+  also be in use at once, each with its own exit (2.336.0), and every
+  machine and device has the same VPN address on both. A
   site's DNS, DHCP and default gateway can run on two machines that share a
   virtual IP, an address that moves to the other machine when one stops
   (2.296.0, 2.301.0). Linked networks reach each other's shared services and

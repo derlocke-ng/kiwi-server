@@ -250,7 +250,7 @@ class TestInstalledFromMedia(StoreBase):
         with open(self.crt) as f:
             ca = f.read()
         script = agent.INSTALL % {"dir": t + "/agent", "url": "https://control.test:%d" % self.port, "name": "a", "ca": ca,
-                                  "at": "127.0.0.1", "salt": "s", "facts": "echo kernel=test",
+                                  "at": "127.0.0.1", "admin": "core", "salt": "s", "facts": "echo kernel=test",
                                   "path": t + "/bin/kiwi-agent", "script": agent.SCRIPT, "unit": agent.UNIT, "service": agent.SERVICE,
                                   "timer": agent.TIMER, "last": agent.LAST_SERVICE}
         env = dict(os.environ, PATH=t + "/bin:" + os.environ["PATH"], KIWI_AGENT_DIR=t + "/agent", KIWI_AGENT_STATE=t + "/state",

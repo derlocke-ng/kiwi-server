@@ -20,6 +20,11 @@ def line_hash(raw):
     return hashlib.sha256(raw.rstrip(b"\n")).hexdigest()
 
 
+def key_of(seed):
+    """The key a seed signs with."""
+    return hmac.new(seed.strip(), KEY_INFO, hashlib.sha256).digest()
+
+
 def key_from_seed(fleet_dir):
     """The signing key, from the network's seed while the store is open; None while it is closed."""
     try:
@@ -27,7 +32,20 @@ def key_from_seed(fleet_dir):
             seed = fh.read().strip()
     except OSError:
         return None
-    return hmac.new(seed, KEY_INFO, hashlib.sha256).digest() if seed else None
+    return key_of(seed) if seed else None
+
+
+def keys(fleet_dir):
+    """The signing keys, oldest first: those of the seeds before this one (secrets/pins.json, .audit/…: rotate.seed_begin),
+    then today's. [] while the store is closed."""
+    now = key_from_seed(fleet_dir)
+    try:
+        with open(os.path.join(fleet_dir, "secrets", "pins.json"), encoding="utf-8") as fh:
+            pins = json.load(fh)
+        before = [bytes.fromhex(v) for k, v in sorted(pins.items()) if k.startswith(".audit/")]
+    except (OSError, ValueError, AttributeError, TypeError):
+        before = []
+    return [k for k in before if k != now] + [now] if now else []
 
 
 def _mac(key, entry):
@@ -57,15 +75,16 @@ def entry(fields, prev, key=None):
     return json.dumps(e)
 
 
-def verify(path, key=None):
-    """{lines, chained, signed, since, broken: [(line number, why)]}: what of the log can be shown unchanged."""
+def verify(path, keys=()):
+    """{lines, chained, signed, since, broken: [(line number, why)]}: what of the log can be shown unchanged. `keys`: the
+    signing keys, oldest first. After a line signed with one, none before it counts any more: a removed controller knows it."""
     out = {"lines": 0, "chained": 0, "signed": 0, "since": "", "broken": []}
     try:
         with open(path, "rb") as fh:
             raw = [x for x in fh.read().split(b"\n") if x.strip()]
     except OSError:
         return out
-    before = None
+    before, at = None, 0
     for n, x in enumerate(raw, 1):
         out["lines"] += 1
         try:
@@ -84,7 +103,10 @@ def verify(path, key=None):
             out["chained"] += 1
             if "mac" in e:
                 out["signed"] += 1
-                if key and not hmac.compare_digest(str(e["mac"]), _mac(key, e)):
+                fits = [i for i, k in enumerate(keys) if i >= at and hmac.compare_digest(str(e["mac"]), _mac(k, e))]
+                if fits:
+                    at = fits[0]
+                elif keys:
                     out["broken"].append((n, "changed after it was written"))
         elif out["chained"]:
             out["broken"].append((n, "an entry without its chain"))

@@ -17,3 +17,7 @@ TimeoutStartSec=300
 
 [Install]
 WantedBy=multi-user.target
+
+# an apply in which this unit does not start ends with an error (kiwi-stack): the LAN has no way out without it
+[X-Kiwi]
+Needed=yes

@@ -1,6 +1,6 @@
 # kiwi-server stack — generated
 [Unit]
-Description=Kiwi Server stack on min.home (vpn-client, reverse-proxy)
+Description=Kiwi Server stack on min.home (mesh, reverse-proxy)
 After=network-online.target
 Wants=network-online.target
 

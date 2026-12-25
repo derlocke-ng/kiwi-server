@@ -163,14 +163,15 @@ class TestProvisionApi(StoreBase):
                                                ("desktop", "desktop"), ("router", "openwrt")]))
         hidden = {"csrf", "parts_shown", "then", "kind", "way", "back"}
         for (kind, way), w in ways.items():
-            body = self.page("/machines/add?kind=%s&way=%s" % (kind, way))[1]
-            form = body.split("<main", 1)[1].split('<form method="post"', 1)[1].split("</form>", 1)[0]
-            on_page = set(re.findall(r'\sname="([a-z_]+)"', form)) - hidden
+            # (a desktop: Add device's form, which can also make it a controller)
+            body = self.page("/add?kind=pc&way=desktop" if kind == "desktop" else "/machines/add?kind=%s&way=%s" % (kind, way))[1]
+            form = body.split("<main", 1)[1].split('<form class="adw-sheet', 1)[1].split("</form>", 1)[0]
+            on_page = set(re.findall(r'\sname="([a-z_]+)"', form)) - hidden - ({"manage", "managed"} if kind == "desktop" else set())
             self.assertEqual({f["name"] for f in w["fields"]}, on_page, (kind, way))
             for f in w["fields"]:
                 if f["type"] not in ("sign-in", "server", "apps"):
                     self.assertIn(">%s" % f["label"], form, (kind, way, f["name"]))
-            self.assertEqual(addflow.ROUTES[w["form"]], re.search(r'action="([^"]+)"', body.split("<main", 1)[1].split('<form method="post"', 1)[1]).group(1))
+            self.assertEqual(addflow.ROUTES[w["form"]], re.search(r'action="([^"]+)"', form).group(1))
         # the router's address is on record: no field asks for it where the page asks only without one
         self.assertNotIn("gateway", [f["name"] for f in ways[("home", "media")]["fields"]])
         self.assertEqual(next(f for f in ways[("home", "debian")]["fields"] if f["name"] == "gateway")["default"], "192.168.1.1")
@@ -184,8 +185,8 @@ class TestProvisionApi(StoreBase):
         self.assertEqual([(f["name"], f["type"]) for f in netcup["fields"]],
                          [("hoster", "sign-in"), ("provider_server", "server"), ("address", "text"), ("name", "text")])
         body = self.page("/machines/add?kind=rented&way=netcup")[1]
-        form = body.split("<main", 1)[1].split('<form method="post"', 1)[1].split("</form>", 1)[0]
-        self.assertEqual(set(re.findall(r'\sname="([a-z_]+)"', form)) - {"csrf", "way"}, {f["name"] for f in netcup["fields"]})
+        form = body.split("<main", 1)[1].split('<form class="adw-sheet', 1)[1].split("</form>", 1)[0]
+        self.assertEqual(set(re.findall(r'\sname="([a-z_]+)"', form)) - {"csrf", "way", "then"}, {f["name"] for f in netcup["fields"]})
 
     # ---- adding ---------------------------------------------------------------------------------------------
     def test_a_node_with_install_media(self):
@@ -200,7 +201,7 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(made["next"]["media"]["state"], "none")
         lychee = self.hosts()["lychee"]
         # (tang: the second machine on site runs a Tang server for the first one, setup.second_tang)
-        self.assertEqual([m for m in lychee["node"]["modules"] if m != "vpn-client"], ["git", "backup", "tang"])
+        self.assertEqual([m for m in lychee["node"]["modules"] if m != "mesh"], ["git", "backup", "tang"])
         self.assertEqual(lychee["target"], "ucore")
         self.assertEqual((self.audit(1)[0]["user"], self.audit(1)[0]["what"], self.audit(1)[0]["hosts"]),
                          ("phone", "machine added", ["lychee"]))
@@ -451,7 +452,7 @@ class TestProvisionApi(StoreBase):
         st, info, headers = self.call("GET", "/api/machines/%s/media?info=1" % master)
         self.assertEqual(st, 200, info)
         self.assertEqual(info, {"state": "ready", "size": len(data), "kind": "iso", "file": master + ".iso", "sha256": sha,
-                                "url": "/api/machines/%s/media" % master})
+                                "outdated": False, "url": "/api/machines/%s/media" % master})
         before = len(self.audit(5000))
         st, body, headers = self.call("GET", "/api/machines/%s/media" % master, raw=True)
         self.assertEqual((st, body), (200, data))

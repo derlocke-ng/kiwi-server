@@ -1,5 +1,6 @@
-"""Which tags the control image gets (tools/control-image-tags.sh): :2, which control nodes follow, holds a release's code
-only (the outside review of 20 Dec 2026, R1: every merge pushed it again)."""
+"""Which tags the control image gets (tools/control-image-tags.sh): a release's two names, :VERSION (which a control node's
+unit names) and :MAJOR, hold a release's code only (the outside review of 20 Dec 2026, R1: every merge pushed them again),
+and are always one image: the weekly build pushed :MAJOR alone, a second image of the release (22 Dec 2026)."""
 import os
 import shutil
 import subprocess
@@ -51,7 +52,7 @@ class TestTags(unittest.TestCase):
         self.assertEqual(self.tags(), "i:main")
 
     def test_the_weekly_run_and_by_hand(self):
-        self.assertEqual(self.tags("schedule"), "i:2")
+        self.assertEqual(self.tags("schedule"), "i:2.413.0,i:2")               # the release anew: both of its names, one image
         self.assertEqual(self.tags("workflow_dispatch"), "i:main")
         self.assertEqual(self.tags("pull_request"), "i:main")                   # (built, not pushed)
 

@@ -21,7 +21,7 @@ class WithAccountsTest(unittest.TestCase):
         self.assertNotIn("accounts", setupmod.machine_modules(out[0]))
         self.assertIn("accounts", setupmod.machine_modules(out[1]))
         self.assertNotIn("accounts", setupmod.machine_modules(out[2]))
-        self.assertEqual(setupmod.machine_modules(out[1])[0], "vpn-client")
+        self.assertEqual(setupmod.machine_modules(out[1])[0], "mesh")
         self.assertEqual(nodes[1], {"name": "quince", "preset": "cloud"})                  # (the answers are not changed)
 
     def test_ticked_or_taken_off_by_the_person(self):
@@ -79,7 +79,7 @@ class FirstAdminTest(unittest.TestCase):
         g = ui.admins_group({"state": "on", "people": [{"name": "anna", "link": c.first_admin()["link"]}]})
         self.assertEqual([(b["label"], b["do"]) for b in g["rows"][0]["buttons"]], [("Set password", "https://id.x/ui/reset?token=t")])
         c._token = lambda who, t: "tok"
-        c.login_person("anna")                                  # its first login: the link goes
+        c.login_person("anna", groups=["admins"])                                  # its first login: the link goes
         self.assertIsNone(c.first_admin())
 
     def test_it_waits_for_the_accounts_app(self):

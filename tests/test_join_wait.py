@@ -156,7 +156,10 @@ class TestJoinWaitsApi(StoreBase):
         st, got = self.call("GET", "/api/controllers/waiting", token="tok")
         self.assertEqual([(w["name"], w["fingerprint"], w["again"], w["invite"]) for w in got["waiting"]], [("pixel", fp, False, mine)])
         self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": "yes"}, token="tok")[0], 400)
-        self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": True}, token="tok"),
+        # with the fingerprint that was shown, only that key
+        st, no = self.call("POST", "/api/controllers/waiting/pixel", {"allow": True, "fingerprint": "AAAA-BBBB"}, token="tok")
+        self.assertEqual((st, got["waiting"][0]["fingerprint"] in no["error"]), (400, True), no)
+        self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": True, "fingerprint": got["waiting"][0]["fingerprint"]}, token="tok"),
                          (200, {"name": "pixel", "allowed": True}))
         st, got = self.call("POST", "/api/controller/hello", {"name": "pixel"})
         self.assertEqual(st, 200)

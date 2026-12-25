@@ -62,7 +62,8 @@ Tried in a local VM, 16–17 November (`tests/drills/standin-vm.sh`):
   came up by itself. Then, as a first apply does it (`unlock.bind`): the LUKS password added from
   the TPM's slot, a Tang server bound, the TPM's slot removed, `rd.neednet=1`. After that it was
   unlocked by the Tang server in 25 s, and with the LUKS password when the Tang server was off. The
-  TPM unlocks nothing once the machine is adopted, so the decision "no TPM" stands.
+  TPM unlocks nothing once the machine is adopted, so the decision "no TPM" stands, but for
+  one restart at a time that an admin turns on ([Self-unlock](self-unlock.md)).
 - A Tang server whose Tang keys are thrown away, for a machine without a TPM: not possible.
   Ignition asks the Tang server at the first start even when it is given the Tang server's
   advertisement, and waits for it forever.
@@ -146,7 +147,9 @@ reboot.
 
 ## Data disks (2.167.0)
 
-A new data disk (`mounts:` with a format word) goes into LUKS before its filesystem. Its LUKS key is
+A new data disk (`mounts:` with a format word) goes into LUKS before its filesystem. On a machine that
+opens with Tang servers it is bound to the same ones, with the machine's LUKS password in a second key
+slot ([How a data disk is keyed](disks.md#how-a-data-disk-is-keyed)). Elsewhere its LUKS key is
 derived from the seed (`disk/<where>` of the machine), so a machine installed anew unlocks it
 again, and is kept in `/etc/kiwi-server/disks/` on the system disk, which is encrypted itself:
 `/etc/crypttab` unlocks the data disk after the system's. A disk with data on it is left as it is

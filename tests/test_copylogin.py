@@ -109,12 +109,12 @@ class TestAsking(unittest.TestCase):
         seen = []
         args = types.SimpleNamespace(archive=None, ssh=None, fetch="203.0.113.40", recovery_file=None, passphrase_file=None, into="/nowhere",
                                      list=False, name=None, unsigned=False)
-        with mock.patch.object(sys, "stdin", io.StringIO("age-secret-key-1qq\nthe page's password\n")), \
+        with mock.patch.object(sys, "stdin", io.StringIO("age-secret-key-1qq\nthe network password\n")), \
                 mock.patch.object(copylogin, "fetch", lambda *a: seen.append(a) or b"x"), mock.patch.object(backup, "kind", lambda d: "store"), \
                 mock.patch.object(cli, "restore_copy", lambda a, name, data, into: seen.append((a.identity, data))), \
                 contextlib.redirect_stdout(io.StringIO()):
             cli.cmd_restore(args)
-        self.assertEqual(seen, [("203.0.113.40", "AGE-SECRET-KEY-1QQ", "the page's password"), ("AGE-SECRET-KEY-1QQ", b"x")])
+        self.assertEqual(seen, [("203.0.113.40", "AGE-SECRET-KEY-1QQ", "the network password"), ("AGE-SECRET-KEY-1QQ", b"x")])
         with mock.patch.object(sys, "stdin", io.StringIO("only one line\n")), self.assertRaises(KiwiError):
             cli.cmd_restore(args)
 

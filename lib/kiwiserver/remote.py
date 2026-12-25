@@ -3,6 +3,7 @@ other side. Everything that reaches a node goes through here — the fleet
 backup, `apply`, `status`, the tunnel `enroll` uses to reach the master's
 wg-easy — so one place knows how a host is addressed and how a failure reads.
 """
+import hashlib
 import os
 import re
 import shlex
@@ -28,18 +29,20 @@ SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMast
             "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
 KNOWN_HOSTS = ""   # the fleet's own known_hosts (secrets/known_hosts): set by configure()
 IDENTITIES = []    # private keys of the fleet's admin.ssh_keys that exist next to their .pub
+CERTIFICATES = []  # and what says who uses them (sshca.own_certificate): the machines' sshd log its name
 
 
-def configure(known_hosts, identities=()):
+def configure(known_hosts, identities=(), certificates=()):
     """The fleet keeps the machines' host keys next to its other secrets: a
     fresh machine is accepted on first contact, a changed key (a reinstall)
     is refused with a message that says what to do. The machines trust the
     keys in admin.ssh_keys; when the private key of one lies next to its .pub
     (a key made for the fleet, under its directory), ssh uses those keys and
     no other — the operator's agent may hold keys the machines never saw."""
-    global KNOWN_HOSTS, IDENTITIES
+    global KNOWN_HOSTS, IDENTITIES, CERTIFICATES
     KNOWN_HOSTS = known_hosts or ""
     IDENTITIES = [str(i) for i in identities]
+    CERTIFICATES = [str(c) for c in certificates if c]
 
 
 def jump_opts():
@@ -57,7 +60,23 @@ def ssh_opts(identities=True):
         opts += ["-o", "IdentitiesOnly=yes"]
         for i in IDENTITIES:
             opts += ["-i", i]
+        for c in CERTIFICATES:
+            opts += ["-o", "CertificateFile=%s" % c]
     return opts
+
+
+def _whose():
+    """Which network's connection a kept one is: its known hosts and its login keys, as they are now. %C of ssh knows user, name
+    and port only, so a command for one network's `lime.home` went through the connection kept for another's, which nothing checks
+    again (24 Dec 2026). A key that was exchanged logs in anew too."""
+    said = [KNOWN_HOSTS or ""]
+    for i in IDENTITIES or []:
+        try:
+            st = os.stat(i)
+            said.append("%s %d %d" % (i, st.st_ino, st.st_mtime_ns))
+        except OSError:
+            said.append(str(i))
+    return hashlib.sha256("\n".join(said).encode()).hexdigest()[:10]
 
 
 def _reused(opts):
@@ -77,7 +96,7 @@ def _reused(opts):
         return opts
     out = []
     for o in opts:          # ssh takes the first value of an option: the "no" ones are replaced, not followed
-        out.append("ControlMaster=auto" if o == "ControlMaster=no" else "ControlPath=%s/%%C" % d if o == "ControlPath=none" else o)
+        out.append("ControlMaster=auto" if o == "ControlMaster=no" else "ControlPath=%s/%s-%%C" % (d, _whose()) if o == "ControlPath=none" else o)
     return out + ["-o", "ControlPersist=120"]
 
 
@@ -124,6 +143,12 @@ def own_name(host):
                             "endpoint in its standby block" % (host.name, host.standby_of))
         return host.standby_endpoint
     return host.hostname
+
+
+def _strict(opts):
+    """Only a host key that is on record, or that the network's CA vouches for: no first contact. In front: ssh takes the first
+    value of an option."""
+    return ["-o", "StrictHostKeyChecking=yes"] + list(opts)
 
 
 def run_ok(tgt, timeout=30):
@@ -281,6 +306,14 @@ def addresses(host):
     return [a for i, a in enumerate(found) if a and a not in found[:i]]
 
 
+def public_address(host):
+    """A master's address on the Internet, or None. A standby carries its master's settings, `wg_host` with them: that is the
+    running master's address, and its set-up, or an install at the hoster, would hit that one (a lab, 25 Dec 2026)."""
+    if getattr(host, "standby_of", None):
+        return getattr(host, "standby_endpoint", "") or None
+    return ((host.role_settings_raw or {}).get("vpn-server") or {}).get("wg_host") or None
+
+
 def _mesh_address(host):
     """A node's mesh address before its settings are resolved: the one written, else the Address
     of the WireGuard config the master gave it. A machine at another site is reached there before
@@ -290,7 +323,8 @@ def _mesh_address(host):
         return str(raw["vpn_ip"])
     if "vpn-server" in raw or "vpn-server" in (raw.get("modules") or []) or not getattr(host, "fleet", None):
         return None         # a master's own client config is another network's (multi-hop)
-    conf = (raw.get("vpn-client") or {}).get("wireguard_config") or "secrets/%s.conf" % host.hostname
+    from .config import vpn_conf
+    conf = vpn_conf(host)
     try:
         with open(host.fleet.resolve_path(conf), encoding="utf-8") as fh:
             for line in fh:
@@ -351,8 +385,7 @@ def _ca_known():
 def _certified(tgt):
     """Does the machine there show a host certificate of the fleet's CA? Strict, so a key
     nobody vouches for is refused rather than recorded."""
-    opts = ["StrictHostKeyChecking=yes" if o == "StrictHostKeyChecking=accept-new" else o for o in ssh_opts()]
-    argv = ["ssh"] + opts + ["-o", "ConnectTimeout=8", tgt, "true"]
+    argv = ["ssh"] + _strict(ssh_opts()) + ["-o", "ConnectTimeout=8", tgt, "true"]
     try:
         return subprocess.run(argv, capture_output=True, timeout=30).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -406,7 +439,9 @@ def _fail(where, r):
                             % (where, "Unlock disk on its page" if util.from_an_app() else "kiwi-server unlock"))
         raise NamedError("host-key-changed", "%s: the machine's SSH host key is not the one on record (reinstalled?) — "
                          "when that is expected: ssh-keygen -R %s -f %s" % (where, host, KNOWN_HOSTS or "~/.ssh/known_hosts"))
-    raise KiwiError("%s: %s" % (where, lines[-1]))
+    e = KiwiError("%s: %s" % (where, lines[-1]))
+    e.status = r.returncode         # (what the command there ended with)
+    raise e
 
 
 def _timed(tgt, script, began):
@@ -417,11 +452,13 @@ def _timed(tgt, script, began):
             print("[times] %5.1f s  %s  %s" % (time.time() - began, tgt, first[:90]), file=sys.stderr, flush=True)
 
 
-def run(tgt, script, data=None, runner=subprocess.run, options=(), timeout=None):
+def run(tgt, script, data=None, runner=subprocess.run, options=(), timeout=None, strict=False):
     """A shell script as root on the machine; stdout as bytes. `options` are more for ssh.
-    `timeout`: seconds for all of it, then a KiwiError (a look at a machine must end)."""
+    `timeout`: seconds for all of it, then a KiwiError (a look at a machine must end). `strict`: a connection of its own, to a
+    machine whose host key is on record already: for what cannot be taken back."""
     # with options of its own (a forward of a ring): a connection of its own, the forward ends with it
-    argv = ["ssh"] + (ssh_opts() if options else _reused(ssh_opts())) + list(options) + [tgt, "sudo sh -c " + shlex.quote(script)]
+    opts = _strict(ssh_opts()) if strict else ssh_opts() if options else _reused(ssh_opts())
+    argv = ["ssh"] + opts + list(options) + [tgt, "sudo sh -c " + shlex.quote(script)]
     began = time.time()
     try:
         r = runner(argv, input=data, capture_output=True, **({"timeout": timeout} if timeout else {}))

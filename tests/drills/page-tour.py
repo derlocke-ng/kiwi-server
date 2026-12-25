@@ -62,6 +62,7 @@ def main():
     case.c.onion = lambda: {"%s.%s" % (x["service"], x["host"]): x for x in madeup.hidden()["services"]}
     case.c.accounts = madeup.accounts
     case.c.has_jabber_join = lambda: True
+    case.c.has_public_accounts = lambda: "accounts-public" in listed["accounts_at"]
     case.ask("/login", {"password": case.PW})
     case.c.refresh_status()
     with open(case.c.health_file, "w") as fh:

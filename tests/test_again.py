@@ -1,17 +1,27 @@
 """A job run again (Retry), what a job may be asked for, and what a controller is told of both: Kiwi's session and a review,
 20 Dec 2026. The answers here are the examples Kiwi's own tests hold."""
+import contextlib
+import io
+import json
 import os
+import re
 import tempfile
 import types
 import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
 
-from kiwiserver import config, federation
-from kiwiserver.control import HOSTS_MOST, Control
+import test_kiwiserver as tk
+from kiwiserver import cli, config, control as controlmod, federation, remote, util
+from kiwiserver.control import HOSTS_MOST, Control, not_taken
 from kiwiserver.util import KiwiError
+
+ASKED = 1797746400              # 20 Dec 2026, 06:00:00 UTC
 
 
 def ended(action, hosts, state="failed", ask=None, steps=None, left=()):
-    job = {"id": "20261220-070000-abc", "action": action, "hosts": list(hosts), "state": state}
+    job = {"id": "20261220-070000-abc", "action": action, "hosts": list(hosts), "state": state, "asked": ASKED}
     if ask is not None:
         job["ask"] = ask
     if steps:
@@ -20,6 +30,11 @@ def ended(action, hosts, state="failed", ask=None, steps=None, left=()):
 
 
 class TestRetry(unittest.TestCase):
+    def setUp(self):        # (a test file that ran before in the same process leaves its network's time zone)
+        zone = mock.patch.object(util, "zone", return_value=util.zone_named("UTC"))
+        zone.start()
+        self.addCleanup(zone.stop)
+
     def test_what_failed_and_what_was_not_reached(self):
         job = ended("apply", ["papaya", "quince", "mango"], ask={}, steps=[("papaya", "ok"), ("quince", "failed"), ("mango", "left")])
         self.assertEqual(Control.retry(job), {"hosts": ["quince", "mango"], "skip": ["mango"], "ask": ""})
@@ -33,7 +48,27 @@ class TestRetry(unittest.TestCase):
         job = ended("restore", ["papaya"], ask={"module": "vault", "at": "2026-12-19T03:15:00Z"})
         self.assertEqual(Control.retry(job), {"hosts": ["papaya"], "skip": [], "ask":
                          "Restore vault on papaya to 2026-12-19 03:15? What it has now is replaced."})
-        self.assertIn("Restore everything on papaya to the newest backup?", Control.retry(ended("restore", ["papaya"], ask={}))["ask"])
+
+    def test_a_restore_to_the_newest_backup_means_the_newest_of_that_day(self):
+        """An app broken at noon is restored to last night's backup; the backup server is away and the job fails. The next night backs
+        the broken app up, and Retry took that one: something else than what had failed."""
+        job, asked = ended("restore", ["papaya"], ask={"module": "vault"}), []
+        self.assertRegex(Control.retry(job)["ask"], r"^Restore vault on papaya to its newest backup from before 2026-12-20 \d\d:00\? What")
+        me = types.SimpleNamespace(job=lambda jid: job, retry=Control.retry, asked_again=Control.asked_again,
+                                   start=lambda *a, **kw: asked.append((a, kw)) or "new")
+        Control.again(me, "x", user="plum")
+        self.assertEqual(asked, [(("restore", ["papaya"]), {"user": "plum", "at": "before:2026-12-20T06:00:00Z", "module": "vault", "only": False})])
+        me = types.SimpleNamespace(kiwi=["kiwi-server"], fleet_path="f")
+        self.assertEqual(Control.argv(me, "restore", ["papaya"], "before:2026-12-20T06:00:00Z", "vault"),
+                         ["kiwi-server", "backups", "f", "papaya", "vault", "--restore", "--before", "2026-12-20T06:00:00Z"])
+        for at in ("before:", "before:--ssh", "before:before:2026-12-20T06:00:00Z"):
+            with self.assertRaises(KiwiError):
+                Control.argv(me, "restore", ["papaya"], at, "vault")
+        # one that failed again is asked for with the first one's time
+        again = dict(ended("restore", ["papaya"], ask={"module": "vault", "at": "before:2026-12-20T06:00:00Z"}), asked=ASKED + 86400)
+        self.assertEqual(Control.asked_again(again)["at"], "before:2026-12-20T06:00:00Z")
+        self.assertEqual(Control.retry(again)["ask"], Control.retry(job)["ask"])
+        self.assertIsNone(Control.retry(dict(job, asked=None)))                     # when is not known: nor which was the newest
 
     def test_not_what_cannot_be_asked_the_same_way(self):
         self.assertIsNone(Control.retry(ended("restore", ["papaya"])))                # from before: which app is not known
@@ -45,7 +80,8 @@ class TestRetry(unittest.TestCase):
     def test_it_asks_for_the_same_again(self):
         asked = []
         job = ended("restore", ["papaya"], ask={"module": "vault", "at": "2026-12-19T03:15:00Z"})
-        me = types.SimpleNamespace(job=lambda jid: job, retry=Control.retry, start=lambda *a, **kw: asked.append((a, kw)) or "new")
+        me = types.SimpleNamespace(job=lambda jid: job, retry=Control.retry, asked_again=Control.asked_again,
+                                   start=lambda *a, **kw: asked.append((a, kw)) or "new")
         self.assertEqual(Control.again(me, "x", user="plum"), "new")
         self.assertEqual(asked.pop(), (("restore", ["papaya"]), {"user": "plum", "at": "2026-12-19T03:15:00Z", "module": "vault", "only": False}))
         job = ended("setup", ["papaya"], ask={"only": True}, steps=[("papaya", "failed")])
@@ -61,6 +97,119 @@ class TestRetry(unittest.TestCase):
         job = ended("apply", ["papaya"], ask={}, steps=[("papaya", "failed")])
         with self.assertRaisesRegex(KiwiError, "no machine is left"):
             Control.again(me, "x", skip=True)
+
+
+class TestTheNewestOfThatDay(tk.Base):
+    """`backups NETWORK MACHINE [APP] --restore --before TIME`: only an app that was backed up since needs the time."""
+    network = tk.TestRecovery.network
+
+    def ran(self, *argv, snaps=()):
+        f, ran, out, err = self.network(), [], io.StringIO(), io.StringIO()
+        listing = "backup.lychee.kiwi\t" + json.dumps([{"short_id": "a%d" % i, "time": t, "tags": [m, "frozen"]} for i, (m, t) in enumerate(snaps)]) + "\n"
+        with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), \
+                mock.patch.object(remote, "run", lambda tgt, script, data=None, **k: listing.encode() if "snapshots" in script else b""), \
+                mock.patch.object(remote, "run_stream", lambda tgt, script, **k: ran.append(script) or 0), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["backups", f.path, "papaya"] + list(argv) + ["--restore", "--before", "2026-12-20T06:00:00Z"])
+        return rc, ran, out.getvalue() + err.getvalue()
+
+    def test_an_app_backed_up_since(self):
+        old, new = ("vault", "2026-12-20T03:00:00Z"), ("vault", "2026-12-21T03:00:00Z")
+        proxy = ("reverse-proxy", "2026-12-20T03:00:00Z")
+        self.assertEqual(self.ran("vault", snaps=[old, new])[:2], (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
+        self.assertEqual(self.ran("vault", snaps=[old])[:2], (0, ["kiwi-stack restore vault"]))
+        self.assertEqual(self.ran(snaps=[old, new, proxy])[:2],
+                         (0, ["kiwi-stack restore reverse-proxy", "kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
+
+    def test_an_app_whose_first_backup_came_since(self):
+        new, proxy = ("vault", "2026-12-21T03:00:00Z"), ("reverse-proxy", "2026-12-20T03:00:00Z")
+        rc, ran, said = self.ran("vault", snaps=[new])
+        self.assertEqual((rc, ran), (1, []))
+        self.assertIn("papaya: no backup from ", said)
+        rc, ran, said = self.ran(snaps=[new, proxy])
+        self.assertEqual((rc, ran), (0, ["kiwi-stack restore reverse-proxy"]))
+        self.assertIn("papaya: not restored: vault (no backup from ", said)
+
+    def test_it_goes_with_no_other_time(self):
+        self.assertEqual(self.ran("vault", "--time", "2026-12-19 03:00")[:2], (1, []))
+
+
+class TestWhatAnActionTakes(unittest.TestCase):
+    def test_nothing_is_left_out_without_a_word(self):
+        for asked in (("apply", ["papaya"], "", "vault"), ("status", ["papaya"], "2026-12-20 06:00"), ("backup", ["papaya", "quince"]),
+                      ("restore", ["papaya"], "", "vault", True), ("apply", ["m%d" % i for i in range(HOSTS_MOST + 1)])):
+            self.assertTrue(not_taken(*asked), asked)
+        for asked in (("apply", ["papaya", "quince"]), ("apply", ["papaya"], "192.0.2.7"), ("restore", ["papaya"], "2026-12-20T03:00:00Z", "vault"),
+                      ("netboot", ["papaya"], "", "cancel"), ("backup", []), ("setup", ["papaya"], "", "", True)):
+            self.assertEqual(not_taken(*asked), "", asked)
+
+    def test_what_a_button_sends_is_taken(self):
+        """Every form of the page that posts to /run: what it sends besides the machine is what its action takes."""
+        with open(controlmod.__file__.replace("control.py", "web.py"), encoding="utf-8") as fh:
+            forms = re.findall(r'<form[^>]*action="/run"[^>]*>(.*?)</form>', fh.read(), re.S)
+        seen = 0
+        for form in forms:
+            action = re.search(r'name="action"\s*value="([a-z-]+)"', form)
+            if action and action.group(1) in controlmod.ACTIONS:
+                seen += 1
+                has = {n: "x" for n in ("at", "module") if re.search(r'name="%s"' % n, form)}
+                self.assertEqual(not_taken(action.group(1), ["papaya"] if 'name="host"' in form else [], **has), "", form)
+        self.assertGreater(seen, 30)
+
+    def test_two_backup_servers_are_pruned_at_once(self):
+        """The control node's own prune asks for every backup server that is due: with two of them it was "which machine?", every day."""
+        me = types.SimpleNamespace(kiwi=["kiwi-server"], fleet_path="f")
+        self.assertEqual(Control.argv(me, "prune", ["lychee", "quince"]), ["kiwi-server", "prune", "f", "lychee", "quince"])
+        for hosts in ([], ["lychee", "quince"]):        # (this node alone; with none it was every machine)
+            with self.assertRaises(KiwiError):
+                Control.argv(me, "self-update", hosts)
+
+
+@unittest.skipUnless(tk.have("age") and tk.have("age-keygen") and tk._have_web(), "age, fastapi or uvicorn not installed")
+class TestTheRoutes(tk.WebBase):
+    def api(self, body):
+        req = urllib.request.Request(self.url + "/api/jobs", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer tok"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_the_page_and_the_api_start_what_was_asked_or_nothing(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        name = sorted(self.f.hosts)[0]
+        token = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines")[1]).group(1)
+        started = []
+        with mock.patch.object(self.c, "start", lambda action, hosts=(), **kw: started.append((action, list(hosts), kw["at"], kw["module"])) or "j1"), \
+                mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
+            # a Cancel lost its word here, and what was left was a reinstall
+            self.assertEqual(self.ask("/run", {"csrf": token, "action": "netboot", "host": name, "module": "cancel"}), (303, "/jobs/j1"))
+            self.assertEqual(self.api({"action": "apply", "hosts": [name], "at": "192.0.2.7"}), (200, {"job": "j1"}))
+            self.assertEqual(started, [("netboot", [name], "", "cancel"), ("apply", [name], "192.0.2.7", "")])
+            for action, more, why in (("apply", {"module": "vault"}, "apply takes no \"module\""), ("backup", {}, "name none")):
+                code, where = self.ask("/run", dict({"csrf": token, "action": action, "host": name}, **more))
+                self.assertEqual(code, 303)
+                while code == 303:              # (its page, or the one that page leads on to)
+                    code, where = self.ask(where)
+                self.assertIn(why[1:].replace('"', "&#34;"), where)       # (said with a capital)
+                code, got = self.api(dict({"action": action, "hosts": [name]}, **more))
+                self.assertEqual(code, 400)
+                self.assertIn(why, got["error"])
+            many = [("csrf", token), ("action", "desk-update")] + [("desk", "pc%d" % i) for i in range(HOSTS_MOST - 1)]
+            self.assertIn("answer=", self.ask("/run-many", many)[1])
+        self.assertEqual(len(started), 2)
+
+    def test_an_erase_takes_every_ticked_part(self):
+        parts, started = ["app%d@papaya" % i for i in range(130)], []
+        with mock.patch.object(self.c, "start", lambda action, hosts=(), **kw: started.append(kw["module"].split(",")) or "j1"), \
+                mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
+            req = urllib.request.Request(self.url + "/api/accounts", data=json.dumps({"op": "erase", "name": "dora", "parts": parts}).encode(),
+                                         headers={"Content-Type": "application/json", "Authorization": "Bearer tok"})
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(json.loads(r.read())["job"], "j1")
+        self.assertEqual(started, [parts])
 
 
 class TestNamesOfTheInternet(unittest.TestCase):

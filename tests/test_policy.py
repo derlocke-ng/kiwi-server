@@ -31,8 +31,7 @@ class TestPolicy(unittest.TestCase):
         r = self.rows(self.fleet())
         vault = r[("medlar", "vault")]
         self.assertEqual((vault["copies"], vault["standby"], vault["need"]), ("standby", "quince", "normal"))
-        self.assertEqual(policy.sentence(vault), "vault: away while medlar is; its warm standby is on quince, for a "
-                                                 "switchover while medlar runs.")
+        self.assertEqual(policy.sentence(vault), "vault: away while medlar is, until you start it on its warm standby quince.")
         self.assertEqual((r[("medlar", "dns")]["where"], r[("medlar", "dns")]["need"]), ("here", "must"))
         self.assertEqual(policy.sentence(r[("medlar", "games")]),
                          "games: away while medlar is; back from its backups if medlar is installed anew. It can wait.")

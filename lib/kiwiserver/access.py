@@ -488,8 +488,7 @@ def lan_ports(lan, name, hostname):
 def gateway_lan(lan, machines):
     """The gateway module's lan_groups: what each group of the local network may reach in the mesh
     through a gateway (the machines it reaches only there: masters, machines at another site,
-    nodes by their mesh address). machines: [{name, hostname, ip, master, also}]; `also`: a machine's
-    addresses on the other masters in use (docs/design/two-masters.md), given the same as `ip`."""
+    nodes by their mesh address). machines: [{name, hostname, ip, master}]."""
     out = []
     for g in (lan or {}).values():
         g = g or {}
@@ -501,12 +500,12 @@ def gateway_lan(lan, machines):
             out.append("%s all" % net)
             continue
         for m in machines:
-            ips = [a for a in [m.get("ip")] + list(m.get("also") or []) if a]
-            if not ips:
+            ip = m.get("ip")
+            if not ip:
                 continue
             mine = {m["name"], m["hostname"]}
             if not m.get("master") and ("nodes" in reach or mine & set(reach)):
-                out += ["%s to %s any" % (net, ip) for ip in ips]
+                out.append("%s to %s any" % (net, ip))
                 continue
             ports = []
             if not m.get("master") and ("apps" in reach or any(":" not in e and e.rsplit(".", 1)[-1] in mine for e in reach)
@@ -514,7 +513,7 @@ def gateway_lan(lan, machines):
                 ports += ["tcp:443", "tcp:80"]
             ports += ["tcp:" + e.partition(":")[2] for e in reach if ":" in e and e.partition(":")[0] in mine]
             if ports:
-                out += ["%s to %s %s" % (net, ip, ",".join(dict.fromkeys(ports))) for ip in ips]
+                out.append("%s to %s %s" % (net, ip, ",".join(dict.fromkeys(ports))))
         out.append("%s drop" % net)
     return out
 
@@ -600,8 +599,11 @@ def admin_ranges(groups):
 
 def next_range(groups, mesh):
     """A free /24 of the mesh for a new group: after the highest one in use."""
+    from . import bootrelay
     net = ipaddress.ip_network(mesh, strict=False)
     used = []
+    if net.version == 4 and net.prefixlen < bootrelay.BOOT_BITS:        # where machines that wait at boot answer (NAME-boot)
+        used.append(list(net.subnets(new_prefix=bootrelay.BOOT_BITS))[-1])
     for g in (groups or {}).values():
         try:
             used.append(ipaddress.ip_network((g or {}).get("subnet"), strict=False))
@@ -678,7 +680,7 @@ def device_address(text, mesh=""):
 def put(data, master, role, groups, everywhere=False):
     """The groups into the fleet file's data, where it has them: the master's own settings,
     or the defaults when they are set there and not on the master. `everywhere` (several
-    masters in use): always the defaults, so every master has them (each in its own range);
+    masters in use): always the defaults, so every master has them;
     the master's own block loses them."""
     host = (data.get("hosts") or {}).get(master)
     own = isinstance(host, dict) and isinstance(host.get(role), dict) and isinstance(host[role].get("vpn-server"), dict) \

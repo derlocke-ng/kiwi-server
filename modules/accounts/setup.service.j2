@@ -1,5 +1,5 @@
 [Unit]
-Description=Accounts on {{ hostname }}: the rules for everyone, and the sign-up page's token
+Description={{ 'Accounts' if internal else 'Public accounts' }} on {{ hostname }}: the rules for everyone, and the sign-up page's token
 Documentation=https://github.com/derlocke-ng/kiwi-server
 After=kiwi-stack.service
 
@@ -9,7 +9,7 @@ Type=oneshot
 # most. (Until 0.126.2 this asked `kanidmd healthcheck`, which Kanidm 1.12 no longer has: the wait
 # never ended early, and every apply of the machine took two minutes more.)
 ExecStartPre=/bin/sh -c 'for i in $(seq 60); do curl -fsk -m 3 -o /dev/null https://{{ container_ip }}:8443/status && exit 0; sleep 2; done; exit 0'
-ExecStart=/bin/sh {{ docker_dir }}/kiwi/accounts.sh setup
+ExecStart=/bin/sh {{ docker_dir }}/kiwi/{{ part }}.sh setup
 
 [Install]
 WantedBy=multi-user.target

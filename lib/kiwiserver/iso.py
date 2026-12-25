@@ -17,11 +17,12 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import time
 from urllib.parse import urlparse
 
-from . import thin, util
+from . import datadisk, thin, util
 from .util import KiwiError
 from .targets import debian as debian_target
 
@@ -262,6 +263,41 @@ if [ -n "$why" ]; then
 fi
 """
 
+# CoreOS finds its own partitions by name at the first start: it encrypts and formats the one named root and copies the
+# system out of the file system labelled root. A second disk with such a name can be taken for it and be erased, and with a
+# second file system labelled boot CoreOS does not start at all. So the install stops while nothing is written yet (24 Dec 2026)
+OTHER_DISKS_SH = r"""
+other_system_disk() {   # DISK [DISK…]: the disk that is installed on, and those that do not count (the stick). Prints the first other
+    # disk with a partition named, or a file system labelled, boot or root
+    local own=" " d p found
+    for d in "$@"; do own+="$(readlink -f "$d") "; done
+    while read -r p; do
+        found=
+        while read -r d; do
+            case $own in *" $d "*) found=; break ;; esac
+            found=${found:-$d}
+        done < <(lsblk -nrspo NAME,TYPE "$p" 2>/dev/null | awk '$2 == "disk" { print $1 }')
+        [ -z "$found" ] || { echo "$found"; return 0; }
+    done < <(lsblk -nrpo NAME,LABEL,PARTLABEL 2>/dev/null | awk -F '[ ]' '$2 ~ /^(boot|root)$/ || $3 ~ /^(boot|root)$/ { print $1 }')
+    return 1
+}
+"""
+
+OTHER_DISKS_SCRIPT = r"""#!/bin/bash
+set -u
+@OTHER_DISKS_SH@
+target=@DISK@
+stick=$(findmnt -no SOURCE /run/media/iso 2>/dev/null | head -n1)
+[ -z "$stick" ] || { parent=$(lsblk -no PKNAME "$stick" 2>/dev/null | head -n1); stick=${parent:+/dev/$parent}; }
+if other=$(other_system_disk "$target" ${stick:+"$stick"}); then
+    for t in /dev/console /dev/tty1 /dev/ttyS0; do
+        printf '\nkiwi-server: @HOST@ is not installed: %s has a boot or root partition of another Linux system, and CoreOS could take it for its own and erase it.\nTake that disk out, or erase it if it is not needed, and start again from this stick. The disks here:\n%s\n' \
+            "$other" "$(lsblk -d -o NAME,SIZE,MODEL,TRAN)" 2>/dev/null > "$t" || true
+    done
+    exit 1
+fi
+""".replace("@OTHER_DISKS_SH@", OTHER_DISKS_SH.strip())
+
 AUTO_DISK_SCRIPT = r"""#!/bin/bash
 set -u
 src=$(findmnt -no SOURCE /run/media/iso 2>/dev/null || true)
@@ -273,8 +309,9 @@ if [ -n "$src" ]; then
 fi
 # a disk on USB is never chosen by itself: a backup disk left plugged in must not be erased
 # when the machine's own disk is not seen (set disk: to install on a USB disk on purpose)
-mapfile -t disks < <(lsblk -dnbpo NAME,TYPE,RM,RO,SIZE,TRAN | awk -v live="$live" \
-    '$2=="disk" && $3==0 && $4==0 && $5>=8000000000 && $1!=live && $1!~/zram|loop/ && $6!="usb" {print $1}')
+# nor is one of the machine's data disks (KIWI_DATA: datadisk.MEDIA_SH, for a machine that has some)
+mapfile -t disks < <(lsblk -dnbpo NAME,TYPE,RM,RO,SIZE,TRAN | awk -v live="$live" -v data="${KIWI_DATA:-}" \
+    '$2=="disk" && $3==0 && $4==0 && $5>=8000000000 && $1!=live && $1!~/zram|loop/ && $6!="usb" && !index(data, " " $1 " ") {print $1}')
 if [ "${#disks[@]}" -ne 1 ]; then
     {
         echo
@@ -339,10 +376,18 @@ def customize_args(host, ign_path, poweroff=True):
     pre_text = guard_script(host, mid)          # first of all: this media installed the machine already?
     if getattr(host, "unlock_standin", False):
         pre_text += TPM_CHECK_SCRIPT.replace("@HOST@", host.name).split("\n", 1)[1]
+    data = datadisk.media_sh(host)
+    if data:            # before anything is erased: the disk to install on is none of the machine's data disks
+        pre_text += data + (
+            "if ! kiwi_data_disks %s; then\n    for t in /dev/console /dev/tty1 /dev/ttyS0; do\n"
+            "        printf '\\nkiwi-server: %s is not installed: %%s.\\n%s.\\n' \"$KIWI_WHY\" > \"$t\" 2>/dev/null || true\n"
+            "    done\n    exit 1\nfi\n" % (shlex.quote(str(disk)), host.name, datadisk.MEDIA_TODO % host.name))
     if disk == "auto":
         pre_text += AUTO_DISK_SCRIPT.split("\n", 1)[1]
     else:
         argv += ["--dest-device", disk]
+    pre_text += OTHER_DISKS_SCRIPT.replace("@HOST@", host.name).replace(
+        "@DISK@", '"${disks[0]}"' if disk == "auto" else shlex.quote(str(disk))).split("\n", 1)[1]
     pre = os.path.join(util.parent(ign_path), host.name + ".pre-install.sh")
     util.write_text(pre, pre_text, mode=0o700)
     argv += ["--pre-install", pre]

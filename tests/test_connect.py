@@ -21,7 +21,7 @@ class TestConnectable(unittest.TestCase):
         self.assertEqual(names["control"], ("play.papaya.home", "/back"))                 # the game page
         self.assertEqual(names["control-page"], ("control.papaya.home", "/login/back"))    # the control page, its admins
         self.assertEqual(cli.PKCE, {"immich", "control", "control-page"})
-        self.assertEqual(cli.GROUPED, {"control": ("play_group", "games"), "control-page": ("admin_group", "admins")})
+        self.assertEqual(cli.GROUPED, {"control": ("play_group", "games"), "control-page": ("", "admins,operators,viewers")})
         self.assertEqual(cli.SSO_MODULE, {"control-page": "control"})
 
     def test_a_vault_with_its_own_address_is_found_there(self):

@@ -7,8 +7,8 @@ pw=$KIWI_ADMIN_PASSWORD
 user=$KIWI_ADMIN_USER
 email=$KIWI_ADMIN_EMAIL
 unset KIWI_ADMIN_PASSWORD
-oidc_secret=$KIWI_OIDC_SECRET
-unset KIWI_OIDC_SECRET
+oidc_secret=$KIWI_OIDC_SECRET public_oidc_secret=$KIWI_PUBLIC_OIDC_SECRET
+unset KIWI_OIDC_SECRET KIWI_PUBLIC_OIDC_SECRET
 
 say() { echo "kiwi: $*"; }
 
@@ -50,20 +50,33 @@ admin() {
     fi
 }
 
-# the network's accounts (the accounts module) as a way to sign in: "Sign in with accounts"
-accounts() {
-    [ -n "$KIWI_OIDC_CLIENT" ] && [ -n "$oidc_secret" ] || return 0
-    id=$(forgejo admin auth list 2>/dev/null | awk '$2 == "accounts" { print $1 }')
-    set -- --name accounts --provider openidConnect --key "$KIWI_OIDC_CLIENT" --secret "$oidc_secret" \
-        --auto-discover-url "$KIWI_OIDC_ISSUER/.well-known/openid-configuration" --scopes openid --scopes email --scopes profile \
-        --group-claim-name kiwi_roles --admin-group admin        # the network's admins (accounts: group admins)
+# a way to sign in: "Sign in with NAME"
+provider() { # NAME CLIENT SECRET ISSUER [OPTION...]
+    name=$1 client=$2 secret=$3 issuer=$4; shift 4
+    [ -n "$client" ] && [ -n "$secret" ] || return 0
+    mark=/var/lib/gitea/.kiwi-$name now=$(printf '%s\n' "$client" "$secret" "$issuer" | sha256sum | cut -c1-64)
+    id=$(forgejo admin auth list 2>/dev/null | awk -v n="$name" '$2 == n { print $1 }')
+    set -- --name "$name" --provider openidConnect --key "$client" --secret "$secret" \
+        --auto-discover-url "$issuer/.well-known/openid-configuration" --scopes openid --scopes email --scopes profile "$@"
     if [ -z "$id" ]; then
-        forgejo admin auth add-oauth "$@" >/dev/null && say "people sign in with the network's accounts now"
+        forgejo admin auth add-oauth "$@" >/dev/null && say "people sign in with $name now" && printf '%s\n' "$now" > "$mark"
     else
-        forgejo admin auth update-oauth --id "$id" "$@" >/dev/null
+        forgejo admin auth update-oauth --id "$id" "$@" >/dev/null || return 0
+        # Forgejo has read the client and its secret when it started: a changed one counts from its next start on
+        [ "$now" = "$(cat "$mark" 2>/dev/null)" ] || { printf '%s\n' "$now" > "$mark" && again=yes; }
     fi
+}
+accounts() {
+    # the network's accounts (the accounts module), its admins (their group admins) among them; and the public ones (the
+    # accounts-public module), whose word on who is an admin is not asked for.
+    # Who comes from there is a restricted user: they see what they were added to, not what every signed-in person sees.
+    # Without the mark of the public accounts nobody gets in. The network's own are told not to be restricted: one who also
+    # connected a public account to their user would stay it
+    provider accounts "$KIWI_OIDC_CLIENT" "$oidc_secret" "$KIWI_OIDC_ISSUER" --group-claim-name kiwi_roles --admin-group admin{{ ' --restricted-group nobody' if public_accounts_client }}
+    provider public-accounts "$KIWI_PUBLIC_OIDC_CLIENT" "$public_oidc_secret" "$KIWI_PUBLIC_OIDC_ISSUER" --required-claim-name kiwi_roles --required-claim-value public \
+        --group-claim-name kiwi_roles --restricted-group {{ 'nobody' if public_accounts_open else 'public' }}
 }
 
 # in the background, so that Forgejo runs whatever happens there
-{ admin; accounts; } &
+{ again=; admin; accounts; [ -z "$again" ] || { say "a sign-in has changed: Forgejo starts again"; kill -TERM 1; }; } &
 exec /usr/bin/dumb-init -- /usr/local/bin/docker-entrypoint.sh

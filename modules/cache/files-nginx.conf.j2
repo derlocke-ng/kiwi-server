@@ -39,6 +39,8 @@ http {
         proxy_cache_use_stale error timeout updating;
         proxy_read_timeout 900s;
         add_header X-Cache $upstream_cache_status;
+        # this machine's LAN address now, or nothing (lan.sh writes it)
+        location = /lan { default_type text/plain; root /etc/nginx/lan; try_files /address =404; }
         location ~ ^/files/(?<files_host>[a-z0-9.-]+)/(?<files_path>.*)$ {
             if ($files_known = 0) { return 403; }
             # kept as variables: a regex's captures are gone in the named location below

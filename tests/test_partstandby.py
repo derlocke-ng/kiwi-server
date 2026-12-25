@@ -96,6 +96,96 @@ class TestStandby(unittest.TestCase):
             self.assertEqual((rc != 0, said), (True, []), bad)
             self.assertIn("kiwi-standby:", err)
 
+    def sender(self, cp, state="paused"):
+        """(run, the folder kept ready): SEND over a real folder, with a made-up podman and rsync; `cp`: what it does."""
+        db, log = os.path.join(self.tmp, "db"), os.path.join(self.tmp, "log")
+        os.makedirs(db)
+        with open(os.path.join(db, "one"), "w") as fh:
+            fh.write("1")
+        with open(os.path.join(self.tmp, "send.conf"), "w") as fh:
+            fh.write("runtime podman\n%s frozen kn-db\n/srv/files bulk\n" % db)
+        os.makedirs(os.path.join(self.tmp, "bin"))
+        for n, text in {"podman": '[ "$1" != inspect ] || { echo %s; exit 0; }\necho "podman $*" >> %s' % (state, log), "logger": "exit 0", "cp": cp,
+                        "rsync": 'echo "rsync ${@: -1} $(cat "${@: -1}/one")" >> %s; exit ${RC:-0}' % log}.items():
+            with open(os.path.join(self.tmp, "bin", n), "w") as fh:
+                fh.write("#!/bin/bash\n" + text + "\n")
+            os.chmod(os.path.join(self.tmp, "bin", n), 0o755)
+        script = ps.SEND.replace("/etc/kiwi-server/standby/send.conf", self.tmp + "/send.conf")
+
+        def run(cmd="rsync --server --sender -logDtpre.iLsfxCIvu --timeout=30 --numeric-ids . %s/" % db, **env):
+            if os.path.exists(log):
+                os.remove(log)
+            r = subprocess.run(["bash", "-c", script], env=dict({"PATH": self.tmp + "/bin:/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": cmd}, **env),
+                               capture_output=True, text=True)
+            return r.returncode, open(log).read().splitlines() if os.path.exists(log) else [], r.stderr
+        return run, db
+
+    CLONES = 'a=(); for x in "$@"; do [ "$x" = --reflink=always ] || a+=("$x"); done; exec /usr/bin/cp "${a[@]}"'
+
+    def test_it_is_paused_for_a_clone_only_where_the_disk_can_make_one(self):
+        """A database of 6 GB stood still for a minute at each copy, for as long as it was read (the drill, 25 Dec 2026)."""
+        run, db = self.sender(self.CLONES)
+        rc, said, err = run()
+        self.assertEqual((rc, said), (0, ["podman pause kn-db", "podman unpause kn-db", "rsync %s.kiwi-read/ 1" % db]))
+        self.assertRegex(err, r"^kiwi-paused \d+\n$")
+        self.assertFalse(os.path.exists(db + ".kiwi-read"))
+        self.assertEqual(run(RC="12")[0], 12)                               # the read breaks off: the clone goes all the same
+        self.assertFalse(os.path.exists(db + ".kiwi-read"))
+        # one that a power cut left is not read for a new one
+        os.makedirs(db + ".kiwi-read/old")
+        self.assertEqual(run()[1][-1], "rsync %s.kiwi-read/ 1" % db)
+        self.assertFalse(os.path.exists(db + ".kiwi-read"))
+        # asked for: does its disk do it? Of a folder kept ready only, and one with a database
+        self.assertEqual([run("clones %s/" % x)[0] for x in (db, "/srv/files", "/etc", db + "/.." + db)], [0, 1, 1, 1])
+
+    def test_a_disk_that_cannot_clone_is_read_while_the_app_is_paused(self):
+        run, db = self.sender('[[ "$*" != *--reflink=always* ]] || exit 1; exec /usr/bin/cp "$@"')
+        self.assertEqual(run(), (0, ["podman pause kn-db", "rsync %s/ 1" % db, "podman unpause kn-db"], ""))
+        self.assertEqual(run("clones %s/" % db)[0], 1)
+        self.assertEqual(os.listdir(self.tmp).count("db.kiwi-read"), 0)
+
+    def test_a_clone_that_breaks_off_is_not_read(self):
+        """The trial went well, and the clone of all of it did not: as on a disk that cannot."""
+        run, db = self.sender('[[ $1 != -a ]] || { mkdir "${@: -1}"; exit 1; }\n' + self.CLONES)
+        self.assertEqual(run()[1], ["podman pause kn-db", "rsync %s/ 1" % db, "podman unpause kn-db"])
+        self.assertFalse(os.path.exists(db + ".kiwi-read"))
+
+    def test_a_clone_of_an_app_that_ran_on_is_not_read(self):
+        run, db = self.sender(self.CLONES, state="running")
+        rc, said, err = run()
+        self.assertEqual((rc, [x for x in said if x.startswith("rsync")]), (1, []))
+        self.assertIn("kn-db did not stay paused", err)
+        self.assertFalse(os.path.exists(db + ".kiwi-read"))
+
+    def test_the_fetch_goes_by_what_the_sender_says(self):
+        log = self.tmp + "/log"
+        run, state = self.fetcher("cloud quince.home /srv/db %s/db frozen\n" % self.tmp,
+                                  'echo "${@: -2:1} $*" >> %s; echo one > "${@: -1}/one"; sleep ${SLOW:-0}; [ -z "$PAUSED" ] || echo "kiwi-paused $PAUSED" >&2' % log,
+                                  ssh='[[ "$*" != *" clones /srv/db/" ]] || exit ${CLONES:-1}')
+        self.assertEqual(run(CLONES="0", PAUSED="40", SLOW="1.3").returncode, 0)
+        said = open(log).read().splitlines()
+        self.assertEqual([x.split()[0] for x in said], ["root@quince.home:/srv/db/"])        # one read is enough
+        self.assertIn("--timeout=30", said[0])              # its standby's power goes: the app stands still for half a minute at most
+        mark = lambda n: int(open(os.path.join(state, "cloud." + n)).read())                 # noqa: E731
+        self.assertEqual((mark("pause"), mark("every")), (40, 6))           # five times what it took
+        self.assertLessEqual(mark("ok"), time.time() - 1)                   # the replica is from when it was read, not from the end
+        os.remove(log)
+        run()
+        self.assertEqual([x.split()[0] for x in open(log).read().splitlines()], ["root@quince.home:/srv/db/./", "root@quince.home:/srv/db/"])
+
+    def test_a_clone_goes_with_the_standby(self):
+        """The power went while it was read, and the folder is not kept ready any more: nobody would look there again."""
+        for n in ("db", "db.kiwi-read", "bulk.kiwi-read"):
+            os.makedirs(os.path.join(self.tmp, n))
+        d = os.path.join(self.tmp, "standby")
+        os.makedirs(d)
+        for n, text in (("send.conf", "runtime podman\n%s/db frozen kn-db\n%s/bulk bulk\n" % (self.tmp, self.tmp)), ("send", "")):
+            with open(os.path.join(d, n), "w") as fh:
+                fh.write(text)
+        subprocess.run(["bash", "-c", ps.REMOVE_SEND.replace(ps.SEND_PATH, d + "/send").replace(ps.DIR, d).replace("/root/", self.tmp + "/root/")
+                        .replace("systemctl", "true")], check=True)
+        self.assertEqual(sorted(x for x in os.listdir(self.tmp) if x != "standby"), ["bulk.kiwi-read", "db"])
+
     def test_a_standby_that_ends_leaves_no_failed_service(self):
         subprocess.run(["bash", "-n", "-c", ps.REMOVE_PULL], check=True)
         stop, gone, reset = (ps.REMOVE_PULL.index(x) for x in ("stop kiwi-standby.service", "rm -rf ", "reset-failed kiwi-standby.service"))
@@ -256,7 +346,8 @@ class TestStandby(unittest.TestCase):
             os.makedirs(x, exist_ok=True)
         with open(os.path.join(d, "pull.conf"), "w") as fh:
             fh.write(conf)
-        for n, text in dict({"logger": "exit 0", "ssh": "exit 0", "rsync": rsync}, **more).items():      # (ssh: the machine takes its word)
+        for n, text in dict({"logger": "exit 0", "ssh": '[[ "$*" != *" clones "* ]]', "rsync": rsync}, **more).items():
+            # (ssh: the machine takes its word, and its disk cannot clone)
             with open(os.path.join(bindir, n), "w") as fh:
                 fh.write("#!/bin/bash\n" + text + "\n")
             os.chmod(os.path.join(bindir, n), 0o755)
@@ -353,7 +444,7 @@ class TestStandby(unittest.TestCase):
         # (the sender for real: what it lets through is a copy with --delete)
         run, state = self.fetcher("cloud quince.home %s %s bulk\n" % (there, here),
                                   'echo asked >> %s; SSH_ORIGINAL_COMMAND="rsync --server --sender -logDtpr . %s/" bash -c %s >&2 || exit 1\n'
-                                  '[[ $1 == --server ]] || rm -f %s/*' % (log, there, shlex.quote(send.replace("$cmd\n", "true\n", 1)), here),
+                                  '[[ $1 == --server ]] || rm -f %s/*' % (log, there, shlex.quote(send.replace('"${cmd[@]}"\n', "true\n", 1)), here),
                                   **{"kiwi-stack": gone, "logger": "echo \"$*\" >> %s.logged" % log})
         for _ in range(2):
             self.assertEqual(run(GONE=there).returncode, 0)

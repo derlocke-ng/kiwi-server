@@ -199,7 +199,7 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         for p in $(awk '{print $1}' /etc/kiwi-server/standby/pull.conf | sort -u); do
             ok=$(cat "/etc/kiwi-server/standby/state/$p.ok" 2>/dev/null); age=-1
             [ -n "$ok" ] && age=$(( $(date +%s) - ok ))
-            kv standby_pause "$p $(cat "/etc/kiwi-server/standby/state/$p.pause" 2>/dev/null || echo 0)"
+            kv standby_pause "$p $(cat "/etc/kiwi-server/standby/state/$p.pause" 2>/dev/null || echo 0) $(cat "/etc/kiwi-server/standby/state/$p.every" 2>/dev/null || echo 0)"
             [ ! -s "/etc/kiwi-server/standby/state/$p.half" ] || kv standby_half "$p"
             kv standby "$p $age $(head -c 160 "/etc/kiwi-server/standby/state/$p.said" 2>/dev/null | tr '\n' ' ')"
         done
@@ -688,10 +688,10 @@ def parse(data, local_now=None):
                     and p[2].strip() and len(silenced) < SILENCED_MOST):
                 said = " ".join(p[2].split())
                 silenced.append({"name": p[0], "since": p[1], "message": said if len(said) <= 160 else said[:159].rstrip() + "…"})
-        elif key == "standby_pause":            # (before the part's own line) how long it stood still for its replica, in ms
-            p = value.split()
-            if len(p) == 2 and p[1].isdigit():
-                stood[p[0]] = int(p[1])
+        elif key == "standby_pause":            # (before the part's own line) how long it stood still for its replica, in ms,
+            p = value.split()                   # and how many seconds later the next copy comes
+            if len(p) == 3 and p[1].isdigit() and p[2].isdigit():
+                stood[p[0]] = (int(p[1]), int(p[2]))
         elif key == "standby_half":             # (before the part's own line) its database was cut off while it was written
             half.add(value.strip())
         elif key == "standby_kept":             # PART WHEN PATH: what it held itself before it kept the part ready
@@ -710,7 +710,7 @@ def parse(data, local_now=None):
             p = value.split(" ", 2)
             if len(p) >= 2 and p[1].lstrip("-").isdigit():
                 kept.append({"part": p[0], "age": int(p[1]) if int(p[1]) >= 0 else None, "said": (p[2] if len(p) > 2 else "").strip(),
-                             "pause": stood.get(p[0], 0), **({"half": True} if p[0] in half else {})})
+                             "pause": stood.get(p[0], (0, 0))[0], "every": stood.get(p[0], (0, 0))[1], **({"half": True} if p[0] in half else {})})
         else:
             raw[key] = value.strip()
     services = []
@@ -1415,16 +1415,17 @@ def assess(f, quiet=(), now=None):
                                  name_line(c["name"], ", in %s" % util.count(days, "day"))))
     for k in f.get("standby") or []:
         # (partstandby.PULL: fifty times the pause, an hour at most)
-        every = min(3600, k.get("pause", 0) // 20)
+        every, still = min(3600, k.get("every", 0)), k.get("pause", 0) // 1000
         if every > 60:
-            notes.append(Note("its replica of %s (warm standby) is fetched every %s: %s stands still for %s each time" % (
-                k["part"], lasts_s(every), k["part"], lasts_s(k["pause"] // 1000)), "Replica of %s" % k["part"], "Fetched every %s" % lasts_s(every),
-                "%s stands still for %s each time." % (k["part"], lasts_s(k["pause"] // 1000))))
+            still = "%s stands still for %s each time" % (k["part"], lasts_s(still) if still else "less than a second")
+            notes.append(Note("its replica of %s (warm standby) is fetched every %s: %s" % (
+                k["part"], lasts_s(every), still), "Replica of %s" % k["part"], "Fetched every %s" % lasts_s(every),
+                still + "."))
         # a copy that is not fresh is what a switch by itself would start with
         if k["age"] is None:
             problems.append(warn("no replica yet of %s, its warm standby%s" % (k["part"], ": " + k["said"] if k["said"] else ""), "standby-old",
                                  "Warm standby of %s" % k["part"], title="No replica yet"))
-        elif k["age"] > max(STANDBY_LATE, every + 300):
+        elif k["age"] > max(STANDBY_LATE, every + every // 5 + 300):       # (a fifth: what a copy itself takes, at most)
             problems.append(warn("its replica of %s (warm standby) is %s old%s" % (
                 k["part"], lasts_s(k["age"]), ": " + k["said"] if k["said"] else ""), "standby-old",
                 "%s, fetched %s ago" % (k["part"], lasts_s(k["age"]))))

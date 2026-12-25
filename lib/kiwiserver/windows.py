@@ -471,7 +471,8 @@ def without_own_time(data, host, fleet_dir=None):
 # fleet file chooses a window, the image update runs in it: the role's window step writes a drop-in for kiwi-stack's
 # timer (roles.window_file_lines). Where nobody chose one, and where weekly_update is set, nothing changes. Two masters
 # in use do not start at the same time: they share their time in halves, the first master first. That keeps their
-# starts apart (IMAGES_NEED at least); it does not look whether the first one's update has ended, or whether it is back.
+# starts apart (IMAGES_NEED at least). Whether the first one's update has ended and it is back, the second one asks it
+# itself before it starts (turns.py).
 IMAGES_TIMER = "/etc/systemd/system/kiwi-stack-update.timer"
 IMAGES_DROPIN = IMAGES_TIMER + ".d/10-kiwi-window.conf"
 IMAGES_NEED = 30                # minutes an image update gets: before its window ends, before the other master's begins

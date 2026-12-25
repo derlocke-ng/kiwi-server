@@ -445,5 +445,5 @@ def said(body):
         elif parts[1] == "failed":
             out["failed"] = {"plain": parts[2][:64], "secret": parts[3][:64],
                              "tries": int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0,
-                             "said": (parts[5] if len(parts) > 5 else "")[:200]}
+                             "said": (parts[5] if len(parts) > 5 else "")[:240]}
     return out

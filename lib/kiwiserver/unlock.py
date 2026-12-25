@@ -1523,7 +1523,356 @@ def bind(host, tgt, servers, force=False):
         _initramfs_ssh(host, tgt, servers)
         if coreos:
             util.say("%s: SSH in the initramfs comes with the next boot" % host.name)
+    try:        # its data disks: bound to the same keys, its LUKS password in a second key slot
+        got = data_disks(host, tgt, wanted_tree, servers=servers, anew=force)
+    except KiwiError as e:
+        if force:
+            raise
+        util.warn("%s: the key slots of its data disks were not looked at: %s" % (host.name, str(e).splitlines()[-1][:160]))
+        got = {}
+    # new keys (rotate ring, rotate tang): the keys before go next, and a data disk still bound to them stayed locked after its
+    # next restart. One that is not there now is bound anew when it is back: its LUKS password opens it meanwhile
+    left = sorted(at for at, words in got.items() if words not in DATA_FINE + ("missing",))
+    if force and left:
+        raise KiwiError("%s: its data disk at %s is still bound to the old Tang keys: %s" % (host.name, left[0], got[left[0]]))
     return changed
+
+
+# ---- data disks (docs/design/disks.md, "How a data disk is keyed") -----------------------------------------------
+def data_way(host):
+    """How a data disk of this machine is keyed when it is encrypted: "tang" (its disk opens with Tang servers it
+    reaches by itself: the data disk is bound to the same ones, and has the machine's LUKS password in a second key
+    slot; no key file), "file" (its system disk is encrypted and it has no such Tang servers: a key from the seed, in a
+    file on the system disk), or "" (its system disk is not encrypted: no key may lie there, so its data disks are
+    not encrypted either). A Tang server somebody forwards to its boot system answers nothing once the machine runs:
+    such a machine keeps the key file."""
+    if plain_system(host) or host.cfg.get("encryption", True) is False:
+        return ""
+    return "tang" if wanted(host) and not forwarded(host) else "file"
+
+
+def data_name(at):
+    """A data disk's name on its machine (its device-mapper name and its key file's) from the place it is mounted at,
+    as the role makes it (roles.mount_lines). On CoreOS /mnt is /var/mnt: the scripts there ask the machine."""
+    return "kiwi-data" + str(at).replace("/", "-")
+
+
+def data_key(host, at):
+    """The key of the data disk at `at` (a machine that keeps a key file): from the seed, so a machine installed
+    anew opens the disk again."""
+    return host.secrets.derive_secret(host.hostname, "disk", at)
+
+
+def data_rows(host):
+    """[(place, way)] of this machine's data disks that are encrypted (their lines in `mounts`)."""
+    from . import config
+    if not host.cfg.get("mounts"):
+        return []
+    way = data_way(host)
+    return [(at, way) for _d, at, _f, enc in config.mounts_of(host.cfg, system_plain=not way) if enc and way]
+
+
+# Before the role, on a machine that keeps key files: the key of each data disk into its file, where there is none yet
+# (the role encrypts an empty disk with it, and opens one with it). Never over another key that is there: that one may be
+# the only thing that opens its disk (a new seed gives a new key: DATA_SCRIPT changes it on the disk first). The network's
+# goes beside it then (NAME.key.net), and the role takes it when it opens the disk and the one there does not.
+# stdin: "PLACE KEY" a line, the key in base64. The file lies on the system disk, which is encrypted (atrest.check).
+PUT_KEYS_SCRIPT = r"""
+set -eu
+umask 077
+mkdir -p /etc/kiwi-server/disks && chmod 0700 /etc/kiwi-server/disks       # (its folder alone: /etc/kiwi-server stays as it is)
+while read -r at key; do
+    [ -n "$at" ] || continue
+    name=kiwi-data$(realpath -m "$at" | tr / -); kf=/etc/kiwi-server/disks/$name.key
+    # (a disk that came with a filesystem of its own is not in LUKS: the role's table says so, and it needs no key)
+    [ "$(awk -v n="$name" '$1 == n {print $4; exit}' %s 2>/dev/null)" = plain ] && continue
+    printf '%%s' "$key" | base64 -d > "$kf.new" && sync "$kf.new"
+    if [ ! -s "$kf" ]; then mv "$kf.new" "$kf"; echo "key $at"
+    elif [ "$(sha256sum < "$kf")" = "$(sha256sum < "$kf.new")" ]; then rm -f "$kf.new" "$kf.net"
+    else mv "$kf.new" "$kf.net"; fi
+done
+""" % luks.DATA_TABLE
+
+
+def put_data_keys(host, tgt):
+    """The keys of this machine's data disks into their files on its system disk, before its role runs (a machine
+    that keeps key files, data_way). Over SSH on stdin: never in the role script."""
+    rows = [(at, way) for at, way in data_rows(host) if way == "file"]
+    if not rows:
+        return 0
+    data = "".join("%s %s\n" % (at, util.b64(data_key(host, at))) for at, _w in rows)
+    return remote.run(tgt, PUT_KEYS_SCRIPT, data.encode()).decode(errors="replace").count("key ")
+
+
+# After the role: each encrypted data disk gets the key slots its machine's way asks for. stdin: the machine's LUKS
+# password (an empty line: none on record), how many earlier ones follow and those (a `rotate luks` that a disk
+# missed), the Clevis tree, its outer threshold and its Tang URLs (empty lines: the machine keeps key files), then
+# "PLACE WAY KEY" a line (KEY: the key file's content in base64, or -).
+#
+# Every step is made with something that opens the disk now, and the new way in is tried before an old one goes, so a
+# run that is cut off leaves a disk that opens, and the next run goes on. In order:
+#   1. the LUKS password: in place of an earlier one, or added (opened with the key file or the Tang binding);
+#   2. tang: bound to the tree when it is bound otherwise, or to Tang keys that are gone; then, only when the Tang servers gave the key from this
+#      machine just now and the LUKS password opens it, the key file's slot and the key file go;
+#      file: the key file opens it (a new key from a new seed is added, the file changed, the old key's slot removed),
+#      and no Tang binding stays on it.
+# stdout, a line per disk: "data PLACE STATE…": bound | file (its way is in place), waits WHY (it opens as before),
+# plain (not in LUKS), absent (the role has not set it up yet), missing (not plugged in), locked (nothing here opens it), failed WHAT.
+DATA_SCRIPT = luks._PRELUDE + r"""
+table=%s
+IFS= read -r pw; IFS= read -r nold
+printf %%s "$pw" > "$d/pw"
+i=0; while [ "$i" -lt "${nold:-0}" ]; do i=$((i + 1)); IFS= read -r o; printf %%s "$o" > "$d/old$i"; done
+IFS= read -r tree; IFS= read -r want_t; IFS= read -r want_u
+exec 3<&0 </dev/null        # (the disks' lines on a descriptor of their own: no tool below may read them away)
+while read -r at way key <&3; do
+    [ -n "$at" ] || continue
+    rm -f "$d/kf" "$d/kf.old" "$d/cl" "$d/said" "$d/err"
+    at=$(realpath -m "$at"); name=kiwi-data$(printf %%s "$at" | tr / -)
+    uuid=$(awk -v n="$name" '$1 == n {print $2; exit}' "$table" 2>/dev/null)
+    case $uuid in '') echo "data $at absent"; continue ;; -) echo "data $at plain"; continue ;; esac
+    dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null) || dev=
+    [ -b "$dev" ] || { echo "data $at missing"; continue; }
+    kf=/etc/kiwi-server/disks/$name.key
+    opens() { cryptsetup open --test-passphrase --key-file="$1" "$dev" >/dev/null 2>&1; }
+    same() { [ -e "$1" ] && [ -e "$2" ] && [ "$(sha256sum < "$1")" = "$(sha256sum < "$2")" ]; }
+    by_tang() {     # [SLOT]: the key its Tang servers give for it (in that slot), from this machine, now: into $d/cl
+        : > "$d/cl"
+        for x in ${1:-$(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p')}; do
+            # (the last line: cryptsetup's warning on a machine low on memory comes before the key, ADD_KEY_SCRIPT)
+            timeout 40 clevis luks pass -d "$dev" -s "$x" 2>/dev/null > "$d/said" && tail -n 1 "$d/said" > "$d/cl" && [ -s "$d/cl" ] && opens "$d/cl" && return 0
+            : > "$d/cl"
+        done
+        return 1
+    }
+    auth=
+    if [ -s "$d/pw" ] && opens "$d/pw"; then auth=$d/pw; fi
+    i=0
+    while [ "$i" -lt "${nold:-0}" ]; do         # an earlier LUKS password of the machine: out, the present one in its place
+        i=$((i + 1))
+        [ -s "$d/pw" ] && opens "$d/old$i" || continue
+        if [ -n "$auth" ]; then cryptsetup luksRemoveKey --batch-mode "$dev" "$d/old$i" || { echo "data $at failed its earlier LUKS password stays"; continue 2; }
+        else cryptsetup luksChangeKey --batch-mode --key-file="$d/old$i" "$dev" "$d/pw" && opens "$d/pw" \
+                || { echo "data $at failed its LUKS password was not replaced"; continue 2; }
+             auth=$d/pw
+        fi
+        echo "data $at password replaced"
+    done
+    if [ -z "$auth" ] && [ -s "$kf" ] && opens "$kf"; then auth=$kf; fi
+    if [ -z "$auth" ] && by_tang; then auth=$d/cl; fi
+    [ -n "$auth" ] || { echo "data $at locked"; continue; }
+    if [ -s "$d/pw" ] && [ "$auth" != "$d/pw" ]; then
+        cryptsetup luksAddKey --batch-mode --key-file="$auth" "$dev" "$d/pw" && opens "$d/pw" || { echo "data $at failed its LUKS password was not added"; continue; }
+        auth=$d/pw
+        echo "data $at password added"
+    fi
+    [ "$auth" != "$d/pw" ] || echo "data $at opens $uuid"       # (kept on record: luks.data_ids)
+    if [ "$way" = password ]; then      # (`rotate luks`: its LUKS password alone)
+        echo "data $at password"
+    elif [ "$way" = tang ]; then
+        [ -n "$tree" ] || { echo "data $at waits its Tang servers were not asked"; continue; }
+        listing=$(clevis luks list -d "$dev" 2>/dev/null)
+        slots=$(printf '%%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
+        have_t=$(printf '%%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
+        have_u=$(printf '%%s\n' "$listing" | grep -o '"url":"[^"]*"' | cut -d'"' -f4 | LC_ALL=C sort -u | tr '\n' ' ')
+        stale=
+        if [ "$(printf '%%s' "$slots" | wc -w)" != 1 ] || [ "$have_t" != "$want_t" ] || [ "$have_u" != "$want_u" ]; then stale=1
+        elif ! by_tang; then
+            # the same Tang servers and no key: away, or its binding is to Tang keys that are gone (the disk was not
+            # plugged in while they were rotated). When one answers, it is bound anew to the keys they have now
+            for u in $want_u; do timeout 15 curl -sf "$u/adv" >/dev/null 2>&1 && stale=1 && break; done
+            [ -n "$stale" ] || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
+        fi
+        if [ -n "$stale" ]; then
+            clevis luks bind -y -k "$auth" -d "$dev" sss "$tree" >/dev/null 2>"$d/err" \
+                || { echo "data $at failed it was not bound to the Tang servers: $(tail -n 1 "$d/err" | cut -c1-120)"; continue; }
+            # the bindings it had go only when the new one gave the key; else the new one goes, and the next run tries again
+            fresh=
+            for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): .*/\1/p'); do
+                case " $slots " in *" $slot "*) ;; *) fresh=$slot ;; esac
+            done
+            if [ -n "$slots" ] && ! { [ -n "$fresh" ] && by_tang "$fresh"; }; then
+                [ -n "$fresh" ] && clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
+                echo "data $at waits its new Tang servers do not give its key from this machine now"; continue
+            fi
+            for slot in $slots; do clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || true; done
+            echo "data $at bound now"
+        fi
+        if [ -s "$kf" ]; then
+            [ -s "$d/pw" ] || { echo "data $at waits the machine has no LUKS password on record"; continue; }
+            by_tang || { echo "data $at waits its Tang servers do not give its key from this machine now"; continue; }
+            if opens "$kf"; then cryptsetup luksRemoveKey --batch-mode "$dev" "$kf" || { echo "data $at failed its key file's slot stays"; continue; }; fi
+            rm -f "$kf"; sync /etc/kiwi-server/disks 2>/dev/null || true
+        fi
+        # (the same key under the disk's own name, roles.ks_own_key; one that is another disk's stays)
+        own=/etc/kiwi-server/disks/$uuid.key
+        if [ -s "$own" ] && [ -s "$d/pw" ] && by_tang && { ! opens "$own" || cryptsetup luksRemoveKey --batch-mode "$dev" "$own"; }; then
+            rm -f "$own"; sync /etc/kiwi-server/disks 2>/dev/null || true
+        fi
+        echo "data $at bound"
+    else
+        if [ "$key" != - ]; then
+            printf '%%s' "$key" | base64 -d > "$d/kf"
+            if ! opens "$d/kf"; then
+                cryptsetup luksAddKey --batch-mode --key-file="$auth" "$dev" "$d/kf" && opens "$d/kf" || { echo "data $at failed its key was not added"; continue; }
+            fi
+            if ! same "$d/kf" "$kf"; then
+                [ -s "$kf" ] && cp "$kf" "$d/kf.old"
+                install -d -m 0700 /etc/kiwi-server/disks
+                # (in its place for good before a slot goes: after a power cut the file could be the old one again, and open nothing)
+                (umask 077; cat "$d/kf" > "$kf.new" && sync "$kf.new" && mv "$kf.new" "$kf" && sync /etc/kiwi-server/disks) || { echo "data $at failed its key file was not written"; continue; }
+                # the key the file held before goes from the disk: never the one that is in the file now
+                if [ -s "$d/kf.old" ] && ! same "$d/kf.old" "$d/kf" && opens "$d/kf.old"; then cryptsetup luksRemoveKey --batch-mode "$dev" "$d/kf.old" || true; fi
+                echo "data $at key changed"
+            fi
+        fi
+        [ -s "$kf" ] && opens "$kf" || { echo "data $at waits its key file does not open it"; continue; }
+        own=/etc/kiwi-server/disks/$uuid.key       # (what the machine made while it had Tang servers)
+        if [ -s "$own" ] && { same "$own" "$kf" || ! opens "$own" || cryptsetup luksRemoveKey --batch-mode "$dev" "$own"; }; then rm -f "$own"; fi
+        for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): \(sss\|tang\) .*/\1/p'); do
+            clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 && echo "data $at unbound"
+        done
+        echo "data $at file"
+    fi
+done
+[ -x %s ] && %s --once >/dev/null 2>&1       # what its report says of them, as they are now
+true
+""" % (luks.DATA_TABLE, luks.DATA_OPENER, luks.DATA_OPENER)
+
+
+DATA_FINE = ("bound", "file", "password", "plain", "absent")     # DATA_SCRIPT's last word of a disk that needs nothing more
+
+
+
+def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, anew=False):
+    """The key slots of this machine's encrypted data disks, as its way asks for them (data_way, DATA_SCRIPT), after
+    its role. `wanted_tree`: the Clevis tree its system disk is bound to (bind hands it over), else worked out from
+    `servers` (ring_servers). `password_only`: its LUKS password alone (`rotate luks`): in place of the ones it had
+    before (luks.earlier_keys). `anew`: bound again even where the binding is right and opens the disk: its Tang servers have
+    new keys, and the ones it is bound to go. What each disk is now: {place: words}, the last of them "bound", "file" or "password"
+    when it is as it should be. A disk that could not be changed opens as before, and its line says why. No disks: {}."""
+    rows = data_rows(host)
+    if not rows:
+        return {}
+    way = "password" if password_only else rows[0][1]
+    rows = [(at, way) for at, _w in rows]
+    pw = luks.current_key(host)
+    before = [p for p in luks.earlier_keys(host) if p and p != pw]
+    tree_line = want_t = want_u = ""
+    if way == "tang":
+        try:
+            if wanted_tree is None and servers is not None:
+                wanted_tree = tree(host, servers)
+        except KiwiError as e:      # (a Tang server's machine is away: the disks open as before until it answers)
+            util.warn("%s: its data disks were not bound to its Tang servers: %s" % (host.name, str(e).splitlines()[-1][:160]))
+        if wanted_tree is not None:
+            tree_line = json.dumps(wanted_tree, separators=(",", ":"))
+            want_t, want_u = str(int(wanted_tree.get("t", 1))), "".join(u + " " for u in sorted(set(tang_urls(wanted_tree))))
+            if anew:                    # (no binding it has is the one that is wanted)
+                want_t = "anew"
+    head = [pw, str(len(before))] + before + [tree_line, want_t, want_u]
+    lines = ["%s %s %s" % (at, w, util.b64(data_key(host, at)) if w == "file" else "-") for at, w in rows]
+    said = remote.run(tgt, DATA_SCRIPT, ("\n".join(head + lines) + "\n").encode()).decode(errors="replace")
+    out, has_it = {}, []
+    for ln in said.splitlines():
+        if not ln.startswith("data "):
+            continue
+        _d, at, words = (ln.split(" ", 2) + ["", ""])[:3]
+        if words.startswith("opens "):
+            has_it.append(words.split(" ", 1)[1].strip())
+            continue
+        out[at] = words
+        if words in ("password added", "password replaced", "bound now", "key changed", "unbound"):
+            util.say("%s: its data disk at %s: %s" % (host.name, at, {
+                "password added": "the machine's LUKS password opens it now",
+                "password replaced": "the machine's new LUKS password in place of the earlier one",
+                "bound now": "bound to its Tang servers", "key changed": "a new key in its key file",
+                "unbound": "its Clevis binding removed (the machine names no Tang server)"}[words]))
+        elif words.startswith(("waits", "failed", "locked", "missing")):
+            util.warn("%s: its data disk at %s %s" % (host.name, at, {
+                "locked": "opens with nothing on record here (not its LUKS password, its key file or its Tang servers)",
+                "missing": "is not there: its key slots stay as they are until it is"}.get(words, words.replace(
+                    "waits ", "opens as before for now: ", 1).replace("failed ", "was not changed: ", 1))))
+    luks.note_data(host, [u for u in has_it if re.fullmatch(r"[0-9a-fA-F-]{8,64}", u)])
+    # no disk of it has an earlier LUKS password any more. (One the role has not set up yet may be the data disk of the
+    # installation before, with the password that one had)
+    if before and all(w in DATA_FINE and w != "absent" for w in out.values()):
+        luks.forget_earlier(host)
+    return out
+
+
+# A person's step on a machine that runs, while its Tang servers are away: its locked data disks opened with its LUKS
+# password. stdin: as DATA_SCRIPT's first lines (the password, how many earlier ones, those). Nothing of a disk's key
+# slots changes and nothing is kept on the machine. After them "PLACE DISK" a line, as the machine's settings name its data
+# disks: one installed anew has no table before its first role, which has to find the disk open when its Tang servers are
+# away. stdout, a line per locked disk: "data PLACE opened|refused|missing", then "now PLACE STATE WAY" of every data disk
+# (STATE open: opened, and mounted by the next apply). "opened N": with the password of line N, 0 the present one.
+OPEN_DATA_SCRIPT = luks._PRELUDE + r"""
+table=%s
+IFS= read -r pw; IFS= read -r nold
+printf %%s "$pw" > "$d/pw0"
+i=0; while [ "$i" -lt "${nold:-0}" ]; do i=$((i + 1)); IFS= read -r o; printf %%s "$o" > "$d/pw$i"; done
+cat > "$d/named"
+exec </dev/null
+: > "$d/rows"
+[ ! -s "$table" ] || cat "$table" > "$d/rows"
+while read -r at disk; do
+    [ -n "$disk" ] || continue
+    at=$(realpath -m "$at"); name=kiwi-data$(printf %%s "$at" | tr / -)
+    awk -v n="$name" '$1 == n {f = 1} END {exit !f}' "$d/rows" && continue
+    case $disk in /dev/*) dev=$disk ;; *) dev=$(findfs "$disk" 2>/dev/null) ;; esac
+    if [ ! -b "$dev" ]; then echo "$name none $at new" >> "$d/rows"; continue; fi
+    [ "$(blkid -c /dev/null -o value -s TYPE "$dev" 2>/dev/null)" = crypto_LUKS ] || continue
+    echo "$name $(blkid -c /dev/null -o value -s UUID "$dev") $at new" >> "$d/rows"
+done < "$d/named"
+while read -r name uuid at way <&3; do
+    if [ -z "$name" ] || [ "$uuid" = - ] || [ -e "/dev/mapper/$name" ]; then continue; fi
+    dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null) || dev=
+    [ -b "$dev" ] || { echo "data $at missing"; [ "$way" != new ] || echo "now $at missing new"; continue; }
+    said=refused i=0
+    while [ "$i" -le "${nold:-0}" ]; do
+        if [ -s "$d/pw$i" ] && cryptsetup open --key-file="$d/pw$i" "$dev" "$name" >/dev/null 2>&1; then said="opened $i"; break; fi
+        i=$((i + 1))
+    done
+    echo "data $at $said"
+    [ "$way" != new ] || echo "now $at $([ "$said" != refused ] && echo open || echo locked) new"
+done 3< "$d/rows"
+%s --once >/dev/null 2>&1
+sed 's/^/now /' /run/kiwi-server/data-disks 2>/dev/null
+true
+""" % (luks.DATA_TABLE, luks.DATA_OPENER)
+
+
+def open_data(host, tgt, keep=lambda: None):
+    """The locked data disks of a running machine, opened with its LUKS password and mounted. How many were opened.
+    A disk that is still locked then is an error, with its place. The passwords it had before are tried too, those set
+    aside last (luks.aside_keys): one that opens a disk counts as an earlier one again, so the next apply gives the disk
+    the present one (`keep` writes the store to the disk here)."""
+    pw = luks.current_key(host)
+    if not pw:
+        raise KiwiError("%s: its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
+    before = [p for p in luks.earlier_keys(host) if p and p != pw]
+    before += [p for p in luks.aside_keys(host) if p != pw and p not in before]
+    from . import config
+    way = data_way(host)
+    named = ["%s %s" % (at, dev) for dev, at, _f, enc in config.mounts_of(host.cfg, system_plain=not way) if enc and way]
+    said = remote.run(tgt, OPEN_DATA_SCRIPT, ("\n".join([pw, str(len(before))] + before + named) + "\n").encode()).decode(errors="replace")
+    rows = [ln.split() for ln in said.splitlines()]
+    opened = [r[1] for r in rows if r[:1] == ["data"] and r[2:3] == ["opened"]]
+    for r in rows:
+        if r[:1] == ["data"] and r[2:3] == ["opened"] and r[3:] and 0 < int(r[3]) <= len(before):
+            luks.keep_earlier(host, before[int(r[3]) - 1])
+            keep()
+    for at in opened:
+        util.say("%s: its data disk at %s is open%s" % (host.name, at, ": the next apply mounts it" if ["now", at, "open", "new"] in rows else ""))
+    bad = ["%s %s" % (r[1], {"locked": "does not open with its LUKS password", "missing": "is not there",
+                             "unmounted": "is open and does not mount"}.get(r[2], r[2]))
+           for r in rows if r[:1] == ["now"] and len(r) > 2 and r[2] not in ("ok", "open")]
+    if bad:
+        raise KiwiError("%s: its data disk at %s" % (host.name, "; at ".join(bad)))
+    if not opened:
+        util.say("%s: none of its data disks is locked" % host.name)
+    return len(opened)
 
 
 def rings_bound(host, tgt):
@@ -2189,6 +2538,15 @@ def _way(host):
         # machine was called "not encrypted" here, and an update would have rebooted it into its prompt)
         return "by a person"
     return "not encrypted"
+
+
+def plain_system(host):
+    """The machine's system disk is not encrypted: nothing secret may lie on it, a data disk's key among it. A CoreOS or uCore
+    machine that was never applied has no LUKS password on record yet and is encrypted all the same, as its settings say: its
+    first role made its data disk without encryption, for good. (One whose plain disk a person accepted is not.)"""
+    if host.target in ("coreos", "ucore") and _way(host) == "not encrypted":
+        return not atrest.written(host) or atrest.accepted(host)
+    return _way(host) == "not encrypted"
 
 
 def _password_on_record(host):

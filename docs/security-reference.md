@@ -217,8 +217,8 @@ some minutes (`debian.reencrypt`).
 
 **Other encrypted disks in a machine**, like another system on a laptop's inner disk, are left alone. Kiwi Server looks only at
 the disk the machine's own system runs from. It tries no password on the others and changes nothing on them. A machine whose
-system is spread over more than one encrypted disk is refused with their names, and nothing is changed. Its data disks
-(`mounts`) open with a key of their own, as before.
+system is spread over more than one encrypted disk is refused with their names, and nothing is changed. Its own data
+disks (`mounts`) are known by their LUKS UUIDs: [how they are encrypted](machines-reference.md#how-a-data-disk-is-encrypted).
 
 Encrypting a CoreOS root takes about 4 GiB of memory at the first boot: on
 less, use `target: debian`.

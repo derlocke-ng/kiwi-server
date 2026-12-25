@@ -8069,6 +8069,46 @@ class Control:
         now = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path))).get(name, ("mounts",)) or []
         return self.save_settings(name, {("mounts",): list(now) + [line]}, user=user)
 
+    def use_disk(self, name, disk, how, typed="", fmt="xfs", user="admin", mark=""):
+        """Use for data… (datadisk.py, docs/design/disks.md): a disk the machine has becomes a data disk. `disk`: its
+        name that stays, as `disks` gives it; `how`: use (an empty disk), keep (one with data, as it is) or erase (one
+        with data: with `typed`, the disk's name as the person typed it, and `mark`, the mark of what they were shown
+        on it). The machine is asked now: an erase is refused when it holds something else than that mark, and done at
+        once, on the machine, when it holds the same (`disks … --only-erase`). Returns the line written into its Data
+        disks; Apply does the rest."""
+        from . import datadisk, form
+        # one at a time for a machine, from the look at its disks to its new line: a second click while the first one
+        # runs would find the same free disk and the same free place, and write a second line for it
+        with self._book:
+            lock = self.__dict__.setdefault("_disk_locks", {}).setdefault(name, threading.Lock())
+        if not lock.acquire(blocking=False):
+            raise KiwiError("%s: a disk of it is being made a data disk right now: look at its disks again when that is done" % name)
+        try:
+            got = self.disks(name)
+            drive = next((d for d in got.get("drives") or [] if disk and d.get("id") and disk in (d["id"], datadisk.name_of(d))), None)
+            if drive is None:
+                raise KiwiError("%s reported no disk %s" % (name, disk or "(none named)"))
+            mounts = [tuple(m) for m in got.get("mounts") or []]
+            line = datadisk.line(drive, mounts, how, fmt)
+            if how == "erase":
+                datadisk.confirm(drive, typed, mark)
+                self._can_change()              # (an erase whose line could not be saved after it: refused before it, "Nothing was changed")
+                try:
+                    r = subprocess.run(list(self.kiwi) + ["disks", self.fleet_path, name, datadisk.name_of(drive), "--use", "--erase", typed,
+                                                          "--mark", mark, "--only-erase", "--format", fmt, "--quiet"],
+                                       capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=180)
+                except subprocess.TimeoutExpired:       # (the machine may go on with it: what is on the disk then is shown)
+                    self.audit(user, "disk erased for data: %s" % datadisk.name_of(drive), hosts=[name])
+                    raise KiwiError("%s was told to erase %s and has not said that it is done. Look at its disks again" % (name, datadisk.title(drive)))
+                if r.returncode != 0:
+                    raise util.failed(r.stderr, "%s was not erased" % datadisk.title(drive))
+                self.audit(user, "disk erased for data: %s" % datadisk.name_of(drive), hosts=[name])
+            now = form.Doc.parse(util.read_text(os.path.realpath(self.fleet_path))).get(name, ("mounts",)) or []
+            self.save_settings(name, {("mounts",): list(now) + [line]}, user=user)
+            return line
+        finally:
+            lock.release()
+
     def save_settings(self, host, changes, user="admin"):
         """Changed settings of a machine, or of the defaults (host None), into the fleet file:
         {path: value}, None takes an override away. `validate` has the last word: when the
@@ -9416,6 +9456,10 @@ class Control:
             seen = row.get("facts") or {}
             disk, have = seen.get("encryption"), seen.get("tang_urls")
             unbound = disk == "key" or (disk == "bound" and not by_itself and have is not None and set(have) != set(urls))
+            # a data disk of it that a key file still opens: bound to the same Tang servers, with the machine's LUKS
+            # password (unlock.data_disks; the binding of the system disk does both)
+            unbound = unbound or (disk == "bound" and any(d.get("way") == "tang-file" and d.get("state") == "ok"
+                                                           for d in seen.get("data_disks") or []))
             if not unbound:
                 tried.pop(name, None)
                 continue

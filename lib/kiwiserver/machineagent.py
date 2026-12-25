@@ -277,23 +277,9 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 # has (clevis luks pass: those Tang servers must answer), binds the new one (Clevis checks each Tang server's key against
 # the thumbprint named), then removes the old one. No LUKS password travels. What it could not do waits in $eng/rings
 # ("waits WHY"), which its report says; an apply from the control node binds it with the LUKS password on record
-rings() {
-    local f dev devs listing slots slot want_t want_u have_t have_u want_s have_s tmp
-    [ -s "$eng/current" ] || return 0
-    f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/unlock/tree.json"
-    [ -s "$f" ] || { rm -f "$eng/rings"; return 0; }
-    command -v clevis >/dev/null 2>&1 || { echo "waits Clevis is not on this machine" > "$eng/rings"; return 0; }
-    devs=""
-    for dev in $(own_disks); do
-        clevis luks list -d "$dev" 2>/dev/null | grep -q '^[0-9]*: sss ' && devs="$devs $dev"
-    done
-    set -- $devs
-    if [ $# -ne 1 ]; then
-        if [ $# -eq 0 ]; then echo "waits its disk has no Tang binding to open with yet" > "$eng/rings"
-        else echo "waits more than one disk has a Tang binding:$devs" > "$eng/rings"; fi
-        return 0
-    fi
-    dev=$1
+ring_bind() {   # DEV FILE SUM: DEV bound as FILE says; SUM keeps the tree it bound last. 0: it is (now, or was); 1: not, and why is in $ring_why
+    local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u have_t have_u want_s have_s tmp fresh
+    ring_why=; ring_bound=
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
     listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
     slots=$(printf '%s\n' "$listing" | sed -n 's/^\([0-9]*\): .*/\1/p' | tr '\n' ' ')
@@ -303,15 +289,17 @@ rings() {
     want_u=$(grep -o '"url":"[^"]*"' "$f" | sort -u | tr '\n' ' ')
     # the keys too (a machine's own key on each Tang server, tangkeys.py): the tree it bound last. One bound by an apply counts
     # as this one the first time
-    want_s=$(tr -d '\n' < "$f" | sha256sum | cut -c1-32); have_s=$(cat "$eng/rings.sum" 2>/dev/null)
+    want_s=$(tr -d '\n' < "$f" | sha256sum | cut -c1-32); have_s=$(cat "$sum" 2>/dev/null)
     if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] \
             && { [ -z "$have_s" ] || [ "$have_s" = "$want_s" ]; }; then
-        [ -n "$have_s" ] || echo "$want_s" > "$eng/rings.sum"
-        [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"
+        [ -n "$have_s" ] || echo "$want_s" > "$sum"
         return 0
     fi
-    apply_lock || return 0          # an apply over SSH runs: it may bind it right now
-    tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || return 0
+    apply_lock || { ring_why=busy; return 1; }      # an apply over SSH runs: it may bind it right now
+    # (a new binding that did not give the disk's key went again: the next try waits 15 minutes, each writes to the LUKS header)
+    ring_why="its new Tang servers do not give its key from this machine now"
+    [ -z "$(find "$eng/rings.tried" -mmin -15 2>/dev/null)" ] || return 1
+    tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || { ring_why=busy; return 1; }
     chmod 0700 "$tmp"
     for slot in $slots; do
         # (the last line: cryptsetup's warning on a machine low on memory comes before the key, unlock.ADD_KEY_SCRIPT)
@@ -320,19 +308,63 @@ rings() {
     done
     if [ ! -s "$tmp/key" ]; then
         rm -rf "$tmp"
-        echo "waits none of the Tang servers its disk is bound to answers now" > "$eng/rings"; return 0
+        ring_why="none of the Tang servers its disk is bound to answers now"; return 1
     fi
     if ! clevis luks bind -y -k "$tmp/key" -d "$dev" sss "$(cat "$f")" > "$tmp/log" 2>&1; then
-        echo "waits the new binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-160)" > "$eng/rings"
-        rm -rf "$tmp"; return 0
+        ring_why="the new binding did not take: $(tail -n 1 "$tmp/log" | tr -d '\r' | cut -c1-160)"
+        rm -rf "$tmp"; return 1
     fi
-    echo "$want_s" > "$eng/rings.sum"
+    fresh=                          # (the old bindings go only when the new one gave the key, as unlock.DATA_SCRIPT)
+    for slot in $(clevis luks list -d "$dev" 2>/dev/null | sed -n 's/^\([0-9]*\): sss .*/\1/p'); do
+        case " $slots" in *" $slot "*) ;; *) fresh=$slot ;; esac
+    done
+    if [ -z "$fresh" ] || ! clevis luks pass -d "$dev" -s "$fresh" 2>/dev/null > "$tmp/said" || ! tail -n 1 "$tmp/said" > "$tmp/key" \
+        || ! cryptsetup open --test-passphrase --key-file="$tmp/key" "$dev" >/dev/null 2>&1; then
+        [ -z "$fresh" ] || clevis luks unbind -f -d "$dev" -s "$fresh" >/dev/null 2>&1
+        rm -rf "$tmp"; touch "$eng/rings.tried"
+        ring_why="its new Tang servers do not give its key from this machine now"; return 1
+    fi
+    echo "$want_s" > "$sum"
     rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
+    rm -f "$eng/rings.tried"
     for slot in $slots; do
         clevis luks unbind -f -d "$dev" -s "$slot" >/dev/null 2>&1 || logger -t kiwi-agent "its old Tang binding in slot $slot stays: clevis luks unbind failed"
     done
-    echo "bound $(date +%s)" > "$eng/rings"
-    logger -t kiwi-agent "its disk is bound to the Tang servers its pieces name: $want_u"
+    ring_bound=1
+    logger -t kiwi-agent "$dev is bound to the Tang servers its pieces name: $want_u"
+}
+rings() {
+    local f dev devs uuid name at way table=${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}
+    [ -s "$eng/current" ] || return 0
+    f="$eng/$(tr ' ' '-' < "$eng/current")/kiwi/unlock/tree.json"
+    [ -s "$f" ] || { rm -f "$eng/rings"; return 0; }
+    command -v clevis >/dev/null 2>&1 || { echo "waits Clevis is not on this machine" > "$eng/rings"; return 0; }
+    devs=""         # (its data disks are not among these: they follow below)
+    for dev in $(own_disks); do
+        clevis luks list -d "$dev" 2>/dev/null | grep -q '^[0-9]*: sss ' && devs="$devs $dev"
+    done
+    set -- $devs
+    if [ $# -ne 1 ]; then
+        if [ $# -eq 0 ]; then echo "waits its disk has no Tang binding to open with yet" > "$eng/rings"
+        else echo "waits more than one disk has a Tang binding:$devs" > "$eng/rings"; fi
+        return 0
+    fi
+    if ring_bind "$1" "$f" "$eng/rings.sum"; then
+        if [ -n "$ring_bound" ]; then echo "bound $(date +%s)" > "$eng/rings"
+        else [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"; fi
+    else
+        [ "$ring_why" = busy ] || echo "waits $ring_why" > "$eng/rings"
+        return 0
+    fi
+    # its data disks that are bound to Tang servers follow the same tree (the first binding of one is the control
+    # node's: unlock.data_disks)
+    [ -s "$table" ] || return 0
+    while read -r name uuid at way; do
+        [ "$way" = tang ] || continue
+        dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null </dev/null) || continue
+        clevis luks list -d "$dev" 2>/dev/null </dev/null | grep -q '^[0-9]*: sss ' || continue
+        ring_bind "$dev" "$f" "$eng/rings.$uuid.sum" </dev/null || { [ "$ring_why" = busy ] || logger -t kiwi-agent "its data disk at $at keeps its Tang binding: $ring_why"; }
+    done < "$table"
 }
 engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW WINDOW SIGNATURE"
     local kind plain secret at how window sign want now tries new rc prev x applied=0 hold=0
@@ -386,10 +418,14 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             echo "$plain $secret $tries $engine_said" > "$eng/failed"
             logger -t kiwi-agent "the pieces $plain $secret did not apply: $engine_said"
             # an apply that stopped halfway: back to the folder it ran before, which is still here (its whole
-            # role, when the ones that failed brought another). What was held for the update window stays held on the way back
+            # role, when the ones that failed brought another). What was held for the update window stays held on the way back.
+            # KS_WAY_BACK: that role takes no data disk out, it may be older than the disk (roles.mount_lines)
             if [ "$applied" = 1 ] && [ -n "$prev" ] && [ -f "$eng/$prev/stack.sh" ]; then
                 if whole "$new.new" "$prev" && [ -f "$eng/$prev/role.sh" ]; then
-                    KS_HOLD_RESTARTS=$hold ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    KS_WAY_BACK=1 KS_HOLD_RESTARTS=$hold ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    if [ -s "${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}" ]; then
+                        echo "$plain $secret $tries $engine_said; its data disks stayed as they were" > "$eng/failed"
+                    fi
                 elif [ -x "$stack" ]; then
                     KS_HOLD_RESTARTS=$hold "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
                 fi

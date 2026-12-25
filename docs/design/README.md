@@ -29,7 +29,7 @@ today is in the [documentation](../README.md).
 | [Rotating the service secrets](rotate-seed.md) | a new seed: what follows it, what keeps its value, how desktops take their new keys |
 | [Names are asked, not copied](names.md) | one zone of the network's names, made on the control node and answered by the masters and each site's gateway (designed, not built) |
 | [A network without a master](no-master.md) | one machine at home first, a master later |
-| [Data disks](disks.md) | data disks picked from what a machine reports, no RAID, the apps' data on them. Decided; a machine shows its disks since 2.344.0, the rest not built |
+| [Data disks](disks.md) | data disks picked from what a machine reports, no RAID, how their keys are kept, the apps' data on them. Built, but for the apps' data |
 | [Controllers](controllers.md) | several controllers managing one network: join, sync, rotation |
 | [The synced folder is signed](signed-folder.md) | a network without a control node: what a controller takes from the synced folder, and who signed it. Built |
 | [Local first](local-first.md) | the LAN cache, network installs |

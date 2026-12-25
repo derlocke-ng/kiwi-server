@@ -154,7 +154,7 @@ class OwnDisk(unittest.TestCase):
         rings = machineagent.SCRIPT.split("\nrings() {")[1].split("\n}\n")[0]
         self.assertIn("for dev in $(own_disks); do", rings)
         self.assertIn(atrest.OWN_DISKS, machineagent.SCRIPT)
-        self.assertNotIn("blkid", rings)
+        self.assertNotIn("TYPE=crypto_LUKS", rings)         # (its data disks by the LUKS id in the role's table)
 
     def test_a_stand_in_is_looked_for_on_its_own_disk(self):
         """unlock.drop_standin: its listing decides whether the TPM's binding goes at all."""

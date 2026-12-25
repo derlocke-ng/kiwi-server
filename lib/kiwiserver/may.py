@@ -210,6 +210,8 @@ ROUTES.update(_routes(
     "POST:/machines/board POST:/machines/hoster GET:/machines/hoster/{handle} POST:/machines/router POST:/machines/standby",
     "POST:/machines/take-in GET:/api/machines/add POST:/api/machines/add POST:/api/machines/adopt POST:/api/machines/take-in",
     "POST:/api/routers POST:/api/masters POST:/api/hosters/{provider}/login GET:/api/hosters/{provider}/login/{handle}",
+    # (Use for data… can erase a disk; listing them logs in to the machine)
+    "GET:/hosts/{name}/disks/use POST:/hosts/{name}/disks/use GET:/api/machines/{name}/disks POST:/api/machines/{name}/disks",
     "GET:/hosts/{name}/disks POST:/hosts/{name}/disks GET:/hosts/{name}/move POST:/hosts/{name}/move",
     "GET:/hosts/{name}/remove POST:/hosts/{name}/remove GET:/api/hosts/{name}/erase",
     "POST:/hosts/{name}/switch POST:/hosts/{name}/keep-ready POST:/api/hosts/{name}/keep-ready",

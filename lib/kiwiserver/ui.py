@@ -1235,7 +1235,7 @@ def machine_overview(m, first=""):
         if tiles:
             parts.append({"kind": "tiles", "tiles": tiles, "most": 4})
     if f and f.get("drives"):
-        parts.append(disks_group(f["drives"]))
+        parts.append(disks_group(f["drives"], name))
     # (each action once: the row is its button, the UX review of 8 Dec 2026; its Settings are its tab; Preview only where
     # it can work)
     rows = []
@@ -1262,9 +1262,10 @@ def machine_overview(m, first=""):
     return parts
 
 
-# what each disk is, as a machine reports it (facts.disks_of; docs/design/disks.md): (pill, its colour)
+# what each disk is, as a machine reports it (facts.disks_of; docs/design/disks.md): (pill, its colour). The report does
+# not read the disk: one without a filesystem may hold data all the same, and Use for data… looks (datadisk.LOOK_SH)
 TRAN = {"nvme": "NVMe", "sata": "SATA", "sas": "SAS", "ata": "ATA", "mmc": "eMMC"}
-DISK_IS = {"system": ("system", "dim"), "data": ("data disk", "ok"), "empty": ("empty", "acc"), "has-data": ("has data", "warn")}
+DISK_IS = {"system": ("system", "dim"), "data": ("data disk", "ok"), "empty": ("no filesystem", "acc"), "has-data": ("has data", "warn"), "unreadable": ("unreadable", "bad")}
 
 
 def size_word(n):
@@ -1273,9 +1274,10 @@ def size_word(n):
     return "%.1f TB" % (n / 1e12) if n >= 1e12 else "%.0f GB" % (n / 1e9) if n >= 1e9 else "%.0f MB" % (n / 1e6)
 
 
-def disks_group(drives):
+def disks_group(drives, host=""):
     """A machine's Disks: each whole disk it reported, with its model, size, connection and what it is (system, data
-    disk, empty, has data). USB sticks are not listed: they are no disk for data."""
+    disk, empty, has data). USB sticks are not listed: they are no disk for data. An empty disk and one that has
+    data: Use for data… (docs/design/disks.md), which opens the machine's disks as it has them now (`host`)."""
     rows = []
     for d in drives:
         if d.get("is") == "usb":
@@ -1284,7 +1286,8 @@ def disks_group(drives):
         where = ", ".join(m for m in d.get("mounts") or [] if d.get("is") == "data")
         rows.append(row(d.get("model") or d.get("name") or "Disk", " · ".join(x for x in (
             size_word(d.get("size")), TRAN.get(d.get("tran") or "", (d.get("tran") or "").upper()) if d.get("tran") not in (None, "", "usb") else "",
-            d.get("name") if d.get("model") else "") if x), pills=[pill], lines=0, info=info_of("Mounted at %s" % where if where else "")))
+            d.get("name") if d.get("model") else "") if x), pills=[pill], lines=0, info=info_of("Mounted at %s" % where if where else ""),
+            buttons=[button("Use for data…", "disks:" + host)] if host and d.get("is") in ("empty", "has-data") else []))
     return group("Disks", rows or [row("No disk reported yet")],
                  info="From the last status report. A data disk separates app data from the system.")
 

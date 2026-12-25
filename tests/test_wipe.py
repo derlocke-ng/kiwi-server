@@ -398,6 +398,12 @@ class OnMachine(unittest.TestCase):
         self.machine(slaves=vg, links=links, mounts=dict(s["mounts"], **{"/srv/films": "/dev/mapper/vg-films", "/home": "/dev/mapper/vg-home"}))
         self.assertEqual(self.look()["also"], ["/srv/films"])
 
+    def test_a_folder_of_the_system_mounted_again_is_no_volume_of_its_own(self):
+        """25 Dec 2026, the first real machines: podman mounts its own folder onto itself, and each of them asked for a tick to lose it."""
+        overlay = "/srv/containers/overlay"         # (not below /var/lib: that is left out here for another reason, without a stack.env)
+        self.machine(mounts=dict(disks()["mounts"], **{overlay: "/dev/mapper/luks-root[/root%s]" % overlay}))
+        self.assertEqual(self.look()["also"], [])
+
 
 class TestRemoveAndErase(Base):
     def setUp(self):

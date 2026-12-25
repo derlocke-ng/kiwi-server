@@ -334,7 +334,8 @@ def answers():
         w["details"] = w["details"] + [{"title": n.title, "line": n.line, "info": n.info} for n in said_of[2] if n.title == "Self-unlock"]
     if os.environ.get("KIWI_PREVIEW_WAIT"):     # it waits for unlock at boot: no report, its boot system asks its Tang servers
         w = next(w for w in said if w["host"] == os.environ["KIWI_PREVIEW_WAIT"])
-        w.update(ok=False, state="bad", locked=True, output="waiting for unlock: its boot system asks its Tang servers",
+        w.update(ok=False, state="bad", locked=True, answered=int(time.time()) - 8 * 60,       # (its last report: "Restarted 04:12")
+                 output="waiting for unlock: its boot system asks its Tang servers",
                  problems=[{"level": "bad", "text": "waiting for unlock: its boot system asks its Tang servers", "key": "locked"}],
                  notes=[], details=[])
     # quince's disk was opened by lychee's Tang server at its last start, as the control node says it (Control.opened)

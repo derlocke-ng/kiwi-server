@@ -11230,7 +11230,9 @@ class Window(Adw.ApplicationWindow):
             st["role"] = self.value_of(h, "role", "bare") if own else "bare"
         st["phase"] = self.phase_of(h)
         m = uimod.machine(h, st, self.live.get(h), saved_after=self.saved_at.get(h, 0),
-                          changed=self.fleet_info.get("changed") or [], last_seen=self.last_seen.get(h, 0),
+                          changed=self.fleet_info.get("changed") or [],
+                          # (as the page: its last answer as the look says it, also one this app did not see: "Restarted 04:12")
+                          last_seen=self.last_seen.get(h) or (self.live.get(h) or {}).get("answered") or 0,
                           locked=self.locked() or not self.doc.path)
         m["firmware"] = self.firmware_of(h)
         m["netboot"] = self.netboot_of(h, ask=False) if own else None      # (asked where its own place is drawn)

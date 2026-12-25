@@ -131,8 +131,12 @@ is the same.
   uses Self-unlock for updates. Its row says so.
 - A machine without Tang servers: the control node says `opens` as below and sends the LUKS password.
 
-An unexpected restart sends a message in every case: *quince restarted unexpectedly. It waits for unlock*, or *... Tang
-unlocked it*. A planned one is quiet. The time and, where known, the reason of the restart stand on the machine's page
+An unexpected restart sends a message in every case, a planned one is quiet:
+*quince waits for unlock* / *Restarted 04:12. Tap to unlock.* (the tap opens its page with Unlock disk), or *quince restarted* /
+*04:12, not planned. Unlocked by Tang.* (the Tang host is not named: its log cannot say whose request it answered). Machines
+that restart in the same look come in one message: *3 machines restarted* / *04:12. Waiting: lime. Unlocked: quince, lychee.*
+A machine told as waiting is not told again when it comes back from that restart, and one opened through Kiwi (Unlock disk,
+the control node's LUKS password) was told then (health.restarts, Control._restarts_due). The time and, where known, the reason of the restart stand on the machine's page
 beside its log, so that a person can look before he unlocks.
 
 ## A machine that waits

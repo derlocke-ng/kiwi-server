@@ -468,6 +468,7 @@ class Control:
         self._book = threading.Lock()         # for _retrying
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self._boots = {}                      # machine -> the boot its last report came from
+        self._restart_news = {}               # machine -> {boot, at, since}: back from a restart nobody planned, not told yet
         self._opened = None                   # who opened each machine's disk at its last start (opened)
         self._self_asked = {}                 # machine -> its maintenance window's last question for Self-unlock, when, which window
         self._self_on = {}                    # machine -> the last job that turns Self-unlock on there: one at a time
@@ -10044,6 +10045,11 @@ class Control:
         if before and boot and before != boot and not said_so and name not in {x["name"] for x in self.down()}:
             # nobody asked for it, and it did not say so itself before it went (a clean shutdown does): a power cut, a crash
             self.audit("control", "restarted unasked", hosts=[name])
+            with contextlib.suppress(OSError, ValueError, TypeError):      # (told with the next look: tell, health.restarts)
+                from . import facts
+                up = facts.parse(body.decode(errors="replace")).get("uptime")
+                self._restart_news[name] = {"boot": boot, "since": self.clock(),
+                                            "at": int(self.clock() - up) if isinstance(up, int) else int(self.clock())}
         self._boots[name] = boot
         for n in sorted(({name} if before != boot else set()) | set(self._opened_ask)):
             try:                    # (before the restart's job says that it is back)
@@ -10813,17 +10819,41 @@ class Control:
         argv = list(self.kiwi) + ["notify", self.fleet_path, "--porcelain", "--status", seen, "--state", self.health_file]
         if os.path.isfile(os.path.join(self.run, "recover.json")):
             argv += ["--events", os.path.join(self.run, "recover.json")]
+        news = self._restarts_due()
+        if news:
+            self._put(os.path.join(self.run, "restarts.json"), json.dumps(news))
+            argv += ["--restarts", os.path.join(self.run, "restarts.json")]
         with self.lock:
             r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
         try:
             said = json.loads((r.stdout.strip().splitlines() or [""])[-1])
         except ValueError:
             return None
+        for x in news:          # (told once: never again for that restart, also not when this node restarts: it is not kept)
+            if (self._restart_news.get(x["host"]) or {}).get("boot") == x["boot"]:
+                del self._restart_news[x["host"]]
         for way in said.get("sent") or []:
             self.audit("control", ("told by %s: %s" % (way["channel"], "; ".join(e["text"] for e in said.get("events") or [])[:300]))
                        if way["ok"] else "could not tell by %s: %s" % (way["channel"], way["why"]))
         self.write_public()
         return said
+
+    def _restarts_due(self):
+        """[{host, boot, at, how}] of the machines back from a restart nobody planned, for this look's message: once it is known
+        who opened the disk (opened), or after bootopen.WAIT without that. One opened through Kiwi is left out: its wait or the
+        control node's unlock was told already."""
+        from . import bootopen
+        out = []
+        for name, r in sorted(self._restart_news.items()):
+            o = self.opened().get(name) or {}
+            how = o.get("how") if o.get("boot") == r["boot"] else None
+            if how is None and self.clock() - r["since"] < bootopen.WAIT:
+                continue
+            if how == "password":
+                del self._restart_news[name]
+                continue
+            out.append({"host": name, "boot": r["boot"], "at": r["at"], "how": how or ""})
+        return out
 
     def write_public(self):
         """What the public pages' own container may show (KIWI_PUBLIC_DIR, mounted there read-only):
@@ -10903,8 +10933,8 @@ class Control:
                             "text": text % host if "%s" in text else text, "at": int(t)})
         for r in restarts:
             n = len(set(r["hosts"]))
-            out.append({"key": "restart:%d" % r["at"], "at": r["at"], "text": "%s restarted, and nobody had asked for it" % r["hosts"][0] if n == 1
-                        else "%d machines restarted at once, and nobody had asked for it: a power cut?" % n})
+            out.append({"key": "restart:%d" % r["at"], "at": r["at"], "text": "%s restarted, not planned" % r["hosts"][0] if n == 1
+                        else "%d machines restarted at once, not planned: a power cut?" % n})
         return self.cred_reset().odd(who) + sorted(out, key=lambda x: -x["at"])[:20]
 
     def emergencies(self):

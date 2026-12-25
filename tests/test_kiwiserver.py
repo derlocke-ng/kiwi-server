@@ -15239,19 +15239,19 @@ class TestWatchdog(unittest.TestCase):
         self.assertIn("nothing was done", ev[0]["text"])
         self.assertEqual(state.get("acted", {}).get("gate"), [])
 
-    def test_auto_unlock_off_waits_for_a_person_except_in_its_window(self):
-        """unlock.opens: by-a-person (the owner, 23 Nov 2026): the watchdog does not open it, only within
-        the minutes Opens by itself for a while gave it."""
+    def test_on_demand_waits_for_a_person_except_after_unlock_disk(self):
+        """At boot On demand (docs/design/unlock.md): the watchdog does not open it, only within the minutes of an Unlock disk
+        pressed before."""
         f, state, done = self.fleet(master={"after": 5, "do": "restart"}), {}, []
-        f.hosts["gate"].cfg["unlock"] = dict(f.hosts["gate"].cfg.get("unlock") or {}, rings=["infra"], opens="by-a-person", ssh=True)
+        f.hosts["gate"].cfg["unlock"] = dict(f.hosts["gate"].cfg.get("unlock") or {}, rings=["infra"], at_boot="on-demand", ssh=True)
 
         def step(now):
             return watchdogmod.step(f, {"gate": "master"}, {"gate": False}, state, now,
                                     lambda n: self.fail("not restarted"), None, {"gate": True}, done.append)
         ev = step(self.NOW)
         self.assertEqual(([e["kind"] for e in ev], done), (["locked"], []))
-        self.assertIn("network unlock is off for it", ev[0]["text"])
-        state["unlock_windows"] = {"gate": self.NOW + 300}               # Opens by itself for 5 minutes
+        self.assertIn("it waits for Unlock disk", ev[0]["text"])
+        state["unlock_windows"] = {"gate": self.NOW + 300}               # Unlock disk pressed before: its 5 minutes
         ev = step(self.NOW + 60)
         self.assertEqual(([e["kind"] for e in ev], done), (["unlocked"], ["gate"]))
         done.clear()
@@ -15269,7 +15269,7 @@ class TestWatchdog(unittest.TestCase):
                                     lambda n: self.fail("a machine that is there is not restarted"), None, {"gate": True}, unlock)
         ev = step(self.NOW)
         self.assertEqual(([e["kind"] for e in ev], done, state["gone"]), (["unlocked"], ["gate"], {}))
-        self.assertIn("its Tang server was forwarded, it starts now", ev[0]["text"])
+        self.assertIn("the control node unlocked it, it starts now", ev[0]["text"])
         ev = step(self.NOW + 60)                                    # a moment later: not twice
         self.assertEqual(([e["kind"] for e in ev], done), (["unlocked"], ["gate"]))
         up = dict(state, seen_ok={"gate": self.NOW + 70})             # up in between, and restarted again: a new wait
@@ -18810,7 +18810,7 @@ class TestHealth(Base):
         self.assertEqual(st3["items"]["machine:gate"]["acked"]["by"], "anna")
         sent = []
         with mock.patch.object(notify, "_mail", lambda c, t, x: sent.append(("mail", tuple(c["to"])))), \
-                mock.patch.object(notify, "_ntfy", lambda c, t, x, lv: sent.append(("ntfy", c["url"], lv))):
+                mock.patch.object(notify, "_ntfy", lambda c, t, x, lv, click="": sent.append(("ntfy", c["url"], lv))):
             cfg = {"mail": {"to": ["me@example.org"], "host": "smtp.example.org"}, "ntfy": {"url": "https://ntfy.example.org/a"},
                    "team": {"mail": ["team@example.org"], "ntfy": "https://ntfy.example.org/team"}}
             notify.send(cfg, title, text, "emergency")

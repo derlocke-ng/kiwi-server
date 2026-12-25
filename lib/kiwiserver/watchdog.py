@@ -143,7 +143,7 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
             if h is not None and _waits_for_a_person(h) and window < now:
                 events.append({"host": name, "kind": "locked", "text": what + ": it waits for Unlock disk"})
                 continue
-            if unlock is None:
+            if unlock is None or (fleet.defaults.get("recovery") or {}).get("unlock", True) is False:   # (switched off: as before)
                 events.append({"host": name, "kind": "locked", "text": what})
             elif len(times) >= 2 * A_DAY:
                 events.append({"host": name, "kind": "locked",

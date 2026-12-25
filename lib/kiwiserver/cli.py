@@ -4371,10 +4371,22 @@ def cmd_notify(args):
         opened = {}
     events = health.update(state, machines, services, happened, time.time(), after=60 * (10 if after is None else int(after)),
                            acks=acks if isinstance(acks, dict) else {}, opened=opened if isinstance(opened, dict) else {})
+    # the restarts nobody planned, waiting or back, as one event (the control node's --restarts: those that came back)
+    restarted = []
+    if getattr(args, "restarts", None) and os.path.isfile(args.restarts):
+        with contextlib.suppress(OSError, ValueError):
+            restarted = [r for r in json.loads(util.read_text(args.restarts)) if isinstance(r, dict)]
+    reports = os.environ.get("KIWI_AGENT_REPORTS") or ""
+    last = {}
+    for n in rows:
+        with contextlib.suppress(OSError):
+            last[n] = os.path.getmtime(os.path.join(reports, n + ".txt")) if reports else 0
+    events = health.restarts(state, events, restarted, {n: t for n, t in last.items() if t})
     sent = []
     if events and not args.no_send:
         title, text, level = health.message(events, network, agentmod.url(fleet, ms) or "")
-        sent = notify.send(cfg, title, text, level, network)
+        go = next((e["go"] for e in events if e.get("go")), "")
+        sent = notify.send(cfg, title, text, level, network, click=(agentmod.url(fleet, ms) or "").rstrip("/") + go if go else "")
     if cfg.get("heartbeat") and machines and not args.no_send:
         notify.heartbeat(cfg["heartbeat"])
     util.write_text(path, json.dumps(state, indent=1, sort_keys=True) + "\n", 0o644)
@@ -13682,6 +13694,7 @@ def build_parser():
     s.add_argument("--test", action="store_true", help="send one test notification on every channel that is set")
     s.add_argument("--status", metavar="FILE", help="what `status --porcelain` said, instead of asking the machines again")
     s.add_argument("--events", metavar="FILE", help="the control node's automatic actions in this status check (its recover.json)")
+    s.add_argument("--restarts", metavar="FILE", help="the machines that came back from a restart nobody planned (the control node's)")
     s.add_argument("--state", metavar="FILE", help="where the problems are kept (default: .kiwi-health.json beside the fleet file)")
     s.add_argument("--no-send", action="store_true", help="keep the state, send nothing")
     s = sub("openwrt", cmd_openwrt); s.add_argument("fleet", metavar="network")

@@ -139,7 +139,7 @@ LIVE = """<script>(function () {
     (list || []).forEach(function (w) {
       var k = w.name + ":" + w.since; seen[k] = 1;
       if (!before[k] && allowed()) {
-        var n = new N(w.name + " waits for unlock", {body: "Unlock disk", tag: k});
+        var n = new N(w.name + " waits for unlock", {body: "Tap to unlock.", tag: k});
         n.onclick = function () { window.focus(); location.href = "/hosts/" + encodeURIComponent(w.name); };
       }
     });

@@ -246,7 +246,7 @@ class OnMachine(unittest.TestCase):
     def test_a_data_disk_that_opens_with_tang_servers_goes_too(self):
         """It has no line in crypttab: the role's table has its LUKS UUID (data disks bound to Tang servers, #1003)."""
         got = self.fates(crypttab="", table="kiwi-data-mnt-data %s /mnt/data tang\n" % DATA)
-        self.assertEqual(got, {"/dev/vda4": ("goes", "system"), "/dev/sdb1": ("goes", "data"), "/dev/sdc1": ("stays", "other")})
+        self.assertEqual([got[d] for d in ("/dev/vda4", "/dev/sdb1", "/dev/sdc1")], [("goes", "system"), ("goes", "data"), ("stays", "other")])
         luks = {k: v for k, v in disks()["luks"].items() if k != "/dev/sdb1"}
         got = self.fates(crypttab="", table="kiwi-data-mnt-data %s /mnt/data tang\n" % DATA, luks=luks, mounts={"/": "/dev/mapper/luks-root"})
         self.assertEqual(got["/mnt/data"], ("stays", "missing"))

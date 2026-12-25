@@ -290,6 +290,17 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(store.Store, "is_open", lambda self: False):
             self.assertEqual(self.raised(st._reencrypt), "store-locked")
 
+    def test_data_disk_old_password(self):
+        """`rotate luks`: the system disk has the new LUKS password, a data disk that is not plugged in still has the old one."""
+        from kiwiserver import config, luks
+        with open(self.path, "a") as f:
+            f.write("  shelf:\n    target: debian\n    debian: {encrypt: true}\n    mounts: [/dev/disk/by-id/ata-A /mnt/data xfs]\n")
+        h = config.Fleet.load(self.path).hosts["shelf"]
+        util.write_text(luks.key_file(h), "the-one-it-has")
+        with mock.patch.object(remote, "run", lambda tgt, script, *a, **k: b"swapped /dev/sda3\n" if script == luks.SWAP_SCRIPT
+                               else b"data /mnt/data missing\n"), mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(self.raised(luks.renew, h, "core@shelf"), "data-disk-old-password")
+
     def test_key_has_password(self):
         with mock.patch.object(store.Store, "password_given", None), mock.patch.object(sys, "stdin", io.StringIO("")):
             self.assertEqual(self.raised(store.Store.password, store.Store(self.tmp)), "key-has-password")

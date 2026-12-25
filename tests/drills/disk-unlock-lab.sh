@@ -584,6 +584,8 @@ step_fallback() {
     kiwi unlock "$L/fleet.yaml" --at-boot automatic $P-m --quiet
     kpy "cli.change_state(fleet, lambda st: st.setdefault('applied', {}).__setitem__(P + '-m', __import__('time').time()))"
     unlocked
+    # a look while it runs, as the control node's every minute: a wait seen in an earlier step (no look saw it up since) ends
+    fallback_run >/dev/null
     on $T1 "podman stop -t 2 kn-tang-t1 >/dev/null"; cut m
     w=$(waits 20); check $? "t1 is silent (stopped): it waits ($w)"
     fallback_run

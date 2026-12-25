@@ -159,12 +159,13 @@ drop() {
     for disk in $disks; do clean "$disk" || bad=1; done
     [ -z "$bad" ]
 }
+ends() { for u in "$@"; do systemctl stop "$u" 2>/dev/null; done; true; }       # (one by one: with one of them not there it stops none)
 timer() {       # UNIT WORD SECONDS [AT]: this script with that word then, and each minute until it is through
-    systemctl stop "$1.timer" "$1.service" 2>/dev/null; systemctl reset-failed "$1.service" 2>/dev/null
+    ends "$1.timer" "$1.service"; systemctl reset-failed "$1.service" 2>/dev/null
     systemd-run -q --unit="$1" --description="kiwi-server: Self-unlock ends" --on-active="$3" ${4:+--on-calendar="@$4"} \
         --timer-property=AccuracySec=30 -p Type=oneshot -p Restart=on-failure -p RestartSec=60 "$0" "$2" 9>&-
 }
-timers_off() { systemctl stop "$over.timer" "$left.timer" 2>/dev/null; true; }
+timers_off() { ends "$over.timer" "$left.timer"; }
 undo() {        # `on` broke off: what it made goes now, or each minute until it is gone
     if drop; then timers_off; no "$1"; fi
     timer "$left" left 60; no "$1" left
@@ -227,7 +228,7 @@ on)
     [ -n "$fine" ] || undo tried
     wanted || undo asked
     { echo "$until $reason" > "$on.new" && mv -f "$on.new" "$on"; } || undo run
-    systemctl stop "$left.timer" 2>/dev/null
+    ends "$left.timer"
     rm -f "$ask"
     echo "on $until" ;;
 off)

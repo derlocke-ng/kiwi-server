@@ -130,7 +130,11 @@ class Disks:
         self.others = [self.disk(n) for n in others]
         for name in ("cryptsetup", "clevis"):
             self.script(name, 'exec "%s" "%s" "%s" %s "$@"' % (sys.executable, os.path.abspath(__file__), home, name))
-        for name, body in (("systemctl", ""), ("systemd-run", "[ ! -e %s/no-timer ]" % home), ("tpm2_getcap", "cat %s/lockout 2>/dev/null" % home),
+        # (as systemd does: with one unit that is not there `stop` stops none of them)
+        units = "cd %s/units; " % home
+        os.makedirs(os.path.join(home, "units"), exist_ok=True)
+        for name, body in (("systemctl", units + '[ "$1" = stop ] || exit 0; shift; for u; do case $u in *.timer) [ -e "$u" ] || exit 5 ;; esac; done; rm -f "$@"'),
+                           ("systemd-run", units + '[ ! -e ../no-timer ] || exit 1; for a; do case $a in --unit=*) : > "${a#--unit=}.timer" ;; esac; done'), ("tpm2_getcap", "cat %s/lockout 2>/dev/null" % home),
                            ("sleep", ""), ("blkid", "printf '%%s\\n' %s" % " ".join(self.others + [self.own]))):
             self.script(name, 'echo "%s $*" >> %s/log\n%s' % (name, home, body))
         self.on([self.own])
@@ -193,8 +197,13 @@ class Disks:
         return subprocess.run(["sh", "-c", self.here(text), "x"] + list(args), input=data, capture_output=True, text=True, start_new_session=True,
                               env={"PATH": self.home + "/bin:" + os.environ["PATH"], "HOME": self.home})
 
+    def timers(self):
+        return sorted(os.listdir(os.path.join(self.home, "units")))
+
     def boot(self):
-        """It starts again: /run is empty, the boot id another."""
+        """It starts again: /run is empty, the boot id another, its transient timers are gone."""
+        for u in self.timers():
+            self.gone("units/" + u)
         shutil.rmtree(os.path.join(self.home, "run"))
         os.makedirs(os.path.join(self.home, "run", "kiwi-server"))
         self.put("boot", "%08x-0000" % (int(open(os.path.join(self.home, "boot")).read()[:8], 16) + 1))

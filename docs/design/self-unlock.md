@@ -1,7 +1,7 @@
-# Self-unlock: one restart without anyone (design, 24 December 2026)
+# Self-unlock: one reboot without anyone (design, 24 December 2026)
 
 **Built for servers and the control node** (`selfunlock.py`: the command, the API, the audit log, *for updates*). The buttons on
-the control page and in the apps are next, then desktops. A machine with a TPM 2.0 unlocks its own disk at its next restart, once. For the restart that has to happen
+the control page and in the apps are next, then desktops. A machine with a TPM 2.0 unlocks its own disk at its next reboot, once. For the reboot that has to happen
 while nobody is there and no Tang server answers: an update at night, a restart from far away, the control node itself.
 
 The owner, 24 December 2026: "If the device has TPM, we can temporarily allow a self-unlock with TPM ... just for like one
@@ -12,13 +12,15 @@ general default". The usual ways stay a Tang server, a second control node, or *
 
 ## What a person sees
 
-- A machine's ⋮ menu has **Restart with self-unlock**: it restarts now and comes back by itself.
-- *Disk unlock* has **Self-unlock at next restart**: for a restart that comes later. The machine's row says *Self-unlock: until
-  06:00* meanwhile, and the same switch takes it back. How long it waits for that restart is a setting (`unlock.self_hours`, 8 by
+- A machine's ⋮ menu has **Reboot with self-unlock**: it reboots now and comes back by itself.
+- *Disk unlock* has **Self-unlock once**: for a reboot that comes later. The line under it says *On for the next reboot, until
+  06:00* meanwhile, and the same switch takes it back. How long it waits for that reboot is a setting (`unlock.self_hours`, 8 by
   default, 1 to 168).
-- **Self-unlock for updates** (`unlock.self: updates`, a switch per machine, off by default): the restart an update needs, in its
-  window or by **Update**. It is on only from right before that restart until right after it.
-- The info beside both: "Through the TPM. Not secure if the machine is stolen: it unlocks its own disk."
+- Both ask first, with one sentence: "Whoever steals the machine while this is on gets an open disk, also if it was switched off
+  meanwhile."
+- **Self-unlock for updates** (`unlock.self: updates`, a switch per machine, off by default): the reboot an update needs, in its
+  window or by **Update**. It is on only from right before that reboot until right after it.
+- The info beside them: "Through the TPM. Not secure if the machine is stolen: it unlocks its own disk."
 - After the restart its status says *Unlocked itself (TPM)*, and the switch is off again.
 - For admins. It is in the audit log: who, which machine, when it was used or taken back.
 - The same on the control page, in Kiwi Server, in the API (Kiwi for Android) and as `kiwi-server unlock FLEET HOST --self`
@@ -30,13 +32,17 @@ Tang servers or **Unlock disk** open it, as today.
 
 ## How it works
 
-1. The machine binds its disk to its TPM: Clevis's `tpm2` pin with PCR 7 (the Secure Boot state), in a key slot of its own. Its
-   Tang servers and its LUKS password stay as they are. The LUKS password this needs comes from the secret store over SSH, as
-   for a Tang binding; a desktop has it already.
-2. It notes the slot and the time on its encrypted disk, and tries the slot (`clevis luks pass`). Only then it says *on*. Debian
-   and Armbian get `clevis-tpm2` into their boot system at the first use.
+1. The machine takes the disk its own system runs from, and no other. It marks a free key slot in that disk's LUKS header as
+   Self-unlock's: a LUKS2 token of its own (`kiwi-self-unlock`) that names the slot. The header is the only record on the disk,
+   so files put back from a backup or a snapshot do not lose track of it. That it is on stands in `/run`, which ends with the
+   restart.
+2. It binds that slot to its TPM: Clevis's `tpm2` pin with PCR 7 (the Secure Boot state), and tries it. Only then it says *on*.
+   Its Tang servers and its LUKS password stay as they are. The LUKS password this needs comes from the secret store over SSH, as
+   for a Tang binding; a desktop has it already. Debian and Armbian get `clevis-tpm2` into their boot system at the first use.
 3. At the restart Clevis goes through the slots, and the first one that opens unlocks the disk: its TPM or its Tang servers.
-4. A service early in that start removes the slot, whoever unlocked the disk. If it cannot, the machine reports it as a problem.
+4. A service early in that start, and in every other one, removes the slot its header names, whoever unlocked the disk, then the
+   token. It removes only a slot that looks as it made it. A header it cannot read counts as not removed: it tries again every
+   minute, and the machine reports it as a problem.
 5. An apply removes every other TPM binding, as today, and leaves this one until its restart.
 
 **It ends by itself** when its hours are over without a restart: the machine removes the slot with a timer of its own, whether the
@@ -44,12 +50,13 @@ control node answers or not.
 
 **For updates** the machine asks: right before the restart in its window its report says so, and the control node turns it on over
 SSH, for one hour at most; for its own machine it does the same. **Update** turns it on itself. The machine restarts only once the
-slot is there and tried. No answer in ten minutes (no TPM, no room, the control node is away): then it is the update of today, it
-restarts when its Tang servers answer, or waits for the next window. When something holds the restart back to the next window, the
+slot is there and tried. Its question is a new one each time, and it is turned on only while the window still waits for the answer
+to that one. No answer in ten minutes (no TPM, no room, the control node is away): then it is the update of today, it restarts when its Tang servers answer, or waits for the next window. When something holds the restart back to the next window, the
 slot goes at once. The LUKS password never lies on the machine for this. Fedora CoreOS with this switch restarts in its window by
 Kiwi Server's timer, not by Zincati, which asks nobody.
 
-The machine's guards before a restart by itself (its Tang servers answer, somebody sends its LUKS password) say yes while it is on.
+The machine's guards before a restart by itself (its Tang servers answer, somebody sends its LUKS password) leave out the disk its
+TPM opens, tried at that moment. Any other disk its boot waits for is asked as before. A reboot that is refused takes it back.
 *Reboot on Tang loss* takes it back before it locks the machine.
 
 ## What can go wrong
@@ -60,9 +67,12 @@ The machine's guards before a restart by itself (its Tang servers answer, somebo
 | It is switched off while it is on | The hours count on a running machine only. It unlocks its disk once when it is started, however late, then the slot goes |
 | Its disk alone is stolen | Nothing: without this TPM the slot opens nothing |
 | It is stolen later | Nothing: the slot is gone since its last start |
-| The power goes while it is turned on or taken back | LUKS2 keeps two copies of its header. The note is written first, so the next start removes whatever is there |
+| The power goes while it is turned on or taken back | LUKS2 keeps two copies of its header. The token that names the slot is written first and removed last, so the next start removes whatever is there |
 | The power goes after the unlock, before the slot is removed | The next start unlocks itself once more, then the slot goes |
 | The firmware or the Secure Boot keys change with that restart | PCR 7 is another, the TPM gives nothing, and the machine waits as it does today. A waiting firmware update is said before, and *for updates* does not count on the TPM then |
+| Its files are put back from before | The header still names the slot: the next start removes it. Without the script on the disk the machine reports it, and *Off* brings the script and removes it |
+| Other encrypted disks are in it | Only the disk its own system runs from is bound. On two of them at once (RAID or LVM over two LUKS disks) it is not turned on |
+| Secure Boot is off | PCR 7 then says only that it is off: any system started on that machine, one on a USB stick too, gets the key from its TPM while it is on |
 | No room in the LUKS header | It is not turned on, and says so. An apply that needs the room for Tang servers turns it off and says so |
 | The TPM is locked | A TPM counts power cuts while a key was in use and gives nothing for a while after some. It is not turned on: "Its TPM is locked after power cuts. Try again later." |
 | The disk is an SSD | It may keep an old copy of a removed slot where only a laboratory reads it. Without this machine's TPM that opens nothing |
@@ -75,9 +85,11 @@ On virtual machines, 24 and 25 December 2026: CoreOS 45 and Debian 13, an emulat
 | What | CoreOS | Debian 13 |
 |---|---|---|
 | Its binding in the header (12288 bytes in all) | 1271 bytes | 1300 bytes |
+| Its own token there | 92 bytes | 92 bytes |
 | Turned on, the slot tried | 12 s | 9 s, the first time 16 s |
 | Disk open, the Tang server off | 4.2 s after the kernel started, 8.4 s with its whole machine off | 2.4 s |
 
+- It takes the topmost free key slot; Clevis and cryptsetup take the lowest.
 - Room: beside five Tang servers, or three and a dedicated one, it fits. Beside more it does not.
 - The TPM answers before the network is up, so it mostly wins against a Tang server that answers too.
 - A new kernel with Secure Boot on (rpm-ostree, and Debian's) leaves PCR 7 as it was: the disk opened.
@@ -107,6 +119,6 @@ disk is encrypted, so after a self-unlock it goes on and unlocks the rest.
 
 1. A CoreOS and a Debian VM with a TPM on the lab: room in the header, the restart, a power cut at each step. Done.
 2. Servers and the control node: command, API, audit log; then *for updates*. Done.
-3. The control page and Kiwi Server; the pictures go to the owner first.
+3. The control page and Kiwi Server.
 4. Desktops through their agent. Their initramfs needs the `tpm2` pin; Kiwi Server's own setup brings only the ones for Tang.
 5. Kiwi for Android.

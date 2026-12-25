@@ -1,5 +1,5 @@
 """Self-unlock (selfunlock.py, docs/design/self-unlock.md): a machine's TPM unlocks its own disk at its next restart, once. What a
-real TPM, LUKS header and power cut do with it: tests/drills/self-unlock.sh."""
+real TPM, LUKS header and power cut do with it: tests/drills/self-unlock.py."""
 import os
 import re
 import shutil
@@ -240,7 +240,7 @@ class TestAnApplyLeavesIt(unittest.TestCase):
 
 class TestTheMachinesScript(unittest.TestCase):
     """The machine's side over a header stood in for (fake_luks.py): what a real one, a real TPM and a real power cut do with it
-    is tests/drills/self-unlock.sh."""
+    is tests/drills/self-unlock.py."""
     OTHERS = ("nvme0n1p3", "nvme1n1p3")
 
     def setUp(self):
@@ -270,6 +270,7 @@ class TestTheMachinesScript(unittest.TestCase):
         self.assertEqual((sorted(self.m.head()["slots"], key=int), self.named()), (["0", "1", "31"], ["31"]))      # (no binding of its own takes one from the top)
         self.assertRegex(self.run_it("state").stdout, r"^on \d+ restart\n$")
         self.assertEqual((self.run_it("ready").returncode, self.run_it("ready").stdout), (0, self.m.own + "\n"))
+        self.assertEqual(self.m.timers(), ["kiwi-self-unlock-over.timer"])
         self.assertEqual(self.run_it("start").returncode, 0)            # (before its restart its unit does nothing)
         self.assertEqual(self.named(), ["31"])
         self.m.boot()
@@ -420,6 +421,7 @@ class TestTheMachinesScript(unittest.TestCase):
         self.on("3600", "update")
         self.assertEqual(self.run_it("off", "update").returncode, 0)
         self.nothing_left()
+        self.assertEqual(self.m.timers(), [])
 
     def test_what_breaks_off_is_gone_or_said(self):
         self.m.put("no-tpm")

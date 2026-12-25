@@ -12,7 +12,11 @@ power (virsh destroy) and gives it back, within two minutes, else it fails.
     off:     on and taken back; and once with 40 seconds, without a restart: its timer.
     apply:   on, then what an apply lists and drops: it is not among them and stays.
     window:  its maintenance window with Self-unlock for updates: it asks, is turned on, restarts with the Tang server off.
-    cuts:    the power goes while it is turned on, removed at the start, and taken back: the next start leaves a clean header.
+    others:  two more LUKS2 disks in it (files), which open with the same password and with its TPM: no step touches them.
+    reads:   its header cannot be read once, at each place where it is taken back: no success is claimed, and a minute later it
+             is gone.
+    cuts:    the power goes after each change of the header, while it is turned on, removed at the start, and taken back: the
+             next start leaves a clean header.
 
 The machine keeps the script and its unit; everything else is as it was at the end."""
 import argparse
@@ -25,12 +29,14 @@ import types
 from unittest import mock
 
 import drill
-from kiwiserver import facts, selfunlock, targets, unlock
+from kiwiserver import atrest, facts, luks, selfunlock, targets, unlock
 from kiwiserver.util import KiwiError
 
-STEPS = ("restart", "off", "apply", "window", "cuts")
-CUTS = (("on", "before luksAddKey"), ("on", "after luksAddKey"), ("on", "after token import"),
-        ("start", "before luksKillSlot"), ("start", "after luksKillSlot"), ("off", "before luksKillSlot"), ("off", "after luksKillSlot"))
+STEPS = ("restart", "off", "apply", "window", "others", "reads", "cuts")
+# (its own token, Clevis's key slot, Clevis's token; the other way round when it goes)
+CUTS = (("on", "after 1 token import"), ("on", "after 1 luksAddKey"), ("on", "after 2 token import"),
+        ("start", "before 1 token remove"), ("start", "after 1 token remove"), ("start", "after 1 luksKillSlot"),
+        ("off", "after 1 token remove"), ("off", "after 1 luksKillSlot"))
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--box", required=True)
 ap.add_argument("--kind", required=True, choices=("debian", "coreos"))
@@ -48,11 +54,16 @@ host = types.SimpleNamespace(name="box", target=opts.kind, cfg={"unlock": {"self
                              updates=lambda: {"time": window_at, "length_minutes": 120, "days": [], "enabled": True})
 window_at, fails = "03:00", 0
 
-# a cryptsetup that says KIWI-CUT on the console at one step and waits there for the power to go: "before|after WORDS" in /root/cut/at
+# a cryptsetup that says KIWI-CUT on the console before or after the Nth command with these WORDS and waits there for the power to
+# go, or fails there: "before|after|fail N WORDS" in /root/cut/at
 WRAPPER = r'''#!/bin/bash
-c=$(cat /root/cut/at 2>/dev/null); when=${c%% *} what=${c#* }
+read -r when nth what 2>/dev/null < /root/cut/at
 hit() { rm -f /root/cut/at; sync; echo "KIWI-CUT $when $what" > /dev/ttyS0; sleep 600; }
-if [ -n "$c" ] && [[ " $* " == *" $what"* ]]; then here=$when; else here=; fi
+here=
+if [ -n "$when" ] && [[ " $* " == *" $what"* ]]; then
+    if [ "$nth" -le 1 ]; then here=$when; else echo "$when $((nth - 1)) $what" > /root/cut/at; fi
+fi
+[ "$here" != fail ] || { rm -f /root/cut/at; exit 1; }
 [ "$here" != before ] || hit
 PATH=/usr/sbin:/usr/bin:/sbin:/bin cryptsetup "$@"; r=$?
 [ "$here" != after ] || hit
@@ -90,16 +101,16 @@ def check(ok, what):
     return ok
 
 
-def on(why=selfunlock.RESTART):
+def on(why=selfunlock.RESTART, question=""):
     with mock.patch.object(selfunlock.luks, "current_key", return_value=PASSWORD):
-        return selfunlock.turn_on(host, opts.box, 1, why, run=run)
+        return selfunlock.turn_on(host, opts.box, 1, why, question, run=run)
 
 
 def header():
-    """The LUKS header as far as it counts here: its slots, its Clevis bindings, how many bytes it uses; and the note."""
-    return box(r'''d=$(blkid -c /dev/null -t TYPE=crypto_LUKS -o device | head -n 1)
-cryptsetup luksDump "$d" | sed -n '/^Keyslots:/,/^Digests:/s/^  \([0-9]*: [a-z0-9]*\).*/\1/p' | tr '\n' ' '
-dd if="$d" bs=4096 skip=1 count=3 status=none | tr -d '\0' | wc -c; clevis luks list -d "$d" | cut -c1-90; cat %s 2>/dev/null''' % selfunlock.NOTE)
+    """The LUKS header as far as it counts here: its slots and tokens, its Clevis bindings, how many bytes it uses."""
+    return box(atrest.OWN_DISKS + r'''d=$(own_disks)
+cryptsetup luksDump "$d" | sed -n '/^Keyslots:/,/^Digests:/s/^  \([0-9]*: [a-z0-9-]*\).*/\1/p' | tr '\n' ' '
+dd if="$d" bs=4096 skip=1 count=3 status=none | tr -d '\0' | wc -c; clevis luks list -d "$d" | cut -c1-90''')
 
 
 def boot_id():
@@ -164,9 +175,10 @@ if "off" in steps:
     on()
     selfunlock.turn_off(host, opts.box, run=run)
     clean(HEADER, "taken back")
+    check(not box("systemctl list-timers --all --no-legend 'kiwi-self-unlock*'"), "and its timers with it")
     with mock.patch.object(selfunlock, "UPDATE_SECONDS", 40):
         on(selfunlock.UPDATE)
-    drill.wait(lambda: not box("cat %s 2>/dev/null" % selfunlock.NOTE), 180, 5)
+    drill.wait(lambda: not box("cat %s 2>/dev/null" % selfunlock.ON) and header() == HEADER, 180, 5)
     clean(HEADER, "its time over")
 if "apply" in steps:
     on()
@@ -184,6 +196,7 @@ if "window" in steps:
     if was:
         sys.exit("drill: the machine has a maintenance window already: not a machine of no network")
     box("cat > %s" % path, targets.window_restart_sh(host).encode())
+    agent = box("[ -e %(a)s ] || { mkdir -p /usr/local/sbin; printf '#!/bin/sh\\n' > %(a)s; chmod 755 %(a)s; echo made; }" % {"a": targets.AGENT})     # (its report is asked for here)
     box("printf '[Service]\\nType=oneshot\\nExecStart=/usr/bin/bash %s %s\\n' > /etc/systemd/system/%s.service; systemctl daemon-reload; : > /run/reboot-required"
         % (path, unit, unit))
     lab("tang-off")
@@ -191,18 +204,55 @@ if "window" in steps:
     box("systemctl start --no-block %s.service" % unit)
     asks = drill.wait(lambda: "\nself_ask=" in box(facts.PROBE), 60, 3)
     check(asks is not None, "its window asks for it in its report (after %s s)" % asks)
-    on(selfunlock.UPDATE)
+    asked = selfunlock.asked(box(facts.PROBE).encode())
+    try:
+        on(selfunlock.UPDATE, asked[:-6] + "000000")
+        check(False, "a question of another window is refused")
+    except KiwiError as e:
+        check("no longer waits" in str(e) and header() == HEADER, "a question of another window is refused")
+    on(selfunlock.UPDATE, asked)
     back(was, "the window, the Tang server off")
     clean(HEADER, "window", used=True)
     lab("tang-on")
+    if agent:
+        box("rm -f %s" % targets.AGENT)
     box("rm -rf /etc/systemd/system/%(u)s.service /etc/systemd/system/kiwi-staged-reboot.service.d /etc/systemd/system/kiwi-reboot-if-required.service.d %(p)s %(r)s; "
         "systemctl daemon-reload" % {"u": unit, "p": path, "r": unlock.RINGS_ANSWER_PATH})
+if "others" in steps:
+    box("""umask 077; cat > /run/others.pw; for n in 1 2; do truncate -s 64M /var/tmp/other-$n.img; d=$(losetup --show -f /var/tmp/other-$n.img)
+cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file /run/others.pw $d
+clevis luks bind -y -k /run/others.pw -d $d tpm2 '{"pcr_ids":"7"}' </dev/null; done; rm -f /run/others.pw""", PASSWORD.encode())
+    others = lambda: box("for d in $(losetup -n -O NAME -j /var/tmp/other-1.img) $(losetup -n -O NAME -j /var/tmp/other-2.img); do "      # noqa: E731
+                         "clevis luks list -d $d | cut -c1-8; dd if=$d bs=1M count=16 status=none | sha256sum; done")
+    was = others()
+    check(was.count("tpm2") == 2 and box("blkid -c /dev/null -t TYPE=crypto_LUKS -o device").count("/dev/") == 3, "two more disks, bound to its TPM too")
+    on()
+    said = [box(s, (PASSWORD + "\n\n").encode()) for s in (unlock.LIST_SCRIPT, unlock.ADD_KEY_SCRIPT, unlock.DROP_TPM_SCRIPT, unlock.REGEN_SCRIPT, luks.DISKS_SCRIPT)]
+    selfunlock.turn_off(host, opts.box, run=run)
+    check(others() == was and "loop" not in "".join(said) and "device " in said[0], "no step touched them")
+    clean(HEADER, "with other disks in it")
+    box("for n in 1 2; do losetup -d $(losetup -n -O NAME -j /var/tmp/other-$n.img); rm -f /var/tmp/other-$n.img; done")
+CUT = "mkdir -p /root/cut; cat > /root/cut/cryptsetup; chmod 755 /root/cut/cryptsetup; [ ! -d /sys/fs/selinux ] || chcon -R -t bin_t /root/cut; "
+if "reads" in steps:
+    box(CUT, WRAPPER.encode())
+    for n in range(1, 6):
+        on()
+        box("cat > /root/cut/at", ("fail %d luksDump" % n).encode())
+        ok = ssh("PATH=/root/cut:$PATH %s off" % selfunlock.PATH).returncode == 0
+        now = header()
+        used = not box("cat /root/cut/at 2>/dev/null")
+        check(ok == (now == HEADER) and "sss" in now, "read %d of its header fails (%s): %s" % (n, "it did" if used else "not reached", "taken back" if ok else "not said to be off"))
+        if not ok:
+            check(box("%s state" % selfunlock.PATH) == "stuck", "it is reported")
+            check(drill.wait(lambda: header() == HEADER, 150, 5) is not None, "and gone by itself")
+        if not used:
+            break
+    box("rm -rf /root/cut")
 if "cuts" in steps:
     drop = "/etc/systemd/system/%s.d" % selfunlock.UNIT
     on()                                    # (the script and its unit are there)
     selfunlock.turn_off(host, opts.box, run=run)
-    box("mkdir -p /root/cut %(d)s; cat > /root/cut/cryptsetup; chmod 755 /root/cut/cryptsetup; [ ! -d /sys/fs/selinux ] || chcon -R -t bin_t /root/cut; "
-        "printf '[Service]\\nEnvironment=PATH=/root/cut:/usr/sbin:/usr/bin:/sbin:/bin\\n' > %(d)s/cut.conf; systemctl daemon-reload" % {"d": drop}, WRAPPER.encode())
+    box(CUT + "mkdir -p %(d)s; printf '[Service]\\nEnvironment=PATH=/root/cut:/usr/sbin:/usr/bin:/sbin:/bin\\n' > %(d)s/cut.conf; systemctl daemon-reload" % {"d": drop}, WRAPPER.encode())
     for where, at in CUTS:
         cut(where, at)
     box("rm -rf /root/cut %s; systemctl daemon-reload" % drop)

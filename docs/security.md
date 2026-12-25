@@ -34,7 +34,7 @@ Open **Disk unlock** on the control page. It shows which machine unlocks which, 
 
 If no Tang server answers, the machine shows *Waiting for unlock*, and you press **Unlock disk** on its page.
 
-For a restart while nobody is there, a machine with a TPM 2.0 can unlock its own disk once: *Self-unlock*. You turn it on before that restart,
+For a reboot while nobody is there, a machine with a TPM 2.0 can unlock its own disk once: *Self-unlock*. You turn it on before that reboot,
 for some hours at most, or for its updates (its *Settings*, *Disk unlock*, **Self-unlock for updates**). A machine stolen while it is on unlocks its
 own disk too, so it is off by default. The [security reference](security-reference.md#self-unlock) has the details.
 

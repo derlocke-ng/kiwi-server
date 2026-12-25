@@ -372,9 +372,13 @@ kiwi-server unlock fleet.yaml lychee --self off                   # taken back
 kiwi-server power fleet.yaml lychee restart --self-unlock --yes   # turned on, then rebooted now
 ```
 
-- **Not secure if the machine is stolen while it is on**: it unlocks its own disk. The disk alone opens nothing.
+- **Not secure if the machine is stolen while it is on**: it unlocks its own disk, also if it was switched off meanwhile. The
+  disk alone opens nothing.
+- With Secure Boot off, any system started on that machine gets the key from the TPM too, one on a USB stick for example. Turn
+  Secure Boot on where the machine allows it.
 - It ends with that reboot, whoever unlocked the disk, or when its hours are over (`unlock.self_hours`, 8 by default). The hours
   count while the machine runs: one that is switched off unlocks itself once when it is started, however late.
+- Only the disk its own system runs from is bound. Other encrypted disks in it are left alone.
 - Its Tang servers and its LUKS password stay as they are. An apply leaves it on until the reboot.
 - **For updates** (*Self-unlock for updates*, `unlock: { self: updates }`): on from right before the reboot an update needs, in its
   maintenance window or by **Update**, until right after it. Off by default, for the control node's machine too. If it cannot be

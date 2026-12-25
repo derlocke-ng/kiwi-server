@@ -4,7 +4,7 @@ module:
   name: backup
   title: Backup client (restic)
   summary: "Backs this machine up every night"
-  version: 1.7.2
+  version: 1.7.3
   description: "This machine's data with restic, encrypted, to a backup server: every night, and with kiwi-stack backup. What is backed up is what each app declares in its backup: block. With restore_test: weekly, one app's newest backup is restored into a scratch folder each week and checked."
   category: storage
 

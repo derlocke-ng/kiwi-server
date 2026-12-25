@@ -51,7 +51,16 @@ WG = {"damson": 1, "kumquat": 2, "plain": 3, "lime": 4, "nashi": 5}       # each
 
 
 class Tunnel(Base):
-    AWK = "gawk"            # what a master's scripts run with: Fedora's here, Debian's in the classes named after it
+    AWK = "gawk"            # what a master's scripts and the judgement run with: Fedora's here, Debian's in the classes named after it
+
+    def setUp(self):
+        super().setUp()
+        if have(self.AWK):
+            b = tempfile.mkdtemp(dir=self.tmp)
+            os.symlink(shutil.which(self.AWK), os.path.join(b, "awk"))
+            path = mock.patch.dict(os.environ, PATH=b + os.pathsep + os.environ["PATH"])
+            path.start()
+            self.addCleanup(path.stop)
 
     def node(self, name, **more):
         """A node with a WireGuard config of its own."""
@@ -122,8 +131,6 @@ class Tunnel(Base):
         """Commands for a script, in a folder of their own: name -> shell text."""
         b = os.path.join(d, "bin")
         os.makedirs(b, exist_ok=True)
-        if have(self.AWK) and not os.path.lexists(os.path.join(b, "awk")):
-            os.symlink(shutil.which(self.AWK), os.path.join(b, "awk"))
         for name, text in tools.items():
             write(os.path.join(b, name), "#!/bin/sh\n" + text)
             os.chmod(os.path.join(b, name), 0o755)
@@ -151,7 +158,7 @@ class TestPorts(Tunnel):
         self.assertTrue(all(lo <= p <= hi for p in got.values()))
         self.assertTrue(lo > 60999 and hi < 65536)                     # above Linux's ephemeral ports
         # what each master's VPN server passes on: the ports of the others, no range
-        self.assertEqual(bootrelay.ports_on(f.hosts["crumble"]), [61009, 61012, 63049])
+        self.assertEqual(bootrelay.ports_on(f.hosts["crumble"]), [61009, 61012, 63049, bootrelay.ALLOW_PORT])
 
     def test_a_master_alone_dials_nobody(self):
         f = self.network(standby=False)
@@ -235,6 +242,8 @@ class TestTheMastersSide(Tunnel):
                                nothing % "damson", nothing % "kumquat",                           # kumquat: not seen for days, opens nothing
                                'from="203.0.113.10",' + key % (63048, "crumble"), nothing % "crumble"])
         self.assertIn("ip daddr 172.64.0.1 tcp dport 61001-63063 ip saddr != 172.64.0.2 drop", read(os.path.join(d, "nft")))
+        # the login for Allow once is sshd's port behind the last of them, for the VPN server's container alone
+        self.assertIn("ip saddr 172.64.0.2 ip daddr 172.64.0.1 tcp dport 63063 dnat ip to 172.64.0.1:22\n", read(os.path.join(d, "nft")))
         self.assertEqual(oct(os.stat(os.path.join(d, "authorized_keys")).st_mode & 0o777), "0o640")
         self.assertEqual([x for x in os.listdir(d) if x.startswith("authorized_keys.")], [])          # no temporary file left
         # nobody answers for the home's name just now: it stays where it was, no tunnel ends for that
@@ -247,6 +256,7 @@ class TestTheMastersSide(Tunnel):
         r = subprocess.run(["sh", "-c", gate], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("ip daddr 172.64.0.1 tcp dport 61001-63063 drop", read(os.path.join(d, "nft")))
+        self.assertNotIn("dnat", read(os.path.join(d, "nft")).split("delete table")[-1])
         self.assertEqual(read(os.path.join(d, "authorized_keys")).splitlines(), got)
 
     def test_the_masters_script_ends_the_tunnels_of_a_key_that_went(self):
@@ -338,14 +348,14 @@ class TestTheMastersSide(Tunnel):
         drop = os.path.join(d, "45-kiwi-relay.conf")
         write(drop, bootrelay.MATCH.replace("@LISTEN@", "172.64.0.1"))
         write(os.path.join(d, "sshd_config"), "HostKey %s/hk\nPidFile none\nInclude %s\n" % (d, drop))
-        r = subprocess.run(["sshd", "-T", "-f", os.path.join(d, "sshd_config"), "-C", "user=kiwi-relay,host=x,addr=198.51.100.7"],
+        r = subprocess.run(["sshd", "-T", "-f", os.path.join(d, "sshd_config"), "-C", "user=kiwi-relay,host=x,addr=198.51.100.7,laddr=203.0.113.10"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         got = r.stdout.lower()
         for line in ("maxsessions 0", "allowtcpforwarding remote", "permitopen none", "gatewayports clientspecified",
                      "permitlisten 172.64.0.1:*", "permittty no"):
             self.assertIn(line + "\n", got, line)
-        r = subprocess.run(["sshd", "-T", "-f", os.path.join(d, "sshd_config"), "-C", "user=core,host=x,addr=198.51.100.7"],
+        r = subprocess.run(["sshd", "-T", "-f", os.path.join(d, "sshd_config"), "-C", "user=core,host=x,addr=198.51.100.7,laddr=203.0.113.10"],
                            capture_output=True, text=True)
         self.assertNotIn("maxsessions 0\n", r.stdout.lower())                 # nobody else is touched
 
@@ -382,7 +392,7 @@ class TestTheMastersSide(Tunnel):
             bootrelay.after_apply(crumble, "core@crumble", run=self.runner(ran))
         rec = json.loads(read(f.resolve_path(bootrelay.RECORD)))
         self.assertEqual(rec["masters"]["crumble"]["host_key"], MASTER_KEY)
-        self.assertEqual(rec["masters"]["crumble"]["vpn"], [61009, 63049])     # the ports its VPN server passes on
+        self.assertEqual(rec["masters"]["crumble"]["vpn"], [61009, 63049, bootrelay.ALLOW_PORT])     # the ports its VPN server passes on
         # no machine waits at boot any more: its side goes
         f2 = self.network(standby=False, nodes={"damson": {"target": "debian", "role": "node", "disk": "/dev/vda",
                                                           "node": {"vpn_ip": "10.8.0.9", "preset": "minimal"}}})
@@ -406,10 +416,12 @@ class TestTheMastersSide(Tunnel):
             return gate, b.files["km-vpn-server/start.sh"][0]
         f0 = self.network(standby=False)
         gate, text = start(f0, [("10.8.0.30", "control.papaya.kiwi")])
-        self.assertEqual(gate.module_settings["vpn-server"]["unlock_tunnels"], ["61009"])
+        self.assertEqual(gate.module_settings["vpn-server"]["unlock_tunnels"], ["61009", str(bootrelay.ALLOW_PORT)])
         # its boot name's address (damson, 10.8.0.9: damson-boot at 10.8.240.9), port 22, to its port at the master's host
         self.assertIn("iptables -t nat -A KIWI_BOOT -p tcp -d 10.8.240.9 -j DNAT --to-destination 172.64.0.1:61009\n", text)
         self.assertEqual(bootrelay.boot_address(f0.hosts["damson"]), "10.8.240.9")
+        # the masters' login for Allow once (bootallow.py): under the same rule, at a place of its own
+        self.assertIn("iptables -t nat -A KIWI_BOOT -p tcp -d 10.8.248.15 -j DNAT --to-destination 172.64.0.1:63063\n", text)
         into = [ln for ln in text.splitlines() if ln.endswith("-j KIWI_BOOT")]
         # the control node, devices (admin), and the plain VPN subnet while admin_from_mesh is on (its default)
         self.assertEqual(sorted(ln.split(" -s ")[1].split()[0] for ln in into), ["10.8.0.0/24", "10.8.0.30", "10.8.3.0/24"])
@@ -417,11 +429,11 @@ class TestTheMastersSide(Tunnel):
             self.assertIn("-i wg0", ln)
             self.assertIn("-d 10.8.240.0/20 -p tcp --dport 22 -j KIWI_BOOT", ln)     # the boot range, SSH's port, nothing else
         self.assertNotIn("-s 10.8.1.0/24 -d 10.8.240.0/20", text)               # guests: no
-        self.assertIn("iptables -I FORWARD 1 -i wg0 -o eth0 -d 172.64.0.1 -p tcp -m multiport --dports 61009 -m conntrack "
+        self.assertIn("iptables -I FORWARD 1 -i wg0 -o eth0 -d 172.64.0.1 -p tcp -m multiport --dports 61009,63063 -m conntrack "
                       "--ctstate DNAT --ctorigdstport 22 -j ACCEPT", text)
         self.assertIn("iptables -I FORWARD 1 -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT --reject-with tcp-reset", text)   # all else there
         self.assertNotIn("-d 10.8.0.1 -p tcp -m multiport", text)               # no port at the master's own address any more
-        self.assertNotIn("-i eth0 -p tcp -m multiport --dports 61009", text)   # never from the Internet
+        self.assertNotIn("-i eth0 -p tcp -m multiport --dports", text)   # never from the Internet
         p = os.path.join(self.tmp, "start.sh")
         write(p, text)
         self.assertEqual(subprocess.run(["sh", "-n", p]).returncode, 0)
@@ -491,7 +503,8 @@ class TestAnAddressNotKnown(Tunnel):
         self.tools.setdefault("podman", '[ "$1" = inspect ] && { echo 172.64.0.2; exit 0; }\ncat %s/dump\n' % self.d)
         env = self.stand_ins(self.d, nft="cat > /dev/null\n", getent="exit 0\n", logger="exit 0\n", journalctl='echo "$*" >> %s/asked\nfor a; do case $a in @*) since=${a#@} ;; esac; done\n'
                                         'awk -v since="${since:-0}" \'int($1) >= since\' %s/journal\n' % (self.d, self.d),
-                             ss="cat %s/ss\n" % self.d, ps="while read -r p x; do [ ! -e /proc/$p ] || echo $p $x; done < %s/ps\n" % self.d,
+                             # (a process that has ended holds nothing)
+                             ss="while read -r x; do p=${x#*pid=}; [ ! -e /proc/${p%%%%,*} ] || echo \"$x\"; done < %s/ss\n" % self.d, ps="while read -r p x; do [ ! -e /proc/$p ] || echo $p $x; done < %s/ps\n" % self.d,
                              # (every login that is to end is looked up so: with the lines as they are by then)
                              # (ss-next: who holds a port right after that list was made)
                              pgrep='echo "$*" >> %s/cut\ncp %s/authorized_keys %s/lines-then\ncat %s/logins 2>/dev/null\n'
@@ -731,6 +744,62 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertFalse(os.path.exists(self.path("ss-next")))
         self.assertIsNone(second.poll())
 
+    def test_an_end_is_one_only_when_its_tunnel_is_closed(self):
+        """Another master allows the next address on the strength of it. Until then this one says that it is ending."""
+        self.allowed()
+        until = self.now + bootrelay.ALLOW
+        self.script = self.script.replace("sleep 0.2", "sleep 0.01")
+        stuck = self.process("python3")                                        # (looks like a login that cannot be ended)
+        time.sleep(0.5)
+        self.logins, self.held = [(stuck.pid, 40, "sshd-session: kiwi-relay")], [(stuck.pid, self.NEW)]
+        for _ in range(2):                                                     # (asked again: still not)
+            self.assertEqual(self.look("end", "damson", ok=False), ["an unlock tunnel did not end: try again"])
+            self.assertEqual(self.let_in("damson"), [self.OLD])                # nobody else gets in by it
+        self.assertEqual((self.said("allowed"), self.said("ending")), ([], ["damson %s %d %d" % (self.NEW, self.now, until)]))
+        # a login that holds no port (yet), and a port that something else holds: no end either
+        for self.logins, self.held in ((self.logins, []), ([], self.held)):
+            self.assertEqual(self.look("end", "damson", ok=False), ["an unlock tunnel did not end: try again"])
+        self.logins, self.held = [], []
+        self.look("end", "damson")
+        self.assertEqual(self.said("ending"), [])
+
+    def test_what_is_ending_ends_with_a_later_look_or_is_allowed_again(self):
+        self.allowed()
+        self.script = self.script.replace("sleep 0.2", "sleep 0.01")
+        stuck = self.process("python3")
+        time.sleep(0.5)
+        self.logins, self.held = [(stuck.pid, 40, "sshd-session: kiwi-relay")], [(stuck.pid, self.NEW)]
+        self.look("end", "damson", ok=False)
+        self.dials("damson", self.NEW)
+        self.look("allow", "damson", self.NEW)
+        self.assertEqual([len(self.said(x)) for x in ("allowed", "ending")], [1, 0])
+        self.look("end", "damson", ok=False)
+        other = self.process("python3")                                        # (another login that stays: nothing is done with yet)
+        time.sleep(0.5)
+        self.logins.append((other.pid, 40, "sshd-session: kiwi-relay"))
+        self.dials("damson", self.NEW)
+        self.look("allow", "damson", self.NEW)
+        self.assertEqual([len(self.said(x)) for x in ("allowed", "ending")], [1, 0])
+        self.look("end", "damson", ok=False)
+        self.assertEqual([len(self.said(x)) for x in ("allowed", "ending")], [0, 1])
+        self.logins, self.held = [], []
+        self.look()
+        self.assertEqual([self.said(x) for x in ("allowed", "ending")], [[], []])
+
+    def test_an_end_is_one_only_when_its_line_is_off_sshds_file(self):
+        self.allowed()
+        self.tools["mktemp"] = "exit 1\n"
+        keys, kept = self.path("authorized_keys"), self.path("authorized_keys.kept")
+        os.rename(keys, kept)
+        os.mkdir(keys)                                                         # (nobody writes there, root neither)
+        for _ in range(2):
+            self.assertEqual(self.look("end", "damson", ok=False)[-1], "cannot write %s" % keys)
+        self.assertEqual(len(self.said("ending")), 1)
+        os.rmdir(keys)
+        os.rename(kept, keys)
+        self.look("end", "damson")
+        self.assertEqual((self.let_in("damson"), self.said("ending")), ([self.OLD], []))
+
     def test_an_address_is_checked_and_nothing_changes(self):
         self.allowed()
         self.dials("damson", self.THIEF)
@@ -818,7 +887,7 @@ class TestAnAddressNotKnown(Tunnel):
         self.dials("damson", self.NEW)
         self.look("allow", "damson", self.NEW)
         os.chmod(self.path("authorized_keys"), 0o444)
-        self.look("end", "damson")
+        self.look("end", "damson", ok=False)
         self.assertEqual(self.let_in("damson"), [self.OLD, self.NEW])          # (what sshd still reads)
         late = self.process("sshd-session: kiwi-relay")
         time.sleep(0.5)
@@ -934,7 +1003,7 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertEqual((good.poll(), mapped.poll()), (None, None))
         other = self.process("nginx: worker")                                  # none of sshd's: not ended here, and said
         time.sleep(0.5)
-        self.held = [(other.pid, self.OLD), (thief.pid, self.NEW)]
+        self.held = [(other.pid, self.NEW)]
         self.assertEqual(self.said("wrong"), ["damson"])
         self.logins, self.held = [(good.pid, 5, "sshd-session: kiwi-relay")], [(good.pid, self.OLD)]
         self.peers = {1: ("203.0.113.77", self.now), 2: ("203.0.113.77", self.now)}      # its site has another address by now
@@ -1132,7 +1201,7 @@ class TestAnAddressNotKnownOnDebian(TestAnAddressNotKnown):
 
 class TestBothAwks(unittest.TestCase):
     def test_ci_has_both(self):
-        """The two classes above are left out where there is no mawk: never by CI's own computer without anybody seeing it."""
+        """The classes named after Debian are left out where there is no mawk: never by CI's own computer without anybody seeing it."""
         if os.environ.get("GITHUB_ACTIONS"):
             self.assertEqual([x for x in ("gawk", "mawk") if not have(x)], [])
 
@@ -1489,6 +1558,28 @@ class TestAllowOnce(Tunnel):
                           ("crumble", "end damson"), ("crumble-b", "end damson"),
                           ("crumble", "allow damson " + self.NEW), ("crumble-b", "allow damson " + self.NEW)])
 
+    def test_none_is_allowed_before_the_other_one_has_really_ended(self):
+        """A master that could not close the tunnel says so once, and in its list from then on: a second try gets past neither."""
+        f = self.carried()
+        asked, ends = [], []
+
+        def stuck(ask):
+            if ask.startswith("end ") and not ends:
+                raise KiwiError("an unlock tunnel did not end: try again")
+            return self.says(self.knock(), *([] if ask.startswith("end ") or ends else ["ending damson %s %d %d" % (self.THIEF, self.NOW - 60, self.NOW + 900)]))
+        a, b = self.masters(asked, crumble=self.gate(self.knock()), crumble_b=stuck)
+        with a, b:
+            self.assertEqual([(x["address"], x["masters"]) for x in bootrelay.ask_dials(f)["allowed"]], [(self.THIEF, ["crumble-b"])])
+            with self.assertRaisesRegex(KiwiError, "did not end"):
+                bootrelay.allow(f.hosts["damson"], self.NEW)
+            self.assertNotIn("allow", {q.split()[0] for _m, q in asked})
+            ends.append(1)
+            self.assertEqual(bootrelay.allow(f.hosts["damson"], self.NEW)[0]["masters"][0], "crumble")
+        # the address that is ending is let in no more, so it is a question there again
+        a, b = self.masters([], crumble=self.gate(), crumble_b=lambda ask: self.says(self.knock(self.THIEF), "ending damson %s %d %d" % (self.THIEF, self.NOW - 60, self.NOW + 900)))
+        with a, b:
+            self.assertEqual([(x["address"], x["masters"], x["let"]) for x in bootrelay.ask_dials(f)["asks"]], [(self.THIEF, ["crumble-b"], [])])
+
     def test_the_master_that_knows_it_already_hinders_no_other(self):
         """The person's VPN goes through crumble-b, which has not heard of the home since it restarted."""
         f = self.carried()
@@ -1749,6 +1840,11 @@ class TestAllowOnce(Tunnel):
         self.assertIn("sed 's/^/boot_gate=/' /run/kiwi-relay.list", facts.PROBE)
         # what a master's own report makes of it: nothing (its Full status is read by viewers)
         self.assertNotIn(self.NEW, json.dumps(facts.parse("now=1\nboot_gate=" + self.knock() + "\n"), default=str))
+
+
+@unittest.skipUnless(have("mawk"), "mawk not installed")
+class TestAllowOnceOnDebian(TestAllowOnce):
+    AWK = "mawk"
 
 
 class TestTheBootSystem(Tunnel):

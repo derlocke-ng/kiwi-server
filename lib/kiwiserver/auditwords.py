@@ -85,6 +85,8 @@ WORDS = (
     (r"(.+): nobody's", "Controller {0}", "Belongs to nobody"),
     (r"unlock kit fetched", "Unlock kit fetched", ""),
     (r"unlock key of the controller (.+) (set|removed)", "Unlock key {1}", "Of the controller {0}"),
+    (r"who may allow a new address at the masters: up to date", "Unlock logins updated", "Whose phone may allow a new address at a master"),
+    (r"who may allow a new address at the masters: these did not .*", "Unlock logins outdated", "{host} did not answer and is asked again"),
     # the network's data
     (r"downloaded a network backup", "Network backup downloaded", ""),
     (r"the daily network backup", "Network backup", "Daily"),
@@ -92,6 +94,7 @@ WORDS = (
     (r"the pushed network data no longer has the controller (.+)", "Controller {0} removed", "By pushed network data"),
     (r"the (?:network backup|secret store) had two keys for (.+?): .*", "Second key removed", "One is left for {0}"),
     (r"pushed the network data", "Network data pushed", ""), (r"took the pushed network data", "Network data taken", ""),
+    (r"the changes that were not saved are saved now", "Changes saved", "The disk had not taken them before"),
     (r"another key for the answers to desktops: not taken", "Signing key refused", "For the desktops: not this control node's"),
     (r"fetched the fleet", "Network data fetched", ""),
     (r"a controller's network data is taken in; .*", "Controller's data taken", "Unsaved changes from here are kept beside it"),
@@ -105,6 +108,8 @@ WORDS = (
     (r"a network backup was not restored: the backup passphrase .*", "Network not restored", "Wrong backup passphrase"),
     (r"a network backup was not restored: the recovery key .*", "Network not restored", "Wrong recovery key"),
     (r"a network backup was not fetched from (.+): refused there", "Network not restored", "{0} refused it"),
+    (r"a network backup was not restored from the offsite host: the recovery key .*", "Network not restored", "Wrong recovery key"),
+    (r"the network backup came from the offsite host", "Network restored", "From the offsite host"),
     (r"wrote an incident report", "Incident report written", ""), (r"wrote the documents for audits", "Audit documents written", ""),
     # machines
     (r"(?:a bare machine|machine) added", "{host} added", ""), (r"master added", "Master {host} added", ""),

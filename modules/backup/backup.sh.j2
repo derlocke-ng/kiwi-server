@@ -75,7 +75,8 @@ dump() { # NAME CONTAINER COMMAND...
     shift 2
     { mkdir -p "$DUMPS" && chmod 0700 "$DIR/dumps" "$DUMPS"; } || return 1
     if [[ $({{ runtime }} inspect --format '{% raw %}{{.State.Status}}{% endraw %}' "$c" 2>/dev/null) != running ]]; then
-        echo "backup: $c is not running: its dump from before is kept" >&2
+        if [[ -f $file ]]; then echo "backup: $c is not running: its dump of $(date -u -r "$file" '+%F %H:%M UTC') is kept" >&2
+        else echo "backup: $c is not running and has no dump yet: its database's files alone are stored" >&2; fi
         return 0
     fi
     rm -f "$file".??????            # what a run killed half way left
@@ -164,9 +165,10 @@ had() { # MODULE KIND PATH
     [[ -n $id ]] || return 1
     json=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "${id##* }") || return 2
     [[ $json == *"\"$(recorded "$3")\""* ]] || return 1
-    # (what lies in it, not it: its own line comes first)
-    some=$(LIMIT=$ASK_LIMIT restic -- --no-lock ls "${id##* }" "$3" 2>/dev/null | grep -F -- "$3/" | head -n 1)
-    [[ -n $some ]]
+    # (what lies in it, not it: its own line comes first. restic lists what is right in it, no deeper. A listing that failed is
+    # no answer, not "nothing"; a review, 25 Dec 2026)
+    some=$(LIMIT=$ASK_LIMIT restic -- --no-lock ls "${id##* }" "$3" 2>/dev/null) || return 2
+    grep -qF -- "$3/" <<<"$some"
 }
 
 # Where a folder or a named volume lies on this machine; nothing when it is not there
@@ -195,7 +197,7 @@ unmounted() { # PATH
 # One part of a module. 1: the server did not take it; 2: it is not stored, or not all of it, for a reason on this machine.
 # Either way the run counts as failed
 store() { # MODULE KIND MOUNTS
-    local module=$1 kind=$2 m list mounts=() paths=() lost=() rc said at gone
+    local module=$1 kind=$2 m list mounts=() paths=() lost=() rc said at gone st
     read -ra list <<<"$3"
     for m in "${list[@]}"; do
         # A folder that is gone or empty, and the last backup has something in it: its disk is not there, say (what starts
@@ -224,15 +226,17 @@ store() { # MODULE KIND MOUNTS
     excludes "$module"
     said=$DIR/said
     # (--time: one moment for both parts of a module, the run's: whole_run knows by it what belongs together)
-    { restic "${mounts[@]}" -- backup --host "$HOST" --time "$RUN_AT" --tag "$module,$kind" "${EXCLUDES[@]}" "${paths[@]}" 2>&1 1>&3 3>&- | tee "$said" >&2 3>&-; rc=${PIPESTATUS[0]}; } 3>&1
+    { restic "${mounts[@]}" -- backup --host "$HOST" --time "$RUN_AT" --tag "$module,$kind" "${EXCLUDES[@]}" "${paths[@]}" 2>&1 1>&3 3>&- | tee "$said" >&2 3>&-; st=("${PIPESTATUS[@]}"); } 3>&1
+    rc=${st[0]}
     # 3: stored, without what could not be read. A file or two that went away while the machine was running is every
-    # night's business; a disk that gives errors or a folder that may not be read is not
+    # night's business; anything else is not: a disk that gives errors, a folder that may not be read, words no list here knew,
+    # and what restic said when it could not be kept to be read here (a full disk; a review, 25 Dec 2026)
     if (( rc == 3 )); then
-        if grep -qiE 'input/output error|permission denied|operation not permitted|structure needs cleaning|stale file handle|bad message|not connected' "$said"; then
+        if (( st[1] != 0 )) || ! awk '/^error: / {n++; if (!/: no such file or directory$/) bad = 1} END {exit !(n && !bad)}' "$said" 2>/dev/null; then
             echo "backup: $module: not all of it could be read (see above): what could be is stored, and the run counts as failed" >&2
             rc=2
         else
-            echo "backup: $module: some files could not be read, the rest is stored" >&2
+            echo "backup: $module: some files went away while they were read, the rest is stored" >&2
             rc=0
         fi
     fi
@@ -813,8 +817,9 @@ restore() { # [--at TIME] MODULE...
     done
     if (( AFTER )); then
         for m; do
-            [[ -v "SNAP[$m,frozen]" || -v "SNAP[$m,bulk]" ]] && continue
-            echo "backup: $m: the backup made after it stopped is not there: nothing was restored" >&2
+            # every part it has: a database without its files is no move (a review, 25 Dec 2026)
+            [[ -n ${FROZEN[$m]} && ! -v "SNAP[$m,frozen]" || -n ${BULK[$m]} && ! -v "SNAP[$m,bulk]" ]] || continue
+            echo "backup: $m: the backup made after it stopped is not there, or not all of it: nothing was restored" >&2
             return 1
         done
     fi
@@ -865,6 +870,11 @@ restore() { # [--at TIME] MODULE...
             continue
         fi
         [[ -z $broke || -z $held ]] || hold "$m" <<<"$held"     # (nothing of it was touched)
+        if [[ -z $broke ]] && ! came "$m"; then
+            echo "backup: $m came back, and $DIR/came-back could not say so (is it full?): it stays down. Start it: {{ docker_dir }}/kiwi/backup.sh start-anyway $m" >&2
+            rc=1
+            continue
+        fi
         let_up "$m"
         service start "${list[@]}"
         [[ -n $broke ]] || back+=("$m")
@@ -880,12 +890,18 @@ restore() { # [--at TIME] MODULE...
 
 # A rebuilt machine backs up again once every app a server has a copy of is back, not with the first one: the others' empty
 # folders would be their newest backup (a review, 20 Dec 2026). What came back is kept in came-back, so that a second try of
-# the automatic restore does not put last night's data over what was made since.
+# the automatic restore does not put last night's data over what was made since: each one on the disk before it starts (a review,
+# 25 Dec 2026)
+came() { # MODULE...: they came back
+    [[ $REPO_HOST == "$HOST" ]] && ! mine || return 0       # (a machine with a history of its own keeps no list)
+    { printf '%s\n' "$@" >> "$DIR/came-back" && sync "$DIR/came-back" "$DIR"; } 2>/dev/null
+}
+
 settled() { # MODULE...: they came back, or had nothing stored
     local m kind now left=() ways=() own=()
     [[ $REPO_HOST == "$HOST" ]] || return 0             # (another machine's app, moved here: restore_from says it)
     if mine; then rm -f "$DIR/held" "$DIR/came-back"; return 0; fi
-    (( $# == 0 )) || printf '%s\n' "$@" >> "$DIR/came-back"
+    (( $# == 0 )) || came "$@"
     has_mine || return 0                                # (nothing there yet, or it did not say: it goes on waiting)
     now=$(( $(date +%s%N) + 86400000000000 ))
     for m in "${MODULES[@]}"; do
@@ -905,8 +921,9 @@ settled() { # MODULE...: they came back, or had nothing stored
         echo "backup: $HOST was rebuilt and is not whole yet: ${left[*]} still to come ($(printf '%s\n' "${ways[@]}" | paste -sd ';' | sed 's/;/; /g')), and nothing is backed up until then; or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
         return 0
     fi
+    # what it backs up from now on continues what was restored. The mark first, then the list goes
+    touch "$DIR/restored" && sync "$DIR/restored" "$DIR" || return 1
     rm -f "$DIR/held" "$DIR/came-back"
-    touch "$DIR/restored"       # what it backs up from now on continues what was restored
 }
 
 # This machine has a history of its own here. own-history: it found none of itself when it began, so the snapshots that are
@@ -1200,14 +1217,29 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
     when=$(date +%s%N)
     for m in "${list[@]}"; do
         SNAP=()
-        for kind in frozen bulk; do
-            [[ $kind == frozen ]] && folders=${FROZEN[$m]} || folders=${BULK[$m]}
-            [[ -n $folders ]] || continue
-            found=$(freshest_of "$m" "$kind" "$when"); rc=$?
+        if [[ -n ${FROZEN[$m]} && -n ${BULK[$m]} ]]; then
+            # its database and its files of one run, as a restore takes them (a review, 25 Dec 2026)
+            found=$(freshest_run "$m" "$when"); rc=$?
             if (( rc == 2 )); then echo "restore test: the backup server $(silent) did not answer" >&2; return 1; fi
-            if (( rc == 0 )); then SNAP[$kind]=$found; fi
-        done
-        [[ -z ${SNAP[*]:-} ]] || break
+            if (( rc == 0 )); then
+                SNAP[frozen]="${found%% *} $(cut -d' ' -f2 <<<"$found")"
+                SNAP[bulk]="${found%% *} ${found##* }"
+                break
+            fi
+            if freshest_of "$m" frozen "$when" >/dev/null || freshest_of "$m" bulk "$when" >/dev/null; then
+                test_note "$m" failed 0 - - 0 0 - - "no backup holds its database and its files of one run"
+                return 2
+            fi
+        else
+            for kind in frozen bulk; do
+                [[ $kind == frozen ]] && folders=${FROZEN[$m]} || folders=${BULK[$m]}
+                [[ -n $folders ]] || continue
+                found=$(freshest_of "$m" "$kind" "$when"); rc=$?
+                if (( rc == 2 )); then echo "restore test: the backup server $(silent) did not answer" >&2; return 1; fi
+                if (( rc == 0 )); then SNAP[$kind]=$found; fi
+            done
+            [[ -z ${SNAP[*]:-} ]] || break
+        fi
         echo "restore test: $m: nothing stored yet"
     done
     [[ -n ${SNAP[*]:-} ]] || return 0

@@ -4,6 +4,8 @@
 #   kiwi-stack update --go-back NAME | --forget NAME   back to the image an update kept for NAME; or forget its note
 #   kiwi-stack held               restart now what a change left for the update window
 #   kiwi-stack old-images         remove the images of the stack's own repositories that nothing needs any more
+#   kiwi-stack cache-near         is a cache on this machine's LAN there now? Images come from it then, else from elsewhere
+#   kiwi-stack cache-watch PID    while PID runs: a cache on the LAN that is gone holds no pull up (pulls start it themselves)
 #   kiwi-stack endpoint           a master that is named: where its name points now
 #   kiwi-stack mesh-route         the host's route of the mesh, set again (the unit of the container it goes through runs it)
 #   kiwi-stack names [ZONE]       a master's or a site gateway's view of the network's zone, for its Pi-hole (when its bundle says so)
@@ -28,6 +30,83 @@ if [[ ${1:-} == apply ]]; then
     # shellcheck disable=SC2034
     KS_STACK_LIB_SELF=$(readlink -f "$lib")
     ks_stack_standalone "$2"
+    exit 0
+fi
+if [[ ${1:-} == cache-near ]]; then
+    # Is the site's cache (kiwi-server's cache module) on this machine's own LAN, now? Asked right before images are
+    # fetched, so nothing is set per machine, a cache with an address from DHCP is found, and one that is off costs seconds
+    # and not half a minute per image. The cache says its LAN address itself (https://cache.NAME/lan, over the VPN; before
+    # the VPN is there, the address kiwi-server knew last or the one that answered last is tried). Whatever answers there
+    # has to hold that name's certificate of the network's CA, and the way there has to be the card this machine's router
+    # is on: over the VPN every byte would cross a master.
+    # There: its name leads to that address (the hosts file), and it is podman's first mirror. Not there: neither.
+    # The answer is kept (NAME ADDRESS near|away): apt's proxy goes by it (lib.sh, ks_apt_proxy), and so does the next question
+    full=${KS_MIRRORS_FULL:-/etc/kiwi-server/mirrors.conf} conf=${KS_MIRRORS_CONF:-/etc/containers/registries.conf.d/50-kiwi-mirrors.conf}
+    hosts_file=${KS_HOSTS_FILE:-/etc/hosts} kept=${KS_CACHE_NEAR:-/var/lib/kiwi-stack/cache-near}
+    begin='# >>> kiwi-stack: the cache on this LAN >>>' end='# <<< kiwi-stack: the cache on this LAN <<<'
+    private='^(10\.[0-9]+|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+$'
+    lan_card() { ip -4 route show default table main 2>/dev/null | awk '$1 == "default" { for (i = 2; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'; }
+    last_at() { [[ ! -f $kept ]] || awk -v n="$1" '$1 == n && NF == 3 { print $2; exit }' "$kept"; }       # NAME: where it was last
+    is_near() { # NAME ADDRESS
+        [[ $2 =~ $private ]] || return 1
+        local card way; card=$(lan_card); way=$(ip -4 -o route get "$2" 2>/dev/null) || return 1
+        [[ $way == "local "* || -n $card && " $way " == *" dev $card "* ]] || return 1      # (local: the cache's own machine)
+        [[ $(curl -s -m 3 --noproxy '*' --resolve "$1:443:$2" -o /dev/null -w '%{http_code}' "https://$1/v2/" 2>/dev/null) == 200 ]]
+    }
+    mapfile -t names < <({ sed -n 's|^location = "\(cache\.[^/"]*\)/.*|\1|p' "$full"; sed -n 's|^# cache \(cache\.[^ ]*\).*|\1|p' "$full"; } 2>/dev/null | sort -u)
+    said='' lines='' not_here=()
+    for name in ${names[@]+"${names[@]}"}; do
+        found=''
+        told=$(curl -s -f -m 5 --noproxy '*' "https://$name/lan" 2>/dev/null | head -c 64 | tr -d '[:space:]') || true
+        for at in "$told" "$(sed -n "s|^# cache $name \([0-9.]*\)\$|\1|p" "$full" | head -n 1)" "$(last_at "$name")"; do
+            [[ -n $at ]] || continue
+            if is_near "$name" "$at"; then found=$at; break; fi
+            [[ $at != "$told" ]] || break       # (it said itself where it is: no older address is right then)
+        done
+        if [[ -n $found ]]; then said+="$name $found near"$'\n'; lines+="$found $name"$'\n'
+        else not_here+=("$name"); said+="$name ${told:-$(last_at "$name")} away"$'\n'; fi
+    done
+    put() { # FILE TEXT: in one step and only when it changed; in place where it cannot be replaced
+        [[ "$(cat "$1" 2>/dev/null)" != "$2" || ! -e $1 ]] || return 0
+        mkdir -p "${1%/*}"; printf '%s\n' "$2" > "$1.kiwi-new" && chmod 0644 "$1.kiwi-new" && mv -f "$1.kiwi-new" "$1" 2>/dev/null || { printf '%s\n' "$2" > "$1"; rm -f "$1.kiwi-new"; }
+    }
+    if [[ -f $hosts_file ]]; then       # (before the network's own names: the first line counts)
+        rest=$(sed "/^${begin}\$/,/^${end}\$/d" "$hosts_file")
+        if [[ -n $lines ]]; then put "$hosts_file" "$begin"$'\n'"$lines$end"$'\n'"$rest"; else put "$hosts_file" "$rest"; fi
+    fi
+    if [[ -f $full ]]; then             # (a mirror is two lines and an empty one before: those of a cache that is away are left out)
+        put "$conf" "$(awk -v away=" ${not_here[*]:-} " '
+            /^\[\[registry\.mirror\]\]$/ { held = $0; next }
+            held != "" { h = $0; sub(/^location = "/, "", h); sub(/[\/"].*/, "", h); if (!index(away, " " h " ")) print held "\n" $0; held = ""; next }
+            { print }' "$full" | cat -s)"
+    fi
+    mkdir -p "${kept%/*}"; printf '%s' "$said" > "$kept"; chmod 0644 "$kept"
+    [[ -z $said ]] || printf 'the cache on this LAN: %s\n' "$(awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $1 ($NF == "near" ? " at " $2 : " is not there") }' <<<"${said%$'\n'}")"
+    exit 0
+fi
+if [[ ${1:-} == cache-watch ]]; then
+    # The LAN's cache is a machine that may go at any time, a laptop for one, and in the middle of a pull podman then waits
+    # about 16 minutes on the dead connection, as long as the kernel tries (measured, 25 Dec 2026). So while images are
+    # fetched the cache is asked every ten seconds whether it is there. After three misses the kernel closes what is still
+    # open to it: the pull goes on by itself, from the next mirror or the registry. No pull is killed here: podman
+    # auto-update restarts containers in the same run.
+    pid=${2:-0} conf=${KS_MIRRORS_CONF:-/etc/containers/registries.conf.d/50-kiwi-mirrors.conf}
+    mapfile -t hosts < <(sed -n 's|^location = "\(cache\.[^/"]*\)/.*|\1|p' "$conf" 2>/dev/null | sort -u)
+    [[ $pid =~ ^[1-9][0-9]*$ ]] && (( ${#hosts[@]} )) && command -v ss >/dev/null 2>&1 || exit 0
+    declare -A at=() missed=()
+    while kill -0 "$pid" 2>/dev/null; do
+        for host in "${hosts[@]}"; do       # (its address while the names still answer)
+            [[ -n ${at[$host]:-} ]] || at[$host]=$(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1; exit}') || true
+            [[ -n ${at[$host]} ]] || continue
+            if timeout 5 bash -c "</dev/tcp/${at[$host]}/443" 2>/dev/null; then missed[$host]=0; continue; fi
+            missed[$host]=$(( ${missed[$host]:-0} + 1 ))
+            (( missed[$host] >= 3 )) || continue
+            [[ -n $(ss -Htn state established dst "${at[$host]}" dport = :443 2>/dev/null) ]] || continue
+            ss -Ktn state established dst "${at[$host]}" dport = :443 >/dev/null 2>&1 || true
+            logger -t kiwi-stack "$host does not answer: its open connections are closed, images come from elsewhere" 2>/dev/null || true
+        done
+        sleep "${KS_CACHE_WATCH:-10}"
+    done
     exit 0
 fi
 if [[ ${1:-} == address ]]; then
@@ -1867,6 +1946,9 @@ update_podman() {
         echo "auto_update is off: images change with an apply"; rm -f "$POSTPONED" "$NOT_UPDATED"
         return 0
     fi
+    # (no child of this shell and none of its files: it must hold neither a `wait`, a lock nor an SSH session)
+    [[ ! -x /usr/local/bin/kiwi-stack ]] || /usr/local/bin/kiwi-stack cache-near || true
+    [[ ! -x /usr/local/bin/kiwi-stack ]] || ( /usr/local/bin/kiwi-stack cache-watch $$ </dev/null >/dev/null 2>&1 7>&- 8>&- & )
     remember_images
     went_back_tidy
     leave_first

@@ -66,6 +66,11 @@ else
     # network's salt itself and keeps only the sum (place_from_raw)
     [ -n "$gm" ] && kv gwmac "$gm"
 fi
+# a site's gateway that hears an IPv6 router beside itself (docs/design/ipv6.md, "Until it is built"): a default route learnt
+# from a router advertisement. The gateway carries IPv4 only: what has no VPN there sends its IPv6 by that router
+if systemctl is-active -q kn-gateway.service 2>/dev/null && [ -n "$(ip -6 route show default table main proto ra 2>/dev/null)" ]; then
+    kv ipv6_beside yes
+fi
 uuid=$(cat /sys/class/dmi/id/product_uuid 2>/dev/null | tr -d ' \n' | grep -viE '^[0-]*$|^[f-]*$')
 if [ -r /etc/kiwi-server/agent/salt ] && [ -n "$uuid" ]; then
     kv box "$(printf '%s\n%s' "$(cat /etc/kiwi-server/agent/salt)" "$uuid" | sha256sum | cut -c1-16)"
@@ -204,6 +209,8 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         df -kP "$store" | awk 'NR>1{print "disk=" $6, $2, $3; print "backup_store=" $6, $4}'
         # when its offsite copy was last brought up to date (0: never), where one is set up
         [ -f "$STACK_DIR/kiwi/backup-offsite.sh" ] && kv backup_offsite "$(stat -c %Y "$STACK_DIR/${STACK_PREFIX:-km}-backup-server/offsite-last" 2>/dev/null || echo 0)"
+        # how its last run ended (done, clock, full, failed), what of the store is there, how full the offsite host is
+        [ -f "$STACK_DIR/kiwi/backup-offsite.sh" ] && kv backup_offsite_state "$(head -c 400 "$STACK_DIR/${STACK_PREFIX:-km}-backup-server/offsite-state" 2>/dev/null | head -n 1)"
         for repo in "$store"/*/; do
             [ -d "$repo/snapshots" ] || continue
             kv backup_repo "$(basename "$repo") $(du -sk "$repo" | cut -f1) $(ls "$repo/snapshots" | wc -l) $(find "$repo/data" -type f -mtime -7 -printf '%s\n' 2>/dev/null | awk '{s+=$1} END {print int(s/1024)}')"
@@ -378,6 +385,25 @@ def human(kib):
         if kib >= size:
             return ("%.1f %s" % (kib / size, unit)).replace(".0 ", " ")
     return "%d KB" % kib
+
+
+OFFSITE_ENDS = ("done", "clock", "full", "failed")
+OFFSITE_FULL = .9           # the offsite host this full: a word on the page and one notification
+OFFSITE_BEHIND = 7 * 86400  # no complete copy for this long (a store that grows faster than its window): a warning
+
+
+def offsite_run(line):
+    """The last offsite copy's run, from its offsite-state line (backup-offsite.sh's tell): {result, at, copied, total, used,
+    size, networks, complete, begun}, a number or None each (complete: when a run last brought everything there; begun: the
+    first run), and network: ok, missing (the newest network backup is not there), none (none here yet); None without a
+    line it wrote."""
+    pairs = dict(x.split("=", 1) for x in str(line or "").split() if "=" in x)
+    if pairs.get("result") not in OFFSITE_ENDS:
+        return None
+    num = lambda k: int(pairs[k]) if pairs.get(k, "").isdigit() else None       # noqa: E731
+    return {"result": pairs["result"], "at": num("at"), "copied": num("copied"), "total": num("total"), "used": num("used"),
+            "size": num("size"), "networks": num("networks"), "complete": num("complete"), "begun": num("begun"),
+            "network": pairs.get("network") if pairs.get("network") in ("ok", "missing", "none") else None}
 
 
 def lasts(days):
@@ -804,6 +830,9 @@ def parse(data, local_now=None):
         if raw.get("backup_offsite", "").isdigit():
             last = int(raw["backup_offsite"])
             out["backup_store"]["offsite"] = {"last": last, "age": remote_now - last if last and remote_now else None}
+            run = offsite_run(raw.get("backup_offsite_state", ""))
+            if run:
+                out["backup_store"]["offsite"]["run"] = run
     if onion:
         out["onion"] = onion
     if certificates:
@@ -829,6 +858,8 @@ def parse(data, local_now=None):
         out["firmware"] = firmware_found
         # what restarts it after an install: its window (and only while its rings answer), its key, or nothing
         out["firmware_restart"] = raw.get("firmware_restart", "")[:20]
+    if raw.get("ipv6_beside") == "yes":     # a site's gateway: the site's router advertises IPv6
+        out["ipv6_beside"] = True
     if _int(raw.get("plaindata")):
         out["plain_data_disks"] = _int(raw["plaindata"])
     if raw.get("luks"):
@@ -912,6 +943,10 @@ HINTS = {
     "kernel-stuck": "Reboot it. If it does not come back, switch it off and on. Its kernel log (dmesg) names the fault.",
     "disk-full": "Remove what is not needed there, or give the machine a bigger disk.",
     "backup-store-full": "Prune removes old backups; or give the backup server more space.",
+    "offsite-full": "More space at the offsite host, or a larger Offsite space: the next night goes on.",
+    "offsite-nearly-full": "More space at the offsite host, or a larger Offsite space, before the copy stops.",
+    "offsite-behind": "A later Copy until or a higher Bandwidth limit, so that a night brings it all there.",
+    "offsite-network": "It is tried again at the next copy. Its log says why it did not get there.",
     "memory": "Fewer apps on it, or more memory.",
     "clock": "Apply the machine: its time service is set up again.",
     "clock-back": "It passes automatically at the time named. Sooner: restart the VPN at the other end (the master's VPN server, or this machine's VPN client).",
@@ -932,6 +967,7 @@ HINTS = {
     "swap-plain": "Put its swap on the encrypted disk, use zram, or turn swap off; or mute this warning.",
     "erased": "Its disks have no LUKS keys any more. It is still in the network: Remove takes it out.",
     "erase-sent": "It was told to erase its disks, and did not confirm it.",
+    "erase-part": "Its disks are erased. Its server snapshots at the provider can still hold them as they were.",
     "rings-bind": "Apply it: the control node binds its disk with its LUKS password. Until then it opens with the Tang "
                   "servers it is bound to now.",
 }
@@ -953,6 +989,7 @@ SECUREBOOT_OFFERED = ("fwupd, the firmware updater, offers the certificate: its 
 # entry with `do` only is the shared places' alone
 _BACK_UP = {"label": "Back up now", "do": "backup-now:{host}"}
 _ITS_BACKUPS = {"label": "Its backups", "do": "/hosts/{host}?tab=backups"}
+_OFFSITE_SET = {"label": "Offsite copy", "do": "/hosts/{host}?tab=settings&section=mod:backup-server"}
 _CONTAINERS = {"label": "Containers", "do": "/hosts/{host}?tab=services#containers"}
 ACTIONS = {
     # an app kept down on half of its data ({target}: the app): from its backup again, or on what is there (backlog 251)
@@ -998,6 +1035,7 @@ ACTIONS = {
     "elsewhere": [{"label": "New address…", "do": "machine:new-address:{host}"}, _BREAKS],
     "erased": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "erase-sent": [{"label": "Remove…", "do": "machine:remove:{host}"}],
+    "erase-part": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],
@@ -1007,6 +1045,7 @@ ACTIONS = {
     "certificate": [{"label": "Apply", "run": "apply"}],
     "backups-held": [_ITS_BACKUPS, _BACKUPS], "backup-none": [_BACK_UP, _BACKUPS], "backup-old": [_BACK_UP, _BACKUPS],
     "backup-store-full": [{"label": "Prune now…", "do": "prune:{host}"}, _BACKUPS], "copy-old": [_BACK_UP],
+    "offsite-full": [_OFFSITE_SET], "offsite-nearly-full": [_OFFSITE_SET], "offsite-behind": [_OFFSITE_SET], "offsite-network": [_OFFSITE_SET],
     "restore-test": [_BREAKS, _BACKUPS],
 }
 
@@ -1062,6 +1101,10 @@ WORDS = {
     "kernel-stuck": ("Kernel stuck", ""),
     "disk-full": ("Disk almost full", ""),
     "backup-store-full": ("Backup space low", ""),
+    "offsite-full": ("Offsite host full", ""),
+    "offsite-nearly-full": ("Offsite host almost full", ""),
+    "offsite-behind": ("Offsite copy behind", ""),
+    "offsite-network": ("Network backup not offsite", ""),
     "memory": ("Memory low", ""),
     "clock": ("Clock not synchronised", "Its time service gets no answer"),
     "clock-back": ("Clock set back", ""),
@@ -1090,8 +1133,13 @@ WORDS = {
     "rings-bind": ("Tang binding waits", "Bound to its former Tang servers"),
     "erased": ("Erased", "Remove it to finish"),        # (wipe.shown: an erase that was cut off)
     "erase-sent": ("Erase not confirmed", "Erase it again"),
+    "erase-part": ("Erase not finished", "Erase it again"),
     "rebuilt": ("Being installed", ""),             # (lifecycle.story's own words)
 }
+
+
+IPV6_BESIDE = ("Devices without the VPN send IPv6 by the site's router, not through the gateway: switch off IPv6 router "
+               "advertisement on that router.")
 
 
 def update_waits(f):
@@ -1166,7 +1214,13 @@ def assess(f, quiet=(), now=None):
             problems.append(bad("the VPN client %s does not forward: the machines and devices behind it have no internet" % t["container"], "tunnel",
                                 "No internet for what is behind it", title="VPN not forwarding"))
     for x in f.get("masters_away") or []:
-        if x.get("name"):           # (named: it answers elsewhere, and has not here for a while; cli.name_masters_away)
+        if x.get("lan"):            # (its VPN server is a LAN address this machine's site does not reach: the cause, no time)
+            problems.append(warn("%s is reached through %s only: its address %s is a LAN address this machine's site cannot reach. "
+                                 "With %s off, this machine is cut off from the VPN" % (x["name"], x["other"], x["lan"], x["other"]),
+                                 "master-away", "%s is a LAN address" % x["lan"], who=x["name"],
+                                 title="Only through %s" % x["other"],
+                                 hint="Give %s an address the Internet reaches, with UDP %d forwarded to it." % (x["name"], x["port"])))
+        elif x.get("name"):         # (named: it answers elsewhere, and has not here for a while; cli.name_masters_away)
             problems.append(warn("no answer from the master %s since %s: its VPN goes through %s" % (
                                      x["name"], util.at(x["at"], "%d %b %H:%M"), x["other"]),
                                  "master-away", "The VPN goes through %s" % x["other"], who=x["name"]))
@@ -1260,6 +1314,21 @@ def assess(f, quiet=(), now=None):
             problems.append((bad if days < 7 else warn)(
                 "the backups fill %s in about %s at last week's rate" % (st["mount"], lasts(days)), "backup-store-full",
                 "Full in about %s" % lasts(days)))
+    run = ((st or {}).get("offsite") or {}).get("run") or {}
+    if run.get("result") == "full":         # a person has to act: more room there, or less here
+        problems.append(bad("its offsite host is full: the offsite copy stopped, and what is new is not there", "offsite-full",
+                            "Offsite host full: copy stopped"))
+    elif run.get("used") and run.get("size") and run["used"] >= OFFSITE_FULL * run["size"]:
+        problems.append(warn("its offsite host is %d%% full: the offsite copy stops before it is full" % (100 * run["used"] // run["size"]),
+                             "offsite-nearly-full", "Offsite host %d %% full" % (100 * run["used"] // run["size"])))
+    if run.get("network") == "missing":     # the offsite host alone does not bring the network back then
+        problems.append(warn("the newest network backup is not at its offsite host: the offsite host alone does not bring the network back",
+                             "offsite-network", "Network backup not there"))
+    since = run.get("complete") or run.get("begun")
+    late = int(now if now is not None else time.time()) - since if since and run.get("result") != "full" else 0
+    if late > OFFSITE_BEHIND:               # every night "rest next night": what is new never gets there
+        problems.append(warn("its offsite copy was not complete for %d days: what is new is not at the offsite host" % (late // 86400),
+                             "offsite-behind", "Not complete for %d days" % (late // 86400)))
     m = f.get("memory") or {}
     if m.get("total") and m["available"] / m["total"] < .05:
         problems.append(warn("only %d MiB of memory free" % (m["available"] / 1024), "memory", "%d MiB free" % (m["available"] / 1024)))
@@ -1330,6 +1399,9 @@ def assess(f, quiet=(), now=None):
     if f.get("vip"):
         notes.append(Note("%s the virtual IP %s" % ("holds" if f["vip"]["holds"] else "waits for", f["vip"]["address"]),
                           "Virtual IP", "%s %s" % ("Holds" if f["vip"]["holds"] else "Waits for", f["vip"]["address"])))
+    if f.get("ipv6_beside"):        # (a note: the site's router is a person's to set, and some have no switch for it)
+        notes.append(Note("IPv6 bypasses the VPN at its site: the site's router advertises IPv6, and devices without the VPN use it",
+                          "IPv6 bypasses VPN", "The site's router advertises IPv6", IPV6_BESIDE))
     if f.get("near"):               # the machines at its site: reached directly, or through a master while the LAN does not carry it
         direct = sorted(n for n, way in f["near"].items() if way == "direct")
         through = sorted(n for n, way in f["near"].items() if way != "direct")

@@ -133,7 +133,7 @@ ROUTES.update(_routes(
     OPEN,
     # the login, the first run, a network brought back
     "GET:/login POST:/login GET:/login/account GET:/login/back GET:/recover POST:/recover",
-    "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
+    "GET:/setup POST:/setup POST:/setup/fetch POST:/setup/offsite POST:/setup/hoster GET:/setup/hoster/{handle} POST:/setup/restore",
     "GET:/api/setup POST:/api/setup POST:/api/setup/code POST:/api/setup/restore POST:/api/setup/hoster GET:/api/setup/hoster/{handle}",
     # (store/open: a controller with the network password, an admin's login, also while nobody can say whose it is)
     "POST:/api/join-me POST:/api/adopt POST:/api/recover POST:/api/store/open",

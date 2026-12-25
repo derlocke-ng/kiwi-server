@@ -261,7 +261,8 @@ rings() {
     tmp=$(mktemp -d -p "${KIWI_AGENT_RUN:-/run}" kiwi-rings.XXXXXX) || return 0
     chmod 0700 "$tmp"
     for slot in $slots; do
-        clevis luks pass -d "$dev" -s "$slot" > "$tmp/key" 2>/dev/null && [ -s "$tmp/key" ] && break
+        # (the last line: cryptsetup's warning on a machine low on memory comes before the key, unlock.ADD_KEY_SCRIPT)
+        clevis luks pass -d "$dev" -s "$slot" 2>/dev/null > "$tmp/said" && tail -n 1 "$tmp/said" > "$tmp/key" && [ -s "$tmp/key" ] && break
         : > "$tmp/key"
     done
     if [ ! -s "$tmp/key" ]; then
@@ -1063,6 +1064,15 @@ def places(host):
     """Where a machine answers: its fixed LAN address and its VPN one."""
     lan = lan_address(host)
     return [a for a in (str(lan.ip) if lan is not None else "", vpn_address(host)) if a]
+
+
+def seen_from(host, other):
+    """Where the machine `host` reaches `other`: its fixed LAN address on the same LAN only (the same network, or the same site
+    where one of them has no fixed address), then its VPN address. One of another site is somebody else's there."""
+    site = lambda h: str((h.cfg.get("network") or {}).get("site") or "home")     # noqa: E731
+    mine, theirs = lan_address(host), lan_address(other)
+    near = mine.ip in theirs.network if mine is not None and theirs is not None else site(host) == site(other)
+    return [a for a in (str(theirs.ip) if theirs is not None and near else "", vpn_address(other)) if a]
 
 
 def addresses(fleet, host=None):

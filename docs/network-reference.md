@@ -42,6 +42,12 @@ kiwi-server device list fleet.yaml                       # the devices: VPN grou
   `nmcli connection modify laptop ipv4.dns-search ~home,~internal ipv4.never-default yes`
   (your domain and the linked networks' domains). After it, only those names go through the
   tunnel. `kiwi-server connect` does the same for the controller it runs on.
+- The VPN carries IPv4 only. A full-tunnel config imported into NetworkManager by hand leaves IPv6
+  on the line of the place the laptop is at, beside the VPN. This line refuses IPv6 to the Internet
+  while the connection is up, and programs use IPv4 at once:
+  `nmcli connection modify laptop ipv6.never-default yes ipv6.routing-rules "priority 32700 from ::/0 table 254 suppress_prefixlength 6, priority 32701 from ::/0 type unreachable"`
+  A desktop of the network has the same from its machine agent. With `wg-quick`, IPv6 goes into the
+  tunnel and is dropped there.
 - `--public-key KEY` is for a device that made its own WireGuard key, such as a phone with Kiwi,
   the Android app. The master keeps only the public key, and the config has an empty
   `PrivateKey =` line that the device fills in. The running VPN server takes the key without a
@@ -583,6 +589,12 @@ next:
 A machine that gets no answer from one of the two masters for five minutes, while that master
 answers elsewhere, has the warning *NAME unreachable*, and Overview says so beside that master.
 Its VPN goes through the other one meanwhile. The cause is often the router at that machine.
+
+A second master whose `vpn-server.wg_host` is a LAN address (its standby address at home)
+can be reached only from that LAN. A machine at another site has the warning *Only through
+NAME* at once. It reaches that master through the other master, and is cut off while that
+one is down. `validate` names the master. The fix is an address the Internet reaches, with
+the UDP port forwarded to the master.
 
 The two masters have a WireGuard link to each other. A machine or device that only one of them
 hears is reached through the other one as well, over that link and by the same VPN groups:

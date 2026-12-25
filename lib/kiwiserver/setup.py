@@ -19,7 +19,7 @@ import subprocess
 
 import yaml
 
-from . import config, privacy, providers, util
+from . import config, fleettext, privacy, providers, util
 from .util import KiwiError
 
 # design/control-plane.md, Names: fruit dishes for masters, fruits for nodes (DNS-safe, no "kiwi")
@@ -330,14 +330,26 @@ def second_tang(data, name):
 
 def remove_host(path, name):
     """A host's block out of the fleet file, as text, so the comments of the others stay."""
+    util.write_text(path, without_host(util.read_text(path), path, name), 0o600)
+
+
+def without_host(text, path, name):
+    """The fleet file's text (of `path`) without that host's block; a KiwiError when it cannot be taken out as text."""
     import yaml
-    text = util.read_text(path)
     lines = text.splitlines(keepends=True)
-    start = next((i for i, x in enumerate(lines) if x.rstrip() == "  %s:" % name or x.startswith("  %s: " % name)), None)
+    start = next((i for i, x in enumerate(lines) if re.match(r"  (['\"]?)%s\1:(\s|$)" % re.escape(name), x)), None)
     data = yaml.safe_load(text) or {}
+    if isinstance(data, dict) and isinstance(data.get("hosts"), dict) and name not in data["hosts"]:
+        for of, block in data["hosts"].items():         # a standby master: in its master's block
+            waits = block.get("standby") if isinstance(block, dict) else None
+            if isinstance(waits, dict) and name in waits:
+                new = fleettext.drop(text, ("hosts", of, "standby") + ((name,) if len(waits) > 1 else ()))
+                if new is None:
+                    raise KiwiError("%s could not be taken out of %s as text: remove it from the standby block of %s by hand" % (name, path, of))
+                return new
     if not isinstance(data, dict) or not isinstance(data.get("hosts") or {}, dict) or name not in (data.get("hosts") or {}):
         raise KiwiError("there is no machine called %s in %s" % (name, path))
-    if start is None:       # its name in quotes, indented otherwise, or hosts: on one line
+    if start is None:       # indented otherwise, or hosts: on one line
         raise KiwiError("%s is written in %s in a way it cannot be taken out as text: remove its block by hand"
                         % (name, path))
     at = start                                  # its name's line; what is under it is its block
@@ -371,7 +383,7 @@ def remove_host(path, name):
         if (yaml.safe_load(new) or {}) != dict(data, hosts={}):
             raise KiwiError("%s could not be taken out of %s as text without touching something else: remove its "
                             "block by hand" % (name, path))
-    util.write_text(path, new, 0o600)
+    return new
 
 
 def free_name(role, taken=()):
@@ -466,6 +478,9 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
         raise KiwiError("there is already a machine called %s" % name)
     if not config._LABEL.match(name):
         raise KiwiError("%r is not a machine name: lowercase letters, digits and hyphens" % name)
+    from . import fleetstate
+    if not dry and name in (fleetstate.read(os.path.dirname(os.path.abspath(path))).get("erase") or {}):      # (of the one that had the name before)
+        fleetstate.change(os.path.dirname(os.path.abspath(path)), lambda state: (state.get("erase") or {}).pop(name, None) and None)
     lines = ["  %s:" % name, "    role: %s" % role]
     if target:
         lines.append("    target: %s" % target)

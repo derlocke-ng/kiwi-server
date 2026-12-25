@@ -4433,7 +4433,7 @@ class TestModules(Base):
         # its database is not running (a part stopped by hand): nothing new to dump, the old dump stays
         rc, said, asked = run(DOWN="nextcloud-aio-database", POSTGRES_USER="paperless")
         self.assertEqual(rc, 0, said)
-        self.assertIn("nextcloud-aio-database is not running: its dump from before is kept", said)
+        self.assertRegex(said, r"nextcloud-aio-database is not running: its dump of \d{4}-\d\d-\d\d \d\d:\d\d UTC is kept")
         self.assertFalse(any(x.startswith("exec nextcloud-aio-database") for x in asked))
         self.assertIn("username=nextcloud", util.read_text(dump))
         self.assertIn("username=paperless", util.read_text(dumps + "/paperless/pg_dumpall.sql"))
@@ -9989,7 +9989,7 @@ class TestBackup(Base):
         self.assertEqual(argv[-2], "core@m1.home")
         self.assertTrue(argv[-1].startswith("sudo sh -c "))
         self.assertIn("install -d -m 0700", argv[-1])
-        self.assertIn("tail -n +4", argv[-1])          # keep three
+        self.assertIn("tail -n +3", argv[-1])          # keep three: the new one and the two newest of the others
         self.assertIn("fleet-x.tar.enc", argv[-1])
         self.assertEqual(data, b"DATA")
         self.assertEqual(len(kept), 2)
@@ -10184,6 +10184,30 @@ class TestPrune(Base):
         self.assertIn("--group-by host,tags", calls[1][0])
         self.assertIn("--keep-daily 7 --keep-weekly 4 --keep-monthly 6", calls[1][0])
         self.assertIn(" prune", calls[2][0])
+
+    def test_the_prune_waits_for_the_offsite_copy_and_leaves_its_turn_out(self):
+        """The backup server's offsite copy holds offsite.lock while it runs; what deletes takes it too and leaves its turn out
+        after ten minutes: no failure, the next try prunes (a prune during the copy kept a repository's new backups off the
+        offsite host and failed that night's run; backlog 472)."""
+        calls = []
+
+        def runner(argv, input=None, capture_output=True):
+            calls.append(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, self.FORGET if " forget " in argv[-1] else b"", b"")
+        backup.prune_repository("c@n", "podman", "/d/x", "r:1", "p", lock="/srv/docker/kn-backup-server/offsite.lock", runner=runner)
+        self.assertNotIn("flock", calls[0])                                      # (the unlock deletes nothing)
+        self.assertTrue(all("exec 8>>/srv/docker/kn-backup-server/offsite.lock && flock -w 600 8" in c for c in calls[1:]), calls)
+        calls.clear()
+        backup.prune_repository("c@n", "podman", "/d/x", "r:1", "p", dry_run=True, lock="/l", runner=runner)
+        self.assertNotIn("flock", calls[0])                                      # (a dry run deletes nothing: it never waits)
+
+        def busy(argv, input=None, capture_output=True):
+            if "flock" in argv[-1]:
+                return subprocess.CompletedProcess(argv, 75, b"", b"%s: the offsite copy of this store runs\n" % backup.BUSY.encode())
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        with self.assertRaises(KiwiError) as e:
+            backup.prune_repository("c@n", "podman", "/d/x", "r:1", "p", lock="/l", runner=busy)
+        self.assertTrue(util.named(e.exception, "offsite-busy"), e.exception)
 
     def test_a_dry_run_frees_nothing(self):
         calls = []
@@ -12892,16 +12916,18 @@ class TestManage(Base):
         text = open(path).read()
         self.assertTrue(text.startswith("defaults:\n  domain: home\nhosts:   # none yet\n  strudel:\n"), text)
         self.assertEqual(yaml.safe_load(text)["hosts"]["strudel"]["master"]["vpn-server"], {"wg_host": "203.0.113.10"})
-        # a machine whose name is written in quotes is there, and is not taken out as text
-        quoted = 'defaults:\n  domain: home\nhosts:\n  "lime":\n    role: node\n  fig:\n    role: node\n'
-        write(path, quoted)
+        # a machine whose name is written in quotes is taken out as text; one written as a key of its own (`? lime`) is there, and is not
+        head, fig = "defaults:\n  domain: home\nhosts:\n", "  fig:\n    role: node\n"
+        write(path, head + '  "lime":\n    role: node\n' + fig)
+        setupmod.remove_host(path, "lime")
+        self.assertEqual(open(path).read(), head + fig)
+        odd = head + "  ? lime\n  : role: node\n" + fig
+        write(path, odd)
         with self.assertRaises(KiwiError) as e:
             setupmod.remove_host(path, "lime")
         self.assertIn("by hand", str(e.exception))
         self.assertNotIn("there is no host", str(e.exception))
-        self.assertEqual(open(path).read(), quoted)
-        setupmod.remove_host(path, "fig")
-        self.assertEqual(yaml.safe_load(open(path).read())["hosts"], {"lime": {"role": "node"}})
+        self.assertEqual(open(path).read(), odd)
 
     def test_enroll_refusals(self):
         api = FakeWgEasy("other")
@@ -14641,6 +14667,7 @@ class FakeNetcup:
         self.bootorder = ["CDROM", "HDD", "NETWORK"]
         self.snaps, self.snap_problems, self.reverted = [], [], None
         self.rescue = False
+        self.disks, self.formatted = ["sda"], 0
         fake = self
         AUTH, API = "/realms/scp/protocol/openid-connect", "/scp-core/api/v1"
         task = {"uuid": "t1", "state": "RUNNING"}
@@ -14706,10 +14733,10 @@ class FakeNetcup:
                     fake.snaps.append({"name": body["name"], "description": body.get("description"), "online": body["onlineSnapshot"],
                                        "creationTime": "2026-11-20T13:%02d:00Z" % len(fake.snaps)})
                     return self._send(202, task)
-                if path == API + "/servers/7/disks/sda:format":     # as netcup: only while it is off and without snapshots
+                if path in [API + "/servers/7/disks/%s:format" % d for d in fake.disks]:      # as netcup: only while it is off and without snapshots
                     if fake.state != "SHUTOFF" or fake.snaps:
                         return self._send(400, {"message": "Disk format is not possible"})
-                    fake.formatted = getattr(fake, "formatted", 0) + 1
+                    fake.formatted += 1
                     return self._send(202, task)
                 if path.startswith(API + "/servers/7/snapshots/") and path.endswith("/revert"):
                     fake.reverted = urllib.parse.unquote(path.split("/")[-2])
@@ -14766,7 +14793,7 @@ class FakeNetcup:
                 if path == API + "/servers/7/rescuesystem":
                     return self._send(200, {"active": fake.rescue, "password": "rescue-pw-of-the-test" if fake.rescue else None})
                 if path == API + "/servers/7/disks":
-                    return self._send(200, [{"name": "sda", "capacityInMiB": 40960, "storageDriver": fake.driver}])
+                    return self._send(200, [{"name": d, "capacityInMiB": 40960, "storageDriver": fake.driver} for d in fake.disks])
                 if path == API + "/servers/7/iso":
                     return self._send(200, {"isoAttached": bool(fake.attached), "iso": fake.attached})
                 if path == API + "/tasks/t1":
@@ -18115,14 +18142,14 @@ class TestControl(StoreBase):
         write(os.path.join(tree, "new.conf"), "pushed again")
         subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file],
                        input=store.snapshot(tree), check=True)
-        with c.lock:                                    # something holds the lock: a job's start does not wait for it
+        with c.lock.anyway():                           # something holds the lock: a job's start does not wait for it
             self.assertIsNone(c.reload_if_pushed(wait=False))
         self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")
         c.kiwi = [sys.executable, "-c", "pass"]
         held = threading.Event()
 
         def hold(seconds):                              # the look after a login holds the node as the job starts
-            with c.lock:
+            with c.lock.anyway():
                 held.set()
                 time.sleep(seconds)
         t = threading.Thread(target=hold, args=(0.5,))
@@ -18318,7 +18345,7 @@ class TestControlSync(StoreBase):
         controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
         write(os.path.join(self.node, "fleet.yaml"), "an older layout left this\n")
         self.assertEqual(controlsync.push(self.f, self.h, "t", force=True), 4)
-        self.assertEqual(sorted(os.listdir(self.node)), ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
+        self.assertEqual(sorted(os.listdir(self.node)), [".push.lock", "control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])     # (the lock holds nothing)
         self.assertEqual(sorted(os.listdir(os.path.join(self.node, "control"))), ["revisions", "salt"])
         for root, _d, files in os.walk(self.node):
             for f in files:
@@ -18328,6 +18355,94 @@ class TestControlSync(StoreBase):
                 self.assertNotIn(b"Europe/Berlin", data)         # the fleet file
         self.assertEqual(controlsync.remote_state("t", self.node)[0], controlsync.node_digest(self.node))     # python's and the shell's
         controlsync.push(self.f, self.h, "t")                    # nothing changed there: again is fine
+
+    def test_a_push_whose_files_are_gone_meanwhile_deletes_nothing_there(self):
+        """Only a push that holds the network's files replaces anything there (a review, 25 Dec 2026)."""
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        had = {n: util.read_bytes(os.path.join(self.node, n)) for n in ("fleet.yaml.age", "secrets.age")}
+        real = remote.run
+
+        def emptied(tgt, script, data=None, **kw):
+            return real(tgt, script.replace('cd "$d"; ', 'rm -rf "$d"/.incoming/*; cd "$d"; ', 1), data, **kw)
+        with open(self.f.path, "a") as fh:
+            fh.write("# changed here\n")
+        with mock.patch.object(remote, "run", emptied), self.assertRaises(KiwiError):
+            controlsync.push(self.f, self.h, "t")
+        self.assertEqual({n: util.read_bytes(os.path.join(self.node, n)) for n in had}, had)
+
+    def test_a_push_without_one_of_the_networks_files_deletes_none_there(self):
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        names = ("fleet.yaml.age", "secrets.age", "secrets.recipients", os.path.join("control", "salt"))
+        had = {n: util.read_bytes(os.path.join(self.node, n)) for n in names}
+        real = remote.run
+        for i, gone in enumerate(names):
+            def without(tgt, script, data=None, **kw):
+                return real(tgt, script.replace('cd "$d"; ', 'rm -f "$d"/.incoming/%s; cd "$d"; ' % gone, 1), data, **kw)
+            with open(self.f.path, "a") as fh:
+                fh.write("# changed here %d\n" % i)
+            with mock.patch.object(remote, "run", without), self.assertRaisesRegex(KiwiError, "incomplete"):
+                controlsync.push(self.f, self.h, "t")
+            self.assertEqual({n: util.read_bytes(os.path.join(self.node, n)) for n in names}, had, gone)
+
+    def test_one_push_at_a_time_on_the_node(self):
+        import fcntl
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        with open(self.f.path, "a") as fh:
+            fh.write("# changed here\n")
+        done = []
+        with open(os.path.join(self.node, ".push.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)            # another push holds it
+            t = threading.Thread(target=lambda: done.append(controlsync.push(self.f, self.h, "t")), daemon=True)
+            t.start()
+            t.join(1.5)
+            self.assertEqual(done, [])
+        t.join(60)
+        self.assertEqual(len(done), 1)
+
+    def test_a_pull_whose_store_does_not_open_replaces_nothing_here(self):
+        """The store that comes is opened before anything here is replaced (a review, 25 Dec 2026)."""
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        here = {n: util.read_bytes(os.path.join(os.path.dirname(self.f.path), n)) for n in ("secrets.age", "fleet.yaml")}
+        st = store.Store.for_fleet(self.f.path)
+        changed = util.read_bytes(self.f.path) + b"# changed on the control node\n"
+        util.write_bytes(os.path.join(self.node, "fleet.yaml.age"), store.encrypt_bytes(st.recipients, changed), 0o600)
+        blob = util.read_bytes(os.path.join(self.node, "secrets.age"))
+        util.write_bytes(os.path.join(self.node, "secrets.age"), blob[:len(blob) // 2], 0o600)
+        with self.assertRaises(KiwiError):
+            controlsync.pull(self.f, self.h, "t")
+        self.assertEqual({n: util.read_bytes(os.path.join(os.path.dirname(self.f.path), n)) for n in here}, here)
+        util.write_bytes(os.path.join(self.node, "secrets.age"), blob, 0o600)     # and a store without its fleet file
+        os.remove(os.path.join(self.node, "fleet.yaml.age"))
+        with self.assertRaisesRegex(KiwiError, "not whole"):
+            controlsync.pull(self.f, self.h, "t")
+        self.assertEqual({n: util.read_bytes(os.path.join(os.path.dirname(self.f.path), n)) for n in here}, here)
+
+    def test_a_save_right_after_a_pull_goes_with_the_next_push(self):
+        """The record of the sync is what was put in place: a save right after it goes with the next push (a review, 25 Dec 2026)."""
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        st = store.Store.for_fleet(self.f.path)
+        changed = util.read_bytes(self.f.path) + b"# changed on the control node\n"
+        util.write_bytes(os.path.join(self.node, "fleet.yaml.age"), store.encrypt_bytes(st.recipients, changed), 0o600)
+        real = controlsync._take
+
+        def then_saved(*a, **kw):
+            out = real(*a, **kw)
+            with open(self.f.path, "a") as fh:
+                fh.write("# saved here meanwhile\n")
+            return out
+        with mock.patch.object(controlsync, "_take", then_saved):
+            controlsync.pull(self.f, self.h, "t")
+        self.assertNotEqual(controlsync._stamp(os.path.dirname(self.f.path))[0], controlsync.here_digest(os.path.dirname(self.f.path), "fleet.yaml"))
 
     def test_the_node_opens_it_into_ram_and_saves_what_a_job_changed(self):
         self.init()
@@ -20628,6 +20743,9 @@ class TestWeb(WebBase):
 
             def __exit__(self, *a):
                 return gate.__exit__(*a)
+
+            def anyway(self):
+                return self
         with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(ROOT, "lib")}), mock.patch.object(self.c, "lock", Held()):
             for lang, draft in (("de", "**Entwurf.**"), ("en", "**Draft.**")):
                 status, headers, data = fetch("/settings/documents.zip?lang=" + lang)
@@ -23447,7 +23565,7 @@ class TestRotate(Base):
 
     def test_the_command_tells_the_other_computers_before_and_after(self):
         order = []
-        with mock.patch.object(cli, "share", lambda _p, action: order.append(action) or True), \
+        with mock.patch.object(cli, "share", lambda _p, action, spare=None: order.append(action) or True), \
                 mock.patch.object(self.rotate, "ssh", lambda *_a, **_k: order.append("machines") or []), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             cli.main(["rotate", self.f.path, "ssh"])
@@ -23703,7 +23821,7 @@ class TestRotate(Base):
                 order.append("apply " + argv[2])
                 return 0
             return real_main(argv)
-        with mock.patch.object(cli, "share", lambda _p, action: order.append(action) or True), \
+        with mock.patch.object(cli, "share", lambda _p, action, spare=None: order.append(action) or True), \
                 mock.patch.object(cli, "main", fake_main), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             real_main(["rotate", f.path, "seed", "--why", "a test"])
@@ -23750,7 +23868,7 @@ class TestRotate(Base):
         """What `rotate NETWORK seed --again` did, in its order, on a controller that shares the network."""
         order, real_main = [], cli.main
 
-        def share(_p, action):
+        def share(_p, action, spare=None):
             order.append("%s %s" % (action, self.rotate.behind(config.Fleet.load(f.path))) if action == "push" else action)
             if push and action == "push":
                 push(order)
@@ -24338,6 +24456,59 @@ class TestNetworkCopy(StoreBase):
             self.assertEqual(backup.list_remote("core@x", runner=node), [])
         self.init()
         self.assertTrue(backup.archive_name(self.f, 0).endswith("Z.tar"))
+
+    def test_a_network_backup_that_came_cut_short_replaces_none(self):
+        """A network backup takes its name only when all of it came, and only then an older one goes (a review, 25 Dec 2026)."""
+        d = os.path.join(self.tmp, "on-the-node")
+        write(os.path.join(d, "fleet-x-1.tar"), "old")
+
+        def node(argv, input=None, capture_output=True):
+            return subprocess.run(shlex.split(argv[-1])[1:], input=input, capture_output=True)
+
+        def cut(argv, input=None, capture_output=True):
+            return node(argv, input[:len(input) // 2], capture_output)
+        with mock.patch.object(backup, "REMOTE_DIR", d):
+            with self.assertRaisesRegex(KiwiError, "cut short"):
+                backup.store_remote(b"NEW and whole", "core@x", "fleet-x-2.tar", keep=1, runner=cut)
+            self.assertEqual(sorted(os.listdir(d)), ["fleet-x-1.tar"])
+            self.assertEqual(backup.store_remote(b"NEW and whole", "core@x", "fleet-x-2.tar", keep=1, runner=node), ["fleet-x-2.tar"])
+
+    def test_the_network_backup_just_stored_stays_whatever_time_the_others_have(self):
+        """Older ones go by their time, and the one just stored never does: not when another has a later time (a clock
+        that was wrong), not when a name has a space."""
+        d = os.path.join(self.tmp, "on-the-node")
+        later = time.time() + 86400 * 365
+        for name in ("fleet-x-1.tar", "fleet-my net-2.tar", "fleet-x-3.tar"):
+            write(os.path.join(d, name), "old")
+            os.utime(os.path.join(d, name), (later, later))
+        write(os.path.join(d, "fleet-my"), "not a backup")
+
+        def node(argv, input=None, capture_output=True):
+            return subprocess.run(shlex.split(argv[-1])[1:], input=input, capture_output=True)
+        with mock.patch.object(backup, "REMOTE_DIR", d):
+            kept = backup.store_remote(b"NEW", "core@x", "fleet-x-4.tar", keep=2, runner=node)
+            self.assertIn("fleet-x-4.tar", kept)
+            self.assertEqual(util.read_bytes(os.path.join(d, "fleet-x-4.tar")), b"NEW")
+            self.assertEqual(len([n for n in os.listdir(d) if n.endswith(".tar")]), 2)
+            self.assertTrue(os.path.exists(os.path.join(d, "fleet-my")))
+            kept = backup.store_remote(b"NEWER", "core@x", "fleet-x-5.tar", keep=1, runner=node)
+            self.assertEqual(sorted(n for n in os.listdir(d) if n.endswith(".tar")), ["fleet-x-5.tar"])
+            self.assertIn("fleet-my", kept)
+
+    def test_a_network_backup_not_on_the_disk_prunes_none(self):
+        """The disk does not say it has the new one: no older one goes, and the run says it failed."""
+        d, bin_ = os.path.join(self.tmp, "on-the-node"), os.path.join(self.tmp, "bin")
+        write(os.path.join(d, "fleet-x-1.tar"), "old")
+        write(os.path.join(bin_, "sync"), "#!/bin/sh\n[ $# -eq 0 ] && exit 0\necho 'sync: Input/output error' >&2; exit 1\n")
+        os.chmod(os.path.join(bin_, "sync"), 0o755)
+
+        def node(argv, input=None, capture_output=True):
+            return subprocess.run(shlex.split(argv[-1])[1:], input=input, capture_output=True,
+                                  env=dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"]))
+        with mock.patch.object(backup, "REMOTE_DIR", d):
+            with self.assertRaises(KiwiError):
+                backup.store_remote(b"NEW", "core@x", "fleet-x-2.tar", keep=1, runner=node)
+            self.assertEqual(util.read_bytes(os.path.join(d, "fleet-x-1.tar")), b"old")
 
     def test_a_copy_with_no_place_named_goes_to_every_machine_that_is_set_up(self):
         self.init()
@@ -25785,12 +25956,12 @@ class TestFirstRunPage(StoreBase):
             with e:
                 return e.code, e.headers.get("location") or e.read().decode(), (e.headers.get("set-cookie") or "").split(";")[0]
 
-    def another_machine(self):
+    def another_machine(self, name="node2"):
         """A second machine with nothing on it, and its page: (its Control, its folder, its address)."""
         from kiwiserver import web
-        folder = os.path.join(self.tmp, "node2")
+        folder = os.path.join(self.tmp, name)
         os.makedirs(folder)
-        c = controlmod.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram2"),
+        c = controlmod.Control(os.path.join(folder, "fleet.yaml"), run_dir=os.path.join(self.tmp, "ram2" if name == "node2" else "ram-" + name),
                                kiwi_cmd=[sys.executable, "-c", "print('ran')"])
         _server, port = serve_app(self, web.make_app(c), log_level="error")
         return c, folder, "http://127.0.0.1:%d" % port
@@ -25945,6 +26116,48 @@ class TestFirstRunPage(StoreBase):
         body = self.ask("/", cookie=cookie)[1]
         for name in machines:
             self.assertIn(name, body)
+
+    def test_a_network_back_from_the_offsite_copy_alone(self):
+        """Backlog 473 (the owner, 25 Dec 2026): every machine is gone. A backup server's offsite host holds the newest network
+        backup; its login and the recovery key bring the network back, and one alone opens nothing."""
+        from kiwiserver import backup as backupmod, offsite
+        from test_offsite_network import URL, Dav, Sftp
+        _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
+        machines = sorted(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
+        _s, _h, data = self.fetch("/backups/network.tar", cookie)
+        dav = Dav({"20261225T030000Z.age": backupmod.for_offsite(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")), data)})
+        self.c.lock_store()
+        c2, folder, self.url = self.another_machine()
+        new = "a new network password"
+        form = {"url": URL, "user": "me", "offsite_password": "pw", "recovery": recovery, "code": c2.setup_code(), "password": new, "again": new}
+        self.assertIn('action="/setup/offsite"', self.ask("/setup")[1])
+        with mock.patch.object(offsite, "_open", dav):
+            for wrong, says in ((dict(form, offsite_password="not it"), "does not take that user name and password"),
+                                (dict(form, again="another"), "The two passwords differ"),
+                                (dict(form, code="0000-0000"), "not the setup code"),
+                                (dict(form, recovery="AGE-SECRET-KEY-1" + "Q" * 58), "does not open")):
+                status, body, got = self.ask("/setup/offsite", wrong)
+                self.assertEqual((status, got), (200, ""))
+                self.assertIn(says, body)
+                self.assertIn('value="%s"' % URL, body)                 # (what was typed, but for the secrets, stays)
+                self.assertNotIn(recovery, body)
+                self.assertTrue(c2.fresh())
+            status, where, cookie = self.ask("/setup/offsite", form)
+        self.assertEqual((status, where), (303, "/"))
+        self.assertTrue(cookie.startswith("kiwi_session="))
+        self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
+        # an SFTP server: its host key is shown first, and only with the one confirmed does anything go there
+        c3, _folder, self.url = self.another_machine("node3")
+        sftp = dict(form, url="sftp://sftp.example.org:23/kiwi", code=c3.setup_code())
+        with mock.patch.object(offsite, "host_keys", lambda url, runner=None: [(Sftp.KEY, "SHA256:right (ED25519)")]), \
+                mock.patch.object(offsite, "network_backup", lambda *a, **k: self.fail("a password went to an unconfirmed server")):
+            status, body, _got = self.ask("/setup/offsite", sftp)
+            self.assertIn("SHA256:right (ED25519)", body)
+            self.assertIn('name="fingerprint" value="SHA256:right"', body)
+            status, body, _got = self.ask("/setup/offsite", dict(sftp, fingerprint="SHA256:wrong"))
+            self.assertIn("not the one confirmed", body)
+        self.assertTrue(c3.fresh())
 
     def test_a_new_machine_fetches_the_network_backup_itself(self):
         """Backlog 73 (the owner's word, 16 Dec 2026): the first machine is lost, and its backup lies on a machine nobody can

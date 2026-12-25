@@ -153,7 +153,7 @@ class TestSeedKept(Seeds):
             return real(argv)
         first = self.now().seed_id()
         with mock.patch.object(rotate.remote, "run", run), mock.patch.object(rotate.remote, "reach", lambda h, *a: "core@fig"), \
-                mock.patch.object(cli, "main", main), mock.patch.object(cli, "share", lambda *_a: False):
+                mock.patch.object(cli, "main", main), mock.patch.object(cli, "share", lambda *_a, **_k: False):
             rc, out, err = self.run_cli("rotate", self.f.path, "seed")
             self.assertEqual((rc, ran, applied), (1, [], []), out + err)
             self.assertIn("of a seed this network does not know (0123456789ab)", out + err)

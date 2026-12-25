@@ -179,7 +179,8 @@ undo() {        # `on` broke off: what it made goes now, or each minute until it
     if drop; then timers_off; no "$1"; fi
     timer "$left" left 60; no "$1" left
 }
-opens() { timeout 40 clevis luks pass -d "$1" -s "$2" 2>/dev/null </dev/null | cryptsetup open --test-passphrase --key-slot "$2" --key-file=- "$1" >/dev/null 2>&1; }
+# (the last line: cryptsetup's warning on a machine low on memory comes before the key, unlock.ADD_KEY_SCRIPT)
+opens() { timeout 40 clevis luks pass -d "$1" -s "$2" 2>/dev/null </dev/null | tail -n 1 | cryptsetup open --test-passphrase --key-slot "$2" --key-file=- "$1" >/dev/null 2>&1; }
 # its TPM opens the system's disk now, through the slot its header names
 works() {
     disk=$(own_disks)

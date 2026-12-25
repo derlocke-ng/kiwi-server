@@ -543,6 +543,15 @@ def link_invite_api(fleet_dir, key=None):
     return card
 
 
+def network_ca(fleet_dir, url):
+    """This controller's copy of the network's CA (control/ca.pem, written at the join), for `url`. KiwiError without it: the
+    system's CAs would take any certificate for the control page's name. (Plain HTTP checks nothing: the tests' servers.)"""
+    ca = os.path.join(fleet_dir, CA)
+    if url.startswith("https:") and not os.path.isfile(ca):
+        raise util.NamedError("no-ca", "the network's CA is not on this controller (%s): join again" % CA)
+    return ca
+
+
 def api_for(fleet_dir, key=None, timeout=None, again=False):
     """(api logged in as this computer, its key) for the control node this copy belongs to. `timeout`: seconds
     for each call (default 60). `again`: as Api.login has it."""
@@ -552,8 +561,8 @@ def api_for(fleet_dir, key=None, timeout=None, again=False):
     key = key or storemod.keyring_key(r["store"])
     if not key:
         raise KiwiError("the controller key is not in this controller's keyring: --identity FILE")
-    ca = os.path.join(fleet_dir, CA)
-    api = Api(r["url"], ca if os.path.isfile(ca) else None, r.get("address"))
+    ca = network_ca(fleet_dir, r["url"])
+    api = Api(r["url"], ca, r.get("address"))
     api.timeout, api.again = timeout or api.timeout, again
     try:
         api.login(r["name"], key, os.path.join(fleet_dir, "control"))
@@ -564,13 +573,13 @@ def api_for(fleet_dir, key=None, timeout=None, again=False):
         if not (util.named(e, "control-node-silent", "does not answer") or util.named(e, "not-in-charge", "is the control node now")):
             raise
         if r.get("next") and answers_at(r["next"], ca, r.get("address")):       # its name changed, and it is not at the one before any more
-            api = Api(r["next"], ca if os.path.isfile(ca) else None, r.get("address"))
+            api = Api(r["next"], ca, r.get("address"))
             api.timeout, api.again = timeout or api.timeout, again
             api.login(r["name"], key, os.path.join(fleet_dir, "control"))
             note_remote(fleet_dir, url=r["next"], next=None, asked=None)
             return api, key
         for address in elsewhere(fleet_dir):
-            api = Api(r["url"], ca if os.path.isfile(ca) else None, address)
+            api = Api(r["url"], ca, address)
             try:
                 status, said = api.call("GET", "/api/charge", timeout=8)        # (a machine that is off costs seconds)
                 if address == r.get("address") or status != 200 or said.get("role") != "acting":
@@ -599,9 +608,12 @@ def note_remote(fleet_dir, **change):
 
 
 def answers_at(url, ca, address=None):
-    """Does the control node in charge answer at `url`, with a certificate of the network's CA for that name?"""
+    """Does the control node in charge answer at `url`, with a certificate of the network's CA for that name? Not without
+    the CA file."""
+    if url.startswith("https:") and not (ca and os.path.isfile(ca)):
+        return False
     try:
-        status, said = Api(url, ca if os.path.isfile(ca) else None, address).call("GET", "/api/charge", timeout=5)
+        status, said = Api(url, ca, address).call("GET", "/api/charge", timeout=5)
     except KiwiError:
         return False
     return status == 200 and isinstance(said, dict) and said.get("role") == "acting"
@@ -771,9 +783,9 @@ def scim_api(fleet_dir, what=None, key=None):
 
 def spare_way(fleet_dir, url, at):
     """The spare control node's own page (spareweb.py): by its name, else at one of its addresses `at`."""
-    ca = os.path.join(fleet_dir, CA)
+    ca = network_ca(fleet_dir, url)
     for address in [None] + list(at):
-        api = Api(url, ca if os.path.isfile(ca) else None, address)
+        api = Api(url, ca, address)
         try:
             status, got = api.call("GET", "/api/spare", timeout=8)
         except KiwiError:

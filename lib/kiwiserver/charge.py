@@ -151,11 +151,14 @@ def other(known, host):
 def ask(urls, at, ca_file, timeout=8):
     """What the machine at `at` says of itself (GET /api/charge), over HTTPS with the network's CA: {role, number, name,
     acts, unsent, url}, or None when it says nothing that can be trusted. `urls`: the names its certificate may have. One that
-    was replaced and whose last jobs still end counts as what it still is (`ending`): it has not stood down yet."""
+    was replaced and whose last jobs still end counts as what it still is (`ending`): it has not stood down yet. Without the
+    CA file nothing counts: the system's CAs would let anybody with a certificate for the name say a higher number."""
     for url in urls:
+        if url.startswith("https:") and not (ca_file and os.path.isfile(ca_file)):
+            continue
         for address in list(at) or [None]:
             try:
-                status, got = controlsync.Api(url, ca_file if ca_file and os.path.isfile(ca_file) else None, address).call(
+                status, got = controlsync.Api(url, ca_file, address).call(
                     "GET", "/api/charge", timeout=timeout)
                 if status == 200 and "ending" in got:
                     got = dict(got, **got["ending"])

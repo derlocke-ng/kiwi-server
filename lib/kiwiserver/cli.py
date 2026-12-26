@@ -592,12 +592,12 @@ class Renderer:
                 ends.append("%s:%d:%d" % (s.standby_endpoint, port, int(s.admin.get("ssh_port") or 22)))
         return ends if len(ends) > 1 else []
 
-    def prepare(self, host):
+    def prepare(self, host, second=True):
         role = self.roles.get(host.role)
         if role is None:        # as validate says it: `list` came here first and ended in a KeyError
             raise KiwiError("%s: %s" % (host.name, "role is missing" if not host.role else "unknown role %r (known: %s)"
                                         % (host.role, ", ".join(sorted(self.roles)))))
-        mesh_settings(self.fleet, host, role)
+        mesh_settings(self.fleet, host, role, second)
         with reachmod.own(host.name):       # a machine's own settings, resolved: its own reads
             rolesmod.resolve_settings(role, host, self.ms)
             master_range_settings(self.fleet, host)
@@ -696,7 +696,15 @@ class Renderer:
             try:
                 if h.standby_of or h.role not in self.roles or h.validate(self.roles):     # a standby is its master's twin
                     continue
-                role = self.prepare(h)
+                try:
+                    role = self.prepare(h)
+                except util.NamedError as e:
+                    # its place on the second master in use is not given yet (masters --places): its names are the same,
+                    # at its one address. Left out, every Pi-hole lost them: the second master answered for the two
+                    # masters alone (the simulated network, 25 Dec 2026, backlog 523). Its own apply still says so
+                    if e.name != util.NOT_INSTALLED or "mesh.config_b: file not found" not in str(e.cli):
+                        raise
+                    role = self.prepare(h, second=False)
                 if not role.stack:
                     continue
                 needs_ca = needs_ca or tls_needs_ca(h)
@@ -8459,23 +8467,26 @@ def cmd_status(args):
     accounts_again(args, fleet, roles, ms, up)
 
 
-def mesh_settings(fleet, host, role):
+def mesh_settings(fleet, host, role, second=True):
     """The mesh part's settings from the fleet (docs/design/one-address.md): the network's VPN subnet, and with a second
     master in use the config it issued (secrets/<hostname>@<master>.conf: the same address), its own address in
-    that subnet and its range for phones with the plain WireGuard app. What the fleet file says wins."""
+    that subnet and its range for phones with the plain WireGuard app. What the fleet file says wins. `second` False:
+    without the second master (Renderer._scan, for a machine whose place there is not given yet)."""
     raw = host.role_settings_raw or {}
     apps = raw.get("modules") if raw.get("modules") is not None else role.default_modules(raw)      # (its preset's)
     if role.node_type == "master" or raw.get("vpn") is False or "mesh" not in (apps or []):
         return
     every = fleet.masters()
-    m = dict(raw.get("mesh") or {})
+    if raw.get("mesh") is not getattr(host, "mesh_put", False):    # (each call starts from the fleet file's block)
+        host.mesh_written = dict(raw.get("mesh") or {})
+    m = dict(host.mesh_written)
     if every:
         m.setdefault("mesh_a", fleet.mesh_default())
-    if len(every) > 1:
+    if len(every) > 1 and second:
         m.setdefault("mesh_b", fleet.mesh_of(every[1]))
         m.setdefault("config_b", "secrets/%s.conf" % conf_stem(fleet, every[1], host.hostname))
         m.setdefault("master_b", master_address(fleet, every[1]))
-    raw["mesh"] = m
+    raw["mesh"] = host.mesh_put = m
     host.role_settings_raw = raw
 
 
@@ -9379,6 +9390,11 @@ def cmd_client(args):
         if args.porcelain:              # no control node: no join code yet
             print(json.dumps({"name": name, "join_code": None}))
         return
+    if name not in have and to_control_node(fleet.dir) and controlsync.pull_after(fleet.dir, os.path.basename(fleet.path)):
+        # one the control node enrolled since this copy's last sync: `desktop list` asks the control node and named it, and
+        # `desktop set` right after said there was none (the simulated network, 26 Dec 2026, backlog 523)
+        fleet, roles, ms = load(args, need_roles=args.action in ("policy", "iso", "joined", "remove"))
+        have = clientagent.names(fleet)
     if name not in have:
         raise util.Worded("no desktop called %s (kiwi-server desktop list %s)" % (name, typed_path(args.fleet)),
                           "no desktop called %s" % name)

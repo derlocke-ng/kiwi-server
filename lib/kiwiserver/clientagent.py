@@ -2516,7 +2516,9 @@ follow() {      # a master by a DNS name (one at home, whose line gets a new add
     local -A WAS=() KEY=()
     [ -s "$st/vpn.profile" ] && command -v nmcli >/dev/null 2>&1 || return 0
     [ ! -s "$wst/home" ] || return 0        # (at home the masters are sent nothing: their silence says nothing)
-    ks_now; case $(mode_of) in full|network) ;; *) return 0 ;; esac
+    # (the kill switch's status as it is, read here without ks_seen, whose notes are the report's)
+    local STAT=${STAT:-}; [ -n "$STAT" ] || [ ! -x /usr/local/sbin/kiwi-killswitchd ] || STAT=$(ks_status)
+    case $(mode_of) in full|network) ;; *) return 0 ;; esac
     masters_read; unset ACTIVE; now=$(date +%%s)
     for l in a b; do
         f=$st/vpn.endpoint; o=b; t=$st/vpn-$l

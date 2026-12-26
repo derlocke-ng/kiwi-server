@@ -3354,8 +3354,7 @@ def make_app(control: Control):
             machine, Make all media…), as the page leaves them out; one the role may not use stays, with a null act."""
             if isinstance(x, dict):
                 return {k: [offered(e) for e in v if not (isinstance(e, dict) and isinstance(e.get("do"), str) and e["do"]
-                                                         and way(e["do"]) is None and e["do"] not in act[0].refused
-                                                         and e["do"] not in PAGE_ONLY and not PAGE_ONLY_DO.match(e["do"]))]
+                                                         and no_way(e["do"], way(e["do"]), act[0]))]
                         if k in ("buttons", "menu") and isinstance(v, list) else offered(v) for k, v in x.items()}
             if isinstance(x, list):
                 return [offered(v) for v in x]
@@ -3377,7 +3376,7 @@ def make_app(control: Control):
                     collect(v)
         collect(drawn)
         answer = {"place": drawn, "said": plain(kw.get("say")), "here": where,
-                  "acts": {d: (None if d in PAGE_ONLY or PAGE_ONLY_DO.match(d) else way(d)) for d in sorted(dos)}}
+                  "acts": {d: sent_act(d, way) for d in sorted(dos)}}
         if once:
             answer["shown_once"] = once
         error = plain(kw.get("error"))
@@ -3396,6 +3395,17 @@ def make_app(control: Control):
     # ...and the media file's own link: Kiwi (0.1.270) fetches install media itself at /api/machines/NAME/media, with
     # its own download, and never follows the page's href. A machine's Install media and Inspect places it draws.
     PAGE_ONLY_DO = re.compile(r"media-file:")
+
+    def no_way(do, got, act):
+        """Is `do` a button the page has no way for (Kiwi Server's own: Render every machine, Make all media…)? Then a
+        controller is not sent it. `got`: what `act` (page_act) made of it; one the role may not use (act.refused) is
+        sent, with a null act."""
+        return got is None and do not in act.refused and do not in PAGE_ONLY and not PAGE_ONLY_DO.match(do)
+
+    def sent_act(do, way):
+        """A button's act as a controller is sent it (a place's `acts`, a settings field's `buttons`): `way(do)`, null
+        for one only the page draws."""
+        return None if do in PAGE_ONLY or PAGE_ONLY_DO.match(do) else way(do)
 
     def kw_once(kw):
         """What a page shows once, from what it was given (an enrolment code, a controller invite, a device's
@@ -6507,26 +6517,62 @@ def make_app(control: Control):
     async def host_settings_do(request: Request, name: str):
         return await settings_post(request, name)
 
-    def api_fields(groups):
-        """The form's groups for a controller: a secret field says only whether it is set."""
-        out = []
+    def api_fields(groups, buttons=None):
+        """The form's groups for a controller: a secret field says only whether it is set. `buttons`: {field: its buttons},
+        given to a field that has some (field_buttons)."""
+        out, buttons = [], buttons or {}
         for g in groups:
             g = dict(g)
             g["fields"] = [dict(f, value=None, inherited=None) if f.get("secret") else f for f in g.get("fields") or []]
+            g["fields"] = [dict(f, buttons=buttons[f["name"]]) if buttons.get(f["name"]) else f for f in g["fields"]]
             out.append(g)
+        return out
+
+    def field_buttons(request, host, groups):
+        """{field: its buttons} as the settings place gives them (ui.settings: mounts' Disks it has…), each with its `act`
+        as a place's JSON answers it (place_json): Kiwi draws Settings from /api/settings (backlog 527). One the page has
+        no way for is left out, one the role may not use has a null act."""
+        rows, act = [], []
+
+        def walk(x):
+            if isinstance(x, dict):
+                if isinstance(x.get("field"), dict) and x.get("buttons"):
+                    rows.append(x)
+                for v in x.values():
+                    walk(v)
+            elif isinstance(x, list):
+                for v in x:
+                    walk(v)
+        walk(uimod.settings(groups, host))
+
+        def way(do):
+            if not act:             # (the page's net once, and only for a form with buttons)
+                act.append(page_act(page_net()[0], "/hosts/%s/settings" % host if host else "/settings", role(request)))
+            return act[0](do)
+        out = {}
+        for r in rows:
+            got = []
+            for b in r["buttons"]:
+                do = b.get("do") or ""
+                if do and not no_way(do, way(do), act[0]):
+                    got.append(dict(b, act=sent_act(do, way)))
+            if got:
+                out[r["field"]["name"]] = got
         return out
 
     @app.get("/api/settings")
     def api_settings(request: Request, host: str = ""):
         """The settings form of one machine (?host=NAME) or of the defaults: its groups and fields, as the
-        page shows them (name, type, label, value, inherited, set, options, help …). Secrets never."""
+        page shows them (name, type, label, value, inherited, set, options, help …; `buttons`: a field's own, with their
+        acts). Secrets never."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
             got = control.settings(host or None)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine", "no such", "not a host") else 409)
-        return JSONResponse({"host": got["host"], "groups": api_fields(got["groups"])}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"host": got["host"], "groups": api_fields(got["groups"], field_buttons(request, got["host"], got["groups"]))},
+                            headers={"Cache-Control": "no-store"})
 
     @app.post("/api/secrets/keep")
     async def api_secrets_keep(request: Request):

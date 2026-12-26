@@ -236,6 +236,22 @@ class TestWhatTheAuditLogKeeps(us.Controls):
                          [("at-boot", {"hosts": ["lychee"], "at": "on-demand"}), ("unlock-pause", {"hosts": [], "at": "on"}),
                           ("ring-off", {"hosts": [], "tang": "infra"}), ("unlock", {"hosts": ["lychee"]})])
 
+    def test_its_row_shows_what_was_set(self):
+        """The value was kept in the signed line, and the audit log's row still read "Set At boot: lychee", "Turned a Tang server
+        off:" (backlog 535, the manager's of 26 Dec 2026)."""
+        from kiwiserver import timeline, ui
+        log = [dict({"time": "2026-12-26T10:0%d:00+0100" % i, "user": "admin", "job": "j%d" % i}, **e) for i, e in enumerate((
+            {"what": "at-boot", "hosts": ["lychee"], "at": "on-demand"}, {"what": "at-boot", "hosts": [], "at": "planned"},
+            {"what": "unlock-pause", "hosts": [], "at": "on"}, {"what": "unlock-pause", "hosts": [], "at": "off"},
+            {"what": "ring-off", "hosts": [], "tang": "infra"}, {"what": "rotate-ring", "hosts": [], "tang": "infra"},
+            {"what": "reboot", "hosts": ["lychee"], "at": "no-unlock"}, {"what": "unlock", "hosts": ["lychee"]}))]
+        rows = sorted((r["title"], r["sub"].split("\n")[1:]) for p in ui.audit_log(timeline.merge(log=log))["parts"]
+                      if p["kind"] == "group" and p.get("title") for r in p["rows"])
+        self.assertEqual(rows, [("Paused or resumed automatic unlock", ["Paused"]), ("Paused or resumed automatic unlock", ["Resumed"]),
+                                ("Rebooted lychee", ["Disk not unlocked"]), ("Rotated the Tang keys of a Tang server", ["Tang server infra"]),
+                                ("Set At boot:", ["Planned restarts for the network"]), ("Set At boot: lychee", ["On demand"]),
+                                ("Turned a Tang server off: infra", []), ("Unlocked lychee", [])])
+
 
 # ---- what the lab proof of 2.438.0 found (26 Dec 2026, ~/kiwi-dev/h-458p) ------------------------------------------------
 class TestTheLabsFindings(us.Controls):

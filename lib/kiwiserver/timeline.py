@@ -214,11 +214,34 @@ def _logged(e):
             who = str(e.get("by") or e.get("address") or "")
     if e.get("way"):
         what += " · %s" % ("over the LAN" if e["way"] == "lan" else "through %s" % e["way"])
+    line = (said or {}).get("line") or ""
+    if a in ("ring-off", "ring-on") and e.get("tang") and not e.get("hosts"):      # (its title ends with a colon: which one)
+        what += " %s" % e["tang"]
+    else:
+        line = line or _set(a, e)
     return {"time": at or "", "ts": _ts(at), "what": what, "who": who, "part": e.get("part") or "",
             "kind": KIND_OF.get(a, "task"), "state": e.get("result") or "", "detail": detail,
             "job": str(e.get("job") or ""), "source": "control", "action": a, "hosts": _machines(e.get("hosts")),
-            "line": (said or {}).get("line") or "", "info": info, "named": bool(said and said["named"]),
+            "line": line, "info": info, "named": bool(said and said["named"]),
             "device": str(e.get("user") or "") if e.get("person") else ""}
+
+
+# what was set, as the signed line keeps it (Control.start, the review of 26 Dec 2026): the row's second line. The words of
+# the settings' own options (form.py), the rest as the control node's planned restarts and the page's "Unlock it too" say it
+SET = {"at-boot": {"automatic": "Automatic", "planned": "Planned restarts", "on-demand": "On demand"},
+       "unlock-pause": {"on": "Paused", "off": "Resumed"},
+       "unlock": {"planned": "Before a planned restart", "over": "After a planned restart", "no-emergency": "Without its emergency key"},
+       "reboot": {"no-unlock": "Disk not unlocked"}, "wake": {"no-unlock": "Disk not unlocked"}}
+
+
+def _set(a, e):
+    """The second line of a row whose task set a value: At boot's, the pause's, which Tang server; "" for the others."""
+    if a in ("ring-off", "ring-on", "rotate-ring") and e.get("tang"):
+        return "Tang server %s" % e["tang"]
+    word = SET.get(a, {}).get(str(e.get("at") or ""), "")
+    if a == "at-boot" and word and not e.get("hosts"):
+        return "%s for the network" % word
+    return word
 
 
 def _machines(hosts):

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Delete network… in Kiwi Server with the made-up network, drawn into PNGs: while the machines are asked, what is asked before,
-everything answered and the name typed, the machines one after the other, one that stops at a machine, what Kiwi Server says then,
-the window opened again, and the end; then a network backup kept: Check recovery key, a wrong one, the end after the right one and after
+"""Delete network… in Kiwi Server with the made-up network, drawn into PNGs: while the machines are asked, what is asked before (one
+that does not answer, with a data disk its record names), everything answered and the name typed, the machines one after the other,
+one that stops at a machine, what Kiwi Server says then, the window opened again, and the end (with the network backups that stay on
+boot partitions); then a network backup kept: Check recovery key, a wrong one, the end after the right one and after
 Skip. Between the pictures it checks how the key is held (the outside review, 25 Dec 2026): while it is compared the step cannot be used
 and its field is empty, a second press and Skip do nothing then, a window closed then starts nothing, a job that runs already keeps its
 own end, the command's words reach the window when it ended before it read the key, and afterwards no closure, list, log line or error
@@ -71,7 +72,8 @@ for n, name in enumerate(order):
         print("error: %%s: it answers no more, whether its disk is erased is not known. Start it, then run it again" %% name, file=sys.stderr)
         sys.exit(1)
     note("erase-done:" + name)
-fleetstate.change(folder, lambda state: state["delete"].__setitem__("done", 2))
+copies = dict(x.split("=", 1) for x in os.environ.get("DELETE_COPIES", "").split())     # (machine=stays|unknown: wipe.copy_left)
+fleetstate.change(folder, lambda state: state["delete"].update({"done": 2}, **({"copies": copies} if copies else {})))
 """
 
 
@@ -91,6 +93,9 @@ def answer(hosts, **more):
         if name == "medlar":
             r.update(disks=[system, data], lost=[{"what": "disk-mnt-photos", "why": "/mnt/photos: files no app keeps are in no backup"},
                                                  {"what": "immich", "why": "Its only backup is on quince"}])
+        if name == "lime":          # (silent: a data disk its record names, NAME.data)
+            r.update(why="lime does not answer", answers=False, disks=[{"what": "unknown", "dev": "LUKS UUID 4f3a9c2e-7b1d-4e6a-9c8b-2d5e0f1a3b7c",
+                                                                        "at": "", "size": "", "fate": "stays"}])
         if name == "sorbet":
             r.update(rented=True, server="v2202612", provider=[{"what": "disk", "id": "1", "name": "vda", "size": "256 GB", "at": ""}])
         rows.append(r)
@@ -235,7 +240,7 @@ def script(win):
     os.chmod(win.cli, 0o700)
     hosts = ["medlar", "quince", "sorbet", "damson"]
     with open(SAID, "w") as fh:
-        json.dump(answer(hosts), fh)
+        json.dump(answer(hosts[:-1] + ["lime"] + hosts[-1:]), fh)       # (lime is left: it does not answer)
     go(0)
     dlg = opened(win)
     yield 1200
@@ -275,6 +280,7 @@ def script(win):
     yield from shot("26-app-delete-again", win)
     go(1)
     os.environ["DELETE_ORDER"], os.environ["DELETE_STOPS"] = " ".join(hosts[2:]), ""
+    os.environ["DELETE_COPIES"] = "medlar=stays damson=unknown"        # (what their erase said of the network backup on /boot)
     fill(dlg, gui_name())
     yield 500
     buttons(dlg, "Delete network").emit("clicked")

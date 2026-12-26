@@ -650,6 +650,17 @@ class OnMachine(unittest.TestCase):
             self.assertEqual(self.erase()["copy"], "unsure")
         self.assertTrue(os.path.exists(copy))
 
+    def test_a_first_copy_being_written_is_waited_for_before_its_folder_is_looked_at(self):
+        """Review of #1275: no folder yet was "copy none" before the lock: a writer that held it could put the first copy there after."""
+        if not shutil.which("flock"):
+            self.skipTest("no flock here")
+        m = self.machine()
+        m.lock_wait = 1
+        import fcntl
+        with open(os.path.join(self.tmp, "bootcopy.lock"), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.erase()["copy"], "unsure")
+
     def test_what_stays_of_it_on_record_is_said(self):
         """copy_left: a word of the erase against the network's record of one there."""
         self.assertEqual([wipe.copy_left(w, "20261226T030000Z.age") for w in ("gone", "none", "stays", "unsure", "unseen", "")],
@@ -689,6 +700,20 @@ class OnMachine(unittest.TestCase):
         self.assertNotIn("is a copy", said)
         self.assertNotIn("both stay", said)
         self.assertIn("Not erased: the data disk at /mnt/data. Two devices have its LUKS id: a copy of it, or one disk on two paths.", said)
+
+    def test_a_machine_that_answers_but_whose_disks_were_not_listed_is_not_called_silent(self):
+        """Review of #1275: its look failed (an error of lsblk, a machine not marked as this network's) and the row said it does not answer."""
+        disks = wipe.fates(None, had=["4f3a9c2e-1111-2222-3333-444455556666"])
+        said = {a: dict(ui.disk_rows({"disks": disks, "rented": False, "host": "fig", "answers": x}))["LUKS UUID 4f3a9c2e-1111-2222-3333-444455556666"]
+                for a, x in (("silent", False), ("answers", True))}
+        self.assertEqual(said, {"silent": "Not known: fig does not answer", "answers": "Not known: fig's disks could not be listed"})
+
+    def test_a_disk_by_its_whole_luks_uuid_is_shortened_also_after_the_erase(self):
+        """Review of #1275: the rows of what an erase left (kept_rows) had the whole UUID in the title, past its length; upper case hex too."""
+        for uuid in ("4f3a9c2e-1111-2222-3333-444455556666", "4F3A9C2E-1111-2222-3333-444455556666"):
+            r = ui.kept_rows([{"disk": "LUKS UUID " + uuid, "why": wipe.UNKNOWN}], "quince")[0]
+            self.assertEqual((r["title"], r.get("info")), ("quince: LUKS UUID " + uuid[:8], "quince: LUKS UUID " + uuid), uuid)
+            self.assertLessEqual(len(r["title"]), ui.TEXT_LIMITS["title"])
 
     def test_a_data_disk_known_only_from_its_luks_password_is_shown_before(self):
         """Backlog 516: one that only the record of its LUKS password names (NAME.data) was named after the erase, never before it."""
@@ -804,6 +829,36 @@ class TestRemoveAndErase(Base):
             self.assertIn(words, said)
         self.assertTrue(self.there(f))
         self.assertEqual(self.rec(f), {})
+
+    def test_a_data_disk_known_only_from_its_record_is_shown_while_the_machine_does_not_answer(self):
+        """Backlog 516: one that NAME.data names had no row before the erase when the machine did not answer (fates(None) was [])."""
+        f, self.up = self.net(), False
+        wipe.luks.note_data(f.hosts["quince"], [DATA])
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "--dry-run", "--porcelain")
+        self.assertEqual(rc, 0, said)
+        q = json.loads(said)
+        self.assertEqual(ui.disk_rows(q), [("LUKS UUID " + DATA, "Not known: quince does not answer")])
+        disks_ = next(p for p in ui.remove_place(q)["parts"] if p.get("title") == "Disks")
+        self.assertEqual([(r["title"], r["sub"]) for r in disks_["rows"]], [("LUKS UUID " + DATA, "Not known: quince does not answer")])
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 1, said)
+        self.assertIn("LUKS UUID %s: Not known: quince does not answer" % DATA, said)
+        self.assertTrue(self.there(f))
+        self.assertEqual(self.m.slots()[DATA], 1)              # (it changes nothing about what is erased)
+        # erased already: its record says what its erase left, no row of its own beside it
+        wipe.note(f, f.hosts["quince"], wipe.ERASED, kept=[{"disk": "LUKS UUID " + DATA, "why": wipe.AWAY}])
+        q = json.loads(self.cli("remove", f.path, "quince", "--erase", "--dry-run", "--porcelain")[1])
+        self.assertEqual((q["disks"], [d["disk"] for d in q["kept"]]), ([], ["LUKS UUID " + DATA]))
+
+    def test_a_disk_named_by_its_whole_luks_uuid_fits_its_row(self):
+        got = ui.disk_row("LUKS UUID 9b2c4e1a-5d3f-4a8e-b6c7-0e1f2a3b4c5d", "Not known: quince does not answer")
+        self.assertEqual((got["title"], got["info"]), ("LUKS UUID 9b2c4e1a", "LUKS UUID 9b2c4e1a-5d3f-4a8e-b6c7-0e1f2a3b4c5d"))
+        self.assertEqual(ui.disk_row("/dev/sdb1", "x"), ui.row("/dev/sdb1", "x"))
+
+    def test_a_silent_rented_server_s_disk_from_its_record_is_not_called_formatted(self):
+        got = wipe.fates(None, provider=True, had=[DATA])
+        self.assertEqual([(d["dev"], d["fate"], d["what"]) for d in got], [("LUKS UUID " + DATA, wipe.STAYS, "unknown")])
+        self.assertEqual(ui.disk_rows({"host": "quince", "disks": got, "rented": True}), [("LUKS UUID " + DATA, "Not known: quince does not answer")])
 
     def test_cut_off_before_its_answer_it_is_shown_and_the_same_command_ends_it(self):
         f = self.net()

@@ -1423,7 +1423,9 @@ class PlacesTest(unittest.TestCase):
         by = {p.get("title"): p for p in place["parts"] if p.get("title")}
         self.assertEqual(list(by)[:6], ["Waiting for you", "Accounts", "Invite codes", "XMPP invite codes", "Public accounts", "Public invite codes"])
         waits = {r["title"]: r for r in by["Waiting for you"]["rows"]}
-        self.assertEqual([b["do"] for b in waits["hanna"]["buttons"]], ["signup-accept:public:5e6f", "signup-deny:public:5e6f"])
+        # (521 D: ONE button, Review, opens the request; Deny and Accept are only inside it)
+        self.assertEqual((waits["hanna"].get("buttons", []), waits["hanna"]["opens"]), ([], "Review"))
+        self.assertEqual([b["do"] for b in waits["hanna"]["expand"][-1]["buttons"]], ["signup-deny:public:5e6f", "signup-accept:public:5e6f"])
         self.assertEqual((waits["hanna"]["pills"], waits["emil"]["pills"]), ([("public", "dim")], []))
         ida = by["Public accounts"]["rows"][0]
         self.assertEqual((ida["title"], [b["do"] for b in ida["buttons"]], [e["do"] for e in ida["menu"]], ida.get("expand")),

@@ -662,24 +662,25 @@ def longest(keep):
 
 def backups(hosts, found_on):
     """How long the backups keep what the parts held: the longest keep_* of the backup servers, when a machine with the
-    person's data is backed up. {days, text}; `days` None where nothing prunes one of them: there is no end then."""
+    person's data is backed up. {days, text, at}; `days` None where nothing prunes one of them: there is no end then.
+    `at`: the backup server whose retention that is, where it is set (514: the sentence leads there)."""
     if not any("backup" in (h.modules or []) for h in hosts if h.name in found_on):
-        return {"days": 0, "text": ""}
-    best, offsite, endless = (0, ""), False, []
+        return {"days": 0, "text": "", "at": ""}
+    best, offsite, endless = (0, "", ""), False, []
     for h in hosts:
         if "backup-server" not in (h.modules or []):
             continue
         cfg = h.module_settings.get("backup-server") or {}
         days, n, unit = longest({k: cfg.get("keep_" + k, KEEP[k]) for k in KEEP})
-        best = max(best, (days, _plural(n, unit)), key=lambda x: x[0])
+        best = max(best, (days, _plural(n, unit), h.name), key=lambda x: x[0])
         offsite = offsite or bool(cfg.get("offsite_url"))
         if cfg.get("prune_every") == "off":
             endless.append(h.name)
     if endless:
-        return {"days": None, "text": "without an end, pruning is off on %s" % ", ".join(sorted(endless))}
+        return {"days": None, "text": "without an end, pruning is off on %s" % ", ".join(sorted(endless)), "at": sorted(endless)[0]}
     if not best[0]:
-        return {"days": 0, "text": ""}
-    return {"days": best[0], "text": "up to %s%s" % (best[1], ", the offsite copy 30 days longer" if offsite else "")}
+        return {"days": 0, "text": "", "at": ""}
+    return {"days": best[0], "text": "up to %s%s" % (best[1], ", the offsite copy 30 days longer" if offsite else ""), "at": best[2]}
 
 
 def where(machines, accounts, name, run=None, reach=None, ssh=None):

@@ -28747,7 +28747,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Rebuild…", found)
         self.assertIn('name="action" value="build"', found)
         self.assertIn('name="host" value="%s"' % node, found)
-        self.assertIn("No backups: it starts empty", found)
+        self.assertIn('<a class="said" href="/hosts/%s?tab=settings&amp;section=parts">No backups</a>: it starts empty' % node, found)
         self.assertNotIn("First: back up its data", found)                         # nothing of it is saved anywhere
         self.assertNotIn(" open>", found[:80])
         write(os.path.join(self.c.media_dir(), node, node + ".iso"), "an image")  # its media are made: the next steps

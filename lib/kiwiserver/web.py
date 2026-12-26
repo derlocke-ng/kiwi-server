@@ -506,7 +506,7 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 <button class="primary">Try again</button></form>{% endif %}
 {% elif m.phase == "invalid" %}<p class="bad">Its settings are not complete: {{ m.next }}</p>
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open settings</a></div>
-{% elif m.phase == "bare" %}<p>No role yet. <span class="muted">Set it in its settings, under Role.</span></p>
+{% elif m.phase == "bare" %}<p>No role yet. <span class="muted">{{ sentence(uimod.no_role_words(m.name)) }}</span></p>
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open settings</a></div>
 {% elif m.again %}<p><strong>{{ not_taken_in }}</strong></p><p>{{ again_words }}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="adopt"><input type="hidden" name="host" value="{{ m.name }}">
@@ -547,8 +547,7 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 from your computer afterwards.</span></p>
 <div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch install media</a>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove install media</button></form></div>
-<p><strong>2.</strong> Start the machine from {{ "them" if m.role == "master" else "the USB stick" }}. It erases its disk, installs itself and
-{{ ("powers itself off: take the " ~ ("ISO or USB stick" if m.role == "master" else "USB stick") ~ " out and power it on again") if m.on_done != "reboot" else "reboots" }}.</p>
+<p><strong>2.</strong> {{ sentence(uimod.install_done_words(m.name, m.on_done, "them" if m.role == "master" else "the USB stick")) }}</p>
 <p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>{% if m.media_old %}{{ media_old_words }}{% else %}Its install media are not here any more (they are kept in memory
 only).{% endif %} When the machine is installed and on:</p>{% endif %}
 <div class="actions">{% if m.media and m.over_vpn and m.luks_kept %}<a class="btn" href="/hosts/{{ m.name }}">Show LUKS password</a> {% endif %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
@@ -2105,7 +2104,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 {% elif r.why == "shared" %} <span class="badge plain">kept: name used before</span>{{ info("A request says only a name, and several accounts had this one. Tick it if it is theirs.") }}
 {% elif r.why == "orgs" %} <span class="badge warn">kept: owns organisations</span>{{ info("Erasing them in Forgejo deletes the organisations they own alone, with all their repositories. Hand them over to someone else in Forgejo first, or tick it to delete them too.") }}{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 <div class="card"><p>It deletes what the ticked apps keep of {{ name }}, and the account. This cannot be undone.</p>
-<p>{% if backups.text %}The backups keep it until they are pruned: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
+<p>{{ sentence(uimod.kept_words(backups)) }}
 The audit log keeps the account's name and what was done.</p>
 {% if failing %}<p class="bad">{{ failing|join(", ") }}: unreachable. The account stays until they answer: erase again then.</p>{% endif %}
 {% if anything %}<button class="primary">Erase {{ name }}</button>{% endif %}</div></form>{% endif %}
@@ -2346,7 +2345,7 @@ TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" 
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
 <p>{{ m.name }} installed anew, same name.{% if m.provider %} Not answering: erased and installed at {{ m.provider }}.{% else %} Its install media erase the disk.{% endif %}</p>
-<p class="muted">{% if "backup" in m.modules %}Then it restores its data automatically, unless its Restore after rebuild is hold.{% elif m.role == "master" %}Its VPN state comes back from the network's copy (<a href="/recovery">Recovery plan</a>).{% else %}No backups: it starts empty.{% endif %}</p>
+<p class="muted">{{ sentence(uimod.rebuild_data_words(m.name, m.modules, m.role)) }}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
 It gets back its last backup{% if m.facts.backup and m.facts.backup.age is not none %} ({{ age(m.facts.backup.age) }} old){% endif %}; newer changes are lost.</p>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">
@@ -2837,6 +2836,7 @@ def make_app(control: Control):
     env.globals.update(clock_words=clientagentmod.clock_words, enrol_words=clientagentmod.enrol_words, killswitch_words=clientagentmod.killswitch_words, desk_enforce=uimod.desk_enforce)
 
     env.globals.update(engine_words=uimod.engine_words, uimod=uimod)
+    env.globals.update(sentence=lambda pieces: markupsafe.Markup(uihtml.said(pieces)))     # (a sentence of ui.py with its links)
 
     def power_ask(m, action, self_unlock=False):
         """The page's question before Reboot or Power off, in power.words' sentences: the same on every surface, true
@@ -7402,7 +7402,8 @@ def make_app(control: Control):
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
-        has them: its sentences as plain text (one line per paragraph), each button as the job POST /api/jobs
+        has them: its sentences as plain text (one line per paragraph), `links` the words in them that lead to where a
+        setting is set ([{words, go}], 514 step 3), each button as the job POST /api/jobs
         takes for what the card's form posts to /run, or as a page to open. None: a machine with no card.
         `media`: its install media as GET /api/machines/{name}/media?info=1 gives them (the SHA-256 once it was
         taken: a build takes it); `busy`: control.building(), when asked for many cards."""
@@ -7423,7 +7424,9 @@ def make_app(control: Control):
         elif ph == "invalid":
             title, text, acts = "Its settings are not complete", m["next"], [settings]
         elif ph == "bare":
-            title, text, acts = "No role yet.", "Set it in its settings, under Role.", [settings]
+            words = uimod.no_role_words(name)
+            title, text, acts = "No role yet.", uimod.said_plain(words), [settings]
+            more["links"] = uimod.said_links(words)
         elif m.get("again"):
             title, text = NOT_TAKEN_IN, AGAIN_WORDS
             acts = [{"label": "Adopt again", "job": job("adopt", at=str(m["address"]).split("/")[0])}]
@@ -7468,16 +7471,15 @@ def make_app(control: Control):
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"
+            done = uimod.install_done_words(name, m["on_done"], "them" if master else "the USB stick")
+            more["links"] = uimod.said_links(done)
             title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master on "
                                                               "site: write them to a USB stick)." if master
                                                               else "and write them to a USB stick.")
             text = "\n".join([
                 "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from your "
                 "computer afterwards.",
-                "2. Start the machine from %s. It erases its disk, installs itself and %s." % (
-                    "them" if master else "the USB stick",
-                    "powers itself off: take the %s out and power it on again" % ("ISO or USB stick" if master else "USB stick")
-                    if m["on_done"] != "reboot" else "reboots"),
+                "2. " + uimod.said_plain(done),
                 (OVER_VPN_KEY if m.get("luks_kept") else OVER_VPN) if m.get("over_vpn") else "3. When it is on again:"])
             # Remove install media: no route of the API drops them, so the machine's page, where the card has the button
             acts = [{"label": "Fetch install media", "href": "/hosts/%s/media" % name},
@@ -7509,7 +7511,10 @@ def make_app(control: Control):
             return JSONResponse({"error": "there is no machine called %s" % name}, status_code=404)
         if m["phase"] == "applied":
             again = dict(m, phase="build" if m["provider"] or not m["media"] else "install")
-            return {"steps": [dict(step_json(again, busy), rebuild=True)]}
+            card, data = step_json(again, busy), uimod.rebuild_data_words(name, m["modules"], m["role"])
+            # (what it gets back first, as the page's Rebuild… says it, its words that name a setting among the links)
+            return {"steps": [dict(card, rebuild=True, text="\n".join(x for x in (uimod.said_plain(data), card["text"]) if x),
+                                   links=uimod.said_links(data) + card.get("links", []))]}
         s = step_json(m, busy)
         return {"steps": [s] if s else []}
 

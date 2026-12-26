@@ -167,6 +167,12 @@ def menu(entries, ctx, title):
             '<div class="pop" role="menu">%s</div></details>' % (esc(title), esc(title), icon("view-more-symbolic"), "".join(items)))
 
 
+def said(pieces):
+    """A sentence of kiwiserver.ui (said_link, 514 step 3) as HTML: the words that name a setting or a place are its link.
+    A link the reader's role may not open goes as plain words where the page is filtered (only())."""
+    return "".join(esc(p) if isinstance(p, str) else '<a class="said" href="%s">%s</a>' % (esc(p["go"]), esc(p["words"])) for p in pieces or [])
+
+
 def help_mark(text, link=""):
     """Kiwi Server's ⓘ beside a group's title (info_button): a flat round button, its popover the text, and the docs
     one click away where there is a link."""
@@ -214,6 +220,8 @@ def row(r, ctx):
     if r.get("choice"):
         tail += choice(r["choice"], ctx, r["title"])
     tail += "".join(buttons)
+    if r.get("opens") and r.get("arrow"):   # (the head of an expander: a click on it opens the row, as the arrow does)
+        tail += '<span class="adw-btn adw-opens">%s</span>' % esc(r["opens"])
     if r.get("switch"):
         tail += switch(r["switch"], ctx, r["title"])
     if r.get("info"):

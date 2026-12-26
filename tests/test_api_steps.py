@@ -71,9 +71,10 @@ def patched(patches):
 
 
 def page_actions(name, card):
-    """The card's buttons and links, as /api/steps should give them: {label: action}."""
+    """The card's buttons and links, as /api/steps should give them: {label: action}. A link in a sentence (`said`, to
+    where a setting is set) is none: /api/steps has those as `links`."""
     out = {}
-    for m in re.finditer(r'<form([^>]*)>(.*?)</form>|<a [^>]*href="([^"]+)"[^>]*>([^<]+)</a>', card, re.S):
+    for m in re.finditer(r'<form([^>]*)>(.*?)</form>|<a (?![^>]*class="said")[^>]*href="([^"]+)"[^>]*>([^<]+)</a>', card, re.S):
         if m.group(3):
             out[m.group(4)] = {"label": m.group(4), "href": html.unescape(m.group(3))}
             continue
@@ -145,6 +146,9 @@ class TestSteps(WebBase):
                     self.assertIn(plain(word), said, name)
             self.assertNotIn("<", s["title"] + s["text"])                    # plain text
             self.assertNotIn("kiwi-server ", s["title"] + s["text"])         # no command to paste
+            # the words of its sentences that lead to a setting: the same on the page and for Kiwi (514 step 3)
+            self.assertEqual([(html.unescape(go), words) for go, words in re.findall(r'<a class="said" href="([^"]+)">([^<]+)</a>', card)],
+                             [(x["go"], x["words"]) for x in s.get("links", [])], name)
             want = page_actions(name, card)
             got = {a["label"]: {k: v for k, v in a.items() if k != "ask"} for a in s["actions"]}
             self.assertEqual(got, want, name)
@@ -196,6 +200,8 @@ class TestSteps(WebBase):
                         {"label": "Remove install media", "href": "/hosts/sorbet"},
                         {"label": "Set up", "job": {"action": "setup", "hosts": ["sorbet"], "only": True}}],
             "media_mb": 812, "here": False,
+            # the words that name its setting After install, where it is set (514 step 3)
+            "links": [{"words": "powers itself off", "go": "/hosts/sorbet?tab=settings&section=base:Machine"}],
             # the same file for Kiwi, fetched with its token (GET /api/machines/sorbet/media; the SHA-256 once a build took it)
             "media": {"state": "ready", "size": 812 * MB, "kind": "iso", "file": "sorbet.iso", "sha256": None,
                       "outdated": False, "url": "/api/machines/sorbet/media"}})
@@ -305,6 +311,12 @@ class TestSteps(WebBase):
         self.assertEqual([(s["phase"], s["rebuild"], s["actions"][0]["label"]) for s in kumquat],
                          [("build", True, "Install at netcup")])
         self.assertIn(">Install at netcup</button>", page.split('<details id="rebuild"', 1)[1])
+        # what it gets back first, as Rebuild… says it, its words that name a setting among the links (514 step 3)
+        self.assertEqual([(x["words"], x["go"]) for x in sorbet[0]["links"]],
+                         [("Recovery plan", "/recovery"), ("powers itself off", "/hosts/sorbet?tab=settings&section=base:Machine")])
+        self.assertEqual(papaya[0]["text"].split("\n")[0], "No backups: it starts empty.")
+        self.assertEqual(papaya[0]["links"], [{"words": "No backups", "go": "/hosts/papaya?tab=settings&section=parts"}])
+        self.assertIn('<a class="said" href="/hosts/kumquat?tab=settings&amp;section=parts">No backups</a>: it starts empty.', page)
 
     def test_each_button_starts_what_the_cards_form_starts(self):
         """Every job of /api/steps posted to POST /api/jobs starts what the card's form on Home starts at /run."""

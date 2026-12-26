@@ -632,6 +632,19 @@ class TestNames(unittest.TestCase):
         self.assertEqual(self.raised(controlmod.Control.set_device_group, node, "annas-phone", "family"), "no-such-device")
         self.assertEqual(self.raised(controlmod.Control.remove_device, node, "annas-phone"), "no-such-device")
 
+    def test_boot_keys_not_started(self):
+        """A controller's key for the boot systems was saved, and the job that writes it did not start (backlog 547): said so,
+        never as done, and the same key again asks for the job."""
+        def refused(*_a, **_k):
+            raise KiwiError("another master holds the network")
+        node = types.SimpleNamespace(locked=lambda: False, controllers=lambda: [("pixel", "k")], lock=contextlib.nullcontext(),
+                                     fleet_path=self.path, store=types.SimpleNamespace(sync=lambda: None), _boot_keys_due=False,
+                                     audit=lambda *a, **k: None, _allow_soon=lambda: None, start=refused)
+        with mock.patch("kiwiserver.unlock.set_controller_key", lambda fleet, name, public: True), \
+                mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): [1]):
+            self.assertEqual(self.raised(controlmod.Control.set_unlock_key, node, "pixel", "ssh-ed25519 AAAA"), "boot-keys-not-started")
+        self.assertTrue(node._boot_keys_due)
+
     def test_cannot_netboot(self):
         """A reinstall over the network asked for while it cannot be (GET's cant_why), or while one is being made."""
         node = types.SimpleNamespace(netboot_state=lambda name: {"can": False, "cant_why": "no netboot node"}, jobs=lambda n: [])

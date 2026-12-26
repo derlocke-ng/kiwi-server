@@ -318,7 +318,10 @@ class TestAnswersWhileAJobRuns(QueueBase):
         name, public, code = self.joined()
         self.assertEqual(self.c.join(code, name, public, address="10.0.0.9"), name)             # the same key: its name
         _s, other = store.keygen(pq=self.c.store.pq())
-        self.assertIsNone(self.c.join(code, name, other, address="10.0.0.9"))                 # another: a wrong code
+        self.assertIsNone(self.c.join(code, name, other, address="10.0.9.9"))                 # another: nothing, as before
+        self.assertEqual(self.c._join_tries, {})                    # (no invite out: no wait, as before)
+        self.c.new_invite("http://x", user="admin")                 # one out: then it is a wrong code
+        self.assertIsNone(self.c.join(code, name, other, address="10.0.0.9"))
         self.assertIn("10.0.0.9", self.c._join_tries)
         self.assertIsNone(self.c.join(code, name, public, address="10.0.0.9"))                # (checked after the wait)
         self.c._join_tries.clear()

@@ -4261,6 +4261,8 @@ class Control:
             self._join_tries.pop(address, None)
             self.audit(again, "asked again with its used controller invite", address=address)
             return again
+        if not (self._joins or (self.join_approval and self._waiting)):
+            return None                             # (a used code with another key, and no invite out: as before)
         if hit is None and self.join_approval:
             # the same code a second time while its first join waits: a second request beside it, both marked (the
             # one clear sign of a code somebody else has)

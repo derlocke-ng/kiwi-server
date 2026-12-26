@@ -4158,7 +4158,7 @@ def review_rows(r, kind, now):
             row("They wrote", " ".join(str(r.get("why") or "").split()) or "–", property=True, lines=0),
             row("Asked", "%s · %s ago" % (util.at(at, "%d %b %H:%M"), short(now - at)), property=True, lines=0),
             row("Request code", "…%s" % r["hint"], property=True, lines=0),       # (the group's ⓘ says what it is for)
-            row("Invite code", "None: a request waits for you", property=True, lines=0),
+            row("Invite code", "Signed up without one", property=True, lines=0),
             row("Gets", gets, property=True, lines=0, info=how),
             row("", buttons=[button("Deny", "signup-deny:%s%s" % (tag, r["hint"]),
                                     ask=["Deny %s?" % r["name"], "They are told no when they come back with their request code.", "Deny"]),

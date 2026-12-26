@@ -5337,9 +5337,13 @@ class Control:
     def _before(self, me):
         """How many jobs a waiting one waits for: the ones past the queue that work on its machines, and the ones before
         it in the queue that do (it passes jobs on other machines, never one it would hold up). Called with _turns held."""
-        ahead = self._queue[:self._queue.index(me)]
+        ahead = [q for q in self._queue[:self._queue.index(me)] if not q.get("rules_hold")]     # (_join_rules: it holds up nobody)
         return len([1 for m in self._going.values() if self._clash(m, me["machines"])]) \
             + len([1 for q in ahead if self._clash(q["machines"], me["machines"])])
+
+    def _held_ids(self):
+        """The jobs that wait for the masters to take a group's rules (_join_rules): they hold up no other job."""
+        return self.__dict__.setdefault("_held", set())
 
     @contextlib.contextmanager
     def _turn(self, meta):
@@ -5361,8 +5365,13 @@ class Control:
                 self._queue[:] = [q for q in self._queue if q is me or q["thread"] is None or q["thread"].ident is None or q["thread"].is_alive()]
                 n = self._before(me)
                 hold, refused = ("", "") if n else self._other_master(meta, me, masters)
+                me["rules_hold"] = False
                 if not n and not hold and not refused:
                     hold, refused = self._join_rules(meta)
+                    # waiting for the masters, it holds up no other job: not the apply it may need, nor the one that
+                    # brings this node's own machine its pieces (want), nor other media (an outside review, 26 Dec 2026)
+                    me["rules_hold"] = bool(hold)
+                (self._held_ids().add if me["rules_hold"] else self._held_ids().discard)(meta["id"])
                 if refused:                     # the hold ended without what it waited for: nothing is done (_run says why)
                     meta["refused"] = refused
                     break
@@ -5386,6 +5395,7 @@ class Control:
                     self._write(meta)
                 self._turns.wait(self.QUEUE_TICK)
             self._queue.remove(me)
+            self._held_ids().discard(meta["id"])
             self._turns.notify_all()
         for k in ("position", "waits"):
             meta.pop(k, None)
@@ -9052,7 +9062,7 @@ class Control:
                 if not block and time.monotonic() - self._pieces_failed < 60:
                     return      # the last run failed: once a minute, not with every machine's report
                 self._pieces_stamp = making = object()      # (asked for again while it runs, it is None at the end)
-                began = self.clock()
+                began = self._pieces_began = self.clock()
                 os.makedirs(self.pieces_dir, mode=0o700, exist_ok=True)
                 r = subprocess.run(list(self.kiwi) + ["pieces", self.fleet_path, "--out", self.pieces_dir,
                                                       "--record", os.path.join(self.fleet_dir, "control", "pieces")], capture_output=True,
@@ -9065,8 +9075,12 @@ class Control:
                 if self._pieces_stamp is making:
                     self._pieces_stamp = stamp
                     noted = self._rev() != stamp[1]
-                if r.returncode == 0:
-                    self._pieces_from = began       # (what changed before it is in every machine's pieces: _join_rules)
+                # each machine whose pieces this run made (`NAME PLAIN SECRET`), also when another one's failed: what changed before
+                # the run began is in them (_join_rules)
+                made = self.__dict__.setdefault("_made_at", {})
+                for line in r.stdout.splitlines():
+                    if len(line.split()) == 3 and HOST.match(line.split()[0]):
+                        made[line.split()[0]] = began
                 self._know_names()
             finally:
                 self._pieces_making.release()
@@ -9159,10 +9173,13 @@ class Control:
         (a bare machine, or none made yet). Asking also has them made anew when the network changed."""
         from . import pieces
         self.publish()
-        if name == os.environ.get("KIWI_CONTROL_HOST") and any(j.get("state") in ("waiting", "running") for j in self.jobs()):
+        held = self._held_ids()
+        if name == os.environ.get("KIWI_CONTROL_HOST") and any(j.get("state") in ("waiting", "running") and j.get("id") not in held
+                                                               for j in self.jobs()):
             # this node's own machine: what is new may restart this very container, and a job in it with it. It hears of
             # it when the job is done (the first-use walk, 15 Dec 2026: a setting saved, then a machine added at once:
-            # its adoption was cut off halfway, and the job list was empty)
+            # its adoption was cut off halfway, and the job list was empty). Not for media that wait for the masters to take a
+            # group's rules (_join_rules): they began nothing, and this machine may be one of the masters they wait for
             return None
         sums = pieces.read_sums(self.pieces_dir, name)
         key = self._agent_keys().get(name)
@@ -12276,6 +12293,8 @@ class Control:
         group = accessmod.JOIN_GROUP
         if group not in (info.get("groups") or {}) and media:        # the media wait for the rules (_join_rules): nothing to apply
             with self.lock:
+                if group in ((self.fleet_info(fresh=True) or {}).get("groups") or {}):
+                    return int(self.clock())    # (other media made it meanwhile)
                 r = subprocess.run(list(self.kiwi) + ["access", self.fleet_path, group, "--new", "control.%s" % me,
                                                       "--peers", "no", "--internet", "no", "--admin", "no"],
                                    capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
@@ -12358,16 +12377,21 @@ class Control:
                 continue            # (Set up makes its media only while it has none: `next`)
             if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
                 continue            # made already: its media carry that one
-            closed = info.get("closed_group") or ""
-            group = next((g for g, net in (info.get("groups") or {}).items() if closed and net == closed), "") or accessmod.JOIN_GROUP
-            since = self._rules_at(group)
+            group = self._join_group_of(info)
             if group == accessmod.JOIN_GROUP:
-                since = max(since, self.join_group(user, media=name))
-            # the masters alone: they keep the key to what its group reaches. Not this machine (a phone's key comes to its page,
-            # a machine's does not): it takes no pieces while a job waits, and the media waited for it until they gave up (lab)
-            return {"group": group, "since": since, "asked": int(self.clock()),
-                    "hosts": [x["name"] for x in info.get("hosts") or [] if x.get("role") == "master"]}
+                self.join_group(user, media=name)
+            # the masters in use alone (a standby takes the peers with its next update): they keep the key to what its group reaches. Not this machine (a phone's key comes to
+            # its page, a machine's does not). From now: whatever changed before is in pieces made after it (_join_rules)
+            return {"group": group, "since": self.clock(), "asked": int(self.clock()),
+                    "hosts": [x["name"] for x in info.get("hosts") or [] if x.get("role") == "master" and not x.get("standby_of")]}
         return None
+
+    @staticmethod
+    def _join_group_of(info):
+        """The group a machine's one-time VPN key goes into now (join.its_group): one that reaches nothing, else access.JOIN_GROUP."""
+        from . import access as accessmod
+        closed = info.get("closed_group") or ""
+        return next((g for g, net in (info.get("groups") or {}).items() if closed and net == closed), "") or accessmod.JOIN_GROUP
 
     def _rules_file(self):
         return os.path.join(self.dir, "access-changed.json")
@@ -12375,7 +12399,7 @@ class Control:
     def _rules_at(self, group):
         """When the rules of a VPN group were last changed here (save_access), or 0."""
         try:
-            return int((json.loads(util.read_text(self._rules_file())) or {}).get(group) or 0)
+            return float((json.loads(util.read_text(self._rules_file())) or {}).get(group) or 0)
         except (OSError, ValueError, TypeError, AttributeError):
             return 0
 
@@ -12384,27 +12408,36 @@ class Control:
             got = json.loads(util.read_text(self._rules_file()))
         except (OSError, ValueError):
             got = {}
-        got = dict(got if isinstance(got, dict) else {}, **{n: int(self.clock()) for n in names})
+        got = dict(got if isinstance(got, dict) else {}, **{n: self.clock() for n in names})
         os.makedirs(self.dir, exist_ok=True)
         util.write_text(self._rules_file(), json.dumps(got, sort_keys=True) + "\n", 0o600)
 
     def _join_rules(self, meta):
-        """The hold of install media whose one-time VPN key needs its group's rules on the masters (media_join_group): (words, "") until each runs what it was given since, ("", why) when one has not after JOIN_WAIT:
-        nothing is made then. ("", "") for any other job. Called with _turns held."""
-        from . import fleetstate
+        """The hold of install media whose one-time VPN key needs its group's rules on the masters (media_join_group): (words, "")
+        until each runs pieces made by a run that began after the job was asked for and after the group's last change, ("", why)
+        when one has not JOIN_WAIT after this hold began: nothing is made then. A run that made no master's pieces, a master's
+        apply time, or pieces that look the same do not count (an outside review, 26 Dec 2026: a run that read the network
+        before the change, a group made by a push). The group is looked at again each time: changed, or another one picked
+        meanwhile, it waits for that. ("", "") for any other job. Called with _turns held."""
         w = meta.get("join_wait")
         if not w:
             return "", ""
-        applied = fleetstate.read(self.fleet_dir).get("applied") or {}
-        # a machine that keeps itself current has them once it runs pieces made after the change; its pieces may be the same
-        # as before (the control node's own machine: the lab, 26 Dec 2026), and then its apply time stays as it was
-        made, eng = getattr(self, "_pieces_from", 0) >= int(w["since"]), self.engine() if w["since"] else {}
-        missing = [h for h in w["hosts"] if int(applied.get(h) or 0) < int(w["since"])
-                   and not (made and (eng.get(h) or {}).get("state") in ("current", "held"))]
+        now = self.clock()
+        w.setdefault("first", now)
+        group = self._join_group_of(self.fleet_info() or {})
+        if group != w["group"]:
+            w.update(group=group, since=now)
+        w["since"] = max(float(w["since"]), self._rules_at(w["group"]))
+        made = self.__dict__.get("_made_at") or {}
+        eng = self.engine()
+        missing = [h for h in w["hosts"] if not (made.get(h, 0) > w["since"] and (eng.get(h) or {}).get("state") in ("current", "held"))]
         if not missing:
             return "", ""
+        if self.__dict__.get("_pieces_began", 0) <= w["since"]:
+            self._pieces_stamp = None           # (none made since: a run now, also when nothing looks changed)
+            self.publish()
         who = " and ".join(", ".join(missing).rsplit(", ", 1))
-        if self.clock() - int(w["asked"]) > self.JOIN_WAIT:
+        if now - float(w["first"]) > self.JOIN_WAIT:
             return "", ("%s %s not taken the rules of the group %s in %d minutes, so no install media were made. Apply %s "
                         "(Machines), then make the install media again" % (who, "has" if len(missing) == 1 else "have", w["group"],
                                                                             self.JOIN_WAIT // 60, who))

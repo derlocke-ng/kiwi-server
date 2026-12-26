@@ -350,16 +350,18 @@ as for the first phone code. The install media wait until the masters have the r
 key's group, also of one changed a moment ago: they take them
 within minutes without an apply, and the job says what it waits for. A computer that joined the
 control node has the media made there, where the key gets an address that is free on the
-masters. From a computer the control node does not know, the media are made as before and it
-says so: its copy of the network may be older than the control node's, so an address in use
-there may be given again, and where the master has no group for it the key is in none and
-reaches everything on the VPN until the machine is set up; the control page's Install media
-makes it there. The
-installed machine comes onto the VPN with it at first boot; `kiwi-server next` (or the
-control node) finds it there and sets it up over the VPN. As soon as it answers at its
-own VPN address, the one-time tunnel is switched off on the machine and the one-time key is
-removed from the master. Until then the install media carry that WireGuard key: keep them
-safe. Nothing more is opened on the master than the VPN it has anyway.
+masters. Made on a computer instead (one the control node does not know, or with
+`--self-contained`), the media are made as before and it says so: its copy of the network may be
+older than the control node's, so an address in use there may be given again, and where the
+master has no group for it the key is in none and reaches everything on the VPN until the
+machine is set up; the control page's Install media makes it there. The installed machine comes
+onto the VPN with it at first boot; `kiwi-server next` (or the control node) finds it there and
+sets it up over the VPN, by SSH: on the machine the tunnel lets in SSH and nothing else. As soon
+as it answers at its own VPN address, the one-time tunnel is switched off on the machine, also
+for its next start, and the one-time key is removed from every master. A master that does not
+answer then keeps the key until its next apply or update, which takes it out; the setup says so.
+Until then the install media carry that WireGuard key: keep them safe. Nothing more is opened on
+the master than the VPN it has anyway.
 
 An encrypted machine there is unlocked at boot by network unlock (NBDE, Network-bound disk encryption):
 Clevis on the machine has bound its disk to Tang servers, and the disk opens when they

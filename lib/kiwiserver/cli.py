@@ -14203,7 +14203,8 @@ def join_on_node(args):
     fleet, roles, ms = load(args)
     if not controlsync.remote_of(fleet.dir) or agentmod.control_host(fleet) is None:
         return False
-    if not any(joinmod.wanted(h) and not os.path.isfile(joinmod.path(fleet, h)) for h in fleet.select(args.hosts)):
+    # (also where this copy has a key already: the control node's data says whether it is still the one on the masters)
+    if not any(joinmod.wanted(h) for h in fleet.select(args.hosts)):
         return False
     try:
         groupless = joinmod.groupless(fleet, _join_master(fleet, roles, ms)[0])
@@ -14237,6 +14238,9 @@ def build_on_node(args):
     folder = media_dir_for(args, fleet)
     if not asked:
         util.say("this computer has no programs for install media: the control node makes them")
+    if getattr(args, "no_backup", False):
+        util.warn("--no-backup is for media made on this computer: the control node makes its network backup after them, as "
+                  "after every change")
     for h in hosts:
         path, size = controlsync.media_api(fleet.dir, os.path.basename(fleet.path), h.name, folder)
         o = Outputs(folder, h, folder)

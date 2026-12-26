@@ -354,6 +354,19 @@ def places():
     yield ui.remove_place(dict(q, part=True, rented=True, server="v2202612", answers=False, disks=[], can="quince is erased, its server at the provider is not",
                                instead=["The provider does not answer. Try it again later."])), ("page",)
     yield ui.remove_place({"host": "quince", "asking": True}), ("page",)
+    # Write card… (backlog 542): the lab's card reader as lsblk listed it, refused and asked-for variants of it
+    from kiwiserver import card
+    with open(os.path.join(ROOT, "tests", "lsblk", "vm-automount.txt")) as fh:
+        sd = card.drives(*card.parse_probe(fh.read()))[0]
+    stick_ = dict(sd, name="sdb", kind="drive", model="QEMU HARDDISK", ask="Not an SD card: a USB drive")
+    refused = dict(sd, name="sdc", refused="Mounted at /srv/x")
+    image = {"file": "loquat.img.xz", "total": 3360 * 2 ** 20}
+    for sides, here in ((("app",), [sd, stick_]), (("app",), None), (("app",), []), (("page",), False)):
+        yield ui.card_place("loquat", image, here, {"lime": [sd, refused], "fig": []}), sides
+    yield ui.card_place("loquat", image, False, {}), ("page",)
+    for d in (sd, stick_, refused):
+        yield ui.card_drive_place("loquat", "lime", d, image), ("app", "page")
+        yield ui.card_drive_place("loquat", "", d, image), ("app",)
     # Delete network… (Kiwi Server's alone: a network is deleted from a controller), before, while and after
     net = {"name": "orchard", "outside": True, "desktops": ["office-pc"], "began": None, "shown": "fig=0123456789abcdef", "folder": "~/orchard", "rented": ["plum"],
            "rows": [dict(q, why="", lost=[{"what": "cloud", "why": "No backup outside the network"}, {"what": "chat", "why": "No backup outside the network"},

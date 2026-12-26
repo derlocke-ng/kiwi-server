@@ -173,7 +173,7 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(groups[0]["title"], addflow.IMAGE_READY)
         top = groups[0]["rows"][0]
         self.assertEqual((top["title"], top["sub"]), ("opi.img.xz", "312 MB · it holds its secrets"))
-        self.assertEqual([b["do"] for b in top["buttons"]], ["media-file:opi", "media-drop:opi"])
+        self.assertEqual([b["do"] for b in top["buttons"]], ["media-file:opi", "/hosts/opi/card", "media-drop:opi"])     # (Write card…, backlog 542)
         self.assertEqual(top["buttons"][0]["label"], "Download")
         self.assertEqual((groups[0]["rows"][1]["title"], groups[0]["rows"][1]["sub"]), ("SHA-256", sha))
         lines = [r["title"] for r in groups[1]["rows"]]

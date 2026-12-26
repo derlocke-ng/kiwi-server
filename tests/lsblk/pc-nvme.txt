@@ -1,0 +1,142 @@
+{
+ "blockdevices": [
+  {
+   "name": "zram0",
+   "path": "/dev/zram0",
+   "type": "disk",
+   "tran": null,
+   "rm": false,
+   "hotplug": false,
+   "ro": false,
+   "size": 13554941952,
+   "vendor": null,
+   "model": null,
+   "serial": null,
+   "fstype": "swap",
+   "label": "zram0",
+   "partlabel": null,
+   "uuid": "0000-9421",
+   "mountpoints": [
+    "[SWAP]"
+   ],
+   "id-link": null,
+   "pkname": null
+  },
+  {
+   "name": "nvme0n1",
+   "path": "/dev/nvme0n1",
+   "type": "disk",
+   "tran": "nvme",
+   "rm": false,
+   "hotplug": false,
+   "ro": false,
+   "size": 1000204886016,
+   "vendor": null,
+   "model": "CT1000P3PSSD8",
+   "serial": "EXAMPLE0001",
+   "fstype": null,
+   "label": null,
+   "partlabel": null,
+   "uuid": null,
+   "mountpoints": [],
+   "id-link": "nvme-CT1000P3PSSD8_EXAMPLE0001",
+   "pkname": null,
+   "children": [
+    {
+     "name": "nvme0n1p1",
+     "path": "/dev/nvme0n1p1",
+     "type": "part",
+     "tran": "nvme",
+     "rm": false,
+     "hotplug": false,
+     "ro": false,
+     "size": 629145600,
+     "vendor": null,
+     "model": null,
+     "serial": null,
+     "fstype": "vfat",
+     "label": null,
+     "partlabel": "EFI System Partition",
+     "uuid": "0000-3986",
+     "mountpoints": [
+      "/boot/efi"
+     ],
+     "id-link": "nvme-CT1000P3PSSD8_EXAMPLE0001-part1",
+     "pkname": "nvme0n1"
+    },
+    {
+     "name": "nvme0n1p2",
+     "path": "/dev/nvme0n1p2",
+     "type": "part",
+     "tran": "nvme",
+     "rm": false,
+     "hotplug": false,
+     "ro": false,
+     "size": 1073741824,
+     "vendor": null,
+     "model": null,
+     "serial": null,
+     "fstype": "ext4",
+     "label": null,
+     "partlabel": null,
+     "uuid": "0000-6539",
+     "mountpoints": [
+      "/boot"
+     ],
+     "id-link": "nvme-CT1000P3PSSD8_EXAMPLE0001-part2",
+     "pkname": "nvme0n1"
+    },
+    {
+     "name": "nvme0n1p3",
+     "path": "/dev/nvme0n1p3",
+     "type": "part",
+     "tran": "nvme",
+     "rm": false,
+     "hotplug": false,
+     "ro": false,
+     "size": 998500204544,
+     "vendor": null,
+     "model": null,
+     "serial": null,
+     "fstype": "crypto_LUKS",
+     "label": null,
+     "partlabel": null,
+     "uuid": "0000-2803",
+     "mountpoints": [],
+     "id-link": "nvme-CT1000P3PSSD8_EXAMPLE0001-part3",
+     "pkname": "nvme0n1",
+     "children": [
+      {
+       "name": "luks-0000-2803",
+       "path": "/dev/mapper/luks-0000-2803",
+       "type": "crypt",
+       "tran": null,
+       "rm": false,
+       "hotplug": false,
+       "ro": false,
+       "size": 998483427328,
+       "vendor": null,
+       "model": null,
+       "serial": null,
+       "fstype": "btrfs",
+       "label": "bluefin-dx_fedora",
+       "partlabel": null,
+       "uuid": "0000-2139",
+       "mountpoints": [
+        "/var/home",
+        "/var",
+        "/sysroot/ostree/deploy/default/var",
+        "/sysroot",
+        "/etc"
+       ],
+       "id-link": "dm-name-luks-0000-2803",
+       "pkname": "nvme0n1p3"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
+--- by-id
+/dev/nvme0n1 nvme-CT1000P3PSSD8_EXAMPLE0001

@@ -9489,6 +9489,9 @@ class Window(Adw.ApplicationWindow):
         save = Gtk.Button(label="Save…", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
         save.connect("clicked", lambda *_: self.save_board_image(h))
         top.add_suffix(save)
+        card = Gtk.Button(label=uimod.WRITE_CARD, valign=Gtk.Align.CENTER)       # (backlog 542: beside Save…, which stays)
+        card.connect("clicked", lambda *_: self.write_card(h))
+        top.add_suffix(card)
         g.add(top)
         sums = self.__dict__.setdefault("_image_sums", {})
         st = os.stat(im["path"])
@@ -9519,6 +9522,83 @@ class Window(Adw.ApplicationWindow):
         row.add_suffix(b)
         go.add(row)
         return [g, then, go]
+
+    def write_card(self, h):
+        """Write card… of Image ready (backlog 542): the board's SD card in this computer (through UDisks2, the computer's
+        password dialog asks, as Write stick…) or in a card reader of a machine of the network (over its SSH): the control
+        page's places (uimod.card_place, card_drive_place) with the same rules (card.py). `kiwi-server card` writes it and
+        looks at the drive again first."""
+        from kiwiserver import card as cardmod
+        im, path = self.board_image(h), self.doc.path
+        if not im or not self.ensure_saved():
+            return
+        try:
+            total = cardmod.unpacked_size(im["path"])
+        except (OSError, KiwiError) as e:
+            return self.toast("Not written: %s" % e, "warning")
+        image = {"file": im["file"], "total": total}
+        dlg = Adw.Dialog(title="Write SD card", content_width=600, content_height=720)
+        view, head = Adw.ToolbarView(), Adw.HeaderBar()
+        title = Adw.WindowTitle(title="Write SD card", subtitle=h)
+        head.set_title_widget(title)
+        back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Back", visible=False)
+        again = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Check now")
+        head.pack_start(back)
+        head.pack_end(again)
+        view.add_top_bar(head)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=12, margin_bottom=24, margin_start=18, margin_end=18)
+        view.set_content(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
+        dlg.set_child(view)
+        seen = {"here": None, "machines": {}}
+
+        def machines():
+            """The other machines' drives as they last reported them, the network's own disks refused (card.judged)."""
+            said = {n: (l or {}).get("facts") or {} for n, l in self.live.items()}
+            known = cardmod.known_names(self.doc.data, said)
+            return {n: [cardmod.judged(d, known, total) for d in f.get("cards") or []] for n, f in said.items()
+                    if n != h and n in self.status}
+
+        def write(rest, typed=None):            # (card:BOARD:MACHINE:SEEN:BY-ID; a by-id name may hold ':')
+            _b, on, mark, ident = (rest.split(":", 3) + ["", "", ""])[:4]
+            name = str((typed or {}).get("typed") or "").strip()
+            dlg.close()
+            where = on or "this computer"
+            self.spawn(["card", path, h, ident, "--seen", mark, "--erase"] + (["--on", on] if on else []) + (["--typed", name] if name else []),
+                       "Writing the SD card of %s in %s…" % (h, where))
+
+        def drive(rest):                        # (card-drive:BOARD:MACHINE:BY-ID)
+            _b, on, ident = (rest.split(":", 2) + ["", ""])[:3]
+            d = next((x for x in (seen["machines"].get(on) if on else seen["here"]) or [] if x["id"] == ident), None)
+            if d is not None:
+                draw(uimod.card_drive_place(h, on, d, image))
+
+        def draw(place):
+            while box.get_first_child() is not None:
+                box.remove(box.get_first_child())
+            title.set_title(place["title"])
+            title.set_subtitle(place.get("sub") or h)
+            back.set_visible(place["back"]["to"].endswith("/card"))
+            for w in self.ui_draw(place["parts"], local={"card": write, "card-drive": drive}):
+                box.append(w)
+            return False
+
+        def listed():
+            draw(uimod.card_place(h, image, seen["here"], seen["machines"]))
+
+        def look():
+            def work():
+                got = cardmod.here()            # (this computer's lsblk, the computer's own in the Flatpak)
+                said = {n: (l or {}).get("facts") or {} for n, l in self.live.items()}
+                found = cardmod.drives(*got, known=cardmod.known_names(self.doc.data, said), need=total) if got is not None else None
+                GLib.idle_add(lambda: (seen.update(here=found, machines=machines()), listed(), False)[-1])
+            threading.Thread(target=work, daemon=True).start()
+        back.connect("clicked", lambda *_: listed())
+        again.connect("clicked", lambda *_: look())
+        seen["machines"] = machines()
+        listed()
+        look()
+        dlg.present(self)
+        return dlg
 
     def save_board_image(self, h):
         """Save… of Image ready: a copy of the board's disk image where the person picks (a USB drive, a folder another

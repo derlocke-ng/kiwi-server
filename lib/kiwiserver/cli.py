@@ -22,7 +22,7 @@ import urllib.parse
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
-from . import machineagent as agentmod, stick as stickmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
+from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import careful as carefulmod, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from . import osimage as osimagemod, renew as renewmod, selfunlock
@@ -14388,6 +14388,84 @@ def cmd_stick(args):
         os.path.basename(args.file), shown, written // 10 ** 6))
 
 
+def card_lines(d):
+    """A drive as the card command says it: what it is, then what is on it."""
+    out = ["%s: %s %s (%s)%s" % (d["name"], d["size_said"], "SD card" if d["kind"] == "card" else "drive", d["model"],
+                                 ", serial %s" % d["serial"] if d["serial"] else "")]
+    out += ["    %s: %s" % (a, b) for a, b in cardmod.on_it(d)] or ["    no partitions"]
+    return out
+
+
+def cmd_card(args):
+    """A board's disk image onto its SD card (card.py, backlog 542): the card in this computer (through UDisks2, as Write
+    stick…), or with --on the card in a reader of a machine of the network (over its SSH, as root). Without a drive: the
+    drives there and what becomes of each."""
+    fleet, _roles, _ms = load(args, need_roles=False)
+    board = fleet.select([args.board])[0]
+    if board.target != "armbian":
+        raise util.Worded("%s is no board: its install media go onto a USB stick (kiwi-server stick)" % board.name,
+                          "%s is no board: its install media go onto a USB stick (Write stick…)" % board.name)
+    image = args.image_file or Outputs(out_dir_for(args, fleet), board, media_dir_for(args, fleet)).iso
+    if not os.path.isfile(image):
+        raise util.Worded("%s has no disk image here: kiwi-server build %s %s makes it" % (board.name, typed_path(args.fleet), board.name),
+                          "%s has no disk image here: Build image on its page makes it" % board.name)
+    on = fleet.select([args.on])[0] if args.on else None
+    if on is not None and on.name == board.name:
+        raise KiwiError("%s cannot write its own SD card" % board.name)
+    tgt, where = (remote.reach(on), on.name) if on is not None else ("", "this computer")
+    known = cardmod.known_names(fleet.data)
+    if not args.drive:
+        total = cardmod.unpacked_size(image)
+        got = cardmod.probe_on(tgt) if tgt else cardmod.here()
+        found = cardmod.drives(*got, known=known, need=total) if got is not None else None
+        if args.porcelain:
+            print(json.dumps({"board": board.name, "image": os.path.basename(image), "total": total, "on": on.name if on else "",
+                              "drives": found}, indent=2))
+            return
+        if found is None:
+            util.say("the drives of %s could not be listed (lsblk)" % where)
+            return
+        if not found:
+            util.say("no SD card or USB drive in %s right now" % where)
+        for d in found:
+            for line in card_lines(d):
+                util.say(line)
+            util.say("    " + ("NOT WRITTEN: %s" % d["refused"] if d["refused"] else "written with its name typed: %s" % d["ask"]
+                                if d["ask"] else "an SD card: kiwi-server card %s %s %s%s" % (
+                                    typed_path(args.fleet), board.name, d["id"], " --on " + on.name if on else "")))
+        return
+    if not cardmod.BY_ID.fullmatch(args.drive) and not args.drive.startswith("/dev/"):
+        raise KiwiError("which drive? Its name as /dev/disk/by-id/… (or /dev/sdX in a terminal)")
+    total, _sum = cardmod.check_image(image, args.sha256 or "")
+    ident, typed = args.drive, args.typed or ""
+    if not args.erase:
+        if not sys.stdin.isatty():          # erasing a card is never taken for granted
+            raise KiwiError("writing erases everything on %s: run this in a terminal, or with --erase" % args.drive)
+        got = cardmod.probe_on(tgt) if tgt else cardmod.here()
+        found = cardmod.drives(*(got or ("", {})), known=known, need=total)
+        real = os.path.realpath(args.drive) if not tgt else args.drive
+        d = next((x for x in found if args.drive in (x["id"], x["dev"]) or real == x["dev"]), None)
+        if d is None:
+            raise KiwiError("%s: no SD card or USB drive of that name in %s" % (args.drive, where))
+        for line in card_lines(d):
+            util.say(line)
+        cardmod.allowed(dict(d, ask=""))            # (refused: said now, before any question)
+        ident = d["id"]
+        if d["ask"]:
+            util.say("%s is not plainly an SD card: %s" % (d["name"], d["ask"].lower()))
+            typed = input("Type its name, %s, to write %s's image onto it. EVERYTHING ON IT IS ERASED: " % (d["name"], board.name)).strip()
+        elif input("Write %s's image onto it? EVERYTHING ON IT IS ERASED. [y/N]: " % board.name).strip().lower() not in ("y", "yes"):
+            util.say("nothing written")
+            return
+        args.seen = args.seen or d["seen"]
+    elif not args.seen:
+        raise KiwiError("--erase writes a drive only as it was shown: give the mark it was shown with (--seen)")
+    done = cardmod.write(image, ident, tgt=tgt, where=where, seen_as=args.seen or "", typed=typed, sha256=args.sha256 or "",
+                         known=known, progress=lambda n, t: util.say("%d %% written" % (n * 100 // t)))
+    d = done["drive"]
+    util.say("Written and read back: %s's image is on the %s %s in %s (%s); SHA-256 of the image %s" % (
+        board.name, d["size_said"], "SD card" if d["kind"] == "card" else "drive", where, d["model"], done["sum"]))
+
 def cmd_doctor(args):
     checks = []
 
@@ -14919,6 +14997,10 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server toolchain [status|build]          the build tools: butane / coreos-installer / xorriso, native or container
   kiwi-server stick <file> [device] [--erase]   install media onto a USB stick (everything on it is erased);
                                                 without a device: the USB sticks plugged in now
+  kiwi-server card <fleet> <board> [drive] [--on MACHINE] [--erase --seen MARK]
+                                                a board's disk image onto its SD card, here or in a machine's
+                                                reader (everything on it is erased, read back after);
+                                                without a drive: the drives there and what becomes of each
   kiwi-server doctor                            is everything here?
 
 The same commands by what they act on (the names above keep working; kiwi-server <noun> lists its own):
@@ -15704,6 +15786,14 @@ def build_parser():
     s.add_argument("file", nargs="?", metavar="fleet file", help="use: the network's fleet file, or its folder")
     sub("targets", cmd_targets)
     sub("toolchain", cmd_toolchain).add_argument("action", nargs="?", choices=("status", "build"))
+    s = sub("card", cmd_card); s.add_argument("fleet"); s.add_argument("board", help="the board whose disk image is written")
+    s.add_argument("drive", nargs="?", help="the SD card, as /dev/disk/by-id/… (without: the drives there and what becomes of each)")
+    s.add_argument("--on", help="the machine of the network whose card reader holds it (else: this computer)")
+    s.add_argument("--seen", help="the mark of the drive as it was shown (--porcelain's seen): another one is not written")
+    s.add_argument("--typed", help="its name as typed, for a drive that is not plainly an SD card")
+    s.add_argument("--erase", action="store_true", help="write without asking: everything on the card is erased")
+    s.add_argument("--file", dest="image_file", help="the disk image (default: the board's built one)")
+    s.add_argument("--sha256", help="the image's SHA-256 as its build named it: another file is not written")
     s = sub("stick", cmd_stick); s.add_argument("file", help="the install media: an .iso or .img file")
     s.add_argument("device", nargs="?", help="the USB stick, as /dev/sdX (without: the sticks plugged in now)")
     s.add_argument("--erase", action="store_true", help="write without asking first: everything on the stick is erased")

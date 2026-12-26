@@ -546,6 +546,7 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 {% elif m.phase == "install" %}{% if m.media and m.target == "armbian" %}{% set im = media_info(m.name) %}<p><strong>{{ board_words.ready }}</strong></p>
 <p>{{ im.file }} <span class="muted">{{ (m.media / 1048576) | round | int }} MB</span><br><span class="muted">SHA-256</span> <code style="word-break:break-all">{{ im.sha256 or "" }}</code></p>
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/media" download>Download</a>
+<a class="btn" href="/hosts/{{ m.name }}/card">Write card…</a>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove image</button></form></div>
 {% for line in board_steps(m.builder) %}<p>{{ line }}</p>{% endfor %}
 {% elif m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
@@ -6961,6 +6962,9 @@ def make_app(control: Control):
             made = control.media(j["hosts"][0]) if j["action"] == "build" and len(j["hosts"]) == 1 else None
             if made and thin.name_of(made[0]).endswith((".img", ".img.xz")):     # a board's disk image (backlog 539)
                 say["ok"] = "Done. Go back: its page has Image ready, with Download and what follows."
+        if j["action"] == "card" and len(j["hosts"]) == 2:
+            say["ok"] = "Done. Written and read back: take the SD card out of %s and put it into %s." % (j["hosts"][1], j["hosts"][0])
+            say["failed"] = "Not written: the lines below say why. Look at the card again, or write it here."
         if j["action"] == "setup":
             say["ok"] = "Done. Go back for the next step."
         if j["action"] == "remove-erase" and j.get("kept"):        # (wipe.not_erased: the machine is out, and not called erased)
@@ -7662,6 +7666,8 @@ def make_app(control: Control):
                               + addflow.board_steps(m.get("builder")))
             acts = [dict(file_act("/api/machines/%s/media" % name, im.get("file") or name, im.get("size"), im.get("sha256"),
                                   page="/hosts/%s/media" % name), label="Download", do="media-file:%s" % name),
+                    # (Write card…: the card in this computer or in a machine of the network, its own place; backlog 542)
+                    {"label": uimod.WRITE_CARD, "href": "/hosts/%s/card" % name},
                     # (removes it: the act media-drop:NAME of its Install media, POSTed with the token as /api/act gives it)
                     {"label": "Remove image", "do": "media-drop:%s" % name, "post": "/hosts/%s/media/drop" % name,
                      "fields": {"back": "media"}}, setup]
@@ -8755,6 +8761,45 @@ def make_app(control: Control):
                                                                     target=str(row.get("target") or ""), job=job,
                                                                     builder=str(row.get("builder") or "")))
 
+    @app.get("/hosts/{name}/card")
+    def card_page(request: Request, name: str, on: str = "", drive: str = ""):
+        """Write card… beside a board's Download (backlog 542; kiwiserver.ui.card_place): the SD cards and USB drives of the
+        network's machines, as they last reported them, and what becomes of each; with `on` and `drive`, one of them before
+        it is written (card_drive_place). Kiwi Server lists this computer's own as well."""
+        if not user(request):
+            return login_page()
+        row = next((h for h in (control.fleet_info() or {}).get("hosts") or [] if h.get("name") == name), None)
+        if not HOST.fullmatch(name) or row is None or row.get("target") != "armbian":
+            return RedirectResponse("/machines", status_code=303)
+        image, machines = control.card_drives(name)
+        if image is None:
+            return went(request, "/hosts/%s/install-media" % name, error="%s has no disk image ready: build it first." % name)
+        if on or drive:
+            d = next((x for x in machines.get(on) or [] if x["id"] == drive), None)
+            if d is None:
+                return went(request, "/hosts/%s/card" % name, error="%s is not in %s any more, as it last reported." % (drive or "That drive", on or "it"))
+            return shared_place(request, "/machines", uimod.card_drive_place(name, on, d, image))
+        return shared_place(request, "/machines", uimod.card_place(name, image, machines=machines))
+
+    @app.post("/hosts/{name}/card")
+    def card_write(request: Request, name: str, on: str = Form(""), drive: str = Form(""), seen: str = Form(""),
+                   typed: str = Form(""), csrf: str = Form("")):
+        """Write on card_drive_place: the job `card`, which looks at the drive in `on` again and writes it as it was shown."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        need_job(request, "card", drive)
+        typed = typed.strip()
+        try:
+            if not re.fullmatch(r"[a-z0-9]{0,32}", typed):
+                raise KiwiError("Type the drive's name as shown. Nothing was written")
+            jid = control.start("card", [name, on.strip()], user=u, at=drive.strip(),
+                                module="seen-%s" % seen.strip() + (",typed-%s" % typed if typed else ""))
+        except KiwiError as e:
+            back = "/hosts/%s/card?%s" % (name, urllib.parse.urlencode({"on": on, "drive": drive}))
+            return went(request, back, error=e)
+        return RedirectResponse("/jobs/" + jid, status_code=303)
+
     @app.get("/hosts/{name}/inspect")
     def inspect_page(request: Request, name: str, show: str = "status"):
         """What kiwi-server makes of a machine's settings (its ⋮, Inspect; kiwiserver.ui.inspect_place): Full status as
@@ -9788,6 +9833,12 @@ def make_app(control: Control):
             if verb == "remove-erase":
                 machine, _c, seen = rest.partition(":")
                 return {"post": "/hosts/%s/remove" % machine, "fields": {"seen": seen}}
+            if verb == "card-drive":        # card-drive:BOARD:MACHINE:BY-ID (a by-id name may hold ':'): the drive's own place
+                board, machine, ident = (rest.split(":", 2) + ["", ""])[:3]
+                return {"href": "/hosts/%s/card?%s" % (board, urllib.parse.urlencode({"on": machine, "drive": ident}))} if machine else None
+            if verb == "card":              # card:BOARD:MACHINE:SEEN:BY-ID, written as shown (POST /hosts/BOARD/card: the job card)
+                board, machine, seen, ident = (rest.split(":", 3) + ["", "", ""])[:4]
+                return {"post": "/hosts/%s/card" % board, "fields": {"on": machine, "drive": ident, "seen": seen}} if machine else None
             if verb == "luks-new-save":
                 return {"post": "/hosts/%s/luks-new" % host}
             if verb == "data-disk":         # data-disk:LINE:MACHINE, a filesystem not mounted: its line into Data disks (Disks)

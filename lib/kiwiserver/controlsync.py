@@ -1996,7 +1996,7 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
     write = write or say
     if api is None:
         api, _key = api_for(fleet_dir, key)
-    offset, state, away = 0, "waiting", None
+    offset, state, away, waits = 0, "waiting", None, None
     while True:
         try:
             status, out = api.call("GET", "/api/jobs/%s/log?offset=%d" % (jid, offset))
@@ -2025,6 +2025,9 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
         if status != 200:
             raise KiwiError("the control node lost job %s (%d)" % (jid, status))
         away = None
+        if out.get("waits") and out["waits"] != waits:     # why it waits, each time that changes (install media: for the masters)
+            util.say("job %s waits: %s" % (jid, out["waits"]))
+        waits = out.get("waits")
         if out.get("text"):
             write(out["text"])
         offset, state = out.get("offset", offset), out.get("state") or state

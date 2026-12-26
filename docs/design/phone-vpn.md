@@ -133,7 +133,9 @@ it to Kiwi and to no other app. `f` is the part after the `#`, encoded; Kiwi rea
   its rules: that apply ended well for each, or each was applied since the group was
   made. A machine's one-time VPN key (Install over VPN) goes into a group that reaches
   nothing and has no Internet through the VPN (`internet: false`), else into `kiwi-join`:
-  its install media make that group the same way where the network has neither. A group
+  its install media make that group where the network has neither, and wait without an apply
+  until every master runs its rules, which they take within minutes
+  without an apply (26 December 2026); the key is on every master in use, as a phone's is. A group
   that reaches nothing but the Internet does not count: the key could use the master as
   its exit. The group is never offered as a choice. Of the master itself it reaches only
   the names (DNS) and ping ([network.md](../network-reference.md#access-rules)).

@@ -14192,24 +14192,27 @@ def cmd_build(args):
 
 
 def join_on_node(args):
-    """A machine's one-time VPN key in a network whose control node makes its group (join.groupless): its install media made
-    there, where the group is made as for the first phone code (Control.media_join_group), from a computer that joined it.
-    False: made here, as ever."""
+    """A machine's one-time VPN key from a computer that joined the network's control node: its install media made there,
+    where the network's data is the truth. There the key gets an address no peer of a master has, and its group where the
+    master has none (join.groupless), made as for the first phone code (Control.media_join_group). Made from this copy, an
+    older one gave the key the address of a machine that was joining, and its peers pushed to a master replaced that
+    machine's (lab, 26 Dec 2026). False: made here, as ever."""
     from . import controlsync
     if getattr(args, "on_node", False) or os.environ.get("KIWI_CONTROL_HOST"):
         return False
     fleet, roles, ms = load(args)
-    if not controlsync.remote_of(fleet.dir):
+    if not controlsync.remote_of(fleet.dir) or agentmod.control_host(fleet) is None:
         return False
-    if not any(joinmod.wanted(h) and not os.path.isfile(joinmod.path(fleet, h)) for h in fleet.select(args.hosts)):
+    # (also where this copy has a key already: the control node's data says whether it is still the one on the masters)
+    if not any(joinmod.wanted(h) for h in fleet.select(args.hosts)):
         return False
     try:
-        if not joinmod.groupless(fleet, _join_master(fleet, roles, ms)[0]):
-            return False
+        groupless = joinmod.groupless(fleet, _join_master(fleet, roles, ms)[0])
     except KiwiError:
         return False            # (no master: the build here says so)
-    util.say("the control node makes the install media: their one-time VPN key needs the group %s, which it makes"
-             % accessmod.JOIN_GROUP)
+    util.say("the control node makes the install media: %s" % (
+        "their one-time VPN key needs the group %s, which it makes" % accessmod.JOIN_GROUP if groupless
+        else "it gives their one-time VPN key an address that is free on the masters"))
     args.on_node = True
     return build_on_node(args)
 
@@ -14235,6 +14238,9 @@ def build_on_node(args):
     folder = media_dir_for(args, fleet)
     if not asked:
         util.say("this computer has no programs for install media: the control node makes them")
+    if getattr(args, "no_backup", False):
+        util.warn("--no-backup is for media made on this computer: the control node makes its network backup after them, as "
+                  "after every change")
     for h in hosts:
         path, size = controlsync.media_api(fleet.dir, os.path.basename(fleet.path), h.name, folder)
         o = Outputs(folder, h, folder)

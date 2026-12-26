@@ -86,6 +86,13 @@ def its_group(groups):
     return closed_group(groups) or (str(join["subnet"]) if isinstance(join, dict) and join.get("subnet") else "")
 
 
+def groupless(fleet, master):
+    """A network with a control node whose master has no group for a machine's one-time VPN key (its_group): the control node
+    makes access.JOIN_GROUP for it when it makes the install media, as for the first phone code (Control.media_join_group).
+    Without a control node a controller applies the machine, whose answers a group drops: no group then, as ever."""
+    return machineagent.control_host(fleet) is not None and not its_group(_groups(master))
+
+
 def _within(address_, subnet):
     try:
         return ipaddress.ip_address(str(address_ or "").split("/")[0]) in ipaddress.ip_network(str(subnet), strict=False)
@@ -121,6 +128,12 @@ def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
     dest = path(fleet, host)
     if os.path.isfile(dest):
         return util.read_text(dest)
+    if groupless(fleet, master):        # (in no group it would reach everything)
+        from .access import JOIN_GROUP
+        raise util.Worded("%s: its one-time VPN key needs the group %s, which the control node makes: build its install media "
+                          "there (kiwi-server build --on-node)" % (host.name, JOIN_GROUP),
+                          "%s: its one-time VPN key needs the group %s, which the control node makes: make its install media "
+                          "on the control page" % (host.name, JOIN_GROUP), name="join-group-missing")
     # (without a control node a controller on the VPN applies it, whose answers a closed group drops)
     raw = _peer(fleet, master, wg_password, host, its_group(_groups(master)) if machineagent.control_host(fleet) is not None else "", ssh, api)
     text = tunnel_config(raw, mesh)

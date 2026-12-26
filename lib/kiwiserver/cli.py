@@ -2337,6 +2337,7 @@ def cmd_list(args):
         admin_groups = []                   # the groups that open the admin pages, the control page among them
         groups, default_group = {}, None     # the master's client groups: where a new device may go
         exits = {}                          # two masters: the one a group's Internet goes through, where it names one
+        closed = ""                         # a group that reaches nothing: a machine's one-time VPN key goes there (join.its_group)
         for h in fleet.masters() + list(fleet.hosts.values()):      # the network's first master's, with two
             if h.role in roles and roles[h.role].node_type == "master" and not groups:
                 full = ((h.module_settings or {}).get("vpn-server") or {}).get("groups") or {}
@@ -2345,6 +2346,7 @@ def cmd_list(args):
                 admin_groups = sorted(g for g, v in full.items() if g != accessmod.JOIN_GROUP
                                       and (v or {}).get("admin", accessmod.FLAG_DEFAULT["admin"]))
                 exits = {g: str(v["exit"]) for g, v in full.items() if isinstance(v, dict) and v.get("exit")}
+                closed = joinmod.closed_group(full)
         play = None             # the game page, where a control node has it: its name and who may use it
         for h in fleet.hosts.values():
             c = (h.module_settings or {}).get("control") or {}
@@ -2389,7 +2391,7 @@ def cmd_list(args):
                           # what the network has more of than a desktop's kill switch takes (Overview says it)
                           "limits": [{k: x[k] for k in ("title", "line", "info")} for x in clientagentmod.killswitch_over(fleet)],
                           # a part kept ready goes to its standby by itself after this many minutes (0: by hand)
-                          "master_ip": master_ip, "groups": groups, "exits": exits,
+                          "master_ip": master_ip, "groups": groups, "exits": exits, "closed_group": closed,
                           # the masters in use, each with its range and its own address (the page and the app
                           # show them with two)
                           "masters": masters, "vpn_dns": relaymod.names_address(fleet), "hosts": rows}, indent=2))
@@ -14120,9 +14122,32 @@ def cmd_build(args):
     if not args.fleet:
         raise KiwiError("build needs a fleet file: kiwi-server build <network> [machine...], or the starter stick: "
                         "kiwi-server build --starter")
-    if not getattr(args, "offline", False) and build_on_node(args):
+    if not getattr(args, "offline", False) and (join_on_node(args) or build_on_node(args)):
         return
     _render_or_build(args, build=True)
+
+
+def join_on_node(args):
+    """A machine's one-time VPN key in a network whose control node makes its group (join.groupless): its install media made
+    there, where the group is made as for the first phone code (Control.media_join_group), from a computer that joined it.
+    False: made here, as ever."""
+    from . import controlsync
+    if getattr(args, "on_node", False) or os.environ.get("KIWI_CONTROL_HOST"):
+        return False
+    fleet, roles, ms = load(args)
+    if not controlsync.remote_of(fleet.dir):
+        return False
+    if not any(joinmod.wanted(h) and not os.path.isfile(joinmod.path(fleet, h)) for h in fleet.select(args.hosts)):
+        return False
+    try:
+        if not joinmod.groupless(fleet, _join_master(fleet, roles, ms)[0]):
+            return False
+    except KiwiError:
+        return False            # (no master: the build here says so)
+    util.say("the control node makes the install media: their one-time VPN key needs the group %s, which it makes"
+             % accessmod.JOIN_GROUP)
+    args.on_node = True
+    return build_on_node(args)
 
 
 # what every kind of install media needs at least one of; without them, and without a container to run them in, none is made here

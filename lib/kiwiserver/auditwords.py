@@ -179,7 +179,7 @@ WORDS = (
     (r"removed the device (.+)", "Device {0} removed", ""),
     (r"(.+): traffic through the VPN: (split tunnel|full tunnel)", "{0}: {1}", ""),
     (r"(.+): VPN group (.+)", "VPN group changed", "{0} is in {1}"),
-    (r"made the group (.+?): a phone's .*", "VPN group {0} made", "For one-time VPN keys"),
+    (r"made the group (.+?): a (?:phone's|machine's) .*", "VPN group {0} made", "For one-time VPN keys"),
     (r"made the one-time VPN key (.+), for the phone (.+)", "One-time key made", "For the phone {1}"),
     (r"the one-time VPN key (.+) is off the VPN", "One-time key removed", "{0}"),
     (r"added the (?:managed )?desktop (.+?)( with its VPN)?", "Desktop {0} added", ""),

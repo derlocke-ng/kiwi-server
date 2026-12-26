@@ -9152,15 +9152,15 @@ class Control:
         return out
 
     def near_text(self, name):
-        """The piece of `name`'s neighbours now (near.py): the machines that report from the same site, each with its
-        WireGuard public key, the pair's pre-shared key, its VPN address and where it listens in the LAN; and the desktops
-        there. "" without one."""
-        from . import near
+        """The piece of `name`'s neighbours now (near.py): the masters in use that stand at its site, at their LAN addresses;
+        the machines that report from the same site, each with its WireGuard public key, the pair's pre-shared key, its VPN
+        address and where it listens in the LAN; and the desktops there. "" without one."""
+        from . import cli, near
         fleet, groups, lan_groups = self._near_data()
         if groups is None:
             return ""
         told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
-        lines = near.neighbours(fleet, told, name, groups, lan_groups)
+        lines = near.masters_here(fleet, told, name, cli.masters_seen(fleet)) + near.neighbours(fleet, told, name, groups, lan_groups)
         try:
             lines = near.with_desks(fleet, told, name, lines, self._near_desks(fleet), groups, lan_groups, self._near_rules(),
                                     self._near_phones(fleet))

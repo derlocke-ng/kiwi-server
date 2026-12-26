@@ -53,12 +53,12 @@ class AtSite(Base):
         self.reports = os.path.join(self.tmp, "ram", "reports")
         self.at = {"lime": "10.8.0.5", "nashi": "10.8.0.6", "kumquat": "10.8.0.7", "papaya": "10.8.0.30", "guest": "10.8.1.9"}
 
-    def network(self, groups=None, lan_groups=None):
+    def network(self, groups=None, lan_groups=None, vpn=None):
         """A master; lime, nashi and kumquat at home on DHCP, papaya at the office, guest in a VPN group. Each machine's
-        WireGuard config as the master issued it."""
+        WireGuard config as the master issued it. `vpn`: more of the master's vpn-server settings."""
+        vs = dict({"wg_host": "vpn.example.org", "wg_password": "w"}, **({"groups": groups} if groups else {}), **(vpn or {}))
         hosts = {"gate": {"role": "master", "network": {"dhcp": True},
-                          "master": self.master(**({"vpn-server": {"wg_host": "vpn.example.org", "wg_password": "w", "groups": groups}}
-                                                   if groups else {}))}}
+                          "master": self.master(**({"vpn-server": vs} if groups or vpn else {}))}}
         for name, ip in self.at.items():
             hosts[name] = {"role": "node", "network": {"dhcp": True},
                            "node": {"modules": ["mesh", "reverse-proxy"], "mesh": {"config_a": "secrets/%s.kiwi.conf" % name}}}
@@ -92,7 +92,7 @@ class TestNeighbours(AtSite):
     def test_a_report_says_where_a_machine_listens_and_how_it_reaches_its_neighbours(self):
         got = near.said(report(HOME, "c" * 16, 51830, "192.168.1.20", [("nashi", "direct"), ("kumquat", "master")]))
         self.assertEqual(got, {"port": 51830, "lan": "192.168.1.20", "place": HOME, "here": "c" * 16,
-                               "ways": {"nashi": "direct", "kumquat": "master"}})
+                               "ways": {"nashi": "direct", "kumquat": "master"}, "address": ""})
         # no port: its mesh app listens for nobody (an older one, direct connections off, no mesh app)
         self.assertIsNone(near.said(report(HOME, port=0))["port"])
         # an address that is none of a LAN, a port of the system, a way nobody knows: left out
@@ -242,6 +242,47 @@ class TestNeighbours(AtSite):
         late = time.time() + agent.FRESH + 60
         c2 = self.control(f, clock=lambda: late)
         self.assertIsNone(c2.near_line("lime"))
+
+
+class TestAMasterAtTheSite(AtSite):
+    """Backlog 476: a master at home behind the router is dialled at its public endpoint from everywhere else, and at its LAN
+    address by the machines of its own site. The site is the one its report gives (the router's sum), its LAN address its own
+    report's `lan`; nothing to set."""
+    def setUp(self):
+        super().setUp()
+        self.f = self.network()
+
+    def lines(self, name, f=None, **reports):
+        f = f or self.f
+        return near.masters_here(f, self.told(**reports), name, cli.masters_seen(f))
+
+    def test_a_machine_of_the_masters_site_is_told_its_lan_endpoint(self):
+        gate, lime = report(HOME, port=0) + "lan=192.168.1.2\n", report(HOME, lan="192.168.1.20")
+        address = cli.masters_seen(self.f)[0]["address"]
+        self.assertEqual(self.lines("lime", gate=gate, lime=lime), ["@master %s 192.168.1.2:51820" % address])
+        # elsewhere, by another router: nothing, whatever its LAN's addresses are
+        self.assertEqual(self.lines("papaya", gate=gate, papaya=report(OFFICE, lan="192.168.1.30")), [])
+        # the master itself, and a master that says no LAN address or a public one, or whose report is not fresh: nothing
+        self.assertEqual(self.lines("gate", gate=gate, lime=lime), [])
+        self.assertEqual(self.lines("lime", gate=report(HOME, port=0), lime=lime), [])
+        self.assertEqual(self.lines("lime", gate=report(HOME, port=0) + "lan=203.0.113.5\n", lime=lime), [])
+        self.assertEqual(self.lines("lime", lime=lime), [])
+
+    def test_its_port_and_none_where_the_lan_address_is_its_endpoint_already(self):
+        gate, lime = report(HOME, port=0) + "lan=192.168.1.2\n", report(HOME, lan="192.168.1.20")
+        for vs, want in (({"wg_port": 41820}, "192.168.1.2:41820"), ({"wg_host": "192.168.1.2"}, None),
+                         ({"public_ip": "198.51.100.7"}, None), ({"public_ip": "192.168.1.2"}, "192.168.1.2:51820")):
+            f = self.network(vpn=vs)
+            got = self.lines("lime", f, gate=gate, lime=lime)
+            self.assertEqual([x.split()[-1] for x in got], [want] if want else [], vs)
+
+    def test_the_piece_names_it_before_the_neighbours(self):
+        c = self.control(self.f)
+        self.reported(gate=report(HOME, port=0) + "lan=192.168.1.2\n", lime=report(HOME, lan="192.168.1.20"),
+                      nashi=report(HOME, lan="192.168.1.21"))
+        lines = c.near_text("lime").splitlines()
+        self.assertTrue(lines[0].startswith("@master ") and lines[0].endswith(" 192.168.1.2:51820"), lines)
+        self.assertEqual([x.split()[0] for x in lines[1:]], ["nashi"])
 
 
 class AtHome(AtSite):

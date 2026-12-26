@@ -24,13 +24,14 @@ machine's row on the page says so ("Only through NAME") since 2.433.0.
 
 - `wg_host`: what the world dials. The home's public address, or a dynamic DNS name.
 - `wg_port`: the port forwarded on the router (default 51820).
-- New: the LAN endpoint, the master's own LAN address and port (fixed, or a DHCP reservation).
+- New: the LAN endpoint, the master's own LAN address and port (fixed, or a DHCP reservation). Nothing to set for it: the
+  control node takes the address from the master's own report (its `lan` fact) and the port from `wg_port`.
 
 A master at a hosting provider has only the first two, as today. Nothing changes for it.
 
 **Which one a machine takes.** Every issued config (machines, desktops, phones) names the public endpoint, as today. The control
 node signs a site file for every machine (`engine/site/peers`, one-address.md). For the machines of the master's own site it
-names the master's LAN endpoint too. "The master's site" is what the control node works out from where a machine reports
+names the master's LAN endpoint too, as the line `@master VPN-ADDRESS LAN-ADDRESS:PORT` (near.py `masters_here`). "The master's site" is what the control node works out from where a machine reports
 (sites, `machtable.stands`); a LAN is never trusted by its address.
 
 - A node with the mesh app dials the LAN endpoint while the master answers there. After two misses it takes the public

@@ -5238,6 +5238,7 @@ class Control:
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
+        self.media_join_group(action, hosts, user, only)
         jid = job or self.job_id()
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
@@ -12242,15 +12243,18 @@ class Control:
         return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or []
                      if "control" in (h.get("modules") or [])), "")
 
-    def join_group(self, user="admin"):
+    def join_group(self, user="admin", media=""):
         """The group of the phones' one-time places on the VPN (access.JOIN_GROUP): it reaches this control
         page and nothing else (no other device, no Internet, no other admin page). Made the first time a phone's
         code needs it, never offered as a choice. A code is made only once every master and this machine are known
         to have its rules: the apply that brought them ended well for each, or each was applied since the group was
         made. Until then NamedError join-group-pending says what to do; the first time, when those machines had
         nothing else waiting, their apply is started here. (Without its rules a master would give the one-time
-        address what the plain mesh gets.)"""
+        address what the plain mesh gets.) `media`: a machine whose install media's one-time VPN key needs it, the same way
+        (media_join_group)."""
         from . import access as accessmod
+        need, again = ("the one-time VPN key of %s's install media" % media, "make the install media again") if media \
+            else ("the first phone code", "make the code again")
         info = self.fleet_info() or {}
         me = self.control_machine()
         if not me:
@@ -12271,7 +12275,8 @@ class Control:
                 if r.returncode:
                     raise KiwiError("the group of the one-time VPN keys was not made: %s" % util.failed(r.stderr, "?"))
                 self.save_fleet()
-            self.audit(user, "made the group %s: a phone's one-time VPN key reaches only this control page" % group)
+            self.audit(user, "made the group %s: a %s one-time VPN key reaches only this control page"
+                       % (group, "machine's" if media else "phone's"))
             self.fleet_info(fresh=True)
             mark = {"made": int(self.clock())}
             if not waiting:             # their other changes are never applied unasked
@@ -12279,31 +12284,52 @@ class Control:
             os.makedirs(self.dir, exist_ok=True)
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
             if waiting:
-                raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: apply %s first "
-                                      "(Overview, Not applied yet), then make the code again"
-                                      % (group, ", ".join(hosts), ", ".join(waiting)))
-            raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: they take it now "
-                                  "(Activity, job %s). Make the code again when that is done, in a few minutes"
-                                  % (group, ", ".join(hosts), mark["job"]))
+                raise util.NamedError("join-group-pending", "%s needs the group %s on %s: apply %s first "
+                                      "(Overview, Not applied yet), then %s"
+                                      % (need, group, ", ".join(hosts), ", ".join(waiting), again))
+            raise util.NamedError("join-group-pending", "%s needs the group %s on %s: they take it now "
+                                  "(Activity, job %s). %s when that is done, in a few minutes"
+                                  % (need, group, ", ".join(hosts), mark["job"], again[0].upper() + again[1:]))
         if "made" not in mark:          # made elsewhere, or before this was noted: an apply from now on proves it
             mark = {"made": int(self.clock())}
             os.makedirs(self.dir, exist_ok=True)
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
         job = self.job(mark["job"]) if mark.get("job") else None
         if job and job.get("state") in ("waiting", "running"):
-            raise util.NamedError("join-group-pending", "%s still take the group %s (Activity, job %s): make the code "
-                                  "again when that is done" % (", ".join(hosts), group, mark["job"]))
+            raise util.NamedError("join-group-pending", "%s still take the group %s (Activity, job %s): %s when that "
+                                  "is done" % (", ".join(hosts), group, mark["job"], again))
         applied = {h["name"]: int(h.get("applied") or 0) for h in info.get("hosts") or []}
         done = set(job.get("hosts") or []) if job and job.get("state") == "ok" else set()
         missing = [h for h in hosts if h not in done and applied.get(h, 0) < mark["made"]]
         if missing:
             if job and job.get("state") not in ("ok", None):
                 raise util.NamedError("join-group-pending", "the apply that brings the group %s did not end well (Activity, "
-                                      "job %s): apply %s again, then make the code again"
-                                      % (group, mark["job"], ", ".join(missing)))
-            raise util.NamedError("join-group-pending", "%s %s not taken the group %s yet: apply %s (Machines), then make "
-                                  "the code again" % (", ".join(missing), "has" if len(missing) == 1 else "have", group,
-                                                      ", ".join(missing)))
+                                      "job %s): apply %s again, then %s"
+                                      % (group, mark["job"], ", ".join(missing), again))
+            raise util.NamedError("join-group-pending", "%s %s not taken the group %s yet: apply %s (Machines), then %s"
+                                  % (", ".join(missing), "has" if len(missing) == 1 else "have", group, ", ".join(missing),
+                                     again))
+
+    def media_join_group(self, action, hosts, user="admin", only=False):
+        """Install media that carry a one-time VPN key (install.over_vpn) in a network whose masters have no group for it,
+        neither one that reaches nothing nor access.JOIN_GROUP (join.its_group): that group is made, and its rules applied
+        before the media are made, as for the first phone code (join_group). In no group the key reaches everything. Set up
+        alone (`only`) makes no media; a network without a master has no VPN, nor one whose control page runs on no machine
+        of it a control node (join.groupless: as ever)."""
+        if action not in ("build", "setup") or (action == "setup" and only):
+            return
+        info = self.fleet_info() or {}
+        if info.get("closed_group") or not self.control_machine() or not self.has_vpn():
+            return
+        rows = {h["name"]: h for h in info.get("hosts") or []}
+        for name in hosts:
+            h = rows.get(name) or {}
+            if not h.get("over_vpn") or (action == "setup" and h.get("phase") != "build"):
+                continue            # (Set up makes its media only while it has none: `next`)
+            if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
+                continue            # made already: its media carry that one
+            self.join_group(user, media=name)
+            return
 
     def _phone_codes_file(self):
         return os.path.join(self.dir, "phone-codes.json")

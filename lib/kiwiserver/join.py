@@ -69,11 +69,13 @@ def tunnel_config(text, mesh):
 
 
 def closed_group(groups):
-    """The subnet of a group that reaches nothing (a new network's `pentest`), or "". A join peer needs nothing: the control
-    node comes to it, and it answers (the VPN server's rules let every group answer the control node, kiwi-modules 0.189.0).
-    In no group it would reach everything, with a stick lost in the post too."""
+    """The subnet of a group that reaches nothing, not even the Internet through the master, or "". A join peer needs nothing: the
+    control node comes to it, and it answers (the VPN server's rules let every group answer the control node, kiwi-modules
+    0.189.0). In no group it would reach everything, with a stick lost in the post too; in a group with the Internet it could use
+    the master as its exit (a new network's `pentest` has it: the key goes into access.JOIN_GROUP then)."""
     for _name, g in sorted((groups or {}).items()):
-        if isinstance(g, dict) and g.get("subnet") and not g.get("reach", ["all"]) and not g.get("peers", True) and not g.get("admin"):
+        if isinstance(g, dict) and g.get("subnet") and not g.get("reach", ["all"]) and not g.get("peers", True) and not g.get("admin") \
+                and g.get("internet", True) is False:
             return str(g["subnet"])
     return ""
 
@@ -84,6 +86,19 @@ def its_group(groups):
     from . import access
     join = (groups or {}).get(access.JOIN_GROUP)
     return closed_group(groups) or (str(join["subnet"]) if isinstance(join, dict) and join.get("subnet") else "")
+
+
+# a machine's one-time VPN key made where no group is there for it (groupless): the words of the docs too (network-reference.md)
+NO_GROUP = ("%s: its one-time VPN key is in no VPN group and reaches everything on the VPN until the machine is set up; the "
+            "control page's Install media puts it into a group")
+
+
+def groupless(fleet, master):
+    """A network with a control node whose master has no group for a machine's one-time VPN key (its_group): the control node
+    makes access.JOIN_GROUP for it when it makes the install media, as for the first phone code (Control.media_join_group); a
+    computer that joined it has them made there (cli.join_on_node); one it does not know makes them as ever, with NO_GROUP said.
+    Without a control node a controller applies the machine, whose answers a group drops: no group then, as ever."""
+    return machineagent.control_host(fleet) is not None and not its_group(_groups(master))
 
 
 def _within(address_, subnet):
@@ -121,6 +136,8 @@ def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
     dest = path(fleet, host)
     if os.path.isfile(dest):
         return util.read_text(dest)
+    if groupless(fleet, master):        # (a computer the control node does not know: as ever, and said)
+        util.warn(NO_GROUP % host.name)
     # (without a control node a controller on the VPN applies it, whose answers a closed group drops)
     raw = _peer(fleet, master, wg_password, host, its_group(_groups(master)) if machineagent.control_host(fleet) is not None else "", ssh, api)
     text = tunnel_config(raw, mesh)

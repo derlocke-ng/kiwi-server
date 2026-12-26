@@ -341,7 +341,14 @@ hosts:
 ```
 
 `kiwi-server build` then puts a one-time VPN key on the master (a WireGuard key and VPN
-address of its own, not the machine's) and puts its WireGuard config on the install media. The
+address of its own, not the machine's) and puts its WireGuard config on the install media.
+The key is in a group that reaches nothing and has no Internet through the VPN, or else in
+`kiwi-join`; with a control node and neither group, the control node makes `kiwi-join` first,
+as for the first phone code, and makes the install media once the masters and its machine
+have taken it. A computer that joined the control node has the media made there. From a
+computer the control node does not know, the media are made as before and it says so: its
+one-time VPN key is in no VPN group and reaches everything on the VPN until the machine is
+set up; the control page's Install media puts it into a group. The
 installed machine comes onto the VPN with it at first boot; `kiwi-server next` (or the
 control node) finds it there and sets it up over the VPN. As soon as it answers at its
 own VPN address, the one-time tunnel is switched off on the machine and the one-time key is
@@ -469,7 +476,8 @@ reaches of the master only
 SSH on the master, too, is closed to a group that is not given it.
 
 A phone's one-time VPN key is in a group of its own, `kiwi-join`, made when the first
-phone code needs it ([phone-vpn.md](design/phone-vpn.md#the-one-time-vpn-key)).
+phone code needs it ([phone-vpn.md](design/phone-vpn.md#the-one-time-vpn-key)), or the
+install media of a machine installed over the VPN.
 
 ```bash
 kiwi-server access ~/kiwi/fleet.yaml

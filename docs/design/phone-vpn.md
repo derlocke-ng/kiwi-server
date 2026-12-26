@@ -131,7 +131,11 @@ it to Kiwi and to no other app. `f` is the part after the `#`, encoded; Kiwi rea
   that apply when nothing else waits on those machines, and otherwise asks you to apply
   them first. No code is made until every master and that machine are known to have
   its rules: that apply ended well for each, or each was applied since the group was
-  made. The group is never offered as a choice. Of the master itself it reaches only
+  made. A machine's one-time VPN key (Install over VPN) goes into a group that reaches
+  nothing and has no Internet through the VPN (`internet: false`), else into `kiwi-join`:
+  its install media make that group the same way where the network has neither. A group
+  that reaches nothing but the Internet does not count: the key could use the master as
+  its exit. The group is never offered as a choice. Of the master itself it reaches only
   the names (DNS) and ping ([network.md](../network-reference.md#access-rules)).
 - **Its name.** A device name ending in `-join` is a one-time VPN key's: no device or
   desktop may have one.

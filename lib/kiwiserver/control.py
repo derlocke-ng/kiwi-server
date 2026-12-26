@@ -5238,7 +5238,7 @@ class Control:
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
-        self.media_join_group(action, hosts, user, only)
+        join_wait = self.media_join_group(action, hosts, user, only)
         jid = job or self.job_id()
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
@@ -5250,6 +5250,8 @@ class Control:
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
         if step:
             meta["step"] = True
+        if join_wait:
+            meta["join_wait"] = join_wait
         if any(n == user for n, _k in self.controllers()):
             meta["controller"] = True           # (gone from the list when the job's turn comes: _may_no_more)
         if until:
@@ -5359,6 +5361,8 @@ class Control:
                 self._queue[:] = [q for q in self._queue if q is me or q["thread"] is None or q["thread"].ident is None or q["thread"].is_alive()]
                 n = self._before(me)
                 hold, refused = ("", "") if n else self._other_master(meta, me, masters)
+                if not n and not hold and not refused:
+                    hold, refused = self._join_rules(meta)
                 if refused:                     # the hold ended without what it waited for: nothing is done (_run says why)
                     meta["refused"] = refused
                     break
@@ -6047,6 +6051,7 @@ class Control:
         names = list(dict.fromkeys(n for n, _a in todo))       # (one group can take two: what comes, then what goes)
         if todo:
             self.audit(user, "access rules changed", who=names)
+            self._rules_changed(names)      # (media with a one-time VPN key in one of them wait for the masters: _join_rules)
             self.fleet_info(fresh=True)
         return names
 
@@ -12266,6 +12271,20 @@ class Control:
         except (OSError, ValueError):
             mark = {}
         group = accessmod.JOIN_GROUP
+        if group not in (info.get("groups") or {}) and media:        # the media wait for the rules (_join_rules): nothing to apply
+            with self.lock:
+                r = subprocess.run(list(self.kiwi) + ["access", self.fleet_path, group, "--new", "control.%s" % me,
+                                                      "--peers", "no", "--internet", "no", "--admin", "no"],
+                                   capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
+                if r.returncode:
+                    raise KiwiError("the group of the one-time VPN keys was not made: %s" % util.failed(r.stderr, "?"))
+                self.save_fleet()
+            self.audit(user, "made the group %s: a machine's one-time VPN key reaches only this control page" % group)
+            self.fleet_info(fresh=True)
+            mark = {"made": int(self.clock())}
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
+            return mark["made"]
         if group not in (info.get("groups") or {}):
             waiting = [h for h in hosts if h in (info.get("changed") or [])]
             with self.lock:
@@ -12294,6 +12313,8 @@ class Control:
             mark = {"made": int(self.clock())}
             os.makedirs(self.dir, exist_ok=True)
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
+        if media:
+            return int(mark["made"])
         job = self.job(mark["job"]) if mark.get("job") else None
         if job and job.get("state") in ("waiting", "running"):
             raise util.NamedError("join-group-pending", "%s still take the group %s (Activity, job %s): %s when that "
@@ -12310,17 +12331,23 @@ class Control:
                                   % (", ".join(missing), "has" if len(missing) == 1 else "have", group, ", ".join(missing),
                                      again))
 
+    JOIN_WAIT = 900         # seconds media with a one-time VPN key wait for the masters to take its group's rules, at most
+
     def media_join_group(self, action, hosts, user="admin", only=False):
-        """Install media that carry a one-time VPN key (install.over_vpn) in a network whose masters have no group for it,
-        neither one that reaches nothing nor access.JOIN_GROUP (join.its_group): that group is made, and its rules applied
-        before the media are made, as for the first phone code (join_group). In no group the key reaches everything. Set up
-        alone (`only`) makes no media; a network without a master has no VPN, nor one whose control page runs on no machine
-        of it a control node (join.groupless: as ever)."""
+        """Install media that carry a one-time VPN key (install.over_vpn): the group the key goes into (join.its_group: one that
+        reaches nothing, else access.JOIN_GROUP, made here where the network has neither, as for the first phone code) has to be
+        on every master and this machine first. In no group the key reaches everything; with the group's rules not taken yet
+        it reaches what they said before. The machines take them within minutes without an apply, so the media wait for that
+        (_join_rules) and say so; they asked for applies nobody needed (lab, 26 Dec 2026). Returns what they wait for,
+        {group, since, hosts}, or None. Set up alone (`only`) makes no media; a network without a master has no VPN, nor one
+        whose control page runs on no machine of it a control node (join.groupless: as ever)."""
+        from . import access as accessmod
         if action not in ("build", "setup") or (action == "setup" and only):
-            return
+            return None
         info = self.fleet_info() or {}
-        if info.get("closed_group") or not self.control_machine() or not self.has_vpn():
-            return
+        me = self.control_machine()
+        if not me or not self.has_vpn():
+            return None
         rows = {h["name"]: h for h in info.get("hosts") or []}
         for name in hosts:
             h = rows.get(name) or {}
@@ -12328,8 +12355,53 @@ class Control:
                 continue            # (Set up makes its media only while it has none: `next`)
             if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
                 continue            # made already: its media carry that one
-            self.join_group(user, media=name)
-            return
+            closed = info.get("closed_group") or ""
+            group = next((g for g, net in (info.get("groups") or {}).items() if closed and net == closed), "") or accessmod.JOIN_GROUP
+            since = self._rules_at(group)
+            if group == accessmod.JOIN_GROUP:
+                since = max(since, self.join_group(user, media=name))
+            return {"group": group, "since": since, "asked": int(self.clock()),
+                    "hosts": [me] + [x["name"] for x in info.get("hosts") or [] if x.get("role") == "master" and x["name"] != me]}
+        return None
+
+    def _rules_file(self):
+        return os.path.join(self.dir, "access-changed.json")
+
+    def _rules_at(self, group):
+        """When the rules of a VPN group were last changed here (save_access), or 0."""
+        try:
+            return int((json.loads(util.read_text(self._rules_file())) or {}).get(group) or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return 0
+
+    def _rules_changed(self, names):
+        try:
+            got = json.loads(util.read_text(self._rules_file()))
+        except (OSError, ValueError):
+            got = {}
+        got = dict(got if isinstance(got, dict) else {}, **{n: int(self.clock()) for n in names})
+        os.makedirs(self.dir, exist_ok=True)
+        util.write_text(self._rules_file(), json.dumps(got, sort_keys=True) + "\n", 0o600)
+
+    def _join_rules(self, meta):
+        """The hold of install media whose one-time VPN key needs its group's rules on the masters and this machine
+        (media_join_group): (words, "") until each runs what it was given since, ("", why) when one has not after JOIN_WAIT:
+        nothing is made then. ("", "") for any other job. Called with _turns held."""
+        from . import fleetstate
+        w = meta.get("join_wait")
+        if not w:
+            return "", ""
+        applied = fleetstate.read(self.fleet_dir).get("applied") or {}
+        missing = [h for h in w["hosts"] if int(applied.get(h) or 0) < int(w["since"])]
+        if not missing:
+            return "", ""
+        who = " and ".join(", ".join(missing).rsplit(", ", 1))
+        if self.clock() - int(w["asked"]) > self.JOIN_WAIT:
+            return "", ("%s %s not taken the rules of the group %s in %d minutes, so no install media were made. Apply %s "
+                        "(Machines), then make the install media again" % (who, "has" if len(missing) == 1 else "have", w["group"],
+                                                                            self.JOIN_WAIT // 60, who))
+        return "until %s %s the rules of the group %s (taken within minutes, no apply needed)" % (
+            who, "has" if len(missing) == 1 else "have", w["group"]), ""
 
     def _phone_codes_file(self):
         return os.path.join(self.dir, "phone-codes.json")

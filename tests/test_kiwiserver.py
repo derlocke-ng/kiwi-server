@@ -8933,14 +8933,19 @@ class TestJoinOverVpn(Base):
                 self.assertEqual(made, ["join-nashi"])
                 self.assertEqual([c.args[0] for c in warned.call_args_list], [
                     "nashi: its one-time VPN key is in no VPN group and reaches everything on the VPN until the machine is set up; "
-                    "the control page's Install media puts it into a group"])
+                    "the control page's Install media puts it into a group",
+                    # (and its address is this copy's: one that has not joined the control node may be older, 26 Dec 2026)
+                    "nashi: its one-time VPN key's address comes from this computer's copy of the network, which may be older than "
+                    "the control node's: an address in use there may be given again. The control page's Install media makes it there"])
             # the phones' one-time keys' group: in that one, also beside a pentest with the Internet
             made.clear()
             os.remove(joinmod.path(f, h))
             gate.module_settings["vpn-server"]["groups"]["pentest"] = {"subnet": "10.9.2.0/24", "reach": [], "peers": False}
             gate.module_settings["vpn-server"]["groups"]["kiwi-join"] = {"subnet": "10.9.5.0/24", "reach": ["control.nashi"],
                                                                           "peers": False, "internet": False}
-            joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
+            with mock.patch.object(util, "warn") as warned, mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "nashi"}):
+                joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
+            self.assertEqual(warned.call_args_list, [])                     # on the control node: its data is the truth
             self.assertEqual(made, ["join-nashi", "10.9.5.2"])
             self.assertEqual(joinmod.joined_at(f, h), "10.9.0.77")
             joinmod.drop(f, f.hosts["gate"], "pw", h, api="http://x")
@@ -8949,11 +8954,80 @@ class TestJoinOverVpn(Base):
         self.assertFalse(joinmod.on_its_own(h, "10.8.0.31", answers=lambda a, p: False))
         self.assertTrue(joinmod.on_its_own(h, "10.8.0.31", answers=lambda a, p: a == "10.8.0.31"))
 
+    def test_with_two_masters_the_key_is_on_both(self):
+        """Two masters in use: the one-time key is on both, with the same WireGuard key and address, as a phone's one-time key
+        and every machine's own (one-address.md). The masters' link carries a /32 only between peers both have (two-masters.md):
+        with the key on the first master alone, a control node behind the second reached nothing (lab, 26 Dec 2026). It goes
+        off both. A master on wg-easy gets it the same way, through its API and the key given."""
+        from kiwiserver import wgplain
+        plain = lambda **vs: self.master(**{"vpn-server": dict({"wg_host": "vpn.example.org", "wg_password": "w", "wg_easy": False}, **vs)})  # noqa: E731
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": plain()},
+            "gate-b": {"role": "master", "target": "debian", "master": plain(wg_host="vpn-b.example.org")},
+            "nashi": {"role": "node", "target": "debian", "install": {"over_vpn": True}, "network": {"site": "friend"},
+                      "node": {"vpn_ip": "10.8.0.31", "preset": "minimal"}}}})
+        fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
+        for n in ("gate", "gate-b"):
+            cli.rolesmod.resolve_settings(roles["master"], fleet.hosts[n], ms)
+        self.assertEqual([m.name for m in fleet.masters()], ["gate", "gate-b"])
+        h, pushed = fleet.hosts["nashi"], []
+        peers = lambda m: {c["name"]: c for c in wgplain.Peers(fleet, fleet.hosts[m]).state["clients"].values()}  # noqa: E731
+        with mock.patch.object(wgplain, "push_all", lambda fl, m, ssh=None, **kw: pushed.append(m.name) or []):
+            text = joinmod.make(fleet, fleet.hosts["gate"], "w", "10.8.0.0/16", h)
+            a, b = peers("gate")["join-nashi"], peers("gate-b")["join-nashi"]
+            self.assertEqual(a["address"], joinmod.address(text))
+            self.assertEqual((b["address"], b["publicKey"]), (a["address"], a["publicKey"]))
+            self.assertEqual(wgeasy.public_key(wgeasy.private_key(text)), b["publicKey"])
+            self.assertEqual(pushed, ["gate", "gate-b"])
+            joinmod.drop(fleet, fleet.hosts["gate"], "w", h)
+        self.assertNotIn("join-nashi", peers("gate"))
+        self.assertNotIn("join-nashi", peers("gate-b"))
+        self.assertEqual(pushed, ["gate", "gate-b", "gate", "gate-b"])
+        # the mesh app's way in for the tunnel (kiwi-modules' mesh 0.10.1) goes with the tunnel on the machine
+        self.assertIn("nft flush set inet kiwi_mesh join", joinmod.OFF)
+        # a second master on wg-easy: the peer through its API at the same address, then the key the first one made
+        calls = []
+
+        class Api:
+            def __init__(self, url, pw):
+                calls.append(("login", pw))
+
+            def login(self):
+                return self
+
+            def client(self, name):
+                return None
+
+            def create(self, name):
+                calls.append(("create", name))
+                return {"id": "c9", "name": name, "address": "10.8.0.99"}
+
+            def set_address(self, cid, address):
+                calls.append(("address", address))
+
+        class Tunnel:
+            def __init__(self, tgt, port):
+                pass
+
+            def __enter__(self):
+                return "http://127.0.0.1:1"
+
+            def __exit__(self, *a):
+                return False
+        fleet.hosts["gate-b"].module_settings["vpn-server"]["wg_easy"] = True
+        with mock.patch.object(wgeasy, "WgEasy", Api), mock.patch.object(remote, "Tunnel", Tunnel), \
+                mock.patch.object(remote, "reach", lambda m, ssh=None: "core@" + m.name), \
+                mock.patch.object(cli.backupmod, "give_key", lambda m, tgt, name, private, public: calls.append(("key", tgt, name, public))):
+            joinmod._also(fleet, fleet.hosts["gate-b"], h, "10.8.0.77", wgeasy.private_key(text))
+        self.assertEqual(calls, [("login", "w"), ("create", "join-nashi"), ("address", "10.8.0.77"),
+                                 ("key", "core@gate-b", "join-nashi", b["publicKey"])])
+
     def test_media_whose_key_has_no_group_are_made_by_the_control_node(self):
-        """A network with a control node whose master has no group for a machine's one-time VPN key (join.groupless; in no group
-        it reached everything): a computer that joined the control node has the media made there, where the group is made as
-        for the first phone code (Control.media_join_group). With a group that reaches nothing, or without a control node, they
-        are made here as ever. The list names that group for the control node."""
+        """A computer that joined the network's control node has media with a one-time VPN key made there: where the master has
+        no group for the key (join.groupless; in no group it reached everything) the group is made as for the first phone code
+        (Control.media_join_group), and with one the key gets an address that is free there (26 Dec 2026: this computer's older
+        copy gave it the address of a machine that was joining). Without a control node they are made here as ever. The list
+        names a group that reaches nothing for the control node."""
         def fleet(groups, control=True):
             return self.fleet({"defaults": dict(self.base_defaults(), master={"vpn-server": {"groups": groups}}), "hosts": {
                 "gate": {"role": "master", "target": "debian", "master": self.master()},
@@ -8985,7 +9059,8 @@ class TestJoinOverVpn(Base):
         self.assertEqual(where(f), (False, []))                        # its key is made already
         os.remove(key)
         f = fleet(pentest)
-        self.assertEqual(where(f), (False, []))
+        self.assertEqual(where(f), (True, [True]))                     # a group for it: the address is the control node's
+        self.assertEqual(where(f, joined=False), (False, []))
         self.assertEqual(listed(f), "10.8.2.0/24")
         f = fleet({"pentest": dict(pentest["pentest"], internet=True)})      # the Internet through the master: no closed group
         self.assertEqual(listed(f), "")
@@ -22088,10 +22163,12 @@ if args[0] == "enroll":
 
     def test_install_media_over_the_vpn_make_the_join_group(self):
         """A machine installed over the VPN in a network with a control node and neither a group that reaches nothing nor
-        kiwi-join: making its install media makes kiwi-join as the first phone code does, and they are made once the masters
-        and this machine took it. Its one-time VPN key sat in no group, and reached everything. Without a control node, with
-        a group that reaches nothing, with its key made already or with no media to make: nothing changes."""
-        from kiwiserver import access as accessmod
+        kiwi-join: making its install media makes kiwi-join as the first phone code does. They wait for the masters and this
+        machine to take its rules, which they do within minutes without an apply, and say so; they asked for applies nobody needed (lab, 26 Dec
+        2026: refused three times, made at the fourth). A group that reaches nothing whose rules were changed a moment ago is
+        waited for the same way (made 25 s after the switch, before the masters had it). Without a control node, with its
+        key made already or with no media to make: nothing changes."""
+        from kiwiserver import access as accessmod, fleetstate
         tok, info, now = self.add_one_setup()
         info["hosts"].append({"name": "medlar", "hostname": "medlar.home", "role": "node", "modules": [], "over_vpn": True,
                               "phase": "build"})
@@ -22099,43 +22176,75 @@ if args[0] == "enroll":
         with mock.patch.object(self.c, "start", lambda action, hosts=(), user="admin", **kw: (started.append((action, list(hosts))), "j1")[1]):
             log = os.path.join(self.c.fleet_dir, "kiwi-calls.log")
             made = lambda: "access %s kiwi-join --new" % self.c.fleet_path in (util.read_text(log) if os.path.isfile(log) else "")  # noqa: E731
-            self.c.media_join_group("build", ["papaya"])                # not over the VPN
-            self.c.media_join_group("setup", ["medlar"], only=True)     # set up only: no media
-            self.c.media_join_group("apply", ["medlar"])
+            self.assertIsNone(self.c.media_join_group("build", ["papaya"]))                 # not over the VPN
+            self.assertIsNone(self.c.media_join_group("setup", ["medlar"], only=True))      # set up only: no media
+            self.assertIsNone(self.c.media_join_group("apply", ["medlar"]))
             info["hosts"][-1]["phase"] = "install"
-            self.c.media_join_group("setup", ["medlar"])                # its media exist
+            self.assertIsNone(self.c.media_join_group("setup", ["medlar"]))                 # its media exist
             info["hosts"][-1]["phase"] = "build"
-            info["closed_group"] = "10.8.4.0/24"
-            self.c.media_join_group("build", ["medlar"])
-            info["closed_group"] = ""
             with mock.patch.object(self.c, "control_machine", lambda: ""):
-                self.c.media_join_group("build", ["medlar"])
+                self.assertIsNone(self.c.media_join_group("build", ["medlar"]))
             key = os.path.join(self.c.fleet_dir, "secrets", "join", "medlar.home.conf")
             util.write_text(key, "made\n", 0o600)
-            self.c.media_join_group("build", ["medlar"])
+            self.assertIsNone(self.c.media_join_group("build", ["medlar"]))
             os.remove(key)
             self.assertEqual((made(), started), (False, []))
-            # the media: the group first, by the page's own job start
-            with self.assertRaises(util.NamedError) as got:
-                controlmod.Control.start(self.c, "build", ["medlar"])
-            self.assertEqual(got.exception.name, "join-group-pending")
-            self.assertIn("the one-time VPN key of medlar's install media needs the group kiwi-join on papaya, sorbet: they "
-                          "take it now (Activity, job j1). Make the install media again", str(got.exception))
+            # the media: the group first, by the page's own job start, which then waits; no apply is started, nothing refused
+            got = self.c.media_join_group("build", ["medlar"])
+            self.assertEqual(got, {"group": "kiwi-join", "since": 1000, "asked": 1000, "hosts": ["papaya", "sorbet"]})
             self.assertTrue(made())
             self.assertIn("access %s kiwi-join --new control.papaya --peers no --internet no --admin no" % self.c.fleet_path,
                           util.read_text(log))
-            self.assertEqual(started, [("apply", ["papaya", "sorbet"])])
             self.assertIn("made the group kiwi-join: a machine's one-time VPN key reaches only this control page",
                           util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
             info["groups"][accessmod.JOIN_GROUP] = "10.8.9.0/24"
-            with mock.patch.object(self.c, "job", lambda jid: {"state": "running", "hosts": ["papaya", "sorbet"]}):
-                with self.assertRaisesRegex(KiwiError, r"still take the group kiwi-join \(Activity, job j1\): make the install media again"):
-                    self.c.media_join_group("build", ["medlar"])
-            for h in info["hosts"][:2]:
-                h["applied"] = 1001
-            with mock.patch.object(self.c, "job", lambda jid: {"state": "ok", "hosts": ["papaya", "sorbet"]}):
-                self.assertIsNone(self.c.media_join_group("build", ["medlar"]))     # taken: the media are made
-        self.assertEqual(started, [("apply", ["papaya", "sorbet"])])
+            info["changed"] = ["sorbet"]                # other changes wait there: nothing is asked of a person for them
+            self.assertEqual(self.c.media_join_group("build", ["medlar"])["since"], 1000)
+        self.assertEqual(started, [])
+        meta = {"join_wait": got}
+        applied = {}
+        with mock.patch.object(fleetstate, "read", lambda d: {"applied": applied}):
+            self.assertEqual(self.c._join_rules(meta), ("until papaya and sorbet have the rules of the group kiwi-join (taken within "
+                                                        "minutes, no apply needed)", ""))
+            applied.update(papaya=1001, sorbet=999)
+            self.assertEqual(self.c._join_rules(meta)[0], "until sorbet has the rules of the group kiwi-join (taken within minutes, "
+                                                          "no apply needed)")
+            now[0] = 1000 + 15 * 60 + 1
+            self.assertEqual(self.c._join_rules(meta), ("", "sorbet has not taken the rules of the group kiwi-join in 15 minutes, "
+                                                            "so no install media were made. Apply sorbet (Machines), then make the "
+                                                            "install media again"))
+            applied.update(sorbet=1002)
+            self.assertEqual(self.c._join_rules(meta), ("", ""))                         # taken: the media are made
+            self.assertEqual(self.c._join_rules({}), ("", ""))                           # any other job
+            # a group that reaches nothing, its Internet switched off a moment ago (Access rules): the key goes there, and
+            # the media wait for the masters to have that rule
+            info["closed_group"] = "10.8.3.0/24"
+            self.assertEqual(self.c.media_join_group("build", ["medlar"])["since"], 0)    # (changed nowhere here: no wait)
+            self.c._rules_changed(["exits"])
+            got = self.c.media_join_group("build", ["medlar"])
+            self.assertEqual((got["group"], got["since"]), ("exits", now[0]))
+            self.assertIn("until papaya and sorbet have the rules of the group exits", self.c._join_rules({"join_wait": got})[0])
+        # the page's own job start puts the wait into the job, and the queue holds it there, saying why
+        now[0] = 5000
+        applied = {}
+        with mock.patch.object(fleetstate, "read", lambda d: {"applied": applied}), \
+                mock.patch.object(self.c, "argv", lambda *a, **k: ["true"]), mock.patch.object(self.c, "audit", lambda *a, **k: None):
+            jid = controlmod.Control.start(self.c, "build", ["medlar"])
+            for _ in range(100):
+                if (self.c.job(jid) or {}).get("waits"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(self.c.job(jid)["state"], "waiting")
+            self.assertIn("until papaya and sorbet have the rules of the group exits", self.c.job(jid)["waits"])
+            applied.update(papaya=5001, sorbet=5001)
+            with self.c._turns:
+                self.c._turns.notify_all()
+            for _ in range(200):
+                if (self.c.job(jid) or {}).get("state") not in ("waiting", "running"):
+                    break
+                time.sleep(0.05)
+            self.assertIn(self.c.job(jid)["state"], ("ok", "failed"))            # (past the hold: its command ran)
+            self.assertIsNone(self.c.job(jid).get("waits"))
 
     def test_a_phones_one_code_and_its_one_time_place(self):
         """A phone that is a controller gets one QR code: the invite, its name and group, and a one-time VPN config in a

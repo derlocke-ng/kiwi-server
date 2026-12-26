@@ -1108,15 +1108,16 @@ no admins on it. The next Apply profile brings it.</p></form>
 <a class="mi" role="menuitem" href="#remove">{{ item(*machine_menu.remove) }}</a></div></details>{% endif %}{% endblock %}{% block main %}{% if ui_hero %}<div class="adw-clamp">{% endif %}{% macro overview_details() %}{% if m.notes or m.facts %}<h2>Details</h2><div class="card"><dl>
 {% if m.facts.running is defined and m.facts.expected is defined %}<dt>Containers</dt><dd>{{ m.facts.running|length if m.facts.running is iterable and m.facts.running is not string else m.facts.running }} running</dd>{% endif %}
 {% if m.facts.backup and m.facts.backup.age is not none %}<dt>Last backup</dt><dd>{{ age(m.facts.backup.age) }} ago</dd>{% endif %}
-{% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
+{# (the shared look says its settings in the fold's Settings group, with their links and switches: ui.system_settings) #}
+{% if not ui_body %}{% if m.facts.reboot %}<dt>OS updates</dt><dd>installed, it reboots in its maintenance window</dd>{% endif %}
 {% if m.window %}<dt>Maintenance window{% if m.window_why %}{{ info(m.window_why) }}{% endif %}</dt><dd>{{ m.window }}</dd>{% endif %}
-{% if m.window and m.window_overlap %}<dt><span class="dot warn"></span>{{ m.window_overlap.title }}</dt><dd>{{ m.window_overlap.line }}{% if m.window_overlap.info %}{{ info(m.window_overlap.info) }}{% endif %}</dd>{% endif %}
+{% if m.window and m.window_overlap %}<dt><span class="dot warn"></span>{{ m.window_overlap.title }}</dt><dd>{{ m.window_overlap.line }}{% if m.window_overlap.info %}{{ info(m.window_overlap.info) }}{% endif %}</dd>{% endif %}{% endif %}
 {% if m.places and not m.vpn_client_note %}<dt>VPN address{{ info("The same on every master in use. When one master is unreachable, the machine is reached through the other.") }}</dt>
 <dd>{% for a, on in places_by(m.places) %}{{ a or "none yet" }} <span class="muted">on {{ on|join(", ") }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
 {% elif m.vpn_ip %}<dt>VPN address{% if m.vpn_client_note %}{{ info(m.vpn_client_note) }}{% endif %}</dt><dd>{{ m.vpn_ip }}</dd>{% endif %}
-{% if m.vpn_open %}<dt>Open on the VPN{{ info(VPN_OPEN_INFO) }}</dt><dd>{{ m.vpn_open }}</dd>{% endif %}
+{% if not ui_body %}{% if m.vpn_open %}<dt>Open on the VPN{{ info(VPN_OPEN_INFO) }}</dt><dd>{{ m.vpn_open }}</dd>{% endif %}
 {% if m.mesh %}<dt>Range for phones{{ info("For devices with the plain WireGuard app, which tell masters apart by range. This master translates it to the VPN subnet.") }}</dt><dd>{{ m.mesh }}</dd>{% endif %}
-<dt>Apps</dt><dd>{{ m.modules|parts }}</dd></dl>
+<dt>Apps</dt><dd>{{ m.modules|parts }}</dd>{% endif %}</dl>
 {% if m.notes %}<ul class="muted">{% for n in m.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
 {% if m.output %}<details><summary>Logs</summary><pre>{{ m.output }}</pre></details>{% endif %}</div>{% endif %}
 
@@ -5792,6 +5793,8 @@ def make_app(control: Control):
         shared = {}
         if not classic(request):            # Kiwi Server's hero, view switcher and Overview (kiwiserver.ui)
             net = page_net()[0]
+            if tab == "overview":           # (its System fold's app chips say their titles when pointed at)
+                net["titles"] = module_titles()
             for x in net["machines"]:       # its reinstall over the network in full: whether it can be, and why not
                 if x["name"] == name and not net["locked"]:
                     try:
@@ -6332,6 +6335,16 @@ def make_app(control: Control):
                 elif "f:" + name in sent:
                     typed[name] = str(sent.get("f:" + name)).replace("\r\n", "\n")
         done = settings_change(host, groups, typed, secrets, u, apply=str(sent.get("then") or "") == "apply")
+        # (one field set in place on its machine's page, ui.SET_HERE: back there with what was done, or why not)
+        back = "/hosts/%s?details=1#details" % host if host and str(sent.get("back") or "") == "details" else ""
+        if back and (done["wrong"] or done["error"]):
+            return went(request, back, error="Not saved: %s" % next(iter(done["wrong"].values())) if done["wrong"] else done["error"])
+        if back:
+            phase = next((h.get("phase") for h in (control.fleet_info() or {}).get("hosts") or [] if h.get("name") == host), "")
+            running = [host] if (phase or "") not in FRESH else []
+            r = (uimod.settings_saved(host, "apply" if done["only"] else "1", bool(running), "", follows(running)) or [{"rows": [{}]}])[0]["rows"][0]
+            said = ("%s: %s." % (r["title"], r["sub"]) if r.get("sub") else r.get("title") or "Saved.") if done["saved"] else "Nothing was changed."
+            return went(request, back, said)
         if done["wrong"]:
             return settings_page(request, host, typed, done["wrong"], "Not saved: %s" % next(iter(done["wrong"].values())), done["touched"])
         if done["error"]:
@@ -9447,13 +9460,18 @@ def make_app(control: Control):
         except (KiwiError, OSError, ValueError):
             reinstalls = {}
         out = []
+        raw = {h.get("name"): h for h in (info or {}).get("hosts") or []}
+        ranges = machtable.mesh_of(machtable.masters_in_use(info))     # (two masters in use: a master's range for phones)
         for m in ms:
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
             listed = {k: m.get(k) for k in LISTED}
             listed["netboot"] = reinstalls.get(m["name"])
             listed["places"] = m.get("places")          # (two masters in use: its VPN address on each)
+            # (its settings the System fold says, as the listing has them: ui.system_settings)
+            listed.update({k: (raw.get(m["name"]) or {}).get(k) for k in ("target", "disk", "updates", "updates_why", "updates_overlap", "vpn_open")})
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
+            x["mesh"] = ranges.get(m["name"], "")
             x["firmware"], x["page"], x["waiting"], x["moving"] = m.get("firmware"), m, bool(m.get("waiting")), m.get("moving")
             x["sites"] = {site: healthmod.label(site) for site in m.get("sites") or []}
             x["logins"] = logins_of(info, m["name"])
@@ -9624,6 +9642,9 @@ def make_app(control: Control):
             if verb == "firmware-now":      # the same, and it reboots at once (D7: a shared row, Kiwi's too)
                 fw = (by.get(host) or {}).get("firmware")
                 return dict(run("firmware-now", at=fw["only"]), confirm=fw.get("ask_now") or "") if fw else None
+            if verb == "set-here":          # one setting of a row, set in place (ui.SET_HERE): its Settings form's own path,
+                got = uimod.set_here_parts(rest)    # and back to its System fold with what was done
+                return {"post": "/hosts/%s/settings" % got[2], "fields": {"f:" + got[0]: got[1], "back": "details"}} if got else None
             if verb == "ai-load":           # its Model row: the model its form gives (field `at`), loaded and kept as ai.model
                 return run("ai-load")
             if verb == "apply-at":          # over the IP address its form gives (field `at`)

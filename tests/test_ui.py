@@ -1090,7 +1090,10 @@ class PlacesTest(unittest.TestCase):
         from kiwiserver import web
         read = {a or b for a, b in re.findall(r'listed\.get\("(\w+)"\)|listed\["(\w+)"\]', inspect.getsource(ui.machine))}
         self.assertIn("at_boot", read)
-        self.assertEqual(read - set(web.LISTED) - {"errors", "netboot", "places"}, set())     # (the page sets these itself)
+        # (the page sets these itself; the System fold's settings it takes from the listing as it is: page_net)
+        fold = {"target", "disk", "updates", "updates_why", "updates_overlap", "vpn_open"}
+        self.assertEqual(read - set(web.LISTED) - {"errors", "netboot", "places"} - fold, set())
+        self.assertIn('for k in ("target", "disk", "updates", "updates_why", "updates_overlap", "vpn_open")})', inspect.getsource(web))
 
     def test_devices_as_tables(self):
         net = made_up_devices(made_up_net())

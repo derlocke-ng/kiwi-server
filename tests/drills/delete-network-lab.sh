@@ -35,12 +35,22 @@ fails=0
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 check() { if [ "$1" = 0 ]; then say "PASS $2"; else say "FAIL $2"; fails=$((fails + 1)); fi; }
 is() { if [ "$1" = "$2" ]; then say "PASS $3"; else say "FAIL $3: $2, not $1"; fails=$((fails + 1)); fi; }
-vh() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$VMHOST" "$@"; }
+# vh also runs in pipelines and $(...), sometimes with both outputs redirected.
+# Report once in the main shell, before a caller can pass on an empty answer.
+exec 3>&2
+host_failed() { check 255 "the VM host does not answer (ssh exit 255)" >&3; say "$fails failed" >&3; exit 1; }
+trap host_failed USR1
+vh() {
+    local rc
+    ssh -o BatchMode=yes -o ConnectTimeout=15 "$VMHOST" "$@"; rc=$?
+    [ "$rc" != 255 ] || kill -USR1 "$$"
+    return "$rc"; }
 wait_for() { local end=$((SECONDS + $1)); shift; while ! "$@" >/dev/null 2>&1; do [ $SECONDS -lt $end ] || return 1; sleep 3; done; }
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=8 -o IdentitiesOnly=yes -o IdentityAgent=none -o LogLevel=ERROR -o ServerAliveInterval=5 -o ServerAliveCountMax=3"
 on() {  # NAME COMMAND: as root there, from the VM host (stdin goes along)
     local n=$1; shift
-    vh "$SSH -i $R/admin -o UserKnownHostsFile=$R/known -o StrictHostKeyChecking=accept-new core@${IP[$n]} $(printf %q "sudo bash -c $(printf %q "$*")")"; }
+    # A guest may be down on purpose. Reserve 255 for ssh to the VM host.
+    vh "$SSH -i $R/admin -o UserKnownHostsFile=$R/known -o StrictHostKeyChecking=accept-new core@${IP[$n]} $(printf %q "sudo bash -c $(printf %q "$*")") || { rc=\$?; [ \$rc != 255 ] || exit 254; exit \$rc; }"; }
 ENV="env -u SSH_AUTH_SOCK HOME=$D/ctl/home XDG_RUNTIME_DIR=$R XDG_CONFIG_HOME=$D/ctl/home/.config PYTHONPATH=$D/ctl/py PATH=$D/ctl/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 k() { vh "cd $D/ctl && $ENV $D/ctl/kiwi/bin/kiwi-server $(printf '%q ' "$@")"; }     # kiwi-server on the controller
 F=net/fleet.yaml
@@ -73,7 +83,12 @@ is_off() { [ "$(vh "$V domstate $N-$1" | head -1)" = "shut off" ]; }
 
 down() {
     vh "for n in build $ALL; do $V destroy $N-\$n; $V undefine $N-\$n --nvram; done; $V net-destroy $N; $V net-undefine $N; $V pool-destroy $N; $V pool-undefine $N; rm -rf $D $R $R.net.tar $R.ram.tar" >/dev/null 2>&1      # (the pool: virt-install makes one for the folder)
-    if vh "$V list --all --name | grep -q '^$N-' || $V net-info $N >/dev/null 2>&1 || $V pool-info $N >/dev/null 2>&1 || test -e $D || test -e $R"; then say "FAIL something of the lab is left"; else say "PASS the lab is gone"; fi; }
+    vh "$V list --all --name | grep -q '^$N-' || $V net-info $N >/dev/null 2>&1 || $V pool-info $N >/dev/null 2>&1 || test -e $D || test -e $R"
+    case $? in
+        1) say "PASS the lab is gone" ;;
+        0) check 1 "something of the lab is left" ;;
+        *) check 1 "could not check what is left of the lab" ;;
+    esac; }
 
 vm() {  # NAME MB VIRT-INSTALL OPTIONS
     local n=$1 mb=$2; shift 2; room
@@ -139,7 +154,7 @@ PY
 disks() {
     vh "set -e; cd $D; cp $IMAGES/debian-13.qcow2 build.qcow2; qemu-img resize build.qcow2 8G >/dev/null; for n in $ALL; do truncate -s 16G \$n.img; done; truncate -s 2G pear-data.img; rm -rf seed; mkdir seed; cd seed
         printf 'instance-id: $N-build\nlocal-hostname: build\n' > meta-data
-        { printf '#cloud-config\nusers: [{name: core, shell: /bin/bash, sudo: \"ALL=(ALL) NOPASSWD:ALL\", ssh_authorized_keys: [\"%s\"]}]\npackage_update: true\npackages: [cryptsetup, cryptsetup-initramfs, rsync, gdisk, dosfstools, grub-efi-amd64-bin]\n' \"\$(ssh-keygen -y -f $R/admin)\"; } > user-data
+        { printf '#cloud-config\nusers: [{name: core, shell: /bin/bash, sudo: \"ALL=(ALL) NOPASSWD:ALL\", ssh_authorized_keys: [\"%s\"]}]\npackage_update: true\npackages: [cryptsetup, cryptsetup-initramfs, systemd-cryptsetup, rsync, gdisk, dosfstools, grub-efi-amd64-bin]\n' \"\$(ssh-keygen -y -f $R/admin)\"; } > user-data
         printf 'version: 2\nethernets:\n  lan:\n    match: {name: \"e*\"}\n    addresses: [${IP[build]}/24]\n    routes: [{to: default, via: 10.84.0.1}]\n    nameservers: {addresses: [10.84.0.1]}\n' > network-config
         xorriso -as mkisofs -quiet -output ../seed.iso -volid cidata -joliet -rock user-data meta-data network-config" || { say "FAIL the build VM's files"; exit 1; }
     vm build 2048 --disk path=$D/build.qcow2,bus=virtio $(for n in $ALL; do echo "--disk path=$D/$n.img,format=raw,bus=virtio,serial=$n"; done) --disk path=$D/seed.iso,device=cdrom
@@ -297,10 +312,10 @@ fresh() {       # the network as it was when it was set up, everything on
     off $ALL; vh "set -e; cd $D; rm -f *.img; cp --sparse=always kept/*.img .; rm -rf ctl/net; tar xf $R.net.tar -C ctl; find $R -mindepth 1 -delete; tar xf $R.ram.tar -C $R" || { say "FAIL the kept state"; exit 1; }
     start $ALL; [ "${LAB:-}" != two ] || { local n; for n in $ALL; do wait_for 120 asks_for_it $n; sleep 3; runs $n || type_at $n $R/keys/$n.password; wait_for 200 runs $n || { say "FAIL $n does not start"; exit 1; }; done; return; }
     power_back plum sorbet pear
-    # (pear's data disk is in /etc/crypttab, and its Debian has no systemd-cryptsetup: nothing opens it at boot, something later
-    # does. A disk that comes between the look and pear's turn stops the deletion, as it should: two runs of `backupskip` stopped
-    # so on 25 Dec 2026. Opened here as crypttab says, the trials see it as a machine that has been up a while)
-    on pear 'findmnt -n /mnt/data >/dev/null || { cryptdisks_start kiwi-data-mnt-data >/dev/null && mount /mnt/data; }'
+    # (pear's data disk opens at boot by its line in /etc/crypttab, as on a Debian from install media: Debian 13 reads that file
+    # with systemd-cryptsetup, which the Debian installer brings and the build VM above installs. Without it the disk opened only
+    # later, and one that comes between the look and pear's turn stops the deletion: two runs of `backupskip` on 25 Dec 2026)
+    wait_for 60 on pear 'findmnt -n /mnt/data'
     check $? "pear's data disk is open"; ours; }
 power_back() {  # NAME...: they were started: the first one's LUKS password is typed (the Tang servers wait for each other), the rest open by themselves
     local n first=$1; wait_for 120 asks_for_it $first; sleep 3; runs $first || type_at $first $R/keys/$first.password

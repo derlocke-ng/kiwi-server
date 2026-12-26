@@ -40,7 +40,7 @@ machines have changes that are saved and not applied yet, with *Apply*.
 Settings, Access rules and Linked networks all save there, each on its own
 line; Ctrl+S saves all of them at once. After *Discard* of changed settings,
 *Undo* in the message brings them back for a few seconds. *Save* and *Discard* also work while
-a job runs; *Apply* waits for it. Disk unlock's switches, the idle timeout and Kiwi
+a job runs; *Apply* waits for it. Disk unlock's At boot, Pause and Tang server switches, the idle timeout and Kiwi
 Server's Preferences take effect at once.
 
 When the network has a control node, *Save* sends the settings you changed to

@@ -47,7 +47,7 @@ go on with [the case after the next](#a-controller-was-lost-or-stolen).
 
 Its disk stays locked away from your network. Do this all the same:
 
-1. Open **Disk unlock** and turn off the machine's switch (its network unlock).
+1. Remove the machine (its page, **Remove**): its Tang keys go from every Tang server, and its disk no longer opens by them.
 2. Open **Recovery plan**, *Machine stolen*, **Rotate…**, and rotate the *Tang keys*, the SSH keys and the service secrets.
 3. Install a new machine under its name. It brings the data back from the backups.
 

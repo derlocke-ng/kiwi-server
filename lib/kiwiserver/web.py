@@ -8144,6 +8144,8 @@ def make_app(control: Control):
             return devices_page(request, error="There is no device called %s." % name)
         if wgeasy.own_key(config):              # QR code and download: its key is on the phone, the config here has none
             return devices_page(request, own=wgeasy.OWN_KEY % name)
+        if what != "add":                       # (its keys are in it: whoever sees it is named, as over /api/devices/NAME)
+            control.audit(u, "VPN configuration shown", device=name, address=address(request))
         if what == "download":          # the file itself, as a download: works in every browser, no script
             safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name) or "device"
             return Response(config, media_type="text/plain; charset=utf-8", headers={

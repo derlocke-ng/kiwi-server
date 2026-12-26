@@ -42,16 +42,37 @@ modules:
         only-arches: [aarch64]
         url: https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-arm64.tar.gz
         sha256: 2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436
+  # module sources (kiwi-server sources) are git repositories pinned to a commit: the runtime has no git
+  - name: git
+    buildsystem: simple
+    build-commands:
+      - make -j$FLATPAK_BUILDER_N_JOBS prefix=/app NO_TCLTK=1 NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 INSTALL_SYMLINKS=1 install
+      - install -Dm644 COPYING /app/share/licenses/git/COPYING
+    cleanup:
+      - /bin/git-cvsserver
+      - /bin/git-shell
+      - /bin/scalar
+      - /share/gitweb
+    sources:
+      - type: archive
+        url: https://www.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz
+        sha256: f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
   - name: kiwi-server
     buildsystem: simple
     build-commands:
       - KIWI_SCOPE=user KIWI_PREFIX=/app XDG_DATA_HOME=/app/share KIWI_GUI=1 ./install.sh install
-      - install -Dm644 packaging/flatpak/eu.kiwinetwork.KiwiServer.metainfo.xml /app/share/metainfo/eu.kiwinetwork.KiwiServer.metainfo.xml
+      # the release it is, in its metainfo: what the Flatpak repository checks before it signs it (VERSION of kiwi.manifest)
+      - >-
+        sed -e "s|@VERSION@|$(sed -n 's/^VERSION=//p' kiwi.manifest | head -1)|" -e "s|@DATE@|$(date -u +%Y-%m-%d)|"
+        packaging/flatpak/eu.kiwinetwork.KiwiServer.metainfo.xml > metainfo.xml
+      - install -Dm644 metainfo.xml /app/share/metainfo/eu.kiwinetwork.KiwiServer.metainfo.xml
       - install -Dm644 LICENSE /app/share/licenses/kiwi-server/LICENSE
       # what it is for, asked in the sandbox it is built for: the command, the store's age, the app's libraries
       - python3 -c 'import yaml, jinja2, gi; gi.require_version("Adw", "1"); from gi.repository import Adw'
       - PATH=/app/bin:$PATH kiwi-server version
       - /app/bin/age --version
+      - /app/bin/git --version
+      - grep -q 'release version="[0-9]*\.[0-9]*\.[0-9]*"' /app/share/metainfo/eu.kiwinetwork.KiwiServer.metainfo.xml
     sources:
       - type: dir
         path: ../..

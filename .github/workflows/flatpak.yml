@@ -1,22 +1,29 @@
 ---
 # Kiwi Server as a Flatpak (packaging/flatpak/): built for every change of what goes into it, and kept with the run for a few
-# days as a file to install by hand. Nothing is published.
+# days as a file to install by hand. For every release, once the release workflow has made it, the same build of the release's
+# tag becomes two files of that release: kiwi-server-VERSION-x86_64.flatpak and its .sha256, for a Flatpak repository to take.
 name: Flatpak
 
 on:
   pull_request:
     paths: ["packaging/flatpak/**", "gui/**", "install.sh", "kiwi.manifest", ".github/workflows/flatpak.yml"]
+  workflow_run:
+    workflows: ["release"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # a newer push replaces a pull request's build; a release's build is never cut off
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   flatpak:
+    if: github.event_name != 'workflow_run'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container:
@@ -32,6 +39,7 @@ jobs:
         with:
           manifest-path: packaging/flatpak/eu.kiwinetwork.KiwiServer.yml
           bundle: kiwi-server.flatpak
+          branch: stable        # a release's branch: this file is what a release would be
           # (no build cache: its key was the commit, so every run saved 29 MB that no run ever found again, 13 of the
           # step's 19 seconds; 78 such caches held 2.3 GB of the repository's 10 GB on 22 Dec 2026)
           cache: false
@@ -50,4 +58,93 @@ jobs:
           run version
           run init "$HOME/net/fleet.yaml" --answers "$HOME/answers.json" > /dev/null
           run validate "$HOME/net/fleet.yaml"
-          flatpak run --command=sh eu.kiwinetwork.KiwiServer -c 'age --version && ssh -V && command -v ssh-keygen openssl curl'
+          flatpak run --command=sh eu.kiwinetwork.KiwiServer -c 'age --version && ssh -V && git --version && command -v ssh-keygen openssl curl'
+          # what the sandbox cannot do is said (util.in_flatpak), not tried
+          run toolchain | grep 'not part of Kiwi Server as a Flatpak'
+          flatpak info --system --show-ref eu.kiwinetwork.KiwiServer | grep -Fx app/eu.kiwinetwork.KiwiServer/x86_64/stable
+
+  # ---- a release: its tag built as above, then its two files added to the release -------------------------------------
+  which:
+    # only after a push to this repository's main, as in starter.yml: no code of a pull request, from a fork or not, runs
+    # where a job may write to a release
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      wanted: ${{ steps.v.outputs.wanted }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - id: v
+        name: the version, its tag and its release, and whether that has its Flatpak already
+        run: |
+          v=$(sed -n 's/^VERSION=//p' kiwi.manifest | head -1)
+          if ! [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::VERSION is not a version: refusing"; exit 1; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          git rev-parse -q --verify "refs/tags/v$v" >/dev/null || { echo "::error::no tag v$v on main"; exit 1; }
+          gh release view "v$v" >/dev/null || { echo "::error::no release v$v"; exit 1; }
+          if gh release view "v$v" --json assets -q '.assets[].name' | grep -qx "kiwi-server-$v-x86_64.flatpak"; then
+              echo "v$v has its Flatpak already"
+          else
+              echo "wanted=1" >> "$GITHUB_OUTPUT"
+          fi
+
+  release-build:
+    needs: which
+    if: needs.which.outputs.wanted == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+      volumes:
+        - flatpak:/var/lib/flatpak
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.which.outputs.version }}
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
+        with:
+          manifest-path: packaging/flatpak/eu.kiwinetwork.KiwiServer.yml
+          bundle: kiwi-server-${{ needs.which.outputs.version }}-x86_64.flatpak
+          artifact-name: kiwi-server-release
+          branch: stable
+          cache: false
+      - name: Try it
+        env:
+          V: ${{ needs.which.outputs.version }}
+        run: |
+          flatpak install --system --noninteractive --bundle "kiwi-server-$V-x86_64.flatpak"
+          export HOME=/home/try; mkdir -p "$HOME"
+          flatpak run --command=kiwi-server eu.kiwinetwork.KiwiServer version | grep -F "$V"
+          flatpak info --system --show-ref eu.kiwinetwork.KiwiServer | grep -Fx app/eu.kiwinetwork.KiwiServer/x86_64/stable
+
+  release-files:
+    needs: [which, release-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write     # the release's files, and nothing else
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      V: ${{ needs.which.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kiwi-server-release       # (flatpak-builder's own upload of the bundle)
+      - name: attach them to the release
+        run: |
+          f="kiwi-server-$V-x86_64.flatpak"
+          sha256sum "$f" > "$f.sha256"
+          cat "$f.sha256"
+          # never --clobber: a release's file is not replaced (a Flatpak repository refuses a release whose file changed)
+          gh release upload "v$V" "$f" "$f.sha256"

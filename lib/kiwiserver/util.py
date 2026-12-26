@@ -527,6 +527,15 @@ def ca_mark(pem):
     return hashlib.sha256(pem.encode() if isinstance(pem, str) else pem).hexdigest()[:CA_MARK_DIGITS]
 
 
+FLATPAK_INFO = "/.flatpak-info"         # what Flatpak puts into every sandbox it starts
+
+
+def in_flatpak():
+    """Does this run as Kiwi Server's Flatpak (packaging/flatpak/)? There it reaches neither this computer's
+    NetworkManager nor sudo nor podman: what needs them says so, and how to get it (docs/install.md)."""
+    return os.path.isfile(FLATPAK_INFO)
+
+
 def which(name):
     for d in os.environ.get("PATH", "").split(os.pathsep):
         p = os.path.join(d, name)

@@ -14,6 +14,7 @@ from . import util
 from .util import KiwiError
 
 TOOLS = ("butane", "coreos-installer", "xorriso", "cpio", "gzip", "curl", "xz", "sfdisk", "debugfs", "e2fsck", "certutil")
+MEDIA = ("butane", "coreos-installer", "xorriso", "cpio", "sfdisk", "debugfs", "e2fsck")     # those for install media alone
 IMAGE = "localhost/kiwi-server-toolchain"
 
 
@@ -55,6 +56,9 @@ class Toolchain:
             return "native", ""
         if self.mode == "native":
             return None, "%s is not installed" % tool
+        if util.in_flatpak():       # no podman in the sandbox, and no image to build
+            return None, "%s is not part of Kiwi Server as a Flatpak%s" % (
+                tool, ": the network's control node makes install media" if tool in MEDIA else "")
         rt = self.runtime()
         if not rt:
             return None, "%s is not installed and neither podman nor docker is available" % tool
@@ -114,6 +118,9 @@ class Toolchain:
 
     def build_image(self, container_dir):
         rt = self.runtime()
+        if util.in_flatpak():
+            raise KiwiError("Kiwi Server as a Flatpak cannot build the toolchain image (no podman in its sandbox): the "
+                            "network's control node makes install media")
         if not rt:
             raise KiwiError("building the toolchain image needs podman or docker")
         df = os.path.join(container_dir, "Dockerfile")

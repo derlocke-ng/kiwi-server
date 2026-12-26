@@ -18,6 +18,11 @@ from . import util
 from .util import KiwiError
 
 
+# Kiwi Server as a Flatpak (util.in_flatpak): its sandbox has no nmcli and no way to this computer's NetworkManager
+FLATPAK_IMPORT = ("Kiwi Server as a Flatpak cannot set up this computer's VPN: import %s into its network settings "
+                  "as a WireGuard VPN, or connect with Kiwi Server installed on the computer (docs/install.md)")
+
+
 def connection_name(domain):
     """The connection's and the interface's name: 15 characters at most for an interface."""
     return ("kiwi-" + "".join(c for c in domain.split(".")[0].lower() if c.isalnum()))[:15]

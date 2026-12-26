@@ -9388,6 +9388,11 @@ def cmd_client(args):
     if args.action == "install":
         if bool(args.here) == bool(args.ssh):
             raise KiwiError("where? --here for this computer, or --ssh USER@ADDRESS for another")
+        if args.here and util.in_flatpak():     # no sudo in the sandbox, and no way out of it to this computer's root
+            raise util.Worded("Kiwi Server as a Flatpak cannot put Kiwi Agent onto this computer: kiwi-server desktop invite %s %s "
+                              "--code gives the code to type into Kiwi Agent here" % (typed_path(args.fleet), name),
+                              "Kiwi Server as a Flatpak cannot put Kiwi Agent onto this computer: type the desktop's invite "
+                              "code into Kiwi Agent here")
         if not controlsync.remote_of(fleet.dir):
             raise util.NamedError("not-joined", "the control node enrols the desktop: join it as a controller first (kiwi-server control join %s "
                                   "LINK)" % typed_path(args.fleet), page=NOT_JOINED % "the control node enrols the desktop")
@@ -9477,6 +9482,9 @@ def cmd_connect(args):
     if args.remove:
         if connectmod.have_networkmanager() and connectmod.down(domain):
             util.say("the connection %s is gone from this computer" % connectmod.connection_name(domain))
+        elif util.in_flatpak():
+            util.say("Kiwi Server as a Flatpak cannot change this computer's VPN: remove its WireGuard VPN of this network "
+                     "in its network settings yourself")
         rc = main(["enroll", path, name, "--remove"] + (["--ssh", args.ssh] if args.ssh else []))
         if rc:
             raise SystemExit(rc)
@@ -9502,7 +9510,9 @@ def cmd_connect(args):
             raise SystemExit(rc)
     tls = fleet.defaults.get("tls") or {}
     ca = os.path.join(fleet.resolve_path(tls.get("ca_dir") or "secrets/ca"), "kiwiCA.pem")
-    if not connectmod.have_networkmanager():
+    if util.in_flatpak():       # the computer has its NetworkManager: the sandbox does not reach it
+        util.say(connectmod.FLATPAK_IMPORT % shown_path(conf))
+    elif not connectmod.have_networkmanager():
         util.say("this computer has no NetworkManager: import %s into its WireGuard program yourself" % shown_path(conf))
     else:
         # the network's public names lead to their machines on the VPN as well (its DNS says so)

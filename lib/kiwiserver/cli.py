@@ -2001,7 +2001,7 @@ def cmd_remove(args):
     if (erased or part) and erase is None:
         rest = list(was.get("rest") or []) + ([wipe.PART_STAYS] if part else [])
     # (its data disks that the erase did not take: it is not called erased then, and a Delete network that goes on names them)
-    stayed = list((wipe.record(fleet_state(fleet), h) if erase is not None else was).get("kept") or []) if erased else []
+    stayed = list((wipe.record(fleet_state(fleet), h) if erase is not None else was).get("kept") or []) if erased or part else []
     # who still counts on it: said, not changed (their settings are the owner's)
     # (a standby master has its master's host name: what is kept under that is the master's, and stays)
     for x in others if not h.standby_of else []:
@@ -2093,7 +2093,8 @@ def cmd_remove(args):
     elif erased:
         util.say("%s is erased and out of %s" % (name, shown_path(fleet.path)))
     elif part:
-        util.say("%s is out of %s. Delete or reinstall its server at its hosting provider" % (name, shown_path(fleet.path)))
+        util.say("%s is out of %s. Delete or reinstall its server at its hosting provider%s" % (name, shown_path(fleet.path),
+                                                                                              ". " + wipe.not_erased(stayed) if stayed else ""))
     else:
         util.say("%s is out of %s. The machine itself still has what it had: wipe it, or power it off" % (name, shown_path(fleet.path)))
     if is_master(h):            # (they take its key, and the other master its link, until they have their new files)

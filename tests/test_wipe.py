@@ -411,6 +411,48 @@ class OnMachine(unittest.TestCase):
                     self.assertRaisesRegex(KiwiError, "did not say whether the LUKS keys of"):
                 self.erase(found)
 
+    def test_a_cut_after_a_data_disk_kept_its_keys_says_nothing_of_the_system(self):
+        """An outside review, 26 Dec 2026: the data disks go first, so a data disk's "left" and then silence was taken for "nothing was
+        erased", while the system disk's keys could be gone."""
+        self.machine()
+        found = self.look()
+        for answer in ("left %s\n" % DATA, "left 1111\n", "left %s\ngone 1111\n" % DATA):
+            with self.subTest(answer), mock.patch.object(remote, "run", lambda *a, answer=answer, **k: ("whose ours\n" + answer).encode()):
+                with self.assertRaises(KiwiError) as e:
+                    self.erase(found)
+                self.assertNotIsInstance(e.exception, wipe.Nothing)
+        for answer in ("left %s\n" % SYS, "left %s\nleft %s\n" % (DATA, SYS)):     # (it said so of its system disk, and stopped)
+            with self.subTest(answer), mock.patch.object(remote, "run", lambda *a, answer=answer, **k: ("whose ours\n" + answer).encode()):
+                with self.assertRaises(wipe.Nothing):
+                    self.erase(found)
+
+    def test_a_line_with_a_luks_id_reads_whole(self):
+        """The same review: a cut "sought" line was left out in silence, and an "other" disk without its LUKS id at a place with a
+        space read its size as the id."""
+        for line in ("sought", "sought %s %s" % (DATA, USB)):
+            with mock.patch.object(remote, "run", lambda *a, line=line, **k: ("whose ours\n%s\nlooked\n" % line).encode()), \
+                    self.assertRaisesRegex(KiwiError, "does not read"):
+                self.look()
+        with mock.patch.object(remote, "run", lambda *a, **k: b"whose ours\nother /dev/sdc1 - 10G /mnt/my data\nlooked\n"):
+            self.assertEqual(self.look()["other"], [{"dev": "/dev/sdc1", "uuid": "", "size": "10G", "at": "/mnt/my data"}])
+        self.machine(luks=dict(disks()["luks"], **{"/dev/sdc1": {"uuid": "", "slots": [0]}}))
+        self.assertEqual(self.look()["other"], [{"dev": "/dev/sdc1", "uuid": "", "size": "20G", "at": ""}])
+
+    def test_a_former_data_disk_that_is_attached_is_named_as_it_is(self):
+        """The same review: one that only the record of its LUKS password names, attached as a disk Kiwi did not set up, was "not
+        attached"; on a rented server its provider formats it, and it was called not erased."""
+        found = dict(self.look_of(), other=[{"dev": "/dev/sdb1", "uuid": DATA, "size": "20G", "at": ""}], data=[])
+        self.assertEqual(wipe.kept(found, rented=True, had=[DATA]), [])
+        self.assertEqual([x for x in wipe.remains(found, rented=True, had=[DATA]) if DATA in x], [])
+        self.assertEqual(wipe.kept(found, had=[DATA]), [{"disk": "/dev/sdb1", "why": "not in its settings any more, so not erased"}])
+        q = {"rows": [{"host": "quince", "erased": False, "disks": wipe.fates(found), "rented": False, "kept": []}]}
+        rows = [r["title"] for r in ui._stays_rows(q, kept={"quince": wipe.kept(found, had=[DATA])})]
+        self.assertEqual([t for t in rows if "/dev/sdb1" in t], ["quince: /dev/sdb1"])
+
+    def look_of(self):
+        self.machine()
+        return self.look()
+
     def test_a_data_disk_that_does_not_go_is_said(self):
         m = self.machine(refuse=["/dev/sdb1"])
         self.assertEqual(self.erase(), {"gone": [SYS], "left": [DATA], "unsure": []})
@@ -986,6 +1028,38 @@ class TestRemoveAndErase(Base):
         self.assertEqual((rc, api.formatted), (0, 1), said)
         self.assertIn("quince is erased and out of", said)
         self.assertNotIn("Still opens with its LUKS key", said)
+
+    def test_a_rented_servers_data_disk_that_kept_its_keys_is_named_until_its_provider_formatted_it(self):
+        """An outside review, 26 Dec 2026: its provider's part failed after the machine's own, and every surface said its disks were
+        erased; removed then without erasing, the disk was not named at all."""
+        for then in ("remove", "again"):
+            with self.subTest(then):
+                (f, api), self.up = self.rented(), True
+                self.m.set(disks(refuse=["/dev/sdb1"]))
+                api.fail_task = True
+                rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+                self.assertEqual(rc, 1, said)
+                words = "Not erased: data disk /mnt/data (still opens with its LUKS key)"
+                self.assertIn(words, said)
+                self.assertNotIn("itself is erased", said)
+                self.up = False
+                with mock.patch.object(cli.unlock, "waiting_place", lambda h: None), mock.patch.object(cli.unlock, "boot_key_unknown", lambda h: None):
+                    out = json.loads(self.cli("status", f.path, "quince", "--porcelain")[1])["hosts"][0]["problems"][0]
+                self.assertIn(words, json.dumps(out))
+                q = json.loads(self.cli("remove", f.path, "quince", "--erase", "--dry-run", "--porcelain")[1])
+                self.assertEqual([d["disk"] for d in q["kept"]], ["/mnt/data"])
+                self.assertNotIn(ui.ERASE_PART, [p.get("text") for p in ui.remove_place(q)["parts"]])
+                if then == "remove":            # (given up: out of the network, its server at the provider as it is)
+                    rc, said = self.cli("remove", f.path, "quince", "--yes")
+                    self.assertEqual(rc, 0, said)
+                    self.assertIn(words, said)
+                    self.assertEqual([d["disk"] for d in cli.fleet_state(f)[wipe.KEPT]["quince"]["disks"]], ["/mnt/data"])
+                else:                           # (its provider formats it now: nothing of it stays)
+                    api.fail_task = False
+                    rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+                    self.assertEqual((rc, api.formatted), (0, 1), said)
+                    self.assertIn("quince is erased and out of", said)
+                    self.assertNotIn(wipe.KEPT, cli.fleet_state(f))
 
     def test_a_rented_server_whose_connection_never_opens_is_not_touched_at_its_provider(self):
         f, api = self.rented()
@@ -1673,6 +1747,33 @@ class TestThePage(WebBase):
             self.ask("/login", {"password": self.PW})
             status, body = self.ask("/api/hosts/quince/erase")
         self.assertEqual((status, json.loads(body)["disks"]), (200, TestThePlace.Q["disks"]))
+
+
+class TestTheJobsEnd(WebBase):
+    def test_a_data_disk_that_was_not_erased_is_named_where_the_job_is_read(self):
+        """An outside review, 26 Dec 2026: the control node's job of it ended "Done.", Activity said "Erased and removed", the app "done"."""
+        kept = [{"disk": "/mnt/data", "why": "still opens with its LUKS key"}]
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        cli.change_state(self.f, lambda s: s.__setitem__(wipe.KEPT, {"quince": {"at": 1, "disks": kept}}))
+        jid = self.c.start("remove-erase", ["quince"], user="test", at="quince", module="seen-0123456789abcdef")
+        for _i in range(200):
+            if self.c.job(jid)["state"] not in ("waiting", "running"):
+                break
+            time.sleep(0.05)
+        self.assertEqual((self.c.job(jid)["state"], self.c.job(jid).get("kept")), ("ok", kept))
+        body = self.ask("/jobs/" + jid)[1]
+        self.assertIn("quince is out of the network. Not erased: data disk /mnt/data (still opens with its LUKS key)", body)
+        self.assertNotIn(">Done.<", body)
+        entry = next(e for e in self.c.audit_tail(20) if e.get("what") == "remove-erase" and e.get("result"))
+        from kiwiserver import timeline
+        line = timeline._logged(entry)
+        self.assertEqual(line["what"], "Removed · Disk not erased")
+        self.assertIn("/mnt/data", line["detail"])
+        said = ":: quince is out of fleet.yaml. Not erased: data disk /mnt/data (still opens with its LUKS key)\n"
+        self.assertEqual(ui.job_ended("Erasing and removing quince…", True, said),
+                         "Erasing and removing quince: Not erased: data disk /mnt/data (still opens with its LUKS key)")
+        self.assertEqual(ui.job_ended("Erasing and removing quince…", True, ":: quince is erased and out of fleet.yaml\n"),
+                         "Erasing and removing quince: done")
 
 
 class TestTheJob(unittest.TestCase):

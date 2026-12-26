@@ -14484,7 +14484,8 @@ class Window(Adw.ApplicationWindow):
         else:
             if args[:1] == ["next"] and len(args) > 2:
                 getattr(self, "_setup_tries", {}).pop(args[2], None)
-            self.toast(uimod.job_ended(what, rc == 0, said), "ok" if rc == 0 else "bad")
+            ended = uimod.job_ended(what, rc == 0, said)
+            self.toast(ended, ("ok" if ended.endswith(": done") else "warn") if rc == 0 else "bad")
         self.poll()
         for key in list(self.areas_stale):      # what a job changed under an area
             self.areas_stale.discard(key)

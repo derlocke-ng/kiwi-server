@@ -303,9 +303,10 @@ def job_ended(what, ok, said=""):
     """How a job ended, in one line, from what it was said to do ("Backing up papaya…"): done, or failed and why, its last
     `error:` or else its last line."""
     what = str(what or "").rstrip("…. ") or "The job"
-    if ok:
-        return what + ": done"
     lines = [x.strip() for x in str(said or "").splitlines() if x.strip()]
+    if ok:          # (a machine removed whose data disk was not erased: wipe.not_erased, never "done")
+        kept = next((x[x.index("Not erased: data disk "):] for x in reversed(lines) if "Not erased: data disk " in x), "")
+        return what + (": " + kept if kept else ": done")
     why = jobsummary.reason(lines) or jobsummary.plain(lines[-1] if lines else "")
     return what + ": failed" + (": " + why if why else "")
 
@@ -2744,6 +2745,7 @@ ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies
 ERASE_DONE = "Its disks are erased already. Remove takes it out of the network."
 ERASE_KEPT = "Erased already, except the data disks below: they may still open with its LUKS key. Remove takes it out of the network."
 ERASE_PART = "Its disks are erased. Its server snapshots at the provider can still hold them: erase it again."
+ERASE_PART_KEPT = "Erased, except the data disks below. Its server at the provider is not: erase it again."
 ERASE_LOST = "The data below is only on this machine now. Back it up first, or give it up."
 
 
@@ -2800,10 +2802,10 @@ def remove_place(q):
         parts += [{"kind": "note", "text": t, "links": []} for t in ["Cannot be erased: %s." % q["can"]] + q["instead"]]
     if q["erased"]:
         parts.append({"kind": "note", "text": ERASE_KEPT if q.get("kept") else ERASE_DONE, "links": []})
+    if q.get("part") and not q["can"]:
+        parts.append({"kind": "note", "text": ERASE_PART_KEPT if q.get("kept") else ERASE_PART, "links": []})
     if q.get("kept"):
         parts.append(group("Not erased", kept_rows(q["kept"])))
-    if q.get("part") and not q["can"]:
-        parts.append({"kind": "note", "text": ERASE_PART, "links": []})
     if disk_rows(q):
         parts.append(group("Disks", [row(a, b) for a, b in disk_rows(q)]))
     if q["others"]:
@@ -2852,7 +2854,7 @@ def _stays_rows(q, leave=(), kept=None):
     rows = [row(r["host"], DELETE_STATES["unsure" if r.get("unsure") else "stays"]) for r in q["rows"] if r["host"] in leave]
     rows += [row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
              for (a, b), d in zip(disk_rows(r), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"
-             and not (r["host"] in kept and d["what"] in ("missing", "twice"))]
+             and not (r["host"] in kept and (d["what"] in ("missing", "twice") or d["what"] == "other" and d["dev"] in [x["disk"] for x in kept[r["host"]]]))]
     return rows + [x for n, disks in kept.items() if n not in leave for x in kept_rows(disks, n)]
 
 
@@ -2894,8 +2896,9 @@ def delete_place(q):
     parts.append({"kind": "note", "text": DELETE_OWN, "links": []})
     if q["outside"]:
         parts.append({"kind": "note", "text": DELETE_OUTSIDE, "links": []})
-    if _stays_rows(q):
-        parts.append(group("Not erased", _stays_rows(q)))
+    stays = _stays_rows(q, kept=began.get("kept"))        # (with the ones that went before a cut)
+    if stays:
+        parts.append(group("Not erased", stays))
     if q["desktops"]:
         parts.append(group("Desktops", [row(n, "Opens with its LUKS password alone: note it first") for n in q["desktops"]]))
     stops = [r for r in q["rows"] if r["why"]]

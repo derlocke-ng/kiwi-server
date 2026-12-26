@@ -229,7 +229,8 @@ try:
     check("CoreOS: the next one is kept, the half-written one is gone",
           core.store(wrapped, n3) == ("kept", n3) and core.sh("ls -a /boot/%s" % backup.BOOT_FOLDER).split()[2:] == [n3])
     left = core.sh("ls -a /run | grep kiwi-boot-copy; true").split()
-    check("CoreOS: ...and what the killed one left in /run (%s)" % " ".join(left), left == ["kiwi-boot-copy.lock"])
+    # (a work folder goes ten minutes on: one younger can be a writer's that waits for the lock)
+    check("CoreOS: ...and what the killed one left in /run (%s)" % " ".join(left), "kiwi-boot-copy.lock" in left and "kiwi-boot-copy-lifted" not in left)
     dev = core.sh("findmnt -n -r -o SOURCE --mountpoint /boot").strip()
     where = core.sh("findmnt -n -r -o TARGET,VFS-OPTIONS -S %s" % shlex.quote(dev)).strip().splitlines()
     say("CoreOS: its boot partition %s is mounted at: %s" % (dev, "; ".join(where)))
@@ -291,8 +292,8 @@ try:
     check("CoreOS: read back, it is the same file and opens with parts 2 and 3", r.stdout == wrapped and opens_with_parts(r.stdout, made, data))
 
     # ---- Debian
-    check("Debian (cloud image, no boot partition of its own): nothing written",
-          deb.store(wrapped, n1) == ("none", "") and deb.sh("ls /boot/%s 2>/dev/null; true" % backup.BOOT_FOLDER).strip() == "")
+    check("Debian (cloud image, no boot partition of its own, nothing mounted at /boot): nothing written",
+          deb.store(wrapped, n1) == ("unseen", "") and deb.sh("ls /boot/%s 2>/dev/null; true" % backup.BOOT_FOLDER).strip() == "")
     def refused(at):
         return deb.sh("touch %s/kiwi-drill-probe 2>/dev/null && { rm -f %s/kiwi-drill-probe; echo written; } || echo refused" % (at, at)).strip() == "refused"
 

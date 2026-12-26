@@ -363,13 +363,16 @@ def job_failed(job):
     return "Failed: %s%s" % (job["error"], "" if job["error"].endswith((".", "?", "!")) else ".")
 
 
+JOB_KEPT = ("Not erased: data disk ", "Not deleted: the network backup", "Not known whether deleted: the network backup")      # (wipe's words)
+
+
 def job_ended(what, ok, said=""):
     """How a job ended, in one line, from what it was said to do ("Backing up papaya…"): done, or failed and why, its last
     `error:` or else its last line."""
     what = str(what or "").rstrip("…. ") or "The job"
     lines = [x.strip() for x in str(said or "").splitlines() if x.strip()]
-    if ok:          # (a machine removed whose data disk was not erased: wipe.not_erased, never "done")
-        kept = next((x[x.index("Not erased: data disk "):] for x in reversed(lines) if "Not erased: data disk " in x), "")
+    if ok:          # (a machine removed whose data disk was not erased, wipe.not_erased, or whose network backup stays on its boot partition: never "done")
+        kept = next((x[x.index(w):] for x in reversed(lines) for w in JOB_KEPT if w in x), "")
         return what + (": " + kept if kept else ": done")
     why = jobsummary.reason(lines) or jobsummary.plain(lines[-1] if lines else "")
     return what + ": failed" + (": " + why if why else "")
@@ -3188,6 +3191,7 @@ def luks_new_place(m):
 
 
 REMOVE_INFO = "Off the VPN and out of the settings. Its disk keeps its data and its secrets."
+REMOVE_BOOT_COPY = "Its boot partition keeps a network backup (%s): Remove alone leaves it there, Remove and erase deletes it."
 ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it is told to power off. No LUKS password opens them again."
 ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
 ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies…"
@@ -3212,11 +3216,12 @@ def disk_rows(q):
     command line."""
     words = {"system": "System: its LUKS keys go, nothing opens it", "data": "Data disk: its LUKS keys go, nothing opens it",
              "other": "LUKS, not set up by Kiwi: stays as it is", "plain": "Not encrypted: stays readable",
-             "missing": "Not attached: stays as it is", "twice": "Two disks have its LUKS id: both stay as they are", "boot": "Boot partition: stays readable, no data on it"}
+             "missing": "Not attached: stays as it is", "twice": "Two devices have its LUKS id: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
     out = []
     for d in q["disks"]:
         sub = ("Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
-               "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else words[d["what"]])
+               "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else
+               "Former data disk: stays as it is" if d.get("former") else words[d["what"]])
         out.append((", ".join(x for x in (d["dev"], d["at"] if d["what"] != "system" else "", d["size"] if d["size"] != "-" else "") if x), sub))
     for x in q.get("provider") or [] if not q.get("can") else []:
         out.append(("Disk " + ", ".join(w for w in (x["name"], x["size"]) if w), "At its hosting provider: formatted") if x["what"] == "disk" else
@@ -3244,6 +3249,8 @@ def remove_place(q):
               "submit": dict(button("Remove", "run:remove:" + name, "destructive"),
                              ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is.", "Remove"])}]
     place = {"key": "remove", "title": "Remove", "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
+    if q.get("boot_copy"):
+        parts.append({"kind": "note", "text": REMOVE_BOOT_COPY % q["boot_copy"], "links": []})
     if q.get("asking"):
         parts.append({"kind": "note", "text": ERASE_ASKING, "links": []})
         return place

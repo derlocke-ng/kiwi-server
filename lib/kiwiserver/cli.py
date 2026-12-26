@@ -2044,7 +2044,28 @@ def cmd_remove(args):
     if (erased or part) and erase is None:
         rest = list(was.get("rest") or []) + ([wipe.PART_STAYS] if part else [])
     # (its data disks that the erase did not take: it is not called erased then, and a Delete network that goes on names them)
-    stayed = list((wipe.record(fleet_state(fleet), h) if erase is not None else was).get("kept") or []) if erased or part else []
+    after = wipe.record(fleet_state(fleet), h) if erase is not None else was
+    stayed = list(after.get("kept") or []) if erased or part else []
+    on_boot = boot_copy_of(fleet_state(fleet), name) if not (erased or part) else ""      # (Remove alone leaves it on its boot partition)
+    # (what its erase left of the network backup on its boot partition, wipe.copy_left: its provider formats a rented one's disks)
+    boot_left = str(after.get("copy") or "") if erased and not after.get("provider") else ""
+
+    def keep(state):            # (noted before anything else of it goes: a Delete network that goes on reads it, wipe.KEPT)
+        if stayed or boot_left:     # (each note its own: one written again with the same disks is a new one, netdelete._removed)
+            state.setdefault(wipe.KEPT, {})[name] = dict({"at": int(time.time()), "id": os.urandom(8).hex(), "disks": stayed},
+                                                         **({"copy": boot_left} if boot_left else {}))
+        elif name in (state.get(wipe.KEPT) or {}):
+            state[wipe.KEPT].pop(name)
+            if not state[wipe.KEPT]:
+                state.pop(wipe.KEPT)
+    if stayed or boot_left or name in (fleet_state(fleet).get(wipe.KEPT) or {}):
+        try:
+            change_state(fleet, keep)
+        except OSError as e:
+            if stayed:
+                raise KiwiError("%s: what its erase did not take could not be noted (%s). %s. It is still in the network: the same command "
+                                "goes on" % (name, e, wipe.not_erased(stayed))) from None
+            util.warn("what the network remembers of %s could not be %s (%s)" % (name, "noted" if boot_left else "cleared", e))
     # who still counts on it: said, not changed (their settings are the owner's)
     # (a standby master has its master's host name: what is kept under that is the master's, and stays)
     for x in others if not h.standby_of else []:
@@ -2107,16 +2128,12 @@ def cmd_remove(args):
             (state.get(key) or {}).pop(name, None)
         partmove.forget_moves(state, name)
         partstandby.forget_machine(state, name)
-        if stayed:
-            state.setdefault(wipe.KEPT, {})[name] = {"at": int(time.time()), "disks": stayed}
-        elif name in (state.get(wipe.KEPT) or {}):
-            state[wipe.KEPT].pop(name)
-            if not state[wipe.KEPT]:
-                state.pop(wipe.KEPT)
+        if erased and after.get("provider"):          # (its provider formatted that disk; one its erase deleted is off the record: wipe.run)
+            ((state.get("copy") or {}).get("boot") or {}).pop(name, None)
     try:
         change_state(fleet, forget)
-    except OSError:
-        pass
+    except OSError as e:
+        util.warn("what the network remembers of %s could not be cleared (%s): status may still name it" % (name, e))
     # its SSH host keys too: the next machine may get its VPN address or its name
     others = {a for o in fleet.hosts.values() if o.name != name for a in remote.addresses(o)}
     remote.forget([a for a in remote.addresses(h) if a not in others])
@@ -2141,6 +2158,9 @@ def cmd_remove(args):
                                                                                               ". " + wipe.not_erased(stayed) if stayed else ""))
     else:
         util.say("%s is out of %s. The machine itself still has what it had: wipe it, or power it off" % (name, shown_path(fleet.path)))
+    if on_boot:
+        util.warn("%s keeps a network backup on its boot partition (%s/%s/%s), encrypted for the secret store's keys: it stays there"
+                  % (name, backupmod.BOOT, backupmod.BOOT_FOLDER, on_boot))
     if is_master(h):            # (they take its key, and the other master its link, until they have their new files)
         util.say("Now apply the other machines: until then they still take %s for a master" % name)
 

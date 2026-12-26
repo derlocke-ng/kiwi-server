@@ -57,7 +57,8 @@ Debian, 16 MB on Fedora CoreOS, whose updates make room by dropping the older
 deployment. A read-only `/boot`, as on Fedora CoreOS, stays read-only; one that
 the system made read-only itself is not written. What does not work there is a warning in the
 backup's output, never a failed backup. A machine that leaves the network keeps
-its last one, also after *Remove and erase*: encrypted, but as old as that day.
+its last one, encrypted, but as old as that day: `remove` names it. *Remove and
+erase* deletes it before the disks lose their keys.
 
 ### What a network backup holds
 

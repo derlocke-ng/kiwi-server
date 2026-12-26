@@ -507,27 +507,50 @@ def _command(argv):
         return e.code if isinstance(e.code, int) else 0 if e.code is None else 1
 
 
-def _kept(fleet, name, disks):
+def _kept(fleet, name, disks, copy=None):
     """What the erase of this machine did not take (wipe.kept), kept with the deletion: said at its end, also by a run after a cut.
-    None: all of it went, also what an earlier run had said of it."""
+    None: all of it went, also what an earlier run had said of it. `copy`: what stays of its network backup on the boot partition
+    (wipe.copy_left), where that is known."""
     from . import cli
 
     def put(state):
-        d = state.setdefault("delete", {})
-        if disks:
-            d.setdefault("kept", {})[name] = list(disks)
-        else:
-            (d.get("kept") or {}).pop(name, None)
+        _put(state.setdefault("delete", {}), name, disks, copy)
     cli.change_state(fleet, put)
 
 
-def _removing(fleet, name):
+def _put(d, name, disks, copy=None):
+    if disks:
+        d.setdefault("kept", {})[name] = list(disks)
+    else:
+        (d.get("kept") or {}).pop(name, None)
+    if copy:
+        d.setdefault("copies", {})[name] = copy
+    elif copy is not None:
+        (d.get("copies") or {}).pop(name, None)
+
+
+def copies_said(copies):
+    """The deletion's record of the network backups that stay on boot partitions, in sentences: [" quince: Not deleted: …"]."""
+    return [" %s: %s" % (n, wipe.COPY_STAYS if c == "stays" else wipe.COPY_UNKNOWN) for n, c in sorted((copies or {}).items())]
+
+
+def _removing(fleet, name, erase=False):
     """Right before its removal (`remove`, here or as the control node's job): what the network's state had of it then (wipe.KEPT), with
     the deletion. What is there once it is out of the fleet file, and was not before, is this removal's: no clock is compared, the
-    control node's can differ from this one's."""
+    control node's can differ from this one's, and each note has an id of its own. `erase`: the removal erases it (wherever it runs,
+    the erase's record is there)."""
     from . import cli
     before = (wipe.fleet_state(fleet).get(wipe.KEPT) or {}).get(name)
-    cli.change_state(fleet, lambda state: state.setdefault("delete", {}).setdefault("removing", {}).__setitem__(name, before))
+    cli.change_state(fleet, lambda state: state.setdefault("delete", {}).setdefault("removing", {}).__setitem__(
+        name, {"before": before, "erase": bool(erase)}))
+
+
+def _not_removing(fleet, name):
+    """Its removal failed: nothing of it is to come back (unheard_of). One that is out of the fleet file all the same keeps its record
+    of the removal: _removed takes what it noted."""
+    from . import cli, config
+    if name in config.Fleet.load(fleet.path).hosts:
+        cli.change_state(fleet, lambda state: ((state.get("delete") or {}).get("removing") or {}).pop(name, None))
 
 
 def _removed(fleet):
@@ -542,18 +565,38 @@ def _removed(fleet):
     def take(state):
         out.clear()
         d = state.setdefault("delete", {})
-        for n, before in list((d.get("removing") or {}).items()):
+        for n, was in list((d.get("removing") or {}).items()):
             if n in there:
                 continue
             got = (state.get(wipe.KEPT) or {}).get(n)
-            out[n] = list(got.get("disks") or []) if isinstance(got, dict) and got != before else []
-            if out[n]:
-                d.setdefault("kept", {})[n] = out[n]
-            else:
-                (d.get("kept") or {}).pop(n, None)
+            new = isinstance(got, dict) and got != (was or {}).get("before")
+            out[n] = list(got.get("disks") or []) if new else []
+            _put(d, n, out[n], str(got.get("copy") or "") if new else "")
             d["removing"].pop(n)
     cli.change_state(fleet, take)
     return out
+
+
+def unheard_of(fleet, state, leave=()):
+    """The machines whose removal by the control node did not come back to this copy by the end (the last master is gone, so no sync
+    brings it): [names]. Its job ended well, so it was erased there; what of its data disks it did not take is on record at the control node
+    only, unless it was erased here before (its removal alone went there). So those are kept with the deletion as not known (wipe.UNKNOWN):
+    the ones of its settings by their place, and the ones its LUKS password opened (NAME.data) by their LUKS UUID, but for those the erase
+    here has a place for. And so is a network backup on its boot partition. A removal that failed is none (_not_removing), nor one that was
+    left after it."""
+    from . import cli, config, luks
+    names = sorted(n for n in (state.get("delete") or {}).get("removing") or {} if n in fleet.hosts and n not in leave)
+    for n in names:
+        h, was = fleet.hosts[n], (state["delete"]["removing"][n] or {})
+        rec = wipe.record(state, h)
+        if rec.get("step") == wipe.ERASED and not was.get("erase"):     # (what its erase here left stands)
+            _kept(fleet, n, list(rec.get("kept") or []), str(rec.get("copy") or ""))
+            continue
+        placed = set((rec.get("data") or {}).values())
+        disks = [{"disk": at, "why": wipe.UNKNOWN} for _d, at, _f, _e in config.mounts_of(h.cfg)]
+        disks += [d for d in wipe.kept(None, had=luks.data_ids(h)) if d["disk"][len("LUKS UUID "):] not in placed]
+        _kept(fleet, n, disks, "unknown" if cli.boot_copy_of(state, n) else "")
+    return names
 
 
 def vpn_gone(fleet, roles, state):
@@ -562,10 +605,59 @@ def vpn_gone(fleet, roles, state):
     return any(not wipe.never(h) and wipe.record(state, h).get("step") == wipe.ERASED for h in end)
 
 
+HOLDER = {"window": "Kiwi Server's window", "line": "the command line", "rest": "Keep the rest"}
+
+
+@contextlib.contextmanager
+def one_run(args):
+    """One Delete network of a network at a time on this controller, from the command line and from Kiwi Server's window alike: a
+    second one is refused before it asks anything, and says which one runs. Two at once would each erase the machines, and each write
+    the deletion's record (`delete`) as its own. A look (--porcelain, --dry-run) changes nothing and waits for none."""
+    import fcntl
+    network = os.path.dirname(os.path.realpath(args.fleet))
+    if args.porcelain or args.dry_run or not os.path.isfile(args.fleet):
+        yield                           # (no such network: load says it, and no folder is made for it)
+        return
+    folder = os.path.join(network, "output", ".changes", "delete-network")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(folder, ".kiwi-lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise KiwiError("Delete network of this network runs already on this controller%s: nothing was done. Wait for its end, "
+                            "or stop that one" % _holder(fd)) from None
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, json.dumps({"pid": os.getpid(), "since": int(time.time()),
+                                  "from": "rest" if args.keep_rest else "window" if args.shown else "line"}).encode(), 0)
+        try:
+            yield
+        finally:            # (still held: who comes next reads no run that is over)
+            with contextlib.suppress(OSError):
+                os.ftruncate(fd, 0)
+    finally:
+        os.close(fd)
+
+
+def _holder(fd):
+    """Which run holds the lock (one_run), as words: " (Kiwi Server's window, process 4242, since 12:05)", or "". What it wrote is read
+    as it is: a run that took the lock this moment has not written yet, and one that ended in a crash left its own."""
+    try:
+        w = json.loads(os.pread(fd, 4096, 0).decode())
+        return " (%s, process %d, since %s)" % (HOLDER[w["from"]], int(w["pid"]), util.at(int(w["since"])))
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, OverflowError):
+        return ""
+
+
 def run(args):
-    from . import cli, ui
     if os.environ.get("KIWI_CONTROL_HOST"):
         raise KiwiError("a network is deleted from a controller: this control node goes with it")
+    with one_run(args):
+        return _run(args)
+
+
+def _run(args):
+    from . import cli, ui
     # (first of all, before the network is loaded: recovery_key says why)
     key = "" if args.dry_run or args.porcelain or args.keep_rest else recovery_key(args)
     fleet, roles, ms = cli.load(args)
@@ -575,6 +667,11 @@ def run(args):
             raise KiwiError("no deletion of this network is under way")
         for n, disks in sorted((began.get("kept") or {}).items()):     # (said once more: the record of them goes with the deletion's)
             util.warn("%s: %s" % (n, wipe.not_erased(disks)))
+        for x in copies_said(began.get("copies")):
+            util.warn(x.strip())
+        if args.dry_run or args.porcelain:          # (a look: no lock is taken for it, one_run)
+            util.say("the rest of the network would stay: %s. Nothing done" % ", ".join(fleet.hosts))
+            return None
         cli.change_state(fleet, lambda state: state.pop("delete", None) and None)
         cli.state_told(fleet)                   # (the control node and the other controllers hear of it now, not at the next sync)
         state = wipe.fleet_state(fleet)
@@ -650,7 +747,7 @@ def run(args):
     # the machines whose removal had not come back here; read under the state's lock, as it is written)
     def begin(state):
         old = state.get("delete") or {}
-        state["delete"] = dict({k: old[k] for k in ("near", "kept", "removing") if k in old and not old.get("done")},
+        state["delete"] = dict({k: old[k] for k in ("near", "kept", "copies", "removing") if k in old and not old.get("done")},
                                **{"at": int(time.time()), "shown": shown, "leave": leave, "backup": kept, "opened": opened})
     cli.change_state(fleet, begin)
 
@@ -674,19 +771,25 @@ def run(args):
         if r["erased"]:                         # (cut off after it said its keys are gone, before it was out of the fleet file)
             _removing(fleet, n)
             if _command(["remove", args.fleet, n, "--yes"]):
+                _not_removing(fleet, n)
+                removed()                       # (one that went out of the file before it failed is taken)
                 raise KiwiError("%s is erased, and could not be taken out of the network: the same command goes on from here" % n)
             removed()
             continue
         why = differs(r, shown.get(n))          # (Kiwi Server's: between what it showed and this look)
         if not why:
-            _removing(fleet, n)
+            _removing(fleet, n, erase=True)
         if not why and _command(["remove", args.fleet, n, "--erase", n, "--seen", shown[n]["seen"], "--lose", ",".join(shown[n]["lost"] + own)]):
             fleet, roles, ms = cli.load(args)
-            if n in fleet.hosts and wipe.record(wipe.fleet_state(fleet), fleet.hosts[n]).get("step") not in (wipe.SENT, wipe.PART, wipe.ERASED):
+            step = wipe.record(wipe.fleet_state(fleet), fleet.hosts[n]).get("step") if n in fleet.hosts else None
+            _not_removing(fleet, n)
+            if n in fleet.hosts and step not in (wipe.SENT, wipe.PART, wipe.ERASED):
                 first, end = order(fleet, roles)
                 why = differs(_row(fleet.hosts[n], _asked(fleet, roles, ms, fleet.hosts[n], end), end, seen["offsite"]), shown[n])
             if not why:
-                raise KiwiError("%s is not erased, so the rest of the network stays. The same command goes on from here" % n)
+                removed()
+                raise KiwiError(("%s is erased, and could not be taken out of the network: the same command goes on from here" if step == wipe.ERASED
+                                 else "%s is not erased, so the rest of the network stays. The same command goes on from here") % n)
         if why:
             alone[n] = why
             util.tell("erase-left:" + n)
@@ -734,20 +837,27 @@ def run(args):
                 wait(20)
         for x in rest:
             util.warn("%s: %s" % (n, x))
-        left = list(wipe.record(wipe.fleet_state(fleet), fleet.hosts[n]).get("kept") or [])
-        _kept(fleet, n, left)
+        rec = wipe.record(wipe.fleet_state(fleet), fleet.hosts[n])
+        left = list(rec.get("kept") or [])
+        _kept(fleet, n, left, str(rec.get("copy") or ""))
         util.tell(("erase-kept:" if left else "erase-done:") + n)
         say("%s: %s" % (n, wipe.not_erased(left)) if left else "%s is erased" % n)
     state = wipe.fleet_state(fleet)
     told = [n for n in fleet.hosts if n in leave and wipe.record(state, fleet.hosts[n]).get("step") in (wipe.SENT, wipe.PART)]
     left = [n for n in fleet.hosts if n in leave and n not in told]
+    unheard = unheard_of(fleet, state, leave)
     cli.change_state(fleet, lambda state: state.setdefault("delete", {}).__setitem__("done", int(time.time())))
     synced = _synced(fleet.dir)
     stayed = (wipe.fleet_state(fleet).get("delete") or {}).get("kept") or {}
-    say("the network %s is deleted%s.%s%s Its folder on this controller stays: %s%s. Delete it there and on your other controllers"
+    copies = (wipe.fleet_state(fleet).get("delete") or {}).get("copies") or {}
+    for n in unheard:
+        util.tell(("erase-kept:" if stayed.get(n) else "erase-done:") + n)
+    say("the network %s is deleted%s.%s%s%s%s Its folder on this controller stays: %s%s. Delete it there and on your other controllers"
         % (name, ", without %s" % ", ".join(left) if left else "", " The erase of %s is not confirmed: told to erase, %s not answered since."
                                                                       % (", ".join(told), "it has" if len(told) == 1 else "they have") if told else "",
-           "".join(" %s: %s." % (n, wipe.not_erased(d)) for n, d in sorted(stayed.items())),
+           " The removal of %s by the control node did not come back here: %s still in this copy's fleet file." % (
+               ", ".join(unheard), "it is" if len(unheard) == 1 else "they are") if unheard else "",
+           "".join(" %s: %s." % (n, wipe.not_erased(d)) for n, d in sorted(stayed.items())), "".join(copies_said(copies)),
            cli.shown_path(fleet.dir), ", and its copy in the synced folder %s" % synced if synced else ""))
     began = wipe.fleet_state(fleet).get("delete") or {}
     if began.get("backup"):

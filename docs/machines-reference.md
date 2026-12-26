@@ -1429,8 +1429,8 @@ nothing.
   stays, without a key: the LUKS id, the cipher and, with *Disk unlock*, the addresses and public keys of its Tang servers.
   Then the machine is told to power off; until it is off, its open disks stay open, so look whether it is. Another LUKS disk
   is named and stays. A disk that is not encrypted is named and stays readable. When the system disk is not encrypted,
-  nothing is erased: the command says what is possible instead. When two disks have the LUKS id of a data disk (one is a
-  copy), the mounted one is erased; when none of them is mounted, both stay and are named.
+  nothing is erased: the command says what is possible instead. When two devices have the LUKS id of a data disk (a copy of
+  it, or one disk on two paths with multipath), the mounted one is erased; when none of them is mounted, they stay and are named.
 - **What no other place has:** apps without a fresh copy on another machine, files on data disks and on other volumes of the
   system's LUKS disk (also LVM volumes that are not active), the backups of other machines, backups that stayed when the
   backup server moved to another machine, the network backup. Each place that is supposed to hold a copy is asked at that
@@ -1460,7 +1460,11 @@ nothing.
 - **A list that could not be read:** when the machine cannot list its mounts or its block devices, nothing is erased.
 
 The boot partition stays readable: it has the kernel, and with *Disk unlock* the boot system's SSH host key and the key of
-its unlock tunnel. That key opens no disk. When a machine is removed, erased or not, the masters stop accepting it.
+its unlock tunnel. That key opens no disk. When a machine is removed, erased or not, the masters stop accepting it. The network
+backup there (`/boot/kiwi-network-backup/`) is deleted before the first key slot goes: its own files alone, by their names, and
+only where `/boot` is a boot partition of its own; anything else in that folder, a link in its place or a file system mounted
+there is left as it is. One that could not be deleted is named, and so is one that is on record while its boot partition was
+not mounted. `remove` alone leaves it there, and names it.
 
 The machine's LUKS passwords are deleted with it. While a LUKS disk on it was not erased, or a data disk it has or had was not
 attached, they are set aside in the secret store instead (`secrets/luks/removed/<day>/`): that disk may still open with them.

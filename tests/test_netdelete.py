@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -720,6 +721,181 @@ class TestDeleteNetwork(Base):
             rc, out = self.cli(path, "--no-backup", "--name", "orchard")
         self.assertEqual((rc, raced), (0, [1]), out)
         self.assertIn("sorbet: Not erased: data disk /mnt/data", out)
+
+    def test_a_second_run_at_once_is_refused_and_says_which_one_runs(self):
+        """Backlog 516: nothing stopped two runs of one network at once (the command line and Kiwi Server's window, for one)."""
+        import fcntl
+        path, seen = self.net(), []
+        folder = os.path.join(self.net_dir, "output", ".changes", "delete-network")
+        os.makedirs(folder)
+        fd = os.open(os.path.join(folder, ".kiwi-lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.write(fd, json.dumps({"pid": 4242, "since": int(time.time()), "from": "window"}).encode())
+        for words in (["--no-backup", "--name", "orchard"], ["--keep-rest"]):
+            rc, out = self.cli(path, *words)
+            self.assertEqual((rc, self.gone), (1, []), out)
+            self.assertIn("Delete network of this network runs already on this controller (Kiwi Server's window, process 4242, since ", out)
+        self.assertIn("rows", json.loads(self.cli(path, "--porcelain")[1]))         # (a look waits for none)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        look = netdelete.look
+
+        def looked(*a, **k):            # (what the run that holds it says of itself)
+            with open(os.path.join(folder, ".kiwi-lock")) as fh:
+                seen.append(json.load(fh))
+            return look(*a, **k)
+        with mock.patch.object(netdelete, "look", looked):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, sorted(self.gone)), (0, ["fig", "plum", "quince"]), out)
+        self.assertEqual((seen[0]["pid"], seen[0]["from"]), (os.getpid(), "line"))
+
+    def test_a_removal_by_the_control_node_that_never_came_back_is_named_at_the_end(self):
+        """Backlog 516: after the last master went, no sync brings it, and the end said nothing of it."""
+        path, way, said = self.net(), ("core@192.168.2.77", ("-o", "HostKeyAlias=quince.home")), []
+        util.write_text(path, util.read_text(path).replace("fig: {}", "fig: {mounts: ['LABEL=data /mnt/data']}"))
+        self.ending(way)
+        self.joined(["fig", "plum", "quince"])
+        fleet = cli.config.Fleet.load(path)
+        cli.change_state(fleet, lambda s: s.__setitem__("delete", {"at": 1, "near": {"quince": [way[0], list(way[1])]}}))
+        wipe.note(fleet, fleet.hosts["plum"], wipe.ERASED)          # (a run before was cut after the last master went)
+        self.down |= {"plum", "quince"}
+
+        def forward(fleet, action, hosts, part, at=""):         # (done there; what it changed never comes here)
+            self.gone.append(hosts[0])
+            return True
+        with mock.patch.object(cli, "forward_to_control", forward), mock.patch.object(remote, "speaks_ssh", lambda a, p=22, timeout=4: True), \
+                mock.patch.object(util, "tell", lambda name, kind="note": said.append(name)):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone), (0, ["fig", "quince"]), out)
+        end = out[out.index("is deleted"):]
+        self.assertIn("The removal of fig by the control node did not come back here: it is still in this copy's fleet file.", end)
+        self.assertIn("fig: Not erased: data disk /mnt/data (not known whether it is erased).", end)
+        self.assertIn("erase-kept:fig", said)
+        rec = cli.fleet_state(cli.config.Fleet.load(path))["delete"]
+        self.assertEqual(rec["kept"]["fig"], [{"disk": "/mnt/data", "why": wipe.UNKNOWN}])
+
+    def test_one_whose_removal_failed_and_that_is_left_then_is_not_called_removed_by_the_control_node(self):
+        """Review of #1268: its removal was on record before it ran, and stayed when it failed; a run after that left it out (--leave)
+        and said at its end that its removal by the control node had not come back, and that it was erased."""
+        path, said = self.net(), []
+
+        def forward(fleet, action, hosts, part, at=""):
+            if hosts == ["fig"]:
+                sys.exit(1)             # (it failed there)
+            return False
+        with mock.patch.object(cli, "forward_to_control", forward):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("fig", (cli.fleet_state(cli.config.Fleet.load(path)).get("delete") or {}).get("removing") or {})
+        cli.change_state(cli.config.Fleet.load(path), lambda s: s["delete"].setdefault("removing", {}).__setitem__("fig", {"before": None, "erase": True}))
+        with mock.patch.object(util, "tell", lambda name, kind="note": said.append(name)):     # (and one left over by a cut, left out now)
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard", "--leave", "fig")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("did not come back", out)
+        self.assertNotIn("erase-done:fig", said)
+        self.assertNotIn("fig", cli.fleet_state(cli.config.Fleet.load(path))["delete"].get("kept") or {})
+
+    def test_a_removal_that_did_not_come_back_keeps_every_disk_it_had(self):
+        """Review of #1268: with a data disk in its settings, one known only from NAME.data was left out; and a local record of an erase
+        before did not stand for the erase that the control node did then. A network backup on its boot partition is not known either."""
+        from kiwiserver import luks
+        path, way = self.net(), ("core@192.168.2.77", ("-o", "HostKeyAlias=quince.home"))
+        util.write_text(path, util.read_text(path).replace("fig: {}", "fig: {mounts: ['LABEL=data /mnt/data']}"))
+        self.ending(way)
+        self.joined(["fig", "plum", "quince"])
+        fleet = cli.config.Fleet.load(path)
+        luks.note_data(fleet.hosts["fig"], ["44444444-dddd"])
+        cli.change_state(fleet, lambda s: s.__setitem__("delete", {"at": 1, "near": {"quince": [way[0], list(way[1])]}}))
+        cli.change_state(fleet, lambda s: s.setdefault("copy", {}).setdefault("boot", {}).__setitem__("fig", {"at": 1, "name": "20261226T030000Z.age"}))
+        wipe.note(fleet, fleet.hosts["plum"], wipe.ERASED)
+        wipe.note(fleet, fleet.hosts["fig"], wipe.ERASED)           # (an erase here before, of a machine that answers again)
+        self.down |= {"plum", "quince"}
+
+        def forward(fleet, action, hosts, part, at=""):
+            self.gone.append(hosts[0])
+            return True
+        with mock.patch.object(cli, "forward_to_control", forward), mock.patch.object(remote, "speaks_ssh", lambda a, p=22, timeout=4: True):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual(rc, 0, out)
+        rec = cli.fleet_state(cli.config.Fleet.load(path))["delete"]
+        self.assertEqual([d["disk"] for d in rec["kept"]["fig"]], ["/mnt/data", "LUKS UUID 44444444-dddd"])
+        self.assertEqual(rec["copies"], {"fig": "unknown"})
+        self.assertIn("fig: " + wipe.COPY_UNKNOWN, out[out.index("is deleted"):])
+
+    def test_a_network_backup_that_stays_on_a_boot_partition_is_named_at_the_end(self):
+        """Review of #1268: it was a warning of its own erase, and the end of Delete network said nothing of it."""
+        path = self.net()
+        fleet = cli.config.Fleet.load(path)
+        cli.change_state(fleet, lambda s: s.setdefault("copy", {}).setdefault("boot", {}).update(
+            {n: {"at": 1, "name": "20261226T030000Z.age"} for n in ("fig", "quince")}))
+
+        def erase(host, tgt, found, mark, options=()):
+            self.gone.append(host.name)
+            return {"gone": ["1111-22"], "left": [], "unsure": [], "copy": "stays" if host.name in ("fig", "quince") else "none"}
+        with mock.patch.object(wipe, "erase", erase):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual(rc, 0, out)
+        end = out[out.index("is deleted"):]
+        self.assertIn("fig: " + wipe.COPY_STAYS, end)              # (removed by `remove`, through wipe.KEPT)
+        self.assertIn("quince: " + wipe.COPY_STAYS, end)           # (the last one, erased here)
+        self.assertNotIn("plum: ", end)
+
+    def test_a_note_written_again_in_the_same_second_is_this_removals(self):
+        """Review of #1268: the power went after Remove noted the data disk its erase left, before the machine was out of the file. The run
+        after it removed it again, noted the same disk in the same second, and that note was taken for the one before: the disk went
+        unnamed."""
+        path = self.data_left({"fig"})
+        real, cut = cli.off_every_vpn, []
+
+        def power_cut(fleet, roles, ms, h, args):
+            if h.name == "fig" and not cut:
+                cut.append(1)
+                raise KeyboardInterrupt
+            return real(fleet, roles, ms, h, args)
+        frozen = types.SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("__")})
+        frozen.time = lambda: 1766750000.25          # (cli's clock alone: one second for both runs)
+        with mock.patch.object(cli, "off_every_vpn", power_cut), mock.patch.object(cli, "time", frozen):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+            self.assertEqual((rc, cut), (1, [1]), out)
+            self.assertIn("fig is erased, and could not be taken out of the network: the same command goes on from here", out)
+            self.down.add("fig")
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("fig: Not erased: data disk /mnt/data (still opens with its LUKS key).", out[out.index("is deleted"):])
+
+    def test_keep_the_rest_as_a_look_changes_nothing(self):
+        """Review of #1268: --keep-rest with --dry-run (or --porcelain) took no lock and did it all the same."""
+        path = self.net()
+        rec = {"at": 1, "kept": {"fig": [{"disk": "/mnt/data", "why": wipe.UNKNOWN}]}}
+        cli.change_state(cli.config.Fleet.load(path), lambda s: s.__setitem__("delete", rec))
+        told = []
+        with mock.patch.object(cli, "state_told", lambda f: told.append(1)):
+            for look in ("--dry-run", "--porcelain"):
+                rc, out = self.cli(path, "--keep-rest", look)
+                self.assertEqual(rc, 0, out)
+                self.assertIn("Nothing done", out)
+        self.assertEqual((cli.fleet_state(cli.config.Fleet.load(path))["delete"], told), (rec, []))
+
+    def test_the_lock_names_no_run_that_is_over_and_makes_no_folder_for_a_typo(self):
+        """Review of #1268: the lock file kept the run before (a contender in the moment between its lock and its write named that one),
+        and a fleet file that is not there got a folder of output next to it."""
+        path = self.net()
+        self.assertEqual(self.cli(path, "--no-backup", "--name", "orchard")[0], 0)
+        with open(os.path.join(self.net_dir, "output", ".changes", "delete-network", ".kiwi-lock")) as f:
+            self.assertEqual(f.read(), "")
+        typo = os.path.join(self.tmp, "elsewhere", "fleet.yml")
+        os.makedirs(os.path.dirname(typo))
+        self.assertEqual(self.cli(typo, "--no-backup", "--name", "orchard")[0], 1)
+        self.assertEqual(os.listdir(os.path.dirname(typo)), [])
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        os.close(w)
+        for said in (b"", b"{", json.dumps({"pid": 1, "since": 10 ** 20, "from": "line"}).encode()):
+            with tempfile.TemporaryFile() as f:
+                f.write(said)
+                f.flush()
+                self.assertEqual(netdelete._holder(f.fileno()), "")
+        self.assertEqual(netdelete._holder(r), "")          # (one that cannot be read)
 
     def forwarded(self, path, back=True):
         """Its removals are the control node's jobs: erased there, fig's data disk kept its keys, and the control node's clock is 5 s

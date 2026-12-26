@@ -184,8 +184,9 @@ class TestTheOverviewRow(unittest.TestCase):
         by = {r["title"]: r for r in g["rows"]}
         for model in ("WDC WD20EFAX", "Samsung SSD 870", "ST4000VN008"):
             self.assertEqual([(b["label"], b["do"]) for b in by[model]["buttons"]], [("Use for data…", "disks:papaya")])
-        for model in ("Samsung SSD 980 250GB", "Data"):                         # the system, a data disk: none
-            self.assertEqual(by[model]["buttons"], [])
+        self.assertEqual(by["Samsung SSD 980 250GB"]["buttons"], [])            # the system: none
+        # a data disk: Disks…, where its mount is changed (514 step 2: the Data disks setting's own button opens the same)
+        self.assertEqual([(b["label"], b["do"]) for b in by["Data"]["buttons"]], [("Disks…", "disks:papaya")])
         self.assertNotIn("Stick", by)
         self.assertEqual([r["buttons"] for r in ui.disks_group(list(DRIVES.values()))["rows"]], [[]] * len(g["rows"]))
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:

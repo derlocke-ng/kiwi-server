@@ -1195,13 +1195,13 @@ def script(win):
 
     # A smaller window: what the app does when it gets one (a window without a screen keeps the size
     # it started with, so the two sizes are said to it; tests/drills/app-shots.py draws a narrow one).
-    def shown(text):
-        return [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and x.get_label() == text and x.get_visible()]
+    def shown(text):        # (is_visible: the label and the cells it is in; the load's words stand in a cell of their own)
+        return [x for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and x.get_label() == text and x.is_visible()]
     win.select_scope(":machines")
     yield from settled()
-    for size, medium, compact, columns in (("medium", True, False, {"APPS": False, "LOAD": True}),
-                                           ("narrow", True, True, {"APPS": False, "LOAD": False}),
-                                           ("wide", False, False, {"APPS": True, "LOAD": True})):
+    for size, medium, compact, columns in (("medium", True, False, {"APPS": False, "RAM": True}),
+                                           ("narrow", True, True, {"APPS": False, "RAM": False}),
+                                           ("wide", False, False, {"APPS": True, "RAM": True})):
         at("a %s window: the table's columns" % size)
         win.set_medium(medium)
         win.set_compact(compact)

@@ -1849,7 +1849,7 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <form class="inline" method="post" action="/run">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="finish"><button class="small primary">Finish now</button></form>{% endif %}
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Put the old WireGuard key on {{ w.name }} again? Its VPN server starts again; machines and desktops go back by themselves.')">{{ tok }}
-<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Restore old key</button></form>{% endif %}
+<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Use old key</button></form>{% endif %}
 {% if w.devices and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
 {{ w.devices|join(", ") }}. A device with only a WireGuard app does not follow by itself.</p>{% endif %}</div>{% endfor %}</div></details>{% endif %}
 <details class="lf"><summary class="li"><span><b>{{ n0 + (1 if rot.ca else 0) + (1 if rot.wireguard else 0) + 1 }}. Network password</b><small>Logs in to this page</small></span><span class="go">›</span></summary><div class="lb">
@@ -2259,7 +2259,7 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 <p class="muted small">Once, for 15 minutes. Do not send it around. <a href="/controllers?show=invites#invites">Revoke</a></p>
 <p class="row" id="kiwi-wait" data-name="{{ made.name }}" hidden><span><span class="dot busy"></span><span>Waiting for {{ made.name }} to scan the QR code…</span></span></p>
 <p class="muted small">{{ aw.ANDROID_VPN }}</p>
-<p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link, android) }}">Open in Kiwi app</a>
+<p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link, android) }}">Open in Kiwi</a>
 <span class="muted small">on the phone itself: the same QR code as a link, which the Kiwi app opens</span></p>
 <details><summary>As a link</summary><pre id="pl">{{ made.link }}</pre>
 <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy link</button></details>
@@ -2565,7 +2565,7 @@ def bars(facts):
     mem = facts.get("memory") or {}
     if mem.get("total"):
         used = mem["total"] - (mem.get("available") or 0)
-        row("Memory", 100 * used / mem["total"], 85, 95, "%s of %s in use" % (size(used), size(mem["total"])))
+        row("RAM", 100 * used / mem["total"], 85, 95, "%s of %s in use" % (size(used), size(mem["total"])))
     disks = [d for d in facts.get("disks") or [] if d.get("size")]
     if disks:
         d = max(disks, key=lambda d: d["used"] / d["size"])
@@ -6528,8 +6528,8 @@ def make_app(control: Control):
 
     @app.post("/api/settings")
     async def api_settings_do(request: Request):
-        """{host, values: {field: value}, clear: [secret fields], apply} -> {saved, job}, or 400 with
-        {error, wrong: {field: why}}. A value of "" puts a field back to what every machine has; a
+        """{host, values: {field: value}, clear: [secret fields], apply} -> {saved, job, error, said}, or 400 with
+        {error, wrong: {field: why}}. `said`: the sentence the page shows after Save (ui.saved_said), or null. A value of "" puts a field back to what every machine has; a
         module list is a list of names. Only what changed is written, in the controller's name."""
         who = bearer(request)
         if not who:
@@ -6557,12 +6557,18 @@ def make_app(control: Control):
             wrong = done["wrong"] or ({done["field"]: done["error"].replace("Not saved: ", "", 1)} if done.get("field") else {})
             return JSONResponse({"error": done["error"] or "Not saved: %s" % next(iter(done["wrong"].values())),
                                  "wrong": wrong}, status_code=400)
-        return {"saved": done["saved"], "job": done["job"] or None, "error": done["error"] or None}
+        # (what the page says after Save, from the same code: ui.settings_saved; a job instead: that job says it)
+        rows = {h["name"]: h for h in (control.fleet_info() or {}).get("hosts") or []}
+        running = [n for n, h in rows.items() if (h.get("phase") or "") not in FRESH and host in (None, n)]
+        said = "" if done["job"] or not done["saved"] else uimod.saved_said(host, "apply" if done.get("only") else "1", bool(running),
+                                                                            follows(running))
+        return {"saved": done["saved"], "job": done["job"] or None, "error": done["error"] or None, "said": said or None}
 
-    def quiet_warning(name, key, u):
+    def quiet_warning(name, key, u, on=True):
         """A warning this machine leaves out from now on (its setting `quiet`), for the page's Mute and for a controller:
-        written once, and gone from the pages at once (the next look says the same by itself). -> the machine's quiet
-        list. KiwiError: not a warning that can be left out, or no such machine."""
+        written once, and gone from the pages at once (the next look says the same by itself). `on` False: Unmute, the
+        key out of the list again; its note goes at once, the warning comes back with the next status check. -> the
+        machine's quiet list. KiwiError: not a warning that can be left out, or no such machine."""
         from .facts import QUIETABLE
         if key not in QUIETABLE:
             raise KiwiError("%s is not a warning that can be left out (%s)" % (key or "nothing", ", ".join(sorted(QUIETABLE))))
@@ -6573,6 +6579,17 @@ def make_app(control: Control):
         if name not in {h["name"] for h in info.get("hosts") or []}:
             raise KiwiError("there is no machine called %s" % name)
         now = list(doc.get(name, ("quiet",)) or [])
+        if not on:
+            if key in now:
+                now.remove(key)
+                control.save_settings(name, {("quiet",): now}, u)
+            st = control.status() or {}
+            for h in st.get("hosts") or []:
+                if h.get("host") == name:
+                    h["details"] = [d for d in h.get("details") or [] if d.get("quiet") != key]
+            if st:
+                control._put(os.path.join(control.run, "status.json"), json.dumps(st))
+            return now
         if key not in now:
             control.save_settings(name, {("quiet",): now + [key]}, u)
             now.append(key)
@@ -6608,11 +6625,23 @@ def make_app(control: Control):
             return went(request, "/", "%s stays without a backup: its setting Muted warnings brings the row back." % name)
         return went(request, "/hosts/" + name, "Muted: a note on %s from now on, no warning." % name)
 
+    @app.post("/hosts/{name}/unquiet")
+    def host_unquiet(request: Request, name: str, key: str = Form(""), csrf: str = Form("")):
+        """Unmute: a warning this machine left out is shown again (quiet_warning, on=False)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            quiet_warning(name, key, u, on=False)
+        except KiwiError as e:
+            return went(request, "/hosts/" + name if HOST.match(name) else "/", error=e)
+        return went(request, "/hosts/" + name, "Unmuted: the warning is back with the next status check of %s." % name)
+
     @app.post("/api/hosts/{name}/quiet")
     async def api_host_quiet(request: Request, name: str):
         """{key}: the warning a problem's Mute leaves out on this machine from now on (quiet_warning), as the page's
-        Mute; the audit log names the controller. {quiet: [...]}; 400 for a key that cannot be left out, 404 for no
-        such machine."""
+        Mute; {key, on: false}: Unmute, shown again. The audit log names the controller. {quiet: [...]}; 400 for a key
+        that cannot be left out, 404 for no such machine."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -6623,7 +6652,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "a JSON body with key"}, status_code=400)
         name = name.strip().lower()
         try:
-            quiet = await run_in_threadpool(quiet_warning, name, key, who)
+            quiet = await run_in_threadpool(quiet_warning, name, key, who, (body or {}).get("on") is not False)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404 if "no machine called" in str(e) else 400)
         return {"quiet": quiet}
@@ -9652,6 +9681,7 @@ def make_app(control: Control):
                           else {"post": "/refresh", "fields": {"back": here}}),
                 "preview": run("plan"), "apply": dict(run("apply"), confirm="Apply to %s now? Apps that changed restart for a moment." % host),
                 "mute": {"post": "/hosts/%s/quiet" % rest.split(":")[0], "fields": {"key": host}},
+                "unmute": {"post": "/hosts/%s/unquiet" % rest.split(":")[0], "fields": {"key": host}},
                 "ack": {"post": "/ack", "fields": {"key": rest}},
                 "store": {"post": "/lock"} if not net.get("locked") else {"href": "/login"},
                 "add-controller": {"post": "/controllers/invite"}, "invites": {"href": "/controllers?show=invites#invites"},
@@ -10787,9 +10817,9 @@ def make_app(control: Control):
     @app.get("/api/watch")
     async def api_watch(request: Request):
         """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since, new_address}], down, emergencies: [{key, text,
-        since}], odd: [{key, text, at}]}: the machines that wait for
+        since}], odd: [{key, text, at}], restarted: [{host, at, how}]}: the machines that wait for
         their unlock now, `since` when this node first saw that wait (a notification once per name and since), and those down
-        on purpose (control.down). 401: the
+        on purpose (control.down), and those back from a restart nobody planned (control.restarted, a day). 401: the
         token is not (or no longer) valid; stop asking. From the VPN and from a controller LAN. ?device=NAME adds
         {vpn_next} of that device (null: none announced; left out: no such device)."""
         auth = request.headers.get("authorization") or ""
@@ -10797,7 +10827,7 @@ def make_app(control: Control):
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         if not may_watch(who):          # (a role that ran out, or none: a credential reset is said to every controller)
-            return JSONResponse({"waiting": [], "down": [], "emergencies": [], "odd": control.cred_reset().odd(who), "joining": []},
+            return JSONResponse({"waiting": [], "down": [], "emergencies": [], "odd": control.cred_reset().odd(who), "joining": [], "restarted": []},
                                 headers={"Cache-Control": "no-store"})
         try:
             waiting = await run_in_threadpool(waiting_now)
@@ -10809,6 +10839,8 @@ def make_app(control: Control):
         out = {"waiting": waiting, "down": control.down(),
                "emergencies": [{"key": e["key"], "text": bare(e["text"]), "since": e["since"]} for e in control.emergencies() if not e["by"]],
                "odd": await run_in_threadpool(control.odd, who),
+               # the machines back from a restart nobody planned, unlocked without a person (told by push once; kept a day)
+               "restarted": control.restarted(),
                # a device that asks to manage the network: somebody must say yes within fifteen minutes (read only here;
                # for who may answer it)
                "joining": [{k: j[k] for k in ("name", "fingerprint", "since")} for j in control.joining()]
@@ -11067,6 +11099,7 @@ def make_app(control: Control):
 
         async def stream():
             last, quiet, waited, told, said = None, 0, [], [], None
+            bar, tick = None, 0         # (the applying bar told last, and how often it is asked while one runs)
             while not await request.is_disconnected() and control.charge.over is None:
                 if quiet >= EVENT_QUIET:
                     if not await run_in_threadpool(in_still):
@@ -11084,7 +11117,8 @@ def make_app(control: Control):
                 if going != told or say != said:
                     yield "event: down\ndata: %s\n\n" % json.dumps({"down": going, "say": say})
                     told, said, quiet = going, say, 0
-                if mark != last:
+                moved = mark != last
+                if moved:
                     yield "event: change\ndata: %s\n\n" % json.dumps({"mark": mark})
                     last, quiet = mark, 0
                     # the machines that wait for their unlock, when that list changed: the page notifies (backlog 74)
@@ -11095,6 +11129,18 @@ def make_app(control: Control):
                     if now != waited:
                         yield "event: waiting\ndata: %s\n\n" % json.dumps({"waiting": now})
                         waited = now
+                # the bar of a job on this node (ui.applying), whoever started it: when something changed, and every 3 s
+                # while one runs, as the page asks /api/applying (Kiwi Server shows it beside its own jobs: 521 A)
+                tick += 1
+                if moved or (bar and tick >= 3):
+                    tick = 0
+                    try:
+                        now_bar = await run_in_threadpool(applying_now)
+                    except (KiwiError, OSError, ValueError):
+                        now_bar = bar
+                    if now_bar != bar:
+                        yield "event: applying\ndata: %s\n\n" % json.dumps({"bar": now_bar})
+                        bar, quiet = now_bar, 0
                 await asyncio.sleep(1)
                 quiet += 1
         return StreamingResponse(stream(), media_type="text/event-stream",

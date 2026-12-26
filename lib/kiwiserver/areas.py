@@ -118,12 +118,12 @@ MACHINE_SUBMENUS = (("media", "Install media", "Its ISO or disk image", 3,
 # controller of their own, the first controller, and the others by what they joined as
 CONTROLLER_WORDS = {"control": "Network password", "recovery": "Recovery key (paper)", "emergency": "Emergency key (parts)",
                     "desktop": "Kiwi Server, first controller"}
-CONTROLLER_KINDS = {"computer": "Kiwi Server", "phone": "Kiwi app"}
+CONTROLLER_KINDS = {"computer": "Kiwi Server", "phone": "Kiwi"}
 
 
 def controller_words(name, kind=None):
     """What the list of controllers says a controller is (a subtitle that is always there)."""
-    return CONTROLLER_WORDS.get(name) or CONTROLLER_KINDS.get(kind or "") or "Kiwi Server or the Kiwi app"
+    return CONTROLLER_WORDS.get(name) or CONTROLLER_KINDS.get(kind or "") or "Kiwi Server or Kiwi"
 
 NOT_REMOVED = ("control", "recovery", "emergency")   # removed nowhere: the control node's own key, the recovery key, the emergency key
 # line drawings, 24 by 24, drawn here: nothing is fetched from anywhere

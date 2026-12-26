@@ -428,6 +428,9 @@ def table(p, ctx):
         head = '<div class="adw-tr adw-thead">%s</div>' % "".join(
             ('<label class="c-tick"><input type="checkbox" aria-label="Tick all of %s"%s onclick="mtall(this)"></label>' % (
                 esc(g["title"]), "" if ticks else " disabled")) if k == "tick" else
+            # (the load's three bars, each under its word: ui.LOAD_HEADS)
+            '<span class="c-use"%s>%s</span>' % ((' title="%s"' % esc(tip)) if tip else "", "".join(
+                '<span class="ks-mh">%s</span>' % esc(w) for w in ui.LOAD_HEADS)) if k == "use" else
             '<span class="c-%s"%s>%s</span>' % (k, (' title="%s"' % esc(tip)) if tip else "", esc(h)) for k, h, tip in p["cols"])
         rows = []
         for r in g["rows"]:
@@ -446,17 +449,24 @@ def table(p, ctx):
                           '<span class="c-use"></span>', '<span class="c-backup"></span>', '<span class="c-applied"></span>']
             else:
                 chips, extra, titles = r["parts"]
-                cells.append('<span class="c-parts"%s>%s%s</span>' % ((' title="%s"' % esc(titles)) if titles else "",
+                # (its apps lead to where they are set, its Settings tab's Apps: 514 step 2)
+                to = (ctx.act(r["parts_go"], "Apps") or {}).get("href") if r.get("parts_go") else None
+                cells.append('<%s class="c-parts"%s%s>%s%s</%s>' % ("a" if to else "span", (' href="%s"' % esc(to)) if to else "",
+                                                                     (' title="%s"' % esc(titles)) if titles else "",
                                                                        "".join('<span class="ks-part">%s</span>' % esc(x) for x in chips)
                                                                        or '<span class="caption dim">–</span>',
-                                                                       ('<span class="ks-part more">+%d</span>' % extra) if extra else ""))
+                                                                       ('<span class="ks-part more">+%d</span>' % extra) if extra else "",
+                                                                       "a" if to else "span"))
                 cells.append('<span class="c-use">%s</span>' % ("".join(
-                    '<span class="ks-meter" title="%s %d %%"><span class="%s" style="width:%d%%"></span></span>' % (
-                        esc(label), used * 100, "bad" if used > .95 else "warn" if used > .85 else "ok", round(used * 100))
+                    ('<span class="ks-meter" title="%s %d %%"><span class="%s" style="width:%d%%"></span></span>' % (
+                        esc(label), used * 100, "bad" if used > .95 else "warn" if used > .85 else "ok", round(used * 100)))
+                    if used is not None else '<span class="ks-meter" title="%s: not reported"></span>' % esc(label)
                     for label, used in r["use"]) or '<span class="caption dim">–</span>'))
                 cells.append('<span class="c-backup caption%s">%s</span>' % ({"warn": " warning", "bad": " error"}.get(r["backup"][1], " dim"),
                                                                             esc(r["backup"][0])))
                 cells.append('<span class="c-applied caption dim">%s</span>' % esc(r["applied"]))
+                if r.get("load"):       # (its load as words, a line under its name and state where the load's column is left out)
+                    cells.append('<span class="caption dim c-load">%s</span>' % esc(r["load"]))
             rows.append('<div class="adw-tr"%s%s>%s</div>' % ((' data-go="%s"' % esc(a["href"])) if a.get("href") else "",
                                                               (' title="%s"' % esc(r["tip"])) if r.get("tip") else "", "".join(cells)))
         sites.append('<details class="adw-fold adw-site" open><summary>%s<span class="heading">%s</span><span class="caption dim">(%d)</span>%s</summary>'
@@ -1045,7 +1055,8 @@ background:var(--adw-bg);border-top:1px solid var(--adw-shade)}
 .adw-thead>span{font-size:.7em;font-weight:700;opacity:.55;letter-spacing:.04em}.adw-thead>.c-tick{opacity:1}
 .c-name{display:flex;flex-direction:column;gap:1px;min-width:0}.c-name .n1{display:flex;align-items:baseline;gap:8px;min-width:0}
 .c-name a.heading{color:inherit;text-decoration:none}.c-name .caption{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.c-parts{display:flex;gap:4px;overflow:hidden;white-space:nowrap}.c-parts>.ks-part:not(.more){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:clip}.c-use{display:flex;gap:3px}
+.c-parts{display:flex;gap:4px;overflow:hidden;white-space:nowrap}a.c-parts{color:inherit;text-decoration:none;border-radius:6px}a.c-parts:hover .ks-part{background:color-mix(in srgb,var(--adw-fg) 14%,transparent)}
+.ks-mh{display:inline-block;width:30px;text-align:center;letter-spacing:0}.c-load{display:none}.c-parts>.ks-part:not(.more){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:clip}.c-use{display:flex;gap:3px}
 .ks-part{font-family:monospace;font-size:.82em;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--adw-fg) 7%,transparent);opacity:.9}
 .ks-part.more{background:transparent}
 .ks-meter{display:inline-block;width:30px;height:8px;border-radius:99px;background:color-mix(in srgb,currentColor 15%,transparent);overflow:hidden}
@@ -1208,7 +1219,9 @@ dialog.adw-alert .adw-alert-b>.adw-btn{min-height:48px}
 .adw-counts{gap:6px 8px;padding:0}
 .adw-tr{grid-template-columns:44px minmax(96px,1fr) minmax(0,112px) minmax(0,72px);column-gap:8px;padding:7px 8px;min-height:48px}
 .adw-shell .adw-tr.adw-thead{min-height:44px}.adw-tr>.c-tick{align-self:stretch;margin:-7px 0 -7px -8px;padding-left:8px;justify-content:center}
-.c-tick input{margin:0;width:20px;height:20px}.adw-tr .ks-pill{max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+.c-tick input{margin:0;width:20px;height:20px}
+.adw-tr .ks-pill{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:center;border-radius:10px;vertical-align:middle}
+.hide-narrow-use .c-load{display:block;grid-column:2/-1;margin-top:-4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .adw-shell .adw-mbar{bottom:calc(60px + env(safe-area-inset-bottom,0px))}
 .adw-settings{display:block}.adw-settings>.adw-snav{position:static;display:flex;flex-direction:column;gap:0;padding:0;border:0;margin:0}
 .adw-sgroup{display:flex;flex-direction:column;margin:0 0 24px;background:var(--adw-card);border-radius:12px;overflow:hidden;

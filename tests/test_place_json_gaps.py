@@ -170,3 +170,56 @@ class TestPlaceJson(test_api_node_writes.NodeApi):
         self.assertNotIn("build-all", entries)
         self.assertEqual([d for d, a in out["acts"].items() if a is None and d in ("render-all", "build-all")], [])
         self.assertNotIn("Render every machine", self.html("/machines"))
+
+    # ---- (d) a settings field's own buttons in /api/settings --------------------------------------------------------
+    def fields(self, host=None):
+        st, out = self.call("GET", "/api/settings" + ("?host=%s" % host if host else ""))
+        self.assertEqual(st, 200, out)
+        return {f["name"]: f for g in out["groups"] for f in g["fields"]}
+
+    def test_a_settings_field_has_the_buttons_of_its_place(self):
+        """Kiwi draws Settings from /api/settings, whose fields had no buttons: no way to Disks from there. Now a field
+        has the buttons its row has in the settings place, each with its act as the place's JSON answers it."""
+        got = self.fields(self.host)
+        act = {"href": "/hosts/%s/disks" % self.host, "type": "page"}
+        self.assertEqual(got["mounts"]["buttons"], [{"label": "Disks it has…", "do": "disks:" + self.host, "style": "flat", "ask": None,
+                                                     "icon": "", "act": act}])
+        self.assertEqual(self.place("/hosts/%s/settings" % self.host)["acts"]["disks:" + self.host], act)
+        # nothing else changed: the field as before, and no other field has buttons
+        before = {f["name"]: f for g in self.c.settings(self.host)["groups"] for f in g["fields"]}
+        self.assertEqual({k: v for k, v in got["mounts"].items() if k != "buttons"}, before["mounts"])
+        self.assertEqual([n for n, f in got.items() if "buttons" in f], ["mounts"])
+        self.assertEqual([n for n, f in self.fields().items() if "buttons" in f], [])          # (Network settings: none)
+
+    def test_a_field_button_the_page_has_no_way_for_or_the_role_may_not_use(self):
+        """The rule a place's JSON has (#1271): one the page has no way for is not sent, one the role may not use has a
+        null act."""
+        from kiwiserver import may, ui
+        real = ui.setting
+
+        def more(f, host=None, *a, **kw):
+            r = real(f, host, *a, **kw)
+            return dict(r, buttons=r["buttons"] + [ui.button("Render all", "render-all")]) if f["name"] == "mounts" else r
+        with mock.patch.object(ui, "setting", more):
+            self.assertEqual([b["label"] for b in self.fields(self.host)["mounts"]["buttons"]], ["Disks it has…"])
+        # (only an admin may read /api/settings, who may open Disks too: a role that reads it and may not open Disks)
+        with mock.patch.dict(may.ROUTES, {("GET", "/api/settings"): "read"}), \
+                mock.patch.object(self.c, "role_of", lambda who, **kw: "viewer"):
+            self.assertEqual([(b["label"], b["act"]) for b in self.fields(self.host)["mounts"]["buttons"]], [("Disks it has…", None)])
+
+    # ---- (e) Use for data…: each way's sentence under its form's title ----------------------------------------------
+    def test_each_ways_sentence_is_its_forms_line(self):
+        """On a phone the sentence, a note above its form, read as the end of the way before it ("Erased now…" under Keep
+        its data). Now the form's `desc`, as the page has it under each choice: the same words, in the same order."""
+        drive = canned()["drives"][3]
+        out = self.place("/hosts/%s/disks/use?disk=%s" % (self.host, ARCHIVE))
+        parts = out["place"]["parts"]
+        self.assertEqual([p["text"] for p in parts if p["kind"] == "note"], ["On it: %s." % drive["what"]])
+        forms = [(p["title"], p["desc"]) for p in parts if p["kind"] == "form"]
+        said = [("Keep its data", drive["lines"]["keep"]["text"]), ("Erase it", drive["lines"]["erase"]["text"])]
+        self.assertEqual(forms, said)
+        self.assertTrue(said[1][1].startswith("Erased now. "))
+        # the page: each sentence under its choice, in the same order
+        text = self.html("/hosts/%s/disks/use?disk=%s" % (self.host, ARCHIVE))
+        at = [text.index(x) for x in (said[0][0], said[0][1], said[1][0], said[1][1])]
+        self.assertEqual(at, sorted(at), text)

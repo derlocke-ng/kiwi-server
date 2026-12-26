@@ -18,11 +18,11 @@ On the [control page](control.md), press **+** beside the network's name and cho
 
 The page then asks how the machine gets its system. Two ways suit most people:
 
-- **It runs the starter stick.** Start the PC from the [starter stick](getting-started.md#without-a-linux-computer-the-starter-stick). Its
+- **Starter stick.** Start the PC from the [starter stick](getting-started.md#without-a-linux-computer-the-starter-stick). Its
   screen shows an address and a code. Type both in, choose what the machine should do, and press *Adopt*.
-- **Install media made here.** The page makes a USB stick's content for exactly this machine.
+- **Install media.** The page makes a USB stick's content for exactly this machine.
 
-Either way the PC's disk is erased. If the machine runs Debian already, choose that, and nothing is erased.
+Either way the PC's disk is erased. If the machine runs Debian already, choose *Debian*, and nothing is erased.
 
 Last, choose a *preset* and tick the [apps](apps.md) it should run. Overview then lists each step that is left as a button.
 
@@ -48,8 +48,8 @@ change, and an app may restart.
 
 ## Updates
 
-The system and the apps update automatically. A machine restarts only in its *maintenance window*, Sunday at 03:30 unless you change it under
-**Network settings** or in the machine's settings. A machine whose disk is unlocked by another one restarts only while that one answers.
+The system and the apps update automatically. Automatic updates restart a machine only in its *maintenance window*, Sunday at 03:30 unless you
+change it under **Network settings** or in the machine's settings. **Update network** and **Update…** restart a machine at once when its update needs it. A machine whose disk is unlocked by another one restarts only while that one answers.
 
 If an app does not run well on its new version, its page says so and offers to go back.
 
@@ -71,12 +71,12 @@ disk is not a backup: when the disk fails, what was on it is lost. [Data disks i
 
 ## Restart, rebuild, remove
 
-These are behind the ⋮ on the machine's page. Each asks first.
+These are behind the ⋮ on the machine's page, except **Wake**. Each asks first.
 
 | | |
 |---|---|
 | **Reboot…**, **Power off…** | as the names say |
-| **Wake it** | starts a machine at your site that is off, if you allowed that in its settings and the PC can do it |
+| **Wake** (on its page) | starts a machine at your site that is off, if you allowed that in its settings and the PC can do it |
 | **Rebuild…** | installs it anew under the same name. Press *Back up now* first: it gets its data back from the last backup |
 | **Remove…** | takes it out of the network. The machine itself is not erased, so wipe it or keep it safe |
 

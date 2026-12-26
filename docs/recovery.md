@@ -19,7 +19,7 @@ For the whole app, open **Backups**, press **Restore…** at the machine, and ch
 ## A machine is lost or was replaced
 
 The other machines keep running. Install a new one under the same name: open the lost machine's page, choose **Rebuild…**, and follow the steps.
-When it is set up, it finds its backups and restores its data automatically.
+When it is set up, it finds its backups and restores its data automatically unless its *Restore after rebuild* is *hold*.
 
 Is it only *Waiting for unlock*? Then nothing is lost. Press **Unlock disk** on its page.
 
@@ -48,14 +48,14 @@ go on with [the case after the next](#a-controller-was-lost-or-stolen).
 Its disk stays locked away from your network. Do this all the same:
 
 1. Open **Disk unlock** and turn off the machine's switch (its network unlock).
-2. Open **Controllers**, **Rotate keys**, and rotate the *Tang keys*, the SSH keys and the service secrets.
+2. Open **Recovery plan**, *Machine stolen*, **Rotate…**, and rotate the *Tang keys*, the SSH keys and the service secrets.
 3. Install a new machine under its name. It brings the data back from the backups.
 
 ## A controller was lost or stolen
 
 A controller is a phone or computer that manages the network, so it knows the network's keys.
 
-1. Open **Controllers**, the ⋮ at the lost one, and **Lost or stolen…**. *Rotate keys* opens and leads through every step.
+1. Open **Controllers**, the ⋮ at the lost one, and **Lost or stolen…**. *Rotate keys* opens: rotate each kind of key there. Then **Remove…** in the same ⋮ takes it off.
 2. Change the network password if the controller knew it.
 3. If you have an offsite copy, change the password at that provider too.
 
@@ -70,8 +70,8 @@ The machines keep running and keep backing up. Only changes have to wait.
 
 1. Start a new machine from the [starter stick](getting-started.md#without-a-linux-computer-the-starter-stick) and choose **Restore network…**
    on its page.
-2. Enter the address of one of your other machines, for example the rented server's, your recovery key, and the network password. The
-   machine then fetches the newest network backup automatically. Without the password, choose **From a file…** and use the network backup you kept.
+2. Enter the address of one of your other machines, for example the rented server's, your recovery key, the network password, and the setup code
+   its screen shows. The machine then fetches the newest network backup automatically. Without the password, choose **From a file…** and use the network backup you kept.
    With every machine gone, choose **From offsite copy…**: the backup server's Offsite URL, its login there, and your recovery key.
 3. Check on Overview whether all your machines are there. Untick the controllers you removed since that network backup, then press **Publish network**.
 4. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.

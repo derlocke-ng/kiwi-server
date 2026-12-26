@@ -10,7 +10,7 @@ Two things are backed up, and you need both to get everything back:
 ## Set it up
 
 1. One machine with a big disk becomes the *backup server*: in its settings, tick **Backup server (restic)**.
-2. Every machine with your data gets **Backup (restic)** and the name of that server.
+2. Every machine with your data gets **Backup client (restic)** and the name of that server.
 3. Apply both. Networks made with the first-run setup can have this from the start.
 
 Backups are encrypted before they leave a machine. A machine can add to its backups but cannot delete them, so whoever breaks into it cannot
@@ -37,7 +37,7 @@ If you have a machine at another site, make it a second backup server instead. T
 
 ### The file you keep yourself
 
-On the control page, open **Backups** and press **Backup to file**. Put the file on a USB stick away from your machines. Keep your
+On the control page, open **Backups** and press **Back up…** at *Backup to file*. Put the file on a USB stick away from your machines. Keep your
 **recovery key** on paper: only that key opens the file.
 
 ## Bring something back
@@ -46,7 +46,7 @@ On the control page, open **Backups** and press **Backup to file**. Put the file
 |---|---|
 | one file | open the app first: Nextcloud, Immich and others have a trash and older versions |
 | an app's data | **Backups**, **Restore…** at the machine, then choose the app and the day. What the app has now is replaced |
-| a whole machine | install it again under the same name. It restores its data automatically: [Recovery](recovery.md#a-machine-is-lost-or-was-replaced) |
+| a whole machine | install it again under the same name. It restores its data automatically unless its *Restore after rebuild* is *hold*: [Recovery](recovery.md#a-machine-is-lost-or-was-replaced) |
 | the backup server | install it again under the same name. With an offsite copy, its backups come back from there automatically |
 | the network itself | [Recovery](recovery.md#the-controller-or-control-node-with-the-network-data-is-lost) |
 

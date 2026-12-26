@@ -241,7 +241,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | App lock | Kiwi's own lock on the phone | |
 | network password | logs in to the control page and opens the secret store there | not "control page password" |
 | recovery key | the secret store's emergency key (never a LUKS key) | |
-| hybrid keys | classical and post-quantum keys combined; classic stays the default | [RFC 9794](https://datatracker.ietf.org/doc/draft-ietf-pquip-pqt-hybrid-terminology/), [age](https://pkg.go.dev/filippo.io/age@v1.3.0) |
+| hybrid keys | classical and post-quantum keys combined; the default for a new network where age 1.3 or later is there | [RFC 9794](https://datatracker.ietf.org/doc/draft-ietf-pquip-pqt-hybrid-terminology/), [age](https://pkg.go.dev/filippo.io/age@v1.3.0) |
 | SSH keys | the keys that open machines over SSH (Admin SSH key) | [ssh-keygen](https://man.openbsd.org/ssh-keygen) |
 | SSH CA | short-lived SSH certificates (*Sign SSH key*, *Trust SSH CA*) | (same source) |
 | CA certificate, fingerprint | the network's CA certificate, and the hash that identifies it | [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) |
@@ -275,7 +275,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | Name | What it is | Source |
 |---|---|---|
 | account | a person's login to the network's services | [Kanidm](https://kanidm.github.io/kanidm/stable/accounts/people_accounts.html) |
-| account group | a Kanidm group: admins, games, desktops | (same source) |
+| account group | a Kanidm group: admins, games, computers, tech | (same source) |
 | Admin | an account's admin right | |
 | Desktop login | may log in to managed desktops | |
 | invite code | a code that lets someone sign up | [ejabberd mod_invites](https://docs.ejabberd.im/admin/configuration/modules/#mod_invites) |

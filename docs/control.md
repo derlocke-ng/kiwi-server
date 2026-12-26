@@ -11,7 +11,7 @@ button for what to do about it. It runs on a machine at your own site, the *cont
 2. Open `https://control.<domain>`, for example `https://control.home`.
 3. Log in with the password you chose when you made the network.
 
-The page logs you out after 30 minutes without a click. If you lost the password, choose **Forgot the password?** on the login page, or in
+The page logs you out after 30 minutes without a click, and 12 hours after the login at most. If you lost the password, choose **Forgot the password?** on the login page, or in
 Kiwi Server **Controllers**, *Network password*, **New…**. Both ask for your recovery key and let you choose a new one.
 If the recovery key is lost too, a controller can ask for both anew: Kiwi Server, **Controllers**, *Credential reset*. It takes 24 hours
 ([how it works](control-reference.md#the-password-and-the-recovery-key-are-both-lost)).
@@ -55,20 +55,20 @@ Change a setting on the machine's page under **Settings** and save it. The page 
 
 ## Update the network
 
-Machines install their updates automatically and restart only in the hours you allow. When a new release of kiwi-server changes
+Machines install their updates automatically and restart for them only in the hours you allow; **Update network** restarts a machine at once when its update needs it. When a new release of kiwi-server changes
 something on your machines, Overview offers **Update network**. It updates the control page too, so the page is away for a moment.
 
 ## After a power cut
 
-The control page keeps your network's passwords and keys encrypted, and unlocks them when you log in. When the control node restarts:
+The control page keeps your network's passwords and keys encrypted, and opens them when you log in. When the control node restarts:
 
-- **Its disk is encrypted**: it unlocks them automatically.
-- **Its disk is not encrypted**: log in once. Until then the machines keep running, but nobody looks after them.
+- **Its disk is encrypted**: it opens them automatically.
+- **Its disk is not encrypted**: log in once, unless a Tang server on another machine opens them (its settings, *Disk unlock*). Until then the machines keep running, but nobody looks after them.
 
 ## You have no control node yet
 
-A new network gets one automatically. For an older one, open Kiwi Server on your controller, go to **Controllers**, and choose **Set up
-control node**. Pick a machine at your own site, never the rented server: whoever breaks into the control node has every password of the network.
+A new network gets one automatically. For an older one, open Kiwi Server on your controller, go to **Controllers**, *Kept on*, **Change…**, and choose
+**Control node…**. Pick a machine at your own site, never the rented server: whoever breaks into the control node has every password of the network.
 
 ## More
 

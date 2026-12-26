@@ -49,7 +49,7 @@ The other fifteen are about people and rooms. Nobody can install them for you:
 measures, the record of processing activities, the concepts for encryption and backups, an outline for the tax office, and a sheet for the
 CyberRisikoCheck with all 27 points. What only you can know is left open and marked.
 
-After a security incident, **Incident report…** in the ⋮ of the same page collects what the network recorded, with the fields the
+After a security incident, **Incident report…** in the ⋮ of **Compliance** collects what the network recorded, with the fields the
 reports to the authorities ask for.
 
 ## Good to know

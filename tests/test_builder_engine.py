@@ -51,6 +51,7 @@ class TestTheRuntimeThatRuns(unittest.TestCase):
 
     def test_none_runs_is_said(self):
         self.have("docker", False)
+        self.have("podman", False)          # (both: a test machine's own podman would answer, as GitHub's runner's did)
         rc, out, err = self.pick()
         self.assertEqual((rc, out), (1, ""))
         self.assertIn("no docker or podman that runs on", err)

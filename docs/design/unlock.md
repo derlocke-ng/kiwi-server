@@ -30,7 +30,9 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   McCallum-Relyea exchange, and the Tang server never learns it ([Tang](https://github.com/latchset/tang)). The first two
   machines on site run one each.
 - **Boot SSH**: SSH in the initramfs, which takes the machine's LUKS password and nothing else. On for every encrypted
-  machine; `unlock.ssh: false` turns it off.
+  machine; `unlock.ssh: false` turns it off, and the next apply takes it out of the boot system: its SSH server, the keys
+  that may log in, its host key, and the unlock tunnel's key with its masters' lines (`unlock.boot_ssh_off`). On CoreOS and
+  uCore from its next boot on; its previous deployment, kept for a rollback, has it until the next OS update.
 - **Self-unlock**: its TPM, *Self-unlock once* or *Self-unlock for updates*, for hours ([Self-unlock](self-unlock.md)).
 - **The LUKS password** at its console, always. It is in `secrets/luks/<host>.key`.
 - A master at a hosting provider reaches no Tang server at boot: a tunnel into its initramfs brings one (`unlock.via`,

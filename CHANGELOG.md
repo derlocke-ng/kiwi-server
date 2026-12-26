@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.441.0 — 2.441.0: Boot SSH really off, Erase and joining hardened
+
+- New: Boot SSH that is turned off is removed from a machine's boot system at the next apply: its SSH server, its keys and its relay, and its tunnel key on the masters. On Fedora CoreOS and uCore from the next boot on; the previous deployment, kept for a rollback, has it until the next OS update.
+- New: Remove and erase deletes the network backup on a machine's boot partition before the first key slot goes (its own files alone), and names a copy that stays or may stay, also at the end of Delete network; Remove alone names it.
+- New: install media of a machine installed over the VPN make the group kiwi-join where the network has no group for its one-time VPN key, as the first phone code does.
+- Changed: Delete network runs once at a time on a controller: a second run says which one runs. At its end it names a removal by the control node that did not come back, with its data disks as not known.
+- Changed: the question before an erase shows data disks known only from their LUKS password's record; a disk seen twice is no longer called a copy.
+- Fixed: Remove keeps the note of a data disk its erase did not take; when it cannot be written, the machine stays and the command says so. Delete network keeps what a removal noted across a cut.
+- Fixed: a machine that opens only at its screen and does not answer is said to perhaps wait for its LUKS password there; a person's Reboot opens the disk as long as a planned restart does.
+- API: the CA certificate's Download is a download act ({download, name, size, sha256}); a machine's Disks and Use for data… answer a controller as places; a place's JSON leaves out buttons and menu entries the page has no way for.
+- Hardening after outside reviews: Disk unlock (Unlock disk minutes, new bindings, restarts in the maintenance window, the audit log), Erase and Remove, and joining (a machine's one-time VPN key, the first run).
+
+## 2.440.0 — 2.440.0: a phone's key is on the masters before its join is answered
+
+- Fixed: a phone's own WireGuard key is on each master before its join is answered (it took 10 to 15 s after, because each master loaded a changed config only every 10 s); the answer of POST /api/devices says per master whether it has it (`masters: [{name, ready}]`), and a join with a master off no longer waits 15 s for it (kiwi-modules 0.237.0, vpn-server 1.17.0).
+- Fixed: a Pi-hole no longer loses the network's names when an apply moves them between its names file and the zone's view (kiwi-stack 0.9.97).
+- Fixed: with a second master in use, machines without their place on it yet keep their names on every Pi-hole.
+- Fixed: two applies of one machine at once: the first one's end no longer removes the second one's role script (kiwi-stack 0.9.97).
+- Fixed: a standby master added with Add gets install media with Boot SSH (and the Tang servers at home), as a master does.
+- Fixed: the first admin account is made when the Accounts app comes later, also when the first-run answers had no Accounts.
+- Fixed: `desktop set` on a controller finds a desktop the control node enrolled since the last sync.
+- Fixed: a machine's name that no DNS server answers no longer holds a command for minutes: after 3 s its addresses are tried.
+- Fixed: App naming's help no longer shows another network's name as its example.
+- Tests: the app's walk waits until Access rules has read its rules; a failed wait of the quiet watch's test says whether the watch still runs; a drill that measures a join in a simulated network with two masters.
+
+## 2.439.0 — 2.439.0: Review for sign-ups, settings set where shown, Kiwi Server as a Flatpak
+
+- New: Accounts: a sign-up request has one button, Review; it opens the request (who, their words, when, what Accept makes) with Deny and Accept inside.
+- New: a machine's Overview, its Next step and Rebuild…, and Erase everywhere lead from the words that name a setting to where it is set (Restart scheduled, Suspended and Wake-on-LAN, After install, Role, Restore after rebuild, Apps, the backup server's retention); a muted warning has Unmute, a data disk Disks…, and the Apps chips on Machines open a machine's apps.
+- New: Machines: the load's three bars stand under CPU, RAM and DISK; on a phone and in a narrow Kiwi Server the same as a line under each machine.
+- New: Kiwi Server as a Flatpak does what the installed app does on this computer (Connect, Kiwi Agent, kill switch, timers, operator Tang, certificates) and has the build tools of install media; `kiwi-server stick`, and Write stick… in the app, write install media onto a USB stick through UDisks2.
+- New: Kiwi Server shows the bar of a job on the control node that someone else started, and its sidebar counts a machine waiting for unlock.
+- Changed: a rotation of the service secrets ends the desktop enrolment codes that are out; make new ones after it.
+- Changed: words: Power on (was Wake), Kiwi (was Kiwi app), Use old key (was Restore old key and Revert key).
+- API: /api/home has waiting, waiting_all and each fact's to; /api/watch has restarted; /api/v1/events sends applying; POST /api/settings answers with said; /api/steps carries links; a sign-up request row has opens.
+- Hardening after an outside review: joining (enrolment codes, controller invites, one-time VPN keys, the first contact), and what the reverse proxy's log keeps of a request (kiwi-modules 0.236.1).
+- Tests: the drills of Disk unlock run on the VM host they are given.
+
 ## 2.438.0 — 2.438.0: Disk unlock with one setting and one button; a master at home; the applying bar
 
 - New: Disk unlock: one setting, At boot (Automatic, Planned restarts, On demand), for every machine and PC, asked in the first-run wizard and every Add; one button, Unlock disk (also Unlock all), on Overview, Machines, a machine's page and Disk unlock, in Kiwi and the CLI. Each machine has a key of its own on each Tang server, so a Tang server is silent for one machine without a change to its disk; Pause automatic unlock for the whole network; a Tang server's own switch; Rotate keys per machine. A machine's Tang servers, Required responses, Boot SSH, Allowed networks and Reboot on Tang loss are set in its row of Disk unlock too. Where Tang is silent the control node sends the LUKS password over Boot SSH on its LAN. A restart nobody planned sends a message.

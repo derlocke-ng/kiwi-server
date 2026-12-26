@@ -13,7 +13,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), os.path.join(ROOT, "tests")]
 
-from kiwiserver import bootrelay, form, ui, uihtml, util  # noqa: E402
+from kiwiserver import bootrelay, datadisk, form, ui, uihtml, util  # noqa: E402
 import madeup  # noqa: E402
 
 
@@ -336,6 +336,15 @@ def places():
     yield ui.remove_place(dict(q, can="The system disk of quince is not encrypted (/dev/vda1)",
                                disks=[dict(disk, dev="/dev/vda1", at="/", fate="readable", what="system")])), ("page",)
     yield ui.remove_place(dict(q, erased=True, answers=False, disks=[])), ("page",)
+    # a machine's Disks and Use for data… as Kiwi draws them (the page has its own templates: tests/test_place_json_gaps.py)
+    import test_datadisk_surfaces as dd
+    got = dict(dd.canned(), disks=[{"NAME": "sdc", "SIZE": "3.6T", "TYPE": "disk", "FSTYPE": "xfs", "LABEL": "archive", "MOUNTPOINT": "",
+                                    "mounts": "/dev/disk/by-uuid/6666 /mnt/data xfs"}])
+    yield ui.disks_place("quince", got, added="/dev/disk/by-uuid/6666 /mnt/data xfs", free_info=datadisk.FREE_INFO), ("page",)
+    yield ui.disks_place("quince", {"drives": [], "disks": [], "mounts": []}), ("page",)
+    for d in got["drives"]:
+        if d.get("ways"):
+            yield ui.disk_use_place("quince", d), ("page",)
     # a rented server that is silent, whose other losses are what nobody could look at
     yield ui.remove_place(dict(q, rented=True, server="v2202612", answers=False, disks=[], provider=[
         {"what": "disk", "name": "vda", "size": "256 GB"}, {"what": "snapshot", "name": "before-update", "at": "2026-12-01"}], lost=[

@@ -53,7 +53,7 @@ answers() { [ -e "/dev/shm/kiwi/$1.jwk" ]; }
 into() {        # it answers for this key
     cp "machines/$1.jwk" "/dev/shm/kiwi/$1.new"; chown "$own" "/dev/shm/kiwi/$1.new"; mv -f "/dev/shm/kiwi/$1.new" "/dev/shm/kiwi/$1.jwk"
 }
-out() { rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min"; }
+out() { rm -f "/dev/shm/kiwi/$1.jwk" "/dev/shm/kiwi/$1.min" "/dev/shm/kiwi/$1.lent"; }
 make() {        # a key that has no advertisement yet was never given to anyone: made again
     [ ! -s "machines/$1.adv" ] || return 0
     sig=; for k in ./*.jwk; do case $(cat "$k") in *'"sign"'*) sig=$k; break ;; esac; done
@@ -133,14 +133,41 @@ fill)   # every minute: after a start the memory is empty. By its own list only 
     fill; echo "by its own list: $(tr '\n' ' ' < machines/may)" ;;
 open)   # MINUTES NAME... (NAME.now: its emergency key): it answers for them until `close`, whatever the list says meanwhile,
         # and never longer than those minutes: their end is noted with them, so that a timer that was not made ends nothing late
+    # Minutes given before that end later stay: a shorter `open` never cuts them (Unlock disk for an hour, then a planned
+    # restart's 15 minutes). From then on they are a person's or a planned restart's, never a proof's (`lend`)
     m=${1:-}; case $m in ""|*[!0-9]*) echo "open: its minutes first" >&2; exit 2 ;; esac; shift
     end=$(( $(up) + m * 60 ))
     for n in "$@"; do for x in $(mine "$n"); do
-        echo "$end" > "/dev/shm/kiwi/$x.min"; into "$x"; echo "open $x"
+        e=$end; had=$(cat "/dev/shm/kiwi/$x.min" 2>/dev/null || true); case $had in ""|*[!0-9]*) had=0 ;; esac
+        [ "$had" -le "$e" ] || e=$had
+        echo "$e" > "/dev/shm/kiwi/$x.min"; rm -f "/dev/shm/kiwi/$x.lent"; into "$x"; echo "open $x"
+    done; done ;;
+lend)   # MINUTES NAME...: it answers for them while a new binding is proven (unlock._rebind), and `unlend` ends that. One it
+        # answers for already (its list, Unlock disk, a planned restart) is left as it is: the proof's end is never theirs
+        # (the review of 26 Dec 2026: an apply's proof closed the minutes of an Unlock disk pressed before a restart)
+    m=${1:-}; case $m in ""|*[!0-9]*) echo "lend: its minutes first" >&2; exit 2 ;; esac; shift
+    end=$(( $(up) + m * 60 ))
+    for n in "$@"; do for x in $(mine "$n"); do
+        if answers "$x"; then echo "answers $x"; continue; fi
+        echo "$end" > "/dev/shm/kiwi/$x.min"; : > "/dev/shm/kiwi/$x.lent"; into "$x"; echo "lent $x"
+    done; done ;;
+unlend) # NAME...: what `lend` opened, and nothing that was opened otherwise meanwhile
+    for n in "$@"; do for x in $(every "$n"); do
+        [ -e "/dev/shm/kiwi/$x.lent" ] || continue
+        rm -f "/dev/shm/kiwi/$x.min" "/dev/shm/kiwi/$x.lent"; if ! always "$x"; then out "$x"; fi
+    done; done ;;
+ends)   # NAME...: its timer on the machine: those of their minutes whose noted end has come (a longer `open` since keeps them;
+        # `fill` ends those at their end)
+    now=$(up)
+    for n in "$@"; do for x in $(every "$n"); do
+        [ -e "/dev/shm/kiwi/$x.min" ] || continue
+        end=$(cat "/dev/shm/kiwi/$x.min" 2>/dev/null); case $end in ""|*[!0-9]*) end=0 ;; esac
+        [ $((now + 5)) -ge "$end" ] || continue
+        rm -f "/dev/shm/kiwi/$x.min" "/dev/shm/kiwi/$x.lent"; if ! always "$x"; then out "$x"; fi
     done; done ;;
 close)  # NAME...: every key of theirs that the list does not keep
     for n in "$@"; do for x in $(every "$n"); do
-        rm -f "/dev/shm/kiwi/$x.min"; if ! always "$x"; then out "$x"; fi
+        rm -f "/dev/shm/kiwi/$x.min" "/dev/shm/kiwi/$x.lent"; if ! always "$x"; then out "$x"; fi
     done; done ;;
 new)    # a new key; the one before answers as it did until `done`. One cut off on the way is finished by the next run: done
     # only when its new key is whole and another than the one before
@@ -171,7 +198,7 @@ whose) # THUMBPRINT...: the machines whose own keys these are (a boot system tha
         t=$(cat "$f"); for x in "$@"; do [ "$x" != "$t" ] || { n=${f#machines/}; n=${n%.thp}; out="$out$n,"; }; done
     done
     echo "$out" ;;
-*) echo "keys, may, heard, fill, open, close, new, done, gone, said or whose" >&2; exit 2 ;;
+*) echo "keys, may, heard, fill, open, lend, unlend, ends, close, new, done, gone, said or whose" >&2; exit 2 ;;
 esac
 '''.replace("ALONE_S", str(ALONE)).replace("FRESH_M", str(FRESH))
 
@@ -244,18 +271,20 @@ take)
     . CONF_FILE; take "$2"; keep "$2"; exit 0 ;;
 esac
 run=$1 name=$2 min=$3 cmd=$4; shift 4
-if [ "$cmd" != open ]; then keys "$run" "$name" "$cmd" "$@"; exit $?; fi
-[ "$min" != 0 ] || { echo "open: for how many minutes?" >&2; exit 2; }
+case $cmd in open|lend) ;; *) keys "$run" "$name" "$cmd" "$@"; exit $? ;; esac
+[ "$min" != 0 ] || { echo "$cmd: for how many minutes?" >&2; exit 2; }
 # each with a timer of its own here before it is opened, so that its minutes end also when nobody is left to end them (and
-# SCRIPT's `fill` ends them at their noted end when even that timer did not run). Without one: not opened
+# SCRIPT's `fill` ends them at their noted end when even that timer did not run). Without one: not opened. The timer ends
+# what has come to its noted end, not what a longer `open` gave since; a proof's (`lend`) has a timer of its own (lent-: no
+# Tang server's container begins so, they are kn- and km-)
 for n in $(for x in "$@"; do echo "${x%.now}"; done | sort -u); do
-    u="kiwi-tang-$name-$n"
+    if [ "$cmd" = lend ]; then u="kiwi-tang-lent-$name-$n" end=unlend; else u="kiwi-tang-$name-$n" end=ends; fi
     systemctl stop "$u.timer" "$u.service" 2>/dev/null || true; systemctl reset-failed "$u.timer" "$u.service" 2>/dev/null || true
-    if ! systemd-run --quiet --collect --on-active="${min}m" --unit="$u" SELF_PATH "$run" "$name" 0 close "$n"; then
+    if ! systemd-run --quiet --collect --on-active="${min}m" --unit="$u" SELF_PATH "$run" "$name" 0 "$end" "$n"; then
         echo "$n: no timer to end its minutes here, so it is not opened" >&2; exit 1
     fi
 done
-keys "$run" "$name" open "$min" "$@"
+keys "$run" "$name" "$cmd" "$min" "$@"
 '''.replace("KIWI_HMAC_HERE", unitsh.HMAC.strip("\n")).replace("KIWI_SCRIPT_HERE", SCRIPT.rstrip("\n")).replace("SELF_PATH", PATH).replace("CONF_FILE", CONF) \
     .replace("PEER_FILE", PEER_FILE).replace("PEER_PORT", str(PEER_PORT))
 
@@ -623,3 +652,14 @@ def let(fleet, servers, names, minutes, person=True):
 def shut(fleet, servers, names):
     """...and no longer, before the minutes are over. {(Tang server, its machine): why it was not reached}."""
     return _each(_theirs(fleet, servers, names), lambda r, s, who: ask(s, r, "close", who))
+
+
+def lend(fleet, servers, names, minutes):
+    """These machines are answered for while a new binding of theirs is proven (unlock._rebind), without the emergency key,
+    by every Tang server of theirs that can be reached; one that is answered for already keeps its minutes as they are."""
+    _each(_theirs(fleet, servers, names), lambda r, s, who: ask(s, r, "lend", who, max(1, min(int(minutes), 60))))
+
+
+def unlend(fleet, servers, names):
+    """...and the proof's minutes end; what Unlock disk or a planned restart gave meanwhile stays."""
+    return _each(_theirs(fleet, servers, names), lambda r, s, who: ask(s, r, "unlend", who))

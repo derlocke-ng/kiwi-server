@@ -250,10 +250,40 @@ def _through_jump(address, port, timeout, greeting=False):
     return r.returncode == 0
 
 
+NAME_WAIT = 3           # seconds a machine's name may take to resolve before its addresses are tried without it
+_slow = {}              # name: when no DNS server answered it in time (for a minute it is not asked again)
+
+
+def _lookup(name):
+    """The addresses a name resolves to ([]: no such name), or None when the DNS servers gave no answer within NAME_WAIT
+    seconds. After a power cut at home every DNS server this computer knows waited too, and `ring` took 8 minutes before it
+    reached a machine whose LAN address the network has (the simulated network, 26 Dec 2026): each try of the name waited
+    for the resolver's own timeouts. A name without an answer in time is not asked again for a minute."""
+    now = time.monotonic()
+    if now - _slow.get(name, -60.0) < 60:
+        return None
+    got = []
+
+    def ask():
+        try:
+            got.append([i[4][0].split("%")[0] for i in socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)])
+        except (OSError, UnicodeError):
+            got.append([])
+    t = threading.Thread(target=ask, daemon=True)
+    t.start()
+    t.join(NAME_WAIT)
+    if not got:
+        _slow[name] = now
+        return None
+    _slow.pop(name, None)
+    return got[0]
+
+
 def leads_nowhere(address):
     """Is this a name that leads back to this computer or to no address at all? A DNS server that blocks ads answers so
     for a name it does not know (:: or 0.0.0.0), and a login there knocked on this computer's own door (the first-use
-    walk, 15 Dec 2026: "Permission denied" from a master that was not installed yet)."""
+    walk, 15 Dec 2026: "Permission denied" from a master that was not installed yet). A name no DNS server answers in
+    time leads nowhere now (_lookup)."""
     import ipaddress
     try:
         ipaddress.ip_address(str(address).strip("[]"))
@@ -262,10 +292,9 @@ def leads_nowhere(address):
         pass
     if str(address) in ("localhost", "localhost.localdomain"):
         return False
-    try:
-        got = {i[4][0].split("%")[0] for i in socket.getaddrinfo(address, None, type=socket.SOCK_STREAM)}
-    except (OSError, UnicodeError):
-        return False                    # no such name: the connection says so itself
+    got = _lookup(address)
+    if got is None:
+        return True
     return bool(got) and all(ipaddress.ip_address(g).is_unspecified or ipaddress.ip_address(g).is_loopback for g in got)
 
 

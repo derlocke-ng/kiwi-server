@@ -52,7 +52,7 @@ BASE_GROUPS = [
              help="Machines are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),
         dict(path=("names",), type="enum", label="App naming", options=["machine", "service"], default="machine",
              labels={"machine": "Per machine", "service": "Per service"},
-             help="Per machine: paste.quince.home. Per service: single-instance apps get paste.home, kept when moved. Apply after a change"),
+             help="Per machine: paste.<name>.<domain>. Per service: single-instance apps get paste.<domain>, kept when moved. Apply after a change"),
         dict(path=("timezone",), type="string", label="Time zone", default="UTC", help="An IANA name, e.g. Europe/Berlin: the clock of logs, backups and the reboot time"),
         dict(path=("locale",), type="string", label="Locale", default="en_US.UTF-8", help="Language and formats of the system, e.g. de_DE.UTF-8"),
         dict(path=("keyboard",), type="string", label="Keyboard layout", default="us",

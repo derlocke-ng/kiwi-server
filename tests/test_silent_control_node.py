@@ -72,6 +72,7 @@ class TangServersAway(unittest.TestCase):
         with mock.patch.object(unlock, "rings_bound", lambda *_a: bound), mock.patch.object(unlock, "_initramfs_ssh", boot), \
                 mock.patch.object(unlock, "boot_network_kargs", lambda _h: ["rd.neednet=1"]), \
                 mock.patch.object(unlock, "drop_standin", lambda *_a: did.append("standin")), \
+                mock.patch.object(unlock, "boot_ssh_off", lambda *_a: did.append("boot ssh off")), \
                 mock.patch.object(cli.remote, "run", lambda _t, script, *_a: did.append(
                     "boot network" if script == unlock.BOOT_NETWORK_COREOS else "key only") or b""), \
                 mock.patch.object(cli.util, "warn", said.append):
@@ -91,7 +92,8 @@ class TangServersAway(unittest.TestCase):
         self.assertEqual(self.run_it("ucore", [])[0], ["standin", "boot network", ("boot ssh", "t", {"home": 1})])
 
     def test_without_boot_ssh_nothing_is_put_there(self):
-        self.assertEqual(self.run_it("ucore", ["2"], ssh=False)[0], [])
+        # (and what an earlier apply put there goes: backlog 535, test_unlock_hardening)
+        self.assertEqual(self.run_it("ucore", ["2"], ssh=False)[0], ["boot ssh off"])
 
     def test_a_boot_system_that_was_not_updated_is_said(self):
         did, said = self.run_it("ucore", ["2"], fails=True)

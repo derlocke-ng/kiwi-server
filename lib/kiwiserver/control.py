@@ -116,8 +116,11 @@ WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", 
            "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase"}
 WITH_MODULE = {"remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
                "switch-gone", "ring-on", "ring-off", "netboot"}
-WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "at-boot", "unlock-pause",
-         "erase", "export"}
+WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
+         "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
+# Unlock disk's ways that only the control node takes, around a planned restart (_tang_ask_seen, _tang_planned_over, recover):
+# never a person's job through /run or /api/jobs, where "over" ended an Unlock disk somebody had pressed
+INTERNAL_UNLOCK = ("planned", "over", "no-emergency")
 # What a job's Retry may run again, as it was asked (Control.retry). Not: what needs a password once more (adopt-debian, router,
 # export), a step of something longer (a move, a switchover, a rotation), and what is gone after it ran once
 AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", "check", "backup", "save", "restore", "unlock", "wake", "reboot",
@@ -141,6 +144,8 @@ def not_taken(action, hosts, at="", module="", only=False):
         return "more than %d machines in one job" % HOSTS_MOST
     if hosts and action in WHOLE:
         return "%s is not for single machines: name none" % action
+    if action == "unlock" and at in INTERNAL_UNLOCK:
+        return "unlock: %s is the control node's own (its planned restarts)" % at
     for what, given in (("at", at and action not in WITH_AT), ("module", module and action not in WITH_MODULE), ("only", only and action != "setup")):
         if given:
             return "%s takes no \"%s\"" % (action, what)
@@ -3529,7 +3534,13 @@ class Control:
 
     def withdraw_invites_of(self, who, person=""):
         """The invites this user or controller made that are still out, and the ones `person` made wherever: void. So are the
-        requests that wait with one of them (join_approval): no yes lets them in, and their code makes no request beside them."""
+        requests that wait with one of them (join_approval): no yes lets them in, and their code makes no request beside them.
+        Under the join lock: an Allow or a join in the same moment comes before or after it, never in between. (So never
+        called under self.lock, which comes after it.)"""
+        with self._join_lock:
+            self._withdraw_invites_of(who, person)
+
+    def _withdraw_invites_of(self, who, person):
         for j in [j for j in list(self._joins.values()) if j.get("by") == who or (person and j.get("person") == person)]:
             with contextlib.suppress(util.NamedError):      # (used or withdrawn in this moment)
                 self.withdraw_invite(j["id"], "control")
@@ -5227,6 +5238,7 @@ class Control:
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
+        join_wait = self.media_join_group(action, hosts, user, only)
         jid = job or self.job_id()
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
@@ -5238,6 +5250,8 @@ class Control:
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
         if step:
             meta["step"] = True
+        if join_wait:
+            meta["join_wait"] = join_wait
         if any(n == user for n, _k in self.controllers()):
             meta["controller"] = True           # (gone from the list when the job's turn comes: _may_no_more)
         if until:
@@ -5267,6 +5281,12 @@ class Control:
                 more = {"part": "for an update" if at.strip().startswith("update:") else "%s h" % at.strip()}
             if action == "reboot" and at.strip() == "self":
                 more = {"part": "with self-unlock"}
+            # how disks open at boot: what was set, not only that it was (the review of 26 Dec 2026). Kept in the signed
+            # line, and a row of the audit log shows it (timeline.SET)
+            if action in ("at-boot", "unlock-pause", "unlock", "reboot", "wake") and at.strip() and at.strip() != "self":
+                more = {"at": at.strip()}
+            if action in ("ring-off", "ring-on", "rotate-ring") and module.strip():
+                more = {"tang": module.strip()}
             if action == "service":
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
             if action in ("move", "move-gone", "switch", "switch-gone", "old-data"):
@@ -5317,9 +5337,13 @@ class Control:
     def _before(self, me):
         """How many jobs a waiting one waits for: the ones past the queue that work on its machines, and the ones before
         it in the queue that do (it passes jobs on other machines, never one it would hold up). Called with _turns held."""
-        ahead = self._queue[:self._queue.index(me)]
+        ahead = [q for q in self._queue[:self._queue.index(me)] if not q.get("rules_hold")]     # (_join_rules: it holds up nobody)
         return len([1 for m in self._going.values() if self._clash(m, me["machines"])]) \
             + len([1 for q in ahead if self._clash(q["machines"], me["machines"])])
+
+    def _held_ids(self):
+        """The jobs that wait for the masters to take a group's rules (_join_rules): they hold up no other job."""
+        return self.__dict__.setdefault("_held", set())
 
     @contextlib.contextmanager
     def _turn(self, meta):
@@ -5341,6 +5365,13 @@ class Control:
                 self._queue[:] = [q for q in self._queue if q is me or q["thread"] is None or q["thread"].ident is None or q["thread"].is_alive()]
                 n = self._before(me)
                 hold, refused = ("", "") if n else self._other_master(meta, me, masters)
+                me["rules_hold"] = False
+                if not n and not hold and not refused:
+                    hold, refused = self._join_rules(meta)
+                    # waiting for the masters, it holds up no other job: not the apply it may need, nor the one that
+                    # brings this node's own machine its pieces (want), nor other media (an outside review, 26 Dec 2026)
+                    me["rules_hold"] = bool(hold)
+                (self._held_ids().add if me["rules_hold"] else self._held_ids().discard)(meta["id"])
                 if refused:                     # the hold ended without what it waited for: nothing is done (_run says why)
                     meta["refused"] = refused
                     break
@@ -5364,6 +5395,7 @@ class Control:
                     self._write(meta)
                 self._turns.wait(self.QUEUE_TICK)
             self._queue.remove(me)
+            self._held_ids().discard(meta["id"])
             self._turns.notify_all()
         for k in ("position", "waits"):
             meta.pop(k, None)
@@ -5545,6 +5577,7 @@ class Control:
         mine = self._machines_of(meta)
         if meta["id"] in self._stopped:         # stopped while it waited for another job: not begun at all
             refuse = "stopped by %s before it began" % self._stopped[meta["id"]]
+        erased = ""             # an account the job erased: its logins and invites end after the lock
         # its turn in the queue, then the lock (which what changes the network's data holds too); one stopped while it
         # waited takes neither and ends at once
         with self._turn(meta), \
@@ -5658,7 +5691,7 @@ class Control:
                         said = self._erase_said(meta)
                         if any(re.split("[:@]", k)[0] == "accounts" for k in said.get("erased") or []):     # (deleted with it)
                             self._nobodys(c for c, (p, _e) in self._persons_kept().items() if p == said["name"])
-                            self.role_note(said["name"])
+                            erased = said["name"]
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
@@ -5689,6 +5722,9 @@ class Control:
         if meta["action"] == "erase":
             with contextlib.suppress(OSError, ValueError, KiwiError):
                 self._nobodys_put()
+            if erased:      # (outside the job's lock: the invites it made end under the join lock, which comes before it)
+                with contextlib.suppress(OSError, ValueError, KiwiError):
+                    self.role_note(erased)
         said = kept.get("summary") or {}
         why = {k: v for k, v in (("error", said.get("stopped")), ("left", said.get("left"))) if v}
         if meta["action"] in CHANGES:           # how it ended, in the log that outlives a restart (a machine's History)
@@ -6025,6 +6061,7 @@ class Control:
         names = list(dict.fromkeys(n for n, _a in todo))       # (one group can take two: what comes, then what goes)
         if todo:
             self.audit(user, "access rules changed", who=names)
+            self._rules_changed(names)      # (media with a one-time VPN key in one of them wait for the masters: _join_rules)
             self.fleet_info(fresh=True)
         return names
 
@@ -8285,7 +8322,8 @@ class Control:
         # which settings, never what they are now: a value may be a secret
         self.audit(user, "settings changed", hosts=[host] if host else [], keys=keys)
         self.fleet_info(fresh=True)
-        if any(k.startswith(("unlock.", "tang.")) or k in ("unlock", "tang") for k in keys):
+        # (a Tang server's own settings are its machine's role's: ROLE.tang.stopped, its switch typed on the Settings tab)
+        if any(k.split(".")[0] in ("unlock", "tang") or k.split(".")[1:2] == ["tang"] for k in keys):
             self._settle_tang()
         return keys
 
@@ -9051,6 +9089,7 @@ class Control:
                 if not block and time.monotonic() - self._pieces_failed < 60:
                     return      # the last run failed: once a minute, not with every machine's report
                 self._pieces_stamp = making = object()      # (asked for again while it runs, it is None at the end)
+                began = self._pieces_began = self.clock()
                 os.makedirs(self.pieces_dir, mode=0o700, exist_ok=True)
                 r = subprocess.run(list(self.kiwi) + ["pieces", self.fleet_path, "--out", self.pieces_dir,
                                                       "--record", os.path.join(self.fleet_dir, "control", "pieces")], capture_output=True,
@@ -9063,6 +9102,12 @@ class Control:
                 if self._pieces_stamp is making:
                     self._pieces_stamp = stamp
                     noted = self._rev() != stamp[1]
+                # each machine whose pieces this run made (`NAME PLAIN SECRET`), also when another one's failed: what changed before
+                # the run began is in them (_join_rules)
+                made = self.__dict__.setdefault("_made_at", {})
+                for line in r.stdout.splitlines():
+                    if len(line.split()) == 3 and HOST.match(line.split()[0]):
+                        made[line.split()[0]] = began
                 self._know_names()
             finally:
                 self._pieces_making.release()
@@ -9155,10 +9200,13 @@ class Control:
         (a bare machine, or none made yet). Asking also has them made anew when the network changed."""
         from . import pieces
         self.publish()
-        if name == os.environ.get("KIWI_CONTROL_HOST") and any(j.get("state") in ("waiting", "running") for j in self.jobs()):
+        held = self._held_ids()
+        if name == os.environ.get("KIWI_CONTROL_HOST") and any(j.get("state") in ("waiting", "running") and j.get("id") not in held
+                                                               for j in self.jobs()):
             # this node's own machine: what is new may restart this very container, and a job in it with it. It hears of
             # it when the job is done (the first-use walk, 15 Dec 2026: a setting saved, then a machine added at once:
-            # its adoption was cut off halfway, and the job list was empty)
+            # its adoption was cut off halfway, and the job list was empty). Not for media that wait for the masters to take a
+            # group's rules (_join_rules): they began nothing, and this machine may be one of the masters they wait for
             return None
         sums = pieces.read_sums(self.pieces_dir, name)
         key = self._agent_keys().get(name)
@@ -10204,6 +10252,12 @@ class Control:
             if left != held:
                 util.write_text(self._invites_path(), json.dumps(left) + "\n", 0o600)
 
+    @staticmethod
+    def _seed_of_codes(fleet):
+        """What an enrolment code is made with: the seed of now. A code from before a rotation of the service secrets is good
+        for nothing (a stick in a drawer enrols no desktop after it), however it ends; "" for a network without a seed."""
+        return fleet.seed_id() if fleet.has_seed() else ""
+
     def client_invite(self, name, user="admin", hours=None, both=False, media=False):
         """The command a person runs on the computer, once, within a day (`hours`: up to two weeks,
         for install media that lies around a while): it fetches the agent with a one-time key from this
@@ -10226,12 +10280,13 @@ class Control:
                 held = json.loads(util.read_text(self._invites_path()))
             except (OSError, ValueError):
                 held = {}
-            now = int(self.clock())
-            held = {k: v for k, v in held.items() if v.get("until", 0) > now and (v.get("name"), bool(v.get("media"))) != (name, media)}
+            now, seed = int(self.clock()), self._seed_of_codes(fleet)
+            held = {k: v for k, v in held.items() if v.get("until", 0) > now and v.get("seed") == seed
+                    and (v.get("name"), bool(v.get("media"))) != (name, media)}
             hours = max(1, min(int(hours or self.INVITE_HOURS), 14 * 24))
             held[hashlib.sha256(clientagent.plain_code(code).encode()).hexdigest()] = {
                 "name": name, "until": now + hours * 3600, **({"media": True} if media else {}), "id": clientagent.code_id(code),
-                "mac": clientagent.code_mac(code, util.read_bytes(ca))}
+                "mac": clientagent.code_mac(code, util.read_bytes(ca)), "seed": seed}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
         self.audit(user, "made the enrolment code of the desktop %s (one use, %d hours)" % (name, hours))
         if not (self._client_keys().get(name) or {}).get("public"):
@@ -10253,15 +10308,19 @@ class Control:
             except (OSError, ValueError):
                 return None
         got = next((v for v in held.values() if hmac.compare_digest(str(v.get("id") or ""), code_id)), None)
-        ca = self.client_ca()
+        ca = self.client_ca(got) if got else None
         if not got or got.get("until", 0) < self.clock() or not ca or not got.get("mac"):
             return None
         return ca, got["mac"]
 
-    def client_ca(self):
-        """The network's CA certificate (public): the start of a join by link, checked against its sum."""
+    def client_ca(self, code=None):
+        """The network's CA certificate (public): the start of a join by link, checked against its sum. With `code` (its
+        entry in client-invites.json) None when that code is from before a rotation of the service secrets."""
         from . import config
-        path = config.Fleet.load(self.fleet_path).resolve_path("secrets/ca/kiwiCA.pem")
+        fleet = config.Fleet.load(self.fleet_path)
+        if code is not None and code.get("seed") != self._seed_of_codes(fleet):
+            return None
+        path = fleet.resolve_path("secrets/ca/kiwiCA.pem")
         return util.read_bytes(path) if os.path.isfile(path) else None
 
     def client_join(self, code):
@@ -10274,22 +10333,25 @@ class Control:
         self._can_change()          # (before the code is spent)
         code = clientagent.plain_code(code) or code     # however it was typed
         digest = hashlib.sha256(code.encode()).hexdigest()
+        fleet = config.Fleet.load(self.fleet_path)
+        seed = self._seed_of_codes(fleet)
         with self._orders_lock:
             try:
                 held = json.loads(util.read_text(self._invites_path()))
             except (OSError, ValueError):
                 return None
             got = held.pop(digest, None)
-            if got and got.get("until", 0) >= self.clock():
+            if got and (got.get("until", 0) < self.clock() or got.get("seed") != seed):
+                got = None
+            if got:
                 # it is in now: a second code of it, on a stick say, would only let somebody else in. (Only a code that
                 # is still good spends the others: an old one spent the good code on the stick with it, the outside
                 # review of 20 Dec 2026, L3)
                 held = {k: v for k, v in held.items() if v.get("name") != got.get("name")}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
-        if not got or got.get("until", 0) < self.clock():
+        if not got:
             return None
         name = got["name"]
-        fleet = config.Fleet.load(self.fleet_path)
         if name not in clientagent.names(fleet):
             return None
         self.audit("control", "the desktop %s fetched Kiwi Agent" % name)
@@ -11164,13 +11226,20 @@ class Control:
     def _self_unlock_seen(self, name, body, path):
         """What a machine's report says of Self-unlock (selfunlock.py): its maintenance window asks for it before the restart of
         an update, turned on as this node's own job while its settings say so; ended without a restart: into the audit log."""
-        from . import config, selfunlock, windows
+        from . import config, pieces, selfunlock, windows
         question = selfunlock.asked(body)
         had = self._self_asked.get(name) or ("", 0, None)
         if question and had[0] != question:
             try:
-                host = config.Fleet.load(self.fleet_path).hosts.get(name)
+                fleet = config.Fleet.load(self.fleet_path)
+                host = fleet.hosts.get(name)
                 window = windows.parse(host.updates()) if host is not None and selfunlock.updates(host) else None
+                # only while its maintenance window is open, as its window's restart asks it: at another time whoever had its
+                # agent's key had its TPM open the disk at the next start (_tang_ask_seen holds its Tang servers so too)
+                tz = (host.cfg.get("timezone") or fleet.defaults.get("timezone") or "UTC") if window else "UTC"
+                if window and pieces.window_ends(pieces.window_of(host.updates()), self.clock(), tz) is None:
+                    util.warn("control: %s asked for Self-unlock outside its maintenance window: not turned on" % name)
+                    window = None
                 # (one new question for each window: a machine cannot fill this node with jobs. Another time set is another window)
                 if window and (had[2] != window or not 0 <= self.clock() - had[1] < self.SELF_ASKED_AGAIN):
                     self._self_asked[name] = (question, self.clock(), window)
@@ -11481,9 +11550,6 @@ class Control:
         self.looking = not only
         path = os.path.join(self.run, "status.json")
         try:
-            before = self.status() or {}
-            rows = {h.get("host"): h for h in before.get("hosts") or [] if h.get("host")}
-            order, seen, tail = list(rows), [], []
             # A look does not wait for a job (docs/design/ui.md, step 3): it asks the machines the
             # job leaves alone, and keeps what it knew of the others. Only a job on every machine
             # makes it wait, as before. The store is safe with two commands at once (Store.sync).
@@ -11510,6 +11576,11 @@ class Control:
                     wait.acquire()
                     kept = set()
             try:
+                # what was known, and what this look found, read and written within its turn: a look before it that was
+                # slow to write never puts its older answer over this one (test_a_look_that_ends_late_leaves_the_newer_one)
+                before = self.status() or {}
+                rows = {h.get("host"): h for h in before.get("hosts") or [] if h.get("host")}
+                order, seen, tail = list(rows), [], []
                 p = subprocess.Popen(list(self.kiwi) + ["status", self.fleet_path, "--porcelain", "--stream",
                                                          "--reports", self.reports_dir] + asked,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
@@ -11543,21 +11614,21 @@ class Control:
                 p.wait()
                 p.stdout.close()
                 p.stderr.close()
+                if seen:                    # the machines of this look, in the fleet's order; one that left is gone
+                    data = {"hosts": [rows[n] for n in order if n in seen or n in kept]}
+                elif kept and before.get("hosts"):
+                    return before           # nothing could be asked beside the job: what was known stays
+                else:
+                    try:                    # all at once (a kiwi-server before --stream), or nothing that can be read
+                        data = json.loads("".join(tail))
+                        if not isinstance(data, dict) or not isinstance(data.get("hosts"), list):
+                            raise ValueError
+                    except ValueError:
+                        data = {"hosts": [], "error": str(util.failed(err or "".join(tail), "no output", 500))}
+                data["time"] = (before.get("time") or self.clock()) if only else self.clock()
+                self._put(path, json.dumps(data))
             finally:
                 wait.release()
-            if seen:                        # the machines of this look, in the fleet's order; one that left is gone
-                data = {"hosts": [rows[n] for n in order if n in seen or n in kept]}
-            elif kept and before.get("hosts"):
-                return before               # nothing could be asked beside the job: what was known stays
-            else:
-                try:                        # all at once (a kiwi-server before --stream), or nothing that can be read
-                    data = json.loads("".join(tail))
-                    if not isinstance(data, dict) or not isinstance(data.get("hosts"), list):
-                        raise ValueError
-                except ValueError:
-                    data = {"hosts": [], "error": str(util.failed(err or "".join(tail), "no output", 500))}
-            data["time"] = (before.get("time") or self.clock()) if only else self.clock()
-            self._put(path, json.dumps(data))
             try:
                 if not only:
                     self.fleet_info(fresh=True)
@@ -11968,7 +12039,7 @@ class Control:
         if public_key and not group:
             group = self.own_group()
         argv = list(self.kiwi) + ["enroll", self.fleet_path, name] + (["--group", group] if group else []) + (["--split"] if split else []) \
-            + (["--public-key", public_key] if public_key else [])
+            + (["--public-key", public_key] if public_key else []) + ["--porcelain"]
         with self.lock:
             r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
             self.save_fleet()
@@ -11978,8 +12049,21 @@ class Control:
                 raise util.NamedError("master-not-set-up", "%s is not set up yet. Devices join the VPN once it runs."
                                       % " or ".join(h["name"] for h in masters))
             raise util.failed(r.stderr or r.stdout, "the master did not take the new device")
+        try:
+            got = json.loads(r.stdout.strip().splitlines()[-1]).get("ready")
+        except (ValueError, IndexError, AttributeError):
+            got = None
+        self._ready = dict(getattr(self, "_ready", {}), **{name: got if isinstance(got, dict) else {}})
         self.audit(user, "added the device %s%s" % (name, " with the WireGuard key made on it" if public_key else ""))
         return self.device_config(name)
+
+    def device_ready(self, name):
+        """[{name, ready}] for each master in the device's config, in its order: whether that master's running VPN server had
+        the device's key when it was added here (true), or gets it later (false: within ten seconds, or, not reached then, with
+        its next update). ready is null when that is not known (asked again after this control node started anew)."""
+        kept = getattr(self, "_ready", {}).get(name)
+        masters = (self.device_info(name) or {}).get("masters") or []
+        return [{"name": m["name"], "ready": kept.get(m["name"], False) if kept is not None else None} for m in masters if m.get("name")]
 
     def own_group(self):
         """The group of a controller's own phone when it names none: one that opens the control page (`devices`), which
@@ -12213,15 +12297,18 @@ class Control:
         return next((h["name"] for h in (self.fleet_info() or {}).get("hosts") or []
                      if "control" in (h.get("modules") or [])), "")
 
-    def join_group(self, user="admin"):
+    def join_group(self, user="admin", media=""):
         """The group of the phones' one-time places on the VPN (access.JOIN_GROUP): it reaches this control
         page and nothing else (no other device, no Internet, no other admin page). Made the first time a phone's
         code needs it, never offered as a choice. A code is made only once every master and this machine are known
         to have its rules: the apply that brought them ended well for each, or each was applied since the group was
         made. Until then NamedError join-group-pending says what to do; the first time, when those machines had
         nothing else waiting, their apply is started here. (Without its rules a master would give the one-time
-        address what the plain mesh gets.)"""
+        address what the plain mesh gets.) `media`: a machine whose install media's one-time VPN key needs it, the same way
+        (media_join_group)."""
         from . import access as accessmod
+        need, again = ("the one-time VPN key of %s's install media" % media, "make the install media again") if media \
+            else ("the first phone code", "make the code again")
         info = self.fleet_info() or {}
         me = self.control_machine()
         if not me:
@@ -12233,6 +12320,22 @@ class Control:
         except (OSError, ValueError):
             mark = {}
         group = accessmod.JOIN_GROUP
+        if group not in (info.get("groups") or {}) and media:        # the media wait for the rules (_join_rules): nothing to apply
+            with self.lock:
+                if group in ((self.fleet_info(fresh=True) or {}).get("groups") or {}):
+                    return int(self.clock())    # (other media made it meanwhile)
+                r = subprocess.run(list(self.kiwi) + ["access", self.fleet_path, group, "--new", "control.%s" % me,
+                                                      "--peers", "no", "--internet", "no", "--admin", "no"],
+                                   capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
+                if r.returncode:
+                    raise KiwiError("the group of the one-time VPN keys was not made: %s" % util.failed(r.stderr, "?"))
+                self.save_fleet()
+            self.audit(user, "made the group %s: a machine's one-time VPN key reaches only this control page" % group)
+            self.fleet_info(fresh=True)
+            mark = {"made": int(self.clock())}
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
+            return mark["made"]
         if group not in (info.get("groups") or {}):
             waiting = [h for h in hosts if h in (info.get("changed") or [])]
             with self.lock:
@@ -12242,7 +12345,8 @@ class Control:
                 if r.returncode:
                     raise KiwiError("the group of the one-time VPN keys was not made: %s" % util.failed(r.stderr, "?"))
                 self.save_fleet()
-            self.audit(user, "made the group %s: a phone's one-time VPN key reaches only this control page" % group)
+            self.audit(user, "made the group %s: a %s one-time VPN key reaches only this control page"
+                       % (group, "machine's" if media else "phone's"))
             self.fleet_info(fresh=True)
             mark = {"made": int(self.clock())}
             if not waiting:             # their other changes are never applied unasked
@@ -12250,31 +12354,124 @@ class Control:
             os.makedirs(self.dir, exist_ok=True)
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
             if waiting:
-                raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: apply %s first "
-                                      "(Overview, Not applied yet), then make the code again"
-                                      % (group, ", ".join(hosts), ", ".join(waiting)))
-            raise util.NamedError("join-group-pending", "the first phone code needs the group %s on %s: they take it now "
-                                  "(Activity, job %s). Make the code again when that is done, in a few minutes"
-                                  % (group, ", ".join(hosts), mark["job"]))
+                raise util.NamedError("join-group-pending", "%s needs the group %s on %s: apply %s first "
+                                      "(Overview, Not applied yet), then %s"
+                                      % (need, group, ", ".join(hosts), ", ".join(waiting), again))
+            raise util.NamedError("join-group-pending", "%s needs the group %s on %s: they take it now "
+                                  "(Activity, job %s). %s when that is done, in a few minutes"
+                                  % (need, group, ", ".join(hosts), mark["job"], again[0].upper() + again[1:]))
         if "made" not in mark:          # made elsewhere, or before this was noted: an apply from now on proves it
             mark = {"made": int(self.clock())}
             os.makedirs(self.dir, exist_ok=True)
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
+        if media:
+            return int(mark["made"])
         job = self.job(mark["job"]) if mark.get("job") else None
         if job and job.get("state") in ("waiting", "running"):
-            raise util.NamedError("join-group-pending", "%s still take the group %s (Activity, job %s): make the code "
-                                  "again when that is done" % (", ".join(hosts), group, mark["job"]))
+            raise util.NamedError("join-group-pending", "%s still take the group %s (Activity, job %s): %s when that "
+                                  "is done" % (", ".join(hosts), group, mark["job"], again))
         applied = {h["name"]: int(h.get("applied") or 0) for h in info.get("hosts") or []}
         done = set(job.get("hosts") or []) if job and job.get("state") == "ok" else set()
         missing = [h for h in hosts if h not in done and applied.get(h, 0) < mark["made"]]
         if missing:
             if job and job.get("state") not in ("ok", None):
                 raise util.NamedError("join-group-pending", "the apply that brings the group %s did not end well (Activity, "
-                                      "job %s): apply %s again, then make the code again"
-                                      % (group, mark["job"], ", ".join(missing)))
-            raise util.NamedError("join-group-pending", "%s %s not taken the group %s yet: apply %s (Machines), then make "
-                                  "the code again" % (", ".join(missing), "has" if len(missing) == 1 else "have", group,
-                                                      ", ".join(missing)))
+                                      "job %s): apply %s again, then %s"
+                                      % (group, mark["job"], ", ".join(missing), again))
+            raise util.NamedError("join-group-pending", "%s %s not taken the group %s yet: apply %s (Machines), then %s"
+                                  % (", ".join(missing), "has" if len(missing) == 1 else "have", group, ", ".join(missing),
+                                     again))
+
+    JOIN_WAIT = 900         # seconds media with a one-time VPN key wait for the masters to take its group's rules, at most
+
+    def media_join_group(self, action, hosts, user="admin", only=False):
+        """Install media that carry a one-time VPN key (install.over_vpn): the group the key goes into (join.its_group: one that
+        reaches nothing, else access.JOIN_GROUP, made here where the network has neither, as for the first phone code) has to be
+        on every master first. In no group the key reaches everything; with the group's rules not taken yet
+        it reaches what they said before. The machines take them within minutes without an apply, so the media wait for that
+        (_join_rules) and say so; they asked for applies nobody needed (lab, 26 Dec 2026). Returns what they wait for,
+        {group, since, hosts}, or None. Set up alone (`only`) makes no media; a network without a master has no VPN, nor one
+        whose control page runs on no machine of it a control node (join.groupless: as ever)."""
+        from . import access as accessmod
+        if action not in ("build", "setup") or (action == "setup" and only):
+            return None
+        info = self.fleet_info() or {}
+        me = self.control_machine()
+        if not me or not self.has_vpn():
+            return None
+        rows = {h["name"]: h for h in info.get("hosts") or []}
+        for name in hosts:
+            h = rows.get(name) or {}
+            if not h.get("over_vpn") or (action == "setup" and h.get("phase") != "build"):
+                continue            # (Set up makes its media only while it has none: `next`)
+            if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
+                continue            # made already: its media carry that one
+            group = self._join_group_of(info)
+            if group == accessmod.JOIN_GROUP:
+                self.join_group(user, media=name)
+            # the masters in use alone (a standby takes the peers with its next update): they keep the key to what its group reaches. Not this machine (a phone's key comes to
+            # its page, a machine's does not). From now: whatever changed before is in pieces made after it (_join_rules)
+            return {"group": group, "since": self.clock(), "asked": int(self.clock()),
+                    "hosts": [x["name"] for x in info.get("hosts") or [] if x.get("role") == "master" and not x.get("standby_of")]}
+        return None
+
+    @staticmethod
+    def _join_group_of(info):
+        """The group a machine's one-time VPN key goes into now (join.its_group): one that reaches nothing, else access.JOIN_GROUP."""
+        from . import access as accessmod
+        closed = info.get("closed_group") or ""
+        return next((g for g, net in (info.get("groups") or {}).items() if closed and net == closed), "") or accessmod.JOIN_GROUP
+
+    def _rules_file(self):
+        return os.path.join(self.dir, "access-changed.json")
+
+    def _rules_at(self, group):
+        """When the rules of a VPN group were last changed here (save_access), or 0."""
+        try:
+            return float((json.loads(util.read_text(self._rules_file())) or {}).get(group) or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return 0
+
+    def _rules_changed(self, names):
+        try:
+            got = json.loads(util.read_text(self._rules_file()))
+        except (OSError, ValueError):
+            got = {}
+        got = dict(got if isinstance(got, dict) else {}, **{n: self.clock() for n in names})
+        os.makedirs(self.dir, exist_ok=True)
+        util.write_text(self._rules_file(), json.dumps(got, sort_keys=True) + "\n", 0o600)
+
+    def _join_rules(self, meta):
+        """The hold of install media whose one-time VPN key needs its group's rules on the masters (media_join_group): (words, "")
+        until each runs pieces made by a run that began after the job was asked for and after the group's last change, ("", why)
+        when one has not JOIN_WAIT after this hold began: nothing is made then. A run that made no master's pieces, a master's
+        apply time, or pieces that look the same do not count (an outside review, 26 Dec 2026: a run that read the network
+        before the change, a group made by a push). The group is looked at again each time: changed, or another one picked
+        meanwhile, it waits for that. ("", "") for any other job. Called with _turns held."""
+        w = meta.get("join_wait")
+        if not w:
+            return "", ""
+        now = self.clock()
+        w.setdefault("first", now)
+        group = self._join_group_of(self.fleet_info() or {})
+        if group != w["group"]:
+            w.update(group=group, since=now)
+        w["since"] = max(float(w["since"]), self._rules_at(w["group"]))
+        made = self.__dict__.get("_made_at") or {}
+        eng = self.engine()
+        missing = [h for h in w["hosts"] if not (made.get(h, 0) > w["since"] and (eng.get(h) or {}).get("state") in ("current", "held"))]
+        if not missing:
+            return "", ""
+        if self.__dict__.get("_pieces_began", 0) <= w["since"]:
+            self._pieces_stamp = None           # (none made since: a run now, also when nothing looks changed)
+            self.publish()
+        who = " and ".join(", ".join(missing).rsplit(", ", 1))
+        if now - float(w["first"]) > self.JOIN_WAIT:
+            return "", ("%s %s not taken the rules of the group %s in %d minutes, so no install media were made. Apply %s "
+                        "(Machines), then make the install media again" % (who, "has" if len(missing) == 1 else "have", w["group"],
+                                                                            self.JOIN_WAIT // 60, who))
+        return "until %s %s the rules of the group %s (taken within minutes, no apply needed)" % (
+            who, "has" if len(missing) == 1 else "have", w["group"]), ""
 
     def _phone_codes_file(self):
         return os.path.join(self.dir, "phone-codes.json")

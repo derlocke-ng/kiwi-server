@@ -1781,7 +1781,8 @@ reached: it needs the new SSH key.</p></div></details>
 {%- elif rot.seed_last %}Last rotated {{ said_at(rot.seed_last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
 machine is updated; some apps restart for a moment and may ask you to log in again. The generated database and
-admin passwords change too where the app has a way for it. A password you gave an app's admin yourself stays.{% if rot.seed_desktops %}
+admin passwords change too where the app has a way for it. A password you gave an app's admin yourself stays. Desktop
+enrolment codes that are out stop working.{% if rot.seed_desktops %}
 Desktops with keys from before: {{ rot.seed_desktops|join(", ") }}. Each takes the new ones while it is on.{% endif %}</p>
 {% if rot.seed_left %}<form method="post" action="/run">{{ tok }}<p class="muted small">Still the old value: {{ rot.seed_left|join(", ") }}</p>
 <input type="hidden" name="action" value="rotate-seed"><input type="hidden" name="at" value="again"><button>Retry</button></form>{% endif %}
@@ -3347,6 +3348,26 @@ def make_app(control: Control):
             return out
         drawn = dict(place, parts=slots(uimod.for_side(place.get("parts") or [], ("page", "controller"))))
         where = here(request, None)
+        known, act = {}, []
+
+        def way(do):
+            if not act:             # (the page's net once, and only for a place with buttons)
+                act.append(page_act(page_net()[0], where, role(request)))
+            if do not in known:
+                known[do] = act[0](do)
+            return known[do]
+
+        def offered(x):
+            """The place without the buttons and menu entries the page has no way for (Kiwi Server's own: Render every
+            machine, Make all media…), as the page leaves them out; one the role may not use stays, with a null act."""
+            if isinstance(x, dict):
+                return {k: [offered(e) for e in v if not (isinstance(e, dict) and isinstance(e.get("do"), str) and e["do"]
+                                                         and no_way(e["do"], way(e["do"]), act[0]))]
+                        if k in ("buttons", "menu") and isinstance(v, list) else offered(v) for k, v in x.items()}
+            if isinstance(x, list):
+                return [offered(v) for v in x]
+            return x
+        drawn = offered(drawn)
         # what each button of it does, as the page's ctx.act answers it: none of them needs a round trip (/api/act
         # stays for one that is not here); null where the page leaves it out
         dos = set()
@@ -3362,9 +3383,8 @@ def make_app(control: Control):
                 for v in x:
                     collect(v)
         collect(drawn)
-        act = page_act(page_net()[0], where, role(request)) if dos else None
         answer = {"place": drawn, "said": plain(kw.get("say")), "here": where,
-                  "acts": {d: (None if d in PAGE_ONLY or PAGE_ONLY_DO.match(d) else act(d)) for d in sorted(dos)} if act else {}}
+                  "acts": {d: sent_act(d, way) for d in sorted(dos)}}
         if once:
             answer["shown_once"] = once
         error = plain(kw.get("error"))
@@ -3382,6 +3402,17 @@ def make_app(control: Control):
     PAGE_ONLY = {"/controllers/recovery"}
     # (media-file:NAME was one: since backlog 539 its act is the download itself, file_act's shape, which Kiwi takes)
     PAGE_ONLY_DO = re.compile(r"(?!)")
+
+    def no_way(do, got, act):
+        """Is `do` a button the page has no way for (Kiwi Server's own: Render every machine, Make all media…)? Then a
+        controller is not sent it. `got`: what `act` (page_act) made of it; one the role may not use (act.refused) is
+        sent, with a null act."""
+        return got is None and do not in act.refused and do not in PAGE_ONLY and not PAGE_ONLY_DO.match(do)
+
+    def sent_act(do, way):
+        """A button's act as a controller is sent it (a place's `acts`, a settings field's `buttons`): `way(do)`, null
+        for one only the page draws."""
+        return None if do in PAGE_ONLY or PAGE_ONLY_DO.match(do) else way(do)
 
     def kw_once(kw):
         """What a page shows once, from what it was given (an enrolment code, a controller invite, a device's
@@ -3983,8 +4014,9 @@ def make_app(control: Control):
     @app.post("/setup/hoster")
     async def setup_hoster(request: Request):
         """The first run's "Sign in and pick it": a device login at the hoster, guarded by the setup code."""
-        if not control.fresh():
-            return JSONResponse({"error": "this machine has a network already"}, status_code=403)
+        closed = first_run_closed()         # (as the app's route: also while this machine is taken into a network)
+        if closed:
+            return closed
         if not request.headers.get("content-type", "").startswith("application/json"):
             return JSONResponse({"error": "JSON only"}, status_code=415)     # a form from another site cannot send it
         try:
@@ -4001,7 +4033,10 @@ def make_app(control: Control):
 
     @app.get("/setup/hoster/{handle}")
     def setup_hoster_state(handle: str):
-        s = control.hoster_state(handle) if control.fresh() else None
+        closed = first_run_closed()         # (as the app's route: also while this machine is taken into a network)
+        if closed:
+            return closed
+        s = control.hoster_state(handle)
         if s is None:
             return JSONResponse({"error": "no such sign-in"}, status_code=404)
         return JSONResponse(s, headers={"Cache-Control": "no-store"})
@@ -6400,6 +6435,9 @@ def make_app(control: Control):
         except KiwiError as e:
             got, error = {"disks": [], "mounts": []}, str(e)
         set_up = [m[0] for m in got.get("mounts") or []]
+        if wants_json(request):         # (a controller draws it as a place: the page keeps its own template, the same buttons)
+            return page("disks.html", request, "/machines", error=error, place=uimod.disks_place(
+                name, dict(got, drives=got.get("drives") or []), added=came(request).get("disk") or "", free_info=datadisk.FREE_INFO))
         return page("disks.html", request, "/machines", name=name, disks=got.get("disks") or [], set_up=set_up, error=error,
                     drives=[d for d in got.get("drives") or [] if d.get("is") != "usb"], added=came(request).get("disk"),
                     free_info=datadisk.FREE_INFO)
@@ -6417,6 +6455,8 @@ def make_app(control: Control):
         d = next((x for x in got.get("drives") or [] if disk and disk == x.get("type_name") and x.get("ways")), None)
         if d is None:
             return went(request, "/hosts/%s/disks" % name, error="This disk cannot be used for data now.")
+        if wants_json(request):
+            return page("disk-use.html", request, "/machines", place=uimod.disk_use_place(name, d))
         return page("disk-use.html", request, "/machines", name=name, d=d, said=d.get("lines") or {})
 
     @app.post("/hosts/{name}/disks/use")
@@ -6492,26 +6532,62 @@ def make_app(control: Control):
     async def host_settings_do(request: Request, name: str):
         return await settings_post(request, name)
 
-    def api_fields(groups):
-        """The form's groups for a controller: a secret field says only whether it is set."""
-        out = []
+    def api_fields(groups, buttons=None):
+        """The form's groups for a controller: a secret field says only whether it is set. `buttons`: {field: its buttons},
+        given to a field that has some (field_buttons)."""
+        out, buttons = [], buttons or {}
         for g in groups:
             g = dict(g)
             g["fields"] = [dict(f, value=None, inherited=None) if f.get("secret") else f for f in g.get("fields") or []]
+            g["fields"] = [dict(f, buttons=buttons[f["name"]]) if buttons.get(f["name"]) else f for f in g["fields"]]
             out.append(g)
+        return out
+
+    def field_buttons(request, host, groups):
+        """{field: its buttons} as the settings place gives them (ui.settings: mounts' Disks it has…), each with its `act`
+        as a place's JSON answers it (place_json): Kiwi draws Settings from /api/settings (backlog 527). One the page has
+        no way for is left out, one the role may not use has a null act."""
+        rows, act = [], []
+
+        def walk(x):
+            if isinstance(x, dict):
+                if isinstance(x.get("field"), dict) and x.get("buttons"):
+                    rows.append(x)
+                for v in x.values():
+                    walk(v)
+            elif isinstance(x, list):
+                for v in x:
+                    walk(v)
+        walk(uimod.settings(groups, host))
+
+        def way(do):
+            if not act:             # (the page's net once, and only for a form with buttons)
+                act.append(page_act(page_net()[0], "/hosts/%s/settings" % host if host else "/settings", role(request)))
+            return act[0](do)
+        out = {}
+        for r in rows:
+            got = []
+            for b in r["buttons"]:
+                do = b.get("do") or ""
+                if do and not no_way(do, way(do), act[0]):
+                    got.append(dict(b, act=sent_act(do, way)))
+            if got:
+                out[r["field"]["name"]] = got
         return out
 
     @app.get("/api/settings")
     def api_settings(request: Request, host: str = ""):
         """The settings form of one machine (?host=NAME) or of the defaults: its groups and fields, as the
-        page shows them (name, type, label, value, inherited, set, options, help …). Secrets never."""
+        page shows them (name, type, label, value, inherited, set, options, help …; `buttons`: a field's own, with their
+        acts). Secrets never."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         try:
             got = control.settings(host or None)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-machine", "no such", "not a host") else 409)
-        return JSONResponse({"host": got["host"], "groups": api_fields(got["groups"])}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"host": got["host"], "groups": api_fields(got["groups"], field_buttons(request, got["host"], got["groups"]))},
+                            headers={"Cache-Control": "no-store"})
 
     @app.post("/api/secrets/keep")
     async def api_secrets_keep(request: Request):
@@ -8250,14 +8326,16 @@ def make_app(control: Control):
 
     @app.post("/api/devices")
     async def api_device_add(request: Request):
-        """{name, group, split, public_key} -> {name, config, qr, dns_search, split, may_split}: the new device's WireGuard config
+        """{name, group, split, public_key} -> {name, config, qr, dns_search, split, may_split, masters}: the new device's WireGuard config
         (its private key inside: shown once to the one who asked, never logged), its QR code as SVG, and for a
         split config the NetworkManager line's domains. With `public_key`, the key the phone made itself
         (docs/design/phone-vpn.md): the masters take that, the config's PrivateKey line is empty for the phone
         to fill in, and there is no QR code (a config without its key is of no use to scan). A phone's own place, as its
         code named it (control.add_own_device): also for who is no admin, within the hour after the join's yes;
         asked again with the same key it answers the same. `split` is then what an admin said, unless the person may
-        change it: the answer says which it is."""
+        change it: the answer says which it is. `masters`: [{name, ready}] in the config's order (control.device_ready): it answers
+        once each master that answers has the key on its running VPN server; one with ready false gets it later, so a phone keeps
+        its one-time place until then."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -8288,7 +8366,8 @@ def make_app(control: Control):
         if key:             # a phone that joined with its one QR code: its one-time place goes two minutes from now
             control.phone_has_its_place(who)
         return JSONResponse({"name": name, "config": config, "qr": "" if key else control.qr_svg(config),
-                             "dns_search": split_domains() if split else "", "split": split, "may_split": control.may_split(who, name)},
+                             "dns_search": split_domains() if split else "", "split": split, "may_split": control.may_split(who, name),
+                             "masters": control.device_ready(name)},
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/api/add")
@@ -9547,6 +9626,14 @@ def make_app(control: Control):
             return None
         return file_act("/api/machines/%s/media" % host, m["file"], m["size"], m["sha256"], page="/hosts/%s/media" % host)
 
+    def ca_file_act(link):
+        """Devices' and Rotate keys' Download of the network's CA certificate (/api/client/ca, public): file_act, or None
+        before there is a CA."""
+        ca = control.client_ca()
+        if not ca:
+            return None
+        return file_act("/api/client/ca?download=1", "kiwiCA.pem", len(ca), hashlib.sha256(ca).hexdigest(), page=link)
+
     def act_type(got):
         """A button's `type`, for a controller that draws it: `page` a place to show, `download` a file, `copy` text, `job` a form
         whose answer is a job, `form` one whose answer is a place to show (or a job: its Location says). `confirm` beside any
@@ -9581,6 +9668,8 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s/settings%s" % (bits[1], "?" + keep if keep else "")}
                 if bits == ["settings"]:
                     return {"href": "/settings%s" % ("?" + keep if keep else "")}
+                if where == "/api/client/ca":       # a file, not a place: Kiwi downloads it (type download)
+                    return ca_file_act(do)
                 return {"href": do}
             verb, _c, rest = do.partition(":")
             if verb == "copy":
@@ -9605,6 +9694,11 @@ def make_app(control: Control):
                 return {"post": "/hosts/%s/remove" % machine, "fields": {"seen": seen}}
             if verb == "luks-new-save":
                 return {"post": "/hosts/%s/luks-new" % host}
+            if verb == "data-disk":         # data-disk:LINE:MACHINE, a filesystem not mounted: its line into Data disks (Disks)
+                return {"post": "/hosts/%s/disks" % host, "fields": {"line": rest.rsplit(":", 1)[0]}}
+            if verb == "disk-use":          # disk-use:WAY:MARK:DISK:MACHINE (DISK quoted): Use for data…'s form, the mark of what it showed
+                way, mark, disk = (rest.split(":") + ["", "", ""])[:3]
+                return {"post": "/hosts/%s/disks/use" % host, "fields": {"disk": urllib.parse.unquote(disk), "how": way, "mark": mark}}
             if verb == "machine":
                 key = rest.split(":")[0]
                 if key == "rebuild":

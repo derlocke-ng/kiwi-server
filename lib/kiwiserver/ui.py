@@ -363,13 +363,16 @@ def job_failed(job):
     return "Failed: %s%s" % (job["error"], "" if job["error"].endswith((".", "?", "!")) else ".")
 
 
+JOB_KEPT = ("Not erased: data disk ", "Not deleted: the network backup", "Not known whether deleted: the network backup")      # (wipe's words)
+
+
 def job_ended(what, ok, said=""):
     """How a job ended, in one line, from what it was said to do ("Backing up papaya…"): done, or failed and why, its last
     `error:` or else its last line."""
     what = str(what or "").rstrip("…. ") or "The job"
     lines = [x.strip() for x in str(said or "").splitlines() if x.strip()]
-    if ok:          # (a machine removed whose data disk was not erased: wipe.not_erased, never "done")
-        kept = next((x[x.index("Not erased: data disk "):] for x in reversed(lines) if "Not erased: data disk " in x), "")
+    if ok:          # (a machine removed whose data disk was not erased, wipe.not_erased, or whose network backup stays on its boot partition: never "done")
+        kept = next((x[x.index(w):] for x in reversed(lines) for w in JOB_KEPT if w in x), "")
         return what + (": " + kept if kept else ": done")
     why = jobsummary.reason(lines) or jobsummary.plain(lines[-1] if lines else "")
     return what + ": failed" + (": " + why if why else "")
@@ -1479,6 +1482,69 @@ def disks_group(drives, host=""):
             [button("Disks…", "disks:" + host, "flat")] if host and d.get("is") == "data" else []))
     return group("Disks", rows or [row("No disk reported yet")],
                  info="From the last status report. A data disk separates app data from the system.")
+
+
+
+# a machine's Disks place (/hosts/NAME/disks) and its Use for data… (/hosts/NAME/disks/use), as data for a controller: the
+# page draws its own templates of them, with the same buttons (tests/test_datadisk_surfaces.py holds the two side by side)
+DISK_WAYS = {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}
+DISKS_SAID_NOTHING = "It said nothing about its disks."
+ERASE_UNDONE = "Erasing cannot be undone."
+
+
+def disks_place(host, got, added="", free_info=""):
+    """The disks a machine has, as it answered just now (control.disks: {drives, disks, mounts}): each whole disk with
+    Use for data… where it can be one, each filesystem that is not mounted with Add data disk; Apply after one was added
+    (`added`: its line)."""
+    parts = []
+    if added:
+        parts.append(group("", [row("Data disk added", "Apply mounts it", buttons=[button("Apply %s" % host, "run:apply:" + host, "suggested")])]))
+    drives = [d for d in got.get("drives") or [] if d.get("is") != "usb"]
+    rows = []
+    for d in drives:
+        pill = DISK_IS.get(d.get("is")) or (d.get("is") or "?", "dim")
+        on_it = d.get("what") if d.get("is") in ("empty", "has-data", "unreadable") else ""
+        why = d.get("why") if not d.get("ways") and d.get("is") in ("empty", "has-data", "unreadable") else ""
+        rows.append(row(d.get("model") or d.get("name") or "Disk", d.get("type_name") or d.get("path") or "", pills=[pill],
+                        value=size_word(d.get("size")) if d.get("size") else None, lines=0,
+                        info=info_of("On it: %s." % on_it if on_it else "", (why[:1].upper() + why[1:] + ".") if why else ""),
+                        buttons=[button("Use for data…", "/hosts/%s/disks/use?disk=%s" % (host, urllib.parse.quote(d.get("type_name") or "", safe="")))]
+                        if d.get("ways") else []))
+    if rows:
+        parts.append(group("Disks", rows))
+    set_up = {m[0] for m in got.get("mounts") or []}
+    rows = []
+    for r in got.get("disks") or []:
+        line = r.get("mounts") or ""
+        sub = " · ".join(x for x in (r.get("SIZE"), r.get("TYPE"), r.get("FSTYPE"), r.get("LABEL"),
+                                     ("at " + r["MOUNTPOINT"]) if r.get("MOUNTPOINT") else "") if x)
+        free = line and line.split()[0] not in set_up
+        rows.append(row(r.get("NAME") or "?", sub + (" · a data disk" if line and not free else ""),
+                        buttons=[button("Add data disk", "data-disk:%s:%s" % (line, host))] if free else []))
+    if rows:
+        parts.append(group("Block devices", rows, info=free_info))
+    if not parts:
+        parts.append({"kind": "note", "text": DISKS_SAID_NOTHING, "links": []})
+    return {"key": "disks", "title": "Disks", "sub": host, "back": {"to": "/hosts/%s/settings" % host, "label": "Settings"}, "parts": parts}
+
+
+def disk_use_place(host, d):
+    """Use for data… of one disk (a drive of control.disks with its `ways`): what is on it, and a form for each way, with
+    what it does under its title; Erase it takes the disk's name typed. Each sends the mark of what was shown (datadisk.py)."""
+    name = d.get("type_name") or ""
+    parts = [group("", [row("Name", name)]), {"kind": "note", "text": "On it: %s." % (d.get("what") or "nothing known"), "links": []}]
+    for w in d.get("ways") or []:
+        said = (d.get("lines") or {}).get(w) or {}
+        do = "disk-use:%s:%s:%s:%s" % (w, d.get("mark") or "", urllib.parse.quote(name, safe=""), host)
+        erase = w == "erase"
+        # (what it does, as its form's line under the way's name, as the page's line under each choice: a note above
+        # the form read as the end of the way before it on a phone)
+        parts.append({"kind": "form", "title": DISK_WAYS[w], "desc": said.get("text") or "", "key": "use-" + w, "do": do,
+                      "info": info_of(ERASE_UNDONE if erase else "", said.get("info") or ""),
+                      "fields": [{"name": "typed", "label": "Its name", "hint": name, "required": True, "pattern": re.escape(name)}] if erase else [],
+                      "submit": button("Use for data", do, "destructive" if erase else "suggested")})
+    return {"key": "disk-use", "title": "Use for data", "sub": d.get("title") or name,
+            "back": {"to": "/hosts/%s/disks" % host, "label": "Disks"}, "parts": parts}
 
 
 # ---- Machines ----
@@ -3155,6 +3221,7 @@ def luks_new_place(m):
 
 
 REMOVE_INFO = "Off the VPN and out of the settings. Its disk keeps its data and its secrets."
+REMOVE_BOOT_COPY = "Its boot partition keeps a network backup (%s): Remove alone leaves it there, Remove and erase deletes it."
 ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it is told to power off. No LUKS password opens them again."
 ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
 ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies…"
@@ -3179,11 +3246,12 @@ def disk_rows(q):
     command line."""
     words = {"system": "System: its LUKS keys go, nothing opens it", "data": "Data disk: its LUKS keys go, nothing opens it",
              "other": "LUKS, not set up by Kiwi: stays as it is", "plain": "Not encrypted: stays readable",
-             "missing": "Not attached: stays as it is", "twice": "Two disks have its LUKS id: both stay as they are", "boot": "Boot partition: stays readable, no data on it"}
+             "missing": "Not attached: stays as it is", "twice": "Two devices have its LUKS id: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
     out = []
     for d in q["disks"]:
         sub = ("Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
-               "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else words[d["what"]])
+               "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else
+               "Former data disk: stays as it is" if d.get("former") else words[d["what"]])
         out.append((", ".join(x for x in (d["dev"], d["at"] if d["what"] != "system" else "", d["size"] if d["size"] != "-" else "") if x), sub))
     for x in q.get("provider") or [] if not q.get("can") else []:
         out.append(("Disk " + ", ".join(w for w in (x["name"], x["size"]) if w), "At its hosting provider: formatted") if x["what"] == "disk" else
@@ -3211,6 +3279,8 @@ def remove_place(q):
               "submit": dict(button("Remove", "run:remove:" + name, "destructive"),
                              ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is.", "Remove"])}]
     place = {"key": "remove", "title": "Remove", "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
+    if q.get("boot_copy"):
+        parts.append({"kind": "note", "text": REMOVE_BOOT_COPY % q["boot_copy"], "links": []})
     if q.get("asking"):
         parts.append({"kind": "note", "text": ERASE_ASKING, "links": []})
         return place
@@ -5130,7 +5200,8 @@ def rotate_keys(net, rot):
         "Service secrets", "rotate:seed", rot.get("seed_pending") or [], rot.get("seed_last"),
         "Inter-app passwords; some apps restart",
         ["Rotate the service secrets?", "The passwords the apps use among themselves change, and every machine is "
-                                        "updated. Some apps restart for a moment.", "Rotate"],
+                                        "updated. Some apps restart for a moment. Desktop enrolment codes that are out "
+                                        "stop working.", "Rotate"],
         "It takes the new secrets at its next update.")]
         + ([row("Desktops", "Keys from before: %s" % facts.listed(rot["seed_desktops"], 36),
                 info="Each takes the new ones while it is on.")] if rot.get("seed_desktops") else [])

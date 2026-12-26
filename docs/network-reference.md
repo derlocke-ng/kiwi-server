@@ -340,13 +340,28 @@ hosts:
     install: { over_vpn: true }      # or "Install over VPN" in its settings
 ```
 
-`kiwi-server build` then puts a one-time VPN key on the master (a WireGuard key and VPN
-address of its own, not the machine's) and puts its WireGuard config on the install media. The
-installed machine comes onto the VPN with it at first boot; `kiwi-server next` (or the
-control node) finds it there and sets it up over the VPN. As soon as it answers at its
-own VPN address, the one-time tunnel is switched off on the machine and the one-time key is
-removed from the master. Until then the install media carry that WireGuard key: keep them
-safe. Nothing more is opened on the master than the VPN it has anyway.
+`kiwi-server build` then puts a one-time VPN key on each master in use (a WireGuard key and VPN
+address of its own, not the machine's, the same on both) and puts its WireGuard config on the
+install media. The machine dials the first master; with the key on both, the link between the
+masters carries it to a control node behind the second.
+The key is in a group that reaches nothing and has no Internet through the VPN, or else in
+`kiwi-join`; with a control node and neither group, the control node makes `kiwi-join` first,
+as for the first phone code. The install media wait until the masters have the rules of the
+key's group, also of one changed a moment ago: they take them
+within minutes without an apply, and the job says what it waits for. A computer that joined the
+control node has the media made there, where the key gets an address that is free on the
+masters. Made on a computer instead (one the control node does not know, or with
+`--self-contained`), the media are made as before and it says so: its copy of the network may be
+older than the control node's, so an address in use there may be given again, and where the
+master has no group for it the key is in none and reaches everything on the VPN until the
+machine is set up; the control page's Install media makes it there. The installed machine comes
+onto the VPN with it at first boot; `kiwi-server next` (or the control node) finds it there and
+sets it up over the VPN, by SSH: on the machine the tunnel lets in SSH and nothing else. As soon
+as it answers at its own VPN address, the one-time tunnel is switched off on the machine, also
+for its next start, and the one-time key is removed from every master. A master that does not
+answer then keeps the key until its next apply or update, which takes it out; the setup says so.
+Until then the install media carry that WireGuard key: keep them safe. Nothing more is opened on
+the master than the VPN it has anyway.
 
 An encrypted machine there is unlocked at boot by network unlock (NBDE, Network-bound disk encryption):
 Clevis on the machine has bound its disk to Tang servers, and the disk opens when they
@@ -469,7 +484,8 @@ reaches of the master only
 SSH on the master, too, is closed to a group that is not given it.
 
 A phone's one-time VPN key is in a group of its own, `kiwi-join`, made when the first
-phone code needs it ([phone-vpn.md](design/phone-vpn.md#the-one-time-vpn-key)).
+phone code needs it ([phone-vpn.md](design/phone-vpn.md#the-one-time-vpn-key)), or the
+install media of a machine installed over the VPN.
 
 ```bash
 kiwi-server access ~/kiwi/fleet.yaml

@@ -160,6 +160,7 @@ ks_put() { # TMP DEST MODE OWNER   — TMP becomes DEST; KS_WROTE: 1 when DEST w
     KS_WROTE=1
     case $dest in       # a unit, a drop-in or a quadlet: systemd has to read its units again (ks_reload)
         "${KS_SYSTEMD_DIR:-/etc/systemd/system}"/*|/etc/systemd/system/*|/etc/containers/systemd/*) KS_RELOAD_DUE=1 ;;
+        */*-pihole/names/*|*/*-pihole/moving/*) ks_names_reread "$dest" ;;     # (a names file of a Pi-hole: its others)
     esac
 }
 
@@ -898,15 +899,33 @@ ks_stack_host_prep() {
     # make whenever it sets a card up anew: the stack's route to the mesh and the gateway's
     # rule for LAN clients went with a new address or a link that came back, and stayed
     # away until the stack was restarted. They are the stack's: networkd leaves them be.
-    if systemctl is-active -q systemd-networkd 2>/dev/null; then
-        install -d -m 0755 /etc/systemd/networkd.conf.d
-        if ! grep -qs 'ManageForeignRoutes=no' /etc/systemd/networkd.conf.d/50-kiwi-stack.conf; then
-            printf '%s\n' '# kiwi-server stack: the routes and rules of the stack are not networkd'"'"'s to remove' \
-                '[Network]' 'ManageForeignRoutingPolicyRules=no' 'ManageForeignRoutes=no' > /etc/systemd/networkd.conf.d/50-kiwi-stack.conf
-            # read at its start only (a reload reads the cards' files, not this one). A restart
-            # keeps the addresses of running cards, so an apply from elsewhere survives it
-            systemctl restart systemd-networkd 2>/dev/null || true
-            ks_say "systemd-networkd leaves the stack's routes and rules alone from now on"
+    # A machine installed over the VPN (kiwi-server's install.over_vpn) is applied through its one-time tunnel, whose
+    # routing rule networkd's FIRST start took away (the mesh app starts it on Debian): so there the file is written
+    # before networkd ever runs, and read at that start (lab, 26 Dec 2026: the apply lost the machine)
+    # The file is whole or written anew (one setting of the two is not enough); a restart that failed is tried again by the
+    # next apply (a mark in /run: after a reboot networkd starts with the file anyway)
+    local nd=${KS_NETWORKD_CONF:-/etc/systemd/networkd.conf.d/50-kiwi-stack.conf} up=0 new=0 want
+    local again=${KS_NETWORKD_AGAIN:-/run/kiwi-stack/networkd-restart}
+    if systemctl is-active -q systemd-networkd 2>/dev/null; then up=1; fi
+    if (( up )) || [[ -e ${KS_JOIN_CONF:-/etc/wireguard/kiwi-join.conf} ]]; then
+        want=$(printf '%s\n' '# kiwi-server stack: the routes and rules of the stack are not networkd'"'"'s to remove' \
+            '[Network]' 'ManageForeignRoutingPolicyRules=no' 'ManageForeignRoutes=no')
+        if [[ "$(cat "$nd" 2>/dev/null)" != "$want" ]]; then
+            printf '%s\n' "$want" | ks_write "$nd" 0644
+            new=1
+        fi
+        # read at its start only (a reload reads the cards' files, not this one). A restart
+        # keeps the addresses of running cards, so an apply from elsewhere survives it
+        if (( up )) && { (( new )) || [[ -e $again ]]; }; then
+            if systemctl restart systemd-networkd 2>/dev/null; then
+                rm -f "$again"
+                ks_say "systemd-networkd leaves the stack's routes and rules alone from now on"
+            else
+                install -d -m 0755 "${again%/*}" && : > "$again"
+                ks_warn "systemd-networkd did not restart, so it may still remove the stack's routes and rules: the next apply tries again"
+            fi
+        elif (( new )); then
+            ks_say "systemd-networkd leaves the stack's routes and rules alone from its first start on"
         fi
     fi
     ks_resolved_setup
@@ -2767,7 +2786,9 @@ ks_names_write() { # VIEW DIR [ZONE]: DIR/zone.hosts as VIEW has it; says what c
     local -a w=()
     read -r -a w <<<"$view" || true
     case ${w[0]:-} in
-        '')      if [[ -e $out ]]; then rm -f "$out"; echo "the network's names: this machine no longer answers from the zone"; fi
+        '')      if [[ -e $out ]]; then
+                     rm -f "$out"; ks_names_reread "$out"; echo "the network's names: this machine no longer answers from the zone"
+                 fi
                  return 0 ;;
         one)     if [[ ${#w[@]} == 1 ]]; then kind=one; fi ;;
         master)  if [[ ${#w[@]} == 2 && ${w[1]} =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then kind=master as=${w[1]}; fi ;;
@@ -2803,8 +2824,24 @@ ks_names_write() { # VIEW DIR [ZONE]: DIR/zone.hosts as VIEW has it; says what c
     if [[ -f $out && $(< "$tmp") == "$(< "$out")" ]]; then rm -f "$tmp"; return 0; fi        # (as it was: left alone)
     sync -- "$tmp" 2>/dev/null || true
     mv -f -- "$tmp" "$out"
+    ks_names_reread "$out"
     n=$(printf '%s\n' "$got" | awk 'NF {print $2}' | sort -u | grep -c . || true)
     echo "the network's names: $n answered here from the zone$said"
+}
+# dnsmasq keeps a name that two of its hosts files have at one address once, as the file it read first (cache.c,
+# add_hosts_entry). A change of that file takes the name away, and the other file is not read again (inotify.c): a
+# Pi-hole whose records moved from its names file to the zone's view, or back, answered none of the network's names
+# until it restarted (the simulated network, 25 Dec 2026: "flushed 22 names read from kiwi.hosts"). So once one of its
+# names files changed, every other one is put in its place again, which dnsmasq reads anew: what any of them holds
+# is answered. FILE: the one that changed (it may be gone)
+ks_names_reread() {
+    local p=${1%/*} f tmp
+    p=${p%/*}
+    for f in "$p"/names/* "$p"/moving/*; do
+        [[ -f $f && ! -L $f && $f != "$1" ]] || continue
+        tmp=$(ks_beside "$f")
+        if cp -p -- "$f" "$tmp" 2>/dev/null; then mv -f -- "$tmp" "$f"; else rm -f -- "$tmp"; fi
+    done
 }
 # ---- a master that stops on purpose says so first ---------------------------------------------------------------------
 # With two masters in use the other one carries everyone, once they know (the owner, 19 Dec 2026: "works seamlessly in the
@@ -2868,8 +2905,9 @@ ks_stack_leave() { # SERVICE...: during an apply, when one of these is what the 
 ks_stack_stay() { ks_stay "$KS_STACK_PREFIX" "$KS_STACK_DIR" "$(ks_stack_names_view 2>/dev/null)" "$KS_STACK_RUNTIME"; }
 
 # During an apply (ks_stack_unpack): before its files when this machine answers from the zone, so that its Pi-hole has
-# the view before its names file goes without the records (for a moment both, with the same addresses: never none);
-# after them always, so that a view it no longer answers from goes once the records are back. Never stops an apply.
+# the view before its names file goes without the records (for a moment both, with the same addresses: never none, as
+# each write has dnsmasq read the other file again, ks_names_reread); after them always, so that a view it no longer
+# answers from goes once the records are back. Never stops an apply.
 ks_stack_names() { # before|after
     local view dir=$KS_STACK_DIR/${KS_STACK_PREFIX}-pihole/names said
     view=$(ks_stack_names_view 2>/dev/null)
@@ -3940,13 +3978,20 @@ ks_main() {
     sync            # a role that says it is done is on the disk
     date -u +%FT%TZ > "$KS_MARKER"
     ks_say "role $KS_ROLE applied — log: $KS_LOG"
-    # the script carries every secret of this host: gone once it has done its work. Nothing reads it
-    # again (an apply sends a fresh copy; the version is in stack.env), and secrets do not stay on a
-    # disk. A role that failed keeps it, for the next boot's try. Only the copy kiwi-server put there
-    if [[ $(readlink -f "$0") == "$KS_STATE_DIR/role.sh" ]]; then
-        rm -f "$0"
-    else
-        chmod 0600 "$0" 2>/dev/null || true
-    fi
+    ks_drop_script
     ks_stack_waits      # (last: all of it is done but that)
+}
+
+# the script carries every secret of this host: gone once it has done its work. Nothing reads it
+# again (an apply sends a fresh copy; the version is in stack.env), and secrets do not stay on a
+# disk. A role that failed keeps it, for the next boot's try. Only the copy kiwi-server put there,
+# and only while it is this script: another apply that waits for the lock has put its own there
+# since, and went on with 127 (`apply` of three machines at once, the simulated network, 25 Dec 2026)
+KS_SELF=$(stat -c %d:%i -- "$0" 2>/dev/null || true)
+ks_drop_script() {
+    if [[ $(readlink -f "$0") != "$KS_STATE_DIR/role.sh" ]]; then
+        chmod 0600 "$0" 2>/dev/null || true
+    elif [[ -n $KS_SELF && $(stat -c %d:%i -- "$0" 2>/dev/null) == "$KS_SELF" ]]; then
+        rm -f "$0"
+    fi
 }

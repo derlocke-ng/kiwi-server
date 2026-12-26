@@ -11,6 +11,7 @@ The join tunnel routes only what comes from its own address (a table of its own)
 points the machine's mesh route at its real VPN client in the middle of the apply, and the
 apply's session must not follow it.
 """
+import contextlib
 import ipaddress
 import os
 import re
@@ -23,9 +24,15 @@ from .util import KiwiError
 TABLE = 4242
 CONF = "/etc/wireguard/kiwi-join.conf"
 UNIT = "wg-quick@kiwi-join.service"
-# detached: the session that runs this goes over the tunnel it takes down
-OFF = ("systemd-run --collect --on-active=10 --unit=kiwi-join-off sh -c "
-       "'systemctl disable --now %s; rm -f %s' >/dev/null 2>&1 || true" % (UNIT, CONF))
+# Off for good at once (not started again by a reboot, its key off the disk), and down detached: the session that runs this
+# goes over the tunnel it takes down. Without its file wg-quick cannot take it down, so the interface and its rule go by
+# name. The mesh app's way in for the tunnel (kiwi-modules' mesh 0.10.1) goes with it: its set is emptied. A step that fails
+# ends with an error, and the one-time key stays on the masters until an apply after it (cli._drop_join)
+OFF = ("systemctl disable %s >/dev/null 2>&1 && rm -f %s && "
+       "{ systemd-run --collect --on-active=10 --unit=kiwi-join-off sh -c "
+       "'systemctl stop %s; ip link del kiwi-join; ip -4 rule del priority %d table %d; nft flush set inet kiwi_mesh join; true' "
+       ">/dev/null 2>&1 || systemctl is-active -q kiwi-join-off.timer; }"
+       % (UNIT, CONF, UNIT, TABLE, TABLE))
 
 
 def wanted(host):
@@ -69,13 +76,48 @@ def tunnel_config(text, mesh):
 
 
 def closed_group(groups):
-    """The subnet of a group that reaches nothing (a new network's `pentest`), or "". A join peer needs nothing: the control
-    node comes to it, and it answers (the VPN server's rules let every group answer the control node, kiwi-modules 0.189.0).
-    In no group it would reach everything, with a stick lost in the post too."""
+    """The subnet of a group that reaches nothing, not even the Internet through the master, or "". A join peer needs nothing: the
+    control node comes to it, and it answers (the VPN server's rules let every group answer the control node, kiwi-modules
+    0.189.0). In no group it would reach everything, with a stick lost in the post too; in a group with the Internet it could use
+    the master as its exit (a new network's `pentest` has it: the key goes into access.JOIN_GROUP then)."""
     for _name, g in sorted((groups or {}).items()):
-        if isinstance(g, dict) and g.get("subnet") and not g.get("reach", ["all"]) and not g.get("peers", True) and not g.get("admin"):
+        if isinstance(g, dict) and g.get("subnet") and not g.get("reach", ["all"]) and not g.get("peers", True) and not g.get("admin") \
+                and g.get("internet", True) is False:
             return str(g["subnet"])
     return ""
+
+
+def its_group(groups):
+    """The subnet a machine's one-time VPN key gets: a group that reaches nothing, else the group of the phones' one-time keys
+    (access.JOIN_GROUP: the control page and nothing else), else "" (no group: it reaches what the plain VPN reaches)."""
+    from . import access
+    join = (groups or {}).get(access.JOIN_GROUP)
+    return closed_group(groups) or (str(join["subnet"]) if isinstance(join, dict) and join.get("subnet") else "")
+
+
+# a machine's one-time VPN key made where no group is there for it (groupless): the words of the docs too (network-reference.md)
+NO_GROUP = ("%s: its one-time VPN key is in no VPN group and reaches everything on the VPN until the machine is set up; the "
+            "control page's Install media puts it into a group")
+
+
+# made on a computer that has not joined the network's control node (cli.join_on_node hands the others' to it): its copy may be
+# older than the control node's, whose masters may have peers it does not know. Said, nothing refused
+STALE = ("%s: its one-time VPN key's address comes from this computer's copy of the network, which may be older than the control "
+         "node's: an address in use there may be given again. The control page's Install media makes it there")
+
+
+def groupless(fleet, master):
+    """A network with a control node whose master has no group for a machine's one-time VPN key (its_group): the control node
+    makes access.JOIN_GROUP for it when it makes the install media, as for the first phone code (Control.media_join_group); a
+    computer that joined it has them made there (cli.join_on_node); one it does not know makes them as ever, with NO_GROUP said.
+    Without a control node a controller applies the machine, whose answers a group drops: no group then, as ever."""
+    return machineagent.control_host(fleet) is not None and not its_group(_groups(master))
+
+
+def _elsewhere(fleet):
+    """Made on a computer, not on the network's control node (STALE): one that has not joined it, or one that has and makes it
+    here all the same (--self-contained)."""
+    return not os.environ.get("KIWI_CONTROL_HOST") and machineagent.control_host(fleet) is not None
 
 
 def _within(address_, subnet):
@@ -89,39 +131,131 @@ def _groups(master):
     return ((getattr(master, "module_settings", None) or {}).get("vpn-server") or {}).get("groups") or {}
 
 
-def _peer(fleet, master, wg_password, host, subnet, ssh, api):
-    """The join peer made on the master, with an address in `subnet` ("": the master's own choice): its WireGuard config."""
+def _held(master, tgt, c_api):
+    """Before a change through wg-easy's API: the keys given there since it last started (backup.keys_pending), which the change
+    writes over; given again after it (_give_back). {} for plain WireGuard, or when its state cannot be read (said)."""
+    from . import backup as backupmod
+    if wgplain.plain(master) or tgt is None:        # (None: reached by an API address given, no SSH to read its state)
+        return {}
+    try:
+        return backupmod.keys_pending(master, tgt, c_api.clients())
+    except KiwiError as e:
+        util.warn("%s: its VPN server's state was not read (%s): a WireGuard key given there since the VPN server last started "
+                  "may be written over by this change" % (master.name, e))
+        return {}
+
+
+def _give_back(master, tgt, keys):
+    from . import backup as backupmod
+    if keys:
+        try:
+            backupmod.give_back(master, tgt, keys)
+        except KiwiError as e:
+            util.warn("%s: wg-easy wrote WireGuard keys given there over with its own, and they were not given again (%s): "
+                      "an apply of %s gives them back" % (master.name, e, master.name))
+
+
+def _taken(fleet, master, ssh=None):
+    """The VPN addresses of the peers of a master (plain WireGuard: the network's data; wg-easy: its API), or None when it cannot
+    be asked."""
+    try:
+        if wgplain.plain(master):
+            return [c.get("address") for c in wgplain.Peers(fleet, master).clients()]
+        pw = ((master.module_settings or {}).get("vpn-server") or {}).get("wg_password")
+        with remote.Tunnel(remote.reach(master, ssh), 51821) as url:
+            return [c.get("address") for c in wgeasy.WgEasy(url, pw).login().clients()]
+    except KiwiError:
+        return None
+
+
+def _peer(fleet, master, wg_password, host, subnet, ssh, api, taken=()):
+    """The join peer made on the master, with an address in `subnet` ("": the master's own choice) that no peer of it nor any in
+    `taken` (the other masters') has: its WireGuard config."""
+    tgt = None if wgplain.plain(master) or api else remote.reach(master, ssh)
+
     def create(url):
         c_api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, wg_password).login()
+        keys = _held(master, tgt, c_api)
         c = c_api.client(peer_name(host)) or c_api.create(peer_name(host))
         # (also one that an attempt before left without its address: outside every group it would reach everything)
-        if subnet and not _within(c.get("address"), subnet):
-            c_api.set_address(c["id"], wgeasy.next_address(subnet, [x.get("address") for x in c_api.clients()]))
-        return c_api.configuration(c["id"])
+        if subnet and (not _within(c.get("address"), subnet) or c.get("address") in taken):
+            c_api.set_address(c["id"], wgeasy.next_address(subnet, [x.get("address") for x in c_api.clients()] + list(taken)))
+        raw = c_api.configuration(c["id"])
+        _give_back(master, tgt, keys)
+        return raw
     if api or wgplain.plain(master):
         raw = create(api)
         if wgplain.plain(master):
             wgplain.push_all(fleet, master, ssh)
         return raw
-    with remote.Tunnel(remote.reach(master, ssh), 51821) as url:
+    with remote.Tunnel(tgt, 51821) as url:
         return create(url)
 
 
+def _also(fleet, master, host, address_, private, ssh=None):
+    """The join peer on another master in use too, with the same key and address: as a phone's one-time key and every machine's
+    own (one-address.md), so that the masters' link carries the address, which it does only between peers of both masters'
+    own wg0 (two-masters.md). The machine dials the first master; the control node may be behind the other one."""
+    from . import backup as backupmod
+    pw = ((master.module_settings or {}).get("vpn-server") or {}).get("wg_password")
+
+    def put(url, tgt=None):
+        c_api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, pw).login()
+        other = [c.get("name") for c in c_api.clients() if c.get("name") != peer_name(host)
+                 and str(c.get("address") or "").split("/")[0] == address_]
+        if other:           # (two peers at one address: WireGuard gives it to the newer, and the other one loses its way)
+            raise KiwiError("%s has %s at %s already" % (master.name, other[0], address_))
+        keys = _held(master, tgt, c_api)
+        c = c_api.client(peer_name(host)) or c_api.create(peer_name(host))
+        if c.get("address") != address_:
+            c_api.set_address(c["id"], address_)
+        _give_back(master, tgt, keys)
+    if wgplain.plain(master):
+        put(None)
+        wgplain.Peers(fleet, master).give_key(peer_name(host), private, wgeasy.public_key(private))
+        wgplain.push_all(fleet, master, ssh)
+        return
+    tgt = remote.reach(master, ssh)
+    with remote.Tunnel(tgt, 51821) as url:
+        put(url, tgt)
+    backupmod.give_key(master, tgt, peer_name(host), private, wgeasy.public_key(private))
+
+
 def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
-    """The join peer on the master (made once, in a group that reaches nothing where the network has one) and its config in
-    the fleet's secrets. Its text."""
+    """The join peer on the master (made once, in a group that reaches nothing, or the phones' one-time group, where the network
+    has one: its_group), the same on every other master in use (_also), and its config in the fleet's secrets. Its text."""
     dest = path(fleet, host)
     if os.path.isfile(dest):
         return util.read_text(dest)
+    if groupless(fleet, master):        # (a computer the control node does not know: as ever, and said)
+        util.warn(NO_GROUP % host.name)
+    if _elsewhere(fleet):
+        util.warn(STALE % host.name)
+    others = [m for m in fleet.masters() if m.name != master.name]
+    taken = [a for m in others for a in (_taken(fleet, m) or [])]
     # (without a control node a controller on the VPN applies it, whose answers a closed group drops)
-    raw = _peer(fleet, master, wg_password, host, closed_group(_groups(master)) if machineagent.control_host(fleet) is not None else "", ssh, api)
+    raw = _peer(fleet, master, wg_password, host, its_group(_groups(master)) if machineagent.control_host(fleet) is not None else "", ssh, api,
+                taken=[str(a).split("/")[0] for a in taken if a])
     text = tunnel_config(raw, mesh)
     if not address(text):
         raise KiwiError("%s: its one-time WireGuard config has no address" % host.name)
-    util.write_text(dest, text, 0o600)
+    util.write_text(dest, text, 0o600)      # (first: whatever else fails, drop finds it and takes it off every master)
+    _also_all(fleet, others, host, text)
     util.say("%s: a one-time VPN key for its first apply (%s at %s); its install media carry it "
              "until then" % (host.name, peer_name(host), address(text)))
     return text
+
+
+def _also_all(fleet, others, host, text):
+    """The one-time key on the other masters in use too (_also). One that cannot have it is said: the machine dials the first
+    master, and a control node behind that one reaches it; one behind the other does not until it has it."""
+    for m in others:
+        try:
+            _also(fleet, m, host, address(text), wgeasy.private_key(text))
+            util.say("%s: its one-time VPN key is on %s too, at the same address" % (host.name, m.name))
+        except KiwiError as e:
+            util.warn("%s: its one-time VPN key is not on %s (%s): a control node behind %s does not reach the machine over it"
+                      % (host.name, m.name, str(e).splitlines()[0] if str(e) else "?", m.name))
 
 
 # ---- a desktop at a place where nothing of the network stands (`install.over_vpn` in its block; 17 Dec 2026)
@@ -163,11 +297,17 @@ def make_desk(fleet, master, wg_password, name, control_ip, ssh=None, api=None):
                         "group first" % name)
     host = desk(name)
     dest = path(fleet, host)
+    if not os.path.isfile(dest) and _elsewhere(fleet):
+        util.warn(STALE % name)
     if os.path.isfile(dest):            # media made again: the key lives as long as the new enrolment code
         raw = re.sub(r"\A# made [0-9]+\n", "", util.read_text(dest))
         util.write_text(dest, "# made %d\n%s" % (time.time(), raw), 0o600)
     else:
-        util.write_text(dest, "# made %d\n%s" % (time.time(), _peer(fleet, master, wg_password, host, subnet, ssh, api)), 0o600)
+        others = [m for m in fleet.masters() if m.name != master.name]
+        taken = [str(a).split("/")[0] for m in others for a in (_taken(fleet, m) or []) if a]
+        raw = _peer(fleet, master, wg_password, host, subnet, ssh, api, taken=taken)
+        util.write_text(dest, "# made %d\n%s" % (time.time(), raw), 0o600)
+        _also_all(fleet, others, host, raw)     # (as a machine's: a control node behind the second master)
         util.say("%s: a one-time VPN key for its first start (%s); its install media carry it until then" % (name, peer_name(host)))
     return keyfile(util.read_text(dest), control_ip)
 
@@ -187,22 +327,48 @@ def keyfile(text, control_ip):
 
 
 def drop(fleet, master, wg_password, host, ssh=None, api=None):
-    """The join peer off the master and its config out of the fleet."""
-    def delete(url):
-        c_api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, wg_password).login()
-        c = c_api.client(peer_name(host))
-        if c is not None:
-            c_api.delete(c["id"])
-            if wgplain.plain(master):
-                wgplain.push_all(fleet, master, ssh)
-    if api or wgplain.plain(master):
-        delete(api)
-    else:
-        with remote.Tunnel(remote.reach(master, ssh), 51821) as url:
-            delete(url)
+    """The join peer off the master and off every other master in use (make: _also), and its config out of the fleet. `ssh` and
+    `api` are the first master's. A master that is not reached keeps it until its next apply or update, which takes it out: said,
+    and noted with its public key (cli.note_vpn_off, as a removed machine's); never said to be off then. [masters not reached]"""
+    from . import cli as climod
+    name, late = peer_name(host), []
+    for m in [master] + [m for m in fleet.masters() if m.name != master.name]:
+        mine = m is master
+        try:
+            if wgplain.plain(m):
+                peers = wgplain.Peers(fleet, m)
+                c = peers.client(name)
+                if c is None:
+                    continue
+                climod.note_vpn_off(fleet, m, [name])
+                peers.delete(c["id"])
+                if wgplain.push_all(fleet, m, ssh if mine else None, off=host.hostname):
+                    late.append(m.name)         # (said there)
+                    continue
+                climod.note_vpn_off(fleet, m, [name], done=True)
+                continue
+            pw = wg_password if mine else ((m.module_settings or {}).get("vpn-server") or {}).get("wg_password")
+            climod.note_vpn_off(fleet, m, [name])
+            tgt = None if api and mine else remote.reach(m, ssh if mine else None)
+            with (contextlib.nullcontext(api) if tgt is None else remote.Tunnel(tgt, 51821)) as url:
+                c_api = wgeasy.WgEasy(url, pw).login()
+                c = c_api.client(name)
+                if c is not None:
+                    keys = _held(m, tgt, c_api)
+                    c_api.delete(c["id"])
+                    _give_back(m, tgt, keys)
+            climod.note_vpn_off(fleet, m, [name], done=True)
+        except KiwiError as e:
+            late.append(m.name)
+            util.warn("%s does not answer: it accepts the one-time VPN key of %s until its next apply, which takes it out (%s)"
+                      % (m.name, host.name, str(e).splitlines()[0] if str(e) else "?"))
     if os.path.isfile(path(fleet, host)):
         os.remove(path(fleet, host))
-    util.say("%s: its one-time VPN key is off the VPN; it is on the VPN with its own VPN address" % host.name)
+    if late:
+        util.warn("%s: its one-time VPN key is still on %s; it is on the VPN with its own VPN address" % (host.name, ", ".join(late)))
+    else:
+        util.say("%s: its one-time VPN key is off the VPN; it is on the VPN with its own VPN address" % host.name)
+    return late
 
 
 def joined_at(fleet, host):

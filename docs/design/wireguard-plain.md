@@ -62,8 +62,11 @@ page goes with it. #590 (wg-easy 15) is not needed.
   a device or a phone reads the same on both).
 - **The master's wg0.conf** is rendered from them into `secrets/wg-easy/<name>.conf` for the master and each standby;
   vpn-server ships it (`server_config`) and its `run.sh` brings it up with wg-quick. A changed file is loaded with
-  `wg syncconf` within ten seconds; a new peer is also pushed onto the master at once. What `cut-keys` beside it names is
-  left out ([controllers.md](controllers.md), *A VPN device*).
+  `wg syncconf` within ten seconds. A new peer is pushed onto the master at once: kiwi-server puts the file there and sends
+  `run.sh` USR1, which loads it now and writes the file's SHA-256 to `/run/kiwi-wg0.loaded`. `enroll` waits up to five
+  seconds for that on each master that answers, and `--porcelain` says which master has the key; a master that does not
+  answer is not logged in to (backlog 543: before, a phone's own key worked 5 to 15 s after the join's answer, and a join with
+  a master off took 15 s more). What `cut-keys` beside it names is left out ([controllers.md](controllers.md), *A VPN device*).
 - **No longer needed** for such a master: the tunnel to port 51821, wg-easy's password, keeping a copy from the master,
   giving keys back after each change, the Node.js in the one-time place's timer (it removes the peer with `wg set`).
 - **Rotation** changes the key in the data and loads it without a restart. The machine agent reports the server's key

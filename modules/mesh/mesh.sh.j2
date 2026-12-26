@@ -1087,6 +1087,15 @@ fi
 # and on the LAN the machines are peers by WireGuard: whoever sends there as one of them, without the key, is dropped
 # before anything looks at the packet. (kn-mesh.service takes the table away when it stops.) Without it the watch makes
 # no direct connection.
+# One way in besides: a machine installed over the VPN (kiwi-server's install.over_vpn) is set up through its one-time
+# tunnel, kiwi-join, over SSH from the control node's address on the VPN, until it answers at its own. What comes in there
+# is TCP to the tunnel's own address at the SSH ports (22, and admin.ssh_port once the setup moved it there): that passes,
+# everything else from the tunnel is dropped by the rule below it (WireGuard lets in only sources of the VPN there). Only
+# the control node gets answers: the masters let the one-time key's group answer it and nobody else. The rule is set while
+# the tunnel's file is there; the setup's end empties its set with the tunnel (kiwi-server's join.OFF), and a run of this
+# script after it sets neither (lab, 26 Dec 2026: without it the control node lost the machine the moment this table came)
+join=$(sed -n '/^[[:space:]]*Address[[:space:]]*=/{s/^[^=]*=[[:space:]]*\([0-9.]*\).*/\1/p;q}' "${KIWI_MESH_JOIN:-/etc/wireguard/kiwi-join.conf}" 2>/dev/null) || join=''
+[[ $join =~ ^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$ ]] || join=''
 if [ -z "$subnet" ]; then :
 elif ! command -v nft >/dev/null 2>&1; then
     echo "mesh: no nft on this machine (nftables is not installed). Nothing keeps the VPN's addresses off its other cards, so it gets no direct connections to the machines at its site; and an answer leaves as its routes say, not through the master its question came through" >&2
@@ -1095,12 +1104,14 @@ else
 table inet kiwi_mesh
 delete table inet kiwi_mesh
 table inet kiwi_mesh {
+$( [ -z "$join" ] || echo "    set join { type ipv4_addr; elements = { $join }; }" )
 {% if gateway %}
     set pcs { type ipv4_addr; }
     set back { type ipv4_addr . ipv4_addr; }
 {% endif %}
     chain in {
         type filter hook prerouting priority raw; policy accept;
+        $( [ -z "$join" ] || echo "iifname \"kiwi-join\" ip daddr @join tcp dport { {{ [22, ssh_port | int] | unique | join(', ') }} } accept" )
         iifname != "lo" iifname != "kiwi-mesh-*" ip saddr { $subnet$( [ -z "$phones" ] || echo ", $phones" ) } drop
         # Who is a peer here asks this machine and nothing behind it: not its containers' addresses, not its LAN, not
         # another machine or PC. A master sends only what goes to this address too{% if gateway %}. On a gateway node a PC at home does, and

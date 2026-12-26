@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from kiwiserver import clientagent, control as controlmod, util
+from kiwiserver import clientagent, config, control as controlmod, util
 from test_kiwiserver import StoreBase, have
 
 AGE = have("age") and have("age-keygen")
@@ -29,7 +29,8 @@ class TestClientJoin(StoreBase):
         util.write_text(ca, "a CA\n")
 
     def codes(self, **kinds):
-        held = {hashlib.sha256(code.encode()).hexdigest(): {"name": "desk1", "until": int(time.time()) + left,
+        seed = self.c._seed_of_codes(config.Fleet.load(self.f.path))
+        held = {hashlib.sha256(code.encode()).hexdigest(): {"name": "desk1", "until": int(time.time()) + left, "seed": seed,
                                                               **({"media": True} if kind == "stick" else {})}
                 for kind, (code, left) in kinds.items()}
         os.makedirs(os.path.dirname(self.c._invites_path()), exist_ok=True)

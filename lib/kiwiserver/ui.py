@@ -5100,7 +5100,8 @@ def rotate_keys(net, rot):
         "Service secrets", "rotate:seed", rot.get("seed_pending") or [], rot.get("seed_last"),
         "Inter-app passwords; some apps restart",
         ["Rotate the service secrets?", "The passwords the apps use among themselves change, and every machine is "
-                                        "updated. Some apps restart for a moment.", "Rotate"],
+                                        "updated. Some apps restart for a moment. Desktop enrolment codes that are out "
+                                        "stop working.", "Rotate"],
         "It takes the new secrets at its next update.")]
         + ([row("Desktops", "Keys from before: %s" % facts.listed(rot["seed_desktops"], 36),
                 info="Each takes the new ones while it is on.")] if rot.get("seed_desktops") else [])

@@ -13,12 +13,15 @@
       <li>Encrypted disks that unlock at boot without you, and backups on more than one machine</li>
       <li>Updates, status and recovery in one place</li>
     </ul>
-    <p>In the Flatpak, your network's control node makes the install media for new machines, and the app fetches them.</p>
+    <p>The app builds the install media for new machines itself and can write them to a USB stick.</p>
   </description>
   <launchable type="desktop-id">eu.kiwinetwork.KiwiServer.desktop</launchable>
   <url type="homepage">https://kiwi-network.eu</url>
   <url type="bugtracker">https://github.com/derlocke-ng/kiwi-server/issues</url>
   <url type="vcs-browser">https://github.com/derlocke-ng/kiwi-server</url>
+  <releases>
+    <release version="@VERSION@" date="@DATE@" type="stable"/>
+  </releases>
   <content_rating type="oars-1.1"/>
   <supports><control>pointing</control><control>keyboard</control></supports>
 </component>

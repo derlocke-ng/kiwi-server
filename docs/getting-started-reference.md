@@ -130,7 +130,7 @@ automatically a minute after the LUKS password. By hand, the steps are:
 kiwi-server list fleet.yaml     # every host, where it stands and what comes next
 kiwi-server validate fleet.yaml
 kiwi-server build fleet.yaml    # the ISOs (base images cached in ~/.cache/kiwi-server)
-sudo dd if=output/papaya/papaya.iso of=/dev/sdX bs=4M status=progress oflag=sync
+kiwi-server stick output/papaya/papaya.iso /dev/sdX
 ```
 
 New machines are named after fruits, masters after fruit dishes:

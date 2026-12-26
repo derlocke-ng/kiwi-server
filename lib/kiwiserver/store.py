@@ -226,8 +226,9 @@ _IMAGE_AGE = {}         # (runtime, image) -> whether its age makes post-quantum
 
 
 def _box(program, rt, image):
-    return [rt, "run", "--rm", "-i", "--pull=never", "--network", "none", "--log-driver", "none",
-            "--entrypoint", program, image]
+    # (the Flatpak: the computer's podman, util.on_host, as Toolchain finds it)
+    return util.on_host([rt, "run", "--rm", "-i", "--pull=never", "--network", "none", "--log-driver", "none",
+                         "--entrypoint", program, image])
 
 
 def _container():
@@ -1467,7 +1468,7 @@ class Store:
         # KIWI_STORE_RAM: the control node's folder in the machine's memory (/dev/shm/…, bound into its container), so
         # that its open store outlives a restart of the container (an update), and goes only with the machine's reboot
         # (the owner, 12 Dec 2026: "can it do anything while locked?")
-        base = os.environ.get("KIWI_STORE_RAM") or os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"
+        base = os.environ.get("KIWI_STORE_RAM") or util.ram_dir()
         return os.path.join(base, "kiwi-server-%s" % self.store_id())
 
     def _linked_runtime(self):
@@ -1773,7 +1774,7 @@ def keep_open(store, fleet_path, every=300):
 
 def open_stores():
     """The folders of the networks whose store is open on this computer now."""
-    base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"
+    base = util.ram_dir()
     out = []
     for d in sorted(glob.glob(os.path.join(base, "kiwi-server-*"))):
         try:
@@ -1813,7 +1814,8 @@ def screen_locked_lines(lines):
 def watch_screen(on_lock=lock_all):
     """Lock every open store whenever the screen locks (GNOME, KDE and others that say so on D-Bus)."""
     rules = ["type='signal',interface='%s',member='ActiveChanged'" % i for i in SCREEN_SIGNALS]
-    p = subprocess.Popen(["dbus-monitor", "--session"] + rules, stdout=subprocess.PIPE, text=True)
+    # (the Flatpak: the computer's own dbus-monitor, on its session bus; the app's is filtered)
+    p = subprocess.Popen(util.on_host(["dbus-monitor", "--session"] + rules), stdout=subprocess.PIPE, text=True)
     for _ in screen_locked_lines(p.stdout):
         names = on_lock()
         if names:
@@ -1824,30 +1826,32 @@ SCREEN_UNIT = "kiwi-server-screenlock.service"
 
 
 def screen_watcher(on=True, runner=subprocess.run):
-    """The user service that runs watch_screen, on or off. False where there is no systemd here."""
-    if not shutil.which("systemctl"):
+    """The user service that runs watch_screen, on or off. False where there is no systemd here. (The Flatpak: this
+    computer's systemd, with the app started by flatpak run: util.on_host, util.self_command.)"""
+    if not util.host_which("systemctl"):
         return False
-    path = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "systemd", "user", SCREEN_UNIT)
+    path = os.path.join(util.user_units(), SCREEN_UNIT)
     if not on:
-        runner(["systemctl", "--user", "disable", "--now", SCREEN_UNIT], capture_output=True)
+        runner(util.on_host(["systemctl", "--user", "disable", "--now", SCREEN_UNIT]), capture_output=True)
         try:
             os.remove(path)
         except OSError:
             pass
         return True
-    me = shutil.which("kiwi-server") or os.path.abspath(sys.argv[0])
     text = ("[Unit]\nDescription=kiwi-server: close the secret stores when the screen locks\n\n"
-            "[Service]\nExecStart=%s secrets screen-watch -\nRestart=on-failure\nRestartSec=10\n\n"
-            "[Install]\nWantedBy=default.target\n" % me)
+            "[Service]\nExecStart=%s\nRestart=on-failure\nRestartSec=10\n\n"
+            "[Install]\nWantedBy=default.target\n" % util.unit_command(util.self_command() + ["secrets", "screen-watch", "-"]))
     try:
-        same = util.read_text(path) == text
+        same, before = util.read_text(path) == text, True
     except OSError:
-        same = False
+        same, before = False, False
     if not same:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         util.write_text(path, text, 0o644)
-        runner(["systemctl", "--user", "daemon-reload"], capture_output=True)
-    r = runner(["systemctl", "--user", "enable", "--now", SCREEN_UNIT], capture_output=True)
+        runner(util.on_host(["systemctl", "--user", "daemon-reload"]), capture_output=True)
+    r = runner(util.on_host(["systemctl", "--user", "enable", "--now", SCREEN_UNIT]), capture_output=True)
+    if r.returncode == 0 and before and not same:       # a watcher on the unit's old command (the installed app's) takes the new
+        r = runner(util.on_host(["systemctl", "--user", "restart", SCREEN_UNIT]), capture_output=True)
     return r.returncode == 0
 
 
@@ -1883,7 +1887,7 @@ def is_wrapped(value):
 
 def _cached_key(store_id):
     """While a store is open: this computer's key, unwrapped once at the unlock, in its RAM folder."""
-    return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm", "kiwi-server-%s" % store_id, "this-key")
+    return os.path.join(util.ram_dir(), "kiwi-server-%s" % store_id, "this-key")
 
 
 def keyring_key(store_id):
@@ -1911,8 +1915,8 @@ def _lock_unit(store):
 
 
 def cancel_lock(store):
-    if shutil.which("systemctl"):
-        subprocess.run(["systemctl", "--user", "stop", _lock_unit(store) + ".timer"], capture_output=True)
+    if util.host_which("systemctl"):
+        subprocess.run(util.on_host(["systemctl", "--user", "stop", _lock_unit(store) + ".timer"]), capture_output=True)
     try:
         os.remove(store._locks_at_file())
     except OSError:
@@ -1924,11 +1928,10 @@ def schedule_lock(store, fleet_path, after):
     if not re.fullmatch(r"\d+[smhd]?", after):
         raise KiwiError("--for takes a time like 8h, 30m or 0 (stay open)")
     cancel_lock(store)
-    if re.fullmatch(r"0+[smhd]?", after) or not shutil.which("systemd-run"):
+    if re.fullmatch(r"0+[smhd]?", after) or not util.host_which("systemd-run"):
         return False
-    me = shutil.which("kiwi-server") or os.path.abspath(sys.argv[0])
-    r = subprocess.run(["systemd-run", "--user", "--quiet", "--unit", _lock_unit(store), "--on-active", after,
-                        me, "secrets", "lock", os.path.abspath(fleet_path)], capture_output=True)
+    r = subprocess.run(util.on_host(["systemd-run", "--user", "--quiet", "--unit", _lock_unit(store), "--on-active", after]
+                                    + util.self_command() + ["secrets", "lock", os.path.abspath(fleet_path)]), capture_output=True)
     if r.returncode != 0:
         return False
     seconds = int(after.rstrip("smhd")) * {"m": 60, "h": 3600, "d": 86400}.get(after[-1], 1)

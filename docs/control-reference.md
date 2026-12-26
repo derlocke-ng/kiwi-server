@@ -919,7 +919,8 @@ rotation is under way.
    are on; one that is off takes it when it is back, and the page names it until
    then. The LUKS keys of the machines' data disks, the game servers' passwords
    and the onion addresses keep their value
-   ([each secret and what happens to it](design/rotate-seed.md)). Afterwards make
+   ([each secret and what happens to it](design/rotate-seed.md)). Desktop enrolment
+   codes that are out stop working. Afterwards make
    a network backup, and make install media you have not used yet again.
 3. **The network password.** Give the current password and a new one. The old
    one opens nothing any more.

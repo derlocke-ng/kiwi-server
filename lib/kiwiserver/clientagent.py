@@ -3112,7 +3112,8 @@ def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
     crypt, clevis, updates, agent, exit, exit_via, exit_gateway, auto_connect, killswitch, network_mode, network_choice, ca, wg, next}."""
     out = {"vpn": []}
-    for line in (text or "").splitlines():
+    # (no control characters: what it says is printed as it came, in a terminal too, and an escape sequence would act there)
+    for line in re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", "", text or "").splitlines():
         k, _sp, v = line.partition(" ")
         v = v.strip()
         if k == "vpn":

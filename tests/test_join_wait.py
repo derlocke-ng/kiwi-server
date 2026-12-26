@@ -4,6 +4,7 @@ Control.join_approval, off until a Kiwi that understands `waits` is out."""
 import json
 import os
 import sys
+import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -106,6 +107,65 @@ class TestJoinWaits(StoreBase):
         self.assertEqual(self.c.join_state(theirs), ("refused", None))
         self.assertNotIn(theirs, dict(self.c.controllers()))
         self.assertIsNone(self.c.join(code, "", self.key(), "10.9.7.7", "kiwi-app"))     # used: nothing waits with it now
+
+    def test_a_request_goes_with_the_invites_of_its_maker(self):
+        """An admin's invites end when that admin may manage no more (withdraw_invites_of): the request that waits with one,
+        and its code, end with them."""
+        code = self.c.new_invite("https://control.test", "laptop", {"as": "pixel"}).split("#join=", 1)[1]
+        name = self.c.join(code, "", self.key(), "10.9.1.5", "kiwi-app")
+        self.c.withdraw_invites_of("laptop")
+        self.assertEqual(self.c.joining(), [])
+        self.assertEqual(self.c.join_state(name), ("refused", None))
+        with self.assertRaisesRegex(Exception, "nobody asks"):
+            self.c.answer_join(name, True, "tablet")
+        self.assertIsNone(self.c.join(code, "", self.key(), "10.9.7.7", "kiwi-app"))     # nothing waits with it to stand beside
+        self.assertEqual(self.c.joining(), [])
+        other = self.c.join(self.invite("tab"), "", self.key(), "10.9.1.6", "kiwi-app")  # another admin's: on as before
+        self.c.withdraw_invites_of("laptop")
+        self.assertEqual([j["name"] for j in self.c.joining()], [other])
+
+    def test_two_yeses_at_once_let_one_in(self):
+        """Two controllers allow the two requests of one code in the same moment: one gets in, the other is refused."""
+        code = self.invite()
+        mine = self.c.join(code, "", self.key(), "10.9.1.5", "kiwi-app")
+        theirs = self.c.join(code, "", self.key(), "10.9.7.7", "kiwi-app")
+        let_in, second, got = self.c._let_in, [], []
+
+        def answer():
+            try:
+                got.append(self.c.answer_join(theirs, True, "tablet"))
+            except Exception as e:      # (refused: what it should be)
+                got.append(e)
+
+        def slow(*a, **k):              # the first yes is under way when the second comes
+            if not second:
+                second.append(threading.Thread(target=answer))
+                second[0].start()
+                second[0].join(0.5)
+            return let_in(*a, **k)
+        with mock.patch.object(self.c, "_let_in", slow):
+            self.c.answer_join(mine, True, "laptop")
+            second[0].join(10)
+        self.assertIn(mine, dict(self.c.controllers()))
+        self.assertNotIn(theirs, dict(self.c.controllers()))
+        self.assertIsInstance(got[0], Exception)
+
+    def test_one_code_twice_at_once_without_a_yes(self):
+        """Off: the same code sent twice in the same moment lets one in and refuses the other, without an error."""
+        self.c.join_approval = False
+        code, controllers, second, got = self.invite(), self.c.controllers, [], []
+
+        def slow():                     # the first join is between finding its invite and using it
+            if not second:
+                second.append(threading.Thread(target=lambda: got.append(self.c.join(code, "", self.key(), "10.9.7.7", "kiwi-app"))))
+                second[0].start()
+                second[0].join(0.5)
+            return controllers()
+        with mock.patch.object(self.c, "controllers", slow):
+            first = self.c.join(code, "", self.key(), "10.9.1.5", "kiwi-app")
+            second[0].join(10)
+        self.assertEqual((first, got), ("pixel", [None]))
+        self.assertEqual([n for n in dict(self.c.controllers()) if n.startswith("pixel")], ["pixel"])
 
     def test_off_it_joins_at_once_as_before(self):
         self.c.join_approval = False

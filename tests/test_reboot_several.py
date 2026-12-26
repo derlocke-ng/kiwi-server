@@ -394,6 +394,36 @@ class TestAnUpdateThatReboots(Base):
         self.assertEqual(after, [("gate", [], "itself"), ("gate", ["cloud.sh3.kiwi"], "pihole")])
 
 
+    def test_one_whose_boot_system_is_not_as_set_is_not_rebooted(self):
+        """The boot system of the kernel it starts was not made at its apply (a full /boot): an update rebooted it all the same
+        (the outside reviews of #1277, 26 Dec 2026). Now its reboot waits; one where only another kernel's was not made is rebooted.
+        Both end as not all applied."""
+        from kiwiserver import connect, remote, unlock
+        write(os.path.join(self.tmp, "secrets", "sh3.kiwi.conf"),
+              "[Interface]\nPrivateKey = k\nAddress = 10.8.0.7/24\n\n[Peer]\nPublicKey = p\nAllowedIPs = 0.0.0.0/0\nEndpoint = v:51820\n")
+        f, asked = self.manage_fleet(), []
+
+        def go(left):
+            asked.clear()
+            with mock.patch.object(remote, "run", lambda *a, **k: b""), mock.patch.object(remote, "answering", lambda h: remote.target(h)), \
+                    mock.patch.object(remote, "run_apart", tk.apart(lambda *a, **k: 0)), mock.patch.object(connect, "resolves", lambda n, s: True), \
+                    mock.patch.object(careful, "names_through", lambda r, fleet, h: []), mock.patch.object(careful, "answers", lambda *a, **k: []), \
+                    mock.patch.object(careful, "master_back", lambda *a, **k: []), \
+                    mock.patch.object(careful, "needs_restart", lambda *a, **k: (True, "boot-1")), \
+                    mock.patch.object(careful, "kept_from_restart", lambda *a, **k: ""), \
+                    mock.patch.object(unlock, "images_left", lambda h: left, create=True), \
+                    mock.patch.object(careful, "restart_and_wait", lambda h, *a, **k: asked.append((h.name, "rebooted"))):
+                return self.run_cli("apply", f.path, "--careful", "--reboot", "gate")
+        rc, out, err = go((["6.12"], True))
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(asked, [])
+        self.assertIn("gate: its OS update waits for a reboot, but the boot system of the kernel it starts is not as set: not "
+                      "rebooted", out + err)
+        self.assertIn("not all boot systems are as set on gate: the next apply tries again", err)
+        rc, out, err = go((["6.1"], False))
+        self.assertEqual((rc, asked), (1, [("gate", "rebooted")]), err)
+
+
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
 class TestTheControlNode(WebBase):
     def setUp(self):

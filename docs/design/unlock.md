@@ -34,8 +34,13 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   that may log in, its host key, and the unlock tunnel's key with its masters' lines (`unlock.boot_ssh_off`). On CoreOS and
   uCore from its next boot on; its previous deployment, kept for a rollback, has it until the next OS update.
   On Debian and Armbian every kernel's boot system is made as set, on or off, not only the newest one's: each image carries
-  a mark of what went into it, and an apply makes again the ones without the mark of now (`unlock.BOOT_IMAGES`). A kernel's
-  that could not be made, a full `/boot`, is named in the apply's output and tried again at the next apply.
+  a mark of what went into it, and an apply makes again the ones without the mark of now (`unlock.BOOT_IMAGES`). An image is
+  right only when update-initramfs said so and lsinitramfs read it whole; on an Armbian board its uInitrd is that image too,
+  and `/boot/uInitrd` is the one of the kernel `/boot/Image` names (made last). A kernel's that could not be made, a full
+  `/boot`, is named with why; the apply ends failed and the machine counts as changed, so the next apply, `--changed` too,
+  tries again, and an update does not restart it while the kernel it starts is one of them (`unlock.images_left`). One boot
+  system is made at a time: kiwi-server's scripts hold a lock from their first step, and every other mkinitramfs, apt's too,
+  takes it (`unlock.LOCK_CONF`). Turned off, no image and no `.bak` copy of one keeps its SSH server.
 - **Self-unlock**: its TPM, *Self-unlock once* or *Self-unlock for updates*, for hours ([Self-unlock](self-unlock.md)).
 - **The LUKS password** at its console, always. It is in `secrets/luks/<host>.key`.
 - A master at a hosting provider reaches no Tang server at boot: a tunnel into its initramfs brings one (`unlock.via`,

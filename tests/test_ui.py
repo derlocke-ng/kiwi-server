@@ -333,6 +333,8 @@ def places():
     yield ui.remove_place(q), ("page",)
     yield ui.remove_place(dict(q, lost=[], others=[])), ("page",)
     yield ui.remove_place(dict(q, can="quince does not answer", answers=False, disks=[], instead=["Power it on and erase it then."])), ("page",)
+    yield ui.remove_place(dict(q, can="quince does not answer", answers=False, instead=["Power it on and erase it then."], disks=[      # (its NAME.data)
+        {"dev": "LUKS UUID 9b2c4e1a-5d3f-4a8e-b6c7-0e1f2a3b4c5d", "at": "", "size": "", "fate": "stays", "what": "unknown"}])), ("page",)
     yield ui.remove_place(dict(q, can="The system disk of quince is not encrypted (/dev/vda1)",
                                disks=[dict(disk, dev="/dev/vda1", at="/", fate="readable", what="system")])), ("page",)
     yield ui.remove_place(dict(q, erased=True, answers=False, disks=[])), ("page",)
@@ -371,6 +373,8 @@ def places():
     yield ui.delete_progress(net, {"quince": "done", "lime": "begins"}, ["fig"]), ("app",)
     yield ui.delete_progress(net, {"quince": "left", "lime": "done"}, ["fig"], "stopped", "", "Not erased: quince"), ("app",)
     yield ui.delete_progress(net, {"quince": "done", "lime": "done"}, ["fig"], "done", "~/Documents/fleet.tar"), ("app",)
+    yield ui.delete_progress(net, {"quince": "done", "lime": "done"}, ["fig"], "done", "~/Documents/fleet.tar",
+                             copies={"quince": "stays", "lime": "unknown"}), ("app",)
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
     steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},

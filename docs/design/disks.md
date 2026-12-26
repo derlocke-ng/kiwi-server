@@ -217,7 +217,8 @@ group with another host's system ID is listed too): they exit 0 with no volume g
 one, with a foreign one and with another disk's damaged metadata (Debian 13, lvm2 2.03.31, and Fedora CoreOS 45, 2.03.43, on lab VMs,
 26 Dec 2026), so another exit stops the look. Two devices with a data disk's LUKS UUID, none of them open, are a copy of it or one disk on two paths
 (multipath): the look does not tell which, so neither is erased, and the words name both cases. A data disk known only from `NAME.data` is shown before
-the erase too: attached, as a former data disk; away, by its LUKS UUID.
+the erase too: attached, as a former data disk; away, by its LUKS UUID; on a machine that does not answer, by its LUKS UUID,
+"Not known: NAME does not answer".
 
 **The network backup on the boot partition** (`/boot/kiwi-network-backup`) is deleted before the first key slot goes (`wipe.BOOT_COPY`):
 only where backup.py writes it (`/boot` a boot partition of its own, of a kind it writes), and only its files there, by their names
@@ -230,6 +231,25 @@ a copy on record while no boot partition was mounted), and the record keeps it. 
 VMs, 26 Dec 2026: Fedora CoreOS 45 (`/boot` ext4, read-only for its mount) and Debian 13 (`/boot` in `/`; ext4 and vfat mounted there,
 writable and read-only): what else was in the folder, a file system mounted at it, a folder of `/boot` bound onto it and a link in its
 place stayed, and `/boot` was not writable from outside at any moment. Remove alone leaves it there and names it, on every surface.
+Delete network's end has a row for each machine whose network backup stays there or may stay ("Network backup stays on its boot
+partition", "Network backup: not known whether deleted"); the machine itself reads Erased, its disks were. backup.py's writer of that
+copy lifts a read-only `/boot` the same way, under the same lock. One mounted `ro` (the file system's own flag too: fstab's `ro` on
+Debian and Armbian) still gets its copy, as before: that flag is lifted for the write and put back on every way out (the end, a copy
+that does not fit, a failure, a signal; a run killed outright leaves a mark in `/run`, and the next run puts it back first). Before,
+it stayed lifted after the write. A signal ends the write at once (it runs in the background, the shell waits for it and its trap
+ends it). The mark names the file system (its device number): only that one is put back, and only while `/boot` is still
+read-only for its mount and writable in itself; a `/boot` someone made writable meanwhile stays so. A flag that cannot be put back
+(a file open for writing there) is said as such, and a copy written is noted all the same. The writer removes only its own plain
+files there, by the same names as the deletion, each found by the shell's pattern and removed there (no list of names); a folder,
+a link or another file with such a name stays, and a folder that is a link or a mount point (or where `mountpoint` is missing) is
+not written. The new copy is moved into place with `mv -n` (`RENAME_NOREPLACE`): a link, a folder or on vfat a name that differs
+in case only is not replaced, and nothing is written then. The old copy goes only once the new one is there, read back and
+compared; room is looked at before the write, so a new copy that is whole stays, also when the system took room meanwhile, and the
+next run gives the room back. Nothing mounted at `/boot` keeps the network's record of the copy there (it can be on that
+partition). A holder of the lock that is stuck: a writer says busy after a minute, the deletion goes on and names the copy as not
+known whether deleted; it takes the lock before it looks at the folder, so a first copy being written is waited for. The deletion leaves the copy on such a file system and names it. Lab VMs, 26 Dec 2026, Fedora CoreOS
+45 and Debian 13: two writers, and a writer and the deletion, wait for each other; too little room for a new one leaves the old one
+whole; `/boot` was never writable from outside.
 
 ## Open while building
 

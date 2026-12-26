@@ -341,6 +341,17 @@ class WriteAStick(unittest.TestCase):
             stick.write(self.image, "/dev/sdb", bus=Drives(self.target, size=2 ** 20))
         self.assertIn("/dev/sdb holds 1 MB, the file has 9 MB", str(e.exception))
 
+    def test_the_bus_waits_for_the_person_at_the_dialog(self):
+        # polkit's dialog waits for a password: the bus's own 25 s cut the first real write off (the trial, 26 Dec 2026)
+        bus = stick.Bus.__new__(stick.Bus)
+        bus.Gio, bus.GLib, bus.conn = mock.Mock(), mock.Mock(), mock.Mock()
+        bus.conn.call_with_unix_fd_list_sync.return_value = (mock.Mock(unpack=lambda: (0,)), mock.Mock(steal_fds=lambda: [7]))
+        bus.unmount("/org/freedesktop/UDisks2/block_devices/sdb1")
+        self.assertEqual(bus.open_for_writing("/org/freedesktop/UDisks2/block_devices/sdb"), 7)
+        self.assertEqual(bus.conn.call_sync.call_args[0][7], stick.A_PERSON)
+        self.assertEqual(bus.conn.call_with_unix_fd_list_sync.call_args[0][7], stick.A_PERSON)
+        self.assertGreater(stick.A_PERSON, 3600 * 1000)
+
     def test_the_command_asks_first_and_lists_the_sticks(self):
         out = io.StringIO()
         with mock.patch.object(stick, "usb_sticks", lambda: [("/dev/sdb", "16G SanDisk")]), contextlib.redirect_stdout(out), \

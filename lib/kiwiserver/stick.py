@@ -14,6 +14,9 @@ UDISKS = "org.freedesktop.UDisks2"
 ROOT = "/org/freedesktop/UDisks2"
 BLOCK, DRIVE, FS, PART = (UDISKS + "." + i for i in ("Block", "Drive", "Filesystem", "Partition"))
 CHUNK = 4 * 1024 * 1024
+# a D-Bus call waits this long (ms): polkit's dialog waits for the person at the computer, and the bus's own 25 s cut
+# the first real write off while the password was typed (the trial of 26 Dec 2026)
+A_PERSON = 2 ** 31 - 1
 
 
 def usb_sticks():
@@ -59,10 +62,10 @@ class Bus:
         try:
             if fds:
                 v, got = self.conn.call_with_unix_fd_list_sync(UDISKS, path, iface, method, GLib.Variant(signature, args),
-                                                                GLib.VariantType(reply), flags, -1, None, None)
+                                                                GLib.VariantType(reply), flags, A_PERSON, None, None)
                 return v.unpack(), (got.steal_fds() if got else [])
             return self.conn.call_sync(UDISKS, path, iface, method, GLib.Variant(signature, args) if signature else None,
-                                       GLib.VariantType(reply), flags, -1, None).unpack()
+                                       GLib.VariantType(reply), flags, A_PERSON, None).unpack()
         except GLib.Error as e:
             if "NotAuthorized" in (Gio.DBusError.get_remote_error(e) or ""):
                 raise util.NamedError("not-allowed", "the computer did not allow writing the stick (its password dialog "

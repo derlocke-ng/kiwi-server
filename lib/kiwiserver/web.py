@@ -3068,6 +3068,13 @@ def make_app(control: Control):
             return PlainTextResponse("kiwi-server: %s\n" % exc, status_code=503)
         return went(request, "/", error=str(exc))
 
+    @app.exception_handler(ClientDisconnect)
+    async def hung_up(request: Request, exc):
+        """The asker hung up before its request was read whole (an agent whose report waited too long): one line each in
+        the log, never a traceback (backlog 544 h). Nobody reads the answer."""
+        util.warn("control: %s %s: the asker hung up before its request was read" % (request.method, request.url.path[:80]))
+        return Response(status_code=400)
+
     from . import bodylimit, machineagent
     # what a request may carry, where it is not bodylimit.DEFAULT (1 MiB)
     BODY_LIMITS = [("/setup/restore", None), ("/api/setup/restore", None),                    # counts for itself (upload)
@@ -5740,7 +5747,7 @@ def make_app(control: Control):
                 _command, _link, code = control.client_invite(name, u, both=True)
                 return desktop_page(request, name, join=code)
             if what == "media":         # install media, made here from its settings (Fedora's installer, a join code)
-                jid = control.desk_media(name, user=u)
+                jid = await run_in_threadpool(control.desk_media, name, user=u)
                 return RedirectResponse("/jobs/" + jid, status_code=303)
             if what == "install":       # how it is installed: what its next install media are made with
                 form = await request.form()
@@ -5757,7 +5764,7 @@ def make_app(control: Control):
                 control.drop_media(name, user=u)
                 return went(request, page_of, MEDIA_GONE % name)
             if what == "managed":
-                control.set_computer_kind(name, managed == "yes", user=u)
+                await run_in_threadpool(control.set_computer_kind, name, managed == "yes", user=u)
                 return went(request, page_of + "?tab=settings", "%s is %s: Apply profile brings it there." % (
                     name, "a managed desktop now" if managed == "yes" else "no managed desktop any more"))
             if what == "settings":
@@ -5765,15 +5772,15 @@ def make_app(control: Control):
                 changes = {"rings": [str(r) for r in form.getlist("rings")] if form.get("rings_shown") else None}
                 if form.get("tunnel") is not None:
                     changes.update(tunnel=str(form.get("tunnel")), choice=form.get("tunnel_choice") is not None)
-                control.set_computer(name, user=u, **changes)
+                await run_in_threadpool(control.set_computer, name, user=u, **changes)
                 return went(request, page_of + "?tab=settings&saved=1", saved)
             if what == "remove":
-                control.remove_computer(name, u)
+                await run_in_threadpool(control.remove_computer, name, u)
                 return went(request, "/machines", "%s is removed: its reports are refused from now on." % name)
             if what == "group":         # its VPN group (its Settings' Move): the masters give it an address there, the same key
                 form = await request.form()
                 group = str(form.get("group") or "").strip()
-                control.set_device_group(name, group, user=u)
+                await run_in_threadpool(control.set_device_group, name, group, user=u)
                 return went(request, page_of + "?tab=settings", in_group(name, group))
             if what == "save":          # its Settings as one form (kiwiserver.ui.desktop_settings): what changed, nothing else
                 import yaml
@@ -5783,7 +5790,7 @@ def make_app(control: Control):
                 block = ((full.get("clients") or {}).get(name) or {})
                 settings, install = uimod.desktop_changes(block, control.desk_install_now(name), typed, machtable.rings_of(full))
                 if settings:
-                    control.set_computer(name, user=u, **settings)
+                    await run_in_threadpool(control.set_computer, name, user=u, **settings)
                 if install:
                     desk_install_put(name, u, **install)
                 if not settings and not install:
@@ -5994,8 +6001,8 @@ def make_app(control: Control):
         if not u:
             return login_page()
         try:
-            jid = control.start("remove-erase", [name], user=u, at=str(form.get("typed") or ""),
-                                module=",".join(sorted(k[len("lose:"):] for k in form if k.startswith("lose:")) + ["seen-" + str(form.get("seen") or "")]))
+            jid = await run_in_threadpool(control.start, "remove-erase", [name], user=u, at=str(form.get("typed") or ""),
+                                          module=",".join(sorted(k[len("lose:"):] for k in form if k.startswith("lose:")) + ["seen-" + str(form.get("seen") or "")]))
         except KiwiError as e:
             return went(request, "/hosts/%s/remove" % name, error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -6786,7 +6793,7 @@ def make_app(control: Control):
         if len(hosts) > HOSTS_MOST:
             return went(request, "/machines", error="more than %d machines in one job" % HOSTS_MOST)
         try:
-            jid = control.start(action, hosts, user=u)
+            jid = await run_in_threadpool(control.start, action, hosts, user=u)
         except KiwiError as e:
             return went(request, "/machines", error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -6950,7 +6957,8 @@ def make_app(control: Control):
                 if len(hosts) != 1:
                     raise KiwiError("which desktop?")
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
-            jid = control.start(action, hosts, user=who, at=at, module=module, only=bool(body.get("only")))      # {"only": true}: set up, never install
+            jid = await run_in_threadpool(control.start, action, hosts, user=who, at=at, module=module,
+                                          only=bool(body.get("only")))      # {"only": true}: set up, never install
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"job": jid}
@@ -6962,8 +6970,9 @@ def make_app(control: Control):
         with the machine's own key, which only the seed gives."""
         body = await request.body()          # (machineagent.LIMIT bytes at most: BODY_LIMITS)
         h = request.headers
-        why = control.report(h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "", h.get("x-kiwi-boot") or "",
-                             h.get("x-kiwi-sign") or "", body)
+        # (in a thread: what a report sets going may wait for the network's lock, and the page waits for nothing)
+        why = await run_in_threadpool(control.report, h.get("x-kiwi-host") or "", h.get("x-kiwi-time") or "",
+                                      h.get("x-kiwi-boot") or "", h.get("x-kiwi-sign") or "", body)
         if not why:
             control.reported_to(h.get("x-kiwi-host") or "", h.get("host"))
         if why:
@@ -6971,7 +6980,7 @@ def make_app(control: Control):
         if control.charge.holds():              # another machine may be the control node: it is taken, and nothing is told to do
             return PlainTextResponse("")
         if h.get("x-kiwi-orders") == "1":       # an agent that takes orders: its orders, one line each
-            lines = list(control.answer(h.get("x-kiwi-host") or "", body))
+            lines = list(await run_in_threadpool(control.answer, h.get("x-kiwi-host") or "", body))
             if h.get("x-kiwi-engine") == "1" and not body.startswith(b"kiwi-last "):
                 # an agent that keeps its machine current: the pieces it should run (docs/design/engine.md)
                 try:
@@ -8126,8 +8135,8 @@ def make_app(control: Control):
         if body["op"] == "erase":           # {name, parts}: Erase everywhere's button, as a job
             parts = body.get("parts") if isinstance(body.get("parts"), list) else []
             try:
-                jid = control.start("erase", user=who, at=str(body.get("name") or "").strip().lower(),
-                                    module=",".join(str(k) for k in parts))
+                jid = await run_in_threadpool(control.start, "erase", user=who, at=str(body.get("name") or "").strip().lower(),
+                                              module=",".join(str(k) for k in parts))
             except KiwiError as e:
                 return JSONResponse({"error": str(e)}, status_code=400)
             return JSONResponse({"done": "erase", "job": jid})
@@ -8488,11 +8497,11 @@ def make_app(control: Control):
             raise Refused("settings", role(request))
         try:
             if "tunnel_choice" in body:
-                control.set_tunnel_choice(name, body["tunnel_choice"], who)
+                await run_in_threadpool(control.set_tunnel_choice, name, body["tunnel_choice"], who)
             if "group" in body:
-                control.set_device_group(name, body["group"].strip(), who)
+                await run_in_threadpool(control.set_device_group, name, body["group"].strip(), who)
             if "split" in body:
-                control.set_device_split(name, body["split"], who)
+                await run_in_threadpool(control.set_device_split, name, body["split"], who)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404 if util.named(e, "no-such-device", "no device called") else 400)
         return JSONResponse(dict(control.device_info(name) or {"name": name}, may_split=control.may_split(who, name)),
@@ -8806,7 +8815,7 @@ def make_app(control: Control):
         try:
             if form.get("new"):                         # its next address: the old one stops with the next apply
                 what = str(form["new"])
-                address = control.onion_new(what, user=u)
+                address = await run_in_threadpool(control.onion_new, what, user=u)
                 return went(request, "/access?saved=1#tor", "Saved.", drawn=True, tor="%s, at its new address http://%s" % (what, address))
             if form.get("show"):                        # one person's key, shown once on the page
                 what, _, client = str(form["show"]).partition(":")
@@ -8816,7 +8825,7 @@ def make_app(control: Control):
                 return access_page(request, key={"client": client, "address": found["address"],
                                                  "line": control.onion_key(what, client, user=u)})
             wanted, anyway = uimod.onion_wanted(control.access()["machines"], form)   # (anyway: not seen to work through Tor)
-            done = control.save_onion(wanted, user=u, anyway=anyway)
+            done = await run_in_threadpool(control.save_onion, wanted, user=u, anyway=anyway)
         except KiwiError as e:
             return access_page(request, error=str(e))
         return went(request, "/access?saved=%d#tor" % bool(done), "Saved." if done else "Nothing was changed.", drawn=bool(done), tor=", ".join(done))
@@ -8875,13 +8884,13 @@ def make_app(control: Control):
         try:
             a = control.access()
             changes = uimod.access_changes(a, form)     # (the same names on the page's both looks and in Kiwi Server)
-            done = control.save_access(changes, new=str(form.get("new", "")).strip().lower(),
-                                       new_lan=str(form.get("new_lan", "")).strip(),
-                                       new_as=str(form.get("new_as", "nothing")), user=u)
+            done = await run_in_threadpool(control.save_access, changes, new=str(form.get("new", "")).strip().lower(),
+                                           new_lan=str(form.get("new_lan", "")).strip(),
+                                           new_as=str(form.get("new_as", "nothing")), user=u)
             tor = []
             if form.get("tor"):         # the shared look's one form: its onion services too (shown only when read)
                 wanted, anyway = uimod.onion_wanted(a["machines"], form)
-                tor = control.save_onion(wanted, user=u, anyway=anyway)
+                tor = await run_in_threadpool(control.save_onion, wanted, user=u, anyway=anyway)
         except KiwiError as e:
             return access_page(request, error=str(e))
         return went(request, "/access?saved=%d" % bool(done or tor), "Saved." if done or tor else "Nothing was changed.", drawn=bool(done or tor), saved=", ".join(done), tor=", ".join(tor))
@@ -9421,7 +9430,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "who?"}, status_code=401)
         body = await api_body(request)
         try:
-            jid = control.set_unlock_key(who, (body or {}).get("public"))
+            jid = await run_in_threadpool(control.set_unlock_key, who, (body or {}).get("public"))
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"job": jid}

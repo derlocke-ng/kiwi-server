@@ -13,6 +13,11 @@ What stays as it is:
 - **Which jobs run at the same time.** Jobs that name machines and touch nothing shared run beside jobs on other machines
   (`SIDE_BY_SIDE`, the lock per machine). Every other job has the control node alone. `unlock`, `wake` and `vps-restart`
   run beside everything (`FREE`).
+- **What waits for a job, and what does not** (backlog 547, 26 December 2026). A change of the network's data waits for the
+  jobs that run. A change no job reads goes beside them and waits only for another change: a controller that joins, its key
+  for the boot systems, its watch token. Nothing on the page's event loop waits for a job: a route that may wait does so in
+  a thread (`tests/test_control_answers.py`). Before, one watch token asked while a job ran held every request, `/healthz`
+  and the agents' reports too, until the job ended.
 - Several machines in one job (`MANY`), Retry and Skip (`AGAIN`), Stop, the limit of an hour without a word.
 - The applies that wait for a machine that is off (`waiting.json`), and the network's update that follows the control
   node's own (`selfupdate.py`).

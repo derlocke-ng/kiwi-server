@@ -228,9 +228,12 @@ public half: **`POST /api/unlock/key`**. The control node keeps it with the cont
 system (`unlock.authorized_lines`), with the same restrictions as the network's own key: the
 command `unlock` and nothing else, no forwarding, no terminal.
 
-A boot system is rebuilt when its machine is applied. So the control node applies those machines
-by itself when a key comes or goes, and the kit says `ready` for a machine once its boot system
-has the key. Removing a controller takes its line out the same way.
+A boot system is rebuilt when its machine is applied. So the control node writes the keys into those
+boot systems by itself when a key comes or goes, with a job of its own (`boot-keys`, *Boot SSH keys*
+on the page and in Kiwi), and the kit says `ready` for a machine once its boot system has the key.
+Removing a controller takes its line out the same way. The job reads the keys when it begins: it
+waits a few seconds first, and a key that comes before it begins goes with it, so several phones that
+join close together make one job. The key's request is answered at once, also while such a job runs.
 
 ## The masters' login for Allow once
 

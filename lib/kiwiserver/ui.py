@@ -382,9 +382,10 @@ def job_ended(what, ok, said=""):
 # the owner, 26 Dec 2026, on the drawn pictures: "The discard save and then ... applying 7 of 12, 1 failed, open job ...
 # I like the applying bar ... that it gets blue"
 BAR_DOING = {"apply": "Applying", "update": "Updating", "self-update": "Updating", "setup": "Setting up",
-             "remove": "Removing", "remove-erase": "Removing"}
+             "remove": "Removing", "remove-erase": "Removing",
+             "boot-keys": "Boot SSH keys"}     # (a controller's key came or went: the boot systems get it, docs/design/unlock-kit.md)
 BAR_DONE = {"apply": "Applied", "update": "Updated", "self-update": "Updated", "setup": "Set up",
-            "remove": "Removed", "remove-erase": "Removed"}
+            "remove": "Removed", "remove-erase": "Removed", "boot-keys": "Boot SSH keys"}
 BAR_KEEP = 86400            # seconds a failed job's bar stays unopened; then Activity has it
 
 
@@ -445,7 +446,7 @@ def bar_ended(job):
     action = job.get("action") or ""
     if action not in BAR_DONE or not total:
         return job_ended(timeline.DOING.get(action, capital(action)), True)
-    said = {"apply": "Applied to %s"}.get(action, BAR_DONE[action] + " %s")
+    said = {"apply": "Applied to %s", "boot-keys": "Boot SSH keys on %s"}.get(action, BAR_DONE[action] + " %s")
     if skipped:
         return (said % "%d of %d" % (total - len(skipped), total)) + " · %s when back" % facts.listed(skipped, 24)
     return said % ("%d machines" % total if total > 1 else (job.get("hosts") or ["1 machine"])[0])

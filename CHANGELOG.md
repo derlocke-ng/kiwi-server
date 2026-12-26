@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.437.0 — 2.437.0: first-run fixes; validate names VPN peers that belong to nothing
+
+- Fixed: first run: a machine with Backup server ticked takes the backups of the others, instead of the gateway.
+- Fixed: `kiwi-server connect` puts the network's first computer into a group that opens the control page.
+- Fixed: a role given to an account on a controller (and other notes a controller makes) stopped with a Python error; it reaches the control node at once again.
+- New: `kiwi-server validate` names VPN peers on a master that belong to nothing in the network.
+- Tests: a drill of a Debian 13 machine's data disk across restarts (tests/drills/debian-data-disk-vm.sh); the Delete network lab fails when its VM host does not answer.
+
 ## 2.436.0 — 2.436.0: Delete network checks the recovery key before it erases
 
 - Changed: Delete network asks for the recovery key when a network backup is kept (Check recovery key), first of all, and checks the file with it before the first machine goes. A wrong key stops it before anything is started. Skip (`--skip-key`) goes on without it; `--key-stdin` takes it on stdin.

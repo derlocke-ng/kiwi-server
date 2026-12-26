@@ -427,6 +427,19 @@ def device_files(fleet):
             if f.endswith(".conf") and not f.startswith(".") and "@" not in f]
 
 
+def _device_peers(fleet, peers):
+    """A device added with --master alone may have only NAME@MASTER.conf."""
+    from . import cli, clientagent
+    devices = {n for n, _ in device_files(fleet)}
+    for m in fleet.masters()[1:]:
+        for n in peers - devices:
+            if clientagent.NAME.fullmatch(n):
+                stem = cli.conf_stem(fleet, m, n)
+                if os.path.isfile(fleet.resolve_path("secrets/devices/%s.conf" % stem)):
+                    devices.add(n)
+    return devices
+
+
 def _led_by(fleet, text):
     """The master whose peer comes first in a device's one config (its Internet goes there), None for a config with one peer."""
     from . import wgeasy
@@ -546,6 +559,26 @@ def _peers(fleet, name):
         return [c for c in clients.values() if isinstance(c, dict)]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+def unknown_peers(fleet, name):
+    """Names on this master's VPN that belong to nothing in the network. A rotation gives one named peer two keys."""
+    from . import addone, clientagent, join
+    names = (c.get("name") for c in _peers(fleet, name) or [])
+    peers = {n for n in names if isinstance(n, str) and n.strip() and not n.endswith(addone.JOIN_SUFFIX)}
+    if not peers:
+        return []
+    known = set(fleet.names())
+    for h in fleet.hosts.values():
+        known.update((h.hostname, join.peer_name(h)))
+    try:
+        for desktop in clientagent.names(fleet):
+            known.update((desktop, join.peer_name(join.desk(desktop))))
+        known.update(_link_names(fleet))
+        known.update(_device_peers(fleet, peers - known))
+    except (KiwiError, OSError):
+        return []       # without the owners' names there is no telling
+    return sorted(peers - known)
 
 
 def _own(mine, theirs, path=()):
@@ -952,6 +985,21 @@ def home(fleet, host):
     name = host.standby_of or host.name
     if isinstance(vs, dict) and name in fleet.hosts and near.carriers(fleet):
         vs["home_key"] = near.home_key(fleet, name)
+
+
+def _link_names(fleet):
+    """The links named in vpn-server. An exit uses an existing master or linked network."""
+    from . import bootrelay
+    names = set(fedmod.partners(fleet.dir))
+    for m in fleet.masters():
+        vs = bootrelay._vpn_settings(m)
+        partners = vs.get("federation")       # a link can also be given in the master's own settings
+        if isinstance(partners, dict):
+            names.update(partners)
+        other = vs.get("other_master")
+        if isinstance(other, dict) and isinstance(other.get("name"), str):
+            names.add(other["name"])
+    return names
 
 
 def link(fleet, host):

@@ -186,6 +186,19 @@ class TestOneSync(Base):
         [t.join() for t in ts]
         self.assertEqual(len(names), 4)
 
+    def test_what_was_noted_is_told_to_the_control_node_at_once(self):
+        # 26 Dec 2026, the simulated network: `accounts role NAME admin` on a controller stopped with "'tuple' object has
+        # no attribute 'call'": api_for gives (api, key), and only the api trades
+        from types import SimpleNamespace
+        from kiwiserver import cli
+        self.joined()
+        fs._write(self.dir, {"applied": {"lime": 300}})
+        node = Node({"applied": {"lime": 200}})
+        with mock.patch.object(cs, "api_for", return_value=(node, b"key")), mock.patch.object(cli.util, "warn") as warn:
+            cli.state_told(SimpleNamespace(dir=self.dir))
+        self.assertEqual(fs.read(node.dir)["applied"], {"lime": 300})
+        warn.assert_not_called()
+
     def test_one_sync_at_a_time_and_again_inside(self):
         with cs.one_sync(self.dir):
             with cs.one_sync(self.dir):     # a pull that becomes a push

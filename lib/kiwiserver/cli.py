@@ -1560,6 +1560,15 @@ def warn_provider_key_shared(h):
         h.warnings.append(msg)
 
 
+def warn_unknown_peers(h):
+    if h.role != "master" or h.standby_of:
+        return
+    for name in mastersmod.unknown_peers(h.fleet, h.name):
+        msg = "%s is a VPN peer that belongs to nothing in the network" % name
+        if msg not in h.warnings:
+            h.warnings.append(msg)
+
+
 NOT_KNOWN_HERE = ("unknown setting", "unknown key", "unknown module")
 
 
@@ -1582,6 +1591,7 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
         warn_gateway_on_one(h)
         warn_master_at_lan(h)
         warn_provider_key_shared(h)
+        warn_unknown_peers(h)
     if errs and any(k in e for e in errs for k in NOT_KNOWN_HERE):
         # a setting or module this release does not know: most often the fleet was saved by a newer
         # one (another computer, the control node), and the cure is an update, not an edit of the file
@@ -7872,7 +7882,7 @@ def state_told(fleet, quiet=False):
     from . import controlsync
     try:
         with controlsync.one_sync(_state_dir(fleet)):
-            told = controlsync.trade_state(_state_dir(fleet), controlsync.api_for(_state_dir(fleet), timeout=15))
+            told = controlsync.trade_state(_state_dir(fleet), controlsync.api_for(_state_dir(fleet), timeout=15)[0])
     except KiwiError:
         told = False
     if not told and not quiet:
@@ -9532,7 +9542,13 @@ def cmd_connect(args):
                         "another computer of the same name, give this one its own: --name %s-2" % (name, name))
     if not os.path.isfile(conf):
         util.say("%s gets its VPN" % name)
-        rc = main(["enroll", path, name, "--split"] + (["--group", args.group] if args.group else [])
+        group = args.group
+        if not group:
+            # the group the pages suggest: one that opens the control page for the network's first computer (in family the
+            # maker's own computer could not open it; the lab of backlog 510), the usual one after that
+            full = (_master_of(fleet, roles, ms).module_settings.get("vpn-server") or {}).get("groups") or {}
+            group = accessmod.suggested_group(full, fleet.resolve_path("secrets/devices")) if full else None
+        rc = main(["enroll", path, name, "--split"] + (["--group", group] if group else [])
                   + (["--ssh", args.ssh] if args.ssh else []))
         if rc:
             raise SystemExit(rc)

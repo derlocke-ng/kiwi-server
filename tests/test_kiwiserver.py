@@ -7891,7 +7891,9 @@ class TestMounts(Base):
         write(os.path.join(t, "etc", "fstab"), "/dev/root / xfs defaults 0 0\n" + marks % "/dev/mapper/data /mnt/data auto nofail 0 2" + "/dev/own /mnt/own ext4 nofail 0 2\n")
         write(os.path.join(t, "etc", "crypttab"), marks % "data UUID=1 /etc/kiwi-server/disks/data.key luks,nofail")
         os.chmod(os.path.join(t, "etc", "crypttab"), 0o600)
-        env = dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KS_ETC=os.path.join(t, "etc"))
+        # (its own folder for units: a kiwi-data-disks.service in the test computer's /etc made it disable that, CI 26 Dec 2026)
+        env = dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KS_ETC=os.path.join(t, "etc"),
+                   KS_SYSTEMD_DIR=os.path.join(t, "units"))
         script = "ks_say() { :; }\n" + "\n".join(rolesmod.mount_lines([])) + "\nks_mounts\n"
         for _ in range(2):                                               # the second time there is nothing left to do
             r = subprocess.run(["bash", "-euc", script], env=env, capture_output=True, text=True)

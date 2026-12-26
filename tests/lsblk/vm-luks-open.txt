@@ -1,0 +1,223 @@
+{
+ "blockdevices": [
+  {
+   "name": "sda",
+   "path": "/dev/sda",
+   "type": "disk",
+   "tran": "usb",
+   "rm": true,
+   "hotplug": false,
+   "ro": false,
+   "size": 2147483648,
+   "vendor": "Generic ",
+   "model": "SD/MMC",
+   "serial": "C542CARD",
+   "fstype": null,
+   "label": null,
+   "partlabel": null,
+   "uuid": null,
+   "mountpoints": [],
+   "id-link": "usb-Generic_SD_MMC_C542CARD-0:0",
+   "pkname": null,
+   "children": [
+    {
+     "name": "sda1",
+     "path": "/dev/sda1",
+     "type": "part",
+     "tran": null,
+     "rm": true,
+     "hotplug": false,
+     "ro": false,
+     "size": 268435456,
+     "vendor": null,
+     "model": null,
+     "serial": null,
+     "fstype": "vfat",
+     "label": "OLDBOOT",
+     "partlabel": null,
+     "uuid": "E801-6E4F",
+     "mountpoints": [],
+     "id-link": "usb-Generic_SD_MMC_C542CARD-0:0-part1",
+     "pkname": "sda"
+    },
+    {
+     "name": "sda2",
+     "path": "/dev/sda2",
+     "type": "part",
+     "tran": null,
+     "rm": true,
+     "hotplug": false,
+     "ro": false,
+     "size": 1877999616,
+     "vendor": null,
+     "model": null,
+     "serial": null,
+     "fstype": "crypto_LUKS",
+     "label": null,
+     "partlabel": null,
+     "uuid": "7d49dd60-8ed8-4c88-ad39-9ae1d52cb17c",
+     "mountpoints": [],
+     "id-link": "usb-Generic_SD_MMC_C542CARD-0:0-part2",
+     "pkname": "sda",
+     "children": [
+      {
+       "name": "c542t",
+       "path": "/dev/mapper/c542t",
+       "type": "crypt",
+       "tran": null,
+       "rm": false,
+       "hotplug": false,
+       "ro": false,
+       "size": 1861222400,
+       "vendor": null,
+       "model": null,
+       "serial": null,
+       "fstype": null,
+       "label": null,
+       "partlabel": null,
+       "uuid": null,
+       "mountpoints": [],
+       "id-link": "dm-name-c542t",
+       "pkname": "sda2"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "vda",
+   "path": "/dev/vda",
+   "type": "disk",
+   "tran": "virtio",
+   "rm": false,
+   "hotplug": false,
+   "ro": false,
+   "size": 8589934592,
+   "vendor": "0x1af4",
+   "model": null,
+   "serial": null,
+   "fstype": null,
+   "label": null,
+   "partlabel": null,
+   "uuid": null,
+   "mountpoints": [],
+   "id-link": null,
+   "pkname": null,
+   "children": [
+    {
+     "name": "vda1",
+     "path": "/dev/vda1",
+     "type": "part",
+     "tran": "virtio",
+     "rm": false,
+     "hotplug": false,
+     "ro": false,
+     "size": 8455699968,
+     "vendor": null,
+     "model": null,
+     "serial": null,
+     "fstype": "ext4",
+     "label": null,
+     "partlabel": null,
+     "uuid": "1754ee4a-7ecc-4d3a-97dd-b20eea74dce8",
+     "mountpoints": [
+      "/"
+     ],
+     "id-link": null,
+     "pkname": "vda"
+    },
+    {
+     "name": "vda14",
+     "path": "/dev/vda14",
+     "type": "part",
+     "tran": "virtio",
+     "rm": false,
+     "hotplug": false,
+     "ro": false,
+     "size": 3145728,
+     "vendor": null,
+     "model": null,
+     "serial": null,
+     "fstype": null,
+     "label": null,
+     "partlabel": null,
+     "uuid": null,
+     "mountpoints": [],
+     "id-link": null,
+     "pkname": "vda"
+    },
+    {
+     "name": "vda15",
+     "path": "/dev/vda15",
+     "type": "part",
+     "tran": "virtio",
+     "rm": false,
+     "hotplug": false,
+     "ro": false,
+     "size": 130023424,
+     "vendor": null,
+     "model": null,
+     "serial": null,
+     "fstype": "vfat",
+     "label": null,
+     "partlabel": null,
+     "uuid": "1C61-189E",
+     "mountpoints": [
+      "/boot/efi"
+     ],
+     "id-link": null,
+     "pkname": "vda"
+    }
+   ]
+  },
+  {
+   "name": "vdb",
+   "path": "/dev/vdb",
+   "type": "disk",
+   "tran": "virtio",
+   "rm": false,
+   "hotplug": false,
+   "ro": false,
+   "size": 1073741824,
+   "vendor": "0x1af4",
+   "model": null,
+   "serial": "C542DATA",
+   "fstype": "ext4",
+   "label": "data",
+   "partlabel": null,
+   "uuid": "681a3d83-475e-48e4-8019-ef70803a1fd1",
+   "mountpoints": [
+    "/mnt/data"
+   ],
+   "id-link": "virtio-C542DATA",
+   "pkname": null
+  },
+  {
+   "name": "vdc",
+   "path": "/dev/vdc",
+   "type": "disk",
+   "tran": "virtio",
+   "rm": false,
+   "hotplug": false,
+   "ro": true,
+   "size": 378880,
+   "vendor": "0x1af4",
+   "model": null,
+   "serial": null,
+   "fstype": "iso9660",
+   "label": "cidata",
+   "partlabel": null,
+   "uuid": "2026-12-26-18-53-38-00",
+   "mountpoints": [],
+   "id-link": null,
+   "pkname": null
+  }
+ ]
+}
+--- by-id
+/dev/dm-0 dm-name-c542t
+/dev/dm-0 dm-uuid-CRYPT-LUKS2-7d49dd608ed84c88ad399ae1d52cb17c-c542t
+/dev/sda usb-Generic_SD_MMC_C542CARD-0:0
+/dev/sda1 usb-Generic_SD_MMC_C542CARD-0:0-part1
+/dev/sda2 usb-Generic_SD_MMC_C542CARD-0:0-part2
+/dev/vdb virtio-C542DATA

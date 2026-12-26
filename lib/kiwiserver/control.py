@@ -103,6 +103,9 @@ ACTIONS = {
     "netboot": ("netboot", True),       # a machine reinstalls itself over the network: hosts [it]; at: hours; module: restart|cancel|""
     "ai-load": ("ai", True),            # its local AI loads a model now and keeps it as ai.model: hosts [it]; at: the model
                                         # as it lists it (ai load --save; backlog 41, 18 Dec 2026)
+    "card": ("card", True),             # a board's disk image onto the SD card in a reader of a machine (card.py, backlog 542):
+                                        # hosts [the board, the machine]; at: the drive's by-id name; module: seen-MARK of what
+                                        # was shown, and typed-NAME for a drive that is not plainly an SD card
 }
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
@@ -113,8 +116,8 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 # network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
 WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
-           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase"}
-WITH_MODULE = {"remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
+           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase", "card"}
+WITH_MODULE = {"remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
                "switch-gone", "ring-on", "ring-off", "netboot"}
 WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
          "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
@@ -131,7 +134,7 @@ CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snaps
            "ring-off", "ring-on", "at-boot", "unlock-pause", "nbde-bind", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "switch-gone", "erase",
            "old-data",
-           "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "router",
+           "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "router", "card",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
@@ -5218,6 +5221,23 @@ class Control:
             if module not in ("", "restart"):
                 raise KiwiError("netboot: restart, cancel or nothing")
             return argv + ["--yes"] + (["--restart"] if module == "restart" else [])
+        if action == "card":                # a board's image onto the SD card in a machine's reader, as it was shown (card.py)
+            from . import card as cardmod
+            if len(hosts) != 2 or hosts[0] == hosts[1]:
+                raise KiwiError("which board, and which machine has its SD card?")
+            if not cardmod.BY_ID.fullmatch(at or ""):
+                raise KiwiError("which drive? Look at Write card… again")
+            marks = dict(x.partition("-")[::2] for x in (module or "").split(",") if x)
+            if not cardmod.SEEN.fullmatch(marks.get("seen") or "") or set(marks) - {"seen", "typed"} or not re.fullmatch(
+                    r"[a-z0-9]{0,32}", marks.get("typed") or ""):
+                raise KiwiError("Look at the drive first, then write it. Nothing was written")
+            m = self.media(hosts[0])
+            if not m or not m[0].endswith((".img", ".img.xz")):
+                raise KiwiError("%s has no disk image ready: build it first" % hosts[0])
+            sha = self.media_state(hosts[0], sha=True).get("sha256") or ""      # (the build took it: kept, not taken anew)
+            return (list(self.kiwi) + ["card", self.fleet_path, hosts[0], at, "--on", hosts[1], "--seen", marks["seen"], "--erase",
+                                       "--file", m[0]] + (["--typed", marks["typed"]] if marks.get("typed") else [])
+                    + (["--sha256", sha] if sha else []))
         if action == "ai-load":             # the model the page chose, loaded now and kept as ai.model (backlog 41)
             from .ai import MODEL
             if len(hosts) != 1:
@@ -8067,6 +8087,29 @@ class Control:
             data = {}
         control = next((h["name"] for h in info.get("hosts") or [] if "control" in (h.get("modules") or [])), "")
         return addflow.board_context(info.get("hosts") or [], said, data, control)
+
+    def card_drives(self, board):
+        """Write card… on the page (backlog 542): ({file, total}, {machine: its SD cards and USB drives}) of a board whose image is
+        ready, its drives as each machine last reported them (facts' cards), with the network's own disks and the ones too
+        small refused (card.judged). Every machine of the network but the board itself; a write looks at the drive again."""
+        import yaml
+        from . import card as cardmod
+        m = self.media(board)
+        if not m or not m[0].endswith((".img", ".img.xz")):
+            return None, {}
+        try:
+            total = cardmod.unpacked_size(m[0])
+        except (OSError, KiwiError):
+            return None, {}
+        said = {h.get("host"): h.get("facts") or {} for h in (self.status() or {}).get("hosts") or []}
+        try:
+            data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
+        except (OSError, ValueError, yaml.YAMLError):
+            data = {}
+        known = cardmod.known_names(data, said)
+        names = {h["name"] for h in (self.fleet_info() or {}).get("hosts") or []}
+        out = {n: [cardmod.judged(d, known, total) for d in f.get("cards") or []] for n, f in said.items() if n in names and n != board}
+        return {"file": thin.name_of(m[0]), "total": total}, out
 
     def add_machine(self, preset, address="", name="", target="", user="admin", gateway="", modules=None, as_is=False, arch="",
                     board="", accept_plain=False, at_boot="", builder="", dns=""):

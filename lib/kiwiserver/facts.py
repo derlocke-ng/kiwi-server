@@ -38,7 +38,7 @@ kv swap "$kiwi_swap"
 # a machine's whole disks with what is on each (disks_of reads it). UUID and PTUUID: what datadisk.mark_of marks.
 # No ID-LINK: that column came with util-linux 2.39, and with an older lsblk (Debian 12) the whole answer was an
 # error and the machine showed no disk at all. The by-id names are read from /dev/disk/by-id (DRIVES_BYID).
-DRIVES_LSBLK = "lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,MODEL,SERIAL,WWN,FSTYPE,LABEL,MOUNTPOINTS,UUID,PTUUID"
+DRIVES_LSBLK = "lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,HOTPLUG,RO,VENDOR,MODEL,SERIAL,WWN,FSTYPE,LABEL,MOUNTPOINTS,UUID,PTUUID"
 DRIVES_BYID = 'for p in /dev/disk/by-id/*; do [ -e "$p" ] && %s "${p##*/} $(readlink -f "$p")"; done 2>/dev/null'
 
 PROBE = r"""
@@ -1003,6 +1003,14 @@ def parse(data, local_now=None):
         out["data_disks"] = data_disks_of(raw["datadisks"])
     if raw.get("blockdevs"):            # (not "disks": that is its filesystems and how full they are)
         out["drives"] = disks_of(raw["blockdevs"], bypath, None, by_id(byid_pairs))
+        # its SD cards and USB drives, and what card.py makes of each (Write card…, backlog 542); the network's own disks
+        # are refused where they are listed (card.known_names), and a write looks at the drive again before its first byte
+        from . import card
+        links = {}
+        for name, dev in byid_pairs:
+            if "-part" not in name:
+                links.setdefault(dev, []).append(name)
+        out["cards"] = card.drives(raw["blockdevs"], links)
     if raw.get("engine_rings"):         # ok, bound AT, or waits WHY: its agent and the Tang servers its pieces name
         out["rings_bind"] = raw["engine_rings"].strip()[:300]
     if raw.get("swap"):                 # ok, or "plain WHERE": memory can land on a disk in the clear there

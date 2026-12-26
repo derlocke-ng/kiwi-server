@@ -8,6 +8,7 @@ import io
 import inspect
 import json
 import logging
+import lzma
 import os
 import re
 import sys
@@ -504,6 +505,85 @@ class TestProvisionApi(StoreBase):
         st, page, _c = self.page("/hosts/loquat/install-media")
         for words in ("Image ready", sha, "Download", "Build again"):
             self.assertIn(words, page)
+
+    def test_write_card_beside_the_download_lists_the_machines_cards_and_writes_one_as_shown(self):
+        """Write card… (backlog 542): beside Download, the SD cards in the network's machines as they reported them (the lab's
+        card reader, lsblk's own output), the network's own disks refused, one drive before it is written, its Write a job
+        `card` with the mark of what was shown; Download stays."""
+        from kiwiserver import card
+        self.network()
+        node = next(n for n, h in self.hosts().items() if h.get("role") == "node")
+        can = {"builders": [{"value": node, "label": node, "sub": "8 GB RAM · 90 GB free"}], "unlock": "Tang on %s" % node,
+               "gateway": "192.168.1.1", "dns": ""}
+        with mock.patch.object(self.c, "board_context", lambda: can):
+            st, made, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "orangepi4-lts",
+                                                                    "address": "192.168.1.35", "name": "loquat", "preset": "minimal"})
+        self.assertEqual(st, 200, made)
+        domain = (yaml_load(self.c.fleet_path).get("defaults") or {}).get("domain") or "home"
+        write(os.path.join(self.c.fleet_dir, "secrets", "loquat.%s.conf" % domain), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.9/24\n")
+        raw = os.urandom(2 << 20)
+        image = os.path.join(self.c.media_dir(), "loquat", "loquat.img.xz")
+        os.makedirs(os.path.dirname(image), exist_ok=True)
+        util.write_bytes(image, lzma.compress(raw, format=lzma.FORMAT_XZ), 0o600)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "lsblk", "vm-plain.txt")) as fh:
+            cards = card.drives(*card.parse_probe(fh.read()))
+        sd = cards[0]
+        backup = dict(sd, name="sdb", id="/dev/disk/by-id/usb-Made_Up_Backup_0001-0:0", seen="ab" * 8,
+                      parts=[{"name": "sdb1", "size": 10 ** 9, "fstype": "ext4", "label": "backup", "uuid": "1111", "mounts": [], "type": "part"}])
+        said = {"hosts": [{"host": node, "facts": {"cards": [sd, backup]}}, {"host": "loquat", "facts": {"cards": [sd]}}]}
+        path = os.path.realpath(self.c.fleet_path)          # (a disk of the network's record)
+        util.write_text(path, fleettext.put(util.read_text(path), ["hosts", node, "mounts"], ["LABEL=backup /mnt/backup"]), 0o600)
+        self.c.fleet_info(fresh=True)
+        step = self.call("GET", "/api/steps?machine=loquat")[1]["steps"][0]
+        self.assertEqual([a["label"] for a in step["actions"]][:3], ["Download", "Write card…", "Remove image"])
+        self.assertEqual(step["actions"][1]["href"], "/hosts/loquat/card")
+        with mock.patch.object(self.c, "status", lambda *a, **k: said):
+            st, page, _c = self.page("/hosts/loquat")
+            self.assertIn('href="/hosts/loquat/card"', page)
+            st, place, _h = self.call("GET", "/hosts/loquat/card", headers={"Accept": "application/json"})
+            self.assertEqual(st, 200, place)
+            groups = {p["title"]: p for p in place["place"]["parts"] if p.get("kind") == "group" and p["title"]}
+            self.assertEqual(list(groups), [node])          # (the board's own reader is not offered for its own card)
+            rows = {r["mark"][1]: r for r in groups[node]["rows"]}
+            self.assertEqual((rows["sda"]["title"], rows["sdb"]["sub"]), ("2.1 GB SD card", "A disk of the network (%s)" % node))
+            self.assertIsNone(rows["sdb"].get("go"))
+            go = rows["sda"]["go"]
+            self.assertEqual(place["acts"][go]["href"], "/hosts/loquat/card?" + urllib.parse.urlencode({"on": node, "drive": sd["id"]}))
+            st, one, _h = self.call("GET", place["acts"][go]["href"], headers={"Accept": "application/json"})
+            self.assertEqual(st, 200, one)
+            text = json.dumps(one["place"])
+            for words in ("Generic SD/MMC", "C542CARD", "OLDBOOT", "rootfs", "Write the SD card?"):
+                self.assertIn(words, text)
+            do = "card:loquat:%s:%s:%s" % (node, sd["seen"], sd["id"])
+            self.assertEqual(one["acts"][do], dict(one["acts"][do], post="/hosts/loquat/card",
+                                                   fields={"on": node, "drive": sd["id"], "seen": sd["seen"]}))
+            st, body, _c = self.page("/hosts/loquat/card?" + urllib.parse.urlencode({"on": node, "drive": sd["id"]}))
+            self.assertIn("Write the SD card?", body)
+        started = []
+        with mock.patch.object(self.c, "start", lambda action, hosts, **kw: started.append((action, hosts, kw)) or "j1"):
+            req = urllib.request.Request(self.url + "/hosts/loquat/card", data=urllib.parse.urlencode(
+                {"on": node, "drive": sd["id"], "seen": sd["seen"]}).encode(), headers={"Authorization": "Bearer tok"})
+            try:
+                urllib.request.urlopen(req).close()
+            except urllib.error.HTTPError as e:
+                e.close()
+        self.assertEqual(started, [("card", ["loquat", node], {"user": "phone", "at": sd["id"], "module": "seen-" + sd["seen"]})])
+        # its job: kiwi-server card, the drive as shown, its build's SHA-256, never without its mark
+        argv = self.c.argv("card", ["loquat", node], sd["id"], "seen-" + sd["seen"])
+        pairs = [argv[i:i + 2] for i in range(len(argv))]
+        self.assertEqual(argv[argv.index("card"):argv.index("card") + 4], ["card", self.c.fleet_path, "loquat", sd["id"]])
+        with open(image, "rb") as fh:
+            sha = hashlib.sha256(fh.read()).hexdigest()
+        for x in (["--on", node], ["--seen", sd["seen"]], ["--file", image], ["--sha256", sha]):
+            self.assertIn(x, pairs)
+        self.assertIn("--erase", argv)
+        typed = self.c.argv("card", ["loquat", node], sd["id"], "seen-%s,typed-sdb" % sd["seen"])
+        self.assertIn(["--typed", "sdb"], [typed[i:i + 2] for i in range(len(typed))])
+        for hosts, at, module in ((["loquat", node], sd["id"], ""), (["loquat"], sd["id"], "seen-" + sd["seen"]),
+                                  (["loquat", "loquat"], sd["id"], "seen-" + sd["seen"]), (["loquat", node], "/dev/sda", "seen-" + sd["seen"]),
+                                  (["loquat", node], sd["id"], "seen-%s,typed-sd;b" % sd["seen"]), ([node, "loquat"], sd["id"], "seen-" + sd["seen"])):
+            with self.assertRaises(KiwiError, msg=(hosts, at, module)):
+                self.c.argv("card", hosts, at, module)
 
     # ---- install media ----------------------------------------------------------------------------------------
     def test_a_controller_has_them_made_and_fetches_them(self):

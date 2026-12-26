@@ -120,10 +120,10 @@ NEXT = {"media": "Next, on its page: its install media.", "board": "Next, on its
 
 # a board's steps after Add (backlog 539, the owner on 26 Dec 2026: "just build the image so that we can write it ... downloadable
 # through the app ... I want that we can write it manually too"): its image is built on the network, downloaded on the page,
-# in Kiwi Server or in Kiwi, written with any image writer; never written to a card by the network unasked
+# in Kiwi Server or in Kiwi, written with any image writer or by Write card… (backlog 542); never written to a card unasked
 IMAGE_READY = "Image ready"
 BUILD_IMAGE = "Build image"
-BOARD_STEPS = ("Write it to its SD card with any image writer: balenaEtcher, Raspberry Pi Imager, GNOME Disks.",
+BOARD_STEPS = ("Write it to its SD card: Write card…, or any image writer (balenaEtcher, Raspberry Pi Imager, GNOME Disks).",
                "Put the card into the board, then its network cable and power.",
                "Its first start waits for its LUKS password: Set up gives it, then sets the board up.")
 BOARD_STEP_PLAIN = "It sets itself up at its first start. Then Set up."

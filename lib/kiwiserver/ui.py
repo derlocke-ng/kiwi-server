@@ -52,7 +52,7 @@ import re
 import time
 import urllib.parse
 
-from . import addflow, addone, areas, bootopen, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, scim, selfunlock, timeline, util
+from . import addflow, addone, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, scim, selfunlock, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -2568,10 +2568,87 @@ def board_image_parts(name, media, builder="", job=""):
     ready = [row(media.get("file") or name, "Outdated: made before its keys were rotated" if media.get("outdated") else
                  "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
                  icon=["dialog-warning-symbolic", "warn", "Build it again"] if media.get("outdated") else None,
-                 buttons=[button("Download", "media-file:%s" % name, "suggested"), button("Remove", "media-drop:%s" % name, "flat")])]
+                 buttons=[button("Download", "media-file:%s" % name, "suggested"), button(WRITE_CARD, "/hosts/%s/card" % name),
+                          button("Remove", "media-drop:%s" % name, "flat")])]
     if sha:
         ready.append(row("SHA-256", sha, copy=True, lines=0, buttons=[button("Copy", "copy:" + sha, icon="edit-copy-symbolic")]))
     return [group(addflow.IMAGE_READY, ready), group("Then", [row(x, lines=0) for x in addflow.board_steps(builder)]), group("", [build])]
+
+
+# Write card… beside a board's Download (backlog 542): its SD card written in this computer (Kiwi Server) or in a machine of the
+# network that has it in a reader (the page, Kiwi Server, Kiwi); card.py says what is offered and why
+WRITE_CARD = "Write card…"
+CARD_NONE = "No card found"
+CARD_NONE_LINE = "Put it into a card reader of a machine."
+CARD_ASK_DESC = "%s. Everything on it is erased."
+CARD_ASK_INFO = "A drive that is not plainly an SD card is written only with its name typed, never by one click."
+CARD_INFO = "Read back after the write. One cut off leaves no partition table."
+
+
+def card_refused(d):
+    """Why a drive is not written, as a line says it, and the place it is mounted at for its info (a line names no file)."""
+    why = d["refused"]
+    return ("Mounted, in use", why) if why.startswith("Mounted at ") else (why, "")
+
+
+def card_rows(board, on, drives):
+    """A source's drives as rows: what each is, and why it is not written; one that may be opens its own place."""
+    out = []
+    for d in drives:
+        what = "%s %s" % (d["size_said"], "SD card" if d["kind"] == "card" else "USB drive")
+        parts = d.get("parts") or []
+        why, where = card_refused(d) if d["refused"] else ("", "")
+        line = why or "%s · %s" % (d["model"], "%d partition%s" % (len(parts), "" if len(parts) == 1 else "s") if parts else "empty")
+        out.append(row(what, line[:60], mark=("drive", d["name"]), info=where,
+                       icon=["process-stop-symbolic", "dim", why] if why else None,
+                       go=None if d["refused"] else "card-drive:%s:%s:%s" % (board, on, d["id"])))
+    return out
+
+
+def card_place(board, image, here=False, machines=None):
+    """Write card…: where the board's SD card can be written. `image`: {file, total} (its bytes unpacked); `here`: the drives of
+    this computer (Kiwi Server's alone: None where lsblk did not answer, False on the page); `machines`: {machine: its drives}
+    as they last reported (card.drives, judged). A drive that may be written opens card_drive_place."""
+    parts = [{"kind": "note", "text": "%s needs %s on the card." % (image.get("file") or board, card.size_said(image.get("total"))),
+              "links": []}]
+    if here is not False:
+        parts.append(dict(group("This computer", card_rows(board, "", here or []) or [
+            row("No card here", "Put it into a card reader of this computer") if here is not None else
+            row("Not listed", "lsblk did not answer")]), where="app"))
+    listed = sorted(m for m, drives in (machines or {}).items() if drives)
+    parts += [group(m, card_rows(board, m, machines[m])) for m in listed]
+    if not listed:
+        parts.append(dict(group("", [row(CARD_NONE, CARD_NONE_LINE)]), where="page"))
+    parts.append({"kind": "note", "text": CARD_INFO, "links": []})
+    return {"key": "card", "title": "Write SD card", "sub": board, "back": {"to": "/hosts/%s/install-media" % board, "label": addflow.IMAGE_READY},
+            "parts": parts}
+
+
+def card_drive_place(board, on, d, image):
+    """One drive before it is written: what it is and what is on it, then Write (asked first), or for one that is not plainly an
+    SD card its name typed (card.allowed). `on`: the machine whose reader holds it ("": this computer)."""
+    what = "SD card" if d["kind"] == "card" else "USB drive"
+    where = on or "this computer"
+    do = "card:%s:%s:%s:%s" % (board, on, d["seen"], d["id"])
+    parts = [group("Drive", [row("Model", d["model"], property=True), row("Size", d["size_said"], property=True),
+                             row("Serial", d["serial"] or "None", property=True),
+                             row("Name", "%s · %s" % (d["name"], d["id"].rsplit("/", 1)[-1]), property=True, lines=0)]),
+             group("On it", [row(a, b) for a, b in card.on_it(d)] or [row("Nothing", "No partitions")])]
+    if d["refused"]:
+        parts.append({"kind": "note", "text": "Not written: %s." % card_refused(d)[0], "links": []})
+    elif d["ask"]:
+        parts.append({"kind": "form", "title": "Write", "do": do, "key": "card", "complete": True, "desc": CARD_ASK_DESC % d["ask"],
+                      "info": CARD_ASK_INFO,
+                      "fields": [{"name": "typed", "label": "Type %s" % d["name"], "required": True, "pattern": re.escape(d["name"])}],
+                      "submit": button("Write", do, "destructive")})
+    else:
+        parts.append(group("", [row("Write %s's image" % board, "Everything on it is erased",
+                                    buttons=[button("Write", do, "destructive",
+                                                    ask=["Write the SD card?", "%s's image onto the %s %s in %s (%s). Everything on it "
+                                                         "is erased." % (board, d["size_said"], what, where, d["model"]), "Write"])])],
+                                info=CARD_INFO))
+    return {"key": "card", "title": what, "sub": where, "back": {"to": "/hosts/%s/card" % board, "label": "Write SD card"},
+            "parts": parts}
 
 
 def media_place(name, media, disk="", target="", job="", builder=""):

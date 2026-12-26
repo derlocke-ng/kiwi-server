@@ -906,7 +906,7 @@ def ways_in(fleet, roles, hosts):
     st = storemod.Store.for_fleet(fleet.path)
     out = []
     if st.exists():
-        out.append({"id": "recovery", "title": "Recovery key", "line": "The network data and every network backup",
+        out.append({"id": "recovery", "title": "Recovery key", "line": "The network data and the network backups made with it",
                     "info": "Keep it on paper or in a password manager that does not run on this network. "
                             + ("Lost: the network password sets a new one." if any(n == "control" for n, _k in st.ways()) else
                                "Lost: a controller sets a new one.")})
@@ -1018,7 +1018,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 "more": ("Warm standby, to start there: %s." % names(["%s of %s on %s" % x for x in [(p, a, m) for a, p, m in ready]])) if ready else "",
                 "by_itself": "Nothing installs it again automatically; the other machines keep running. Once it is "
                              "installed anew and set up, a machine with backups on another machine or offsite "
-                             "restores its data automatically, then backs up as before. Every other machine starts "
+                             "restores its data automatically unless its Restore after rebuild is hold, then backs up as before. "
+                             "Every other machine starts "
                              "empty." + ("" if not ready else " Warm standby on a second machine: %s. You start the app "
                              "there; what was written after its last replica, a minute old normally, is lost."
                              % names(["%s of %s on %s" % (part, a, m) for a, part, m in ready])),

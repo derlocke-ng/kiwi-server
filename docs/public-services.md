@@ -27,4 +27,4 @@ Not every service works that way: [which ones do](network-reference.md#which-ser
 
 ## See what is open
 
-**Services** on the control page shows each service's *Exposure*: *VPN*, *Internet* or *Tor*.
+**Services** on the control page marks each service that is open to the Internet or over Tor: *Internet*, *Tor*.

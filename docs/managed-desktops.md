@@ -36,7 +36,8 @@ The computer's disk is erased.
 | open the services their group may reach, without a warning about certificates | yes |
 | keep files and settings of their own on it | yes |
 | install or remove software for the whole computer | no, only the network's admins |
-| change the VPN or the kill switch | no |
+| change full or split tunnel | only where an admin allows it (*User choice*) |
+| turn the kill switch off | no |
 
 ## Look after it
 

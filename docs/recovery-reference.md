@@ -76,8 +76,8 @@ More in [Backups](backups-reference.md#restoring).
 
 **Automatic.** Nothing reinstalls it, and the other machines
 keep running. Once it is installed anew and set up, a machine with backups
-on another machine or offsite restores its data automatically, then backs up
-as before. Every other machine starts empty.
+on another machine or offsite restores its data automatically unless its *Restore after rebuild* is *hold*,
+then backs up as before. Every other machine starts empty.
 
 An app with a [warm standby](backups-reference.md#warm-standby-for-an-app) (kept ready on a second
 machine) starts there when you say so: *Start on NAME* on the lost machine's page, or
@@ -293,13 +293,14 @@ nothing on them changes. Nobody can change the network until it is back.
 Another controller that can open the secret store goes on as before.
 
 **What you do.** Start a new machine from the starter stick and choose
-**Restore network…** on its page. It asks for three things and fetches the
+**Restore network…** on its page. It asks for four things and fetches the
 newest network backup itself:
 
 - the address of one of the network's other machines, for example the rented
   server's (with `:PORT` where its SSH has another port than 22),
 - your recovery key,
-- the network password, as it was last. It stays the password.
+- the network password, as it was last. It stays the password,
+- the setup code, as for a new network.
 
 Every machine that keeps a network backup lets in one more SSH key for this,
 made from the recovery key and that password together. All it can do is hand over

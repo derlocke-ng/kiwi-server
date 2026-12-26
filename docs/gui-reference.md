@@ -5,7 +5,7 @@ Everything, with the commands and settings. The short page for everyday use: [Ki
 Kiwi Server is the desktop app for controllers: the computers that manage your
 network.
 
-New here? Start Kiwi Server and choose **Start a new network**: this first-run
+New here? Start Kiwi Server and choose **New network**: this first-run
 setup lists the requirements, asks where the master runs and what your machine at
 home does, and checks each answer before it goes on. What has an answer that
 works sits under **Advanced**. Then **Setup steps** lists your machines, the
@@ -29,9 +29,9 @@ machines), and a padlock opens and closes the secret store (the encrypted file
 that holds the network's secrets).
 
 **The +** beside the network's name opens one menu of what to add, the same as
-the control page's: *Smartphone or PC* (*Add smartphone or PC*), *Machine*
-(*Add machine*), *App* (which machine, then the apps in its Settings), *Account*,
-*Linked network* and *Controller* (*Add controller*). Each opens the flow its
+the control page's: *Smartphone* and *PC or laptop* (*Add device*), *Node*, *Board*,
+*Master* and *Router* (*Add machine* at that kind), *App* (which machine, then the apps in its
+Settings), *Account*, *Linked network* and *Controller* (*Add controller*). Each opens the flow its
 area has.
 
 **Changes** stand in a bar at the window's foot, from any place: what is
@@ -76,10 +76,10 @@ for a while, to compare.
 
 ## A new network
 
-**Start a new network…**, on the welcome page and in the menu, runs the
-first-run setup in four steps: *Requirements*, *The master*
-(where it runs, its address, how your devices reach the Internet), *At home*
-(your machines and what each does) and *Keys*. Each step is checked before the
+**New network** on the welcome page, or **Start a new network…** in the menu, runs the
+first-run setup in five steps: *Requirements*, *The master*
+(where it runs, its address, how your devices reach the Internet), *On site*
+(your machines and what each does), *Backups* and *Keys*. Each step is checked before the
 next one opens. `kiwi-server init` runs the same first-run setup in a
 terminal.
 
@@ -176,9 +176,9 @@ Above the table:
   and *Preset and name*, with every app to tick: the control page's steps, in
   its words, each way run by Kiwi Server) and, behind the dots, *Render every
   machine* and *Make all media…* (install media for every machine). The **+** on top of the
-  sidebar opens *Add machine* from any place.
+  sidebar opens the menu of what to add from any place.
 
-Ticking machines shows *Check now*, *Preview*, *Reboot* and *Apply* for the ticked ones.
+Ticking machines shows *Check now*, *Preview*, *Apply*, *Update* and *Reboot* for the ticked ones.
 *Reboot* restarts them one after the other, the control node last
 ([in which order](control-reference.md#the-machines-table)).
 
@@ -199,12 +199,12 @@ same as on the control page:
   been on, processor, memory, the fullest disk); *Actions*, each with a
   sentence that says what it does: *Check now*, *Preview* (shows what Apply
   would change in the output at the window's foot, changes nothing), *Apply*
-  only while something waits to be applied, *Settings*, and *Install firmware
+  only while something waits to be applied, and *Install firmware
   updates* while fwupd offers one
   ([Firmware updates](machines-reference.md#firmware-updates)). A machine whose name does
   not resolve on this controller gets *Apply over IP address…* (`apply --ssh`):
   Kiwi Server remembers an address once an apply has reached the machine there.
-  Folded, *Details*: its operating system, its addresses, what is
+  Folded, *System*: its operating system, its addresses, what is
   installed, and its *Runbook* (what happens to its apps when it is
   Unreachable).
 - **Services**: every service to open with a click, onion addresses (for
@@ -220,7 +220,7 @@ same as on the control page:
   Core), each with its whole description, its requirements and a switch; a field
   finds one by a word. A setting the machine does not set itself shows what it
   takes from *Network settings* ("every machine: UTC");
-  *Only what papaya sets itself*, at the foot of the list, hides those. A field's "?" says what it is for.
+  *Overrides only*, at the foot of the list, hides the others. A field's "?" says what it is for.
 - **Backups**: its last backup, *Back up now* and *Restore…* (every backup that
   is kept); on a backup server *Stored on …*, the machines whose backups it keeps
   (*Prune now*) and its *Offsite copy* (*Set up…* opens its settings); *Move app*;
@@ -234,7 +234,7 @@ same as on the control page:
 | Area | What it holds |
 |---|---|
 | Services | every machine's services, each opened with a click; onion addresses; *Logins…* |
-| Devices | *Add smartphone or PC…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Change to split tunnel…* or *Change to full tunnel…*, *VPN group…* (a page with the groups and *Move*), *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop*; *This controller* |
+| Devices | *Add device…*; the devices (phones and laptops) on your VPN, each with a ⋮: *Show QR code*, *Split tunnel…* or *Full tunnel…*, *VPN group…* (a page with the groups and *Move*), *Remove…*; *Desktops*: the state of each, and in its ⋮ *Update OS*, *Apply profile*, *Enrolment code…* and *Remove…*; *Add desktop*; *This controller* |
 | Accounts | the accounts of the people who use the network's services |
 | Access rules | access per group of devices and per linked network: each with its current access, opening to its switches |
 | Linked networks | other networks linked to this one, and what each side opens |
@@ -248,7 +248,7 @@ same as on the control page:
 | Help | the documentation, and whether this controller has the build tools to make install media |
 
 An area that asks kiwi-server itself (Accounts, Access rules, Recovery and the
-like) is made when you go there. The window's *Refresh* asks the machines for
+like) is made when you go there. The window's *Check now* asks the machines for
 their state again (a status check) and, on such an area, asks for the area
 again.
 
@@ -309,10 +309,10 @@ control node last heard of it: Reporting or Away, its operating system, its VPN,
 its updates. A desktop's ⋮ holds what one can do with it: *Update OS* and
 *Apply profile* (jobs its machine agent takes within a minute), *Enrolment code…* (a new
 one-time code that Kiwi Agent on it takes to enrol) and *Remove…*. *Add desktop* opens
-*Add smartphone or PC* at *PC or laptop*. The code, the jobs and the reports go through
+*Add device* at *PC or laptop*. The code, the jobs and the reports go through
 the control node: without one, the desktops are listed by name.
 
-*Add smartphone or PC…* (on *Devices*, and in the menu's search) asks what the new thing
+*Add device…* (on *Devices*, and in the menu's search) asks what the new thing
 is, then only what that kind needs, as the control page does
 ([control.md](add-devices.md)):
 
@@ -324,7 +324,7 @@ is, then only what that kind needs, as the control page does
   are shown.
 - *PC or laptop*: *Desktop* and *Managed desktop* ask for a name, *On the VPN*, a group and
   *VPN traffic* (a desktop: *Split tunnel* first, a managed one: *Full tunnel*), then show its
-  enrolment code; *Only its VPN* asks the same as a phone and shows its QR code and WireGuard config.
+  enrolment code; *VPN only* asks the same as a phone and shows its QR code and WireGuard config.
   As a *Controller* it is made by the control node (`kiwi-server control add`), which checks
   its group, and Kiwi Server shows its controller invite too.
 

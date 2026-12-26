@@ -15,7 +15,7 @@ The first time, a service asks for a name and a password:
 
 | Service | Where the login comes from |
 |---|---|
-| most of them | made at setup. Press *login* beside the service, then **Show password** |
+| most of them | made at setup. Press **Logins…** at the service, then **Show password** |
 | Vaultwarden | everyone makes their own |
 | all, if you use [accounts](accounts.md) | each person's own account |
 
@@ -30,7 +30,7 @@ services they may open.
 |---|---|
 | know whether everything runs | look at **Overview** on the control page, or let it [tell you](status-page.md#get-told-when-something-is-wrong) |
 | have newer versions | press **Update network** when Overview offers it |
-| be able to bring everything back | keep the recovery key on paper, and a copy of the network backup away from your machines: **Backups**, **Backup to file** |
+| be able to bring everything back | keep the recovery key on paper, and a copy of the network backup away from your machines: **Backups**, *Backup to file*, **Back up…** |
 | bring back a file or an app's data | [Backups](backups.md) |
 | know whether you could recover today | **Recovery plan** on the control page, and [Recovery](recovery.md) |
 

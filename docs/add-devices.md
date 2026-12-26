@@ -6,7 +6,7 @@ network from anywhere, at the office and away.
 Open the [control page](control.md), press **+** beside the network's name, and choose **Smartphone** or **PC or laptop**. Kiwi Server has
 the same steps under *Devices*.
 
-![Add smartphone or PC: the first step asks for the kind, Smartphone or PC or laptop](images/add-device.png)
+![Add device: the first step asks for the kind, Smartphone or PC or laptop](images/add-device.png)
 
 ## An Android phone
 

@@ -26,7 +26,7 @@ itself and blocks advertising and tracking on the way. The connection is encrypt
 
 ## Access control
 
-Every device belongs to a *group*. A new network has five:
+A device belongs to a *group*; one in no group reaches everything. A new network has five:
 
 | Group | For | May open |
 |---|---|---|
@@ -40,7 +40,7 @@ Every device belongs to a *group*. A new network has five:
 and press *Save*. The machines that need the change then offer **Apply**.
 
 The *controls* are the control page, Pi-hole, the VPN server's page, Portainer and the backup server. A group opens them only with its own
-switch, *Admin services*.
+switch, *Admin services*, or one of them named for it at its machine.
 
 ## A machine at another site
 

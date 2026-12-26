@@ -1060,7 +1060,7 @@ HINTS = {
     "certificate": "Apply the machine to renew it. A public name: its DNS record must point at the master.",
     "standby-old": "Check that the machine that runs the app is reachable; its next apply sets up fetching the replica again.",
     "standby-waits": "It starts when its standby or the control node says that it runs nowhere else. Start anyway: only if you know that.",
-    "disk-plain": "No password or secret goes to a machine like this. Install it again with an encrypted disk, or mute "
+    "disk-plain": "Whoever takes its disk can read its passwords and keys. Install it again with an encrypted disk, or mute "
                   "this warning.",
     "data-disk-plain": "Its data disk is encrypted when it is set up again empty, or mute this warning.",
     "swap-plain": "Put its swap on the encrypted disk, use zram, or turn swap off; or mute this warning.",

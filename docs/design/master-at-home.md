@@ -127,7 +127,7 @@ On a router that Kiwi manages (OpenWrt) the router's setup sets the forward.
    address or name and forward the port. A desktop needs nothing of its own: every site
    has its gateway node, and a PC at home goes through it (pc-at-home.md). The drill `tests/drills/master-at-home-netns.py`:
    outside dials the name, inside the LAN endpoint, the other master off, a silent LAN endpoint falls back to the public one, the
-   home's address changes during the run; kiwi-modules `tests/netns/lan-endpoint.sh` for the switch alone.
+   home's address changes during the run, a machine with direct connections off drops the line when the master leaves its site; kiwi-modules `tests/netns/lan-endpoint.sh` for the switch alone.
 3. What a person sees: the first run's and Add's questions, the check of the forward, the rows on Settings and on the
    machine's page.
 

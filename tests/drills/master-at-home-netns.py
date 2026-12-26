@@ -2,18 +2,20 @@
 """A master at home behind the line's router (docs/design/master-at-home.md), on a made-up network in namespaces: the router
 forwards UDP 51820 to it and does not send its own public address back into the LAN. A machine at home dials that master at
 its LAN address, which the control node names in its site file; a machine at the office dials it by its public name. Then:
-the first master off, the LAN address silent, and the line's public address changed.
+the first master off, the LAN address silent, the line's public address changed, and the master away from home: a machine
+there with direct connections off loses the line too, and gets it again once the master is back.
 
 Everything that decides comes from kiwi-server: it puts the machines on both masters (device add), renders the masters' VPN
 servers and the machines' mesh app, and names each machine its neighbours and the master at its site from what the machines
-report. The kernel's WireGuard carries it. Stand-ins: systemd-networkd, the machine agent's trip to the control node, DNS
-(the master's public name). It needs root, so it runs on a Linux VM, in namespaces of its own that are gone when it ends:
+report. The kernel's WireGuard carries it. Stand-ins: systemd-networkd, the machine agent's trip to the control node (it
+takes the control node's line as near_take does), DNS (the master's public name). It needs root, so it runs on a Linux VM,
+in namespaces of its own that are gone when it ends:
 
     tests/drills/master-at-home-netns.py root@ADDRESS        or NETNS_VM=root@ADDRESS
 
 NETNS_SSH: the ssh command with its options, as for one-address-netns.py, whose machinery this drill uses (the VM has what
 that one says). The network: gate (10.8.0.1) on the Internet; gate-b (10.8.0.2) at home behind r1 at 192.168.1.2, dialled
-as home.example.net; lime at home, nashi at the office behind r2.
+as home.example.net; lime and kumquat (direct connections off) at home, nashi at the office behind r2.
 """
 import importlib.util
 import os
@@ -31,7 +33,8 @@ at, same, under, until = oa.at, oa.same, oa.under, oa.until
 NAME, LINE, LINE_LATER, HOME_LAN = "home.example.net", "203.0.113.8", "203.0.113.18", "192.168.1.2"
 oa.MASTERS = {"gate": "203.0.113.1", "gate-b": NAME}
 oa.SITES = {"home": (LINE, "192.168.1"), "office": ("203.0.113.9", "192.168.2")}
-oa.START = {"lime": ("home", 20), "nashi": ("office", 30)}
+oa.START = {"lime": ("home", 20), "kumquat": ("home", 21), "nashi": ("office", 30)}
+oa.OFF = ("kumquat",)
 LAN_WAIT = 6
 
 
@@ -39,6 +42,7 @@ class Drill(oa.Drill):
     def __init__(self):
         super().__init__()
         self.put("names", "%s %s\n" % (LINE, NAME), 0o644)
+        self.away = None            # gate-b's report from another site: its router's card
         self.put("bin/resolve", '#!/bin/bash\nawk -v n="$1" \'$2 == n {print $1, "STREAM"}\' %s\n' % os.path.join(self.w, "names"), 0o755)
 
     def lines(self):
@@ -83,12 +87,24 @@ class Drill(oa.Drill):
     def reports(self):
         """As in one-address-netns.py, and gate-b's own report: its router's card and its LAN address (facts' `lan`)."""
         at("h2", "ping -c 1 -W 1 -q 192.168.1.1", check=False)
-        card = at("h2", "ip neigh show 192.168.1.1 dev inet | awk '{print $3}'")
+        card = self.away or at("h2", "ip neigh show 192.168.1.1 dev inet | awk '{print $3}'")
         p = os.path.join(self.control.reports_dir, "gate-b.txt")
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w") as f:
             f.write("now=1\nluks=1\nplace=%s\nlan=%s\n" % (oa.hashlib.sha256(card.encode()).hexdigest()[:16], HOME_LAN))
         return super().reports()
+
+    def take(self, n):
+        """As the machine agent: the control node's line `near SUM AT SIGNATURE` for it; with `-` it drops the file it had,
+        with another SUM it takes what the line names (near_take)."""
+        line = self.control.near_line(n)
+        if line is None:
+            return
+        if line.split()[1] == "-":
+            if os.path.exists(os.path.join(self.w, n, "peers")):
+                os.remove(os.path.join(self.w, n, "peers"))
+            return
+        self.write(n, self.control._near_told[n][1])
 
     def goes(self, n, x="b"):
         return at(n, "wg show kiwi-mesh-%s endpoints | cut -f2" % x, check=False)
@@ -116,15 +132,17 @@ def main():
     time.sleep(5)
     same(d.goes("nashi"), LINE + ":51820", "nashi, at the office: gate-b's tunnel goes to its name's address")
     same(d.answers("nashi"), "yes", "and gate-b answers there")
-    same(d.goes("lime"), LINE + ":51820", "lime, at home, before the control node names gate-b: the same")
-    same(d.answers("lime"), "no", "and gets no answer (the router does not send its own address back in)")
+    for n in ("lime", "kumquat"):
+        same(d.goes(n), LINE + ":51820", "%s, at home, before the control node names gate-b: the same" % n)
+        same(d.answers(n), "no", "and gets no answer (the router does not send its own address back in)")
 
-    print("== 2 the control node names gate-b at lime's site")
+    print("== 2 the control node names gate-b at the home's site")
     told = d.reports()
-    same(told, {"lime": ["@master"], "nashi": []}, "what the control node names each")
-    same(open(os.path.join(d.w, "lime", "peers")).read().strip(), "@master 10.8.0.2 %s:51820" % HOME_LAN, "lime's site file")
-    under(until(lambda: d.goes("lime") == HOME_LAN + ":51820", 15), 12, "lime dials gate-b at its LAN address after, s")
-    same(d.answers("lime"), "yes", "and gate-b answers lime there")
+    same(told, {"lime": ["@master"], "kumquat": ["@master"], "nashi": []}, "what the control node names each")
+    for n in ("lime", "kumquat"):
+        same(open(os.path.join(d.w, n, "peers")).read().strip(), "@master 10.8.0.2 %s:51820" % HOME_LAN, "%s's site file" % n)
+        under(until(lambda: d.goes(n) == HOME_LAN + ":51820", 15), 12, "%s dials gate-b at its LAN address after, s" % n)
+        same(d.answers(n), "yes", "and gate-b answers %s there" % n)
     same(d.goes("nashi"), LINE + ":51820", "nashi still dials it by its name")
     same(d.answers("nashi"), "yes", "and gate-b answers nashi there")
 
@@ -157,6 +175,36 @@ def main():
     under(until(lambda: d.answers("nashi") == "yes", 10), 8, "and gate-b answers nashi there after, s")
     same(d.goes("lime"), HOME_LAN + ":51820", "lime stays at the LAN address")
     same(d.answers("lime"), "yes", "and gate-b answers lime")
+
+    print("== 6 gate-b leaves home: kumquat, with direct connections off, loses its line")
+    d.away = "02:00:5e:00:53:09"            # (another router's card: gate-b reports from another site)
+    gone = ["iptables-nft -t raw %s PREROUTING -i inet -s 192.168.1.0/24 -p udp --dport 51820 -j DROP",
+            "iptables-nft %s FORWARD -o inet -d 192.168.1.0/24 -p udp --sport 51820 -j DROP"]
+    for x in gone:                          # (and is gone from the home's LAN, both ways)
+        at("h2", x % "-I")
+    same(d.reports(), {"lime": [], "kumquat": [], "nashi": []}, "what the control node names each")
+    same(d.control.near_line("kumquat").split()[1], "-", "its line to kumquat: no neighbour")
+    same(os.path.exists(os.path.join(d.w, "kumquat", "peers")), False, "and kumquat drops its site file")
+    for n in ("kumquat", "lime"):
+        under(until(lambda: d.goes(n) == LINE_LATER + ":51820", 15), 12, "%s dials gate-b by its name after, s" % n)
+        same(sum("not named at this site any more" in x for x in open(os.path.join(d.w, n + ".log"))), 1, "%s's mesh app: gate-b not named here" % n)
+    tried = set()                           # (with the line, the LAN address is tried after 6, 12, 24 s)
+    end = time.time() + LAN_WAIT * 8
+    while time.time() < end:
+        tried |= {n for n in ("kumquat", "lime") if d.goes(n) != LINE_LATER + ":51820"}
+        time.sleep(0.2)
+    same(sorted(tried), [], "machines that tried the LAN address again in %d s" % (LAN_WAIT * 8))
+
+    print("== 7 gate-b back at home: kumquat dials it at its LAN address again")
+    d.away = None
+    for x in gone:
+        at("h2", x % "-D")
+    same(d.reports()["kumquat"], ["@master"], "what the control node names kumquat")
+    under(until(lambda: d.goes("kumquat") == HOME_LAN + ":51820", 15), 12, "kumquat dials gate-b at its LAN address after, s")
+    under(until(lambda: d.answers("kumquat") == "yes", 6), 5, "and gate-b answers kumquat there after, s")
+    same(sum("stands at this site" in x for x in open(os.path.join(d.w, "kumquat.log"))), 2, "kumquat's mesh app: gate-b named here, twice now")
+    same(d.goes("nashi"), LINE_LATER + ":51820", "nashi dials it by its name all the while")
+    same(d.answers("nashi"), "yes", "and gate-b answers nashi there")
     for n in oa.START:
         print("      what %s's mesh app said:" % n)
         print("".join("      " + x for x in open(os.path.join(d.w, n + ".log")) if "LAN" in x or "gate-b" in x or "10.8.0.2" in x), end="")

@@ -46,6 +46,8 @@ ENDS=({% for e in standby_endpoints %}{{ e }} {% endfor %})
 MANY=0; for _ in "${ENDS[@]}"; do MANY=$(( MANY + 1 )); done
 at=${KIWI_MESH_AT:-/var/lib/kiwi-mesh/standby}
 SITE=kiwi-mesh-site
+# the machines and PCs at this site, and the masters that stand here (kiwi-server's machine agent keeps the file)
+near=${KIWI_MESH_NEAR:-/var/lib/kiwi-server/engine/site/peers}
 SITE_PORT={{ site_port | int }}
 DIRECT={{ '1' if direct else '' }}
 field() {   # SECTION KEY FILE: a value of the config
@@ -71,6 +73,7 @@ inside() {  # ADDRESS SUBNET: is the IPv4 address in it
     (( ( (10#${a[0]} << 24 | 10#${a[1]} << 16 | 10#${a[2]} << 8 | 10#${a[3]}) >> (32 - bits) )
        == ( (10#${n[0]} << 24 | 10#${n[1]} << 16 | 10#${n[2]} << 8 | 10#${n[3]}) >> (32 - bits) ) ))
 }
+private() { [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && { inside "$1" 10.0.0.0/8 || inside "$1" 172.16.0.0/12 || inside "$1" 192.168.0.0/16 || inside "$1" 100.64.0.0/10; }; }   # ADDRESS: an IPv4 one of a LAN
 standby() { # which of ENDS the first master's tunnel goes to: 0, the master itself
     local i; i=$(cat "$at" 2>/dev/null) || i=0
     if [[ $i =~ ^[0-9]{1,2}$ ]] && (( 10#$i < MANY )); then echo $(( 10#$i )); else echo 0; fi
@@ -150,10 +153,13 @@ if [ "${1:-}" = watch ]; then
     # - The first master away for three minutes: its tunnel goes to the next of its standby masters, and back once the
     #   master's machine has answered for ten minutes. A return that fails doubles the wait for the next one, up to
     #   a quarter of an hour, until the master has answered for that long.
+    # - A master that stands at this site (kiwi-server docs/design/master-at-home.md) is dialled at its LAN address: many
+    #   routers do not send their own public address back into the LAN. After two misses there, its public endpoint again,
+    #   and the LAN address is tried anew after a minute, then after twice as long each time, up to a quarter of an hour,
+    #   until it has answered there for that long. A try that gets no answer is no miss of the master: the VPN's route stays.
     # When this service ends, however it ends, kiwi-mesh-site goes (its unit's ExecStopPost too): never a direct route
     # that nobody checks.
     names=${KIWI_MESH_NAMES:-/etc/systemd/resolved.conf.d/92-kiwi-names.conf}
-    near=${KIWI_MESH_NEAR:-/var/lib/kiwi-server/engine/site/peers}
     state=${KIWI_MESH_STATE:-/run/kiwi-mesh/site}
     every=${KIWI_MESH_EVERY:-10}      # the looks between two slow ones
     q=$(mktemp); out=''; silent=''
@@ -259,12 +265,15 @@ N
         command -v wg >/dev/null 2>&1 || return 0
         to=$(place "$1"); host=${to%:*}; port=${to##*:}; now=$(goes_to "$1")
         [ -n "$to" ] || return 0
+        if [ -n "${lan_at[$1]}" ]; then lan_kept "$1" "$now" "$host"; return 0; fi
+        # (left at the LAN address, with no address of the public endpoint to go to yet: as nowhere)
+        if [ -n "$now" ] && [ "$now" = "${lan_left[$1]}" ]; then now=''; fi
         if numbered "$host"; then
-            if [ -z "$now" ] && connect "$1" "$to"; then echo "mesh: kiwi-mesh-$1 went nowhere: connected to $to"; fi
+            if [ -z "$now" ] && connect "$1" "$to"; then lan_left[$1]=''; echo "mesh: kiwi-mesh-$1 went nowhere: connected to $to"; fi
             return 0
         fi
         if [ -z "$now" ]; then      # nowhere: the address it had, until the name is looked up
-            if [ -n "${known[$1]}" ]; then connect "$1" "${known[$1]}:$port" || true; fi
+            if [ -n "${known[$1]}" ] && connect "$1" "${known[$1]}:$port"; then lan_left[$1]=''; fi
             if (( nowhere[$1] % 5 == 0 )); then look_up "$1"; fi
             nowhere[$1]=$(( ${nowhere[$1]} + 1 ))
         else nowhere[$1]=0; fi
@@ -277,7 +286,118 @@ N
         if [ -n "$ip" ] && [[ " $ips " == *" $ip "* ]]; then known[$1]=$ip; return 0; fi
         if [ -n "$ip" ] && [ -n "${known[$1]}" ] && [[ " $ips " == *" ${known[$1]} "* ]] && [ "${miss[$1]}" -lt 5 ]; then return 0; fi
         ip=${ips%% *}
-        if connect "$1" "$ip:$port"; then known[$1]=$ip; echo "mesh: the master $host is at $ip${now:+, not at ${now%:*} any more}"; fi
+        if connect "$1" "$ip:$port"; then known[$1]=$ip; lan_left[$1]=''; echo "mesh: the master $host is at $ip${now:+, not at ${now%:*} any more}"; fi
+    }
+    # ---- a master at this site, at its LAN address -------------------------------------------------------------------
+    # The file's lines `@master VPN-ADDRESS LAN-ADDRESS:PORT` (kiwi-server's near.py, masters_here): the control node names a master
+    # in use there for the machines that report from its site, by the two reports and never by an address. Read with direct
+    # connections off too; not after PC_LIFE without the control node saying them (as a PC's line), nor without ping (an answer
+    # there could not be told). lan_end: where it is dialled in the LAN; lan_at: the tunnel goes there now; lan_try: no answer
+    # there yet; lan_left: the LAN address it was left at while the public one was not known. Times in looks (a second each).
+    # A try never costs the tunnel that works: the address it went to before is kept ($kept_at.LETTER, also for a watch that starts
+    # again in the middle of one, and for the gateway's way out to it) and taken again once the LAN address is silent twice.
+    # A tunnel that works at a LAN address stays there while the master answers there, also once the file names it no more
+    LAN_WAIT=${KIWI_MESH_LAN_WAIT:-60}
+    kept_at=${state%/*}/public
+    declare -A lan_end=([a]='' [b]='') lan_at=([a]='' [b]='') lan_try=([a]='' [b]='') lan_left=([a]='' [b]='') lan_miss=([a]=0 [b]=0) \
+        lan_next=([a]=0 [b]=0) lan_since=([a]=0 [b]=0) lan_wait=([a]=$LAN_WAIT [b]=$LAN_WAIT)
+    lan_sum=''
+    octets='^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$'
+    lan_ends() {    # the file as it is now
+        local kind vpn end rest x ip sum first='' old='' pings=1
+        local -A got=([a]='' [b]='')
+        sum=none; if [ -r "$near" ]; then sum=$(sha256sum < "$near") || sum=none; fi
+        if [ "$sum" != none ] && (( EPOCHSECONDS - $(stat -c %Y "$near" 2>/dev/null || echo 0) > PC_LIFE )); then old=1; fi
+        command -v ping >/dev/null 2>&1 || pings=''
+        [ "$sum $old $pings" != "$lan_sum" ] || return 0
+        [ -n "$lan_sum" ] || first=1
+        lan_sum="$sum $old $pings"
+        if [ -z "$pings" ] && [ "$sum" != none ] && grep -q '^@master ' "$near" 2>/dev/null; then
+            echo "mesh: no ping on this machine: a master at this site is dialled at its public endpoint (an answer in the LAN cannot be told)"
+        fi
+        while read -r kind vpn end rest; do
+            [ "$kind" = @master ] || continue
+            ip=${end%:*}; x=${end##*:}
+            if [ -n "$rest" ] || [ "$ip" = "$end" ] || ! [[ $ip =~ $octets && $x =~ ^[0-9]{1,5}$ ]] || (( 10#$x < 1 || 10#$x > 65535 )) \
+                    || ! private "$ip" \
+                    || inside "$ip" "$subnet" || { [ -n "$phones" ] && inside "$ip" "$phones"; }; then
+                echo "mesh: a line of $near is no master's LAN address: left out (${vpn:0:40})"; continue
+            fi
+            for x in a b; do if [ -n "${MASTER[$x]}" ] && [ "$vpn" = "${MASTER[$x]}" ]; then got[$x]=$end; fi; done
+        done < <([ "$sum" = none ] || [ -n "$old" ] || [ -z "$pings" ] || cat "$near")
+        for x in a b; do
+            [ "${got[$x]}" != "${lan_end[$x]}" ] || continue
+            if [ -n "${got[$x]}" ]; then echo "mesh: the master ${MASTER[$x]} stands at this site: dialled at ${got[$x]} while it answers there"
+            elif [ -n "${lan_at[$x]}" ] && [ -z "${lan_try[$x]}" ]; then
+                echo "mesh: the master ${MASTER[$x]} is not named at this site any more: its tunnel stays at ${lan_at[$x]} while it answers there"
+            elif [ -n "${lan_end[$x]}" ]; then echo "mesh: the master ${MASTER[$x]} is not named at this site any more: dialled at its public endpoint"; fi
+            # (a try ends; a tunnel that works stays, unless the master is named at another LAN address)
+            if [ -n "${lan_at[$x]}" ] && { [ -n "${lan_try[$x]}" ] || { [ -n "${got[$x]}" ] && [ "${got[$x]}" != "${lan_at[$x]}" ]; }; }; then
+                lan_back "$x"
+            fi
+            lan_end[$x]=${got[$x]}; lan_next[$x]=0; lan_wait[$x]=$LAN_WAIT
+            # (a watch before this one left the tunnel there: it counts once the master answers)
+            if [ -n "${got[$x]}" ] && [ -s "$dir/$x.conf" ] && [ "$(goes_to "$x")" = "${got[$x]}" ]; then lan_at[$x]=${got[$x]}; lan_try[$x]=1; lan_miss[$x]=0; fi
+        done
+        # (... at a LAN address the file does not name: as a try, which stays while the master answers there. WireGuard
+        # follows a master that answers from another address, a LAN address too. Without ping: to the public endpoint)
+        for x in a b; do
+            [ -n "$first" ] && [ -z "${got[$x]}" ] && [ -s "$dir/$x.conf" ] || continue
+            ip=$(goes_to "$x"); end=$(public "$x")
+            if [ -n "$ip" ] && [ "$ip" != "$end" ] && { [ "$x" != a ] || [ "$placed" = 0 ]; } && private "${ip%:*}"; then
+                if [ -n "$pings" ]; then lan_at[$x]=$ip; lan_try[$x]=1; lan_miss[$x]=0; else lan_left[$x]=$ip; fi
+            fi
+        done
+    }
+    lan_from() {    # LETTER: the address the tunnel went to before its try at the LAN address, if it is one of the Internet
+        local to; to=$(head -n 1 "$kept_at.$1" 2>/dev/null) || return 0
+        if numbered "${to%:*}" && [[ ${to##*:} =~ ^[0-9]{1,5}$ ]] && ! private "${to%:*}"; then echo "$to"; fi
+    }
+    public() {      # LETTER: ADDRESS:PORT of its public endpoint as known now; nothing: its name was not looked up yet, and no
+        # try at the LAN address kept where the tunnel was
+        local to; to=$(place "$1")
+        if numbered "${to%:*}"; then echo "$to"; elif [ -n "${known[$1]}" ]; then echo "${known[$1]}:${to##*:}"; else lan_from "$1"; fi
+    }
+    lan_back() {    # LETTER [WHY]: to its public endpoint. The LAN address is tried again after LAN_WAIT, twice as long after each
+        # return, up to BACK_MOST; as new once it had answered there for STEADY
+        local x=$1 to
+        if [ -z "${lan_try[$x]}" ] && (( tick - lan_since[$x] >= STEADY )); then lan_wait[$x]=$LAN_WAIT; fi
+        lan_left[$x]=${lan_at[$x]}; lan_at[$x]=''; lan_try[$x]=''; lan_miss[$x]=0
+        lan_next[$x]=$(( tick + lan_wait[$x] ))
+        to=$(public "$x")
+        if [ -n "$to" ] && connect "$x" "$to"; then lan_left[$x]=''; rm -f "$kept_at.$x"; else to=''; look_up "$x"; fi
+        [ -z "${2:-}" ] || echo "mesh: the master ${MASTER[$x]} $2: dialled at ${to:-its public endpoint} again, the LAN address in ${lan_wait[$x]} s"
+        lan_wait[$x]=$(( lan_wait[$x] * 2 > BACK_MOST ? BACK_MOST : lan_wait[$x] * 2 ))
+    }
+    lan_kept() {    # LETTER NOW HOST: the tunnel at the LAN address stays there, connected again when it went nowhere; what its
+        # master's name says is kept for the way back. Moved elsewhere meanwhile: it is not there any more
+        local got to ips
+        if [ -z "$2" ]; then
+            if connect "$1" "${lan_at[$1]}"; then echo "mesh: kiwi-mesh-$1 went nowhere: connected to ${lan_at[$1]}"; fi
+        elif [ "$2" != "${lan_at[$1]}" ]; then
+            # (to an address of the Internet: an apply that made the interface anew, and the LAN address is tried again at once.
+            # WireGuard that follows the master's packets: as a return)
+            lan_at[$1]=''; lan_try[$1]=''; lan_next[$1]=$(( tick + lan_wait[$1] )); if ! private "${2%:*}"; then lan_next[$1]=$tick; fi
+            return 0
+        fi
+        got=$(found "$1") || return 0
+        read -r to ips <<<"$got" || true
+        if [ "$to" = "$3" ] && [ -n "$ips" ] && { [ -z "${known[$1]}" ] || [[ " $ips " != *" ${known[$1]} "* ]]; }; then known[$1]=${ips%% *}; fi
+    }
+    lan_switch() {  # every second: a master with a LAN address is dialled there once its wait is over, where the tunnel went
+        # before kept first. Not the first master's tunnel while it goes to a standby master: that one does not stand here
+        local x now
+        command -v wg >/dev/null 2>&1 || return 0
+        for x in a b; do
+            [ -n "${lan_end[$x]}" ] && [ -z "${lan_at[$x]}" ] && [ -e "$sys/kiwi-mesh-$x" ] && (( tick >= lan_next[$x] )) || continue
+            [ "$x" != a ] || [ "$placed" = 0 ] || continue
+            now=$(goes_to "$x")
+            if [ -n "$now" ] && numbered "${now%:*}" && ! private "${now%:*}"; then
+                { mkdir -p "${kept_at%/*}" && echo "$now" > "$kept_at.$x.new" && mv -f "$kept_at.$x.new" "$kept_at.$x"; } 2>/dev/null || true
+            fi
+            if connect "$x" "${lan_end[$x]}"; then lan_at[$x]=${lan_end[$x]}; lan_try[$x]=1; lan_miss[$x]=0
+            else lan_next[$x]=$(( tick + lan_wait[$x] )); fi
+        done
     }
     # ---- the first master and its standby masters ----------------------------------------------------------------------
     placed=$(standby); down=0; back=0; wait_back=$BACK; returned=0; steady=0; met=1; probing=''
@@ -317,7 +437,7 @@ N
         mkdir -p "${at%/*}" && echo "$1" > "$at.new" && mv -f "$at.new" "$at" || return 0
         # (another machine: it counts once it has answered three times, until then the VPN goes through the second master)
         left=$(goes_to a); left=${left%:*}
-        placed=$1; to=$(place a); known[a]=''; down=0; back=0; good[a]=0; shut_out
+        placed=$1; to=$(place a); known[a]=''; down=0; back=0; good[a]=0; lan_at[a]=''; lan_try[a]=''; lan_left[a]=''; shut_out
         if [ "${up[a]}" = 1 ]; then up[a]=0; since[a]=$EPOCHSECONDS; fi
         echo "mesh: the first master's tunnel goes to $to now"
         if numbered "${to%:*}"; then connect a "$to" || true; else looking[a]=''; look_up a; fi
@@ -617,7 +737,7 @@ N
             again=''; if home_rules; then carry=1; elif again=1; grep -q ' - ' "$near"; then echo "mesh: what the PCs at home may reach is not known or was not set: none comes through this machine"; fi
         fi
         while read -r name pub psk vpn lan full more rest; do
-            case $name in ''|'#'*|-A) continue ;; esac
+            case $name in ''|'#'*|-A|@master) continue ;; esac      # (@master: lan_ends)
             # NAME KEY KEY VPN-ADDRESS LAN-ADDRESS:PORT [the PCs that come from this gateway node], or a PC on a gateway node:
             # NAME KEY KEY VPN-ADDRESS - full|split [the nodes here that take it from this one]
             if [ "$lan" != - ]; then rest=$more$rest; more=$full; full=''; fi
@@ -710,7 +830,7 @@ N
             if [ -n "$pc_on" ] && ! pc_table; then pcs_count=0; fi
             if [ -n "$CARRIES" ] && [ -n "${!n_pc[*]}" ] && ! home_rules; then pcs_count=0; fi       # (nor a PC here without its group's rules)
          # (somebody took the table away, and it does not come back)
-            pc_quiet; dns_here
+            pc_quiet; dns_here; lan_ends
         fi
         neighbours
         [ "$dns_said" != none ] || dns_here
@@ -732,6 +852,19 @@ N
             if wait "${pids[$i]}"; then ok=1; else ok=0; fi
             read -r kind x <<<"${who[$i]}"
             if [ "$kind" = m ]; then
+                if [ -n "${lan_try[$x]}" ]; then        # (no answer at the LAN address yet: a miss there is none of the master)
+                    if [ "$ok" = 1 ]; then
+                        lan_try[$x]=''; lan_since[$x]=$tick; lan_left[$x]=''; lan_miss[$x]=0
+                        echo "mesh: the master ${MASTER[$x]} answers at ${lan_at[$x]} in the LAN: dialled there"
+                    else
+                        lan_miss[$x]=$(( ${lan_miss[$x]} + 1 ))
+                        if [ "${lan_miss[$x]}" -ge 2 ]; then lan_back "$x" "does not answer at ${lan_at[$x]} in the LAN"; fi
+                        continue
+                    fi
+                elif [ -n "${lan_at[$x]}" ]; then
+                    if [ "$ok" = 1 ]; then lan_miss[$x]=0; else lan_miss[$x]=$(( ${lan_miss[$x]} + 1 )); fi
+                    if [ "${lan_miss[$x]}" -ge 2 ]; then lan_back "$x" "did not answer twice at ${lan_at[$x]} in the LAN"; fi
+                fi
                 if [ "$ok" = 1 ]; then miss[$x]=0; good[$x]=$(( ${good[$x]} + 1 )); pinged+="${MASTER[$x]} "
                 else good[$x]=0; miss[$x]=$(( ${miss[$x]} + 1 )); fi
                 if [ "${up[$x]}" = 1 ] && [ "${miss[$x]}" -ge 2 ]; then up[$x]=0; since[$x]=$EPOCHSECONDS
@@ -755,25 +888,29 @@ N
             follow "$x"
         done
         standbys
+        lan_switch
         # ---- the VPN subnet through a master that answers: one that does not loses the route while the other answers ----
         if [ -n "$own" ]; then
             for x in a b; do
                 [ -e "$sys/kiwi-mesh-$x" ] || continue
                 o=b; if [ "$x" = b ]; then o=a; fi
-                want=on; if [ "${up[$x]}" = 0 ] && [ "${up[$o]}" = 1 ] && [ -e "$sys/kiwi-mesh-$o" ]; then want=off
+                # (a master tried at its LAN address: through the other one meanwhile, while that one answers)
+                trying=''; if [ -n "${lan_try[$x]}" ] && [ -z "${lan_try[$o]}" ] && [ "${up[$o]}" = 1 ] && [ -e "$sys/kiwi-mesh-$o" ]; then trying=1; fi
+                want=on; if { [ "${up[$x]}" = 0 ] || [ -n "$trying" ]; } && [ "${up[$o]}" = 1 ] && [ -e "$sys/kiwi-mesh-$o" ]; then want=off
                 elif [ "$x" = a ] && [ "$placed" != 0 ] && [ "${up[b]}" = 1 ] && [ -e "$sys/kiwi-mesh-b" ]; then want=aside; fi
                 if [ "${routed[$x]}" != "$want" ]; then
                     case ${routed[$x]}-$want in
                         *-on) echo "mesh: the master ${MASTER[$x]} answers again: the VPN goes through it" ;;
                         *-aside) echo "mesh: the standby master of ${MASTER[$x]} answers: the VPN stays with ${MASTER[$o]}" ;;
-                        on-off) echo "mesh: the master ${MASTER[$x]} did not answer twice: the VPN goes through ${MASTER[$o]}" ;;
+                        on-off) if [ -n "$trying" ]; then echo "mesh: the master ${MASTER[$x]} is tried at its LAN address: the VPN goes through ${MASTER[$o]} meanwhile"
+                                else echo "mesh: the master ${MASTER[$x]} did not answer twice: the VPN goes through ${MASTER[$o]}"; fi ;;
                     esac
                 fi
                 # (again every ten seconds, and every second while it is not on: systemd-networkd puts its routes back)
                 if [ "${routed[$x]}" != "$want" ] || [ "$want" != on ] || (( tick % every == 0 )); then route_to "$x" "$want"; fi
                 routed[$x]=$want
                 if [ -n "${MASTER[$x]}" ]; then
-                    over=$x; if [ "${up[$x]}" = 0 ] && [ "${up[$o]}" = 1 ] && [ -e "$sys/kiwi-mesh-$o" ]; then over=$o; fi
+                    over=$x; if [ "$want" = off ]; then over=$o; fi
                     if [ "${by[$x]}" != "$over" ] || (( tick % every == 0 )); then master_by "$x" "$over"; fi
                 fi
             done
@@ -937,6 +1074,8 @@ if command -v wg >/dev/null 2>&1; then
         while [ "$n" -gt 0 ] && ! ip link show "kiwi-mesh-$x" >/dev/null 2>&1; do sleep 0.25; n=$(( n - 1 )); done
         # (one that goes there already keeps its session; another place, as in a config issued anew, counts at once)
         to=$(place "$x"); now=$(goes_to "$x"); host=${to%:*}
+        # (one at the LAN address of a master at this site stays there: the watch took it there, and takes it away when it is silent)
+        if [ -n "$now" ] && grep -qxF "@master ${MASTER[$x]} $now" "$near" 2>/dev/null; then continue; fi
         if ! numbered "$host"; then
             host=$(answers_of "$host")
             if [ -n "$now" ] && [[ " $host " == *" ${now%:*} "* ]]; then host=${now%:*}; else host=${host%% *}; fi

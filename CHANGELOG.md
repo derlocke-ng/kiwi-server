@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.442.0 — 2.442.0: installs over the VPN finish again, a board's image to download, the control node answers during jobs
+
+- Fixed: an install over the VPN finishes without a hand on the machine again. With two masters the one-time VPN key is on both, so a control node behind the second master reaches the machine. Install media made right after the key's group was made or changed wait until the masters have its rules, and say so, where they asked for applies before. A one-time key that cannot be taken off a master that does not answer is said and taken off at that master's next apply. (kiwi-stack 0.9.98, kiwi-modules 0.238.0 with mesh 0.10.2)
+- Fixed: Boot SSH and Clevis's time limits for a silent Tang server reach every kernel's boot system on Debian and Armbian, not only one. A machine started with an older kernel from the boot menu waited at its screen. Each image is checked at every apply and made again where it lacks what is set, so a machine in that state is put right by its next apply.
+- New: a kernel whose boot system could not be made (a full boot partition, a failed hook) is named in the apply's output, with why. The others are made all the same, the apply ends as not all applied, and the next apply tries again. An update does not restart a machine while the boot system of the kernel it starts is not as set.
+- Fixed: on an Armbian board, /boot/uInitrd is the boot system of the kernel /boot/Image names, also after another kernel's was made.
+- Fixed: a look at the machines writes what it found within its turn, so a slower look before it no longer puts back an older answer (the Local AI page could show a machine as not running). kiwi-standby-pull ends after the word on its way.
+- Changed: the audit log's row shows what was set: At boot's value, whether automatic unlock was paused or resumed, and which Tang server was switched or rotated.
+- API: GET /api/settings gives a field its own buttons as the settings place has them, each with its act; Use for data…'s place gives what each way does as its form's desc.
+- New: Add a machine > Board ends in a built image to download. It is encrypted (LUKS) by default and built on a machine of the network that has 4 GB RAM and 30 GB free; the form names those machines, the default gateway and the DNS server. Image ready shows file, size and SHA-256 with Download on the page, Save… in Kiwi Server, and the same for Kiwi. Set up unlocks, adopts and applies its first start. Orange Pi 4 LTS is suggested.
+- Changed: the page and the apps show no kiwi-server commands as a machine's next step. A controller's Download of install media is an act with the file's address, name, size and SHA-256.
+- Fixed: the control node answers every request while a job runs. Before, a phone that set its key for the boot systems and then asked for its watch token held every request (the agents' reports, the page, the app) until that job ended. At most 16 requests wait for a running job; one more is answered at once with "A job is running: try again in a moment."
+- Fixed: a controller whose join answer did not arrive gets it again with the same invite and key, also while its request waits for a yes.
+- Fixed: the network backup on a boot partition: the copy before it stays until the new one is read back; the writer removes only its own files there; a /boot that is read-only gets the copy and is read-only again afterwards on every way out (before, a file system mounted ro stayed read-write); a boot partition not mounted for a moment keeps the record of its copy.
+- New: Delete network's end names, in Left, each machine whose network backup stays or may stay on its boot partition. Before an erase, a data disk known only from the record of a machine that does not answer has its row.
+
 ## 2.441.0 — 2.441.0: Boot SSH really off, Erase and joining hardened
 
 - New: Boot SSH that is turned off is removed from a machine's boot system at the next apply: its SSH server, its keys and its relay, and its tunnel key on the masters. On Fedora CoreOS and uCore from the next boot on; the previous deployment, kept for a rollback, has it until the next OS update.

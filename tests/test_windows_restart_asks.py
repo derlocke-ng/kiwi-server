@@ -275,6 +275,20 @@ class TestTheRestartAsksFirst(unittest.TestCase):
         self.assertLessEqual(len(facts.WORDS["restart-held-standby"][1]), 50)
         self.assertLessEqual(len(facts.HINTS["restart-held-standby"]), 140)
 
+    def test_an_apply_ends_before_the_restart_and_none_begins(self):
+        """The review of 26 Dec 2026: the window's restart came in the middle of an apply over SSH (its role, a disk's binding,
+        its boot system made anew). It takes the apply lock first, as the machine agent's apply does, and holds it into the reboot."""
+        from kiwiserver import machineagent
+        self.assertEqual(targets.APPLY_LOCK, machineagent.APPLY_LOCK)
+        self.fake("flock", 'echo "flock $*" >> %s/calls\nexit 1' % self.tmp)          # an apply holds it the whole window
+        said, restarted, _took = self.window(0, gate=False)
+        self.assertFalse(restarted, said)
+        self.assertIn("but an apply ran until the window's end: the next window", said)
+        self.assertTrue(any(c.startswith("flock -w ") and c.endswith(" 8") for c in self.calls), self.calls)
+        self.fake("flock", "exit 0")                                                   # free: it restarts
+        said, restarted, _took = self.window(0, gate=False)
+        self.assertTrue(restarted, said)
+
 
 if __name__ == "__main__":
     unittest.main()

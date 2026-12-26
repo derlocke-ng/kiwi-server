@@ -112,6 +112,9 @@ c=%(c)s
 docker exec "$c" bash -c 'cd /armbian && CRYPTROOT_PASSPHRASE="$(cat /secret/pass)" ./compile.sh build %(args)s; rc=$?; rm -f /secret/pass; exit $rc'
 rc=$?
 dev_back "$before"
+# the one-time LUKS password out of the container also where the build inside was killed before its own rm (the container
+# stays for the next build, the review of 26 Dec 2026)
+docker exec "$c" rm -f /secret/pass >/dev/null 2>&1 || true
 exit $rc
 '''
 

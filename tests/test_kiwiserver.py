@@ -11069,9 +11069,10 @@ class TestUnlock(Base):
         self.assertLess(argv.index("StrictHostKeyChecking=accept-new"), argv.index("BatchMode=yes"))
         os.remove(once)
         seen.clear()
+        now = iter(range(0, 10 ** 6, 10))       # (its other addresses are tried on until its time is over: none answers)
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.61"), \
-                self.assertRaisesRegex(KiwiError, "not on record and there is no one-time LUKS password"):
-            unlock.type_key(h, runner=runner, sleep=lambda s: None, clock=lambda: 0.0)
+                self.assertRaisesRegex(KiwiError, "not on record answered, and nowhere else.*no one-time LUKS password"):
+            unlock.type_key(h, runner=runner, sleep=lambda s: None, clock=lambda: next(now))
         self.assertEqual(len(seen), 1)                  # the key on record went nowhere
 
     def test_no_ring_goes_to_an_initramfs_with_another_host_key(self):

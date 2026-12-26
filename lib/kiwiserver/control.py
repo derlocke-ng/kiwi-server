@@ -116,8 +116,11 @@ WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", 
            "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase"}
 WITH_MODULE = {"remove-erase", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
                "switch-gone", "ring-on", "ring-off", "netboot"}
-WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "at-boot", "unlock-pause",
-         "erase", "export"}
+WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
+         "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
+# Unlock disk's ways that only the control node takes, around a planned restart (_tang_ask_seen, _tang_planned_over, recover):
+# never a person's job through /run or /api/jobs, where "over" ended an Unlock disk somebody had pressed
+INTERNAL_UNLOCK = ("planned", "over", "no-emergency")
 # What a job's Retry may run again, as it was asked (Control.retry). Not: what needs a password once more (adopt-debian, router,
 # export), a step of something longer (a move, a switchover, a rotation), and what is gone after it ran once
 AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", "check", "backup", "save", "restore", "unlock", "wake", "reboot",
@@ -141,6 +144,8 @@ def not_taken(action, hosts, at="", module="", only=False):
         return "more than %d machines in one job" % HOSTS_MOST
     if hosts and action in WHOLE:
         return "%s is not for single machines: name none" % action
+    if action == "unlock" and at in INTERNAL_UNLOCK:
+        return "unlock: %s is the control node's own (its planned restarts)" % at
     for what, given in (("at", at and action not in WITH_AT), ("module", module and action not in WITH_MODULE), ("only", only and action != "setup")):
         if given:
             return "%s takes no \"%s\"" % (action, what)
@@ -5267,6 +5272,12 @@ class Control:
                 more = {"part": "for an update" if at.strip().startswith("update:") else "%s h" % at.strip()}
             if action == "reboot" and at.strip() == "self":
                 more = {"part": "with self-unlock"}
+            # how disks open at boot: what was set, not only that it was (the review of 26 Dec 2026). Kept in the signed
+            # line; what a row of the audit log shows stays as it was
+            if action in ("at-boot", "unlock-pause", "unlock", "reboot", "wake") and at.strip() and at.strip() != "self":
+                more = {"at": at.strip()}
+            if action in ("ring-off", "ring-on", "rotate-ring") and module.strip():
+                more = {"tang": module.strip()}
             if action == "service":
                 more = {"part": "%s: %s" % (module.strip(), at.strip())}
             if action in ("move", "move-gone", "switch", "switch-gone", "old-data"):
@@ -8258,7 +8269,8 @@ class Control:
         # which settings, never what they are now: a value may be a secret
         self.audit(user, "settings changed", hosts=[host] if host else [], keys=keys)
         self.fleet_info(fresh=True)
-        if any(k.startswith(("unlock.", "tang.")) or k in ("unlock", "tang") for k in keys):
+        # (a Tang server's own settings are its machine's role's: ROLE.tang.stopped, its switch typed on the Settings tab)
+        if any(k.split(".")[0] in ("unlock", "tang") or k.split(".")[1:2] == ["tang"] for k in keys):
             self._settle_tang()
         return keys
 
@@ -11137,13 +11149,20 @@ class Control:
     def _self_unlock_seen(self, name, body, path):
         """What a machine's report says of Self-unlock (selfunlock.py): its maintenance window asks for it before the restart of
         an update, turned on as this node's own job while its settings say so; ended without a restart: into the audit log."""
-        from . import config, selfunlock, windows
+        from . import config, pieces, selfunlock, windows
         question = selfunlock.asked(body)
         had = self._self_asked.get(name) or ("", 0, None)
         if question and had[0] != question:
             try:
-                host = config.Fleet.load(self.fleet_path).hosts.get(name)
+                fleet = config.Fleet.load(self.fleet_path)
+                host = fleet.hosts.get(name)
                 window = windows.parse(host.updates()) if host is not None and selfunlock.updates(host) else None
+                # only while its maintenance window is open, as its window's restart asks it: at another time whoever had its
+                # agent's key had its TPM open the disk at the next start (_tang_ask_seen holds its Tang servers so too)
+                tz = (host.cfg.get("timezone") or fleet.defaults.get("timezone") or "UTC") if window else "UTC"
+                if window and pieces.window_ends(pieces.window_of(host.updates()), self.clock(), tz) is None:
+                    util.warn("control: %s asked for Self-unlock outside its maintenance window: not turned on" % name)
+                    window = None
                 # (one new question for each window: a machine cannot fill this node with jobs. Another time set is another window)
                 if window and (had[2] != window or not 0 <= self.clock() - had[1] < self.SELF_ASKED_AGAIN):
                     self._self_asked[name] = (question, self.clock(), window)

@@ -6148,6 +6148,8 @@ def cmd_apply(args):
                         unlock.boot_ssh(h, tgt)
                     except KiwiError as e:
                         util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
+                elif not unlock.wanted(h):      # Boot SSH off: out of its boot system (with Tang servers: unlock.bind)
+                    unlock.boot_ssh_off(h, tgt)
                 follow_ups(tgt)     # before it applies itself: this process may not outlive that
                 save_store(args)    # the disk's key sealed now: the role below restarts this container
                 # the control node applies itself: the role may restart the container this runs in,
@@ -6208,6 +6210,8 @@ def cmd_apply(args):
                     unlock.boot_ssh(h, tgt)
                 except KiwiError as e:
                     util.warn("%s: its boot system's SSH key is not on record: %s" % (h.name, str(e).splitlines()[-1][:160]))
+            elif not unlock.wanted(h):      # Boot SSH off: out of its boot system (with Tang servers: unlock.bind)
+                unlock.boot_ssh_off(h, tgt)
             if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
                                          or (h.target == "armbian" and h.cfg["armbian"].get("encrypt"))):
                 unlock.unbind_rings(h, tgt)     # rings taken out of the fleet: their bindings go too
@@ -6505,6 +6509,7 @@ def renew_boot_ssh(h, tgt, servers):
     needed, and a boot system from an older release may not take the LUKS password (the owner's lemonaide, 24 Dec 2026: an
     update left it as it was, and after the restart only its keyboard opened the disk)."""
     if not h.cfg["unlock"].get("ssh"):
+        unlock.boot_ssh_off(h, tgt)         # (off: out of its boot system, backlog 535)
         return
     try:
         if not unlock.debian_like(h):       # CoreOS brings up no network there unless its boot is told to
@@ -13650,7 +13655,8 @@ def unlock_too(fleet, roles, ms, hosts):
         return []
     servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
     try:
-        unlock_disks(fleet, servers, want)
+        # (its minutes as a planned restart's: a big server takes more than unlock.minutes to start, docs/design/unlock.md)
+        unlock_disks(fleet, servers, want, restart=True)
     except KiwiError as e:
         util.warn("Unlock it too: %s: it unlocks after the restart as its At boot says" % str(e).splitlines()[-1])
         return [n for n in want if n not in str(e)]
@@ -13674,20 +13680,21 @@ def unlock_order(fleet, names):
 
 
 def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, address=None, port=None, timeout=300, tunnels=True,
-                 person=True):
+                 person=True, restart=False):
     """Unlock disk (docs/design/unlock.md), for one machine or several, in the order they need each other: its Tang servers
     answer for it for its minutes (unlock.minutes), with its emergency key; one that waits at boot now and that they do not
     open gets its LUKS password over Boot SSH. One that runs unlocks at its next start within the minutes: its Tang servers,
     or the control node with its LUKS password. `planned`: the control node's own, before a planned restart: no emergency key,
     nothing sent now, and nothing said unless it fails. `person` False: the control node's own beside other jobs
-    (Control._open_beside_jobs): no emergency key, and no LUKS password to a machine with Tang servers."""
+    (Control._open_beside_jobs): no emergency key, and no LUKS password to a machine with Tang servers. `restart`: a person's
+    Reboot or Power on with "Unlock it too": a restart Kiwi makes, as long as a planned one (PLANNED_MINUTES), with its emergency key."""
     from . import tangkeys
     hosts = {h.name: h for h in fleet.select(names)}
     failed = []
     for name in unlock_order(fleet, list(hosts)):
         h = hosts[name]
         mins = max(1, min(int(minutes or h.cfg["unlock"].get("minutes") or 5), 1440))
-        if planned:
+        if planned or restart:
             mins = max(mins, PLANNED_MINUTES)
         until = time.time() + mins * 60
         change_state(fleet, lambda st: st.setdefault("unlock_windows", {}).__setitem__(name, until))

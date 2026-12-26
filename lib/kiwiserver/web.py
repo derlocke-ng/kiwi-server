@@ -8213,14 +8213,16 @@ def make_app(control: Control):
 
     @app.post("/api/devices")
     async def api_device_add(request: Request):
-        """{name, group, split, public_key} -> {name, config, qr, dns_search, split, may_split}: the new device's WireGuard config
+        """{name, group, split, public_key} -> {name, config, qr, dns_search, split, may_split, masters}: the new device's WireGuard config
         (its private key inside: shown once to the one who asked, never logged), its QR code as SVG, and for a
         split config the NetworkManager line's domains. With `public_key`, the key the phone made itself
         (docs/design/phone-vpn.md): the masters take that, the config's PrivateKey line is empty for the phone
         to fill in, and there is no QR code (a config without its key is of no use to scan). A phone's own place, as its
         code named it (control.add_own_device): also for who is no admin, within the hour after the join's yes;
         asked again with the same key it answers the same. `split` is then what an admin said, unless the person may
-        change it: the answer says which it is."""
+        change it: the answer says which it is. `masters`: [{name, ready}] in the config's order (control.device_ready): it answers
+        once each master that answers has the key on its running VPN server; one with ready false gets it later, so a phone keeps
+        its one-time place until then."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -8251,7 +8253,8 @@ def make_app(control: Control):
         if key:             # a phone that joined with its one QR code: its one-time place goes two minutes from now
             control.phone_has_its_place(who)
         return JSONResponse({"name": name, "config": config, "qr": "" if key else control.qr_svg(config),
-                             "dns_search": split_domains() if split else "", "split": split, "may_split": control.may_split(who, name)},
+                             "dns_search": split_domains() if split else "", "split": split, "may_split": control.may_split(who, name),
+                             "masters": control.device_ready(name)},
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/api/add")

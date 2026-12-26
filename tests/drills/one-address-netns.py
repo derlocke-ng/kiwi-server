@@ -148,6 +148,9 @@ def until(fn, seconds):
 
 
 class Drill:
+    PHONE_AT_START = True       # the phone on both masters with the network (enrol-netns.py adds it later, as Kiwi does)
+    RUN_SH = False              # each master's VPN server as its container runs it (vpn-server's run.sh), not wg-quick alone
+
     def __init__(self):
         self.w = tempfile.mkdtemp(prefix="one-address-")
         self.procs = []
@@ -182,6 +185,7 @@ class Drill:
         client = {"wireguard_private_key": "k", "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"}
         hosts = {n: {"role": "master", "target": "debian", "master": dict(
             {"modules": ["vpn-client", "vpn-server", "dns"], "vpn-client": client, "vpn-server": {"wg_host": ip}},
+            **({"docker_dir": os.path.join(self.w, n)} if self.RUN_SH else {}),
             **({"mesh_subnet": "10.9.0.0/16"} if n == "gate-b" else {}))} for n, ip in MASTERS.items()}
         for n in START:
             hosts[n] = {"role": "node", "network": {"dhcp": True},
@@ -192,7 +196,7 @@ class Drill:
             "admin": {"user": "core", "password": "a-made-up-one", "ssh_keys": ["ssh-ed25519 " + "A" * 68 + " drill"]},
             "master": {"mesh_subnet": "10.8.0.0/16", "vpn-server": vpn}}, "hosts": hosts}, sort_keys=False))
         env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], HOME=self.w, PYTHONDONTWRITEBYTECODE="1", KIWI_SERVER_HOME=SRC)
-        for args in [[n] for n in START] + [[PHONE, "--group", "family", "--split"]]:
+        for args in [[n] for n in START] + ([[PHONE, "--group", "family", "--split"]] if self.PHONE_AT_START else []):
             r = subprocess.run(["bash", os.path.join(SRC, "bin/kiwi-server"), "enroll", path] + args,
                                capture_output=True, text=True, env=env)
             if r.returncode:
@@ -206,9 +210,10 @@ class Drill:
             seen = {re.search(r"^Address = ([0-9.]+)", t, re.M).group(1) for t in texts}
             same(len(seen), 1, "%s: addresses in the configs of the two masters" % n)
             self.address[n] = min(seen)
-        self.phone = util.read_text(os.path.join(self.net, "secrets/devices/%s.conf" % PHONE))
-        self.address[PHONE] = re.search(r"^Address = ([0-9.]+)", self.phone, re.M).group(1)
-        same((self.phone.count("Address = "), self.phone.count("[Peer]")), (1, 2), "the phone's one config: addresses, peers")
+        if self.PHONE_AT_START:
+            self.phone = util.read_text(os.path.join(self.net, "secrets/devices/%s.conf" % PHONE))
+            self.address[PHONE] = re.search(r"^Address = ([0-9.]+)", self.phone, re.M).group(1)
+            same((self.phone.count("Address = "), self.phone.count("[Peer]")), (1, 2), "the phone's one config: addresses, peers")
         r = cli.Renderer(fleet, roles, os.path.join(self.w, "out"), None, ms, os.path.join(self.w, "out"))
         for n in list(MASTERS) + list(START):
             _script, b = r.script(fleet.hosts[n])
@@ -263,9 +268,19 @@ class Drill:
         sh("ip link add s0 netns %s type veth peer name eth0 netns %s" % (h, n))
         at(h, "ip addr add %s/24 dev s0; ip link set s0 up; sysctl -qw net.ipv4.ip_forward=1; "
               "iptables-nft -t nat -A PREROUTING -i inet -p udp --dport 51820 -j DNAT --to-destination %s; "
-              "iptables-nft -t nat -A POSTROUTING -o inet -j MASQUERADE" % (gw, own))
+              "iptables-nft -t nat -A PREROUTING -i inet -p udp --dport 51823 -j DNAT --to-destination %s; "
+              "iptables-nft -t nat -A POSTROUTING -o inet -j MASQUERADE" % (gw, own, own))     # (51823: the link of the masters)
         at(n, "ip addr add %s/24 dev eth0; ip link set eth0 up; ip route add default via %s; sysctl -qw net.ipv4.ip_forward=1" % (own, gw))
-        at(n, "mkdir -p /etc/wireguard; mount --bind %s /etc/wireguard; mount -t tmpfs none /run; mount -t tmpfs none /dev/shm; wg-quick up /etc/wireguard/wg0.conf" % d)
+        up = "mkdir -p /etc/wireguard; mount --bind %s /etc/wireguard; mount -t tmpfs none /run; mount -t tmpfs none /dev/shm; " % d
+        if self.RUN_SH:         # (its pid: where `podman exec` and `podman kill` of the drill's stand-in go)
+            log = open(os.path.join(self.w, n + "-vpn.log"), "w")
+            p = subprocess.Popen(inside(n, ["bash", "-c", up + "exec bash /etc/wireguard/run.sh"]), stdout=log, stderr=log)
+            self.procs.append(p)
+            self.put("%s.pid" % n, "%d\n" % p.pid, 0o644)
+            if until(lambda: "interface" in at(n, "wg show wg0 2>/dev/null", check=False), 20) is None:
+                raise SystemExit("%s: run.sh did not bring wg0 up: %s" % (n, open(log.name).read()[-1500:]))
+        else:
+            at(n, up + "wg-quick up /etc/wireguard/wg0.conf")
         # its DNS server (Pi-hole's part): the zone's names as kiwi-stack's view of it has them for this master, and who it is
         i = list(MASTERS).index(n)
         self.put("%s/names/zone.hosts" % n, "".join("%s %s\n" % (a, x[1]) for x in self.names for a in dict.fromkeys([x[5], x[5 + i]])), 0o644)

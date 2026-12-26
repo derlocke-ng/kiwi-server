@@ -261,29 +261,57 @@ def _conf_on(host):
     return "%s/km-vpn-server/wg0.conf" % ((getattr(host, "role_settings", None) or {}).get("docker_dir") or "/home/user/docker")
 
 
-def push(host, tgt, runner=subprocess.run):
-    """The conf onto a running master now (its run.sh loads it within ten seconds), so that a device added gets in at
-    once; the pieces carry the same file at the master's next update. wg-easy's state file beside it gets the same
-    peers: a master switched back to wg-easy starts with every peer it has now."""
+# after a push: the master's run.sh is told to load the conf now (USR1) and says what it has loaded (/run/kiwi-wg0.loaded, the
+# conf's SHA-256), waited for up to five seconds. A VPN server that says nothing (it does not run: a standby) is not waited for
+LOADED_SH = """[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
+rt=${STACK_RUNTIME:-podman} c=${STACK_PREFIX:-km}-vpn-server
+want=$(sha256sum < @CONF@ | cut -c1-64)
+got=$("$rt" exec "$c" cat /run/kiwi-wg0.loaded 2>/dev/null)
+if [ -n "$got" ] && [ "$got" != "$want" ]; then
+  "$rt" kill --signal USR1 "$c" >/dev/null 2>&1
+  for _ in $(seq 25); do
+    sleep 0.2
+    got=$("$rt" exec "$c" cat /run/kiwi-wg0.loaded 2>/dev/null)
+    [ "$got" != "$want" ] || break
+  done
+fi
+[ "$got" = "$want" ] && echo loaded || echo waits
+"""
+
+
+def push(host, tgt, runner=subprocess.run, loaded=None):
+    """The conf onto a running master now, loaded at once by its run.sh, so that a device added gets in at once; the pieces
+    carry the same file at the master's next update. wg-easy's state file beside it gets the same peers: a master switched
+    back to wg-easy starts with every peer it has now. Whether the file changed there; `loaded`: a dict that gets
+    {host's name: whether its running VPN server has this conf now} (else it does within ten seconds)."""
     text = util.read_bytes(conf_path(host.fleet, host.name))
     state = util.read_bytes(state_path(host.fleet, owner(host)))
     f = shlex.quote(_conf_on(host))
     j = shlex.quote(_conf_on(host)[:-len(".conf")] + ".json")
     script = ('mkdir -p "$(dirname %s)"\numask 077\nhead -c %d > %s.new\ncat > %s.new\n'
               'cmp -s %s.new %s || mv %s.new %s\nrm -f %s.new\n'
-              'cmp -s %s.new %s && { rm -f %s.new; echo same; exit 0; }\nmv %s.new %s\necho put'
-              % (f, len(state), j, f, j, j, j, j, j, f, f, f, f, f))
+              'if cmp -s %s.new %s; then rm -f %s.new; echo same; else mv %s.new %s; echo put; fi\n'
+              % (f, len(state), j, f, j, j, j, j, j, f, f, f, f, f)) + LOADED_SH.replace("@CONF@", f)
     out = remote.run(tgt, script, state + text, runner=runner)
+    if loaded is not None:
+        loaded[host.name] = b"loaded" in out
     return b"put" in out
 
 
-def push_all(fleet, master, ssh=None, off=""):
+def push_all(fleet, master, ssh=None, off="", loaded=None):
     """push() to the master and its standbys: [the ones that are not reached]. Those get it with their next update. `off`: the machine that
-    leaves the VPN with it."""
+    leaves the VPN with it. `loaded`, for a join that waits for the masters: a dict that gets {the master's name: whether its running VPN
+    server has the peers now}; then one that does not answer now is not logged in to (that takes ssh's 15 s, and the join's answer with it)."""
     silent = []
     for h in [master] + list(fleet.standbys(owner(master))):
         try:
-            if push(h, remote.reach(h, ssh) if h is master else remote.reach(h)):
+            if loaded is None or (ssh and h is master):
+                tgt = remote.reach(h, ssh if h is master else None)
+            else:
+                tgt = remote.answering(h)
+            if tgt is None:
+                raise KiwiError("no address of it answers")
+            if push(h, tgt, loaded=loaded if h is master else None):
                 util.say("%s: its VPN server has the network's peers now" % h.name)
         except KiwiError as e:
             silent.append(h.name)

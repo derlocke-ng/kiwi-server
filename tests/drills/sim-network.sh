@@ -394,9 +394,17 @@ PY
         vh "$V change-media $N-$n sda --eject --config >/dev/null; rm -f $D/$n.iso; touch $D/$n.installed"   # (its media carry its join code)
         vh "$V start $N-$n >/dev/null"; check $? "$n starts from its disk, the media out"
     fi
-    wait_for 1200 eval "dk GET /api/desktops | grep -q '\"$n\"[^}]*\"reported\"'"
-    dk GET /api/desktops | grep -o "\"name\": \"$n\"[^}]*}" | sed 's/^/    /' | cut -c1-400
-    state "managed: $n a managed desktop (Bluefin Classic, the Installation's defaults: disk all, LUKS password kept by the network, DHCP), installed by itself: $(dk GET /api/desktops | grep -o "\"name\": \"$n\"[^}]*" | cut -c1-300)"; }
+    # Bluefin Classic (the default) has no Clevis binding at the install: its first start asks for the LUKS password the network
+    # keeps (the desktop's page shows it to an admin). Typed on its keyboard here as an admin would, never printed
+    if ! wait_for 240 eval "k desktop list $F | grep -qE '^$n +on'"; then
+        typer
+        a1 "cd /home/admin/sim && runuser -u admin -- env XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus HOME=/home/admin PATH=/home/admin/bin:/usr/bin:/bin PYTHONPATH=/home/admin/kiwi/lib python3 -c 'import sys; from kiwiserver import config, clientagent; sys.stdout.write(clientagent.disk_password(config.Fleet.load(\"fleet.yaml\"), \"$n\"))'" \
+            | vh "umask 077; cat > $R/$n.luks; python3 $D/sim-type.py $N-$n $R/$n.luks; rm -f $R/$n.luks"
+        say "    $n asked for its LUKS password at its first start: typed (the network keeps it)"
+    fi
+    wait_for 1200 eval "k desktop list $F | grep -qE '^$n +on'"; check $? "$n enrolled by itself and reports"
+    k desktop list $F | grep -E "^$n " | sed 's/^/    /'
+    state "managed: $n a managed desktop (the Installation's defaults: Bluefin Classic, disk all, LUKS password kept by the network, DHCP), installed with nobody at the keyboard; its first start asked for the LUKS password (finding 20): $(k desktop list $F | grep -E "^$n " | tr -s ' ')"; }
 
 pc() {          # NAME: a light PC of the home (Debian 13, no desktop session), its address from the home's DHCP server, NetworkManager
     local n=$1
@@ -463,6 +471,16 @@ t_backups() {   # sapote's and loquat's backups to pomelo too; pomelo's offsite 
     console pomelo; wait_for 600 answers ${IP[pomelo]}; check $? "pomelo runs again, its disk unlocked by its Tang servers"
     state "backups: sapote and loquat back up to pomelo too; pomelo's offsite copy to https://${IP[dav]}/kiwi (dav); pomelo off, woken by \`kiwi-server wake\` (the lab's stand-in started the VM on the magic packet): $(vh "tail -n 1 $D/wake.log")"; }
 
+typer() {       # sim-type.py VM FILE on the VM host: FILE's first line typed on the VM's keyboard, then Enter (letters and digits only)
+    vh "cat > $D/sim-type.py" <<'PY'
+import subprocess, sys
+text = open(sys.argv[2]).read().strip()
+assert text.isalnum(), "letters and digits only"
+for key in ["KEY_" + c.upper() for c in text] + ["KEY_ENTER"]:
+    subprocess.run(["virsh", "-c", "qemu:///system", "send-key", sys.argv[1], key], check=True, capture_output=True)
+PY
+}
+
 wake_on() {     # the stand-in for a network card's firmware: a magic packet for a VM's MAC on the home's bridge starts that VM
     vh "test -s $R/wake.pid && kill -0 \$(cat $R/wake.pid) 2>/dev/null" && return 0
     vh "cat > $D/sim-wake.py" <<'PY'
@@ -507,47 +525,61 @@ t_start() {     # defined again from the folder if the container was made anew, 
         $V net-start $N-out >/dev/null 2>&1; $V net-start $N-home >/dev/null 2>&1; for x in $D/*.xml; do case \$x in */net-*) continue ;; esac
         $V dominfo $N-\$(basename \$x .xml) >/dev/null 2>&1 || $V define \$x >/dev/null; done; true"
     start router admin1; wait_for 120 answers ${IP[admin1]}; keyring_in
-    for n in ${*:-sudachi loquat sapote pavlova parfait pomelo}; do vh "$V dominfo $N-$n" >/dev/null 2>&1 && start $n; done
-    check 0 "started: router admin1 ${*:-the servers}"; }
+    for n in ${*:-dav sudachi loquat sapote pavlova parfait pomelo}; do vh "$V dominfo $N-$n" >/dev/null 2>&1 && start $n; done
+    check 0 "started: router admin1 ${*:-the servers}"
+    k secrets open $F > "$LOGS/start.log" 2>&1 </dev/null; check $? "admin1's secret store opens from its keyring"
+    [ -n "${*:-}" ] && return
+    wake_on
+    wait_for 300 answers ${IP[sudachi]}; sleep 200; answers ${IP[loquat]} && answers ${IP[sapote]} && answers ${IP[pomelo]} || reopen "$LOGS/start.log"
+    # parfait, the second master, has no Tang server: Disk unlock says "Manual: Unlock disk or LUKS password"
+    wait_for 120 answers ${IP[pavlova]}; check $? "pavlova opens through its tunnel to loquat and sapote"
+    answers ${IP[parfait]} || { k unlock $F parfait >> "$LOGS/start.log" 2>&1 </dev/null; check $? "parfait: Unlock disk from admin1"; wait_for 180 answers ${IP[parfait]}; check $? "parfait runs"; }
+    for n in $PCS; do vh "$V dominfo $N-$n" >/dev/null 2>&1 && start $n; done
+    state "start: the lab runs again ($(who_runs pavlova parfait loquat sapote pomelo sudachi))"; }
 who_runs() {    # NAME...: "NAME runs" or "NAME waits" (no sshd on 22: its disk is not open), one line
     local n out=""; for n in "$@"; do if answers ${IP[$n]}; then out+="$n runs, "; else out+="$n waits, "; fi; done; echo "${out%, }"; }
 
+reopen() {      # LOG: what a person does when the home waits at boot (the power cut drill's way): sw-loquat for a while from this
+    # controller, else loquat's LUKS password at its console; then the control page starts the others' dedicated Tang servers
+    local log=$1 n
+    k ring $F sw-loquat window >> "$log" 2>&1 </dev/null; check $? "a person starts sw-loquat for a while from a controller (ring window)"
+    if wait_for 120 answers ${IP[loquat]}; then say "    loquat opened with sw-loquat running"; else
+        say "    loquat still waits with sw-loquat running: it needs sapote's Tang server house too, and sapote needs loquat's (finding 21)"
+        k unlock $F loquat >> "$log" 2>&1 </dev/null; say "    unlock loquat from admin1: $(tail -n 2 "$log" | tr '\n' ' ' | cut -c1-400)"
+        typer; a1 "cat /home/admin/sim/secrets/luks/loquat.key" | vh "umask 077; cat > $R/loquat.luks; python3 $D/sim-type.py $N-loquat $R/loquat.luks; rm -f $R/loquat.luks"
+        wait_for 180 answers ${IP[loquat]}; check $? "loquat opens with its LUKS password typed at its console (secrets/luks/loquat.key)"; fi
+    wait_for 300 eval "lab admin1 \"curl -sS -m 10 -o /dev/null --cacert /home/admin/sim/control/ca.pem https://control.internal/\""; check $? "the control page answers"
+    say "    then: $(who_runs $servers)"
+    for n in sapote pomelo; do answers ${IP[$n]} && continue
+        dk POST /api/jobs "{\"action\": \"ring-window\", \"module\": \"sw-$n\"}" >> "$log" 2>&1; check $? "the control page starts sw-$n for a while"; done
+    for n in sapote pomelo; do wait_for 300 answers ${IP[$n]}; check $? "$n opens by itself within the window"; done
+}
+
 t_powercut() {  # a power cut at home: every VM there loses power at once (the rented masters stay on), the power comes back and all
     # start together. sudachi has no disk encryption and starts by itself, its dedicated Tang servers stopped; who waits; then a
-    # person starts them for a while: from the control page if it answers, else from a controller (admin1) by SSH
+    # person: the controller's way first (ring window, then `unlock`), the LUKS password at the console where the product says so,
+    # then the control page's "Start for a while" (job ring-window) for the others. Run 26 Dec 01:04: see STATE.md, findings 21-24
     local home="router loquat sapote pomelo sudachi admin1 admin2 admin3 admin4 user1 user2" servers="loquat sapote pomelo sudachi" n log=$LOGS/powercut.log
-    [ -n "${IP[user3]:-}" ] && vh "$V dominfo $N-user3" >/dev/null 2>&1 && home+=" user3"
-    keyring_out
+    vh "$V dominfo $N-user3" >/dev/null 2>&1 && home+=" user3"
+    keyring_out; : > "$log"
     for n in $home; do vh "$V destroy $N-$n >/dev/null 2>&1"; done
     vh "! $V list --state-running --name | grep -qE '^$N-($(echo $home | tr ' ' '|'))\$'"; check $? "the power is gone at home: $home off"
     sleep 10
     for n in $home; do vh "$V start $N-$n >/dev/null"; done; check $? "the power is back: they all start at once"
     wait_for 120 answers ${IP[admin1]}; keyring_in
+    k secrets open $F >> "$log" 2>&1 </dev/null; check $? "admin1's secret store opens again from its keyring"
     wait_for 300 answers ${IP[sudachi]}; check $? "sudachi starts by itself (no disk encryption)"
-    on sudachi "podman ps -a --format '{{.Names}} {{.Status}}' | grep tang" > "$LOGS/powercut-tang.log" 2>&1; sed 's/^/    /' "$LOGS/powercut-tang.log"
-    ! grep -q 'kn-tang-sw-.* Up' "$LOGS/powercut-tang.log"; check $? "its dedicated Tang servers stay stopped after the power cut"
-    sleep 240
-    say "    after 5 minutes: $(who_runs $servers)"
+    sleep 20; on sudachi "kiwi-stack status 2>&1 | grep -i switched" > "$LOGS/powercut-tang.log" 2>&1
+    grep -q 'switched off: kn-tang-sw-loquat, kn-tang-sw-sapote, kn-tang-sw-pomelo' "$LOGS/powercut-tang.log"; check $? "its dedicated Tang servers stay stopped: $(cat "$LOGS/powercut-tang.log")"
+    sleep 220
+    say "    after 4 minutes: $(who_runs $servers)"
     k unlock $F > "$LOGS/powercut-unlock.log" 2>&1; sed 's/^/    /' "$LOGS/powercut-unlock.log"
-    lab admin1 "curl -sS -m 20 -o /dev/null -w '%{http_code}' --cacert /home/admin/sim/control/ca.pem https://control.internal/" > "$LOGS/powercut-page.log" 2>&1
-    say "    the control page from admin1: $(cat "$LOGS/powercut-page.log")"
-    if answers ${IP[loquat]}; then
-        say "    the control node runs: its page starts the windows"
-        for n in loquat sapote pomelo; do dk POST /api/jobs "{\"action\": \"ring-window\", \"module\": \"sw-$n\"}" >> "$log" 2>&1; done
-    else
-        say "    the control node waits: its page cannot start sudachi's Tang servers; a controller with SSH (admin1) can"
-        k ring $F sw-loquat window >> "$log" 2>&1 </dev/null; check $? "sw-loquat started for a while from admin1 (ring window)"
-        wait_for 300 answers ${IP[loquat]}; check $? "loquat opens"
-        wait_for 180 eval "lab admin1 \"curl -sS -m 10 -o /dev/null --cacert /home/admin/sim/control/ca.pem https://control.internal/\""
-        check $? "the control page answers again"
-        for n in sapote pomelo; do k ring $F sw-$n window >> "$log" 2>&1 </dev/null; check $? "sw-$n started for a while"; done
-    fi
-    sed 's/^/    /' "$log" | tail -n 8
-    for n in loquat sapote pomelo; do wait_for 300 answers ${IP[$n]}; done
-    say "    then: $(who_runs $servers)"
-    sleep 330; on sudachi "podman ps -a --format '{{.Names}} {{.Status}}' | grep tang" > "$LOGS/powercut-tang2.log" 2>&1
-    ! grep -q 'kn-tang-sw-.* Up' "$LOGS/powercut-tang2.log"; check $? "the windows closed by themselves"
-    state "powercut: home off and on; sudachi up by itself, its dedicated Tang servers stopped ($(tr '\n' ';' < "$LOGS/powercut-tang.log")); after 5 min: $(who_runs $servers) before the windows; control page: $(cat "$LOGS/powercut-page.log"); see logs/powercut.out"; }
+    say "    the control page from admin1: $(lab admin1 "curl -sS -m 20 -o /dev/null -w '%{http_code}' --cacert /home/admin/sim/control/ca.pem https://control.internal/" 2>&1)"
+    reopen "$log"
+    sleep 330; on sudachi "kiwi-stack status 2>&1 | grep -i switched" > "$LOGS/powercut-tang2.log" 2>&1
+    grep -q 'switched off: kn-tang-sw-loquat, kn-tang-sw-sapote, kn-tang-sw-pomelo' "$LOGS/powercut-tang2.log"; check $? "the windows closed by themselves"
+    k desktop list $F | sed 's/^/    /'
+    state "powercut: home off and on; sudachi up by itself with its dedicated Tang servers stopped; then: $(who_runs $servers)"; }
 
 t_down() {
     say "removes on $VMHOST: $(vh "$V list --all --name | grep '^$N-' | tr '\n' ' '") the networks $N-out $N-home, $D, $R"

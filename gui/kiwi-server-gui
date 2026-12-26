@@ -11567,6 +11567,8 @@ class Window(Adw.ApplicationWindow):
         m["wol"] = own and bool(self.doc.get(h, ("network", "wol")) or self.doc.get("defaults", ("network", "wol")))
         m["sites"] = {site: site_labels(st).get(site) or "" for site in st.get("sites") or []}
         m["logins"] = st.get("logins") or []
+        # a second master in use: its range for phones (its System fold's Settings, as the page's)
+        m["mesh"] = machtable.mesh_of(machtable.masters_in_use(self.fleet_info)).get(h, "")
         # its apps that a person may start on their warm standby while it does not answer
         m["starts"] = partstandby.offers(m, {n: live for n, live in self.live.items() if live})
         return m
@@ -11703,6 +11705,7 @@ class Window(Adw.ApplicationWindow):
             "firmware": lambda: self.firmware_ask(host), "mute": lambda: self.leave_out(rest.split(":")[0], host),
             "unmute": lambda: self.leave_out(rest.split(":")[0], host, on=False),
             "take-site": lambda: self.take_site(host, rest.rpartition(":")[0]),
+            "set-here": lambda: self.set_here(rest),
             "firmware-now": lambda: self.firmware_ask(host),        # (its question offers Install and reboot now)
             "luks": lambda: self.show_luks(host), "master-use": lambda: self.master_use_ask(host),
             "master-places": lambda: self.master_places(host), "standby-use": lambda: self.master_back_ask(host),
@@ -11899,6 +11902,60 @@ class Window(Adw.ApplicationWindow):
             self.sync(after_save=True)
         self.mark_dirty()
         again()
+
+    def set_here(self, rest):
+        """One setting of a machine set in place from its row (kiwiserver.ui.SET_HERE: Automatic OS updates, its maintenance
+        window; set-here:FIELD:VALUE:MACHINE): typed into its Settings form and saved as that form's Save saves it
+        (form.changes, the same checks; on the control node where the network has one, checked there too). The page posts the
+        same field to /hosts/NAME/settings."""
+        from kiwiserver import form as formmod
+        got = uimod.set_here_parts(rest)
+        if not got or got[2] not in self.doc.hosts():
+            return
+        field, value, host = got
+        if self.doc.dirty or self.writing() or self.saving:
+            self.toast("Save your other changes first" if self.doc.dirty else "The fleet file is being changed. Try again when that is done.")
+            return self.render_current()
+        try:
+            groups = formmod.groups({"roles": self.roles, "modules": list(self.module_schemas.values())}, list(self.targets),
+                                    self.doc.data, host)
+            changes, wrong = formmod.changes(groups, {field: value})
+            if wrong:
+                raise KiwiError(next(iter(wrong.values())))
+        except KiwiError as e:
+            self.toast("Not saved: %s" % e, "bad")
+            return self.render_current()
+        if not changes:
+            return self.render_current()
+        had = copy.deepcopy(self.doc.data)
+        for p, v in changes.items():
+            self.doc.set(host, p, v)
+        self.undo_discard = None
+        label = next((f["label"] for g in groups for f in g["fields"] if f["name"] == field), field)
+        said = "%s: %s saved" % (host, label)
+        where, done = self.save_on_node(said)       # (the network has a control node: there, checked there)
+        if where == "node" and done is False:      # refused there: the change goes from this window too, never saved later
+            self.doc.data, self.doc.dirty = had, False
+            self.mark_dirty()
+            return self.render_current()
+        if where == "file":
+            was = copy.deepcopy((self.doc.base or {}).get("hosts") or {})
+            try:
+                self.doc.save()
+            except OSError as e:
+                self.alert("Save failed", str(e))
+                return self.render_current()
+            self.note_saved(was)
+            self.toast(said, "ok")
+            self.sync(after_save=True)
+        st = self.status.get(host)
+        if st is not None and field.startswith("updates."):     # (its rows say the new value until the next listing)
+            up = dict(st.get("updates") or {})
+            up[field.split(".", 1)[1]] = formmod.from_text({"enabled": "bool", "days": "list", "length_minutes": "int"}.get(
+                field.split(".", 1)[1], "string"), value) if field != "updates.enabled" else value == "yes"
+            st["updates"] = up
+        self.mark_dirty()
+        self.render_current()
 
     # (what asks by itself before it does anything: the model's question is that one)
     UI_ASKS_ITSELF = ("apply", "firmware", "machine", "remove-controller", "revoke-invite", "device-tunnel", "device-remove",
@@ -12212,6 +12269,12 @@ class Window(Adw.ApplicationWindow):
             row.set_subtitle_selectable(True)
         for text, kind in r.get("pills") or []:
             suffix(pill(text, kind))
+        if r.get("parts"):                  # a chip each with the app's name, its title when pointed at (uihtml's .adw-parts)
+            chips = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=4, row_spacing=4, max_children_per_line=12,
+                                valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
+            for part, title in r["parts"]:
+                chips.append(Gtk.Label(label=part, css_classes=["ks-part"], tooltip_text=title or None))
+            suffix(chips)
         if r.get("value") is not None:
             suffix(Gtk.Label(label=r["value"], xalign=1, wrap=True, natural_wrap_mode=Gtk.NaturalWrapMode.NONE,
                                      max_width_chars=60, justify=Gtk.Justification.RIGHT, selectable=bool(r.get("copy")),
@@ -12359,7 +12422,8 @@ class Window(Adw.ApplicationWindow):
                 box = Gtk.Box(spacing=8)
                 if p.get("warn"):           # (a warning's icon and colour, as the page draws it)
                     box.append(Gtk.Image(icon_name="dialog-warning-symbolic", css_classes=["warning"], valign=Gtk.Align.START))
-                text = caption(p["text"])
+                # (its words that lead somewhere are links: said_label, as the page's)
+                text = said_label(p["said"], self.follow, css_classes=["dim-label", "caption"]) if p.get("said") else caption(p["text"])
                 if p.get("warn"):
                     text.add_css_class("warning")
                 text.set_wrap(True)
@@ -12631,11 +12695,11 @@ class Window(Adw.ApplicationWindow):
             g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name)) if w]))
             return g
 
-        def details(_p):
+        def details(_p):            # (its settings are the fold's Settings group above: ui.system_settings)
             st, live = self.status.get(name) or {}, self.live.get(name)
             f = (live or {}).get("facts") or {}
-            return [g for g in (self.machine_group(f) if f else None, self.network_group(name, st, live, f),
-                                self.deploy_group(name, st, f),
+            return [g for g in (self.machine_group(f) if f else None, self.network_group(name, st, live, f, shared=True),
+                                self.deploy_group(name, st, f, shared=True),
                                 self.stops_group(name) if live and live.get("ok") and st.get("stops") else None) if g is not None]
 
         def sign(_p):
@@ -12877,7 +12941,8 @@ class Window(Adw.ApplicationWindow):
             return self.host_columns["backups"].show(parts)
         if not CLASSIC_UI:
             self.netboot_of(name)           # (its reinstall over the network: asked now and then while it is looked at)
-            return self.host_columns["overview"].show(self.ui_draw(uimod.machine_overview(self.ui_machine(name)), self.ui_slots(name)))
+            return self.host_columns["overview"].show(self.ui_draw(uimod.machine_overview(self.ui_machine(name), titles=self.part_titles()),
+                                                                   self.ui_slots(name)))
         problems = self.problems_of(name)
         parts = []
         if state == "new":
@@ -13231,11 +13296,14 @@ class Window(Adw.ApplicationWindow):
             g.add(more)
         return g
 
-    def network_group(self, name, st, live, f):
+    def network_group(self, name, st, live, f, shared=False):
+        """Its addresses. `shared`: in the System fold of the shared look, whose Settings group says its name, what the VPN
+        reaches on it, its range for phones and its IP address with their links (ui.system_settings): not twice."""
         g = Adw.PreferencesGroup(title="Addresses")
         if live:
             g.add(info_row("Reached at", live["target"], copy=True))
-        g.add(info_row("Name", st.get("hostname") or name, copy=True))
+        if not shared:
+            g.add(info_row("Name", st.get("hostname") or name, copy=True))
         note = machtable.vpn_client_note(st.get("vpn_client_for"))      # it stays on the VPN client: what it does not have
         if st.get("places") and not note and machtable.masters_in_use(self.fleet_info):    # two masters in use: the masters it is on
             row = info_row("VPN address", " · ".join("%s on %s" % (a or "none yet", ", ".join(on))
@@ -13248,16 +13316,16 @@ class Window(Adw.ApplicationWindow):
             if note:
                 row.add_suffix(info_button(note))
             g.add(row)
-        if st.get("vpn_open"):
+        if st.get("vpn_open") and not shared:
             row = info_row("Open on the VPN", machtable.vpn_open_line(st["vpn_open"]))
             row.add_suffix(info_button(machtable.VPN_OPEN_INFO))
             g.add(row)
         mesh = machtable.mesh_of(machtable.masters_in_use(self.fleet_info)).get(name)
-        if mesh:                    # a second master in use: its range for phones with the plain WireGuard app
+        if mesh and not shared:     # a second master in use: its range for phones with the plain WireGuard app
             row = info_row("Range for phones", mesh, copy=True)
             row.add_suffix(info_button("For devices with the plain WireGuard app, which tell masters apart by range. This master translates it to the VPN subnet."))
             g.add(row)
-        if st.get("address"):
+        if st.get("address") and not shared:
             g.add(info_row("IP address", "by DHCP" if st["address"] == "dhcp" else st["address"], copy=True))
         t = f.get("tunnel")
         if t:
@@ -13343,10 +13411,16 @@ class Window(Adw.ApplicationWindow):
             g.add(row)
         return g
 
-    def deploy_group(self, name, st, f):
+    def deploy_group(self, name, st, f, shared=False):
+        """How it is installed. `shared`: in the System fold of the shared look, whose Settings group says its operating
+        system and role, its apps, its install disk and its OS updates, those set in place (ui.system_settings): not twice."""
         g = Adw.PreferencesGroup(title="Deployment")
         if f:
             g.add(info_row("Role applied", when(f.get("applied"))))
+        if shared:
+            built = st.get("status") or {}
+            g.add(info_row("Install media", "made" if built.get("iso") else "scripts rendered" if built.get("script") else "nothing built yet"))
+            return g
         g.add(info_row("Operating system and role", "%s, %s" % (self.value_of(name, "target", "ucore"), self.value_of(name, "role", "bare"))))
         if st.get("modules"):           # a chip each with the module's name, as in the Machines table
             row, titles = plain_row("Apps"), self.part_titles()

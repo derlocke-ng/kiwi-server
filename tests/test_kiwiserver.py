@@ -25481,6 +25481,24 @@ class TestFirstRunPage(StoreBase):
             if "arm_auto" in t.name:
                 t.join(20)
 
+    def test_a_setting_set_in_place_on_its_machines_page_goes_back_there(self):
+        """514: Automatic OS updates and its maintenance window are set in place from a machine's System fold (ui.SET_HERE):
+        one field to its Settings form's own path, checked as Save checks it, and back to the fold with what was done."""
+        cookie, csrf = self.made()
+        node = self.node()
+        status, where, _ = self.ask("/hosts/%s/settings" % node, {"csrf": csrf, "f:updates.enabled": "no", "back": "details"}, cookie)
+        self.assertEqual((status, where.split("answer=")[0]), (303, "/hosts/%s?details=1&" % node))
+        self.assertTrue(where.endswith("#details"))
+        self.assertIs(self.data()["hosts"][node]["updates"]["enabled"], False)          # that field, and nothing else
+        self.assertIn("Saved. The machine gets it at setup.", self.ask(where.split("#")[0], cookie=cookie)[1])
+        status, where, _ = self.ask("/hosts/%s/settings" % node, {"csrf": csrf, "f:updates.time": "25:00", "back": "details"}, cookie)
+        self.assertEqual((status, where.split("answer=")[0]), (303, "/hosts/%s?details=1&" % node))
+        self.assertIn("Not saved: “Maintenance window start” must be HH:MM (24h)", self.ask(where.split("#")[0], cookie=cookie)[1])
+        self.assertNotIn("time", self.data()["hosts"][node]["updates"])
+        # without `back`: the Settings tab, as before
+        self.assertEqual(self.ask("/hosts/%s/settings" % node, {"csrf": csrf, "f:updates.days": "Sat"}, cookie)[1].split("&answer=")[0],
+                         "/hosts/%s/settings?saved=1" % node)
+
     def test_what_a_machine_sets_itself_is_marked_shown_alone_and_reset(self):
         """After Foreman: each setting says where its value comes from, the page can show only a
         machine's own, and one tick brings a setting back to what every machine has."""

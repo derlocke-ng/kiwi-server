@@ -20,12 +20,14 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
            {…, property: True}  AdwActionRow.property: the title small and dimmed above its text
            {…, switch: {on, do, tip}}  a GtkSwitch at the end; `do` is what turning it does
            {…, choice: {value, options: [(value, label)], do}}  a drop-down that acts at once: `do` % the value chosen
+           {…, parts: [[app, title]]}  a chip each with the app's name at the end, its title when pointed at
     button {label, do, style ("", "suggested", "destructive", "flat"), ask: [heading, body, verb], icon}  (a group's
            `buttons` stand in its heading, small and flat, after its ⓘ)
     menu   [{label, line, do, ask}]
     tile   {value, label, level, go, tip}
            {kind: "table", counts, filter, buttons, menu, bar, cols, groups, empty}  the Machines table (machines())
            {kind: "note", text, links: [(label, go)], warn}  a dimmed line under the rest (warn: a warning's colour and icon)
+           {kind: "note", text, said: [text | {words, go}]}  ...whose words that name a thing lead to it (said_link)
            {kind: "form", title, info, do, fields: [{name, label, hint, pattern, required}], submit}  a group of entry
            rows (AdwEntryRow; on the page a form) and its button: `do` gets what was typed, by the fields' names;
            a `submit` with an `ask` asks first
@@ -242,7 +244,15 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             # a backup server's offsite copy: {place, time} (`list`'s offsite); None: it is no backup server
             "offsite": listed.get("offsite") if isinstance(listed.get("offsite"), dict) else None,
             # the control node's (engine_words): in the page's listing, in the last look it gives Kiwi Server
-            "engine": next((x["engine"] for x in (listed, said) if (x.get("engine") or {}).get("state")), None)}
+            "engine": next((x["engine"] for x in (listed, said) if (x.get("engine") or {}).get("state")), None),
+            # its settings the System fold says (system_settings), as `list --porcelain` has them: operating system,
+            # install disk, its maintenance window as it keeps it (with why and an overlap), what the VPN reaches on it;
+            # `mesh`: a second master's range for phones (each side puts it in: it needs the masters in use)
+            "target": listed.get("target") or "", "disk": str(listed.get("disk") or ""),
+            "updates": listed.get("updates") if isinstance(listed.get("updates"), dict) else None,
+            "updates_why": listed.get("updates_why") or "",
+            "updates_overlap": listed.get("updates_overlap") if isinstance(listed.get("updates_overlap"), dict) else None,
+            "vpn_open": list(listed.get("vpn_open") or []), "mesh": ""}
 
 
 def engine_words(e):
@@ -1006,7 +1016,7 @@ def machine_place(net, name, tab="overview"):
                       for key, label, line, sec in machine_menu(m)],
              "hero": hero, "tab": tab,
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/hosts/%s?tab=%s" % (name, k)} for k, t, i in TABS],
-             "parts": with_places(machine_overview(m, first), places_part(m, net)) if tab == "overview" else machine_services(m, net) if tab == "services" else
+             "parts": with_places(machine_overview(m, first, net.get("titles")), places_part(m, net)) if tab == "overview" else machine_services(m, net) if tab == "services" else
              machine_backups(m, net) if tab == "backups" else [{"kind": "slot", "name": tab}]}
     return place
 
@@ -1351,7 +1361,7 @@ def first_step(m, first=""):
     return group("", [row("Not installed", words, buttons=[act])], where="controller", key="first-step")
 
 
-def machine_overview(m, first=""):
+def machine_overview(m, first="", titles=None):
     name, f, parts = m["name"], m["facts"], []
     banner = machine_banner(m)
     if banner:
@@ -1441,9 +1451,110 @@ def machine_overview(m, first=""):
     parts.append(group("Actions", rows))
     menu = [label.rstrip("…") for k, label, _l, _s in machine_menu(m) if k != "reboot-self"]       # (Reboot says it already)
     parts.append({"kind": "note", "text": "%s and more: under ⋮ at the top." % ", ".join(menu[:2])})
+    # its settings first, the same rows on every side (514), then what each side knows of it itself (the slot)
     parts.append({"kind": "fold", "title": "System",
-                  "parts": [{"kind": "slot", "name": "details"}]})
+                  "parts": [x for x in (system_settings(m, titles),) if x] + [{"kind": "slot", "name": "details"}]})
     return parts
+
+
+# ---- a machine's settings as its System fold says them (514, the list's step 3: "set where shown") ----
+# What a row may set in place, one field of its Settings form each, with that form's own checks (the page posts it to
+# /hosts/NAME/settings, Kiwi Server types it into the form as its Save does): Automatic OS updates and its maintenance
+# window, safe in place (they take effect with its next report). Its name, operating system, role, install disk, IP
+# address and range for phones rename, re-address or wipe: those rows lead to the field only.
+SET_HERE = ("updates.enabled", "updates.days", "updates.time", "updates.length_minutes")
+DAY_NAMES = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday", "Fri": "Friday", "Sat": "Saturday",
+             "Sun": "Sunday"}
+WINDOW_LENGTHS = (30, 60, 90, 120, 180, 240, 360)
+MESH_INFO = "For devices with the plain WireGuard app, which tell masters apart by range. This master translates it to the VPN subnet."
+
+
+def set_here(name, value, host):
+    """The `do` that sets one field of SET_HERE on a machine: set-here:FIELD:VALUE:MACHINE (a value may hold a colon)."""
+    return "set-here:%s:%s:%s" % (name, value, host)
+
+
+def set_here_parts(rest):
+    """(field, value, machine) of a set-here's rest; None for a field that is not one of SET_HERE."""
+    head, _c, host = str(rest or "").rpartition(":")
+    name, _c, value = head.partition(":")
+    return (name, value, host) if name in SET_HERE and host else None
+
+
+def window_days(days):
+    """A maintenance window's days as the Days list has them: in the week's order, every day where none are named."""
+    have = {str(d)[:3].capitalize() for d in days or []}
+    return " ".join(d for d in DAY_NAMES if d in have) or " ".join(DAY_NAMES)
+
+
+def window_rows(m):
+    """Automatic OS updates as a switch, and while they are on its maintenance window, a row that opens to its days, its
+    start and its length, each chosen in place (the same three fields as OS updates in its Settings), its OS updates
+    settings one click away; where it stays in a window another machine it needs restarts in, that warning."""
+    name, up = m["name"], m.get("updates") or {}
+    on = up.get("enabled", True) is not False
+    rows = [row("Automatic OS updates", ("Installed: it reboots in its maintenance window" if (m["facts"] or {}).get("reboot") else
+                                         "It reboots in its maintenance window when it must") if on else "Off: only Update installs them",
+                switch={"on": on, "do": set_here("updates.enabled", "no" if on else "yes", name), "tip": "Automatic OS updates"},
+                mark=("set", "updates.enabled"))]
+    if not on:
+        return rows
+    from . import windows as windowsmod
+    days, start = window_days(up.get("days")), str(up.get("time") or "")
+    try:
+        length = int(up.get("length_minutes") or 0)
+    except (TypeError, ValueError):
+        length = 0
+    sets = [(" ".join(DAY_NAMES), "Every day"), ("Mon Tue Wed Thu Fri", "Monday to Friday"), ("Sat Sun", "Saturday and Sunday")] + \
+        [(d, n) for d, n in DAY_NAMES.items()]
+    if days not in [v for v, _l in sets]:
+        sets.insert(0, (days, ", ".join(DAY_NAMES[d] for d in days.split())))
+    times = ["%02d:%02d" % (h, q) for h in range(24) for q in (0, 30)]
+    if start and start not in times:
+        times = sorted(times + [start])
+    lengths = list(WINDOW_LENGTHS) if length in WINDOW_LENGTHS or not length else sorted(WINDOW_LENGTHS + (length,))
+    words = windowsmod.words(up)
+    rows.append(row("Maintenance window", "%s for %s" % (capital(words), duration(length * 60)) if words and length else "–",
+                    info=m.get("updates_why") or "", mark=("set", "window"), expand=[
+                        row("Days", choice={"value": days, "options": sets, "do": set_here("updates.days", "%s", name)}),
+                        row("Start", choice={"value": start, "options": [(t, t) for t in times],
+                                             "do": set_here("updates.time", "%s", name)}),
+                        row("Length", choice={"value": str(length), "options": [(str(x), duration(x * 60)) for x in lengths],
+                                              "do": set_here("updates.length_minutes", "%s", name)}),
+                        row("OS updates settings", "All of them, on its Settings tab", go=settings_at(name, "base:OS updates"))]))
+    over = m.get("updates_overlap")
+    if isinstance(over, dict) and over.get("title"):        # (its window stays where another one it needs restarts: windows.overlap_words)
+        rows.append(row(over["title"], over.get("line") or "", icon=["dialog-warning-symbolic", "warn", ""], info=over.get("info") or "",
+                        lines=0))
+    return rows
+
+
+def system_settings(m, titles=None):
+    """The settings a machine's System fold says, one group on every side (the page and Kiwi Server drew the fold each
+    their own way, with other rows): each row leads to the field that sets it, Automatic OS updates and its maintenance
+    window are set in place (window_rows). `titles`: {app: its title}, its chips' tooltips."""
+    name, rows = m["name"], []
+    machine = settings_at(name, "base:Machine")
+    rows.append(row("Name", value=m["hostname"] or name, copy=True, go=machine, mark=("set", "hostname")))
+    rows.append(row("Operating system", value=m.get("target") or "ucore", go=machine, mark=("set", "target")))
+    rows.append(row("Role", value=m["role"], go=machine, mark=("set", "role")))
+    if m["modules"]:            # a chip each, the app's name; its title when pointed at (as in Machines)
+        rows.append(row("Apps", parts=[[x, (titles or {}).get(x) or ""] for x in m["modules"]], go=settings_at(name, "parts"),
+                        mark=("set", "modules")))
+    if m.get("disk"):
+        rows.append(row("Install disk", value=m["disk"], go=machine, mark=("set", "disk")))
+    if m.get("address"):
+        rows.append(row("IP address", value="by DHCP" if m["address"] == "dhcp" else m["address"], copy=True,
+                        go=settings_at(name, "base:LAN"), mark=("set", "address")))
+    if m.get("vpn_open"):
+        rows.append(row("Open on the VPN", value=machtable.vpn_open_line(m["vpn_open"]), info=machtable.VPN_OPEN_INFO,
+                        go="/access", mark=("set", "vpn_open")))
+    if m.get("mesh"):           # (a second master in use: its range for phones with the plain WireGuard app)
+        rows.append(row("Range for phones", value=m["mesh"], copy=True, info=MESH_INFO, go=settings_at(name, "mod:vpn-server"),
+                        mark=("set", "mesh")))
+    if m.get("updates") is not None:
+        rows += window_rows(m)
+    return group("Settings", rows, key="settings")
 
 
 # what each disk is, as a machine reports it (facts.disks_of; docs/design/disks.md): (pill, its colour). The report does
@@ -2078,7 +2189,7 @@ def stored_rows(m, net):
         rows.append(row(name, " · ".join(size + ([util.count(r["snapshots"], "backup")] if r.get("snapshots") is not None else [])),
                         go="/hosts/%s?tab=backups" % name if known else None, mark=("stored", name)))
     if store:
-        rows = rows or [row("No machine yet", "Name it as a machine's backup server")]
+        rows = rows or [row("No machine yet", "Name it as a machine's backup server", go="/backups")]      # (Back up to, in ⋮ there)
         rows.append(row("Free space", "%s · %s" % (size_kib(store.get("free_kib") or 0), facts.disk_word(store.get("mount") or "")), buttons=[_prune(m["name"])]))
     return rows + ([offsite_row(m)] if m.get("offsite") is not None else [])
 
@@ -2262,10 +2373,13 @@ def machine_backups(m, net):
         rows = standby_app_rows(m, move=False)          # (Move app is right above)
         for x in ((net.get("standby") or {}).get(name) or []) if m["ok"] else []:
             age = x.get("age")
+            # (its setting Warm standby, under LAN: a link, never a switch; taking it away drops the replica: 514)
             rows.append(row("%s standby: %s" % (x["part"], x["ready_on"]),
                             "Switch over moves it there with all its data" if age is None and "age" not in x else
                             "No replica there yet" if age is None else "Its replica is current" if age < 90 else
                             "Its replica is %s old" % short(age),
+                            menu=[{"label": "Warm standby settings", "line": "Its setting under LAN",
+                                   "do": settings_at(name, "base:LAN")}],
                             buttons=[button("Switch over", "switch:%s:%s" % (x["part"], name), "flat", [
                                 "Switch %s over to %s?" % (x["part"], x["ready_on"]), "It stops on %s, %s fetches the last of its "
                                 "data and starts it. %s has to answer for that." % (name, x["ready_on"], name), "Switch over"])]))
@@ -2908,7 +3022,7 @@ def vpn_group_place(name, d, choices):
     return {"key": "vpn-group", "title": name, "sub": "VPN group", "back": {"to": "/devices", "label": "Devices"},
             "parts": [group("", [now])] + ([form] if form else [
                 {"kind": "status", "icon": "network-vpn-symbolic", "title": "No VPN groups",
-                 "desc": "Access rules makes them."}])}
+                 "desc": "Access rules makes them.", "buttons": [button("Access rules", "/access", "suggested")]}])}
 
 
 def device_row(d, groups=False):
@@ -2933,6 +3047,9 @@ def device_row(d, groups=False):
                               ("Everything, the Internet too, goes through the VPN." if change == "full"
                                else "Only the network goes through the VPN; its own Internet stays as it is."
                                + (" " + addone.TUNNEL_LOCK if d.get("own_key") else "")) + again, "Change"]}]
+            # (its exit, two masters in use, is its VPN group's: Exit through in Access rules, at that group; 514)
+            + ([{"label": "Exit through…", "line": "Set for its group under Access rules", "do": "/access#who-%s" % d["group"]}]
+               if d.get("internet") and d.get("group") else [])
             + ([{"label": "VPN group…", "line": "A new VPN address in another group", "do": "device-group:%s" % d["name"]}]
                if groups and not d["name"].endswith("-join") else [])
             + ([{"label": "Lock tunnel" if d["tunnel_choice"] else "Allow tunnel change",
@@ -3450,7 +3567,7 @@ def desktop_overview(v, said, now):
         rows.append(row("Clock", clock[0] + ". Set its date and time to automatic.", property=True, lines=0, dot=clock[1]))
     tunnel = clientagent.tunnel_words(rep, v.get("block"))
     if tunnel:
-        rows.append(row("Tunnel", tunnel, property=True, lines=0, info=TUNNEL_INFO))
+        rows.append(row("Tunnel", tunnel, property=True, lines=0, info=TUNNEL_INFO, go="/desktops/%s?tab=settings" % name))
     ks = clientagent.killswitch_words(dict(rep or {}, kind=(v.get("block") or {}).get("kind")))   # (none on a managed desktop, a file it refused, one too old)
     if ks:
         what = ks[0].replace("Kill switch ", "", 1)
@@ -3516,13 +3633,15 @@ def desktop_settings(v):
             field("", "apps_shown", "hidden", "1")], desc="From Flathub, for everyone on it. Taken off, an app is uninstalled.", key="apps"))
     else:
         added = TUNNEL_WORDS[v.get("added") or "split"].lower()
-        inner.append(group("Tunnel", [row("User choice", "On the desktop; it started with %s" % added, lines=0, info=TUNNEL_OWN_INFO)]))
+        # (on the VPN it is a row of Devices too, whose ⋮ changes its tunnel: 514)
+        inner.append(group("Tunnel", [row("User choice", "On the desktop; it started with %s" % added, lines=0, info=TUNNEL_OWN_INFO,
+                                          go="/devices?q=%s" % name if v.get("on_vpn") else None)]))
     un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
     bound = [str(r) for r in un.get("rings") or []]
     rings = list(v.get("rings") or [])
     gaps = v.get("ring_gaps") or {}
     disk = [field("Tang server %s" % r, "ring." + r, "switch", r in bound, sub=gaps.get(r) or "") for r in rings] + ([field("", "rings_shown", "hidden", "1")] if rings else [])
-    inner.append(group("Disk", disk or [row("LUKS password only", "This network runs no Tang server", lines=0)],
+    inner.append(group("Disk", disk or [row("LUKS password only", "This network runs no Tang server", lines=0, go="/unlock")],
                        desc="Network unlock (NBDE): its Clevis binding to these Tang servers" if rings else "",
                        info="Its LUKS password opens it at its console too." if rings else ""))
     from . import clientiso
@@ -3944,8 +4063,10 @@ def access(rules, hidden=None, loose=(), error="", saved="", follow=False):
             info="Nothing: set access after saving. Every app: users. All VPN and admin: admins' devices.")],
         desc="A device goes into it under Devices, Add device."))
     parts.append(sheet(inner, "access-save"))
-    parts.append({"kind": "note", "text": "Devices in no group reach everything on the VPN%s." % (
-        (": " + ", ".join(loose)) if loose else "")})
+    said = ["Devices in no group reach everything on the VPN"]
+    for i, n in enumerate(loose or []):         # (each one's VPN group page, where it is moved into one: 514)
+        said += [": " if not i else ", ", said_link(n, "device-group:%s" % n)]
+    parts.append({"kind": "note", "text": said_plain(said + ["."]), "said": said + ["."]})
     return {"key": "access", "title": "Access rules", "sub": "", "parts": parts}
 
 

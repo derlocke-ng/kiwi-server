@@ -167,10 +167,20 @@ def menu(entries, ctx, title):
             '<div class="pop" role="menu">%s</div></details>' % (esc(title), esc(title), icon("view-more-symbolic"), "".join(items)))
 
 
-def said(pieces):
+def said(pieces, ctx=None):
     """A sentence of kiwiserver.ui (said_link, 514 step 3) as HTML: the words that name a setting or a place are its link.
-    A link the reader's role may not open goes as plain words where the page is filtered (only())."""
-    return "".join(esc(p) if isinstance(p, str) else '<a class="said" href="%s">%s</a>' % (esc(p["go"]), esc(p["words"])) for p in pieces or [])
+    A link the reader's role may not open goes as plain words where the page is filtered (only()). With `ctx`, a link that
+    is a `do` (device-group:NAME) goes where the page's act says, and stays plain words where it has no way for it."""
+    def href(go):
+        if ctx is None or go.startswith("/"):
+            return go
+        a = ctx.act(go, "")
+        return a["href"] if a and "href" in a else None
+    out = []
+    for p in pieces or []:
+        to = None if isinstance(p, str) else href(p["go"])
+        out.append(esc(p if isinstance(p, str) else p["words"]) if to is None else '<a class="said" href="%s">%s</a>' % (esc(to), esc(p["words"])))
+    return "".join(out)
 
 
 def help_mark(text, link=""):
@@ -215,6 +225,9 @@ def row(r, ctx):
     chevron = go is not None and r["go"].startswith("/") and not any(b["do"] == r["go"] for b in r.get("buttons") or [])
     tail = spark(r["spark"]) if r.get("spark") else ""
     tail += "".join(pill(t, k) for t, k in r.get("pills") or []) + (pill(r["tag"], "acc") if r.get("tag") else "")
+    if r.get("parts"):                      # (a chip each with the app's name, as Machines has them)
+        tail += '<span class="adw-parts">%s</span>' % "".join('<span class="ks-part"%s>%s</span>' % (
+            (' title="%s"' % esc(t)) if t else "", esc(n)) for n, t in r["parts"])
     if r.get("value") is not None:
         tail += '<span class="adw-value dim%s">%s</span>' % (" sel" if r.get("copy") else "", esc(r["value"]))
     if r.get("choice"):
@@ -879,9 +892,10 @@ def draw(parts, ctx):
             out.append(grid(p, ctx) if p.get("widths") else table(p, ctx))
         elif p["kind"] == "note":
             links = [(label, ctx.act(go, label)) for label, go in p.get("links") or []]
+            words = said(p["said"], ctx) if p.get("said") else esc(p["text"])      # (its words that lead somewhere: links)
             out.append('<p class="caption adw-note">%s%s</p>' % (
-                ('<span class="warn-t">%s %s</span>' % (theme_icon("dialog-warning-symbolic"), esc(p["text"])) if p.get("warn")
-                 else '<span class="dim">%s</span>' % esc(p["text"])), "".join(
+                ('<span class="warn-t">%s %s</span>' % (theme_icon("dialog-warning-symbolic"), words) if p.get("warn")
+                 else '<span class="dim">%s</span>' % words), "".join(
                 ' <a href="%s">%s</a>' % (esc(a["href"]), esc(label)) for label, a in links if a and "href" in a)))
         elif p["kind"] == "status":
             buttons = "".join(control(b, ctx, "adw-btn pill") for b in p.get("buttons") or [])
@@ -1066,7 +1080,7 @@ background:var(--adw-bg);border-top:1px solid var(--adw-shade)}
 .c-parts{display:flex;gap:4px;overflow:hidden;white-space:nowrap}a.c-parts{color:inherit;text-decoration:none;border-radius:6px}a.c-parts:hover .ks-part{background:color-mix(in srgb,var(--adw-fg) 14%,transparent)}
 .ks-mh{display:inline-block;width:30px;text-align:center;letter-spacing:0}.c-load{display:none}.c-parts>.ks-part:not(.more){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:clip}.c-use{display:flex;gap:3px}
 .ks-part{font-family:monospace;font-size:.82em;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--adw-fg) 7%,transparent);opacity:.9}
-.ks-part.more{background:transparent}
+.ks-part.more{background:transparent}.adw-parts{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}
 .ks-meter{display:inline-block;width:30px;height:8px;border-radius:99px;background:color-mix(in srgb,currentColor 15%,transparent);overflow:hidden}
 .ks-meter>span{display:block;height:100%;border-radius:99px;background:var(--adw-accent-bg)}.ks-meter>.warn{background:var(--adw-warning-bg)}.ks-meter>.bad{background:var(--adw-error-bg)}
 .c-tick input{margin:0 0 0 6px;width:18px;height:18px}details.adw-fold{margin:0}.ok-t{color:var(--adw-success)}.warn-t,.caption.warning{color:var(--adw-warning)}.bad-t,.caption.error{color:var(--adw-error)}

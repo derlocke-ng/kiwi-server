@@ -1623,7 +1623,7 @@ def assess(f, quiet=(), now=None):
             elif not t["ok"]:
                 problems.append(warn("the restore test of %s failed%s" % (t["part"], ": " + t["why"] if t["why"] else ""),
                                      "restore-test", "Of %s" % t["part"]))
-        done = [t for t in tests if t["age"] is not None]
+        done = [t for t in tests if t["ok"] and t["age"] is not None]        # (one that did not run proves nothing: recovery.py says so too)
         if done and all(t["ok"] or t.get("untested") for t in tests):
             ago = lasts_s(min(t["age"] for t in done))
             notes.append(Note("restore last tested %s ago" % ago, "Restore test", "OK, %s ago" % ago))

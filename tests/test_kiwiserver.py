@@ -15701,7 +15701,7 @@ peers=4 3
         state, problems, notes = facts.assess(facts.parse(base + ok + un, local_now=now))
         self.assertEqual((state, problems), ("ok", []))
         self.assertIn("restore test of cloud not run: no room in /var/tmp to restore its database part", notes)
-        self.assertIn("restore last tested 60 minutes ago", notes)
+        self.assertIn("restore last tested 2 days ago", notes)          # (the last test that ran)
         # whether its timer is set up, and a turn it missed for a backup that ran
         f = facts.parse(base + "backup_test_on=yes\nbackup_test_missed=%d waited\n" % (now - 7200), local_now=now)
         self.assertEqual((f["backup"]["test_on"], f["backup"]["test_missed"]), (True, {"age": 7200, "how": "waited"}))

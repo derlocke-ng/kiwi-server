@@ -256,27 +256,60 @@ def restore(data, passphrase, into, most=None):
         raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup, "
                               "or it is not a kiwi-server network backup",
                               page="the backup passphrase does not open this network backup, or it is not a network backup")
-    os.makedirs(into, mode=0o700, exist_ok=True)
     names = []
     kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
     with tar:
+        there = []
         for m in members:
             parts = m.name.split("/")
             if m.name.startswith("/") or ".." in parts or not (m.isfile() or m.isdir()):
                 raise KiwiError("refusing archive member %r" % m.name)
+            # what is there already and is not as this backup has it: nothing is written over it (the same rule as restore_copy's)
+            if differs(into, m.name, tar.extractfile(m).read() if m.isfile() else None):
+                there.append(m.name)
+        if there:
+            raise KiwiError("%s holds a network already (%s): give an empty directory with --into"
+                            % (into, ", ".join(sorted(there)[:NAMED_MOST])))
+        os.makedirs(into, mode=0o700, exist_ok=True)
+        for m in members:
             try:
                 tar.extract(m, into, **kw)
             except (OSError, ValueError, tarfile.TarError) as e:    # a folder and a file of one name, a full disk …
                 raise KiwiError("the network backup could not be unpacked (%s): %s" % (m.name[:80], getattr(e, "strerror", None) or e))
             if m.isfile():
                 names.append(m.name)
-    runs = {os.path.normpath(m.name) for m in members if m.isfile() and m.mode & 0o100}
-    for root, dirs, files in os.walk(into):
-        os.chmod(root, 0o700)
-        for f in files:
-            name = os.path.relpath(os.path.join(root, f), into)
-            os.chmod(os.path.join(root, f), 0o700 if name in runs and name.split(os.sep)[0] != "secrets" else 0o600)
+    # (its own files and folders only, and the folders on their way: what else the directory holds keeps its modes)
+    folders = {os.path.dirname(os.path.normpath(m.name)) for m in members} | {os.path.normpath(m.name) for m in members if m.isdir()}
+    for d in folders:
+        while d:
+            os.chmod(os.path.join(into, d), 0o700)
+            d = os.path.dirname(d)
+    for m in members:
+        if m.isfile():
+            name = os.path.normpath(m.name)
+            runs = m.mode & 0o100 and name.split(os.sep)[0] != "secrets"
+            os.chmod(os.path.join(into, m.name), 0o700 if runs else 0o600)
     return names
+
+
+def differs(into, name, mine):
+    """Is `name` in `into` there already and not as a restore would write it: `mine` its bytes, None a folder. Through a link on
+    the way there, it is another (a file written through it would land outside `into`)."""
+    path, at = os.path.join(into, name), into
+    for part in name.split("/")[:-1]:
+        at = os.path.join(at, part)
+        if os.path.islink(at) or (os.path.lexists(at) and not os.path.isdir(at)):
+            return True
+    if not os.path.lexists(path):
+        return False
+    if os.path.islink(path):
+        return True
+    if mine is None:
+        return not os.path.isdir(path)
+    try:
+        return not os.path.isfile(path) or util.read_bytes(path) != mine
+    except OSError:
+        return True
 
 
 # ---- the copy of a fleet that has a secret store ---------------------------------------
@@ -403,6 +436,13 @@ def create_copy(fleet, when=None):
     st.sync()                   # what changed in the open store, into secrets.age first
     with st.settled():          # (all of it for the same keys, else no recovery key opened the whole backup)
         files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
+        # the store as it rests: an age file, and the one this controller wrote while it is open here (a file cut short on the
+        # disk would be signed and taken as a backup, and no key would open it)
+        written = st.written()
+        if not files[storemod.FILE].startswith(AGE_HEAD) or (
+                written and hashlib.sha256(files[storemod.FILE]).hexdigest() != written):
+            raise KiwiError("%s on the disk is not the secret store this controller opened or saved (damaged, or another controller's "
+                            "came in since): no network backup was made" % storemod.FILE)
         read, left = _read(fleet, _copy_files)
         for name, data, _mode, _time in read:
             files[name + ".age"] = storemod.encrypt_bytes(st.recipients, data)
@@ -612,15 +652,9 @@ def restore_copy(data, identity, into, unsigned_ok=False, emergency=False):
     2026, C2). Returns (the fleet file's name, the files written)."""
     fleet_name, plain, kept = open_copy(data, identity, unsigned_ok, emergency)
 
-    def another(name):                  # there, and not as this copy has it
-        path = os.path.join(into, name)
-        if not os.path.lexists(path):
-            return False
+    def another(name):                  # there, and not as this copy has it (a link on the way there too)
         mine = kept.get(name, plain.get(name))
-        try:
-            return mine is None or os.path.islink(path) or util.read_bytes(path) != mine
-        except OSError:
-            return True
+        return differs(into, name, mine) if mine is not None else os.path.lexists(os.path.join(into, name))
     there = [n for n in (storemod.FILE, storemod.RECIPIENTS, "secrets", fleet_name) if another(n)]
     there += [n for n in sorted(plain) if n != fleet_name and another(n)]
     if there:
@@ -765,6 +799,9 @@ def store_local(data, directory, name):
 
 # both kinds, newest first; a kind the node keeps none of is not an error
 _LIST = "ls -1t %s/fleet-*" + SUFFIX + " %s/fleet-*" + OLD_SUFFIX + " 2>/dev/null"
+# (in "$d", "$t" the file that came: what follows runs for one at a time; one that waits too long removes its file and fails)
+_ONE_AT_A_TIME = ("if command -v flock >/dev/null 2>&1; then exec 9>\"$d/.lock\"; flock -w 300 9 || { rm -f \"$t\"; "
+                  "echo 'another network backup was being stored there for 5 minutes: nothing was replaced' >&2; exit 1; }; fi; ")
 
 
 def store_remote(data, target, name, keep=10, runner=subprocess.run):
@@ -772,14 +809,16 @@ def store_remote(data, target, name, keep=10, runner=subprocess.run):
     Returns what the node keeps afterwards. It takes its name only when all of it came, as long and with the sum it had here, and is
     on the disk before an older one goes (a review, 25 Dec 2026)."""
     d, n = REMOTE_DIR, shlex.quote(name)
-    # (the one just stored is never pruned, whatever time the others have; one name a line)
+    # (the one just stored is never pruned, whatever time the others have; one name a line. One at a time from its name to the
+    # end of the pruning: two controllers at once, with keep 1, each took the other's away and none was left)
     script = ("set -e; d=%s; install -d -m 0700 \"$d\"; find \"$d\" -maxdepth 1 -name '.incoming.??????' -mtime +0 -exec rm -f {} + 2>/dev/null || true; "
               "t=$(mktemp \"$d\"/.incoming.XXXXXX); cat > \"$t\"; "
               "if [ \"$(wc -c < \"$t\")\" -ne %d ] || [ \"$(sha256sum < \"$t\" | cut -c1-64)\" != %s ]; then "
               "rm -f \"$t\"; echo 'the network backup came cut short or changed: nothing was replaced' >&2; exit 1; fi; "
-              "chmod 0600 \"$t\"; sync \"$t\"; mv -f \"$t\" \"$d\"/%s; sync -f \"$d\"; "
+              "chmod 0600 \"$t\"; sync \"$t\"; %s mv -f \"$t\" \"$d\"/%s; sync -f \"$d\"; "
               "{ %s || true; } | grep -vxF -- \"$d\"/%s | tail -n +%d | while IFS= read -r f; do rm -f -- \"$f\"; done; "
-              "ls -1t \"$d\"" % (d, len(data), hashlib.sha256(data).hexdigest(), n, _LIST % ('"$d"', '"$d"'), n, max(int(keep), 1)))
+              "ls -1t \"$d\"" % (d, len(data), hashlib.sha256(data).hexdigest(), _ONE_AT_A_TIME, n, _LIST % ('"$d"', '"$d"'), n,
+                                 max(int(keep), 1)))
     return _ssh(target, script, data, runner).decode(errors="replace").splitlines()
 
 
@@ -835,9 +874,15 @@ def store_offsite(data, target, name, keep=OFFSITE_KEEP, runner=subprocess.run):
     if not OFFSITE_NAME.fullmatch(name):
         raise KiwiError("not a name of a network backup for an offsite copy: %r" % name)
     d = OFFSITE_DIR
-    script = ("set -e; d=%s; install -d -m 0700 %s \"$d\"; cat > \"$d\"/%s.tmp; chmod 0600 \"$d\"/%s.tmp; mv -f \"$d\"/%s.tmp \"$d\"/%s; "
-              "ls -1 \"$d\" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | sort -r | tail -n +%d | sed \"s|^|$d/|\" | xargs -r rm -f; "
-              "ls -1 \"$d\"" % (d, REMOTE_DIR, name, name, name, name, int(keep) + 1))
+    # as store_remote: its name only when all of it came, on the disk before an older one goes, one at a time, and the one just
+    # stored stays whatever names the others have (a controller's clock behind made it the oldest)
+    script = ("set -e; d=%s; install -d -m 0700 %s \"$d\"; find \"$d\" -maxdepth 1 -name '.incoming.??????' -mtime +0 -exec rm -f {} + 2>/dev/null || true; "
+              "t=$(mktemp \"$d\"/.incoming.XXXXXX); cat > \"$t\"; "
+              "if [ \"$(wc -c < \"$t\")\" -ne %d ] || [ \"$(sha256sum < \"$t\" | cut -c1-64)\" != %s ]; then "
+              "rm -f \"$t\"; echo 'the network backup came cut short or changed: nothing was replaced' >&2; exit 1; fi; "
+              "chmod 0600 \"$t\"; sync \"$t\"; %s mv -f \"$t\" \"$d\"/%s; sync -f \"$d\"; "
+              "ls -1 \"$d\" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | grep -vxF %s | sort -r | tail -n +%d | sed \"s|^|$d/|\" | xargs -r rm -f; "
+              "ls -1 \"$d\"" % (d, REMOTE_DIR, len(data), hashlib.sha256(data).hexdigest(), _ONE_AT_A_TIME, name, name, int(keep)))
     return _ssh(target, script, data, runner).decode(errors="replace").split()
 
 
@@ -1121,8 +1166,8 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
               "removed": sum(len(g.get("remove") or []) for g in groups) + len(old), "freed": ""}
     if moved:
         result["moved"] = len(old)
-    if result["removed"] and not dry_run:
-        out = run(restic + " prune").decode(errors="replace")
+    if not dry_run:         # (also when nothing was forgotten now: a prune that failed or waited after a forget had nothing left to call it)
+        out = run("[ -d %s ] || exit 0\n%s prune" % (shlex.quote(repo), restic)).decode(errors="replace")
         result["freed"] = " ".join(ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.startswith("total prune:"))
     return result
 
@@ -1203,8 +1248,7 @@ def last_prune(rec, host):
     return None, []
 
 
-def record_prune(fleet, nodes, failed, now=None, failed_by=None):
-    """The prune of `nodes` now; `failed_by`: {server: [repositories that failed]} (all of `failed` on each, unsaid)."""
+def _record_prune(fleet, nodes, failed, now, failed_by):
     path, now = _prune_record(fleet), int(now if now is not None else time.time())
     old = read_prune(fleet)
     each = dict(old.get("each") or {})
@@ -1215,6 +1259,13 @@ def record_prune(fleet, nodes, failed, now=None, failed_by=None):
         each[n] = {"time": now, "failed": list((failed_by or {}).get(n, failed if failed_by is None else []))}
     os.makedirs(os.path.dirname(path), exist_ok=True)
     util.write_bytes(path, json.dumps({"time": now, "nodes": nodes, "failed": list(failed), "each": each}).encode(), 0o600)
+
+
+def record_prune(fleet, nodes, failed, now=None, failed_by=None):
+    """The prune of `nodes` now; `failed_by`: {server: [repositories that failed]} (all of `failed` on each, unsaid). One at a
+    time: the control node prunes its backup servers side by side, and one record was written over the other's."""
+    with util.dir_lock(os.path.dirname(_prune_record(fleet))):
+        _record_prune(fleet, nodes, failed, now, failed_by)
 
 
 def prune_every(h):
@@ -1309,11 +1360,11 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
     # (a master back from plain WireGuard: its peers are the network's data, wg-easy's file there may be older)
     was_plain = shlex.quote(_wireguard_file(host)[:-len(".json")] + ".conf")
     script = ('grep -q "^# The VPN server of" %s 2>/dev/null || { [ -s %s ] && { echo present; exit 0; }; }\n'
-              'mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new && mv %s.new %s\necho restored'
-              % (was_plain, f, f, f, f, f))
+              'mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new && mv %s.new %s && echo restored'
+              % (was_plain, f, f, f, f, f))     # (not written, a full disk: no word that it was, and the run fails)
     if getattr(host, "standby_of", None):       # a standby: the master's peers, whenever they changed
-        script = ('mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
-                  'mv %s.new %s\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
+        script = ('mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new || exit 1\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
+                  'mv %s.new %s || exit 1\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
                   'echo restored' % (f, f, f, f, f, f, f))
     if os.path.isfile(path):
         with open(path, "rb") as stored:
@@ -1552,7 +1603,8 @@ def give_back(host, tgt, keys, runner=subprocess.run):
 
 def keep_wireguard(host, tgt, runner=subprocess.run):
     """The machine's state into the fleet's secrets, when there is one worth keeping. Never a
-    standby's: the master's peers are the ones it carries."""
+    standby's: the master's peers are the ones it carries. True when the copy changed; None when the master holds no state of
+    wg-easy's that could be read."""
     from . import wgplain
     if getattr(host, "standby_of", None) or wgplain.plain(host):     # (plain: the network's data is the state itself)
         return False
@@ -1561,9 +1613,9 @@ def keep_wireguard(host, tgt, runner=subprocess.run):
     try:
         server = json.loads(out)["server"]
         if not server["privateKey"]:
-            return False
+            return None
     except (ValueError, KeyError, TypeError):
-        return False                        # not started yet, or not wg-easy's
+        return None                         # not started yet, or not wg-easy's: None, nothing was read (keep_identity)
     if server.get("publicKey") in other_masters_keys(host):     # never another master's keys as its own (backlog 60)
         util.warn("%s: its VPN server runs with the keys of another master: not kept as its own" % host.name)
         return False

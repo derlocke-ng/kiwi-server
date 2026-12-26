@@ -2769,7 +2769,8 @@ def backup_clients_of(host):
     for x in host.fleet.hosts.values():
         if "backup" not in _modules_of(x):
             continue
-        servers = [str(s).rstrip("/") for s in ((x.role_settings_raw.get("backup") or {}).get("servers") or [])]
+        b = x.role_settings_raw.get("backup") or {}         # (server and servers both, as the machine's backup script has them)
+        servers = [str(s).rstrip("/") for s in ([b["server"]] if b.get("server") else []) + list(b.get("servers") or [])]
         if url in servers:
             out.add(x.hostname)
     return sorted(out)
@@ -8651,7 +8652,10 @@ def keep_identity(fleet, master, ssh=None):
     if wgplain.plain(master):
         wgplain.push_all(fleet, master, ssh)
         return
-    backupmod.keep_wireguard(master, remote.reach(master, ssh))
+    if backupmod.keep_wireguard(master, remote.reach(master, ssh)) is None and fleet.standbys(master.name):
+        # (the copy here is of before: a device removed since would be given to the standbys again)
+        util.warn("%s: its VPN server's state could not be read: its standbys keep the devices they have" % master.name)
+        return
     for s in fleet.standbys(master.name):
         try:
             if backupmod.put_back_wireguard(s, remote.reach(s)):
@@ -10057,8 +10061,10 @@ def cmd_backups(args):
             raise KiwiError("--before: not a time: %s" % args.before)
         if getattr(args, "from_host", None) and not args.modules:
             raise KiwiError("which app? kiwi-server backups <network> %s <app> --restore --from-machine %s" % (h.name, args.from_host))
+        unread = []                     # backup servers that did not answer: what only they keep is not among the snapshots
         if not args.modules:            # everything there is a snapshot of, of the parts it runs now
             found = parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json").decode(errors="replace"))
+            unread = [sv["server"] for sv in found if not sv["ok"]]
             kept = {sn["module"] for sv in found for sn in sv["snapshots"] if sn["module"]}
             if not kept:
                 raise KiwiError("%s: the backup servers keep nothing of it" % h.name)
@@ -10080,8 +10086,8 @@ def cmd_backups(args):
         wait_for_backup(h.name, tgt)
         if args.before:                 # only the apps that were backed up since need the time: the others' newest is what it was
             t = timeline._ts(args.before)
-            snaps = [(sn["module"], timeline._ts(sn["time"]) <= t) for sv in
-                     parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json").decode(errors="replace")) for sn in sv["snapshots"]]
+            listed = parse_snapshots(remote.run(tgt, "kiwi-stack snapshots --json").decode(errors="replace"))
+            snaps = [(sn["module"], timeline._ts(sn["time"]) <= t) for sv in listed for sn in sv["snapshots"]]
             since = {m for m, then in snaps if not then}
             first = [m for m in parts if m in since and (m, True) not in snaps]
             if first:                   # (their first backup came after it: nothing was there to go back to)
@@ -10089,18 +10095,26 @@ def cmd_backups(args):
                 parts = [m for m in parts if m not in first]
             if not parts:
                 raise KiwiError("%s: no backup from %s or before" % (h.name, timeline.said_at(args.before)))
+            # one not seen at all, or any while a backup server did not answer: the time holds for it too (what that server keeps
+            # may be newer); kiwi-stack asks every server again and takes nothing from after it
+            seen = {m for m, _then in snaps}
+            since |= {m for m in parts if m not in seen or not all(sv["ok"] for sv in listed)}
         moved = {} if args.at else broke_off_from(h, parts, tgt)
         for src in sorted(set(moved.values())):     # (it moved here and its data did not: this machine's own copy of it is the older one)
             s = next((x for x in fleet.hosts.values() if x.hostname == src), None)
             if s is None:
                 raise KiwiError("the data of %s is in the backups of %s, which is not in the network any more" % (
                     ", ".join(m for m in parts if moved.get(m) == src), src))
-            sys.stdout.write(restore_from(fleet, roles, ms, h, s, [m for m in parts if moved.get(m) == src], tgt=tgt))
+            sys.stdout.write(restore_from(fleet, roles, ms, h, s, [m for m in parts if moved.get(m) == src], at=args.before or None, tgt=tgt))
         rc = 0
         for when, some in ((at, [m for m in parts if m not in moved and m not in since]),
                            (" --at %s" % shlex.quote(args.before or ""), [m for m in parts if m not in moved and m in since])):
             if some:
                 rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (when, " ".join(shlex.quote(m) for m in some))) or rc
+        if unread and not rc:           # (what came back stays: the apps only those servers keep were not seen, and are not back)
+            raise KiwiError("%s: not every app was restored: %s did not answer, and what only %s keeps is not back. Restore again "
+                            "once %s answers" % (h.name, ", ".join(unread), "it" if len(unread) == 1 else "they",
+                                                 "it" if len(unread) == 1 else "they"))
     elif getattr(args, "start_anyway", False):
         if len(args.modules) != 1:
             raise KiwiError("which app? kiwi-server backups <network> %s <app> --start-anyway" % h.name)
@@ -11970,22 +11984,30 @@ def _move_part(args, part, src_name, dst_name, held=None):
     stop_app(src_name, s_tgt, part, services)
     if not gone:
         util.say("%s: %s stopped%s" % (src_name, part, " (%s)" % ", ".join(services) if services else ""))
-    since = None
-    if p["carry"] and not gone:
-        now = remote.run(s_tgt, "date +%s").decode(errors="replace").strip()     # (its own clock: the snapshots have that time)
-        since = int(now) if now.isdigit() else None
-        util.say("%s: one last backup" % src_name)
-        rc = remote.run_stream(s_tgt, "kiwi-stack backup")
-        if rc != 0:
-            for c in services:
+    since, was = None, None
+    try:                        # (until the fleet file changes, a failure leaves the app running where it was)
+        if p["carry"] and not gone:
+            now = remote.run(s_tgt, "date +%s").decode(errors="replace").strip()     # (its own clock: the snapshots have that time)
+            since = int(now) if now.isdigit() else None
+            util.say("%s: one last backup" % src_name)
+            rc = remote.run_stream(s_tgt, "kiwi-stack backup")
+            if rc != 0:
+                raise KiwiError("%s's last backup failed (exit %d)" % (src_name, rc))
+        # 2. its secrets stay what its data was made with
+        n, was = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
+        if n:
+            util.say("%s: %s kept for %s" % (part, util.count(n, "generated secret"), dst_name))
+        if partmove.carry_kept(fleet, part, src, dst, p.get("kept") or []):
+            util.say("%s: %s kept for %s too" % (part, partmove.kept_words(p["kept"]), dst_name))
+    except (KiwiError, OSError) as e:
+        if was is not None:
+            partmove.put_back(fleet, part, dst, was)
+        for c in services:
+            try:
                 remote.run(s_tgt, service_script(c, "start"))
-            raise KiwiError("%s's last backup failed (exit %d). %s runs there again; nothing was changed" % (src_name, rc, part))
-    # 2. its secrets stay what its data was made with
-    n, was = partmove.pin_secrets(fleet, part, src, dst, p["pins"])
-    if n:
-        util.say("%s: %s kept for %s" % (part, util.count(n, "generated secret"), dst_name))
-    if partmove.carry_kept(fleet, part, src, dst, p.get("kept") or []):
-        util.say("%s: %s kept for %s too" % (part, partmove.kept_words(p["kept"]), dst_name))
+            except KiwiError as e2:
+                util.warn("%s: %s was not started again: %s" % (src_name, c, e2))
+        raise KiwiError("%s. %s runs there again; nothing was changed" % (str(e).rstrip("."), part))
     def again(argv):            # a command of this kiwi-server, its exit status (a refused fleet ends with SystemExit)
         try:
             return main(argv) or 0
@@ -12004,14 +12026,14 @@ def _move_part(args, part, src_name, dst_name, held=None):
 
     # 3. the fleet file
     before = util.read_text(fleet.path)
-    partmove.write_fleet(fleet, p["data"])
-    change_state(fleet, lambda state: partstandby.know(state, part))
-    util.say("the fleet file: %s is among %s's apps now%s" % (part, dst_name, ", as %s" % p["name"] if p["name"] else ""))
     # 4. the new machine, and the data. If either fails, everything goes back to how it was: the
     # part must never be left running empty in its new place (20 Nov 2026: it was, and a move
-    # back then carried the empty copy home).
+    # back then carried the empty copy home). The fleet file that cannot be written (a full disk) as well
     why = None
     try:
+        partmove.write_fleet(fleet, p["data"])
+        change_state(fleet, lambda state: partstandby.know(state, part))
+        util.say("the fleet file: %s is among %s's apps now%s" % (part, dst_name, ", as %s" % p["name"] if p["name"] else ""))
         if again(["apply", fleet.path, dst_name]):
             why = "%s could not be applied" % dst_name
         elif dst_name == os.environ.get("KIWI_CONTROL_HOST") and not wait_self_apply(d_tgt):
@@ -12023,7 +12045,7 @@ def _move_part(args, part, src_name, dst_name, held=None):
             util.say("%s: %s's data from %s's backups" % (dst_name, part, src_name))
             sys.stdout.write(restore_from(fleet2, roles2, ms2, fleet2.hosts[dst_name], fleet2.hosts[src_name], [part],
                                           tgt=d_tgt, out_dir=out_dir, after=since))
-    except KiwiError as e:
+    except (KiwiError, OSError) as e:
         why = "%s's data did not come over: %s" % (part, e)
     if why:
         util.warn("%s. Putting everything back as it was" % why)
@@ -13543,6 +13565,8 @@ def cmd_prune(args):
         except KiwiError as e:
             util.warn("%s is skipped: %s" % (h.name, e))
             continue
+        if "backup-server" in (h.modules or []):
+            fill_backup_clients(h)      # whose backups it takes, as its render has them (a machine that names it: not on its list)
         by_hostname[h.hostname] = h
     servers = [h for h in fleet.select(args.hosts) if h.hostname in by_hostname and "backup-server" in h.modules]
     if not servers:
@@ -13650,7 +13674,7 @@ def keyring_way(st, name):
 
 def restore_copy(args, name, data, into):
     """A fleet with a store, from its copy: the recovery key opens it, and this computer gets
-    a key of its own for the store."""
+    a key of its own for the store. Returns the restored fleet file's path."""
     identity = getattr(args, "identity", "") or backupmod.recovery_key(args.recovery_file, args.passphrase_file)
     fleet_name, files = backupmod.restore_copy(data, identity, into, getattr(args, "unsigned", False))
     fleet_path = os.path.join(into, fleet_name)
@@ -13664,7 +13688,7 @@ def restore_copy(args, name, data, into):
     if os.path.isdir(st.runtime()):         # one place in memory per store: opening this one would take the other's
         util.say("this network's secret store is open on this controller already, from another folder, so this one stays closed: "
                  "kiwi-server secrets close there, then kiwi-server secrets open %s" % fleet_path)
-        return
+        return fleet_path
     st.unlock(identity)
     for n in st.one_key_each(recovery=store.public_of(identity)):
         util.warn("this network backup had two keys for %s: one is left" % n)
@@ -13680,6 +13704,7 @@ def restore_copy(args, name, data, into):
         util.say("files that lived outside the fleet file's folder are under %s/outside — point the settings at them" % into)
     util.say("next: kiwi-server list %s — are these your machines?" % typed_path(fleet_path))
     util.say("then: kiwi-server status %s" % typed_path(fleet_path))
+    return fleet_path
 
 
 def fetch_secrets(recovery_file):
@@ -13765,9 +13790,9 @@ def cmd_restore(args):
         util.say("fetched the network backup of %s from the offsite host" % name[:-4])
         name = "the network backup of %s at the offsite host" % name[:-4]
         into = os.path.abspath(args.into or ".")
-        restore_copy(args, name, data, into)
-        if line:
-            keep_offsite_host_key(os.path.join(into, "fleet.yaml"), args.offsite, line)
+        fleet_path = restore_copy(args, name, data, into)
+        if line:                # (the restored network's own fleet file, whatever its name)
+            keep_offsite_host_key(fleet_path, args.offsite, line)
         return
     if args.fetch:
         from . import copylogin

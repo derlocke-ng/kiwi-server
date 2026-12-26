@@ -1,0 +1,455 @@
+"""Backups and restores that lose nothing and say what they did not do (26 Dec 2026): network backups stored at once by two,
+a restore into a folder that holds files, a restore of several apps of which one server did not answer, a prune that found no
+client, the copies of a master's state, a warm standby's copy and a move that stopped half way."""
+import contextlib
+import io
+import json
+import os
+import shlex
+import subprocess
+import tarfile
+import threading
+import time
+import types
+import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
+
+
+import test_kiwiserver as tk
+import test_moved_data as md
+from kiwiserver import backup, cli, config, control as controlmod, facts, offsite, partstandby, remote, util
+from kiwiserver.targets import ram as ram_t
+from kiwiserver.util import KiwiError
+from test_kiwiserver import Base, StoreBase, have, write
+
+PASSPHRASE = "correct horse battery 7"
+
+
+def node(argv, input=None, capture_output=True, **_kw):
+    """A script as a machine runs it, without ssh and sudo."""
+    return subprocess.run(shlex.split(argv[-1])[1:], input=input, capture_output=True)
+
+
+@unittest.skipUnless(have("flock"), "flock not installed")
+class TestTwoAtOnce(Base):
+    def test_two_network_backups_stored_at_once_leave_one(self):
+        """keep 1, two controllers at once: each one pruned the other's, and none was left."""
+        d = os.path.join(self.tmp, "on-the-node")
+        write(os.path.join(d, "fleet-x-1.tar"), "old")
+        slow = "sleep 1; " + backup._LIST            # (both look at the folder only after both have taken their names)
+        out = {}
+
+        def store(name):
+            try:
+                out[name] = backup.store_remote(name.encode(), "core@x", name, keep=1, runner=node)
+            except KiwiError as e:
+                out[name] = e
+        with mock.patch.object(backup, "REMOTE_DIR", d), mock.patch.object(backup, "_LIST", slow):
+            both = [threading.Thread(target=store, args=(n,)) for n in ("fleet-x-2.tar", "fleet-x-3.tar")]
+            for t in both:
+                t.start()
+            for t in both:
+                t.join(60)
+        left = [n for n in os.listdir(d) if n.startswith("fleet-")]
+        self.assertEqual(len(left), 1, (left, out))
+        self.assertIn(left[0], ("fleet-x-2.tar", "fleet-x-3.tar"))
+
+    def test_a_network_backup_for_the_offsite_host_takes_its_name_whole(self):
+        d = os.path.join(self.tmp, "remote")
+        with mock.patch.object(backup, "REMOTE_DIR", d), mock.patch.object(backup, "OFFSITE_DIR", d + "/offsite"):
+            backup.store_offsite(b"old", "t", "20261224T030000Z.age", runner=node)
+
+            def cut(argv, input=None, capture_output=True, **_kw):
+                return node(argv, input[:3], capture_output)
+            with self.assertRaisesRegex(KiwiError, "cut short"):
+                backup.store_offsite(b"new and whole", "t", "20261225T030000Z.age", runner=cut)
+            self.assertEqual(sorted(n for n in os.listdir(d + "/offsite") if not n.startswith(".")), ["20261224T030000Z.age"])
+            # three newer ones there (a controller whose clock is behind): the one just stored stays all the same
+            for n in ("20271201T030000Z.age", "20271202T030000Z.age", "20271203T030000Z.age"):
+                write(os.path.join(d, "offsite", n), "later")
+            kept = backup.store_offsite(b"new and whole", "t", "20261225T030000Z.age", runner=node)
+            self.assertIn("20261225T030000Z.age", kept)
+            self.assertEqual(len([n for n in kept if n.endswith(".age")]), backup.OFFSITE_KEEP)
+            self.assertEqual(util.read_bytes(os.path.join(d, "offsite", "20261225T030000Z.age")), b"new and whole")
+
+    def test_two_prunes_at_once_keep_both_records(self):
+        """The control node prunes its backup servers side by side: one record was written over the other's."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        read = backup.read_prune
+
+        def slow(fleet):
+            got = read(fleet)
+            time.sleep(0.3)
+            return got
+        with mock.patch.object(backup, "read_prune", slow):
+            both = [threading.Thread(target=backup.record_prune, args=(f, [n], [])) for n in ("lychee", "quince")]
+            for t in both:
+                t.start()
+            for t in both:
+                t.join(30)
+        self.assertEqual(sorted(backup.read_prune(f)["each"]), ["lychee", "quince"])
+
+
+@unittest.skipUnless(have("openssl"), "openssl not installed")
+class TestRestoreIntoAFolder(Base):
+    def older_kind(self, files):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for name, (data, mode) in files.items():
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), mode
+                tar.addfile(info, io.BytesIO(data))
+        return backup.encrypt(buf.getvalue(), PASSPHRASE)
+
+    def test_what_is_there_is_not_written_over(self):
+        """The older kind went over a folder's newer fleet file and gave every other file there 0600."""
+        data = self.older_kind({"fleet.yaml": (b"hosts: {old: {}}\n", 0o600), "secrets/seed": (b"S" * 32, 0o600)})
+        into = os.path.join(self.tmp, "here")
+        write(os.path.join(into, "fleet.yaml"), "hosts: {newer: {}}\n")
+        write(os.path.join(into, "tool.sh"), "#!/bin/sh\n")
+        os.chmod(os.path.join(into, "tool.sh"), 0o755)
+        with self.assertRaisesRegex(KiwiError, "holds a network already"):
+            backup.restore(data, PASSPHRASE, into)
+        self.assertEqual(util.read_text(os.path.join(into, "fleet.yaml")), "hosts: {newer: {}}\n")
+        self.assertFalse(os.path.exists(os.path.join(into, "secrets")))
+        # the same files there (one cut off before): it goes on, and what is not its own keeps its mode
+        os.remove(os.path.join(into, "fleet.yaml"))
+        write(os.path.join(into, "secrets", "seed"), "S" * 32)
+        self.assertEqual(sorted(backup.restore(data, PASSPHRASE, into)), ["fleet.yaml", "secrets/seed"])
+        self.assertEqual(os.stat(os.path.join(into, "tool.sh")).st_mode & 0o777, 0o755)
+        self.assertEqual(os.stat(os.path.join(into, "fleet.yaml")).st_mode & 0o777, 0o600)
+
+    def test_nothing_through_a_link_on_the_way(self):
+        data = self.older_kind({"fleet.yaml": (b"hosts: {}\n", 0o600), "outside/notes/a.txt": (b"x", 0o600)})
+        into, elsewhere = os.path.join(self.tmp, "here"), os.path.join(self.tmp, "elsewhere")
+        os.makedirs(os.path.join(into, "outside"))
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, os.path.join(into, "outside", "notes"))
+        with self.assertRaisesRegex(KiwiError, "holds a network already"):
+            backup.restore(data, PASSPHRASE, into)
+        self.assertEqual(os.listdir(elsewhere), [])
+        self.assertTrue(backup.differs(into, "outside/notes/a.txt", b"x"))
+        self.assertFalse(backup.differs(into, "outside/b.txt", b"x"))
+
+
+@unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+class TestTheStoreAsItRests(StoreBase):
+    def test_a_store_cut_short_on_the_disk_is_no_network_backup(self):
+        """Unchanged in RAM, sync wrote nothing: the file on the disk went into the backup as it was, signed."""
+        self.init()
+        f = config.Fleet.load(self.f.path)
+        backup.create_copy(f)
+        st = backup.storemod.Store.for_fleet(f.path)
+        whole = util.read_bytes(st.file)
+        for bad in (b"", whole[:len(whole) // 2]):
+            util.write_bytes(st.file, bad, 0o600)
+            with self.assertRaisesRegex(KiwiError, "no network backup was made"):
+                backup.create_copy(f)
+        util.write_bytes(st.file, whole, 0o600)
+        backup.read_copy(backup.create_copy(f))
+
+    def test_a_restore_writes_nothing_through_a_link_in_its_folder(self):
+        recovery = self.init()
+        write(os.path.join(self.tmp, "notes", "router.txt"), "192.168.1.1\n")
+        f = self.fleet({"defaults": self.base_defaults(backup={"extra": ["notes"]}), "hosts": {"a": {}}})
+        data = backup.create_copy(f)
+        into, elsewhere = os.path.join(self.tmp, "back"), os.path.join(self.tmp, "elsewhere")
+        os.makedirs(into)
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, os.path.join(into, "notes"))
+        with self.assertRaisesRegex(KiwiError, "holds a network already"):
+            backup.restore_copy(data, recovery, into)
+        self.assertEqual(os.listdir(elsewhere), [])
+        os.remove(os.path.join(into, "notes"))
+        self.assertIn("notes/router.txt", backup.restore_copy(data, recovery, into)[1])
+
+
+class TestPruneFindsItsClients(Base):
+    def prune(self, backup_settings):
+        """`prune` of a backup server whose fleet file lists no client: whose repositories it looked at."""
+        looked = []
+
+        def prune_repository(tgt, runtime, repo, *a, **k):
+            looked.append(repo.rsplit("/", 1)[-1])
+            return {"kept": 1, "removed": 0, "freed": ""}
+        n = {"vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "store": {"role": "node", "node": dict(n, modules=["vpn-client", "reverse-proxy", "backup-server"])},
+            "quince": {"role": "node", "node": dict(n, vpn_ip="10.8.0.10", modules=["vpn-client", "reverse-proxy", "backup"],
+                                                    backup=backup_settings)}}})
+        with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@" + h.name), \
+                mock.patch.object(backup, "prune_repository", prune_repository):
+            rc, out, err = tk.TestManage.run_cli(self, "prune", f.path)
+        self.assertEqual(rc, 0, out + err)
+        return looked
+
+    def test_a_machine_that_names_the_server_is_pruned(self):
+        """The setup names the server at the machine only: the render found it, the prune did not, and said it was done."""
+        self.assertEqual(self.prune({"servers": ["https://backup.store.kiwi"]}), ["quince.kiwi"])
+        self.assertEqual(self.prune({"server": "https://backup.store.kiwi"}), ["quince.kiwi"])
+        self.assertEqual(cli.backup_clients_of(self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "store": {"role": "node", "node": {"modules": ["backup-server"]}},
+            "quince": {"role": "node", "node": {"modules": ["backup"], "backup": {"server": "https://backup.store.kiwi"}}}}}).hosts["store"]),
+            ["quince.kiwi"])
+
+    def test_a_prune_that_did_not_finish_is_finished_by_the_next(self):
+        """The prune after a forget waited for the offsite copy; the next forget found nothing, and the space was never freed."""
+        ran = []
+
+        def run(tgt, script, data=None, runner=None, **kw):
+            ran.append(script.split("\n")[-1].split(" --retry-lock 5m ")[-1])
+            return b"[]" if " forget " in script else b"total prune: 1 MiB\n"
+        with mock.patch.object(remote, "run", run):
+            r = backup.prune_repository("core@x", "podman", "/srv/store/quince.kiwi", "restic", "pw")
+            self.assertEqual((r["removed"], r["freed"]), (0, "1 MiB"))
+            self.assertEqual(ran[-1], "prune")
+            ran[:] = []
+            backup.prune_repository("core@x", "podman", "/srv/store/quince.kiwi", "restic", "pw", dry_run=True)
+            self.assertNotIn("prune", ran)
+
+
+class TestRestoreSaysWhatIsNotBack(Base):
+    network = tk.TestRecovery.network
+
+    def ran(self, *argv, lines=()):
+        f, ran, out, err = self.network(), [], io.StringIO(), io.StringIO()
+        listing = "".join(lines).encode()
+        with mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), \
+                mock.patch.object(remote, "run", lambda tgt, script, data=None, **k: listing if "snapshots" in script else b""), \
+                mock.patch.object(remote, "run_stream", lambda tgt, script, **k: ran.append(script) or 0), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["backups", f.path, "papaya"] + list(argv) + ["--restore"])
+        return rc, ran, out.getvalue() + err.getvalue()
+
+    @staticmethod
+    def server(name, snaps=None):
+        return "%s\t%s\n" % (name, json.dumps([{"short_id": "a%d" % i, "time": t, "tags": [m, "frozen"]}
+                                               for i, (m, t) in enumerate(snaps)]) if snaps is not None else "")
+
+    def test_restore_all_with_a_server_that_did_not_answer(self):
+        old = ("vault", "2026-12-20T03:00:00Z")
+        rc, ran, said = self.ran(lines=[self.server("backup.lychee.kiwi", [old]), self.server("backup.quince.kiwi")])
+        self.assertEqual((rc, ran), (1, ["kiwi-stack restore vault"]))      # what came back stays
+        self.assertIn("backup.quince.kiwi did not answer", said)
+        self.assertEqual(self.ran(lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["kiwi-stack restore vault"]))
+
+    def test_the_time_holds_for_what_was_not_seen(self):
+        old = ("vault", "2026-12-20T03:00:00Z")
+        before = ["--before", "2026-12-20T06:00:00Z"]
+        # its server did not answer this time: what it keeps may be newer
+        rc, ran, _said = self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [old]), self.server("backup.quince.kiwi")])
+        self.assertEqual((rc, ran), (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
+        # not seen at all
+        rc, ran, _said = self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [("reverse-proxy", old[1])])])
+        self.assertEqual((rc, ran), (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
+        # (all seen, all from before: the newest, as before)
+        self.assertEqual(self.ran("vault", *before, lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["kiwi-stack restore vault"]))
+
+    def test_an_app_that_moved_here_is_restored_from_before_too(self):
+        asked = []
+        with mock.patch.object(cli, "broke_off_from", lambda h, parts, tgt: {"vault": "quince.kiwi"}), \
+                mock.patch.object(cli, "restore_from", lambda *a, **k: asked.append(k.get("at")) or ""):
+            rc, ran, said = self.ran("vault", "--before", "2026-12-20T06:00:00Z",
+                                     lines=[self.server("backup.lychee.kiwi", [("vault", "2026-12-20T03:00:00Z")])])
+        self.assertEqual((rc, ran, asked), (0, [], ["2026-12-20T06:00:00Z"]), said)
+
+
+class TestStandbyOfTwo(unittest.TestCase):
+    def test_one_standby_keeps_an_app_ready_for_one_machine(self):
+        def host(name, modules, keep=None):
+            return types.SimpleNamespace(name=name, role="node", cfg={"keep_ready": keep} if keep else {},
+                                         role_settings_raw={"modules": modules})
+        fleet = types.SimpleNamespace(hosts={"a": host("a", ["vault"], {"vault": "c"}), "b": host("b", ["vault"], {"vault": "c"}),
+                                             "c": host("c", [])})
+        self.assertEqual(partstandby.errors(fleet, {}), ["b: keep_ready.vault: c keeps vault ready for a already"])
+        fleet.hosts["b"].cfg = {}
+        self.assertEqual(partstandby.errors(fleet, {}), [])
+
+
+class TestReplicaOnTheDisk(unittest.TestCase):
+    def test_a_copy_that_did_not_reach_the_disk_does_not_take_the_replicas_place(self):
+        tmp = tempfile_dir()
+        d, bindir, there, here = (os.path.join(tmp, n) for n in ("standby", "bin", "there", "db"))
+        for x in (d, bindir, there):
+            os.makedirs(x)
+        with open(os.path.join(d, "pull.conf"), "w") as fh:
+            fh.write("cloud quince.home /srv/db %s frozen\n" % here)
+        for name, text in (("rsync", 'to=${@: -1}; cp --remove-destination %s/* "$to"\n' % there), ("logger", "exit 0\n"),
+                           ("sync", '[ -z "$FAIL" ] || [ "$1" != -f ] || [[ $2 != *.kiwi-next ]] || exit 1\nexit 0\n')):
+            with open(os.path.join(bindir, name), "w") as fh:
+                fh.write("#!/bin/bash\n" + text)
+            os.chmod(os.path.join(bindir, name), 0o755)
+        script = partstandby.PULL.replace("d=/etc/kiwi-server/standby", "d=" + d).replace("/run/kiwi-standby.lock", tmp + "/lock")
+
+        def run(**env):
+            subprocess.run(["bash", "-c", script], env=dict({"PATH": bindir + ":/usr/bin:/bin"}, **env), capture_output=True)
+        write(os.path.join(there, "one"), "1")
+        run()
+        first = util.read_text(os.path.join(d, "state", "cloud.ok"))
+        write(os.path.join(there, "one"), "2")
+        run(FAIL="1")
+        self.assertEqual(util.read_text(os.path.join(here, "one")), "1")
+        self.assertEqual(util.read_text(os.path.join(d, "state", "cloud.ok")), first)
+        run()
+        self.assertEqual(util.read_text(os.path.join(here, "one")), "2")
+
+
+def tempfile_dir():
+    import tempfile
+    d = tempfile.mkdtemp()
+    unittest.addModuleCleanup(subprocess.run, ["rm", "-rf", d])
+    return d
+
+
+class TestMastersState(Base):
+    def bin(self, **tools):
+        """A folder of stand-ins for the machine's commands."""
+        d = os.path.join(self.tmp, "bin")
+        for name, text in tools.items():
+            write(os.path.join(d, name), "#!/bin/sh\n" + text)
+            os.chmod(os.path.join(d, name), 0o755)
+        return d
+
+    def machine(self, bindir, tree="/nonexistent"):
+        def run(argv, input=None, capture_output=True, **_kw):
+            script = shlex.split(argv[-1])[-1].replace("cd /home/user/docker", "cd " + shlex.quote(tree))
+            return subprocess.run(["sh", "-c", script], input=input, capture_output=True,
+                                  env=dict(os.environ, PATH=bindir + ":" + os.environ["PATH"]))
+        return run
+
+    def test_a_ram_masters_copy_stays_when_its_tar_fails(self):
+        h = types.SimpleNamespace(name="crumble", role_settings={}, fleet=None)
+        path, tree = os.path.join(self.tmp, "kept.tar"), os.path.join(self.tmp, "stack")
+        write(path, "the whole one")
+        write(os.path.join(tree, "km-tang", "a.jwk"), "key")
+        # a file it could not read: tar writes the rest and fails
+        broken = self.machine(self.bin(tar='echo "part of it"\necho "tar: km-tang/a.jwk: Cannot open: Permission denied" >&2\nexit 2\n'), tree)
+        with mock.patch.object(ram_t, "_kept_copy", lambda _h: path):
+            with self.assertRaises(KiwiError):
+                ram_t.keep(h, "core@crumble", runner=broken)
+            self.assertEqual(util.read_text(path), "the whole one")
+            self.assertTrue(ram_t.keep(h, "core@crumble", runner=self.machine(self.bin(tar='echo "all of it"\n'), tree)))
+            self.assertEqual(util.read_text(path), "all of it\n")
+
+    def test_a_vpn_state_that_was_not_written_is_not_said_written(self):
+        tmp = os.path.join(self.tmp, "master")
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        write(f.resolve_path("secrets/wg-easy/b.json"), json.dumps({"server": {"publicKey": "k"}, "clients": {}}))
+        stand = types.SimpleNamespace(name="b2", standby_of="b", fleet=f, modules=["vpn-server"], role_settings={"docker_dir": tmp}, cfg={})
+        full = self.machine(self.bin(mv="echo 'mv: cannot move: No space left on device' >&2\nexit 1\n", systemctl="exit 0\n"))
+        with mock.patch("kiwiserver.wgplain.plain", lambda _h: False):
+            with self.assertRaises(KiwiError):
+                backup.put_back_wireguard(stand, "core@b2", runner=full)
+            alone = types.SimpleNamespace(name="b", standby_of=None, fleet=f, modules=["vpn-server"], role_settings={"docker_dir": tmp}, cfg={})
+            with mock.patch.object(backup, "other_masters_keys", lambda _h: []):
+                with self.assertRaises(KiwiError):
+                    backup.put_back_wireguard(alone, "core@b", runner=full)
+                self.assertIsNone(backup.keep_wireguard(alone, "core@b", runner=full))      # (nothing there to read)
+
+    def test_the_standbys_keep_their_devices_when_the_masters_state_was_not_read(self):
+        given = []
+        fleet = types.SimpleNamespace(standbys=lambda name: [types.SimpleNamespace(name="b2")])
+        with mock.patch("kiwiserver.wgplain.plain", lambda _h: False), mock.patch.object(remote, "reach", lambda h, ssh=None: "t"), \
+                mock.patch.object(backup, "keep_wireguard", lambda h, tgt: None), \
+                mock.patch.object(backup, "put_back_wireguard", lambda h, tgt: given.append(h.name)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            cli.keep_identity(fleet, types.SimpleNamespace(name="b"))
+        self.assertEqual(given, [])
+        with mock.patch("kiwiserver.wgplain.plain", lambda _h: False), mock.patch.object(remote, "reach", lambda h, ssh=None: "t"), \
+                mock.patch.object(backup, "keep_wireguard", lambda h, tgt: False), \
+                mock.patch.object(backup, "put_back_wireguard", lambda h, tgt: given.append(h.name)):
+            cli.keep_identity(fleet, types.SimpleNamespace(name="b"))
+        self.assertEqual(given, ["b2"])
+
+
+class TestAMoveThatStopsHalfWay(Base):
+    network = tk.TestRecovery.network
+    moved_fleet = md.TestMoveLeavesARecord.moved_fleet
+
+    def setUp(self):
+        super().setUp()
+        write(os.path.join(self.tmp, "secrets", "seed"), "S" * 32)
+
+    def test_the_app_runs_again_where_it_was(self):
+        f = self.moved_fleet()
+        before, did = util.read_text(f.path), []
+
+        def run(tgt, script, data=None, **kw):
+            if script == "date +%s":
+                raise KiwiError("ssh: connect to host papaya port 22: Connection timed out")
+            for word in ("stop", "start"):
+                if word in script and "echo runs" not in script:
+                    did.append((tgt[5:], word))
+            return b""
+        with mock.patch.dict(os.environ, {md.partmove.JOB_ENV: "1"}), \
+                mock.patch.object(remote, "reach", lambda h, ssh=None: "core@%s" % h.name), mock.patch.object(remote, "run", run), \
+                mock.patch.object(remote, "run_stream", lambda tgt, script, **k: 0), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            args = cli.build_parser().parse_args(["move", f.path, "vault", "papaya", "quince", "--yes"])
+            with mock.patch.object(cli, "main", lambda argv: 0), self.assertRaisesRegex(KiwiError, "vault runs there again"):
+                args.fn(args)
+        self.assertEqual(did[-1], ("papaya", "start"))
+        self.assertIn(("papaya", "stop"), did)
+        self.assertEqual(util.read_text(f.path), before)
+
+
+class TestWhatIsSaid(Base):
+    def test_a_restore_test_that_did_not_run_is_no_ok(self):
+        now = 1000000
+        base = "now=%d\napplied=x\nos=Debian\nclock=yes\nuptime=99999\nbackup=%d\n" % (now, now - 3 * 3600)
+        un = "backup_test=%d cloud untested 0 %d cccccccc backup.lychee.home 0 0 - - no room in /var/tmp to restore its database part\n" % (
+            now - 3600, now - 7200)
+        _state, _problems, notes = facts.assess(facts.parse(base + un, local_now=now))
+        self.assertFalse([x for x in notes if x.startswith("restore last tested")], notes)
+        self.assertIn("restore test of cloud not run: no room in /var/tmp to restore its database part", notes)
+
+    def test_a_fetched_network_backup_is_noted_with_its_own_key(self):
+        noted = []
+        me = types.SimpleNamespace(fleet_path=os.path.join(self.tmp, "f.yaml"))
+        with mock.patch.object(config.Fleet, "load", lambda path: "fleet"), \
+                mock.patch("kiwiserver.recovery.record_copy", lambda fleet, **k: noted.append(k)):
+            controlmod.Control.network_copy_sent(me, b"the bytes that went out")
+        self.assertEqual(noted, [{"fetched": True, "data": b"the bytes that went out"}])
+
+
+class TestOffsiteLogin(unittest.TestCase):
+    def test_a_redirect_keeps_the_login_to_its_own_origin(self):
+        h = offsite._Redirect()
+
+        def to(newurl, code=302):
+            req = urllib.request.Request("https://dav.example.org/kiwi/network/x.age", headers={"Authorization": "Basic c2VjcmV0"})
+            return h.redirect_request(req, io.BytesIO(), code, "Found", {}, newurl)
+        self.assertEqual(to("https://dav.example.org/other/x.age").get_header("Authorization"), "Basic c2VjcmV0")
+        self.assertIsNone(to("https://cdn.example.net/x.age").get_header("Authorization"))
+        self.assertIsNone(to("https://dav.example.org:8443/x.age").get_header("Authorization"))
+        with self.assertRaises(urllib.error.HTTPError):
+            to("http://dav.example.org/x.age")
+
+    def test_the_sftp_password_goes_through_the_launcher(self):
+        import test_offsite_network as ton
+        place = ton.Sftp({"20261225T030000Z.age": b"wrapped"})
+        offsite.fetch(ton.TestOffsiteSftp.URL, "u1", "secret pw", host_key=ton.Sftp.KEY, runner=place)
+        env = place.calls[-1][1]["env"]
+        self.assertEqual(env["SSH_ASKPASS"], remote.launcher())
+        self.assertTrue(env["KIWI_ASKPASS_FILE"])
+        self.assertFalse(os.path.exists(env["KIWI_ASKPASS_FILE"]))          # (gone with its folder)
+
+    def test_the_host_key_goes_into_the_restored_fleet_file_whatever_its_name(self):
+        kept = []
+        args = types.SimpleNamespace(archive=None, ssh=None, fetch=None, offsite="sftp://sftp.example.org:23/kiwi", offsite_user="u1",
+                                     offsite_host_key="SHA256:right", list=False, name=None, offsite_ca=None, into="/tmp/x",
+                                     recovery_file=None)
+        with mock.patch.object(cli, "offsite_host_key", lambda url, said: "line"), \
+                mock.patch.object(cli, "offsite_secrets", lambda f: ("KEY", "pw")), \
+                mock.patch.object(offsite, "network_backup", lambda *a: ("20261225T030000Z.age", b"x")), \
+                mock.patch.object(cli, "restore_copy", lambda a, n, d, into: os.path.join(into, "prod.yaml")), \
+                mock.patch.object(cli, "keep_offsite_host_key", lambda path, url, line: kept.append(path)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.cmd_restore(args)
+        self.assertEqual(kept, ["/tmp/x/prod.yaml"])
+
+
+if __name__ == "__main__":
+    unittest.main()

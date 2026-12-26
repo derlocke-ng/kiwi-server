@@ -1417,6 +1417,16 @@ class Store:
         with open(self._file_digest_path(), "w") as f:
             f.write(digest)
 
+    def written(self):
+        """The sha256 of secrets.age as this controller last opened or wrote it; None while the store is closed, or not known."""
+        if not self.is_open():
+            return None
+        try:
+            with open(self._file_digest_path()) as f:
+                return f.read().strip() or None
+        except OSError:
+            return None
+
     def _unchanged_on_disk(self):
         try:
             with open(self._file_digest_path()) as f:

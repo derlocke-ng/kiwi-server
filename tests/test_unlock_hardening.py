@@ -1020,6 +1020,28 @@ class TestEachBootSystemIsAsSaid(Machine, unittest.TestCase):
         self.assertEqual(sorted(self.built(m)), ["-u -k 6.1", "-u -k 6.12"])     # (the second found them made)
         self.assert_ssh(m, "6.1", "6.12")
 
+    def test_a_child_that_reads_the_lock_file_again_does_not_wait_for_its_parent(self):
+        """A child of that mkinitramfs that sources conf.d again (a package's hook) opened the lock anew and waited 15 minutes
+        for the lock its own parent held. Under set -eu, as callers may run it."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        lock = os.path.join(d, "boot-images.lock")
+        open(lock, "w").close()
+        conf = os.path.join(d, "kiwi-boot-lock")
+        util.write_text(conf, unlock.LOCK_CONF.replace(unlock.BOOT_LOCK, lock).replace(os.path.dirname(unlock.BOOT_LOCK), d))
+        child = "set -eu; . %s; echo child" % conf
+        env = {k: v for k, v in os.environ.items() if k != "KIWI_BOOT_LOCKED"}
+        for name, run in (("the lock free at the start", "set -eu; . %s; sh -c %r; echo parent" % (conf, child)),
+                          ("the lock held by the one that started it", "set -eu; exec 9>>%s; flock 9; KIWI_BOOT_LOCKED=1; "
+                           "export KIWI_BOOT_LOCKED; . %s; sh -c %r; echo parent" % (lock, conf, child))):
+            t0 = time.monotonic()
+            try:
+                r = subprocess.run(["sh", "-c", run], capture_output=True, timeout=20, env=env)
+            except subprocess.TimeoutExpired:
+                self.fail("%s: the child waited for its parent's lock" % name)
+            self.assertEqual((r.returncode, r.stdout), (0, b"child\nparent\n"), (name, r.stderr))
+            self.assertLess(time.monotonic() - t0, 5, name)
+
     def test_apts_own_rebuild_and_an_apply_take_turns(self):
         """apt's update-initramfs (a new kernel, a package's trigger) took the keys that may log in with dropbear's hook, then an
         apply wrote other ones, then kiwi-server's hook marked the image with the mark of the new ones: an image with the keys of

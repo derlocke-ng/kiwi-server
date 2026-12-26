@@ -72,6 +72,9 @@ LOCK_CONF = r'''# kiwi-server: one boot system made at a time (backlog 535), kiw
 if [ -z "${KIWI_BOOT_LOCKED:-}" ] && [ -w @DIR@ ] && [ -w @LOCK@ ] && command -v flock >/dev/null 2>&1; then
     exec 8>>@LOCK@
     flock -w 900 8 || true
+    # (got or waited out: what runs below, a hook that sources conf.d again, never waits for the lock its parent holds)
+    KIWI_BOOT_LOCKED=1
+    export KIWI_BOOT_LOCKED
 fi
 '''.replace("@DIR@", os.path.dirname(BOOT_LOCK)).replace("@LOCK@", BOOT_LOCK)
 # The shell functions boot_lock (see above; in a script before its first file for the boot system) and boot_images: stdout

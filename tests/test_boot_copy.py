@@ -51,6 +51,9 @@ STUBS = {
           '[ -n "${FAKE_TAKEN_ON:-}" ] && [ -f "$b/kiwi-network-backup/$FAKE_TAKEN_ON" ] && u=$(( u + FAKE_TAKEN_K ))\n'
           'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "fake 1000000 $u $(( FAKE_DF_K - u )) 1% $b"\n',
     "find": '#!/bin/sh\ncase " ${FAKE_FAIL:-} " in *" find "*) exit 1 ;; esac\nexec "$REAL_FIND" "$@"\n',
+    # FAKE_SUM_BAD_AT: the Nth sum of a run is wrong (3: the copy in its place, read back; after the one that came and the incoming file)
+    "sha256sum": '#!/bin/sh\nif [ -n "${FAKE_SUM_BAD_AT:-}" ]; then n=$(( $(cat "$FAKE_STATE.sums" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_STATE.sums"\n'
+                 '    if [ "$n" = "$FAKE_SUM_BAD_AT" ]; then cat > /dev/null; printf "%064d  -\\n" 0; exit 0; fi\nfi\nexec "$REAL_SHA256SUM" "$@"\n',
     "sync": '#!/bin/sh\nif [ "${1:-}" != -f ]; then case " ${FAKE_FAIL:-} " in *" sync "*) exit 1 ;; esac; [ -z "${FAKE_SLOW:-}" ] || sleep "$FAKE_SLOW"; fi\n'
             'exec "$REAL_SYNC" "$@"\n',
     # (an I/O error: a copy that does not read, one that does not go)
@@ -76,7 +79,7 @@ class Machine:
         self.state = os.path.join(tmp, "mounts")
         write(self.state, mnt + "\n" if mnt else "")
         self.env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_STATE=self.state, FAKE_LOG=self.log,
-                        FAKE_RO="1" if ro else "", FAKE_BS="1", **{"REAL_" + x.upper(): shutil.which(x) for x in ("df", "find", "sync", "head", "rm", "stat")})
+                        FAKE_RO="1" if ro else "", FAKE_BS="1", **{"REAL_" + x.upper(): shutil.which(x) for x in ("df", "find", "sync", "head", "rm", "stat", "sha256sum")})
         self.env.update(env)
         self.env.setdefault("FAKE_ALL", " ".join(mnt.splitlines()[-1].split()[4:5] + mnt.splitlines()[-1].split()[1:2]) if mnt else "")
         self.sent, self.scripts, self.cwd = sent, [], None
@@ -219,6 +222,18 @@ class TestOnTheMachine(unittest.TestCase):
         m.env["FAKE_FAIL"] = "head sync"
         self.assertEqual(m.store(COPY), ("failed", ""))
         self.assertEqual(m.folder(), ["20261224T030000Z.age"])
+
+    def test_a_new_one_that_does_not_read_back_the_same_goes_and_the_older_one_stays(self):
+        """The manager's read of #1275: a new copy that read back wrong stayed beside the older one; the next run for the same name
+        took it as the newest whole one (a machine can check a copy's head only) and removed the good one before it."""
+        m = Machine(self.tmp)
+        self.assertEqual(m.store(COPY, "20261224T030000Z.age"), ("kept", "20261224T030000Z.age"))
+        m.env["FAKE_SUM_BAD_AT"] = "3"
+        self.assertEqual(m.store(COPY + b"2"), ("failed", ""))
+        self.assertEqual(m.folder(), ["20261224T030000Z.age"])
+        del m.env["FAKE_SUM_BAD_AT"]
+        self.assertEqual(m.store(COPY + b"2"), ("kept", NAME))                  # (the next run writes it anew)
+        self.assertEqual(m.folder(), [NAME])
 
     def test_full_is_said_only_when_none_of_ours_is_left(self):
         """Review of #1275: a removal that failed still said full, and the network's record of the copy there went."""

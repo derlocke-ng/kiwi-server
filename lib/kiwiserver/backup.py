@@ -952,7 +952,9 @@ AGE_HEAD = b"age-encryption.org/v1"
 # not written when it is a link or a mount point (mountpoint answers 32 for "not one"; anything else is not known), checked
 # again right before the write; the new one is moved into place with mv -n (renameat2 RENAME_NOREPLACE), so it replaces
 # nothing: a link, a folder, or on vfat a name that differs only in case stays, and the copy is not written. Sizes are counted
-# in the file system's blocks. One that comes late does not replace a newer one. Not covered: root's own processes changing the
+# in the file system's blocks. A new one that does not read back the same goes again (the machine can check a copy's head only:
+# left there it would be the newest whole one for the next run, and the good one before it would go). One that comes late does
+# not replace a newer one. Not covered: root's own processes changing the
 # folder between a check and the write (it is root's, 0700, on root's /boot). Full is said only when none of ours is left.
 _BOOT_PUT = r"""set -u
 b=$1; src=$2; f=$b/@FOLDER@; n=@NAME@; size=@SIZE@; room=@ROOM@
@@ -985,7 +987,7 @@ safe && [ -d "$f" ] || fail
 t=$(mktemp "$f/.incoming.XXXXXX") || fail
 if cat "$src" > "$t" && sync "$t" && [ "$(sha256sum < "$t" | cut -c1-64)" = @SUM@ ]; then mv -n -T "$t" "$f/$n" 2>/dev/null; fi
 if [ -e "$t" ] || [ -L "$t" ]; then rm -f -- "$t"; fail; fi
-sync -f "$f" && plain "$f/$n" && [ "$(sha256sum < "$f/$n" | cut -c1-64)" = @SUM@ ] || fail
+sync -f "$f" && plain "$f/$n" && [ "$(sha256sum < "$f/$n" | cut -c1-64)" = @SUM@ ] || { plain "$f/$n" && rm -f -- "$f/$n"; fail; }
 drop "$n"; sync -f "$f"
 echo "kept $n"
 """

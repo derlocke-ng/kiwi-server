@@ -81,21 +81,35 @@ def typed(groups, host, what, value):
             net = str(ipaddress.ip_network(value, strict=False))
         except ValueError:
             raise KiwiError("Allowed networks: a network like 10.8.0.0/16")
-        nets = [str(x) for x in _now(f) or []]
+        nets = [_net(x) for x in _now(f) or []]           # (as typed on its Settings tab: 192.168.2.7 is 192.168.2.7/32)
         nets = nets + [net] if what == "from-on" and net not in nets else [x for x in nets if x != net] if what == "from-off" else nets
+        if not nets and f["inherited"]:
+            raise KiwiError("its last network: without one, the network's ones apply. Change it in Settings")
         return {f["name"]: " ".join(nets)}
     # what == "leash"
     try:
         n = int(value)
     except ValueError:
         raise KiwiError("Reboot on Tang loss: minutes")
-    if n and n < 5:
-        raise KiwiError("Reboot on Tang loss: 0 (off) or at least 5 minutes")
+    if n and not 5 <= n <= 60:
+        raise KiwiError("Reboot on Tang loss: 0 (off) or 5 to 60 minutes")
     return {f["name"]: str(n)}
+
+
+def _net(text):
+    import ipaddress
+    try:
+        return str(ipaddress.ip_network(str(text), strict=False))
+    except ValueError:
+        return str(text)
 
 
 def check(m, what, value):
     """What Disk unlock knows that the form does not, refused before anything is saved: Reboot on Tang loss needs a Tang server
-    on its LAN (unlock.leash_script says so only at Apply). `m`: the machine's row of unlock.picture."""
+    on its LAN (unlock.leash_script says so only at Apply), also when one is turned off while it is on. `m`: the machine's row
+    of unlock.picture."""
     if what == "leash" and value not in ("", "0") and not m.get("leash_can"):
         raise KiwiError("Reboot on Tang loss needs a Tang server on its LAN")
+    lan = [x["ring"] for x in m.get("rings") or [] if x.get("path") == "the LAN"]
+    if what == "tang-off" and m.get("leash_min") and value in lan and len(lan) == 1:
+        raise KiwiError("Reboot on Tang loss needs a Tang server on its LAN. Turn it off first")

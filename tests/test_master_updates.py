@@ -412,6 +412,7 @@ class TestTheJobs(Base):
         c = controlmod.Control(self.fleet().path, kiwi_cmd=["kiwi-server"], run_dir=os.path.join(self.tmp, "ram"))
         self.assertEqual(c.argv("unlock", ["sorbet", "papaya"])[-3:], [c.fleet_path, "sorbet", "papaya"])
         self.assertEqual(c.argv("unlock", ["sorbet"], at="planned")[-1], "--planned")
+        self.assertEqual(c.argv("unlock", ["sorbet"], at="no-emergency")[-1], "--no-emergency")     # (the node's own beside jobs)
         self.assertEqual(c.argv("at-boot", ["sorbet"], at="on-demand")[-3:], ["sorbet", "--at-boot", "on-demand"])
         self.assertEqual(c.argv("at-boot", [], at="planned")[-3:], [c.fleet_path, "--at-boot", "planned"])
         self.assertEqual(c.argv("unlock-pause", [], at="on")[-2:], ["--pause", "on"])

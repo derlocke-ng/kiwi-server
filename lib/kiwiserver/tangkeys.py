@@ -141,18 +141,22 @@ close)  # NAME...: every key of theirs that the list does not keep
     for n in "$@"; do for x in $(every "$n"); do
         rm -f "/dev/shm/kiwi/$x.min"; if ! always "$x"; then out "$x"; fi
     done; done ;;
-new)    # a new key; the one before answers as it did until `done`
+new)    # a new key; the one before answers as it did until `done`. One cut off on the way is finished by the next run: done
+    # only when its new key is whole and another than the one before
     for n in "$@"; do
-        [ ! -s "machines/$n.old.adv" ] || continue
-        if [ -s "machines/$n.adv" ]; then
-            was=; min=; if answers "$n"; then was=1; fi; if [ -e "/dev/shm/kiwi/$n.min" ]; then min=$(cat "/dev/shm/kiwi/$n.min"); fi
-            for e in jwk thp adv; do cp -p "machines/$n.$e" "machines/$n.old.$e"; done; sync
+        if [ -s "machines/$n.old.adv" ] && [ -s "machines/$n.adv" ] && [ "$(thp "$n")" != "$(thp "$n.old")" ]; then continue; fi
+        if [ -s "machines/$n.adv" ] || [ -s "machines/$n.old.adv" ]; then
+            was=; min=; if answers "$n" || answers "$n.old"; then was=1; fi
+            for x in "$n" "$n.old"; do if [ -z "$min" ] && [ -e "/dev/shm/kiwi/$x.min" ]; then min=$(cat "/dev/shm/kiwi/$x.min"); fi; done
+            # (the key before, copied whole while its name still holds it; once its advertisement went, .old has it)
+            if [ -s "machines/$n.adv" ]; then for e in jwk thp adv; do cp -p "machines/$n.$e" "machines/$n.old.$e"; done; sync; fi
             if [ -n "$was" ]; then into "$n.old"; fi; if [ -n "$min" ]; then echo "$min" > "/dev/shm/kiwi/$n.old.min"; fi
-            t=$(thp "$n"); ln -sfn "/dev/shm/kiwi/$n.old.jwk" ".$t.to"; mv -f ".$t.to" ".$t.jwk"; out "$n"
+            t=$(thp "$n.old"); ln -sfn "/dev/shm/kiwi/$n.old.jwk" ".$t.to"; mv -f ".$t.to" ".$t.jwk"; out "$n"
             rm -f "machines/$n.adv"; make "$n"; if [ -n "$was" ]; then into "$n"; fi; if [ -n "$min" ]; then echo "$min" > "/dev/shm/kiwi/$n.min"; fi
         else make "$n"; if always "$n"; then into "$n"; fi; fi
     done; sync ;;
-done) for n in "$@"; do forget "$n.old"; done; sync ;;
+done)   # the key before goes, never one its name still holds (a rotation cut off before its new key: `new` again first)
+    for n in "$@"; do if [ "$(thp "$n")" != "$(thp "$n.old")" ]; then forget "$n.old"; fi; done; sync ;;
 gone) for n in "$@"; do for x in "$n" "$n.old" "$n.now" "$n.now.old"; do forget "$x"; done; done; sync ;;
 said)   # for its machine's report: whom it answers for always, whom now, and its list's number
     now=; for f in /dev/shm/kiwi/*.jwk; do if [ -e "$f" ]; then f=${f##*/}; now="$now${f%.jwk},"; fi; done

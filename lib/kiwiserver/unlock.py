@@ -383,13 +383,20 @@ done
 return 0
 }
 deadline=$(( $(date +%s) + ${1:-0} ))
-said=""
+said=""; asked=
 until check; do
-    if [ "$(date +%s)" -ge "$deadline" ]; then echo "$said"; exit 1; fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then [ -z "$asked" ] || rm -f TANG_ASK; echo "$said"; exit 1; fi
+    # (the window's restart, silent for Planned restarts: its report asks the control node to let them answer, as the window's
+    # script does; this guard runs before that script, so it asks here first)
+    if [ "${2:-}" = window ] && [ -z "$asked" ]; then
+        mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > TANG_ASK && asked=1
+        systemctl start --no-block kiwi-agent.service 2>/dev/null || true
+    fi
     sleep 30
 done
+[ -z "$asked" ] || rm -f TANG_ASK
 exit 0
-'''.replace("KIWI_OPENER_THERE\n", OPENER).replace("KIWI_OWN_DISKS\n", atrest.OWN_DISKS) \
+'''.replace("KIWI_OPENER_THERE\n", OPENER).replace("TANG_ASK", "/run/kiwi-server/tang.ask").replace("KIWI_OWN_DISKS\n", atrest.OWN_DISKS) \
     .replace("SELF_READY", selfunlock.READY).replace("SELF_SWITCH", selfunlock.SWITCH)
 INSTALL_RINGS_ANSWER = ("set -eu\n" + unitsh.PRELUDE + r'''
 install -d /usr/local/sbin
@@ -1189,10 +1196,12 @@ def key_print(public):
     return hashlib.sha256(" ".join(str(public).split()[:2]).encode()).hexdigest()[:16]
 
 
-def controller_line(public, coreos=False):
-    """A controller's line in a boot system: the command `unlock` and nothing else, never a forwarding."""
+def controller_line(public, coreos=False, allowed=()):
+    """A controller's line in a boot system: the command `unlock` and nothing else, never a forwarding. `allowed`: its Allowed
+    networks (unlock.ssh_from, CoreOS), as for the fleet's unlock key: a controller's key sends the LUKS password too."""
     if coreos:
-        return 'restrict,command="%s" %s' % (_COREOS_COMMAND, " ".join(str(public).split()[:2]))
+        return 'restrict,%scommand="%s" %s' % ('from="%s",' % ",".join(str(a) for a in allowed) if allowed else "", _COREOS_COMMAND,
+                                               " ".join(str(public).split()[:2]))
     return ('no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,'
             'command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo %s; sleep 900;; esac" %s'
             % (_CONNECTED, " ".join(str(public).split()[:2])))
@@ -1495,6 +1504,7 @@ def bind(host, tgt, servers, force=False):
     if not key:
         raise KiwiError("%s: unlock: is set but its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
     wanted_tree = tree(host, servers)
+    leash = leash_script(host, wanted_tree)     # (a leash that cannot work is refused before the disk changes)
     iface = str((host.cfg.get("network") or {}).get("interface") or "")     # a board with two ports: the one named
     if not coreos and b"updated" in remote.run(tgt, PREPARE_DEBIAN, (_ip_setting(host) + "\n" + iface + "\n").encode()):
         util.say("%s: the initramfs now brings up the network at boot" % host.name)
@@ -1512,7 +1522,6 @@ def bind(host, tgt, servers, force=False):
         remote.run(tgt, "systemctl disable --now kiwi-reboot-if-required.timer kiwi-staged-reboot.timer zincati.service 2>/dev/null || true")
     # and no machine restarts for updates while the rings that open it do not answer
     remote.run(tgt, INSTALL_RINGS_ANSWER, RINGS_ANSWER.encode())
-    leash = leash_script(host, wanted_tree)
     if leash:
         remote.run(tgt, INSTALL_LEASH, leash.encode())
         util.say("%s: the leash is on: when the Tang servers of its site are gone for a while it reboots locked" % host.name)
@@ -2016,16 +2025,28 @@ def on_control_lan(host, control):
     without a tunnel? Where its LAN is not known (the control node on DHCP): an address at home. Never a public one. A machine
     with Tang servers is sent its LUKS password by the control node only so (docs/design/unlock.md, the outside review 5.3).
     `control` None (no control node, a controller runs the watchdog): its LAN is not known either."""
+    return bool(lan_ways(host, control))
+
+
+def lan_ways(host, control):
+    """on_control_lan's ways: [(address, port, None)] of its boot system on the control node's own LAN. The control node's
+    LUKS password to a machine with Tang servers goes there only, never to another address of it (the review of 26 Dec 2026)."""
     lan = _lan(control) if control is not None else None
-    vpn = {str(a).split("/")[0] for a in [host.cfg.get("vpn_ip"), getattr(host, "vpn_ip", None)] if a}
-    for a, _port, via in ways_in(host, tunnels=False):
+    # (its VPN address as remote.addresses has it too: from its role's settings, or the mesh's)
+    try:
+        mesh = (getattr(host, "role_settings", None) or {}).get("vpn_ip") or remote._mesh_address(host)
+    except (KiwiError, OSError, AttributeError, KeyError, TypeError, ValueError):
+        mesh = None
+    vpn = {str(a).split("/")[0] for a in [host.cfg.get("vpn_ip"), getattr(host, "vpn_ip", None), mesh] if a}
+    out = []
+    for a, port, via in ways_in(host, tunnels=False):
         try:
             ip = ipaddress.ip_address(str(a))
         except ValueError:
             continue                    # (a name: where it leads at boot is not known)
         if via is None and str(ip) not in vpn and any(ip in n for n in _AT_HOME) and (lan is None or ip in lan.network):
-            return True
-    return False
+            out.append((a, port, via))
+    return out
 
 
 def over_the_internet(host, control):
@@ -2426,15 +2447,18 @@ def _until(ways, wrong, doubts, deadline):
 
 
 def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep,
-             tunnels=True):
+             tunnels=True, ways=None):
     """The disk's key, handed to the initramfs over SSH, for when no ring can help. It goes
-    on stdin without a line end: Debian passes stdin to cryptsetup as it is. `tunnels` False: never through a master."""
+    on stdin without a line end: Debian passes stdin to cryptsetup as it is. `tunnels` False: never through a master.
+    `ways`: only these (lan_ways); none of them: nothing is sent."""
     if not takes_password(host):
         raise KiwiError("%s: its boot system has no SSH (unlock.ssh): type the LUKS password at its console" % host.name)
     key = luks.current_key(host) or luks.one_time_key(host)
     if not key:
         raise KiwiError("%s: its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
-    ways = ways_in(host, address, port, tunnels)
+    if ways is not None and not ways:
+        raise KiwiError("%s: its boot system is not on the control node's LAN: its LUKS password is not sent" % host.name)
+    ways = list(ways) if ways is not None else ways_in(host, address, port, tunnels)
     deadline, last = clock() + timeout, ""
     # on the control node, for a machine at another site: its boot system has no VPN, so nothing at this site reaches it
     # behind that site's router. Said after a short look instead of 300 s (nashi, 17 Dec 2026). Not when it has a tunnel
@@ -2934,5 +2958,6 @@ def authorized_lines(host, servers=None):
     for opener, _ring, via, _port in (openers(host, servers) if servers else []):
         lines.append(opener_line(host, opener, via))
     # each controller phone's own key: the command `unlock` only (the unlock kit)
-    lines += [controller_line(k, coreos=not debian_like(host)) for _n, k in sorted(controller_keys(host.fleet).items())]
+    lines += [controller_line(k, coreos=not debian_like(host), allowed=host.cfg["unlock"].get("ssh_from") or [])
+              for _n, k in sorted(controller_keys(host.fleet).items())]
     return lines

@@ -2482,9 +2482,10 @@ def tang_controls(machines, m):
         on = ring in mine
         sw = {"on": on, "do": unlockset.do("tang-%s" % ("off" if on else "on"), ring, name), "tip": "Tang on %s" % by}
         if on and len(mine) == 1:
-            sw["ask"] = ["No Tang for %s?" % name, "After Apply its disk unlocks only by Unlock disk or its LUKS password.",
-                         "Turn off"]
-        rows.append(row(by, "Unlocks %s" % name if on else "Not used", lines=0, switch=sw))
+            sw["ask"] = ["No Tang for %s?" % name, "After Apply its disk unlocks only by Unlock disk or its LUKS password."
+                         if m.get("over_ssh", True) else "After Apply only its LUKS password at its screen unlocks it.", "Turn off"]
+        stopped = on and any(x["ring"] == ring and x.get("on") is False for x in m.get("rings") or [])
+        rows.append(row(by, ("Off: %s waits for you" % name if stopped else "Unlocks %s" % name) if on else "Not used", lines=0, switch=sw))
     if not rows:
         return []
     n = int(m.get("threshold") or 1)
@@ -2525,8 +2526,10 @@ def boot_ssh_controls(m, tang, n):
                 go="/hosts/%s?tab=settings&section=%s" % (name, urllib.parse.quote("base:Disk unlock")))]
     for net, word in nets + [[x, "Set in Settings"] for x in picked if x not in known]:
         here = net in picked
-        rows.append(row(net, word, lines=0, switch={"on": here, "do": unlockset.do("from-%s" % ("off" if here else "on"), net, name),
-                                                     "tip": "Boot SSH from %s" % net}))
+        sw = {"on": here, "do": unlockset.do("from-%s" % ("off" if here else "on"), net, name), "tip": "Boot SSH from %s" % net}
+        if here and len(picked) == 1:       # (no network left: from any address, said before it is so)
+            sw["ask"] = ["Boot SSH from anywhere?", "After Apply its Boot SSH takes connections from any address.", "Turn off"]
+        rows.append(row(net, word, lines=0, switch=sw))
     out["expand"] = rows
     return out
 
@@ -2538,7 +2541,10 @@ def ways_to_unlock(machines, m, waiting=(), pending=False):
     from . import unlock
     out, name = [at_boot_row(m)], m["name"]
     if pending:                 # (what was set here or on its Settings tab waits for Apply, as on its own page)
-        out.insert(0, row("Not applied", "Apply binds its disk anew", lines=0, buttons=[button("Apply", "apply:%s" % name, "suggested")]))
+        # (an apply, not its agent: the agent binds anew only to keys its Tang servers made already, and while they answer for
+        # it; Boot SSH, Allowed networks and Reboot on Tang loss come only with an apply: unlock.bind, web.APPLY_ONLY)
+        out.insert(0, row("Not applied", "Apply binds its disk anew", lines=0, buttons=[button("Apply", "apply:%s" % name, "suggested")],
+                          info="Apply binds it with its LUKS password, makes its key on a new Tang server and sets Boot SSH."))
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in m.get("rings") or [] if x["server"]))
     n = int(m.get("threshold") or 1)
     tang = tang_controls(machines, m)
@@ -2554,7 +2560,7 @@ def ways_to_unlock(machines, m, waiting=(), pending=False):
         if not m.get("over_ssh", True):
             sub = "Off: no LUKS password if Tang is silent" if who else "Off: its LUKS password only at its screen"
         elif who and n > 1:
-            sub = "Not used: %s Tang servers are required" % ("both" if len(who) == 2 else "all")
+            sub = "Not used: %s Tang servers are required" % ("both" if len(who) == 2 else "all" if n >= len(who) else "%d of %d" % (n, len(who)))
         elif m.get("by_control"):
             sub = "If Tang is silent: LUKS password from %s" % m["refill"] if who else "%s sends its LUKS password at boot" % m["refill"]
         elif who:

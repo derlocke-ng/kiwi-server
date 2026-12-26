@@ -100,7 +100,7 @@ class TestTang(Controls):
         before = util.read_text(f.path)
         for what, value, said in (("tang-off", "home", "2 Tang servers must answer. Set Required responses to 1 first"),
                                   ("tang-on", "infra", None), ("need", "3", "Required responses: 1 to 2"),
-                                  ("leash", "3", "0 (off) or at least 5"), ("tang-on", "nowhere", "no machine of the network runs")):
+                                  ("leash", "3", "0 (off) or 5 to 60 minutes"), ("tang-on", "nowhere", "no machine of the network runs")):
             if said is None:            # already on: nothing to change
                 self.assertEqual(form.changes(self.groups(f, "lychee"), unlockset.typed(self.groups(f, "lychee"), "lychee", what, value)),
                                  ({}, {}))

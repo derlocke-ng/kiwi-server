@@ -5086,7 +5086,7 @@ class Control:
             if at not in (None, "", "planned", "over", "no-emergency"):
                 raise KiwiError("unlock: at is planned (this node's own, before a planned restart), over (after it) or nothing")
             return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + (
-                ["--planned"] if at == "planned" else ["--over"] if at == "over" else [])
+                ["--planned"] if at == "planned" else ["--over"] if at == "over" else ["--no-emergency"] if at == "no-emergency" else [])
         if action == "nbde-bind":
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -11516,7 +11516,8 @@ class Control:
             if not opens or self._opened_beside.get(name) == said:
                 continue
             self._opened_beside[name] = said
-            started.append(self.start("unlock", [name], user="control"))
+            # (no person's tap: without the emergency key, and no LUKS password where Tang servers open it)
+            started.append(self.start("unlock", [name], user="control", at="no-emergency"))
         return started
 
     def tell(self):

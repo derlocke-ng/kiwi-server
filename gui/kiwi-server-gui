@@ -102,6 +102,10 @@ levelbar block.ks-ok   { background: @accent_bg_color; }
 levelbar block.ks-warn { background: @warning_bg_color; }
 levelbar block.ks-bad  { background: @error_bg_color; }
 .ks-textbox { border-radius: 8px; border: 1px solid alpha(currentColor, 0.15); padding: 6px; }
+/* a closed row inside an opened one: its arrow down, as the page has it (Adwaita's rule for the opened row reaches it too) */
+row.expander:checked row.expander:not(:checked) image.expander-row-arrow:dir(ltr) { -gtk-icon-transform: rotate(0.5turn); }
+row.expander:checked row.expander:not(:checked) image.expander-row-arrow:dir(rtl) { -gtk-icon-transform: rotate(-0.5turn); }
+row.expander:checked row.expander:not(:checked) image.expander-row-arrow { opacity: 0.55; color: inherit; }
 """
 
 # ---------------------------------------------------------------------------
@@ -11702,11 +11706,16 @@ class Window(Adw.ApplicationWindow):
             return again()
         if not changes:
             return again()
+        had = copy.deepcopy(self.doc.data)
         for p, v in changes.items():
             self.doc.set(host, p, v)
         self.undo_discard = None
         said = unlocksetmod.SAVED % host
         where, done = self.save_on_node(said)       # (the network has a control node: there, checked there)
+        if where == "node" and done is False:      # refused there: the change goes from this window too, never saved later
+            self.doc.data, self.doc.dirty = had, False
+            self.mark_dirty()
+            return again()
         if where == "file":
             was = copy.deepcopy((self.doc.base or {}).get("hosts") or {})
             try:

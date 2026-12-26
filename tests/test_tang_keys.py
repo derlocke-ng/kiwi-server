@@ -433,7 +433,7 @@ class TestWhoMay(unittest.TestCase):
         os.makedirs(os.path.join(d, "secrets"))
         hs = {"lime": host("lime", tang={"rings": {"infra": "7500"}}), "lychee": host("lychee", tang={"rings": {"home": "7501"}})}
         hs.update({n: host(n, u) for n, u in hosts.items()})
-        return types.SimpleNamespace(hosts=hs, defaults=defaults or {}, resolve_path=lambda rel: os.path.join(d, rel),
+        return types.SimpleNamespace(hosts=hs, defaults=defaults or {}, resolve_path=lambda rel: os.path.join(d, rel), dir=d,
                                      raw={"clients": {"yuzu": {"unlock": {"rings": ["home"], "at_boot": "on-demand"}}, "fig": {}}})
 
     def test_a_machine_removed_loses_its_keys_everywhere_and_a_new_one_of_its_name_gets_its_own(self):

@@ -771,8 +771,16 @@ class Host:
                 errs.append("unlock.threshold must be between 1 and the number of Tang servers")
             if self.target == "debian" and not (d.get("encrypt") or d.get("partitioning") == "crypto"):
                 errs.append("unlock.rings is set but debian.encrypt is off: there is no disk to bind")
-            if u.get("ssh_from") and self.target == "debian":
-                errs.append("unlock.ssh_from works on CoreOS only: Dropbear has no from= and ignores a key that names it")
+            # its own Tang server, refused here as Disk unlock's row refuses it (unlockset.typed), not first at an apply
+            from .machtable import ring_holders
+            held = ring_holders(getattr(self.fleet, "raw", None) or {})
+            if any(held.get(str(r)) == self.name for r in u["rings"]):
+                errs.append("unlock.rings: %s runs this Tang server: it cannot unlock itself" % self.name)
+        if u.get("ssh_from") and self.target in ("debian", "armbian"):
+            errs.append("unlock.ssh_from works on CoreOS only: Dropbear has no from= and ignores a key that names it")
+        leash = u.get("leash")
+        if not (leash is None or isinstance(leash, bool)) and (not isinstance(leash, int) or not (leash == 0 or 5 <= leash <= 60)):
+            errs.append("unlock.leash is 0 (off) or 5 to 60 minutes")
         if self.target == "ucore" and "/" not in str(c["ucore"].get("image") or ""):
             errs.append("ucore.image must be a full image reference like ghcr.io/ublue-os/ucore:stable")
         for key in ("files", "directories", "units"):

@@ -236,7 +236,8 @@ partition", "Network backup: not known whether deleted"); the machine itself rea
 copy lifts a read-only `/boot` the same way, under the same lock. One mounted `ro` (the file system's own flag too: fstab's `ro` on
 Debian and Armbian) still gets its copy, as before: that flag is lifted for the write and put back on every way out (the end, a copy
 that does not fit, a failure, a signal; a run killed outright leaves a mark in `/run`, and the next run puts it back first). Before,
-it stayed lifted after the write. The deletion leaves the copy on such a file system and names it. Lab VMs, 26 Dec 2026, Fedora CoreOS
+it stayed lifted after the write. The writer removes only its own plain files there, by the same names as the deletion; a folder,
+a link or another file with such a name stays, and a folder that is a link or a mount point is not written. The deletion leaves the copy on such a file system and names it. Lab VMs, 26 Dec 2026, Fedora CoreOS
 45 and Debian 13: two writers, and a writer and the deletion, wait for each other; too little room for a new one leaves the old one
 whole; `/boot` was never writable from outside.
 

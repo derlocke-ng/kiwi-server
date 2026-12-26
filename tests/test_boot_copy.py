@@ -169,7 +169,7 @@ class TestOnTheMachine(unittest.TestCase):
         self.assertEqual(m.store(COPY, BOOT_ROOM=1000 << 10), ("full", ""))
         self.assertIsNone(m.folder())
 
-    def test_anything_else_with_such_a_name_gives_way(self):
+    def test_a_plain_file_with_such_a_name_gives_way_a_folder_or_a_link_does_not(self):
         m = Machine(self.tmp)
         d = os.path.join(m.boot, backup.BOOT_FOLDER)
         write(os.path.join(d, "20990101T000000Z.age"), "")                     # empty
@@ -180,9 +180,29 @@ class TestOnTheMachine(unittest.TestCase):
         with open(os.path.join(d, "20950101T000000Z.age"), "wb") as f:        # a whole one, but dated years ahead
             f.write(COPY)
         self.assertEqual(m.store(COPY), ("kept", NAME))
-        self.assertEqual(m.folder(), [NAME])
+        # (backlog 516: only its own plain files, by their names, as wipe.BOOT_COPY deletes them; a folder went with what was in it)
+        self.assertEqual(m.folder(), sorted(["20960101T000000Z.age", "20970101T000000Z.age", NAME]))
         self.assertEqual(open(os.path.join(d, NAME), "rb").read(), COPY)
+        self.assertTrue(os.path.isdir(os.path.join(d, "20970101T000000Z.age", "inside")))
+        self.assertTrue(os.path.islink(os.path.join(d, "20960101T000000Z.age")))
         self.assertEqual(open(os.path.join(self.tmp, "outside")).read(), "not ours")     # (what a link pointed at is left alone)
+
+    def test_what_else_is_in_its_folder_stays_also_when_none_fits(self):
+        """Backlog 516: the writer removed with rm -rf what had its names, and with a full boot partition all of them."""
+        for room, said in ((1, ("kept", NAME)), (4000 << 10, ("full", ""))):
+            m = Machine(os.path.join(self.tmp, str(room)), FAKE_DF_K="4000")
+            d = os.path.join(m.boot, backup.BOOT_FOLDER)
+            write(os.path.join(d, "notes.txt"), "mine")
+            write(os.path.join(d, "20970101T000000Z.age", "inside"), "mine")          # a folder with such a name
+            write(os.path.join(d, ".incoming.Ab12Cd", "inside"), "mine")
+            write(os.path.join(self.tmp, "outside-%d" % room), "not ours")
+            os.symlink(os.path.join(self.tmp, "outside-%d" % room), os.path.join(d, ".incoming.Zz99Yy"))
+            write(os.path.join(d, ".incoming.Qq11Ww"), "cut off by a power cut")       # (ours: it goes)
+            self.assertEqual(m.store(COPY, BOOT_ROOM=room), said)
+            self.assertEqual([x for x in m.folder() if x != NAME], [".incoming.Ab12Cd", ".incoming.Zz99Yy", "20970101T000000Z.age", "notes.txt"])
+            for x in ("notes.txt", "20970101T000000Z.age/inside", ".incoming.Ab12Cd/inside"):
+                self.assertEqual(open(os.path.join(d, x)).read(), "mine", x)
+            self.assertEqual(open(os.path.join(self.tmp, "outside-%d" % room)).read(), "not ours")
 
     def test_on_ostrees_boot_partition_its_rollback_is_its_room(self):
         m = Machine(self.tmp, ostree=True, FAKE_DF_K="3000")

@@ -944,27 +944,33 @@ BOOT_FS = ("ext2", "ext3", "ext4", "xfs", "vfat")
 AGE_HEAD = b"age-encryption.org/v1"
 
 # Run as `sh PUT BOOT FILE` with the boot partition writable, the lock held. Says one word: kept NAME, full [NAME],
-# failed. Of ours there it keeps the newest whole one (an age file of at most BOOT_MOST, not dated after tomorrow); anything
-# else with such a name goes. One that comes late does not replace a newer one.
+# failed. Of ours there it keeps the newest whole one (an age file of at most BOOT_MOST, not dated after tomorrow); any other
+# plain file with such a name goes. Only those: by their names (YYYYMMDDTHHMMSSZ.age, .incoming.XXXXXX, as wipe.BOOT_COPY
+# deletes them), never a folder, a link or what else is there; a folder that is a link or a mount point is not written.
+# One that comes late does not replace a newer one.
 _BOOT_PUT = r"""set -u
 b=$1; src=$2; f=$b/@FOLDER@; n=@NAME@; size=@SIZE@; room=@ROOM@
 fail() { echo failed; exit 0; }
 free() { k=$(df -P -k "$b" | awk 'NR == 2 { print $4 }') && [ "$k" -ge 0 ] 2>/dev/null && echo $(( k * 1024 )); }
-full() { rm -rf -- "$f"/*.age "$f"/.incoming.*; rmdir "$f" 2>/dev/null; sync -f "$b"; echo full; exit 0; }
+ours() { for p in "$f"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.age "$f"/.incoming.??????; do
+    [ -f "$p" ] && [ ! -L "$p" ] && printf '%s\n' "$p"; done; }
+drop() { while IFS= read -r p; do rm -f -- "$p"; done; }
+full() { ours | drop; rmdir "$f" 2>/dev/null; sync -f "$b"; echo full; exit 0; }
 [ -L "$f" ] && fail
 [ ! -e "$f" ] || [ -d "$f" ] || fail
+if [ -d "$f" ] && command -v mountpoint > /dev/null; then mountpoint -q "$f"; [ $? = 32 ] || fail; fi
 if [ -e @MARK@ ] && [ -d "$b/ostree" ]; then room=@OSTREE@
 else s=$(find "$b" -xdev -type f ! -path "$f/*" -printf '%s\n') || fail
     big=$(printf '%s\n' 0 $s | sort -n | tail -n 1); room=$(( room + big )); fi
 lim=$(date -u -d tomorrow +%Y%m%dT%H%M%SZ) || fail
 have=; old=0
 if [ -d "$f" ]; then
-    rm -f -- "$f"/.incoming.*
+    ours | grep '/[.]incoming[.]' | drop
     for x in $(ls -1 "$f" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | sort -r); do
         p=$f/$x
         if [ -z "$have" ] && [ -f "$p" ] && [ ! -L "$p" ] && ! expr "$x" \> "$lim" > /dev/null && k=$(wc -c < "$p") \
                 && [ "$k" -gt 0 ] && [ "$k" -le @MOST@ ] && [ "$(head -c 21 "$p")" = age-encryption.org/v1 ]; then have=$x; old=$k
-        else rm -rf --one-file-system -- "$p"; fi
+        elif [ -f "$p" ] && [ ! -L "$p" ]; then rm -f -- "$p"; fi
     done
 fi
 fr=$(free) || fail

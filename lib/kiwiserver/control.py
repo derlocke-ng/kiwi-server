@@ -5346,7 +5346,7 @@ class Control:
             if action == "reboot" and at.strip() == "self":
                 more = {"part": "with self-unlock"}
             # how disks open at boot: what was set, not only that it was (the review of 26 Dec 2026). Kept in the signed
-            # line; what a row of the audit log shows stays as it was
+            # line, and a row of the audit log shows it (timeline.SET)
             if action in ("at-boot", "unlock-pause", "unlock", "reboot", "wake") and at.strip() and at.strip() != "self":
                 more = {"at": at.strip()}
             if action in ("ring-off", "ring-on", "rotate-ring") and module.strip():

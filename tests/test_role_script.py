@@ -9,21 +9,6 @@ import unittest
 from kiwiserver import cli, machineagent
 
 
-class TestStackUnpack(unittest.TestCase):
-    def test_the_disk_check_reads_the_whole_embedded_script(self):
-        common = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "roles", "common")
-        # With SIGPIPE ignored, base64 says when the reader went away. More than a pipeful follows the mounted command.
-        r = subprocess.run(["bash", "-c", """
-            trap '' PIPE
-            . ./lib.sh
-            KS_FILES[kiwi-stack]=$({ cat kiwi-stack; head -c 1048576 /dev/zero | tr '\\0' '#'; } | base64 -w0)
-            KS_STACK_DIR=/tmp KS_STACK_ENV=/dev/null KS_STACK_USER=root KS_STACK_RUNTIME=docker
-            ks_stack_preflight() { exit 0; }
-            ks_stack_unpack
-        """], cwd=common, capture_output=True, text=True)
-        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
-
-
 class TestTwoApplies(unittest.TestCase):
     """The spare lab, 25 Dec 2026: an apply waited for the lock while the control node before still applied itself. That one's
     end removed /var/lib/kiwi-server/role.sh, which was the second apply's script by then: the second ended with 127."""

@@ -16,6 +16,7 @@ former templates (the tests' default, which drew a machine's problems without th
 -e KIWI_SHOTS_JOB=running|failed: an apply of every machine runs (6 of 9 through, kumquat failed), or ended so (the bar, 521 A).
 -e KIWI_SHOTS_FOLLOW=N: every machine fetches a saved change itself, N of them have not got it yet.
 -e KIWI_SHOTS_CHANGE=FIELD: the page as after a person changed that setting (a switch turned), for the Settings foot.
+-e KIWI_PREVIEW_BOARD=/tmp/loquat.img.xz: a board, loquat, whose encrypted image is built (Image ready, backlog 539).
 post:/refresh?back=/machines: the form sent as the page's button sends it, and the page it leads to, with its answer on top.
 """
 import json
@@ -118,6 +119,12 @@ def main():
     case.c.onion = lambda: {"%s.%s" % (x["service"], x["host"]): x for x in madeup.hidden()["services"]}
     case.c.has_jabber_join = lambda: True
     case.ask("/login", {"password": case.PW})               # the store opens: the devices go into it, not beside it
+    if os.environ.get("KIWI_PREVIEW_BOARD"):                # loquat's image, made up (madeup.py): its file here, its sum taken
+        image = os.path.join(case.c.media_dir(), "loquat", "loquat.img.xz")
+        os.makedirs(os.path.dirname(image), exist_ok=True)
+        with open(image, "wb") as fh:
+            fh.truncate(312 << 20)
+        case.c.media_state("loquat", sha=True)
     case.c.refresh_status()
     os.makedirs(os.path.join(case.f.dir, "secrets", "devices"), exist_ok=True)
     for d, text in madeup.devices():

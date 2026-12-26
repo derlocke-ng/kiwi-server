@@ -5,12 +5,14 @@ gave, the window's restart in the middle of an apply, At boot of one machine fro
 one-time LUKS password of an Armbian build, and Boot SSH turned off: out of the boot system (Debian and Armbian, CoreOS and
 uCore), read in a stand-in of the boot system that is made."""
 import datetime
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -316,7 +318,7 @@ class BootSystem:
         self.root = tempfile.mkdtemp(prefix="bootsys-")
         test.addCleanup(shutil.rmtree, self.root, True)
         self.bin = os.path.join(self.root, "bin")
-        for d in ("bin", "boot", "pkgs", "state", "etc/ssh", "var/lib/kiwi-server", "etc/initramfs-tools/hooks", "etc/initramfs-tools/conf.d",
+        for d in ("bin", "boot", "pkgs", "state", "etc/ssh", "var/lib/kiwi-server", "var/lib/dpkg/info", "etc/initramfs-tools/hooks", "etc/initramfs-tools/conf.d",
                   "etc/initramfs-tools/scripts/init-premount", "etc/initramfs-tools/scripts/init-bottom"):
             os.makedirs(os.path.join(self.root, d), exist_ok=True)
         for name, text in tools.items():
@@ -325,9 +327,10 @@ class BootSystem:
             os.chmod(os.path.join(self.bin, name), 0o755)
 
     def here(self, script):
-        for a in ("/etc/", "/var/lib/kiwi-server", "/boot/", "/usr/share/initramfs-tools"):
+        script = script.replace('"$DESTDIR/', '"$DESTDIR@')     # (inside the boot system that is made: as it is)
+        for a in ("/etc/", "/var/lib/kiwi-server", "/var/lib/dpkg/", "/boot/", "/lib/modules/", "/usr/share/initramfs-tools"):
             script = script.replace(a, self.root + a)
-        return script
+        return script.replace('"$DESTDIR@', '"$DESTDIR/')
 
     def run(self, script, data=b""):
         r = subprocess.run(["bash", "-c", self.here(script)], input=data, capture_output=True, timeout=60,
@@ -344,23 +347,93 @@ class BootSystem:
 
 
 DEBIAN_TOOLS = {
-    "dpkg": '[ "$1" = -s ] && [ -e "$R/pkgs/$2" ]\n',
-    # the package: its hook, its config folder with a host key (its postinst makes one); purged, its conffile goes, not the rest
-    "apt-get": 'for p; do pkg=$p; done\ncase "$*" in\n'
-               '*install*) : > "$R/pkgs/$pkg"; mkdir -p "$R/usr/share/initramfs-tools/hooks" "$R/etc/dropbear/initramfs"\n'
+    # dpkg's status as Debian 13 says it (the lab of 26 Dec 2026: a purge that stopped at its trigger on a full /boot leaves
+    # dropbear-initramfs "config-files" and initramfs-tools "half-configured"; an install, the package "installed" and
+    # initramfs-tools "half-configured"; the next apt run with room ends both)
+    "dpkg": 'case "$1" in -s) [ -e "$R/pkgs/$2" ] && echo "Status: install ok $(cat "$R/pkgs/$2")" ;;\n'
+            '--configure) echo "$*" >> "$R/state/dpkg"; [ -e "$R/state/full-trigger" ] || echo installed > "$R/pkgs/initramfs-tools" ;;\n'
+            '*) exit 1 ;; esac\n',
+    "dpkg-query": 'for a; do p=$a; done; [ -e "$R/pkgs/$p" ] || exit 1; cat "$R/pkgs/$p"\n',
+    # the package: its hook, its config folder with a host key (its postinst makes one); purged, its conffile goes, not the rest.
+    # Both make the running kernel's boot system (initramfs-tools' trigger): with state/full-trigger that fails after the
+    # package is in, or out to its "config-files", and apt says dpkg's error. state/apt-locked: another apt holds dpkg's lock
+    "apt-get": 'for p; do pkg=$p; done\n'
+               'if [ -e "$R/state/apt-locked" ]; then echo "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 4242 (apt-get)" >&2; exit 100; fi\n'
+               'case "$*" in\n'
+               '*install*) for a; do case $a in -*|*=*|install) ;; *) echo installed > "$R/pkgs/$a" ;; esac; done; mkdir -p "$R/usr/share/initramfs-tools/hooks" "$R/etc/dropbear/initramfs"\n'
                '  : > "$R/usr/share/initramfs-tools/hooks/dropbear"; echo PRIVATE > "$R/etc/dropbear/initramfs/dropbear_ed25519_host_key"\n'
                '  echo "#" > "$R/etc/dropbear/initramfs/dropbear.conf" ;;\n'
-               '*purge*) rm -f "$R/pkgs/$pkg" "$R/usr/share/initramfs-tools/hooks/dropbear" "$R/etc/dropbear/initramfs/dropbear.conf" ;;\nesac\n',
-    "dropbearkey": 'case "$1" in -y) echo "ssh-ed25519 AAAAC3NzaBootHostKey root@quince" ;; -t) echo PRIVATE > "$4" ;; esac\n',
+               '*purge*) rm -f "$R/usr/share/initramfs-tools/hooks/dropbear" "$R/etc/dropbear/initramfs/dropbear.conf"\n'
+               '  if [ -e "$R/state/full-trigger" ]; then echo config-files > "$R/pkgs/$pkg"; else rm -f "$R/pkgs/$pkg"; fi ;;\nesac\n'
+               'if [ -e "$R/state/full-trigger" ]; then echo half-configured > "$R/pkgs/initramfs-tools"\n'
+               '  echo "E: Sub-process /usr/bin/dpkg returned an error code (1)" >&2; exit 100; fi\n',
+    # its public half from the private one, as the real one derives it; one it cannot read: an error
+    "dropbearkey": 'case "$1" in -y) grep -qs PRIVATE "$3" || { echo "Error: Failed reading $3" >&2; exit 1; }\n'
+                   '  echo "Public key portion is:"; echo "ssh-ed25519 AAAAC3NzaBootHostKey$(cksum < "$3" | cut -d" " -f1) root@quince"\n'
+                   '  echo "Fingerprint: sha256!! x" ;; -t) echo PRIVATE > "$4" ;; esac\n',
     "dropbear": 'echo "Dropbear v2025.88" >&2\n',
-    # initramfs-tools: -u the newest kernel's image, -k all every kernel's; what goes in, a line each
-    "update-initramfs": 'echo "$*" >> "$R/state/built"\nk="6.12"; case "$*" in *"-k all"*) k="6.1 6.12" ;; esac\n'
-                        'for v in $k; do {\n'
-                        '  [ ! -e "$R/usr/share/initramfs-tools/hooks/dropbear" ] || { echo dropbear; for f in "$R"/etc/dropbear/initramfs/*; do [ -e "$f" ] && echo "file ${f##*/}"; done; }\n'
-                        '  [ ! -e "$R/etc/initramfs-tools/hooks/kiwi-relay" ] || [ ! -s "$R/etc/kiwi-server/boot-relay/key" ] || echo "relay key"\n'
-                        '  [ ! -e "$R/etc/initramfs-tools/scripts/init-premount/kiwi-loopback" ] || echo loopback\n'
-                        '} > "$R/boot/initrd.img-$v"; done\n',
+    # initramfs-tools 0.148 as the lab of 26 Dec 2026 ran it on Debian 13 (~/kiwi-dev/h-535s/, h-1277r/): `-u` the newest kernel's
+    # image only, `-u -k VERSION` that one (made when it is not there), `-k all` every one. mkinitramfs reads conf.d first (in its
+    # own shell: kiwi-boot-lock), then the hooks, /usr/share's (dropbear's: the keys that may log in) before /etc's (kiwi-server's
+    # own that need no hook-functions; the tunnel's and the loopback as their files), into IMAGE.new, moved over the image; then
+    # the post-update hooks (run-parts: Armbian's 99-uboot), whose failure is update-initramfs's. As lsinitramfs lists it, with
+    # "keys:SUM" for the keys that went in. A full /boot (state/full-VERSION): cpio fails, the image before stays, exit 1.
+    # state/slow: seconds between dropbear's hook and kiwi-server's; state/clash: a VERSION whose image another one wrote then.
+    # state/after-VERSION: a post-update hook fails after the image was made
+    "update-initramfs": r"""echo "$*" >> "$R/state/built"
+for c in "$R"/etc/initramfs-tools/conf.d/*; do [ -f "$c" ] && . "$c"; done
+all=$(ls "$R"/boot/vmlinuz-* 2>/dev/null | sed 's|.*/vmlinuz-||' | sort -V)
+case "$*" in *"-k all"*) vs=$all ;; *"-k "*) vs=$(printf '%s\n' "$*" | sed 's/.*-k //') ;; *) vs=$(printf '%s\n' $all | tail -n 1) ;; esac
+for v in $vs; do
+    i=$R/boot/initrd.img-$v
+    echo "update-initramfs: Generating /boot/initrd.img-$v"
+    if [ -e "$R/state/full-$v" ]; then
+        echo "cpio: write error: No space left on device" >&2; echo "E: mkinitramfs failure uncompressed cpio 2" >&2
+        echo "update-initramfs: failed for /boot/initrd.img-$v with 1." >&2; exit 1
+    fi
+    mkdir "$R/state/writing-$v" 2>/dev/null || echo "$v" >> "$R/state/clash"
+    { if [ -e "$R/usr/share/initramfs-tools/hooks/dropbear" ]; then
+          echo usr/sbin/dropbear
+          if [ -e "$R/etc/dropbear/initramfs/authorized_keys" ]; then
+              echo root-Xq3vA1b2c4/.ssh/authorized_keys; echo "keys:$(sha256sum < "$R/etc/dropbear/initramfs/authorized_keys" | cut -c1-8)"
+          fi
+          for f in "$R"/etc/dropbear/initramfs/dropbear*; do [ ! -e "$f" ] || echo "etc/dropbear/${f##*/}"; done
+      fi
+    } > "$i.new"
+    [ ! -e "$R/state/slow" ] || sleep "$(cat "$R/state/slow")"
+    DESTDIR=$(mktemp -d); export DESTDIR
+    for h in "$R"/etc/initramfs-tools/hooks/kiwi-boot-sum "$R"/etc/initramfs-tools/hooks/kiwi-ring-timeouts; do [ ! -x "$h" ] || sh "$h"; done
+    { (cd "$DESTDIR" && find . -mindepth 1 | sed 's|^\./||' | sort)
+      [ ! -e "$R/etc/initramfs-tools/hooks/kiwi-relay" ] || [ ! -s "$R/etc/kiwi-server/boot-relay/key" ] || echo etc/kiwi-relay/key
+      [ ! -e "$R/etc/initramfs-tools/scripts/init-premount/kiwi-loopback" ] || echo scripts/init-premount/kiwi-loopback
+    } >> "$i.new"
+    rm -rf "$DESTDIR"; mv -f "$i.new" "$i"; rmdir "$R/state/writing-$v" 2>/dev/null
+    for h in "$R"/etc/initramfs/post-update.d/*; do
+        [ -x "$h" ] || continue
+        "$h" "$v" "$i" || { echo "run-parts: $h exited with return code 1" >&2; exit 1; }
+    done
+    [ ! -e "$R/state/after-$v" ] || { echo "run-parts: /etc/initramfs/post-update.d/zz-other exited with return code 1" >&2; exit 1; }
+done
+""",
+    # (the lab of 26 Dec 2026: an image cut short lists what it reads, then "unmkinitramfs: zstd failed", exit 1)
+    "lsinitramfs": 'echo "$1" >> "$R/state/listed"; cat "$1"\n'
+                   'if [ -e "$R/state/unread-${1##*initrd.img-}" ]; then echo "unmkinitramfs: zstd failed" >&2; exit 1; fi\n',
+    # u-boot's: a header of 64 bytes, then the image as it is (an Orange Pi 4 LTS: uInitrd 64 bytes bigger than its initrd.img)
+    "mkimage": 'for a; do s=${d:-}; d=$a; done\n{ printf "%064d" 0; cat "$s"; } > "$d"\n'
+               'if [ -e "$R/state/mkimage-cut" ]; then truncate -s 100 "$d"; echo "mkimage: write error" >&2; exit 1; fi\n',
 }
+
+# Armbian's post-update hook as it is on an Orange Pi 4 LTS (Armbian 26.8.1, read 26 Dec 2026; the lab of boot-images-lab.sh
+# runs it on a Debian VM too)
+ARMBIAN_99_UBOOT = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "drills", "armbian-99-uboot")).read()
+
+SSH_IN_IT = ("usr/sbin/dropbear", "root-Xq3vA1b2c4/.ssh/authorized_keys", "etc/dropbear/dropbear_ed25519_host_key", "etc/kiwi-relay/key")
+
+
+def image(m, kernel):
+    """What lsinitramfs lists of that kernel's boot system."""
+    return open(m.path("boot", "initrd.img-" + kernel)).read().split()
+
 
 COREOS_TOOLS = {
     # rpm-ostree as far as these scripts ask it: its own regeneration of the boot system, layered packages, initramfs-etc
@@ -414,10 +487,8 @@ def coreos_boot(m):
 TARGETS = [("papaya", "203.0.113.5", 22, "10.8.0.1", 61009, 2222)]
 
 
-class TestBootSSHOffIsOutOfTheBootSystem(unittest.TestCase):
-    """unlock.ssh false: the network no longer used Boot SSH, but its SSH server, the keys that may log in, its host key and the
-    tunnel's key with its dial scripts stayed on the unencrypted boot partition until a reinstall (backlog 535). Its default stays:
-    on for an encrypted machine."""
+class Machine:
+    """A machine of the network with stand-ins for what makes its boot system (BootSystem)."""
 
     def host(self, target, ssh=False):
         tmp = tempfile.mkdtemp(prefix="fleet-")
@@ -440,22 +511,38 @@ class TestBootSSHOffIsOutOfTheBootSystem(unittest.TestCase):
                 mock.patch.object(bootrelay, "known_hosts", lambda h, t: "203.0.113.5 ssh-ed25519 AAAAmaster\n"):
             return part(types.SimpleNamespace(name="quince", fleet=None), TARGETS)
 
-    def test_debian_and_armbian(self):
+    def debian(self):
+        """A Debian machine with two kernels, Boot SSH and its tunnel set up as an apply does it."""
         m = BootSystem(self, DEBIAN_TOOLS)
-        script = unlock.PREPARE_DROPBEAR % ('DROPBEAR_OPTIONS="-p 2222 -s -j -k"', unlock.LOOPBACK_PATH, unlock.LOOPBACK_HOOK,
-                                            self.with_boot_ssh(bootrelay.debian_part))
-        self.assertIn(b"ssh-ed25519 AAAAC3NzaBootHostKey", m.run(script, b"no-pty ssh-ed25519 AAAAunlock kiwi\n"))
-        with open(m.path("boot", "initrd.img-6.1"), "w") as f:     # (an older kernel's, made while Boot SSH was on)
-            f.write("dropbear\nfile authorized_keys\nfile dropbear_ed25519_host_key\nrelay key\n")
-        self.assertEqual(open(m.path("boot", "initrd.img-6.12")).read().split("\n")[:1], ["dropbear"])
-        self.assertIn("file authorized_keys", open(m.path("boot", "initrd.img-6.12")).read())
-        self.assertIn("relay key", open(m.path("boot", "initrd.img-6.12")).read())
+        for kernel in ("6.1", "6.12"):
+            os.makedirs(m.path("lib", "modules", kernel))
+            open(m.path("boot", "vmlinuz-" + kernel), "w").close()
+        return m
+
+    def prepare(self, m, keys=b"no-pty ssh-ed25519 AAAAunlock kiwi\n"):
+        script = unlock.BOOT_IMAGES + unlock.PREPARE_DROPBEAR % ('DROPBEAR_OPTIONS="-p 2222 -s -j -k"', unlock.LOOPBACK_PATH,
+                                                                 unlock.LOOPBACK_HOOK, self.with_boot_ssh(bootrelay.debian_part))
+        return m.run(script, keys)
+
+
+
+class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
+    """unlock.ssh false: the network no longer used Boot SSH, but its SSH server, the keys that may log in, its host key and the
+    tunnel's key with its dial scripts stayed on the unencrypted boot partition until a reinstall (backlog 535). Its default stays:
+    on for an encrypted machine."""
+
+    def test_debian_and_armbian(self):
+        m = self.debian()
+        self.assertIn(b"ssh-ed25519 AAAAC3NzaBootHostKey", self.prepare(m))
+        for kernel in ("6.1", "6.12"):
+            for f in SSH_IN_IT:
+                self.assertIn(f, image(m, kernel), kernel)
         for target in ("debian", "armbian"):
             self.assertEqual(self.off(m, self.host(target, ssh=True)), (False, []))     # on: nothing goes
         h = self.host("debian")
         self.assertEqual(self.off(m, h), (True, ["quince"]))
         for kernel in ("6.1", "6.12"):          # every kernel's boot system made anew: no SSH server, no key, no tunnel
-            self.assertEqual(open(m.path("boot", "initrd.img-" + kernel)).read(), "", kernel)
+            self.assertEqual([f for f in image(m, kernel) if not f.startswith("etc/kiwi-boot")], ["etc"], kernel)
         for p in ("pkgs/dropbear-initramfs", "etc/dropbear/initramfs", "etc/kiwi-server/boot-relay", unlock.LOOPBACK_PATH[1:],
                   "etc/initramfs-tools/hooks/kiwi-relay", "etc/initramfs-tools/scripts/init-premount/kiwi-relay",
                   "etc/initramfs-tools/scripts/init-bottom/kiwi-relay", "etc/initramfs-tools/conf.d/kiwi-relay",
@@ -466,10 +553,12 @@ class TestBootSSHOffIsOutOfTheBootSystem(unittest.TestCase):
         built = open(m.path("state", "built")).read()
         self.assertEqual(self.off(m, h), (False, ["quince"]))
         self.assertEqual(open(m.path("state", "built")).read(), built)
-        # cut off before its boot system was made: the next apply makes it
+        # cut off before the older kernel's boot system was made: the next apply makes it
         open(m.path("var", "lib", "kiwi-server", "boot-ssh-off.due"), "w").close()
+        util.write_text(m.path("boot", "initrd.img-6.1"), "usr/sbin/dropbear\n")
         self.assertEqual(self.off(m, h)[0], True)
-        self.assertGreater(len(open(m.path("state", "built")).read()), len(built))
+        self.assertEqual(open(m.path("state", "built")).read(), built + "-u -k 6.1\n")
+        self.assertNotIn("usr/sbin/dropbear", image(m, "6.1"))
         # a disk that is not encrypted never had it: not even asked
         plain = types.SimpleNamespace(**dict(vars(self.host("debian")), cfg={"unlock": {"ssh": False, "rings": []}, "debian": {}}))
         with mock.patch.object(unlock.remote, "run", mock.Mock(side_effect=AssertionError("asked"))):
@@ -557,7 +646,7 @@ class TestBootSSHOffIsOutOfTheBootSystem(unittest.TestCase):
         them, the control node's own apply, and an apply whose Tang servers are away (renew_boot_ssh)."""
         src = util.read_text(os.path.join(ur.ROOT, "lib", "kiwiserver", "unlock.py"))
         bind = src[src.index("def bind(host, tgt, servers"):src.index("# ---- data disks")]
-        self.assertLess(bind.index("boot_ssh_off(host, tgt)"), bind.index("RING_TIMEOUTS_COREOS"))
+        self.assertLess(bind.index("boot_ssh_off(host, tgt"), bind.index("RING_TIMEOUTS_COREOS"))
         apply = util.read_text(os.path.join(ur.ROOT, "lib", "kiwiserver", "cli.py"))
         self.assertEqual(apply.count("elif not unlock.wanted(h):      # Boot SSH off: out of its boot system"), 2)
         went = []
@@ -589,6 +678,514 @@ class TestBootSSHOffIsOutOfTheBootSystem(unittest.TestCase):
         """On for an encrypted machine, off for one whose disk is not (config.Host), as before."""
         src = util.read_text(os.path.join(ur.ROOT, "lib", "kiwiserver", "config.py"))
         self.assertIn('ssh=self.target in ("debian", "armbian", "coreos", "ucore") and self._disk_encrypted()', src)
+
+
+# ---- Boot SSH on: in every kernel's boot system (backlog 535, 26 Dec 2026) ---------------------------------------------------
+class TestBootSSHIsInEveryBootSystem(Machine, unittest.TestCase):
+    """Turned on, an apply made the newest kernel's boot system only (`update-initramfs -u`), turned off every one: after off
+    and on again the older kernel's had no Boot SSH (seen: 6.12.117 without, 6.12.122 with), and started with it from the
+    boot menu the machine waited at its screen. Each image is looked at now, a full /boot is said by its kernel."""
+
+    def on(self, m, h=None, said=None):
+        """What an apply runs for its Boot SSH (unlock._initramfs_ssh), on the stand-in machine: the kernels not made."""
+        h = h or self.host("debian", ssh=True)
+        part = self.with_boot_ssh(bootrelay.debian_part)
+        with mock.patch.object(unlock.remote, "run", lambda tgt, script, data=b"", **k: m.run(script, data)), \
+                mock.patch.object(unlock, "dropbear_conf", lambda host: 'DROPBEAR_OPTIONS="-p 2222 -s -j -k"'), \
+                mock.patch.object(unlock, "authorized_lines", lambda host, servers=None: ["no-pty ssh-ed25519 AAAAunlock kiwi"]), \
+                mock.patch.object(unlock, "controller_keys", lambda fleet: {"pixel": "ssh-ed25519 AAAApixel"}), \
+                mock.patch.object(unlock.remote, "addresses", lambda host: ["192.0.2.7"]), \
+                mock.patch.object(bootrelay, "boot_targets", lambda host: TARGETS), \
+                mock.patch.object(bootrelay, "debian_part", lambda host, relay: part), \
+                mock.patch.object(bootrelay, "named", lambda host, lines, key: lines), \
+                mock.patch.object(bootrelay, "took", lambda host, out, relay: None), \
+                mock.patch.object(util, "say", said.append if said is not None else lambda *a: None), \
+                mock.patch.object(util, "warn", (lambda t: said.append("warning: " + t)) if said is not None else util.warn):
+            return unlock._initramfs_ssh(h, "root@quince")
+
+    def assert_ssh(self, m, *kernels):
+        for kernel in kernels:
+            got = image(m, kernel)
+            self.assertEqual([f for f in SSH_IN_IT if f not in got], [], kernel)
+
+    def test_on_again_reaches_every_kernel(self):
+        m = self.debian()
+        self.on(m)
+        self.assert_ssh(m, "6.1", "6.12")
+        self.off(m, self.host("debian"))
+        self.assertEqual([f for f in image(m, "6.1") + image(m, "6.12") if f in SSH_IN_IT], [])
+        self.assertEqual(self.on(m), [])
+        self.assert_ssh(m, "6.1", "6.12")              # (origin/main: 6.1 without it)
+
+    def test_a_machine_left_so_is_put_right_by_its_next_apply(self):
+        """As an older release left a test machine: the newest kernel's with Boot SSH, the older one's without, nothing marked. The next
+        apply, no setting touched, makes both."""
+        m = self.debian()
+        self.on(m)
+        for f in (unlock.SUM_HOOK_PATH, unlock.BOOT_SEEN):
+            os.remove(m.path(*f[1:].split("/")))
+        util.write_text(m.path("boot", "initrd.img-6.1"), "usr\nusr/lib\n")
+        util.write_text(m.path("boot", "initrd.img-6.12"), "\n".join(SSH_IN_IT) + "\n")
+        self.assertEqual(self.on(m), [])
+        self.assert_ssh(m, "6.1", "6.12")
+
+    def test_an_apply_that_changes_nothing_makes_and_reads_nothing(self):
+        m = self.debian()
+        self.on(m)
+        built, listed = (open(m.path("state", f)).read() for f in ("built", "listed"))
+        self.assertEqual(built, "-u -k 6.1\n-u -k 6.12\n")      # (each kernel's, never `-u` alone: that is the newest's only)
+        self.on(m)
+        self.assertEqual((open(m.path("state", "built")).read(), open(m.path("state", "listed")).read()), (built, listed))
+        # a key that may log in came: both made again
+        self.prepare(m, b"no-pty ssh-ed25519 AAAAother kiwi\n")
+        self.assertEqual(open(m.path("state", "built")).read(), built * 2)
+
+    def test_its_private_keys_are_not_in_the_mark(self):
+        """The mark is the fingerprint of what goes into the boot system, read from its files: its host key and the tunnel's key
+        by their public half only (what is summed, read here), and a key of its own changes it (an outside review, 26 Dec 2026:
+        a stand-in that said the same public half for any key proved neither). One dropbearkey cannot read: by its size and time."""
+        m = self.debian()
+        self.on(m)
+        summed = m.path("state", "summed")
+        util.write_text(os.path.join(m.bin, "sha256sum"), "#!/bin/sh\ntee -a %s | %s\n" % (summed, shutil.which("sha256sum")))
+        os.chmod(os.path.join(m.bin, "sha256sum"), 0o755)
+        mark = lambda: m.run("sh %s sum" % unlock.SUM_HOOK_PATH).strip()     # noqa: E731
+        keys = ("etc/dropbear/initramfs/dropbear_ed25519_host_key", "etc/kiwi-server/boot-relay/key")
+        for n, f in enumerate(keys):
+            self.assertTrue(m.exists(*f.split("/")), f)
+            util.write_text(m.path(*f.split("/")), "PRIVATE x7Qz%d secret half\n" % n)
+        was = mark()
+        text = open(summed).read()
+        self.assertNotIn("x7Qz", text)
+        self.assertEqual(text.count("ssh-ed25519 AAAAC3NzaBootHostKey"), 2)
+        for f in keys:                                      # a key of its own: another public half, another mark
+            util.write_text(m.path(*f.split("/")), "ANOTHER PRIVATE HALF\n")
+            now = mark()
+            self.assertNotEqual(now, was, f)
+            was = now
+        self.assertNotIn("ANOTHER", open(summed).read())
+        util.write_text(m.path(*keys[0].split("/")), "BROKEN\n")      # one dropbearkey cannot read
+        was = mark()
+        util.write_text(m.path(*keys[0].split("/")), "BROKEN, longer\n")
+        self.assertNotEqual(mark(), was)
+        self.assertNotIn("BROKEN", open(summed).read())
+        util.write_text(m.path("etc", "dropbear", "initramfs", "authorized_keys"), "no-pty ssh-ed25519 AAAAother kiwi\n")
+        self.assertNotEqual(mark(), was)
+        self.assertEqual(bootrelay.ON_MACHINE, "/etc/kiwi-server/boot-relay")    # (as SUM_HOOK names its files)
+
+    def test_a_full_boot_is_said_by_its_kernel_and_the_others_are_made(self):
+        m = self.debian()
+        self.on(m)
+        self.off(m, self.host("debian"))
+        open(m.path("state", "full-6.1"), "w").close()
+        said = []
+        h = self.host("debian", ssh=True)
+        self.assertEqual(self.on(m, h, said), ["6.1"])
+        self.assert_ssh(m, "6.12")
+        self.assertNotIn("usr/sbin/dropbear", image(m, "6.1"))      # (the image before stays)
+        self.assertEqual(len(said), 1, said)
+        self.assertRegex(said[0], r"^warning: quince: its boot system for kernel 6\.1 was not made anew: the boot partition is full "
+                                  r"\(\d+ MB free\)\. Started with that kernel, Unlock disk may not reach it\. The next apply tries again$")
+        self.assertEqual(unlock.images_left(h), (["6.1"], False))
+        # a kernel's not made: the controllers' keys on record stay those of before (that one may still let one in that is gone)
+        self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"], ["abc"])
+        util.write_text(h.fleet.resolve_path(unlock.CONTROLLER_KEYS_IN), json.dumps({"quince": ["before"]}))
+        open(m.path("state", "full-6.12"), "w").close()
+        util.write_text(m.path("etc", "initramfs-tools", "conf.d", "kiwi-unlock"), "IP=192.0.2.8::192.0.2.1:255.255.255.0::eth0:off\n")
+        said.clear()
+        self.assertEqual(self.on(m, h, said), ["6.1", "6.12"])
+        self.assertEqual(unlock.images_left(h), (["6.1", "6.12"], True))         # (the one it starts by default among them)
+        self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"], ["before"])
+        # room again: the next apply makes both, says nothing
+        for k in ("6.1", "6.12"):
+            os.remove(m.path("state", "full-" + k))
+        said.clear()
+        self.assertEqual(self.on(m, h, said), [])
+        self.assertEqual(said, [])
+        self.assert_ssh(m, "6.1", "6.12")
+        self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"], [unlock.key_print("ssh-ed25519 AAAApixel")])
+
+    def test_off_with_a_full_boot_is_not_said_as_done(self):
+        m = self.debian()
+        self.on(m)
+        open(m.path("state", "full-6.1"), "w").close()
+        said = []
+        self.assertEqual(self.off(m, self.host("debian"), said)[0], False)
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("its boot system for kernel 6.1 was not made anew", said[0])
+        self.assertIn("Started with that kernel, it still has Boot SSH.", said[0])
+        self.assertIn("usr/sbin/dropbear", image(m, "6.1"))
+        self.assertTrue(m.exists("var", "lib", "kiwi-server", "boot-ssh-off.due"))
+        os.remove(m.path("state", "full-6.1"))
+        said.clear()
+        self.assertEqual(self.off(m, self.host("debian"), said)[0], True)
+        self.assertEqual(said, ["quince: Boot SSH is out of its boot system"])
+        self.assertNotIn("usr/sbin/dropbear", image(m, "6.1"))
+
+    def test_a_purge_whose_trigger_fails_on_a_full_boot_goes_on(self):
+        """The lab, 26 Dec 2026: Boot SSH off on a full /boot. apt's purge made the running kernel's boot system at once, that
+        failed, and the apply stopped there ("dpkg returned an error code (1)") with dropbear-initramfs left "config-files": none
+        of the kernels' boot systems was looked at. Now the rest goes, each kernel's is said, the purge ends at the next apply."""
+        m = self.debian()
+        self.on(m)
+        for f in ("full-trigger", "full-6.1"):
+            open(m.path("state", f), "w").close()
+        said = []
+        self.assertEqual(self.off(m, self.host("debian"), said)[0], False)
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("its boot system for kernel 6.1 was not made anew", said[0])
+        self.assertNotIn("usr/sbin/dropbear", image(m, "6.12"))     # (the other one made all the same)
+        self.assertEqual(open(m.path("pkgs", "dropbear-initramfs")).read().strip(), "config-files")
+        for f in ("full-trigger", "full-6.1"):
+            os.remove(m.path("state", f))
+        said.clear()
+        self.assertEqual(self.off(m, self.host("debian"), said)[0], True)
+        self.assertEqual(said, ["quince: Boot SSH is out of its boot system"])
+        self.assertFalse(m.exists("pkgs", "dropbear-initramfs"))
+        self.assertNotIn("usr/sbin/dropbear", image(m, "6.1"))
+
+    def test_on_after_a_purge_that_stopped_halfway_installs_it_again(self):
+        """dropbear-initramfs "config-files" counted as installed (dpkg -s says so too): Boot SSH on again never installed it, and
+        its boot systems had no SSH server."""
+        m = self.debian()
+        util.write_text(m.path("pkgs", "dropbear-initramfs"), "config-files\n")
+        self.assertEqual(self.on(m), [])
+        self.assert_ssh(m, "6.1", "6.12")
+        self.assertEqual(open(m.path("pkgs", "dropbear-initramfs")).read().strip(), "installed")
+        # its install's own boot system failed (a full /boot): the package is in, each kernel's is said
+        m = self.debian()
+        for f in ("full-trigger", "full-6.12"):
+            open(m.path("state", f), "w").close()
+        said = []
+        self.assertEqual(self.on(m, said=said), ["6.12"])
+        self.assert_ssh(m, "6.1")
+        self.assertEqual(len(said), 1, said)
+
+    def test_the_time_limits_reach_every_kernel(self):
+        """Clevis's time limits for a silent Tang server (.curlrc) and the network at boot (PREPARE_DEBIAN) went into the newest
+        kernel's boot system only, as Boot SSH did."""
+        m = self.debian()
+        for p in unlock.DEBIAN_PACKAGES.split():
+            util.write_text(m.path("pkgs", p), "installed\n")
+        self.assertIn(b"updated", m.run(unlock.PREPARE_DEBIAN, b"192.0.2.7::192.0.2.1:255.255.255.0::IFACE:off\neth0\n"))
+        for kernel in ("6.1", "6.12"):
+            self.assertIn(".curlrc", image(m, kernel), kernel)
+            self.assertIn("root/.curlrc", image(m, kernel), kernel)
+        self.assertNotIn(b"updated", m.run(unlock.PREPARE_DEBIAN, b"192.0.2.7::192.0.2.1:255.255.255.0::IFACE:off\neth0\n"))
+
+    def test_a_kernel_said_once_an_apply(self):
+        h = self.host("debian", ssh=True)
+        said, warned = set(), []
+        out = b"image 6.1 failed 2048 - full\nimage 6.12 made\nimage-boots 6.12\n"
+        with mock.patch.object(util, "warn", warned.append):
+            self.assertEqual(unlock.images_said(h, out, said), (["6.1"], False))
+            self.assertEqual(unlock.images_said(h, out, said), (["6.1"], False))
+            self.assertEqual(unlock.images_left(h), (["6.1"], False))
+            self.assertEqual(unlock.images_said(h, b"image 6.1 ok\nimage 6.12 failed 0 - said E: hook failed\nimage-boots 6.12\n"),
+                             (["6.12"], True))
+            self.assertEqual(unlock.images_said(h, b"image 6.1 failed 9000 - unread\nimage-boots 6.12\n"), (["6.1"], False))
+            self.assertEqual(unlock.images_said(h, b"image - failed 0 - none\nimage-boots \n"), (["-"], True))
+            self.assertEqual(unlock.images_said(h, b"image ? failed 0 - name\nimage 6.1 ok\nimage-boots 6.1\n"), (["?"], True))
+            h.cfg["unlock"]["ssh"] = False
+            unlock.images_said(h, b"image 6.1 failed 2048 ssh full\nimage 6.12 failed 2048 - full\nimage-boots 6.12\n")
+        self.assertEqual(warned, [
+            "quince: its boot system for kernel 6.1 was not made anew: the boot partition is full (2 MB free). Started with that "
+            "kernel, Unlock disk may not reach it. The next apply tries again",
+            "quince: its boot system for kernel 6.12 was not made anew: update-initramfs failed: E: hook failed. Started with that "
+            "kernel, Unlock disk may not reach it. The next apply tries again",
+            "quince: its boot system for kernel 6.1 was not made anew: lsinitramfs could not read it. Started with that kernel, "
+            "Unlock disk may not reach it. The next apply tries again",
+            "quince: no kernel in /boot with its modules: its boot systems were not looked at. The next apply tries again",
+            "quince: a kernel in /boot has a name kiwi-server does not take: its boot systems were not looked at. The next apply "
+            "tries again",
+            "quince: its boot system for kernel 6.1 was not made anew: the boot partition is full (2 MB free). Started with that "
+            "kernel, it still has Boot SSH. The next apply tries again",
+            "quince: its boot system for kernel 6.12 was not made anew: the boot partition is full (2 MB free). The next apply "
+            "tries again"])
+        unlock.forget_images(h)
+        self.assertEqual(unlock.images_left(h), ([], False))
+
+
+# ---- what the outside reviews of #1277 found (26 Dec 2026) ----------------------------------------------------------------
+class TestEachBootSystemIsAsSaid(Machine, unittest.TestCase):
+    """An image is "made" only when update-initramfs said it was and it was read whole; on an Armbian board the one it boots is
+    its kernel's; one boot system made at a time, apt's too; turned off, no copy keeps it. Each test fails on the branch as the
+    reviews read it (41be663b)."""
+    on = TestBootSSHIsInEveryBootSystem.on
+    assert_ssh = TestBootSSHIsInEveryBootSystem.assert_ssh
+
+    def board(self):
+        """An Armbian board with two kernels: its post-update hook as the board has it, /boot/Image linked to the one installed
+        last, the older one here (Armbian's kernel package links the kernel it installs, whatever its version)."""
+        m = self.debian()
+        os.makedirs(m.path("etc", "initramfs", "post-update.d"))
+        hook = m.path("etc", "initramfs", "post-update.d", "99-uboot")
+        util.write_text(hook, ARMBIAN_99_UBOOT.replace("/boot/", m.path("boot") + "/").replace("/etc/", m.path("etc") + "/"))
+        os.chmod(hook, 0o755)
+        util.write_text(m.path("etc", "armbian-release"), "BOARD=orangepi4-lts\nINITRD_ARCH=arm64\n")
+        os.symlink("vmlinuz-6.1", m.path("boot", "Image"))
+        return m
+
+    def built(self, m):
+        return open(m.path("state", "built")).read().splitlines() if m.exists("state", "built") else []
+
+    def test_a_rebuild_that_update_initramfs_says_failed_is_not_made(self):
+        """update-initramfs made the image, then a post-update hook of it failed: its exit status was thrown away, the image had
+        the mark, and it was said "made" and never tried again."""
+        m = self.debian()
+        open(m.path("state", "after-6.1"), "w").close()
+        said = []
+        h = self.host("debian", ssh=True)
+        self.assertEqual(self.on(m, h, said), ["6.1"])
+        self.assertEqual(said, ["warning: quince: its boot system for kernel 6.1 was not made anew: update-initramfs failed: "
+                                "run-parts: /etc/initramfs/post-update.d/zz-other exited with return code 1. Started with that "
+                                "kernel, Unlock disk may not reach it. The next apply tries again"])
+        n = self.built(m).count("-u -k 6.1")
+        os.remove(m.path("state", "after-6.1"))
+        self.assertEqual(self.on(m, h), [])                 # tried again, though its image has the mark of now
+        self.assertEqual(self.built(m).count("-u -k 6.1"), n + 1)
+        self.assertEqual(self.on(m, h), [])
+        self.assertEqual(self.built(m).count("-u -k 6.1"), n + 1)
+
+    def test_an_image_that_is_not_read_whole_is_not_called_right(self):
+        """The lab, 26 Dec 2026: an image cut short lists its first 635 of 938 entries, the mark among them, then lsinitramfs fails.
+        Its count of the mark alone said it was right."""
+        m = self.debian()
+        self.on(m)
+        os.remove(m.path(*unlock.BOOT_SEEN[1:].split("/")))
+        open(m.path("state", "unread-6.1"), "w").close()
+        said = []
+        self.assertEqual(self.on(m, said=said), ["6.1"])
+        self.assertIn("-u -k 6.1", self.built(m)[2:])       # (made again, and still not read whole)
+        self.assertEqual(said, ["warning: quince: its boot system for kernel 6.1 was not made anew: lsinitramfs could not read it. "
+                                "Started with that kernel, Unlock disk may not reach it. The next apply tries again"])
+        os.remove(m.path("state", "unread-6.1"))
+        self.assertEqual(self.on(m), [])
+
+    def test_a_board_starts_the_image_of_its_kernel(self):
+        """Armbian's 99-uboot links /boot/uInitrd to the image made last: every kernel's made, the newest last, and a board that
+        starts the older one (its /boot/Image) started it with the newer one's boot system. Now its own is made last and the link
+        set back to it after another one's; its uInitrd is looked at too."""
+        m = self.board()
+        self.assertEqual(self.on(m), [])
+        self.assertEqual(self.built(m), ["-u -k 6.12", "-u -k 6.1"])
+        self.assertEqual(os.readlink(m.path("boot", "uInitrd")), "uInitrd-6.1")
+        for k in ("6.1", "6.12"):
+            u, i = (open(m.path("boot", n + k), "rb").read() for n in ("uInitrd-", "initrd.img-"))
+            self.assertEqual(u[64:], i, k)
+        # only the other kernel's made again: the link goes back to its own
+        util.write_text(m.path("boot", "initrd.img-6.12"), "usr\n")
+        self.assertEqual(self.on(m), [])
+        self.assertEqual(self.built(m)[-1], "-u -k 6.12")
+        self.assertEqual(os.readlink(m.path("boot", "uInitrd")), "uInitrd-6.1")
+        # its uInitrd cut short (a power cut while 99-uboot wrote it): found, made again
+        with open(m.path("boot", "uInitrd-6.1"), "r+b") as f:
+            f.truncate(80)
+        self.assertEqual(self.on(m), [])
+        self.assertEqual(self.built(m)[-1], "-u -k 6.1")
+        self.assertEqual(open(m.path("boot", "uInitrd-6.1"), "rb").read()[64:], open(m.path("boot", "initrd.img-6.1"), "rb").read())
+        # mkimage fails: said, by its kernel, as the one it starts
+        os.remove(m.path(*unlock.BOOT_SEEN[1:].split("/")))
+        with open(m.path("boot", "uInitrd-6.1"), "r+b") as f:
+            f.truncate(80)
+        open(m.path("state", "mkimage-cut"), "w").close()
+        said = []
+        h = self.host("armbian", ssh=True)
+        self.assertEqual(self.on(m, h, said), ["6.1"])
+        self.assertEqual(unlock.images_left(h), (["6.1"], True))
+        self.assertIn("kernel 6.1 was not made anew: update-initramfs failed: run-parts: ", said[0])
+        # a link that points at another kernel's image is put back
+        os.remove(m.path("state", "mkimage-cut"))
+        self.assertEqual(self.on(m), [])
+        os.remove(m.path("boot", "uInitrd"))
+        os.symlink("uInitrd-6.12", m.path("boot", "uInitrd"))
+        self.assertEqual(self.on(m), [])
+        self.assertEqual(os.readlink(m.path("boot", "uInitrd")), "uInitrd-6.1")
+
+    def test_two_applies_at_once_take_turns(self):
+        """Nothing kept two of them apart: both wrote the same IMAGE.new, and one moved a half image over the old one."""
+        m = self.debian()
+        util.write_text(m.path("state", "slow"), "1\n")
+        script = m.here(unlock.BOOT_IMAGES + unlock.PREPARE_DROPBEAR % ('DROPBEAR_OPTIONS="-p 2222 -s -j -k"', unlock.LOOPBACK_PATH,
+                                                                      unlock.LOOPBACK_HOOK, self.with_boot_ssh(bootrelay.debian_part)))
+        env = dict(os.environ, PATH=m.bin + ":" + os.environ["PATH"])
+        runs = [subprocess.Popen(["bash", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+                for _ in range(2)]
+        for r in runs:                          # both have their keys at once (communicate fed the second after the first ended)
+            r.stdin.write(b"no-pty ssh-ed25519 AAAAunlock kiwi\n")
+            r.stdin.close()
+        outs = [r.communicate(timeout=60) for r in runs]
+        self.assertEqual([r.returncode for r in runs], [0, 0], outs)
+        self.assertFalse(m.exists("state", "clash"), open(m.path("state", "clash")).read() if m.exists("state", "clash") else "")
+        self.assertEqual(sorted(self.built(m)), ["-u -k 6.1", "-u -k 6.12"])     # (the second found them made)
+        self.assert_ssh(m, "6.1", "6.12")
+
+    def test_a_child_that_reads_the_lock_file_again_does_not_wait_for_its_parent(self):
+        """A child of that mkinitramfs that sources conf.d again (a package's hook) opened the lock anew and waited 15 minutes
+        for the lock its own parent held. Under set -eu, as callers may run it."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        lock = os.path.join(d, "boot-images.lock")
+        open(lock, "w").close()
+        conf = os.path.join(d, "kiwi-boot-lock")
+        util.write_text(conf, unlock.LOCK_CONF.replace(unlock.BOOT_LOCK, lock).replace(os.path.dirname(unlock.BOOT_LOCK), d))
+        child = "set -eu; . %s; echo child" % conf
+        env = {k: v for k, v in os.environ.items() if k != "KIWI_BOOT_LOCKED"}
+        for name, run in (("the lock free at the start", "set -eu; . %s; sh -c %r; echo parent" % (conf, child)),
+                          ("the lock held by the one that started it", "set -eu; exec 9>>%s; flock 9; KIWI_BOOT_LOCKED=1; "
+                           "export KIWI_BOOT_LOCKED; . %s; sh -c %r; echo parent" % (lock, conf, child))):
+            t0 = time.monotonic()
+            try:
+                r = subprocess.run(["sh", "-c", run], capture_output=True, timeout=20, env=env)
+            except subprocess.TimeoutExpired:
+                self.fail("%s: the child waited for its parent's lock" % name)
+            self.assertEqual((r.returncode, r.stdout), (0, b"child\nparent\n"), (name, r.stderr))
+            self.assertLess(time.monotonic() - t0, 5, name)
+
+    def test_apts_own_rebuild_and_an_apply_take_turns(self):
+        """apt's update-initramfs (a new kernel, a package's trigger) took the keys that may log in with dropbear's hook, then an
+        apply wrote other ones, then kiwi-server's hook marked the image with the mark of the new ones: an image with the keys of
+        before, called right by every apply after it."""
+        m = self.debian()
+        self.on(m)
+        util.write_text(m.path("state", "slow"), "2\n")
+        env = {k: v for k, v in os.environ.items() if k != "KIWI_BOOT_LOCKED"}
+        apt = subprocess.Popen([os.path.join(m.bin, "update-initramfs"), "-u", "-k", "6.1"], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, env=dict(env, PATH=m.bin + ":" + env["PATH"]))
+        for _ in range(100):                    # its dropbear hook ran: the keys of before are in its image
+            if m.exists("boot", "initrd.img-6.1.new"):
+                break
+            time.sleep(0.05)
+        self.prepare(m, b"no-pty ssh-ed25519 AAAAother kiwi\n")
+        apt.communicate(timeout=60)
+        self.assertEqual(apt.returncode, 0)
+        new = hashlib.sha256(b"no-pty ssh-ed25519 AAAAother kiwi\n").hexdigest()[:8]
+        for k in ("6.1", "6.12"):
+            self.assertIn("keys:" + new, image(m, k), k)
+        self.assertFalse(m.exists("state", "clash"))
+
+    def test_a_rebuild_cut_off_halfway_leaves_no_half_image(self):
+        """A cut while update-initramfs wrote: its image beside the old one (IMAGE.new), never the one started; it takes room
+        on the boot partition until something removes it."""
+        m = self.debian()
+        self.on(m)
+        before = os.stat(m.path("boot", "initrd.img-6.1"))
+        util.write_text(m.path("boot", "initrd.img-6.1.new"), "usr\n")
+        self.assertEqual(self.on(m), [])
+        self.assertFalse(m.exists("boot", "initrd.img-6.1.new"))
+        self.assertEqual(os.stat(m.path("boot", "initrd.img-6.1")).st_ino, before.st_ino)
+
+    def test_a_hook_that_lost_its_mode_is_put_right(self):
+        m = self.debian()
+        self.on(m)
+        os.chmod(m.path(*unlock.SUM_HOOK_PATH[1:].split("/")), 0o644)
+        os.remove(m.path(*unlock.BOOT_SEEN[1:].split("/")))
+        util.write_text(m.path("boot", "initrd.img-6.1"), "usr\n")
+        self.assertEqual(self.on(m), [])
+        self.assertEqual(oct(os.stat(m.path(*unlock.SUM_HOOK_PATH[1:].split("/"))).st_mode & 0o777), "0o755")
+
+    def test_what_a_full_boot_left_half_done_in_dpkg_is_ended(self):
+        """The lab, 26 Dec 2026: after its trigger failed on a full /boot, initramfs-tools stayed "half-configured"; apt's next run
+        ended it, an apply with nothing to install ran none."""
+        m = self.debian()
+        self.on(m)
+        util.write_text(m.path("pkgs", "initramfs-tools"), "half-configured\n")
+        self.on(m)
+        self.assertEqual(open(m.path("state", "dpkg")).read(), "--configure --pending\n")
+        self.assertEqual(open(m.path("pkgs", "initramfs-tools")).read().strip(), "installed")
+        self.on(m)
+        self.assertEqual(open(m.path("state", "dpkg")).read(), "--configure --pending\n")
+
+    def test_kernel_names_are_taken_as_they_are(self):
+        """Its kernels' names went through the shell's word splitting and grep's patterns: "6.1" removed the line of "6-1" from
+        what was read, which was read again at every apply."""
+        m = self.debian()
+        os.makedirs(m.path("lib", "modules", "6-1"))
+        open(m.path("boot", "vmlinuz-6-1"), "w").close()
+        self.assertEqual(self.on(m), [])
+        listed = open(m.path("state", "listed")).read()
+        self.assertEqual(self.on(m), [])
+        self.assertEqual(open(m.path("state", "listed")).read(), listed)
+        open(m.path("boot", "vmlinuz-6.1 copy"), "w").close()       # (one no kernel has: said, never taken apart)
+        said = []
+        self.assertEqual(self.on(m, said=said), ["?"])
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("a kernel in /boot has a name kiwi-server does not take", said[0])
+
+    def test_a_kernel_without_its_modules_is_said(self):
+        """A kernel in /boot whose modules are gone (a package half removed): skipped without a word, and "every image" was said
+        of the ones looked at only."""
+        m = self.debian()
+        open(m.path("boot", "vmlinuz-6.2"), "w").close()
+        said = []
+        self.assertEqual(self.on(m, said=said), ["6.2"])
+        self.assertEqual(said, ["warning: quince: its boot system for kernel 6.2 was not made anew: its kernel's modules are gone. "
+                                "Started with that kernel, Unlock disk may not reach it. The next apply tries again"])
+        self.assert_ssh(m, "6.1", "6.12")
+
+    def test_clevis_installed_on_a_full_boot_goes_on_to_each_image(self):
+        """The time limits' and the network's part (PREPARE_DEBIAN) installed Clevis under `set -e`: its trigger failing on a full
+        /boot (the packages in, apt's exit 100) stopped it before any image was looked at."""
+        m = self.debian()
+        for f in ("full-trigger", "full-6.12"):
+            open(m.path("state", f), "w").close()
+        out = m.run(unlock.PREPARE_DEBIAN, b"192.0.2.7::192.0.2.1:255.255.255.0::IFACE:off\neth0\n").decode()
+        self.assertIn("image 6.1 made", out)
+        self.assertIn("image 6.12 failed", out)
+        for p in unlock.DEBIAN_PACKAGES.split():
+            self.assertEqual(open(m.path("pkgs", p)).read().strip(), "installed", p)
+
+    def test_off_takes_the_copies_of_an_image_before_with_it(self):
+        """update-initramfs keeps the image before as IMAGE.bak with backup_initramfs=yes: turned off, the one of each kernel held
+        its SSH server, the keys that may log in, its host key and the tunnel's key, and "out of its boot system" was said."""
+        m = self.debian()
+        self.on(m)
+        for k in ("6.1", "6.12"):
+            shutil.copy(m.path("boot", "initrd.img-" + k), m.path("boot", "initrd.img-%s.bak" % k))
+        util.write_text(m.path("boot", "initrd.img-6.1.dpkg-bak"), "usr/sbin/dropbear\n")
+        util.write_text(m.path("boot", "initrd.img-6.12.old.bak"), "usr\n")        # (one without it stays)
+        said = []
+        self.assertEqual(self.off(m, self.host("debian"), said)[0], True)
+        self.assertEqual(said, ["quince: Boot SSH is out of its boot system"])
+        self.assertEqual(sorted(f for f in os.listdir(m.path("boot")) if "initrd" in f),
+                         ["initrd.img-6.1", "initrd.img-6.12", "initrd.img-6.12.old.bak"])
+
+    def test_off_looks_at_each_image_when_nothing_else_of_it_is_left(self):
+        """Nothing of Boot SSH left on the machine but an older kernel's image (a purge and the files by hand, a cut before its mark):
+        the script left at once and never looked."""
+        m = self.debian()
+        util.write_text(m.path("boot", "initrd.img-6.1"), "usr/sbin/dropbear\nroot-Xq3vA1b2c4/.ssh/authorized_keys\n")
+        util.write_text(m.path("boot", "initrd.img-6.12"), "usr\n")
+        self.assertEqual(self.off(m, self.host("debian"))[0], False)       # (nothing to say gone: none of its files were there)
+        self.assertNotIn("usr/sbin/dropbear", image(m, "6.1"))
+        self.assertEqual(self.built(m), ["-u -k 6.1", "-u -k 6.12"])
+
+    def test_a_purge_that_fails_is_not_taken_for_done(self):
+        """A purge that failed for another reason than a full /boot (dpkg's lock) was taken for done once the package was at its
+        "config-files": "out of its boot system" said at every apply, the package never purged."""
+        m = self.debian()
+        self.on(m)
+        for f in ("full-trigger", "full-6.1"):
+            open(m.path("state", f), "w").close()
+        self.off(m, self.host("debian"))
+        for f in ("full-trigger", "full-6.1"):
+            os.remove(m.path("state", f))
+        self.assertEqual(open(m.path("pkgs", "dropbear-initramfs")).read().strip(), "config-files")
+        open(m.path("state", "apt-locked"), "w").close()
+        said = []
+        h = self.host("debian")
+        self.assertEqual(self.off(m, h, said)[0], False)
+        self.assertEqual(said, ["warning: quince: its Boot SSH is off, but dropbear-initramfs was not purged (E: Could not get lock "
+                                "/var/lib/dpkg/lock-frontend. It is held by process 4242 (apt-get)). The next apply tries again"])
+        self.assertEqual(unlock.images_left(h), (["dropbear-initramfs"], False))
+        self.assertTrue(m.exists("var", "lib", "kiwi-server", "boot-ssh-off.due"))
+        self.assertNotIn("usr/sbin/dropbear", image(m, "6.1") + image(m, "6.12"))
+        os.remove(m.path("state", "apt-locked"))
+        said.clear()
+        self.assertEqual(self.off(m, h, said)[0], True)
+        self.assertEqual(said, ["quince: Boot SSH is out of its boot system"])
+        self.assertFalse(m.exists("pkgs", "dropbear-initramfs"))
+        self.assertEqual(self.off(m, h)[0], False)              # (said once)
 
 
 if __name__ == "__main__":

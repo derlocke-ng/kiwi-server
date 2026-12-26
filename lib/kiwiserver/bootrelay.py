@@ -1705,7 +1705,8 @@ exit 0
 '''
 POST_UPDATE_PATH = "/etc/initramfs/post-update.d/zz-kiwi-relay"
 
-# A part of unlock.PREPARE_DROPBEAR, which sets `changed` and builds the boot system when something did. stdout: "relay KEY".
+# A part of unlock.PREPARE_DROPBEAR (`changed` when a file changed), which makes every kernel's boot system after it where one
+# lacks what is set (unlock.BOOT_IMAGES). stdout: "relay KEY".
 DEBIAN_PART = r'''
 # the unlock tunnel (backlog 209, 18 Dec 2026): this boot system dials the masters and offers its SSH there
 r=@ON_MACHINE@

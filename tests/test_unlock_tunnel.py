@@ -1876,7 +1876,7 @@ class TestTheBootSystem(Tunnel):
         self.assertIn("UMASK=0077", s)
         self.assertIn("relay_put $pu 0755", s)                               # the images for root only, whoever made them
         self.assertIn("pu=/etc/initramfs/post-update.d/zz-kiwi-relay", s)
-        self.assertLess(s.index("kiwi-relay 0644"), s.index('[ -z "$changed" ] || { update-initramfs -u'))
+        self.assertLess(s.index("kiwi-relay 0644"), s.index("\nboot_images || true\n"))      # (every kernel's boot system after it)
         # the masters were set up first (their host keys), then given the machine's key
         self.assertEqual([t for t, s2, _d in ran if "Match User kiwi-relay" in s2],
                          ["core@crumble", "core@crumble-b", "core@crumble", "core@crumble-b"])

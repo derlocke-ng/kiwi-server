@@ -34,7 +34,12 @@ NO_MASTER = {"master_where": "none", "lan_subnet": "192.168.1.0/24", "lan_gatewa
 KIWI = ("import sys\nif sys.argv[1:2] in (['list'], ['roles'], ['targets']):\n"
         "    sys.path.insert(0, %r)\n    from kiwiserver import cli\n    sys.exit(cli.main(sys.argv[1:]))\n"
         "print('ran', *sys.argv[1:])\n" % os.path.join(ROOT, "lib"))
-SECRET = "Pw-once-7q2x"          # a machine's login password: used once, never kept, never logged
+SECRET = "Pw-once-7q2x"
+
+
+def yaml_load(path):
+    import yaml
+    return yaml.safe_load(util.read_text(os.path.realpath(path))) or {}          # a machine's login password: used once, never kept, never logged
 
 
 def starter(code="abcd-1234"):
@@ -235,10 +240,34 @@ class TestProvisionApi(StoreBase):
         st, made, _h = self.call("POST", "/api/machines/add", {"kind": "home", "way": "bare", "name": "guava", "target": "debian"})
         self.assertEqual((st, made["name"]), (200, "guava"), made)
         self.assertEqual((self.hosts()["guava"]["role"], self.hosts()["guava"]["target"]), ("bare", "debian"))
-        st, made, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "OdroidM1",
+        # a board is encrypted, as every machine: built on a machine of the network that has the room (backlog 539)
+        st, out, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "OdroidM1",
+                                                               "address": "192.168.1.34", "name": "medlar", "preset": "minimal"})
+        self.assertEqual((st, list(out["wrong"])), (400, ["builder"]), out)
+        self.assertIn("None of this network has 4 GB RAM and 30 GB free yet", out["error"])
+        st, made, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "OdroidM1", "plain": True,
                                                                 "address": "192.168.1.34", "name": "medlar", "preset": "minimal"})
         self.assertEqual((st, made["name"]), (200, "medlar"), made)
-        self.assertEqual((self.hosts()["medlar"]["target"], self.hosts()["medlar"]["armbian"]["board"]), ("armbian", "odroidm1"))
+        self.assertEqual((self.hosts()["medlar"]["target"], self.hosts()["medlar"]["armbian"]), ("armbian", {"board": "odroidm1"}))
+        node = next(n for n, h in self.hosts().items() if h.get("role") == "node" and n != "medlar")
+        can = {"builders": [{"value": node, "label": node, "sub": "8 GB RAM · 90 GB free"}], "unlock": "Tang on %s" % node,
+               "gateway": "192.168.1.1", "dns": "192.168.1.30"}
+        with mock.patch.object(self.c, "board_context", lambda: can):
+            st, got, _h = self.call("GET", "/api/machines/add")
+            board = next(w for k in got["kinds"] if k["kind"] == "board" for w in k["ways"] if w["way"] == "image")
+            flds = {f["name"]: f for f in board["fields"]}
+            self.assertEqual(([c["value"] for c in flds["builder"]["choices"]], flds["dns"]["default"]), ([node], "192.168.1.30"))
+            self.assertIn("orangepi4-lts", got["boards"])
+            st, out, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "orangepi4-lts",
+                                                                   "builder": "nobody", "name": "loquat"})
+            self.assertEqual((st, list(out["wrong"])), (400, ["builder"]), out)        # not one that can
+            st, made, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "orangepi4-lts",
+                                                                    "address": "192.168.1.35", "name": "loquat", "preset": "minimal"})
+        self.assertEqual((st, made["name"]), (200, "loquat"), made)
+        opi = self.hosts()["loquat"]
+        self.assertEqual(opi["armbian"], {"board": "orangepi4-lts", "encrypt": True, "builder": node})
+        self.assertEqual(opi["network"]["dns"], ["192.168.1.30"])
+        self.assertTrue(opi["unlock"]["ssh"])
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image"})
         self.assertEqual((st, list(out["wrong"])), (400, ["board"]), out)
         st, made, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "standby", "address": "203.0.113.8"})
@@ -411,6 +440,70 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(got["providers"], [{"provider": "netcup", "name": "netcup", "login_kept": True}])
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "netcup", "address": "203.0.113.8"})
         self.assertEqual((st, list(out["wrong"])), (400, ["way"]), out)        # a master now: only a standby master
+
+    def test_a_boards_flow_ends_in_its_image_ready_with_a_download(self):
+        """Add machine > Board to its end (backlog 539; the owner, 26 Dec 2026: "just build the image so that we can write it ...
+        downloadable through the app"): after its build, Image ready with the file, its size and SHA-256, Download on the
+        page and for Kiwi (with its token, size and sum), and the three lines; nothing written to a card."""
+        self.network()
+        node = next(n for n, h in self.hosts().items() if h.get("role") == "node")
+        can = {"builders": [{"value": node, "label": node, "sub": "8 GB RAM · 90 GB free"}], "unlock": "Tang on %s" % node,
+               "gateway": "192.168.1.1", "dns": ""}
+        with mock.patch.object(self.c, "board_context", lambda: can):
+            st, made, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "orangepi4-lts",
+                                                                    "address": "192.168.1.35", "name": "loquat", "preset": "minimal"})
+        self.assertEqual(st, 200, made)
+        domain = (yaml_load(self.c.fleet_path).get("defaults") or {}).get("domain") or "home"
+        write(os.path.join(self.c.fleet_dir, "secrets", "loquat.%s.conf" % domain), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.9/24\n")
+        self.c.fleet_info(fresh=True)
+        step = self.call("GET", "/api/steps?machine=loquat")[1]["steps"][0]
+        self.assertEqual((step["phase"], step["title"]), ("build", "Next: its encrypted disk image, built on %s." % node), step)
+        self.assertEqual([a.get("job") for a in step["actions"]], [{"action": "build", "hosts": ["loquat"]}])
+        self.assertEqual(step["actions"][0]["label"], "Build image")
+        data = os.urandom(300000)
+        image = os.path.join(self.c.media_dir(), "loquat", "loquat.img.xz")
+        os.makedirs(os.path.dirname(image), exist_ok=True)
+        util.write_bytes(image, data, 0o600)
+        sha = hashlib.sha256(data).hexdigest()
+        self.assertEqual(self.call("GET", "/api/machines/loquat/media?info=1")[1]["sha256"], sha)     # (a build's end takes it)
+        self.c.fleet_info(fresh=True)
+        step = self.call("GET", "/api/steps?machine=loquat")[1]["steps"][0]
+        self.assertEqual((step["phase"], step["title"]), ("install", "Image ready"), step)
+        lines = step["text"].split("\n")
+        self.assertEqual(lines[0], "loquat.img.xz, 0 MB, SHA-256 %s" % sha)
+        self.assertEqual(lines[1:], addflow.board_steps(node))
+        down = step["actions"][0]
+        shape = {"download": "/api/machines/loquat/media", "name": "loquat.img.xz", "size": len(data), "sha256": sha}
+        self.assertEqual({k: down[k] for k in shape}, shape)
+        self.assertEqual((down["label"], down["do"]), ("Download", "media-file:loquat"))
+        self.assertEqual(step["actions"][-1]["job"], {"action": "setup", "hosts": ["loquat"], "only": True})
+        self.assertNotIn("USB stick", step["text"])
+        # the place's Download as an act (one shape for every file a controller downloads)
+        st, act, _h = self.call("POST", "/api/act", {"do": "media-file:loquat", "here": "/hosts/loquat/install-media"})
+        self.assertEqual((st, {k: act.get(k) for k in shape}, act.get("type")), (200, shape, "download"), act)
+        st, place, _h = self.call("GET", "/hosts/loquat/install-media", headers={"Accept": "application/json"})
+        self.assertEqual(place["acts"]["media-file:loquat"]["download"], shape["download"], place.get("acts"))
+        st, body, headers = self.call("GET", act["download"], raw=True)        # what Kiwi fetches with its token
+        self.assertEqual((st, hashlib.sha256(body).hexdigest(), headers["X-Content-SHA256"]), (200, sha, sha))
+        self.assertEqual(headers["Content-Length"], str(len(data)))
+        self.assertIn("loquat.img.xz", headers["Content-Disposition"])
+        self.assertEqual(headers["Content-Type"], "application/x-xz")
+        st, part, headers = self.call("GET", act["download"], headers={"Range": "bytes=1000-"}, raw=True)    # resumed
+        self.assertEqual((st, part, headers["Content-Length"]), (206, data[1000:], str(len(data) - 1000)))
+        self.assertIsNone(self.call("POST", "/api/act", {"do": "media-file:nobody"})[1].get("download"))
+        # Remove image removes: the act media-drop of its Install media, not a page to open
+        drop = next(a for a in step["actions"] if a["label"] == "Remove image")
+        st, act, _h = self.call("POST", "/api/act", {"do": "media-drop:loquat", "here": "/hosts/loquat/install-media"})
+        self.assertEqual((drop["do"], drop["post"], drop["fields"]), ("media-drop:loquat", act["post"], act["fields"]), drop)
+        self.assertNotIn("href", drop)
+        # the page: the same place
+        st, page, _c = self.page("/hosts/loquat")
+        for words in ("Image ready", "loquat.img.xz", sha, 'href="/hosts/loquat/media"', "Remove image") + tuple(addflow.board_steps(node)):
+            self.assertIn(words.replace("'", "&#39;"), page)
+        self.assertNotIn("Fedora Media Writer", page)
+        st, page, _c = self.page("/hosts/loquat/install-media")
+        for words in ("Image ready", sha, "Download", "Build again"):
+            self.assertIn(words, page)
 
     # ---- install media ----------------------------------------------------------------------------------------
     def test_a_controller_has_them_made_and_fetches_them(self):

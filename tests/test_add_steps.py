@@ -93,5 +93,103 @@ class StepsTest(unittest.TestCase):
         self.assertEqual([(f["name"], x) for f in flds for x in (f.get("help"), f.get("info")) if len(x or "") > 140 or re.search(r"\s\s", x or "")], [])
 
 
+GIB = 1024 * 1024        # kB, as /proc/meminfo and df -k say
+
+
+def facts(mem_gb, free_gb, mount="/var"):
+    return {"memory": {"total": int(mem_gb * GIB), "available": GIB}, "disks": [{"mount": mount, "size": (free_gb + 10) * GIB, "used": 10 * GIB}]}
+
+
+class BoardTest(unittest.TestCase):
+    """Add machine > Board to its end (backlog 539): encrypted by default on a builder of the network, its unlock named, gateway
+    and DNS asked, Orange Pi 4 LTS suggested, and after the build Image ready with its file, size, SHA-256 and Download."""
+    HOSTS = [{"name": "damson", "role": "node", "phase": "applied", "target": "ucore", "modules": ["control"]},
+             {"name": "lime", "role": "node", "phase": "applied", "target": "ucore", "modules": ["gateway", "tang"],
+              "address": "192.168.2.20/16"},
+             {"name": "quince", "role": "node", "phase": "applied", "target": "debian", "modules": ["git"]},
+             {"name": "crumble", "role": "master", "phase": "applied", "target": "ucore", "modules": ["vpn-server"]},
+             {"name": "fig", "role": "node", "phase": "build", "target": "ucore", "modules": []},
+             {"name": "kumquat", "role": "node", "phase": "applied", "target": "coreos-ram", "modules": []}]
+    SAID = {"damson": facts(1.9, 12), "lime": facts(3.7, 31), "quince": facts(16, 120), "crumble": facts(32, 500),
+            "fig": facts(16, 500), "kumquat": facts(16, 500)}
+
+    def test_the_machines_that_can_build_it_have_the_room_and_the_control_node_comes_last(self):
+        got = addflow.builders(self.HOSTS, self.SAID, "damson")
+        # a master (its provider reads its disk), one not set up, one in RAM, the control node without the room: none of them
+        self.assertEqual([b["value"] for b in got], ["quince", "lime"])
+        self.assertEqual(got[0]["sub"], "16 GB RAM · 120 GB free")
+        self.assertEqual(got[1]["sub"], "4 GB RAM · 31 GB free")            # (4 GB RAM shows as 3.7 GiB)
+        roomy = dict(self.SAID, damson=facts(8, 200))
+        self.assertEqual([b["value"] for b in addflow.builders(self.HOSTS, roomy, "damson")], ["quince", "lime", "damson"])
+        self.assertEqual(addflow.builders(self.HOSTS, {}, "damson"), [])          # nothing reported: nobody
+        on_root = {"quince": facts(16, 120, mount="/")}                           # (a machine without its own /var)
+        self.assertEqual([b["value"] for b in addflow.builders(self.HOSTS, on_root)], ["quince"])
+
+    def test_the_form_is_encrypted_by_default_names_its_unlock_and_asks_gateway_and_dns(self):
+        data = {"hosts": {"lime": {"network": {"address": "192.168.2.20/16", "gateway": "192.168.2.1"},
+                                   "node": {"tang": {"rings": {"house": "x"}}}}}}
+        ctx = addflow.board_context(self.HOSTS, self.SAID, data, "damson")
+        self.assertEqual((ctx["unlock"], ctx["gateway"], ctx["dns"]), ("Tang on lime", "192.168.2.1", "192.168.2.20"))
+        self.assertEqual(addflow.board_context(self.HOSTS, self.SAID, {"hosts": {}}, "damson")["unlock"],
+                         "damson")       # no Tang server at home: Boot SSH from the control node
+        fresh = [dict(h, phase="build") for h in self.HOSTS]           # nothing installed yet: nobody unlocks it but a person
+        self.assertEqual(addflow.board_context(fresh, self.SAID, data, "damson")["unlock"], "you in Kiwi")
+        flds = {f["name"]: f for f in addflow.fields("board", "", PRESETS, board=ctx)}
+        self.assertIn("orangepi4-lts", flds["board"]["suggestions"])
+        self.assertEqual((flds["gateway"]["default"], flds["dns"]["default"]), ("192.168.2.1", "192.168.2.20"))
+        self.assertEqual(flds["builder"]["default"], "quince")
+        self.assertEqual([c["value"] for c in flds["builder"]["choices"]], ["quince", "lime"])
+        self.assertEqual(flds["plain"]["sub"], "Off: encrypted (LUKS), unlocked by Tang on lime")     # the disk's, on its switch
+        self.assertNotIn("sub", flds["builder"])                    # (Built on says only what builds it)
+        self.assertIs(flds["plain"]["default"], False)            # the switch for Armbian's own image stays, off
+        self.assertIn("Off: encrypted (LUKS)", flds["plain"]["info"])
+        self.assertNotIn("not set up", flds["plain"]["info"])      # (the default was a dead end, F1)
+        # nobody can: said in the field, nothing to pick
+        none = {f["name"]: f for f in addflow.fields("board", "", PRESETS, board=dict(ctx, builders=[]))}
+        self.assertEqual(none["builder"]["choices"], [{"value": "", "label": "No machine can", "sub": "One needs 4 GB RAM and 30 GB free"}])
+        # drawn the same on the page and in Kiwi Server
+        place = ui.add_machine_place("board", addflow.way("board", "image"), fields=addflow.fields("board", "", PRESETS, board=ctx),
+                                     catalogue=CATALOGUE)
+        got = fields_of(place)
+        self.assertEqual((got["plain"]["sub"], got["builder"]["sub"]), ("Off: encrypted (LUKS), unlocked by Tang on lime", ""))
+        self.assertEqual([o["value"] for o in got["builder"]["field"]["options"]], ["quince", "lime"])
+
+    def test_its_command_names_the_builder_and_dns(self):
+        v = dict(FILLED, plain=None, builder="quince", dns="192.168.2.20")
+        args, _says = addflow.command("board", v, "board")
+        self.assertEqual(args[args.index("--builder") + 1], "quince")
+        self.assertEqual(args[args.index("--dns") + 1], "192.168.2.20")
+        self.assertNotIn("--accept-plain-disk", args)
+        cli.build_parser().parse_args(args)
+        plain, _says = addflow.command("board", dict(v, plain=True), "board")
+        self.assertNotIn("--builder", plain)
+        self.assertIn("--accept-plain-disk", plain)
+
+    def test_image_ready_has_its_file_size_sum_download_and_three_lines(self):
+        sha = "ab" * 32
+        ready = {"state": "ready", "size": 312 << 20, "file": "opi.img.xz", "sha256": sha, "outdated": False}
+        place = ui.media_place("opi", ready, target="armbian", builder="quince")
+        groups = [p for p in place["parts"] if p["kind"] == "group"]
+        self.assertEqual(groups[0]["title"], addflow.IMAGE_READY)
+        top = groups[0]["rows"][0]
+        self.assertEqual((top["title"], top["sub"]), ("opi.img.xz", "312 MB · it holds its secrets"))
+        self.assertEqual([b["do"] for b in top["buttons"]], ["media-file:opi", "media-drop:opi"])
+        self.assertEqual(top["buttons"][0]["label"], "Download")
+        self.assertEqual((groups[0]["rows"][1]["title"], groups[0]["rows"][1]["sub"]), ("SHA-256", sha))
+        lines = [r["title"] for r in groups[1]["rows"]]
+        self.assertEqual(lines, addflow.board_steps("quince"))
+        self.assertTrue(lines[0].startswith("1. Write it to its SD card with any image writer"))
+        self.assertIn("LUKS password", lines[2])
+        self.assertNotIn("kiwi-server", " ".join(lines))
+        self.assertEqual(addflow.board_steps("")[2], "3. " + addflow.BOARD_STEP_PLAIN)
+        building = ui.media_place("opi", {"state": "building"}, target="armbian", builder="quince", job="j1")
+        self.assertEqual(building["parts"][0]["rows"][0]["sub"], "On quince, some minutes")
+        none = ui.media_place("opi", {"state": "none"}, target="armbian", builder="quince")
+        self.assertEqual(none["parts"][0]["rows"][0]["buttons"][0]["do"], "run:build:opi")
+        self.assertEqual(none["parts"][0]["rows"][0]["sub"], "Encrypted, on quince")
+        for line in addflow.board_steps("quince") + list(addflow.board_build("quince")) + list(addflow.board_build("")):
+            self.assertLessEqual(len(line), 140, line)
+
+
 if __name__ == "__main__":
     unittest.main()

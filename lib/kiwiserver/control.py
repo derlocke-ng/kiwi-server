@@ -214,6 +214,9 @@ OWN_USERS = ("admin", "control", "recovery", storemod.EMERGENCY, "scim", "starte
 
 # the account that is logged in at a shared controller, as it says with a request (web.py, bearer): for that request only
 SAID_PERSON = contextvars.ContextVar("said_person", default="")
+# a request of the page's (web.py sets it): it waits for the lock in one of the page's threads, and so does not wait in line
+# behind Gate.WAITERS others (backlog 547). A job's own thread never has it: a job always waits for its turn
+ASKS = contextvars.ContextVar("asks", default=False)
 # (user, person): what `user` does in this block is done for `person`, whoever that controller is now (an offboarding's
 # removals and jobs: they come from the control node's loop, hours after the person who began it asked)
 DONE_FOR = contextvars.ContextVar("done_for", default=None)
@@ -314,7 +317,14 @@ class Gate:
     `with gate:` is also the one place that decides whether a change may begin and whether it is done (24 Dec 2026: a device
     added while a controller's push waited to be opened stood in the audit log, and was gone after the next login). `begins`
     puts what lies on the disk under it, or raises: then nothing is changed. `ends` has it on the disk, or raises: then
-    it is not said as done. `with gate.anyway():` is for what changes nothing that has to be saved, and for what opens the store."""
+    it is not said as done. `with gate.anyway():` is for what changes nothing that has to be saved, and for what opens the store.
+
+    The page's requests that wait for it wait in the page's threads, which /healthz, the agents' reports and every read need
+    too: at most WAITERS of them wait at once (backlog 547, 26 Dec 2026: a request that waited on the event loop held every
+    other one for the two minutes of a job). One more is refused at once with Busy (web.py answers it 503), or gets False
+    where it gave a `timeout`. A job's own thread is never refused."""
+
+    WAITERS = 16                # of the page's 40 threads (anyio's default): the other 24 are always there for the rest
 
     def __init__(self, begins=lambda: None, ends=lambda: None):
         self._begins, self._ends = begins, ends
@@ -322,13 +332,32 @@ class Gate:
         self._alone = False         # held alone
         self._asking = 0            # waiting to hold it alone: no new job starts, so they get their turn
         self._at_work = {}          # a job's token -> its machines
+        self._asks = 0              # the page's requests that wait now (ASKS): for it, or in turn() behind one that does
+
+    def _in_line(self):
+        """Under self._c, before a wait: one more request of the page's waits now, or Busy when WAITERS already do."""
+        if not ASKS.get():
+            return False
+        if self._asks >= self.WAITERS:
+            raise util.Busy()
+        self._asks += 1
+        return True
 
     def acquire(self, blocking=True, timeout=None):
         """Alone; False when not `blocking` and taken, or still taken after `timeout` seconds."""
         with self._c:
             if not blocking and (self._alone or self._at_work):
                 return False
+            if not (self._alone or self._at_work):
+                self._alone = True
+                return True
             end = None if timeout is None else time.monotonic() + timeout
+            try:
+                lined = self._in_line()
+            except util.Busy:
+                if timeout is not None:
+                    return False
+                raise
             self._asking += 1
             try:
                 while self._alone or self._at_work:
@@ -338,9 +367,27 @@ class Gate:
                     self._c.wait(left)
             finally:
                 self._asking -= 1
+                self._asks -= lined
                 self._c.notify_all()        # (a job that waited for this one to stop asking)
             self._alone = True
             return True
+
+    @contextlib.contextmanager
+    def turn(self, lock):
+        """`lock` (a threading.Lock), waited for in the same line as the gate: a request behind one that waits for a job
+        (Control.join's lock) counts as waiting too."""
+        if not lock.acquire(blocking=False):
+            with self._c:
+                lined = self._in_line()
+            try:
+                lock.acquire()
+            finally:
+                with self._c:
+                    self._asks -= lined
+        try:
+            yield
+        finally:
+            lock.release()
 
     def release(self):
         with self._c:
@@ -379,8 +426,13 @@ class Gate:
     def machines(self, names):
         names, token = set(names), object()
         with self._c:
-            while self._alone or self._asking or any(names & w for w in self._at_work.values()):
-                self._c.wait()
+            if self._alone or self._asking or any(names & w for w in self._at_work.values()):
+                lined = self._in_line()
+                try:
+                    while self._alone or self._asking or any(names & w for w in self._at_work.values()):
+                        self._c.wait()
+                finally:
+                    self._asks -= lined
             self._at_work[token] = names
         try:
             yield
@@ -503,6 +555,8 @@ class Control:
         self.clock = clock
         self._no_ones, self._over_ids, self._ids = set(), set(), {}     # (_nobodys, persons_over, _persons_ids)
         self._allowing = threading.Lock()     # one run at a time tells the masters who may allow an address (allow_follow)
+        self._boot_keys_due = False           # a boot-keys job that did not start (set_unlock_key): the next key asks again
+        self._watch_lock = threading.Lock()   # watch.json (watch_token): no job reads it, so nothing waits for one
         self.lock = Gate(self._change_begins, self._change_ends)       # alone for what changes the fleet; jobs on different machines side by side
         self._ending = threading.Lock()       # what a job does when it ends, one job at a time
         self._working = {}                    # a running job's id -> its machines, or EVERY
@@ -568,6 +622,7 @@ class Control:
         self._age = {}                        # name -> sha256 of its encrypted file on disk, as this process left it
         self._arming = threading.Lock()       # see arm_auto
         self._joins = {}                      # the invites that are out: sha256 of the code -> {id, expires, made, by, meta}
+        self._joins_used = {}                 # ...and the used ones, for their time: sha256 of the code -> {name, key, expires}
         # a new controller waits for a yes from a device that is in (docs/design/controllers.md): off until a Kiwi that
         # understands `waits` is out; then on for every join
         self.join_approval = os.environ.get("KIWI_JOIN_APPROVAL") == "1"
@@ -3375,11 +3430,13 @@ class Control:
 
     def watch_token(self, controller):
         """A new watch token for this controller (the one before it is replaced): only its sum is kept here."""
-        key = dict(self.controllers()).get(controller)
-        if key is None:
-            raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
         tok = pysecrets.token_urlsafe(32)
-        with self.lock.anyway():
+        with self._watch_lock:          # (never the network's lock: a phone asks right after its key, while that job runs)
+            # its key read under this lock: a removal drops the token after the key is gone (remove), so one made in
+            # between is dropped with it, and one asked after it finds no controller
+            key = dict(self.controllers()).get(controller)
+            if key is None or controller in self.barred()[0]:
+                raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
             got = self._watch_load()
             got[controller] = {"sum": hashlib.sha256(tok.encode()).hexdigest(),
                                "key": hashlib.sha256(str(key).encode()).hexdigest(), "made": int(time.time())}
@@ -3388,7 +3445,7 @@ class Control:
         return tok
 
     def watch_drop(self, controller):
-        with self.lock.anyway():
+        with self._watch_lock:
             got = self._watch_load()
             if got.pop(controller, None) is None:
                 return False
@@ -4181,14 +4238,15 @@ class Control:
         page by someone logged in, works once and for fifteen minutes. Returns the name it got
         (a taken one gets a number), or None. A wrong code costs its source a wait before its next try is looked
         at (2, 4, 8 … seconds, up to fifteen minutes); the invites stay, whoever sends wrong codes."""
-        with self._join_lock:
+        with self.lock.turn(self._join_lock):     # (in line: it may wait behind one that waits for a job)
             return self._join(code, name, key, address, client)
 
     def _join(self, code, name, key, address, client):
         now = self.clock()
         self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
+        self._joins_used = {h: j for h, j in self._joins_used.items() if j["expires"] >= now}
         self._join_tries = {a: t for a, t in self._join_tries.items() if t["until"] > now - self.JOIN_BACKOFF}
-        if not (self._joins or (self.join_approval and self._waiting)) or self.locked():
+        if not (self._joins or self._joins_used or (self.join_approval and self._waiting)) or self.locked():
             return None
         tried = self._join_tries.get(address)
         if tried and tried["until"] > now:          # too soon after a wrong code from there: not even looked at
@@ -4196,6 +4254,15 @@ class Control:
             return None
         h = hashlib.sha256((code or "").strip().encode()).hexdigest()
         hit = next((k for k in list(self._joins) if hmac.compare_digest(k, h)), None)
+        again = None if hit else self._join_again(h, key)
+        if again:
+            # a used code with the key it was used with: the answer that did not reach the device (it gave up waiting behind
+            # a job, or its connection broke), and nothing else: never a second controller (backlog 547)
+            self._join_tries.pop(address, None)
+            self.audit(again, "asked again with its used controller invite", address=address)
+            return again
+        if not (self._joins or (self.join_approval and self._waiting)):
+            return None                             # (a used code with another key, and no invite out: as before)
         if hit is None and self.join_approval:
             # the same code a second time while its first join waits: a second request beside it, both marked (the
             # one clear sign of a code somebody else has)
@@ -4229,8 +4296,11 @@ class Control:
             if invite is None:                      # (withdrawn this moment)
                 return None
             self._join_tries.pop(address, None)
-            return self._join_wait({"invite": invite.get("id"), "expires": invite["expires"], "meta": meta,
-                                    "by": invite.get("by"), "person": invite.get("person")}, h, name, key, address, client)
+            asked = self._join_wait({"invite": invite.get("id"), "expires": invite["expires"], "meta": meta,
+                                     "by": invite.get("by"), "person": invite.get("person")}, h, name, key, address, client)
+            if asked:
+                self._joins_used[hit] = {"name": asked, "key": key, "expires": invite["expires"]}
+            return asked
         name = inside[0] if inside else name
         base, n = name, 2
         while not inside and (name in taken or name in OWN_USERS):      # (admin: the page's login in the audit log; it gets a number too)
@@ -4249,10 +4319,26 @@ class Control:
             # not let in, or not saved: its code counts on, and for this key alone once that is in
             self._joins[hit] = dict(invite, **({"in": (name, key)} if key in dict(self.controllers()).values() else {}))
             raise
+        self._joins_used[hit] = {"name": name, "key": key, "expires": invite["expires"]}
         self.audit(name, "joined as controller with a controller invite", address=address)
         if meta.get("bootstrap"):               # a phone: its one-time VPN key goes an hour from now
             self._phone_code_put(meta["bootstrap"], until=self.clock() + 3600, joined=name)
         return name
+
+    def _join_again(self, code, key):
+        """The name a used invite gave this key, while that still holds: a controller with this key, or its request that waits
+        for a yes with it (then the answer is that it waits, as the first one was). None for anything else: another key, a
+        controller that was removed or is being offboarded, a name another key has now, a request refused or gone."""
+        used = next((j for h, j in self._joins_used.items() if hmac.compare_digest(h, code)), None)
+        if used is None or not hmac.compare_digest(used["key"].encode(), (key or "").encode()):
+            return None
+        name = used["name"]
+        if name in self.barred()[0]:
+            return None
+        if dict(self.controllers()).get(name) == key:
+            return name
+        w = self._waiting.get(name)
+        return name if w is not None and w["key"] == key else None
 
     # ---- a new controller waits for a yes (docs/design/controllers.md, "A device that is in says yes") -------------
     def _join_wait(self, first, code, name, key, address, client, same=()):
@@ -4311,7 +4397,7 @@ class Control:
         """A controller says yes or no to a request. Yes: the key joins the secret store, as a join did before; the other
         requests with the same code are refused. `fingerprint`: of the key that was shown there; for another one nothing is done.
         Returns the name."""
-        with self._join_lock:
+        with self.lock.turn(self._join_lock):     # (in line: it may wait behind one that waits for a job)
             return self._answer_join(name, allow, user, fingerprint)
 
     def _answer_join(self, name, allow, user, fingerprint):
@@ -4375,6 +4461,11 @@ class Control:
             self._whose_put(lambda got: got["controllers"].pop(name, None))      # (another of this name is asked about anew)
         self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery plan: "
                          "Controller lost)" % name)
+        self._joins_used = {h: j for h, j in self._joins_used.items() if j["name"] != name}     # (its invite answers no more)
+        with self._watch_lock:          # its watch token: gone from watch.json, not only refused (watch_of)
+            got = self._watch_load()
+            if got.pop(name, None) is not None:
+                util.write_text(self._watch_file(), json.dumps(got, sort_keys=True), 0o600)
         try:                            # its SSH key leaves every boot system too (the unlock kit)
             self.set_unlock_key(name, None, user=user)
         except (KiwiError, OSError, ValueError) as e:
@@ -5238,7 +5329,7 @@ class Control:
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
-        self.media_join_group(action, hosts, user, only)
+        join_wait = self.media_join_group(action, hosts, user, only)
         jid = job or self.job_id()
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
@@ -5250,6 +5341,8 @@ class Control:
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
         if step:
             meta["step"] = True
+        if join_wait:
+            meta["join_wait"] = join_wait
         if any(n == user for n, _k in self.controllers()):
             meta["controller"] = True           # (gone from the list when the job's turn comes: _may_no_more)
         if until:
@@ -5335,9 +5428,13 @@ class Control:
     def _before(self, me):
         """How many jobs a waiting one waits for: the ones past the queue that work on its machines, and the ones before
         it in the queue that do (it passes jobs on other machines, never one it would hold up). Called with _turns held."""
-        ahead = self._queue[:self._queue.index(me)]
+        ahead = [q for q in self._queue[:self._queue.index(me)] if not q.get("rules_hold")]     # (_join_rules: it holds up nobody)
         return len([1 for m in self._going.values() if self._clash(m, me["machines"])]) \
             + len([1 for q in ahead if self._clash(q["machines"], me["machines"])])
+
+    def _held_ids(self):
+        """The jobs that wait for the masters to take a group's rules (_join_rules): they hold up no other job."""
+        return self.__dict__.setdefault("_held", set())
 
     @contextlib.contextmanager
     def _turn(self, meta):
@@ -5359,6 +5456,13 @@ class Control:
                 self._queue[:] = [q for q in self._queue if q is me or q["thread"] is None or q["thread"].ident is None or q["thread"].is_alive()]
                 n = self._before(me)
                 hold, refused = ("", "") if n else self._other_master(meta, me, masters)
+                me["rules_hold"] = False
+                if not n and not hold and not refused:
+                    hold, refused = self._join_rules(meta)
+                    # waiting for the masters, it holds up no other job: not the apply it may need, nor the one that
+                    # brings this node's own machine its pieces (want), nor other media (an outside review, 26 Dec 2026)
+                    me["rules_hold"] = bool(hold)
+                (self._held_ids().add if me["rules_hold"] else self._held_ids().discard)(meta["id"])
                 if refused:                     # the hold ended without what it waited for: nothing is done (_run says why)
                     meta["refused"] = refused
                     break
@@ -5382,6 +5486,7 @@ class Control:
                     self._write(meta)
                 self._turns.wait(self.QUEUE_TICK)
             self._queue.remove(me)
+            self._held_ids().discard(meta["id"])
             self._turns.notify_all()
         for k in ("position", "waits"):
             meta.pop(k, None)
@@ -5546,6 +5651,7 @@ class Control:
     PUSHED_WAIT = 300       # seconds a job waits for the lock to take a copy pushed over SSH
 
     def _run(self, meta, argv, secret=None):
+        ASKS.set(False)                 # (a job waits for its turn, never refused as a request is: Gate.WAITERS)
         # a copy pushed over SSH since this node opened its own is the one the job works with: the job
         # waits for what holds the node (the look after a login, lab 8 Dec 2026), and never runs on the old one
         refuse, free = None, meta["action"] in self.FREE and bool(meta.get("hosts"))
@@ -6047,6 +6153,7 @@ class Control:
         names = list(dict.fromkeys(n for n, _a in todo))       # (one group can take two: what comes, then what goes)
         if todo:
             self.audit(user, "access rules changed", who=names)
+            self._rules_changed(names)      # (media with a one-time VPN key in one of them wait for the masters: _join_rules)
             self.fleet_info(fresh=True)
         return names
 
@@ -7118,17 +7225,23 @@ class Control:
             changed = unlock.set_controller_key(config.Fleet.load(self.fleet_path), name, public)
             if changed:
                 self.store.sync()
-        if not changed:
+        if not changed and not self._boot_keys_due:
             return ""
-        self.audit(user or name, "unlock key of the controller %s %s" % (name, "removed" if public is None else "set"))
-        self._allow_soon()
+        if changed:
+            self.audit(user or name, "unlock key of the controller %s %s" % (name, "removed" if public is None else "set"))
+            self._allow_soon()
         if not cli.boot_systems(config.Fleet.load(self.fleet_path)):
             return ""                   # (no boot system to write it to: each machine's first apply does)
         try:
-            return self.start("boot-keys", user="control")
-        except KiwiError as e:          # (said; the next apply of each machine writes them too)
+            jid = self.start("boot-keys", user="control")
+        except KiwiError as e:
+            # saved, and not written yet: said so, never as done; the same key again asks for the job once more
+            self._boot_keys_due = True
             util.warn("control: the boot systems' SSH keys were not written at once: %s" % e)
-            return ""
+            raise util.NamedError("boot-keys-not-started", "the key is saved; writing it into the boot systems did not "
+                                  "start: %s. Send it again, or each machine's next apply writes it" % e)
+        self._boot_keys_due = False
+        return jid
 
     ALLOW_AGAIN = 60        # a master that did not answer is asked again after so many seconds
 
@@ -7941,20 +8054,47 @@ class Control:
                 return h["name"]
         return ""
 
+    def board_context(self):
+        """What Add machine's Board form says and fills in (addflow.board_context): the machines that can build its encrypted
+        image, as they last reported, who unlocks it, its default gateway and DNS server."""
+        import yaml
+        from . import addflow
+        info = self.fleet_info() or {}
+        said = {h.get("host"): h.get("facts") or {} for h in (self.status() or {}).get("hosts") or []}
+        try:
+            data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
+        except (OSError, ValueError, yaml.YAMLError):
+            data = {}
+        control = next((h["name"] for h in info.get("hosts") or [] if "control" in (h.get("modules") or [])), "")
+        return addflow.board_context(info.get("hosts") or [], said, data, control)
+
     def add_machine(self, preset, address="", name="", target="", user="admin", gateway="", modules=None, as_is=False, arch="",
-                    board="", accept_plain=False, at_boot=""):
+                    board="", accept_plain=False, at_boot="", builder="", dns=""):
         """A machine on site, added to the fleet file as the first run's questions add one. `gateway`: the
         router's address, when the person was asked for it (no machine of the network names one yet). `at_boot`: its At boot
         when the form gave one (docs/design/unlock.md: settable wherever a machine is added), written with it as `add
-        --at-boot` does: no Tang server answers for it before its disk is bound."""
-        from . import cli, config, setup as setupmod
+        --at-boot` does: no Tang server answers for it before its disk is bound. A board (`target` armbian): `builder`, the
+        machine that builds its encrypted image, one of board_context's; `dns`, its DNS server."""
+        from . import addflow, cli, config, setup as setupmod
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if at_boot not in ("", "automatic", "planned", "on-demand"):
             raise KiwiError("At boot is Automatic, Planned restarts or On demand")
+        if target == "armbian" and not accept_plain:
+            can = [b["value"] for b in self.board_context()["builders"]]
+            if not builder:
+                raise KiwiError("Which machine builds its encrypted image? None of this network has %d GB RAM and %d GB "
+                                "free yet: accept an unencrypted SD card, or add such a machine first." % (
+                                    addflow.BUILD_MEMORY_GB, addflow.BUILD_DISK_GB) if not can else
+                                "Which machine builds its encrypted image? %s can." % " or ".join(can))
+            if builder not in can:
+                raise KiwiError("%s cannot build its encrypted image: it needs %d GB RAM and %d GB free, as it last "
+                                "reported.%s" % (builder, addflow.BUILD_MEMORY_GB, addflow.BUILD_DISK_GB,
+                                                 " %s can." % " or ".join(can) if can else ""))
         with self.lock:
             name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, address, name, target, gateway,
-                                             modules=modules, as_is=as_is, arch=arch, board=board, accept_plain=accept_plain)
+                                             modules=modules, as_is=as_is, arch=arch, board=board, accept_plain=accept_plain,
+                                             builder=builder if target == "armbian" else "", dns=dns)
             if at_boot:
                 cli.set_at_boot(config.Fleet.load(os.path.realpath(self.fleet_path)), {}, [name], at_boot)
             self.save_fleet()
@@ -9047,6 +9187,7 @@ class Control:
                 if not block and time.monotonic() - self._pieces_failed < 60:
                     return      # the last run failed: once a minute, not with every machine's report
                 self._pieces_stamp = making = object()      # (asked for again while it runs, it is None at the end)
+                began = self._pieces_began = self.clock()
                 os.makedirs(self.pieces_dir, mode=0o700, exist_ok=True)
                 r = subprocess.run(list(self.kiwi) + ["pieces", self.fleet_path, "--out", self.pieces_dir,
                                                       "--record", os.path.join(self.fleet_dir, "control", "pieces")], capture_output=True,
@@ -9059,6 +9200,12 @@ class Control:
                 if self._pieces_stamp is making:
                     self._pieces_stamp = stamp
                     noted = self._rev() != stamp[1]
+                # each machine whose pieces this run made (`NAME PLAIN SECRET`), also when another one's failed: what changed before
+                # the run began is in them (_join_rules)
+                made = self.__dict__.setdefault("_made_at", {})
+                for line in r.stdout.splitlines():
+                    if len(line.split()) == 3 and HOST.match(line.split()[0]):
+                        made[line.split()[0]] = began
                 self._know_names()
             finally:
                 self._pieces_making.release()
@@ -9151,10 +9298,13 @@ class Control:
         (a bare machine, or none made yet). Asking also has them made anew when the network changed."""
         from . import pieces
         self.publish()
-        if name == os.environ.get("KIWI_CONTROL_HOST") and any(j.get("state") in ("waiting", "running") for j in self.jobs()):
+        held = self._held_ids()
+        if name == os.environ.get("KIWI_CONTROL_HOST") and any(j.get("state") in ("waiting", "running") and j.get("id") not in held
+                                                               for j in self.jobs()):
             # this node's own machine: what is new may restart this very container, and a job in it with it. It hears of
             # it when the job is done (the first-use walk, 15 Dec 2026: a setting saved, then a machine added at once:
-            # its adoption was cut off halfway, and the job list was empty)
+            # its adoption was cut off halfway, and the job list was empty). Not for media that wait for the masters to take a
+            # group's rules (_join_rules): they began nothing, and this machine may be one of the masters they wait for
             return None
         sums = pieces.read_sums(self.pieces_dir, name)
         key = self._agent_keys().get(name)
@@ -12268,6 +12418,22 @@ class Control:
         except (OSError, ValueError):
             mark = {}
         group = accessmod.JOIN_GROUP
+        if group not in (info.get("groups") or {}) and media:        # the media wait for the rules (_join_rules): nothing to apply
+            with self.lock:
+                if group in ((self.fleet_info(fresh=True) or {}).get("groups") or {}):
+                    return int(self.clock())    # (other media made it meanwhile)
+                r = subprocess.run(list(self.kiwi) + ["access", self.fleet_path, group, "--new", "control.%s" % me,
+                                                      "--peers", "no", "--internet", "no", "--admin", "no"],
+                                   capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
+                if r.returncode:
+                    raise KiwiError("the group of the one-time VPN keys was not made: %s" % util.failed(r.stderr, "?"))
+                self.save_fleet()
+            self.audit(user, "made the group %s: a machine's one-time VPN key reaches only this control page" % group)
+            self.fleet_info(fresh=True)
+            mark = {"made": int(self.clock())}
+            os.makedirs(self.dir, exist_ok=True)
+            util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
+            return mark["made"]
         if group not in (info.get("groups") or {}):
             waiting = [h for h in hosts if h in (info.get("changed") or [])]
             with self.lock:
@@ -12296,6 +12462,8 @@ class Control:
             mark = {"made": int(self.clock())}
             os.makedirs(self.dir, exist_ok=True)
             util.write_text(markfile, json.dumps(mark) + "\n", 0o600)
+        if media:
+            return int(mark["made"])
         job = self.job(mark["job"]) if mark.get("job") else None
         if job and job.get("state") in ("waiting", "running"):
             raise util.NamedError("join-group-pending", "%s still take the group %s (Activity, job %s): %s when that "
@@ -12312,17 +12480,23 @@ class Control:
                                   % (", ".join(missing), "has" if len(missing) == 1 else "have", group, ", ".join(missing),
                                      again))
 
+    JOIN_WAIT = 900         # seconds media with a one-time VPN key wait for the masters to take its group's rules, at most
+
     def media_join_group(self, action, hosts, user="admin", only=False):
-        """Install media that carry a one-time VPN key (install.over_vpn) in a network whose masters have no group for it,
-        neither one that reaches nothing nor access.JOIN_GROUP (join.its_group): that group is made, and its rules applied
-        before the media are made, as for the first phone code (join_group). In no group the key reaches everything. Set up
-        alone (`only`) makes no media; a network without a master has no VPN, nor one whose control page runs on no machine
-        of it a control node (join.groupless: as ever)."""
+        """Install media that carry a one-time VPN key (install.over_vpn): the group the key goes into (join.its_group: one that
+        reaches nothing, else access.JOIN_GROUP, made here where the network has neither, as for the first phone code) has to be
+        on every master first. In no group the key reaches everything; with the group's rules not taken yet
+        it reaches what they said before. The machines take them within minutes without an apply, so the media wait for that
+        (_join_rules) and say so; they asked for applies nobody needed (lab, 26 Dec 2026). Returns what they wait for,
+        {group, since, hosts}, or None. Set up alone (`only`) makes no media; a network without a master has no VPN, nor one
+        whose control page runs on no machine of it a control node (join.groupless: as ever)."""
+        from . import access as accessmod
         if action not in ("build", "setup") or (action == "setup" and only):
-            return
+            return None
         info = self.fleet_info() or {}
-        if info.get("closed_group") or not self.control_machine() or not self.has_vpn():
-            return
+        me = self.control_machine()
+        if not me or not self.has_vpn():
+            return None
         rows = {h["name"]: h for h in info.get("hosts") or []}
         for name in hosts:
             h = rows.get(name) or {}
@@ -12330,8 +12504,72 @@ class Control:
                 continue            # (Set up makes its media only while it has none: `next`)
             if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
                 continue            # made already: its media carry that one
-            self.join_group(user, media=name)
-            return
+            group = self._join_group_of(info)
+            if group == accessmod.JOIN_GROUP:
+                self.join_group(user, media=name)
+            # the masters in use alone (a standby takes the peers with its next update): they keep the key to what its group reaches. Not this machine (a phone's key comes to
+            # its page, a machine's does not). From now: whatever changed before is in pieces made after it (_join_rules)
+            return {"group": group, "since": self.clock(), "asked": int(self.clock()),
+                    "hosts": [x["name"] for x in info.get("hosts") or [] if x.get("role") == "master" and not x.get("standby_of")]}
+        return None
+
+    @staticmethod
+    def _join_group_of(info):
+        """The group a machine's one-time VPN key goes into now (join.its_group): one that reaches nothing, else access.JOIN_GROUP."""
+        from . import access as accessmod
+        closed = info.get("closed_group") or ""
+        return next((g for g, net in (info.get("groups") or {}).items() if closed and net == closed), "") or accessmod.JOIN_GROUP
+
+    def _rules_file(self):
+        return os.path.join(self.dir, "access-changed.json")
+
+    def _rules_at(self, group):
+        """When the rules of a VPN group were last changed here (save_access), or 0."""
+        try:
+            return float((json.loads(util.read_text(self._rules_file())) or {}).get(group) or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return 0
+
+    def _rules_changed(self, names):
+        try:
+            got = json.loads(util.read_text(self._rules_file()))
+        except (OSError, ValueError):
+            got = {}
+        got = dict(got if isinstance(got, dict) else {}, **{n: self.clock() for n in names})
+        os.makedirs(self.dir, exist_ok=True)
+        util.write_text(self._rules_file(), json.dumps(got, sort_keys=True) + "\n", 0o600)
+
+    def _join_rules(self, meta):
+        """The hold of install media whose one-time VPN key needs its group's rules on the masters (media_join_group): (words, "")
+        until each runs pieces made by a run that began after the job was asked for and after the group's last change, ("", why)
+        when one has not JOIN_WAIT after this hold began: nothing is made then. A run that made no master's pieces, a master's
+        apply time, or pieces that look the same do not count (an outside review, 26 Dec 2026: a run that read the network
+        before the change, a group made by a push). The group is looked at again each time: changed, or another one picked
+        meanwhile, it waits for that. ("", "") for any other job. Called with _turns held."""
+        w = meta.get("join_wait")
+        if not w:
+            return "", ""
+        now = self.clock()
+        w.setdefault("first", now)
+        group = self._join_group_of(self.fleet_info() or {})
+        if group != w["group"]:
+            w.update(group=group, since=now)
+        w["since"] = max(float(w["since"]), self._rules_at(w["group"]))
+        made = self.__dict__.get("_made_at") or {}
+        eng = self.engine()
+        missing = [h for h in w["hosts"] if not (made.get(h, 0) > w["since"] and (eng.get(h) or {}).get("state") in ("current", "held"))]
+        if not missing:
+            return "", ""
+        if self.__dict__.get("_pieces_began", 0) <= w["since"]:
+            self._pieces_stamp = None           # (none made since: a run now, also when nothing looks changed)
+            self.publish()
+        who = " and ".join(", ".join(missing).rsplit(", ", 1))
+        if now - float(w["first"]) > self.JOIN_WAIT:
+            return "", ("%s %s not taken the rules of the group %s in %d minutes, so no install media were made. Apply %s "
+                        "(Machines), then make the install media again" % (who, "has" if len(missing) == 1 else "have", w["group"],
+                                                                            self.JOIN_WAIT // 60, who))
+        return "until %s %s the rules of the group %s (taken within minutes, no apply needed)" % (
+            who, "has" if len(missing) == 1 else "have", w["group"]), ""
 
     def _phone_codes_file(self):
         return os.path.join(self.dir, "phone-codes.json")

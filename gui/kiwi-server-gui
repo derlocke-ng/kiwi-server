@@ -17,6 +17,7 @@ Comments in a fleet file are not kept when the GUI saves it.
 """
 import copy
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -5728,7 +5729,8 @@ class AddMachineDialog(Adw.Dialog):
             from kiwiserver import providers as providersmod, setup as setupmod
             presets = addflow.starts(getattr(self.win, "roles", None) or []) or [("minimal", "VPN only", [])]
             at = providersmod.PROVIDERS.get(w["key"])
-            fields = addflow.fields(w["form"], setupmod.router_on_record(self.win.doc.data), presets, provider=(at.id, at.name) if at else None)
+            fields = addflow.fields(w["form"], setupmod.router_on_record(self.win.doc.data), presets, provider=(at.id, at.name) if at else None,
+                                    board=self.win.board_context() if w["form"] == "board" else None)
             given = dict({} if w["form"] == "router" else {"name": self.free_name(w["form"])}, **self.given)
         place = uimod.add_machine_place(kind, w, not self.master, self.master, fields,
                                         [dict(v, name=k) for k, v in (self.win.module_schemas or {}).items()], given)
@@ -9464,10 +9466,101 @@ class Window(Adw.ApplicationWindow):
         elif self.is_host():
             self.on_host_tab()
 
+    def board_context(self):
+        """Add machine's Board form, as the control page fills it in (addflow.board_context): the machines that can build its
+        encrypted image as they last reported, who unlocks it, its default gateway and DNS server."""
+        said = {n: (l or {}).get("facts") or {} for n, l in self.live.items()}
+        return addflow.board_context(list(self.status.values()), said, self.doc.data, self.control_host() or "")
+
+    def board_image(self, h):
+        """A board's disk image on this computer, when it is built: {path, file, size}, or None."""
+        st = self.status.get(h) or {}
+        path = st.get("iso") or ""
+        if st.get("target") != "armbian" or not (st.get("status") or {}).get("iso") or not os.path.isfile(path):
+            return None
+        return {"path": path, "file": os.path.basename(path), "size": os.path.getsize(path)}
+
+    def board_image_groups(self, h):
+        """Image ready (backlog 539), as the control page has it: the file, its size and SHA-256, Save… (a file chooser: then
+        written with any image writer, here or on another computer), the three lines, Set up."""
+        im, builder = self.board_image(h), (self.status.get(h) or {}).get("builder") or ""
+        g = Adw.PreferencesGroup(title=addflow.IMAGE_READY)
+        top = Adw.ActionRow(use_markup=False, title=im["file"], subtitle="%d MB · it holds its secrets" % max(1, im["size"] >> 20))
+        save = Gtk.Button(label="Save…", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+        save.connect("clicked", lambda *_: self.save_board_image(h))
+        top.add_suffix(save)
+        g.add(top)
+        sums = self.__dict__.setdefault("_image_sums", {})
+        st = os.stat(im["path"])
+        key = (im["path"], st.st_size, st.st_mtime_ns)     # (taken once per image: it is made anew, never changed)
+        sha = Adw.ActionRow(use_markup=False, title="SHA-256", subtitle=sums.get(key) or "Taken…", subtitle_selectable=True)
+        sha.add_css_class("property")
+        g.add(sha)
+
+        def summed():
+            digest = hashlib.sha256()
+            try:
+                with open(im["path"], "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        digest.update(chunk)
+                text = sums[key] = digest.hexdigest()
+            except OSError as e:
+                text = str(e)
+            GLib.idle_add(lambda: (sha.set_subtitle(text), False)[1])
+        if not sums.get(key):
+            threading.Thread(target=summed, daemon=True).start()
+        then = Adw.PreferencesGroup(title="Then")
+        for line in addflow.board_steps(builder):
+            then.add(Adw.ActionRow(use_markup=False, title=line, title_lines=3))
+        go = Adw.PreferencesGroup()
+        row = Adw.ActionRow(use_markup=False, title="Board started", subtitle="Its first start waits for Set up")
+        b = Gtk.Button(label="Set up", valign=Gtk.Align.CENTER)
+        b.connect("clicked", lambda *_: self.confirm_apply(h))
+        row.add_suffix(b)
+        go.add(row)
+        return [g, then, go]
+
+    def save_board_image(self, h):
+        """Save… of Image ready: a copy of the board's disk image where the person picks (a USB drive, a folder another
+        computer syncs), never kept by anything else of Kiwi Server's."""
+        im = self.board_image(h)
+        if not im:
+            return self.toast("No disk image of %s here" % h)
+        dlg = Gtk.FileDialog(title="Save the disk image of %s" % h, initial_name=im["file"])
+
+        def picked(d, res):
+            try:
+                to = d.save_finish(res)
+            except GLib.Error:
+                return              # (closed without a choice)
+            dest = to.get_path() if to else ""
+            if not dest:
+                return
+
+            def copy():
+                try:
+                    shutil.copyfile(im["path"], dest)
+                    os.chmod(dest, 0o600)
+                    said = "Saved %s" % os.path.basename(dest)
+                except OSError as e:
+                    said = "Not saved: %s" % e
+                GLib.idle_add(lambda: (self.toast(said), False)[1])
+            threading.Thread(target=copy, daemon=True).start()
+        dlg.save(self, None, picked)
+
     def guide_step(self, h):
         """(what to do, in a sentence; the button; what it does) for a machine that is not set up yet. The sentence is
         text, or a sentence of kiwiserver.ui with its links (a list)."""
         phase = self.phase_of(h)
+        st0 = self.status.get(h) or {}
+        if st0.get("target") == "armbian" and phase in ("build", "install"):
+            # a board (backlog 539): its image built, saved and written with any image writer; its first start unlocked by Set up
+            if phase == "build" or not self.board_image(h):
+                title, line = addflow.board_build(st0.get("builder") or "")
+                return ("%s %s" % (title, line), addflow.BUILD_IMAGE, lambda: self.confirm_build(h))
+            im = self.board_image(h)
+            return ("%s: %s, %d MB. %s" % (addflow.IMAGE_READY, im["file"], im["size"] >> 20, " ".join(addflow.board_steps(st0.get("builder") or ""))),
+                    "Set up", lambda: self.confirm_apply(h))
         if phase == "enroll":
             return ("It has to be put on the VPN first. The master has to be running for that.", "Connect to VPN",
                     lambda: self.spawn(["enroll", self.doc.path, h], "Connecting %s to the VPN…" % h))
@@ -12625,6 +12718,8 @@ class Window(Adw.ApplicationWindow):
             return g
 
         def next_step(p):
+            if self.board_image(name) and self.phase_of(name) == "install":
+                return self.board_image_groups(name)          # Image ready, as the control page's
             text, label, action = self.guide_step(name)
             g = Adw.PreferencesGroup(title=p["title"])
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
@@ -14363,6 +14458,18 @@ class Window(Adw.ApplicationWindow):
 
     def confirm_build(self, host):
         if not self.ensure_saved():
+            return
+        if host and (self.status.get(host) or {}).get("target") == "armbian":
+            # a board: nothing is wiped by its image; it is built on its builder, or Armbian's own is fetched (backlog 539)
+            builder = (self.status.get(host) or {}).get("builder") or ""
+            dlg = Adw.AlertDialog(heading="Build the disk image of %s?" % host, body=" ".join(addflow.board_build(builder)))
+            dlg.add_response("cancel", "Cancel")
+            dlg.add_response("build", addflow.BUILD_IMAGE)
+            dlg.set_response_appearance("build", Adw.ResponseAppearance.SUGGESTED)
+            dlg.set_close_response("cancel")
+            dlg.connect("response", lambda _d, r: r == "build" and self.spawn(["build", self.doc.path, host],
+                                                                             "Building the disk image of %s…" % host))
+            dlg.present(self)
             return
         names = [host] if host else self.doc.hosts()
         lines = []

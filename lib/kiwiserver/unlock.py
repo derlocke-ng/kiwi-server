@@ -111,11 +111,11 @@ if [ -z "$bound" ]; then
     cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1 || exit 1
     [ -n "$old" ] || exit 1
     # the new one cannot be tried in the header before the old one goes: the same tree is tried here instead, a secret of no
-    # use sealed with it and opened again from this machine, as its boot system asks
+    # use sealed with it and opened again from this machine, as its boot system asks (no cmp: not every image has diffutils)
     if [ -n "$prove" ]; then
         head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$d/try"
         if ! clevis encrypt sss "$tree" -y < "$d/try" > "$d/try.jwe" 2>/dev/null \
-                || ! timeout 40 clevis decrypt < "$d/try.jwe" > "$d/try.back" 2>/dev/null || ! cmp -s "$d/try" "$d/try.back"; then
+                || ! timeout 40 clevis decrypt < "$d/try.jwe" > "$d/try.back" 2>/dev/null || [ "$(cat "$d/try")" != "$(cat "$d/try.back")" ]; then
             echo "the new binding did not give the disk's key from here: the one before stays" >&2; exit 3
         fi
     fi

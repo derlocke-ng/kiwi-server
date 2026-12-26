@@ -212,15 +212,24 @@ data disk that was not there keeps its keys, also one that was taken out of the 
 A data disk that keeps its keys is named wherever the erase is said: the machine is not called erased then, and Delete network
 names it at its end and again after a cut. A rented server is different: its hosting provider formats every disk the server has
 there, a LUKS disk that no settings name and a disk in the clear too; until that is done, a data disk that kept its keys is named. When a machine cannot read its list of mounts or of
-block devices, nothing is erased: an unread list is no empty one. The same for LVM's lists (`lvs`, `pvs`): they exit 0 with no volume
-group, with one whose volume is missing and with a copy of one (Debian 13 and Fedora CoreOS 45 on lab VMs, 26 Dec 2026), so another
-exit stops the look. Two devices with a data disk's LUKS UUID, none of them open, are a copy of it or one disk on two paths
+block devices, nothing is erased: an unread list is no empty one. The same for LVM's lists (`lvs`, `pvs`, with `--foreign`, so that a
+group with another host's system ID is listed too): they exit 0 with no volume group, with one whose volume is missing, with a copy of
+one, with a foreign one and with another disk's damaged metadata (Debian 13, lvm2 2.03.31, and Fedora CoreOS 45, 2.03.43, on lab VMs,
+26 Dec 2026), so another exit stops the look. Two devices with a data disk's LUKS UUID, none of them open, are a copy of it or one disk on two paths
 (multipath): the look does not tell which, so neither is erased, and the words name both cases. A data disk known only from `NAME.data` is shown before
 the erase too: attached, as a former data disk; away, by its LUKS UUID.
 
-**The network backup on the boot partition** (`/boot/kiwi-network-backup`) is deleted before the first key slot goes; a read-only
-`/boot` is written in a mount namespace of its own, only where that mount alone is read-only. One that could not be deleted is
-named. Remove alone leaves it there and names it, on every surface.
+**The network backup on the boot partition** (`/boot/kiwi-network-backup`) is deleted before the first key slot goes (`wipe.BOOT_COPY`):
+only where backup.py writes it (`/boot` a boot partition of its own, of a kind it writes), and only its files there, by their names
+(`YYYYMMDDTHHMMSSZ.age`, `.incoming.XXXXXX`), each a plain file and no link; the folder goes when it is empty then. A folder that is a
+link, a mount point or not a folder is not looked into. A read-only `/boot` is written in a mount namespace of its own, with that
+mount's own flag lifted there alone (`mount -o remount,bind,rw`); a file system that is read-only itself is not written. backup.py's
+lock is held from there until the machine is off. Gone is said only when every delete and the file system's sync worked and none of
+its files is left. One that could not be deleted is named; so is one that may be there (a failed sync, the lock held for a minute, or
+a copy on record while no boot partition was mounted), and the record keeps it. Delete network names them at its end. Tried on lab
+VMs, 26 Dec 2026: Fedora CoreOS 45 (`/boot` ext4, read-only for its mount) and Debian 13 (`/boot` in `/`; ext4 and vfat mounted there,
+writable and read-only): what else was in the folder, a file system mounted at it, a folder of `/boot` bound onto it and a link in its
+place stayed, and `/boot` was not writable from outside at any moment. Remove alone leaves it there and names it, on every surface.
 
 ## Open while building
 

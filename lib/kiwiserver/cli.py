@@ -2039,22 +2039,25 @@ def cmd_remove(args):
     after = wipe.record(fleet_state(fleet), h) if erase is not None else was
     stayed = list(after.get("kept") or []) if erased or part else []
     on_boot = boot_copy_of(fleet_state(fleet), name) if not (erased or part) else ""      # (Remove alone leaves it on its boot partition)
+    # (what its erase left of the network backup on its boot partition, wipe.copy_left: its provider formats a rented one's disks)
+    boot_left = str(after.get("copy") or "") if erased and not after.get("provider") else ""
 
     def keep(state):            # (noted before anything else of it goes: a Delete network that goes on reads it, wipe.KEPT)
-        if stayed:
-            state.setdefault(wipe.KEPT, {})[name] = {"at": int(time.time()), "disks": stayed}
+        if stayed or boot_left:     # (each note its own: one written again with the same disks is a new one, netdelete._removed)
+            state.setdefault(wipe.KEPT, {})[name] = dict({"at": int(time.time()), "id": os.urandom(8).hex(), "disks": stayed},
+                                                         **({"copy": boot_left} if boot_left else {}))
         elif name in (state.get(wipe.KEPT) or {}):
             state[wipe.KEPT].pop(name)
             if not state[wipe.KEPT]:
                 state.pop(wipe.KEPT)
-    if stayed or name in (fleet_state(fleet).get(wipe.KEPT) or {}):
+    if stayed or boot_left or name in (fleet_state(fleet).get(wipe.KEPT) or {}):
         try:
             change_state(fleet, keep)
         except OSError as e:
             if stayed:
                 raise KiwiError("%s: what its erase did not take could not be noted (%s). %s. It is still in the network: the same command "
                                 "goes on" % (name, e, wipe.not_erased(stayed))) from None
-            util.warn("what the network remembers of %s could not be cleared (%s)" % (name, e))
+            util.warn("what the network remembers of %s could not be %s (%s)" % (name, "noted" if boot_left else "cleared", e))
     # who still counts on it: said, not changed (their settings are the owner's)
     # (a standby master has its master's host name: what is kept under that is the master's, and stays)
     for x in others if not h.standby_of else []:
@@ -2117,7 +2120,7 @@ def cmd_remove(args):
             (state.get(key) or {}).pop(name, None)
         partmove.forget_moves(state, name)
         partstandby.forget_machine(state, name)
-        if erased and (after.get("copy") == "gone" or after.get("provider")):     # (its erase deleted it, or its provider formatted that disk)
+        if erased and after.get("provider"):          # (its provider formatted that disk; one its erase deleted is off the record: wipe.run)
             ((state.get("copy") or {}).get("boot") or {}).pop(name, None)
     try:
         change_state(fleet, forget)

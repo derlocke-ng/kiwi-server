@@ -363,13 +363,16 @@ def job_failed(job):
     return "Failed: %s%s" % (job["error"], "" if job["error"].endswith((".", "?", "!")) else ".")
 
 
+JOB_KEPT = ("Not erased: data disk ", "Not deleted: the network backup", "Not known whether deleted: the network backup")      # (wipe's words)
+
+
 def job_ended(what, ok, said=""):
     """How a job ended, in one line, from what it was said to do ("Backing up papaya…"): done, or failed and why, its last
     `error:` or else its last line."""
     what = str(what or "").rstrip("…. ") or "The job"
     lines = [x.strip() for x in str(said or "").splitlines() if x.strip()]
-    if ok:          # (a machine removed whose data disk was not erased: wipe.not_erased, never "done")
-        kept = next((x[x.index("Not erased: data disk "):] for x in reversed(lines) if "Not erased: data disk " in x), "")
+    if ok:          # (a machine removed whose data disk was not erased, wipe.not_erased, or whose network backup stays on its boot partition: never "done")
+        kept = next((x[x.index(w):] for x in reversed(lines) for w in JOB_KEPT if w in x), "")
         return what + (": " + kept if kept else ": done")
     why = jobsummary.reason(lines) or jobsummary.plain(lines[-1] if lines else "")
     return what + ": failed" + (": " + why if why else "")

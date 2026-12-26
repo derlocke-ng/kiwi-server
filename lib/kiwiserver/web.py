@@ -3974,8 +3974,9 @@ def make_app(control: Control):
     @app.post("/setup/hoster")
     async def setup_hoster(request: Request):
         """The first run's "Sign in and pick it": a device login at the hoster, guarded by the setup code."""
-        if not control.fresh():
-            return JSONResponse({"error": "this machine has a network already"}, status_code=403)
+        closed = first_run_closed()         # (as the app's route: also while this machine is taken into a network)
+        if closed:
+            return closed
         if not request.headers.get("content-type", "").startswith("application/json"):
             return JSONResponse({"error": "JSON only"}, status_code=415)     # a form from another site cannot send it
         try:

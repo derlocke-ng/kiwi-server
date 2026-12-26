@@ -25316,7 +25316,9 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(self.ask("/setup/hoster/not-a-handle")[0], 404)
         with mock.patch.object(self.c, "joined", lambda: "home"):      # being taken into a network: as the app's route
             st, said = self.ask("/setup/hoster/" + handle)[:2]
+            started = post({"provider": "netcup", "code": self.c.setup_code()})
         self.assertEqual((st, json.loads(said)), (409, {"error": "this machine is being taken into home"}))
+        self.assertEqual(started, (409, {"error": "this machine is being taken into home"}))
         form = dict(self.FORM, master_where="netcup", master_address="203.0.113.9", password=self.PW, again=self.PW)
         body = self.ask("/setup", dict(form, provider_server="8", hoster=handle, code=self.c.setup_code()))[1]
         self.assertIn("not in the hosting provider&#39;s list", body)                     # only a server of that list

@@ -10802,7 +10802,7 @@ class TestUnlock(Base):
             if script == unlock.REMOVE_KEY_ONLY:         # "its key only" ends once it is bound: its own test
                 self.key_only_undone = tgt
                 return b""
-            if "dropbear-initramfs" in script or "unlock-boot.mark" in script:
+            if "if ! pkg_in dropbear-initramfs" in script or "unlock-boot.mark" in script:     # (its own: the others name the package too)
                 # Boot SSH, on for every encrypted machine (docs/design/unlock.md): its own tests (TestBootSsh, unlock kit)
                 self.boot_ssh = tgt
                 return b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBootKeyOfTheTest\n"
@@ -13476,6 +13476,31 @@ class TestManage(Base):
         self.assertEqual(rc, 0, err)
         self.assertTrue(self.sent_role(calls))
 
+    def test_a_boot_system_not_made_is_not_counted_as_applied(self):
+        """A kernel's boot system that was not made (a full /boot) was said in the middle of the apply, which ended "applied", the
+        machine counted as having all it was sent, and `apply --changed` left it out (the outside reviews of #1277, 26 Dec 2026).
+        Now it ends failed with that said, its fingerprint is put aside ("failed": counted as changed), and the rest of its apply
+        is done all the same; the next one with room counts it applied."""
+        f = self.luks_host()
+        said = {"out": b"image 6.1 failed 2048 - full\nimage 6.12 made\nimage-boots 6.12\n"}
+        with mock.patch.object(unlock, "boot_ssh", lambda h, tgt: unlock.images_said(h, said["out"])):
+            rc, out, err, calls = self.luks_apply(f)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("d: its boot system for kernel 6.1 was not made anew: the boot partition is full (2 MB free). Started with that "
+                      "kernel, Unlock disk may not reach it. The next apply tries again", err)
+        self.assertIn("d: applied, but not all its boot systems are as set (said above): the next apply tries again", err)
+        self.assertIn("not all boot systems are as set on d: the next apply tries again", err)
+        self.assertNotIn("d: applied\n", out + err)
+        st = cli.fleet_state(f)
+        self.assertEqual(st["rendered"]["d"], "failed")
+        self.assertIn("d", st["applied"])
+        self.assertTrue(any("logger -t kiwi-role" in c[0] for c in calls))      # (what comes after it in the apply: done)
+        said["out"] = b"image 6.1 made\nimage 6.12 ok\nimage-boots 6.12\n"
+        with mock.patch.object(unlock, "boot_ssh", lambda h, tgt: unlock.images_said(h, said["out"])):
+            rc, out, err, calls = self.luks_apply(f, pending=False)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(cli.fleet_state(f)["rendered"]["d"].startswith("v2:"))
+
     def test_apply_swaps_the_one_time_key_before_the_role_arrives(self):
         rc, out, err, calls = self.luks_apply(self.luks_host())
         self.assertEqual(rc, 0, err)
@@ -13488,7 +13513,7 @@ class TestManage(Base):
         self.assertIn("role.sh.tmp", calls[1][0])            # the secrets come after the swap
         # no new volume key on a non-master; its disk opens with its key only: no restart for updates by itself. And Boot SSH,
         # on for every encrypted machine (docs/design/unlock.md)
-        boot = [c for c in calls if "dropbear-initramfs" in c[0] or "unlock-boot.mark" in c[0]]
+        boot = [c for c in calls if "if ! pkg_in dropbear-initramfs" in c[0] or "unlock-boot.mark" in c[0]]
         self.assertEqual(len(boot), 1)
         rest = [c for c in calls if c not in boot]
         self.assertEqual(len(rest), 5)

@@ -102,31 +102,25 @@ class TangServersAway(unittest.TestCase):
 
 
 class TheBootSystemsRebuild(unittest.TestCase):
-    """Debian's: a rebuild that failed is done again, never taken for done (the script for real, its tools stand-ins)."""
+    """Debian's: a rebuild that failed is done again, never taken for done (the script for real, its tools stand-ins as the
+    real ones behave: test_unlock_hardening). Since backlog 535 each kernel's image is looked at, not a mark of the run."""
     def test_a_failed_rebuild_is_repeated(self):
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp)
-        os.makedirs(tmp + "/bin")
-        os.makedirs(tmp + "/etc")
-        for name, does in (("dpkg", "exit 0"), ("dropbearkey", "echo 'ssh-ed25519 AAAA x'"), ("dropbear", "echo v2025.88"),
-                           ("update-initramfs", 'echo x >> "%s/tries"; [ ! -e "%s/full" ]' % (tmp, tmp))):
-            with open("%s/bin/%s" % (tmp, name), "w") as f:
-                f.write("#!/bin/sh\n%s\n" % does)
-            os.chmod("%s/bin/%s" % (tmp, name), 0o755)
-        script = (unlock.PREPARE_DROPBEAR % ("conf", tmp + "/hook", "hook", "")).replace("/etc/dropbear/initramfs", tmp + "/etc") \
-            .replace("/var/lib/kiwi-server", tmp + "/state")
+        import test_unlock_hardening as uh
+        m = uh.BootSystem(self, uh.DEBIAN_TOOLS)
+        os.makedirs(m.path("lib", "modules", "6.12"))
+        open(m.path("boot", "vmlinuz-6.12"), "w").close()
+        script = unlock.BOOT_IMAGES + unlock.PREPARE_DROPBEAR % ("conf", m.path("hook"), "hook", "")
 
         def run():
-            r = subprocess.run(["bash", "-c", script], input="key", capture_output=True, text=True,
-                               env={"PATH": "%s/bin:%s" % (tmp, os.environ["PATH"])})
-            with open(tmp + "/tries") as f:
-                return r.returncode, len(f.readlines())
-        open(tmp + "/full", "w").close()
-        self.assertEqual(run(), (1, 1))
-        self.assertEqual(run(), (1, 2))         # the files are right by now, the boot system is not
-        os.unlink(tmp + "/full")
-        self.assertEqual(run(), (0, 3))
-        self.assertEqual(run(), (0, 3))         # done: not again
+            out = m.run(script, b"key")
+            with open(m.path("state", "built")) as f:
+                return [ln for ln in out.decode().splitlines() if ln.startswith("image ")][0].split()[2], len(f.readlines())
+        open(m.path("state", "full-6.12"), "w").close()
+        self.assertEqual(run(), ("failed", 1))
+        self.assertEqual(run(), ("failed", 2))       # the files are right by now, the boot system is not
+        os.unlink(m.path("state", "full-6.12"))
+        self.assertEqual(run(), ("made", 3))
+        self.assertEqual(run(), ("ok", 3))           # done: not again
 
 
 class EachAsItAnswers(unittest.TestCase):

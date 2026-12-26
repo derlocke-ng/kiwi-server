@@ -2959,12 +2959,13 @@ def stack_only(fleet, name, script):
     return bool(told and system) and told != "failed" and system == _system_print(script) and not _same_as_told(script, told)
 
 
-def record_rendered(fleet, name, script):
+def record_rendered(fleet, name, script, whole=True):
     """What a machine got with its last apply, as a fingerprint of its role script (the same
     settings render the same script, byte for byte), of the script without the stack's lines, and
-    of what the network says in it (_data_print)."""
+    of what the network says in it (_data_print). Not `whole` (a kernel's boot system was not made): "failed", as for a role
+    that stopped half-way, so that it counts as changed until an apply did all of it."""
     def note(state):
-        state.setdefault("rendered", {})[name] = _fingerprint(script)
+        state.setdefault("rendered", {})[name] = _fingerprint(script) if whole else "failed"
         state.setdefault("rendered_system", {})[name] = _system_print(script)
         state.setdefault("rendered_data", {})[name] = _data_note(script)
     try:
@@ -5977,6 +5978,7 @@ def cmd_apply(args):
     r = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet))
     refuse_names_left_out(fleet, r, hosts)
     failed = []
+    images = {}         # machine: the kernels whose boot system is not as set after its apply (unlock.images_left)
     update = getattr(args, "update", False)
     r.updating = bool(update)       # (the control node updating its own machine takes the newest control image)
     # every role script first, one after the other (the renderer is not shared between threads), and the
@@ -6140,6 +6142,7 @@ def cmd_apply(args):
                 if h.target == "coreos-ram":    # RAM forgets: the fleet keeps what the next boot needs
                     ram_t.keep(h, tgt)
                     ram_t.kept_now(fleet, h.name)
+            unlock.forget_images(h)
             if os.environ.get("KIWI_CONTROL_HOST") == h.name:
                 # its disk first (over SSH, nothing restarts): the starter's TPM gives way to the rings or the console key
                 if unlock.wanted(h):
@@ -6186,11 +6189,14 @@ def cmd_apply(args):
                 # what it was sent, noted now: the apply goes on without this process, and a machine whose
                 # role was sent counts as having it (22 Nov 2026: the control node's machine stayed
                 # "changes not applied yet" after every switch)
+                left = unlock.images_left(h)[0]
                 with book:
                     record_applied(fleet, h.name)
                     record_backup_clients(fleet, h)
-                    record_rendered(fleet, h.name, script)
+                    record_rendered(fleet, h.name, script, whole=not left)
                     record_control_url(fleet, ms, h.name)
+                    if left:
+                        images[h.name] = left
                 return
             # only the stack changed since its last apply (a part's settings, the network's names): only
             # the stack's steps run there, its files and a restart of what changed (the owner, 22 Nov
@@ -6244,19 +6250,27 @@ def cmd_apply(args):
                 sshca.install(fleet, h, tgt)
                 util.say("%s: its host certificate is signed, its sshd takes the network's user certificates" % h.name)
             tgt = addressmod.settle(h, tgt)     # last: the connection goes away with the old address
+            # a kernel's boot system not as set (said by its kernel above): not counted as having all it was sent, so that the
+            # next apply, `--changed` too, makes it again
+            left = unlock.images_left(h)[0]
             with book:
                 record_applied(fleet, h.name)
                 record_backup_clients(fleet, h)
                 if not args.no_run:
-                    record_rendered(fleet, h.name, script)
+                    record_rendered(fleet, h.name, script, whole=not left)
                     record_control_url(fleet, ms, h.name)
+                if left:
+                    images[h.name] = left
             # the very last step: it may switch off the tunnel this session runs over
             if joinmod.joined_at(fleet, h):  # its first apply came over its one-time way onto the VPN
                 try:
                     _drop_join(fleet, roles, ms, h, tgt)
                 except KiwiError as e:
                     util.warn("%s: its one-time VPN key was not taken off the VPN: %s" % (h.name, e))
-            util.say("%s: applied" % h.name)
+            if h.name in images:
+                util.warn("%s: applied, but not all its boot systems are as set (said above): the next apply tries again" % h.name)
+            else:
+                util.say("%s: applied" % h.name)
         except KiwiError as e:
             with book:
                 failed.append(h.name)
@@ -6410,6 +6424,8 @@ def cmd_apply(args):
                 itself = needs and self_unlock_for_update(h)
                 opened = needs and planned_open(fleet, roles, ms, h)     # Planned restarts: its Tang servers answer for it first
                 why = carefulmod.kept_from_restart(h, remote.reach(h), opened=opened) if needs else ""
+                if needs and not why and h.name in images and unlock.images_left(h)[1]:
+                    why = "the boot system of the kernel it starts is not as set"
                 if why:
                     if itself:
                         self_unlock_over(h)
@@ -6494,7 +6510,9 @@ def cmd_apply(args):
                   % (", ".join(others), "s" if len(others) == 1 else "ve",
                      util.do("Apply on Overview", "kiwi-server apply %s --changed" % shown_path(fleet.path))))
     if failed:
-        raise KiwiError("failed: %s" % ", ".join(failed))
+        raise KiwiError("failed: %s" % ", ".join(failed + [n for n in sorted(images) if n not in failed]))
+    if images:
+        raise KiwiError("not all boot systems are as set on %s: the next apply tries again" % ", ".join(sorted(images)))
     if away or alone or behind:
         raise KiwiError("; ".join(([("were unreachable and skipped: %s" % ", ".join(away))] if away else [])
                                   + ([("left alone as the only master: %s" % ", ".join(alone))] if alone else [])
@@ -13509,8 +13527,10 @@ def cmd_unlock(args):
         failed = []
         for h in todo:
             try:
-                unlock._initramfs_ssh(h, remote.reach(h), servers)
-                util.say("%s: its boot system has the SSH keys of now" % h.name)
+                if unlock._initramfs_ssh(h, remote.reach(h), servers):     # (a kernel's boot system not made: said by its kernel)
+                    failed.append(h.name)
+                else:
+                    util.say("%s: its boot system has the SSH keys of now" % h.name)
             except KiwiError as e:
                 failed.append(h.name)
                 util.warn("%s: its boot system's SSH keys were not written: %s" % (h.name, str(e).splitlines()[-1][:160]))

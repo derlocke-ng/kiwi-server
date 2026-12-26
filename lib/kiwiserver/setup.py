@@ -209,7 +209,11 @@ def add_standby(path, address, name=""):
     if not config._LABEL.match(name):
         raise KiwiError("%r is not a machine name: lowercase letters, digits and hyphens" % name)
     have = dict((hosts[master] or {}).get("standby") or {})
-    have[name] = {"endpoint": ip}
+    # its own disk and unlock, as a master's block has them (add_host): without, it got no install media ("disk: is
+    # required to build an ISO"), and once written in, media without Boot SSH, which waited at its console for a LUKS
+    # password while Set up said nothing of it (the simulated network, 25 Dec 2026, backlog 523)
+    in_ram = ((hosts[master] or {}).get("target") or (data.get("defaults") or {}).get("target")) == "coreos-ram"
+    have[name] = {"endpoint": ip} if in_ram else {"endpoint": ip, "disk": "auto", "unlock": master_unlock(list(rings_at_home(data)))}
     text = fleettext.put(util.read_text(path), ["hosts", master, "standby"], have)
     if text is None:
         raise KiwiError("the fleet file could not be changed in place: add standby: {%s: {endpoint: %s}} to %s"
@@ -1167,10 +1171,11 @@ def make(answers, fleet_dir):
     made = []
     a["nodes"] = with_accounts(a.get("nodes") or [], a.get("accounts", True) is not False)
     first_admin = str(a.get("admin_account") or "").strip().lower()
-    if first_admin and any("accounts" in machine_modules(n) for n in a["nodes"]):
+    if first_admin:
         if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", first_admin):
             raise KiwiError("admin account: lowercase letters, digits, - and _, starting with a letter")
-        # (the control node makes it once the Accounts app answers: control.first_admin_tick)
+        # (the control node makes it once the Accounts app answers: control.first_admin_tick). Also without the app among
+        # the answers: it comes later (the simulated network, 26 Dec 2026: added later, it had no admin account)
         pending = os.path.join(fleet_dir, "secrets", "accounts", "first-admin")
         os.makedirs(os.path.dirname(pending), mode=0o700, exist_ok=True)
         util.write_text(pending, first_admin + "\n", 0o600)

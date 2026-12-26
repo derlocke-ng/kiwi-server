@@ -523,6 +523,9 @@ and installs it there by itself. <strong>Everything on that server is erased.</s
 <form method="post" action="/run" onsubmit="return confirm('Install {{ m.name }} at {{ m.provider }} now? EVERYTHING ON THAT SERVER IS ERASED.')">{{ tok }}
 <input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Install at {{ m.provider }}</button></form>
+{% elif m.phase == "build" and m.target == "armbian" %}{% set bb = board_build(m.builder) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span></p>
+<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
+<button class="primary">{{ board_words.build }}</button></form>
 {% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes.</span></p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Make install media</button></form>
@@ -540,7 +543,12 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 (<a href="/devices">Devices</a>), and log in there again when the machine is set up.</p>
 <div class="actions"><form class="inline" method="post" action="/run" onsubmit="return confirm('{% if m.lost %}{{ lost_ask % (m.name, m.control_url) }}{% else %}Set up {{ m.name }} now? The control page moves to {{ m.control_url }}, on your VPN.{% endif %}')">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set up</button></form></div>
-{% elif m.phase == "install" %}{% if m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
+{% elif m.phase == "install" %}{% if m.media and m.target == "armbian" %}{% set im = media_info(m.name) %}<p><strong>{{ board_words.ready }}</strong></p>
+<p>{{ im.file }} <span class="muted">{{ (m.media / 1048576) | round | int }} MB</span><br><span class="muted">SHA-256</span> <code style="word-break:break-all">{{ im.sha256 or "" }}</code></p>
+<div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/media" download>Download</a>
+<form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove image</button></form></div>
+{% for line in board_steps(m.builder) %}<p>{{ line }}</p>{% endfor %}
+{% elif m.media %}<p><strong>1.</strong> Fetch its install media ({{ (m.media / 1048576) | round | int }} MB)
 {% if m.role == "master" %}and upload them as an ISO at your hosting provider (a master on site: write them to a USB stick).
 {% else %}and write them to a USB stick.{% endif %}
 <span class="muted">Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it
@@ -555,7 +563,7 @@ only).{% endif %} When the machine is installed and on:</p>{% endif %}
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
 router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }}" name="at" required>{% endif %}
 <button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set up</button></form>
-{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>Make install media</button></form>{% endif %}</div>
+{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>{{ board_words.build if m.target == "armbian" else "Make install media" }}</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
 
 # a popup menu (the owner, 8 Dec 2026): the + in the corner (areas.ADD, the same in Kiwi Server); a machine's,
@@ -3392,9 +3400,8 @@ def make_app(control: Control):
     # pages a controller cannot draw (classic, a secret shown and typed back): null in its acts, so Kiwi leaves the row
     # out (Kiwi's session, 13 Dec 2026: a secret shown once is never a place)
     PAGE_ONLY = {"/controllers/recovery"}
-    # ...and the media file's own link: Kiwi (0.1.270) fetches install media itself at /api/machines/NAME/media, with
-    # its own download, and never follows the page's href. A machine's Install media and Inspect places it draws.
-    PAGE_ONLY_DO = re.compile(r"media-file:")
+    # (media-file:NAME was one: since backlog 539 its act is the download itself, file_act's shape, which Kiwi takes)
+    PAGE_ONLY_DO = re.compile(r"(?!)")
 
     def no_way(do, got, act):
         """Is `do` a button the page has no way for (Kiwi Server's own: Render every machine, Make all media…)? Then a
@@ -3550,6 +3557,8 @@ def make_app(control: Control):
                         "vpn_client_note": machtable.vpn_client_note(h.get("vpn_client_for")),
                         "vpn_open": machtable.vpn_open_line(h.get("vpn_open")),
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
+                        "target": h.get("target") or "",       # (a board's steps are its own: an image for its SD card)
+                        "builder": h.get("builder") or "",
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
@@ -3567,7 +3576,8 @@ def make_app(control: Control):
                         "runbook": h.get("runbook") or [],
                         "story": (s or {}).get("story") or "", "seen": (s or {}).get("answered") or 0,       # its last answer
                         "media": 0 if control.media_outdated(h["name"]) else (control.media(h["name"]) or (None, 0))[1],
-                        "media_old": control.media_outdated(h["name"]), "on_done": h.get("on_done") or "poweroff",
+                        "media_old": control.media_outdated(h["name"]),
+                        "on_done": "" if h.get("target") == "armbian" else h.get("on_done") or "poweroff",     # (a board: none)
                         "known": bool(s), "state": (s or {}).get("state") or "unknown",
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [], "details": (s or {}).get("details") or [],
                         "facts": (s or {}).get("facts") or {}, "output": (s or {}).get("output") or "",
@@ -5013,15 +5023,18 @@ def make_app(control: Control):
 
     @app.post("/machines/board")
     async def machines_board(request: Request, board: str = Form(""), preset: str = Form("cloud"), name: str = Form(""),
-                             address: str = Form(""), gateway: str = Form(""), plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
-        """A board: Armbian for it, made here (its page's next steps: VPN, image, set-up)."""
+                             address: str = Form(""), gateway: str = Form(""), dns: str = Form(""), builder: str = Form(""),
+                             plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
+        """A board: its encrypted Armbian image built on a machine of the network (`builder`), or Armbian's own with `plain`
+        (its page's next steps: VPN, image, download, set-up)."""
         u = posted(request, csrf)
         if not u:
             return login_page()
         modules = ticked(await request.form())
         try:
             made = await run_in_threadpool(control.add_machine, preset, address, name, "armbian", user=u, gateway=gateway,
-                                           modules=modules, board=board.strip().lower(), accept_plain=bool(plain), at_boot=at_boot)
+                                           modules=modules, board=board.strip().lower(), accept_plain=bool(plain), at_boot=at_boot,
+                                           builder=builder.strip().lower(), dns=dns)
         except KiwiError as e:
             return back_to_add(request, "board", "image", e)
         return added(request, made)
@@ -5128,7 +5141,8 @@ def make_app(control: Control):
         return (p.id, p.name) if p else None
 
     def way_fields(kind, w, router, presets, groups, default_group):
-        return addflow.fields(w["form"], router, presets, groups if kind == "desktop" else (), default_group, provider_of(w))
+        return addflow.fields(w["form"], router, presets, groups if kind == "desktop" else (), default_group, provider_of(w),
+                              board=control.board_context() if w["form"] == "board" else None)
 
     def media_json(name, busy=None, sha=False, desktop=False):
         """{state, size, kind, file, sha256, url}: a machine's or desktop's install media for the API."""
@@ -5215,7 +5229,8 @@ def make_app(control: Control):
         elif form == "board":
             name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), "armbian", user=who,
                                        gateway=text("gateway"), modules=v.get("modules"), board=text("board").lower(),
-                                       accept_plain=v.get("plain") is True, at_boot=at_boot)
+                                       accept_plain=v.get("plain") is True, at_boot=at_boot, builder=text("builder").lower(),
+                                       dns=text("dns"))
         elif form == "router":
             name, jid = control.router_apply(text("name") or "router", text("address"), str(v.get("password") or ""),
                                              full=text("full") == "yes", user=who)
@@ -6886,6 +6901,9 @@ def make_app(control: Control):
             say["ok"] = "Done. It is loaded, and its machine loads it after every start."
         if j["action"] in ("build", "desk-build"):
             say["ok"] = "Done. Go back: the machine's page has the install media and says what to do with them."
+            made = control.media(j["hosts"][0]) if j["action"] == "build" and len(j["hosts"]) == 1 else None
+            if made and thin.name_of(made[0]).endswith((".img", ".img.xz")):     # a board's disk image (backlog 539)
+                say["ok"] = "Done. Go back: its page has Image ready, with Download and what follows."
         if j["action"] == "setup":
             say["ok"] = "Done. Go back for the next step."
         if j["action"] == "remove-erase" and j.get("kept"):        # (wipe.not_erased: the machine is out, and not called erased)
@@ -7473,6 +7491,8 @@ def make_app(control: Control):
         return "/machines/add?" + urllib.parse.urlencode({"kind": "home", "way": "debian", "address": str(m["address"]).split("/")[0],
                                                           "name": m["name"]})
 
+    env.globals.update(board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
+                       board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
     env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, moving_words=moving_words,
                        media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
@@ -7480,7 +7500,8 @@ def make_app(control: Control):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
         has them: its sentences as plain text (one line per paragraph), `links` the words in them that lead to where a
         setting is set ([{words, go}], 514 step 3), each button as the job POST /api/jobs
-        takes for what the card's form posts to /run, or as a page to open. None: a machine with no card.
+        takes for what the card's form posts to /run, or as a page to open, or as {do, post, fields} the act of a place
+        (/api/act's), or a file to download (file_act). None: a machine with no card.
         `media`: its install media as GET /api/machines/{name}/media?info=1 gives them (the SHA-256 once it was
         taken: a build takes it); `busy`: control.building(), when asked for many cards."""
         name, ph, p = m["name"], m["phase"], m["provider"]
@@ -7520,6 +7541,9 @@ def make_app(control: Control):
             text = "Everything on that server is erased. The first time, the job shows a page of %s to log in at." % p
             acts = [{"label": "Install at %s" % p, "job": job("setup"),
                      "confirm": "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (name, p)}]
+        elif ph == "build" and m.get("target") == "armbian":
+            title, text = addflow.board_build(m.get("builder"))
+            acts = [{"label": addflow.BUILD_IMAGE, "job": job("build")}]
         elif ph == "build":
             title, text = "Next: its install media, a file of about 1 GB.", "Making it takes a few minutes."
             acts = [{"label": "Make install media", "job": job("build")}]
@@ -7544,6 +7568,19 @@ def make_app(control: Control):
                 title = "First put the phone or PC you hold on the VPN."
                 text = reach_words(reach, to)
                 acts = [acts[1], dict(acts[0], label="Set up anyway", confirm=REACH_ASK % to)]
+        elif ph == "install" and m["media"] and m.get("target") == "armbian":
+            # Image ready (backlog 539): the file, its size and SHA-256, Download (Kiwi fetches media.url with its token), then
+            # the three lines; never written to a card by the network unasked
+            more["media_mb"] = int(round(m["media"] / 1048576))
+            im = control.media_state(name)
+            title = addflow.IMAGE_READY
+            text = "\n".join(["%s, %d MB, SHA-256 %s" % (im.get("file") or name, more["media_mb"], im.get("sha256") or "")]
+                              + addflow.board_steps(m.get("builder")))
+            acts = [dict(file_act("/api/machines/%s/media" % name, im.get("file") or name, im.get("size"), im.get("sha256"),
+                                  page="/hosts/%s/media" % name), label="Download", do="media-file:%s" % name),
+                    # (removes it: the act media-drop:NAME of its Install media, POSTed with the token as /api/act gives it)
+                    {"label": "Remove image", "do": "media-drop:%s" % name, "post": "/hosts/%s/media/drop" % name,
+                     "fields": {"back": "media"}}, setup]
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"
@@ -7564,7 +7601,8 @@ def make_app(control: Control):
         elif ph == "install":
             title = MEDIA_OLD if m.get("media_old") else "Its install media are not here any more (they are kept in memory only)."
             text = "When the machine is installed and on:"
-            acts = [setup, {"label": "Make install media", "job": job("build")}]     # /hosts/NAME/media/make: a build
+            acts = [setup, {"label": addflow.BUILD_IMAGE if m.get("target") == "armbian" else "Make install media",
+                            "job": job("build")}]     # /hosts/NAME/media/make: a build
         else:
             return None                             # set up, or a machine the fleet file no longer names
         return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,
@@ -8623,7 +8661,8 @@ def make_app(control: Control):
                     and j.get("state") in ("waiting", "running")), "")
         media = control.media_state(name, building={name} if job else set())
         return shared_place(request, "/machines", uimod.media_place(name, media, disk=str(row.get("disk") or ""),
-                                                                    target=str(row.get("target") or ""), job=job))
+                                                                    target=str(row.get("target") or ""), job=job,
+                                                                    builder=str(row.get("builder") or "")))
 
     @app.get("/hosts/{name}/inspect")
     def inspect_page(request: Request, name: str, show: str = "status"):
@@ -9579,6 +9618,14 @@ def make_app(control: Control):
         login, as its href (the browser saves it as `name`)."""
         return dict({"download": get, "name": name, "size": int(size or 0), "sha256": sha256 or ""}, **({"href": page} if page else {}))
 
+    def media_file_act(host):
+        """media-file:NAME, a machine's install media or a board's disk image (Image ready, backlog 539): file_act, or None while
+        there is none ready. Its sum as the build job's end took it (a place is never kept waiting for one; "" before)."""
+        m = control.media_state(host) if HOST.fullmatch(host or "") else {}
+        if m.get("state") != "ready":
+            return None
+        return file_act("/api/machines/%s/media" % host, m["file"], m["size"], m["sha256"], page="/hosts/%s/media" % host)
+
     def ca_file_act(link):
         """Devices' and Rotate keys' Download of the network's CA certificate (/api/client/ca, public): file_act, or None
         before there is a CA."""
@@ -9802,7 +9849,7 @@ def make_app(control: Control):
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
                 "desk-media-drop": {"post": "/desktops/%s/media-drop" % host},
                 # a machine's install media (Install media): the file, fetched as its setup step does; removed from here
-                "media-file": {"href": "/hosts/%s/media" % host},
+                "media-file": media_file_act(host) if verb == "media-file" else None,
                 "media-drop": {"post": "/hosts/%s/media/drop" % host, "fields": {"back": "media"}},
                 "move-plan": {"get": "/hosts/%s/move" % host},
                 "switch": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0]}},

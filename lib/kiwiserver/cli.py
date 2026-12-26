@@ -202,6 +202,13 @@ CONTROL_IMAGE_MAJOR = "ghcr.io/derlocke-ng/kiwi-server-control:2"
 IMAGE_MIRROR = "ghcr.io/derlocke-ng/mirror"
 
 
+def built_image_end(host):
+    """A board's disk image as it is fetched: .img.xz when it is built encrypted on its builder (targets/armbian_build.py),
+    else .img (Armbian's own image with the first start written in)."""
+    a = host.cfg.get("armbian") or {}
+    return ".img.xz" if a.get("encrypt") and a.get("builder") else ".img"
+
+
 class Outputs:
     """Where a host's files go and which of them exist."""
 
@@ -216,7 +223,7 @@ class Outputs:
         self.files = os.path.join(self.dir, n + ".kiwi-server")
         self.stack = os.path.join(self.dir, n + ".stack")
         # the install media; on a board, the image to flash
-        self.iso = os.path.join(self.media, n + (".img" if host.target == "armbian" else ".iso"))
+        self.iso = os.path.join(self.media, n + (built_image_end(host) if host.target == "armbian" else ".iso"))
         self.bare_mark = self.iso + ".bare"        # the ISO carries no role and no secrets of it
         self.readme = os.path.join(self.dir, "README.txt")
         self.work = os.path.join(self.media, ".work")
@@ -265,6 +272,14 @@ def host_readme(host, o, bundle=None):
               "    The whole system: boot from it every time (a hosting provider's CD-ROM, a USB stick).",
               "    After every boot it waits; kiwi-server ram-watch (or apply) applies its role.",
               "    A new OS image is the OS update: kiwi-server update makes it and starts the master from it.", ""]
+        return "\n".join(L)
+    if host.target == "armbian" and built_image_end(host) == ".img.xz":
+        L += ["%s.img.xz" % host.name,
+              "    The board's encrypted Armbian (%s), built on %s. Write it to the SD card with any image writer" % (
+                  host.cfg["armbian"].get("board"), host.cfg["armbian"].get("builder")),
+              "    (balenaEtcher, Raspberry Pi Imager, GNOME Disks) or:",
+              "        xzcat %s.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync" % host.name,
+              "    Its first start waits for its LUKS password: kiwi-server next sets it up (unlock, adopt, apply).", ""]
         return "\n".join(L)
     if host.target == "armbian":
         L += ["%s.img" % host.name,
@@ -352,7 +367,9 @@ def fill_ai(host):
 
 
 def to_enroll(host):
-    return "%s: %s: kiwi-server device add %s %s, once its master runs" % (host.name, NOT_ENROLLED, os.path.basename(host.fleet.path), host.name)
+    # (read on the page and in the apps too: their button, never a command to type, F5 of backlog 539)
+    return "%s: %s: %s, once its master runs" % (host.name, NOT_ENROLLED, util.do(
+        "Connect to VPN on its page", "kiwi-server device add %s %s" % (os.path.basename(host.fleet.path), host.name)))
 
 
 def waits_for_master(role, host):
@@ -1394,6 +1411,9 @@ class Renderer:
         os.makedirs(o.media, exist_ok=True)
         isomod.room_for(os.path.dirname(o.media), host.name, isomod.THIN_ROOM if thin.wanted() and host.target in ("coreos", "ucore") else isomod.MEDIA_ROOM)
         thin.drop(o.iso)        # made anew, and maybe the other way than before (another operating system)
+        if host.target == "armbian":        # (a board's image of the other kind, encrypted or not, would be found first)
+            for end in (".img", ".img.xz"):
+                thin.drop(os.path.join(o.media, host.name + end))
         if host.target == "armbian" and host.cfg["armbian"].get("encrypt") and host.cfg["armbian"].get("builder"):
             # encrypted: built with Armbian's framework on its builder; the rest comes with adopt and apply
             armbian_build.image(host, o.iso)
@@ -1779,7 +1799,10 @@ def add_on_node(args):
                     password=password, preset=args.preset or "minimal", plain=bool(args.accept_plain_disk), **apps)
     elif board:
         body = dict(common, kind="board", way="image", board=args.board or "", preset=args.preset or "minimal",
-                    plain=bool(args.accept_plain_disk), **apps)
+                    plain=bool(args.accept_plain_disk), builder=getattr(args, "builder", None) or "",
+                    dns=getattr(args, "dns", None) or "", **apps)
+        if getattr(args, "gateway", None):          # (the board's form asks for its gateway always)
+            body["gateway"] = args.gateway
     else:
         body = dict(common, kind="home", way="media", preset=args.preset or "minimal", target=args.target or "", **apps)
     body = {k: v for k, v in body.items() if v != ""}
@@ -1856,7 +1879,8 @@ def _cmd_add(args):
                                          "debian" if take_over else args.target or "", args.gateway or "",
                                          modules=[m for m in args.modules.split(",") if m] if args.modules is not None else None,
                                          as_is=bool(take_over), arch=args.arch or "", board=args.board or "",
-                                         accept_plain=bool(getattr(args, "accept_plain_disk", False)))
+                                         accept_plain=bool(getattr(args, "accept_plain_disk", False)),
+                                         builder=getattr(args, "builder", None) or "", dns=getattr(args, "dns", None) or "")
         util.say("added %s as a node to %s" % (name, args.fleet))
         if take_over:
             import io as _io
@@ -2281,6 +2305,9 @@ def cmd_list(args):
             master_ip if h.role in roles and roles[h.role].node_type == "master" else "")
         nxt = next_step(fleet, roles, h, errs, o)
         rows.append({"name": h.name, "hostname": h.hostname, "target": h.target, "role": h.role, "standby_of": h.standby_of or "",
+                     # a board: the machine that builds its encrypted image ("": Armbian's own image, not encrypted)
+                     "builder": str((h.cfg.get("armbian") or {}).get("builder") or "") if h.target == "armbian"
+                     and (h.cfg.get("armbian") or {}).get("encrypt") else "",
                      # the second master in use: the first one's name, whose standby master it can become again (masters.stand_by)
                      "second_of": masters[0]["name"] if h.name in [m["name"] for m in masters[1:]] else "",
                      "going_back": h is fleet.going_back(),          # ... and it is on its way there (what it waits for: --standby --dry-run)
@@ -2296,10 +2323,12 @@ def cmd_list(args):
                      "backs_up_to": backs_up_to(h),         # the machines of this network that take its backups
                      "unbacked": unbacked(h, ms),           # what it keeps while nobody turned its backups on
                      "phase": nxt[0], "next": nxt[1], "here": starter_host(fleet) == h.name, "provider": h.provider(),
-                     "on_done": (h.cfg.get("install") or {}).get("on_done", "poweroff"), "admin_user": h.admin["user"],
+                     # (a board starts from its SD card: no install that ends, no disk to install on; F6 of backlog 539)
+                     "on_done": "" if h.target == "armbian" else (h.cfg.get("install") or {}).get("on_done", "poweroff"),
+                     "admin_user": h.admin["user"],
                      "applied": (fleet_state(fleet).get("applied") or {}).get(h.name),
                      "lost": h.name in (fleet_state(fleet).get("lost") or {}),      # restored: another machine takes its place
-                     "modules": list(h.modules), "disk": h.cfg.get("disk"),
+                     "modules": list(h.modules), "disk": None if h.target == "armbian" else h.cfg.get("disk"),
                      "address": h.cfg["network"].get("address") if not h.cfg["network"].get("dhcp", True) else "dhcp",
                      "wol": bool(h.cfg["network"].get("wol")),      # Wake-on-LAN on: a Wake button while it is off
                      # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
@@ -2609,8 +2638,13 @@ def cmd_next(args):
             return
     if addr and (remote._answers(addr, 22) or remote._answers(addr, remote.ssh_port(h))):
         if go("%s answers at %s. Set it up now (a few minutes; it downloads what it runs)?" % (h.name, addr)):
-            # never set up from here: a key on record for its address is from an older install
-            run("apply", path, h.name, "--ssh", tgt, "--new-host-key")
+            if h.target == "armbian" and luks.at_first_boot(h):
+                # a board from the encrypted image built for it (targets/armbian_build.py): Armbian's own system with the
+                # network's SSH key for root and no admin user yet; adopt puts those on and applies (backlog 539)
+                run("adopt", path, h.name, "--as", "root@%s" % addr, "--new-host-key")
+            else:
+                # never set up from here: a key on record for its address is from an older install
+                run("apply", path, h.name, "--ssh", tgt, "--new-host-key")
             util.say("%s is set up. Run this again for the next machine" % h.name)
         return
     where = (h.cfg.get("vps") or {}).get("provider")
@@ -3265,20 +3299,32 @@ def next_step(fleet, roles, host, errors, out):
         return "invalid", "try again in a while: %s" % real[0]
     if real:
         return "invalid", "fix the fleet file: %s" % real[0]
+    # what the page and the apps show of it names their buttons, never a command to type (codes, not commands; F5 of
+    # backlog 539: a board's page said "kiwi-server device add fleet.yaml NAME")
     if errors:
         masters = [h.name for h in fleet.hosts.values() if h.role in roles and roles[h.role].node_type == "master" and not h.standby_of]
-        return "enroll", "once %s runs: kiwi-server device add %s %s" % (" or ".join(masters) or "its master", fname, host.name)
+        return "enroll", "once %s runs: %s" % (" or ".join(masters) or "its master", util.do(
+            "Connect to VPN", "kiwi-server device add %s %s" % (fname, host.name)))
     if (fleet_state(fleet).get("applied") or {}).get(host.name):
-        return "applied", "kiwi-server status %s %s says how it is" % (fname, host.name)
+        return "applied", util.do("Its page says how it is", "kiwi-server status %s %s says how it is" % (fname, host.name))
     if host.role == "bare":
-        return "bare", "give it a role in the fleet file, or install it bare: kiwi-server build %s %s" % (fname, host.name)
+        return "bare", util.do("Give it a role in its settings, or make its install media",
+                               "give it a role in the fleet file, or install it bare: kiwi-server build %s %s" % (fname, host.name))
     if starter_host(fleet) == host.name:
-        return "install", "it is the machine this runs on: kiwi-server next %s %s sets it up" % (fname, host.name)
+        return "install", util.do("It is the machine this runs on: Set up", "it is the machine this runs on: kiwi-server next %s %s "
+                                  "sets it up" % (fname, host.name))
+    board = host.target == "armbian"
     if not out.status()["iso"]:
         if (host.cfg.get("vps") or {}).get("server") or host.role in roles and roles[host.role].node_type == "master":
-            return "build", "kiwi-server build %s %s, then kiwi-server vps install (netcup) or boot the ISO" % (fname, host.name)
-        return "build", "kiwi-server build %s %s, write the ISO to a USB stick and boot it" % (fname, host.name)
-    return "install", "install it from %s, then kiwi-server apply %s %s" % (shown_path(os.path.abspath(out.iso)), fname, host.name)
+            return "build", util.do("Make install media, then Install or start it from them", "kiwi-server build %s %s, then "
+                                    "kiwi-server vps install (netcup) or boot the ISO" % (fname, host.name))
+        return "build", util.do("Build its disk image, then write it to its SD card" if board else
+                                "Make install media, write them to a USB stick and start it from it",
+                                "kiwi-server build %s %s, write the %s and boot it" % (
+                                    fname, host.name, "disk image to its SD card" if board else "ISO to a USB stick"))
+    return "install", util.do("Write its disk image to its SD card and start it, then Set up" if board else
+                              "Start it from its install media, then Set up",
+                              "install it from %s, then kiwi-server apply %s %s" % (shown_path(os.path.abspath(out.iso)), fname, host.name))
 
 
 def cmd_show(args):
@@ -9814,7 +9860,7 @@ def _render_or_build(args, build):
                 _drop_made(media_dir_for(args, fleet), h.name)      # (these are a person's: they stay)
                 o = r.build(h, cache_dir_for(args))
                 util.say("%s: %s (%d MB)" % (h.name, o.iso, thin.size(thin.find(o.iso) or o.iso) >> 20))
-                if luks.uses_one_time_key(h):
+                if luks.uses_one_time_key(h) and not (h.target == "armbian" and util.from_an_app()):   # (a board's: its build said it)
                     util.say("%s: at its first boot the disk asks for the one-time LUKS password in %s" % (h.name, luks.once_file(h)))
             else:
                 o, produced = r.render(h)
@@ -9831,7 +9877,7 @@ def _render_or_build(args, build):
     if build and any(h.target not in ("coreos-ram", "armbian") for h in hosts):
         util.say("done — this install media wipes its machine's disk on boot; label it")
     elif build and any(h.target == "armbian" for h in hosts):
-        util.say("done — flash the .img to the board's SD card or eMMC and boot it")
+        util.say("done — write the image to the board's SD card or eMMC with any image writer and start it")
     elif build:
         util.say("done — boot from it every time; kiwi-server ram-watch (or apply) applies the role after every boot")
     if not getattr(args, "no_backup", False):
@@ -14989,6 +15035,9 @@ def build_parser():
                    help="its disk is not encrypted (an adopted machine, a board's plain disk image) and that is accepted; "
                         "without, such a machine gets no secret")
     s.add_argument("--board", metavar="NAME", help="with --os armbian: the board's name at dl.armbian.com")
+    s.add_argument("--builder", metavar="MACHINE", help="with --os armbian: the machine of the network that builds its encrypted "
+                                                         "image (without, --accept-plain-disk: Armbian's own image)")
+    s.add_argument("--dns", metavar="ADDRESS", help="a node with --address: its DNS server (default: its default gateway)")
     from . import netdelete
     s = sub("delete-network", netdelete.run); s.add_argument("fleet", metavar="network")
     netdelete.options(s)

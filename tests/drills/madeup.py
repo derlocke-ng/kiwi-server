@@ -564,6 +564,13 @@ def answers():
             first = next(w for w in said if w["host"] == "sorbet")
             first.update(ok=False, state="down", problems=[{"level": "bad", "text": "It does not answer.", "key": "unreachable"}],
                          facts={})
+    if os.environ.get("KIWI_PREVIEW_BOARD"):    # a board added and its encrypted image built (backlog 539): Image ready
+        image = os.environ["KIWI_PREVIEW_BOARD"]       # (the image file, made up: KIWI_PREVIEW_BOARD=PATH of loquat.img.xz)
+        hosts.append({"name": "loquat", "hostname": "loquat.example", "role": "node", "modules": ["mesh", "reverse-proxy"],
+                      "phase": "install", "sites": [], "site_labels": {}, "vpn_ip": "10.9.0.%d" % (len(hosts) + 1), "next": "",
+                      "errors": [], "target": "armbian", "builder": "papaya", "provider": "", "address": "192.168.1.67/24",
+                      "logins": [], "updates": dict(UPDATES), "at_boot": "automatic", "disk": None, "on_done": "",
+                      "iso": image, "dir": os.path.dirname(image), "status": {"iso": True, "script": True}})
     return ({"domain": "example", "mesh": "10.9.0.0/24", "master_ip": "10.9.0.1", "groups": dict(GROUPS), "exits": {}, "default_group": "family",
              # (KIWI_SHOTS_PUBLIC=1: with the accounts for people from outside too)
              "accounts_at": dict({"accounts": "id.papaya.example"}, **({"accounts-public": "id.example.org"} if os.environ.get("KIWI_SHOTS_PUBLIC") else {})),
@@ -713,6 +720,10 @@ def fleet_yaml():
         for h in more:
             lines += ["  %s:" % h["name"], "    role: node", "    target: ucore", "    node: {modules: [%s]}" % ", ".join(h["modules"]),
                       "    network: {dhcp: true, site: %s}" % json.dumps(h["site"])]
+    if os.environ.get("KIWI_PREVIEW_BOARD"):    # the board of answers(): its encrypted image built on papaya
+        lines += ["  loquat:", "    role: node", "    target: armbian", "    node: {modules: [mesh, reverse-proxy]}",
+                  "    armbian: {board: orangepi4-lts, encrypt: true, builder: papaya}", "    unlock: {ssh: true}",
+                  "    network: {dhcp: false, address: 192.168.1.67/24, gateway: 192.168.1.1}"]
     # people's computers (clients() says how they are)
     lines += ["clients:", "  annas-laptop: {}", "  pentest-stick: {}", "  office-pc: {kind: managed}"]
     return "\n".join(lines) + "\n"

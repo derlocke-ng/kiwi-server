@@ -152,6 +152,9 @@ def kickstart(name, img, join_url, ca_pem, keymap="us", timezone="UTC", lang="en
         raise KiwiError("the control node's LAN or VPN address is not one")
     if tunnel and "KIWI_EOF" in tunnel:
         raise KiwiError("the one-time VPN connection is not one")
+    # (they go into a kickstart line and a here-document of %post, as root: a line break in them ends either)
+    if wifi and any(re.search(r"[\x00-\x1f\x7f\x85\u2028\u2029]", str(wifi.get(k) or "")) for k in ("ssid", "password")):
+        raise KiwiError("the Wi-Fi's name or password has a line break or another control character")
     for what, value in (("keymap", keymap), ("timezone", timezone), ("lang", lang)):
         if not re.fullmatch(r"[A-Za-z0-9_./+-]+", str(value)):
             raise KiwiError("%s %r is not a plain word" % (what, value))

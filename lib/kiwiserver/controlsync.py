@@ -1026,15 +1026,20 @@ def join(fleet_dir, link, name, address=None, key_file=None):
         raise KiwiError("the network at %s is not the one this controller invite is from: nothing was sent" % url)
     if key_file and os.path.isfile(key_file):
         raise KiwiError("%s exists: a controller key file is written once" % key_file)
+    os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
+    util.write_text(os.path.join(fleet_dir, CA), out["ca"], 0o644)
+    api = Api(url, os.path.join(fleet_dir, CA), address)
+    # only the CA was checked in that answer: which store it is (the keyring's entry) and its kind of key, over the
+    # connection that trusts that CA
+    status, out = api.call("GET", "/api/ca")
+    if status != 200 or not out.get("store"):
+        raise KiwiError("%s is not a control node, or has no CA to show yet" % url)
     held = storemod.keyring_get(out["store"])
     # one of the other kind is from before the store moved to combined keys: it opens nothing new, and is replaced
     if not key_file and held and storemod.held_pq(held) == bool(out.get("pq")):
         raise KiwiError("a controller key for this network is in this controller's keyring already (it holds the network "
                         "somewhere, or joined before): nothing was sent")
     secret, public = storemod.keygen(bool(out.get("pq")))      # of the store's kind (an older node says none: classic)
-    os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
-    util.write_text(os.path.join(fleet_dir, CA), out["ca"], 0o644)
-    api = Api(url, os.path.join(fleet_dir, CA), address)
     status, got = api.call("POST", "/api/join", {"code": code, "name": name, "key": public, "client": "kiwi-server"})
     if status != 200 or not got.get("name"):
         raise KiwiError(got.get("error") if isinstance(got, dict) and got.get("error") not in (None, "refused") else

@@ -22163,8 +22163,8 @@ if args[0] == "enroll":
 
     def test_install_media_over_the_vpn_make_the_join_group(self):
         """A machine installed over the VPN in a network with a control node and neither a group that reaches nothing nor
-        kiwi-join: making its install media makes kiwi-join as the first phone code does. They wait for the masters and this
-        machine to take its rules, which they do within minutes without an apply, and say so; they asked for applies nobody needed (lab, 26 Dec
+        kiwi-join: making its install media makes kiwi-join as the first phone code does. They wait for the masters to take
+        its rules, which they do within minutes without an apply, and say so; they asked for applies nobody needed (lab, 26 Dec
         2026: refused three times, made at the fourth). A group that reaches nothing whose rules were changed a moment ago is
         waited for the same way (made 25 s after the switch, before the masters had it). Without a control node, with its
         key made already or with no media to make: nothing changes."""
@@ -22172,6 +22172,7 @@ if args[0] == "enroll":
         tok, info, now = self.add_one_setup()
         info["hosts"].append({"name": "medlar", "hostname": "medlar.home", "role": "node", "modules": [], "over_vpn": True,
                               "phase": "build"})
+        info["hosts"].insert(1, {"name": "quince", "hostname": "quince.home", "role": "master", "modules": []})
         started = []
         with mock.patch.object(self.c, "start", lambda action, hosts=(), user="admin", **kw: (started.append((action, list(hosts))), "j1")[1]):
             log = os.path.join(self.c.fleet_dir, "kiwi-calls.log")
@@ -22191,7 +22192,7 @@ if args[0] == "enroll":
             self.assertEqual((made(), started), (False, []))
             # the media: the group first, by the page's own job start, which then waits; no apply is started, nothing refused
             got = self.c.media_join_group("build", ["medlar"])
-            self.assertEqual(got, {"group": "kiwi-join", "since": 1000, "asked": 1000, "hosts": ["papaya", "sorbet"]})
+            self.assertEqual(got, {"group": "kiwi-join", "since": 1000, "asked": 1000, "hosts": ["sorbet", "quince"]})
             self.assertTrue(made())
             self.assertIn("access %s kiwi-join --new control.papaya --peers no --internet no --admin no" % self.c.fleet_path,
                           util.read_text(log))
@@ -22204,16 +22205,24 @@ if args[0] == "enroll":
         meta = {"join_wait": got}
         applied = {}
         with mock.patch.object(fleetstate, "read", lambda d: {"applied": applied}):
-            self.assertEqual(self.c._join_rules(meta), ("until papaya and sorbet have the rules of the group kiwi-join (taken within "
+            self.assertEqual(self.c._join_rules(meta), ("until sorbet and quince have the rules of the group kiwi-join (taken within "
                                                         "minutes, no apply needed)", ""))
-            applied.update(papaya=1001, sorbet=999)
-            self.assertEqual(self.c._join_rules(meta)[0], "until sorbet has the rules of the group kiwi-join (taken within minutes, "
+            # a machine whose pieces stay the same has its apply time as it was: it counts once it runs pieces made after
+            # the change (the control node's own machine in the lab, 26 Dec 2026)
+            with mock.patch.object(self.c, "engine", lambda: {"sorbet": {"state": "current"}, "quince": {"state": "follows"}}):
+                self.c._pieces_from = 999
+                self.assertIn("until sorbet and quince have", self.c._join_rules(meta)[0])
+                self.c._pieces_from = 1000
+                self.assertIn("until quince has the rules", self.c._join_rules(meta)[0])
+            self.c._pieces_from = 0
+            applied.update(sorbet=1001, quince=999)
+            self.assertEqual(self.c._join_rules(meta)[0], "until quince has the rules of the group kiwi-join (taken within minutes, "
                                                           "no apply needed)")
             now[0] = 1000 + 15 * 60 + 1
-            self.assertEqual(self.c._join_rules(meta), ("", "sorbet has not taken the rules of the group kiwi-join in 15 minutes, "
-                                                            "so no install media were made. Apply sorbet (Machines), then make the "
+            self.assertEqual(self.c._join_rules(meta), ("", "quince has not taken the rules of the group kiwi-join in 15 minutes, "
+                                                            "so no install media were made. Apply quince (Machines), then make the "
                                                             "install media again"))
-            applied.update(sorbet=1002)
+            applied.update(quince=1002)
             self.assertEqual(self.c._join_rules(meta), ("", ""))                         # taken: the media are made
             self.assertEqual(self.c._join_rules({}), ("", ""))                           # any other job
             # a group that reaches nothing, its Internet switched off a moment ago (Access rules): the key goes there, and
@@ -22223,7 +22232,7 @@ if args[0] == "enroll":
             self.c._rules_changed(["exits"])
             got = self.c.media_join_group("build", ["medlar"])
             self.assertEqual((got["group"], got["since"]), ("exits", now[0]))
-            self.assertIn("until papaya and sorbet have the rules of the group exits", self.c._join_rules({"join_wait": got})[0])
+            self.assertIn("until sorbet and quince have the rules of the group exits", self.c._join_rules({"join_wait": got})[0])
         # the page's own job start puts the wait into the job, and the queue holds it there, saying why
         now[0] = 5000
         applied = {}
@@ -22235,8 +22244,8 @@ if args[0] == "enroll":
                     break
                 time.sleep(0.05)
             self.assertEqual(self.c.job(jid)["state"], "waiting")
-            self.assertIn("until papaya and sorbet have the rules of the group exits", self.c.job(jid)["waits"])
-            applied.update(papaya=5001, sorbet=5001)
+            self.assertIn("until sorbet and quince have the rules of the group exits", self.c.job(jid)["waits"])
+            applied.update(sorbet=5001, quince=5001)
             with self.c._turns:
                 self.c._turns.notify_all()
             for _ in range(200):

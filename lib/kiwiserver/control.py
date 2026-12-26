@@ -9052,6 +9052,7 @@ class Control:
                 if not block and time.monotonic() - self._pieces_failed < 60:
                     return      # the last run failed: once a minute, not with every machine's report
                 self._pieces_stamp = making = object()      # (asked for again while it runs, it is None at the end)
+                began = self.clock()
                 os.makedirs(self.pieces_dir, mode=0o700, exist_ok=True)
                 r = subprocess.run(list(self.kiwi) + ["pieces", self.fleet_path, "--out", self.pieces_dir,
                                                       "--record", os.path.join(self.fleet_dir, "control", "pieces")], capture_output=True,
@@ -9064,6 +9065,8 @@ class Control:
                 if self._pieces_stamp is making:
                     self._pieces_stamp = stamp
                     noted = self._rev() != stamp[1]
+                if r.returncode == 0:
+                    self._pieces_from = began       # (what changed before it is in every machine's pieces: _join_rules)
                 self._know_names()
             finally:
                 self._pieces_making.release()
@@ -12336,7 +12339,7 @@ class Control:
     def media_join_group(self, action, hosts, user="admin", only=False):
         """Install media that carry a one-time VPN key (install.over_vpn): the group the key goes into (join.its_group: one that
         reaches nothing, else access.JOIN_GROUP, made here where the network has neither, as for the first phone code) has to be
-        on every master and this machine first. In no group the key reaches everything; with the group's rules not taken yet
+        on every master first. In no group the key reaches everything; with the group's rules not taken yet
         it reaches what they said before. The machines take them within minutes without an apply, so the media wait for that
         (_join_rules) and say so; they asked for applies nobody needed (lab, 26 Dec 2026). Returns what they wait for,
         {group, since, hosts}, or None. Set up alone (`only`) makes no media; a network without a master has no VPN, nor one
@@ -12360,8 +12363,10 @@ class Control:
             since = self._rules_at(group)
             if group == accessmod.JOIN_GROUP:
                 since = max(since, self.join_group(user, media=name))
+            # the masters alone: they keep the key to what its group reaches. Not this machine (a phone's key comes to its page,
+            # a machine's does not): it takes no pieces while a job waits, and the media waited for it until they gave up (lab)
             return {"group": group, "since": since, "asked": int(self.clock()),
-                    "hosts": [me] + [x["name"] for x in info.get("hosts") or [] if x.get("role") == "master" and x["name"] != me]}
+                    "hosts": [x["name"] for x in info.get("hosts") or [] if x.get("role") == "master"]}
         return None
 
     def _rules_file(self):
@@ -12384,15 +12389,18 @@ class Control:
         util.write_text(self._rules_file(), json.dumps(got, sort_keys=True) + "\n", 0o600)
 
     def _join_rules(self, meta):
-        """The hold of install media whose one-time VPN key needs its group's rules on the masters and this machine
-        (media_join_group): (words, "") until each runs what it was given since, ("", why) when one has not after JOIN_WAIT:
+        """The hold of install media whose one-time VPN key needs its group's rules on the masters (media_join_group): (words, "") until each runs what it was given since, ("", why) when one has not after JOIN_WAIT:
         nothing is made then. ("", "") for any other job. Called with _turns held."""
         from . import fleetstate
         w = meta.get("join_wait")
         if not w:
             return "", ""
         applied = fleetstate.read(self.fleet_dir).get("applied") or {}
-        missing = [h for h in w["hosts"] if int(applied.get(h) or 0) < int(w["since"])]
+        # a machine that keeps itself current has them once it runs pieces made after the change; its pieces may be the same
+        # as before (the control node's own machine: the lab, 26 Dec 2026), and then its apply time stays as it was
+        made, eng = getattr(self, "_pieces_from", 0) >= int(w["since"]), self.engine() if w["since"] else {}
+        missing = [h for h in w["hosts"] if int(applied.get(h) or 0) < int(w["since"])
+                   and not (made and (eng.get(h) or {}).get("state") in ("current", "held"))]
         if not missing:
             return "", ""
         who = " and ".join(", ".join(missing).rsplit(", ", 1))

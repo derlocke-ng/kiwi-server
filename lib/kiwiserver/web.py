@@ -642,7 +642,7 @@ Where its SSH has another port: 203.0.113.40:2222.</p>
 <details{% if back_error and back_file and not back_offsite %} open{% endif %}><summary>From a file…</summary>
 <p>Without that password, or when none of its machines can be reached. You need two things: a <strong>network backup</strong>
 (a file named <code>fleet-….tar</code>, from <em>Backup to file</em> on the Backups page, or kept on one of your machines) and
-its <strong>recovery key</strong>, the one you wrote down when the network was made.</p>
+its <strong>recovery key</strong>, the one the network had when that backup was made.</p>
 <p class="muted">An older <code>fleet-….tar.enc</code> opens with its <strong>backup passphrase</strong> instead.
 This machine then makes a new recovery key.</p>
 {% if back_error and back_file and not back_offsite %}<p class="banner bad">{{ back_error }}</p>{% endif %}
@@ -2171,7 +2171,7 @@ needs a few programs of its own. The check lists each one; "!!" marks one that i
 <h2 id="glossary">Glossary</h2><div class="card"><dl>
 <dt>Network</dt><dd>Everything the control node manages: masters, nodes, desktops, devices, controllers.</dd>
 <dt>Machine</dt><dd>A server of your network: a master or a node.</dd>
-<dt>Master</dt><dd>Public hub, VPN server, usually a rented server. Every machine and device connects to its VPN server; services may run on it too.</dd>
+<dt>Master</dt><dd>The VPN server, reachable from the Internet, usually a rented server. Every machine and device connects to its VPN server; services may run on it too.</dd>
 <dt>Standby master</dt><dd>A second master that takes over when the master is gone (failover).</dd>
 <dt>Node</dt><dd>A machine behind a master, at any site: at the head office, at a branch office, at home. Your files, photos and passwords live on nodes.</dd>
 <dt>Control node</dt><dd>The node that holds the network data and serves this control page.</dd>
@@ -2345,7 +2345,7 @@ TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" 
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
 <p>{{ m.name }} installed anew, same name.{% if m.provider %} Not answering: erased and installed at {{ m.provider }}.{% else %} Its install media erase the disk.{% endif %}</p>
-<p class="muted">{% if "backup" in m.modules %}Then it restores its data automatically.{% elif m.role == "master" %}Its VPN state comes back from the network's copy (<a href="/recovery">Recovery plan</a>).{% else %}No backups: it starts empty.{% endif %}</p>
+<p class="muted">{% if "backup" in m.modules %}Then it restores its data automatically, unless its Restore after rebuild is hold.{% elif m.role == "master" %}Its VPN state comes back from the network's copy (<a href="/recovery">Recovery plan</a>).{% else %}No backups: it starts empty.{% endif %}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
 It gets back its last backup{% if m.facts.backup and m.facts.backup.age is not none %} ({{ age(m.facts.backup.age) }} old){% endif %}; newer changes are lost.</p>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">
@@ -9583,7 +9583,7 @@ def make_app(control: Control):
                 "controller-person-set": {"post": "/controllers/person", "fields": {"name": rest}},
                 "controller-admin": {"post": "/controllers/admin-here", "fields": {"name": host, "on": rest.split(":")[0]}},
                 "sshca-init": {"post": "/controllers/sshca-init"}, "update-all": {"post": "/run", "fields": {"action": "update"},
-                                                                                   "confirm": "Update every machine now?"},
+                                                                                   "confirm": "Update every machine now? A machine whose update needs it reboots."},
                 "add-machine": {"post": addflow.ROUTES.get(rest.partition(":")[0]), "fields": dict(
                     [("way", host)] + ([("kind", rest.split(":")[1])] if rest.startswith("debian:") else []))},
                 "add-device": {"post": addone.ROUTES.get(rest), "fields": {"back": "add", "managed": "yes" if rest == "managed" else ""}

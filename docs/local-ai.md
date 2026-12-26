@@ -17,7 +17,7 @@ such as OpenCode.
 3. Under *Listen on*, choose your home, the VPN, or both. It is never open to the Internet.
 4. Save, and press **Apply**. Then open `https://ai.<machine>.<domain>`.
 
-The name and password for Studio are under **Services**, *login*. llama.cpp asks for an API key instead.
+The name and password for Studio are under **Services**, **Logins…**. llama.cpp asks for an API key instead.
 
 Studio starts without a model. Load one on its page, or with a command:
 
@@ -35,7 +35,7 @@ kiwi-server ai connect desk --apply
 
 ## A PC that is not always on
 
-Set the machine to *on demand*. Then nobody is told that it is off, and **Wake it** starts it.
+Set the machine to *on demand*. Then nobody is told that it is off, and **Power on** on its page starts it.
 
 ## More
 

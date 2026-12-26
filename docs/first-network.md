@@ -48,7 +48,7 @@ Take these answers for the first network. Everything else has an answer that wor
 | Where it runs (the master) | *A rented server at netcup*, or *A rented server somewhere else* |
 | Public IP address | a DNS name of yours that points at the server, or the IPv4 address your hosting provider shows. Only with a name do your machines and devices find the server at another IP address. With a login at netcup you pick the server from a list |
 | How your devices reach the Internet on the VPN | *Through the master's own connection* is the fastest. Riseup hides the master's address and is slower |
-| Preset of the machine on site, or *What this machine does* | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of the local network |
+| Preset of the machine on site | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of the local network |
 | Apps | the preset's are ticked, and *accounts* on the first machine that keeps files. Tick what else the machine runs: `immich` for photos, `paperless` for documents, `git`, `games` and more ([what each one does](apps.md)). You can add and remove apps later too |
 | Static IP address | take the suggestion. A machine from the starter stick keeps the address it has |
 | Where backups go | *An outside provider* |
@@ -57,7 +57,7 @@ Take these answers for the first network. Everything else has an answer that wor
 A *gateway* answers for names on the local network, blocks ads and leads the devices there into the VPN. Nothing uses it
 until you tell your router so, at the end of this guide.
 
-**Your admin account** in the Accounts app is named after your user on this computer (*More settings* changes it).
+**Your admin account** in the Accounts app is named after your user on this computer (*More settings* on the page, *Advanced* in Kiwi Server, changes it).
 Once that machine is set up, Controllers → Admins shows it with **Set password**; from then on you log in to the control
 page with it and its second factor. The network password stays for emergencies.
 
@@ -79,9 +79,9 @@ that every machine is set up.
 2. **Set up**: the step for the master, once it is on again. It takes a few minutes.
 3. **This phone or computer onto the VPN.** Do it before the next step: that one moves the control page onto the VPN, and
    the step waits until a device that may open the page has connected.
-   In Kiwi: the kiwi at the top left, *This phone*, *VPN*, *Add this phone*. In a browser: *Devices*, *Add smartphone or
-   PC*, then open the file or the QR code it shows in the WireGuard app. In a terminal on Linux: `kiwi-server connect`.
-   Leave the group at `devices` for your own one. The group `family` opens the apps, and not the control page.
+   In Kiwi: the kiwi at the top left, *This phone*, *VPN*, *Add this phone*. In a browser: *Devices*, *Add device*,
+   then open the file or the QR code it shows in the WireGuard app. In a terminal on Linux: `kiwi-server connect`.
+   Choose the group `devices` for your own one. The group `family`, offered first, opens the apps, and not the control page.
    More: [Get a device onto the network](add-devices.md).
 4. **The machine on site.** From the starter stick it is installed already: *Set up*. The control page then moves to
    `https://control.home` (with your network's domain). Otherwise *Make install media*, write the file to the USB stick, start
@@ -140,7 +140,7 @@ other.
 
 Later, add it from the network you have:
 
-1. **+**, *Machine* in Kiwi Server, in Kiwi and on the control page, or `kiwi-server add ~/kiwi/fleet.yaml node --home`
+1. **+**, *Node* in Kiwi Server, in Kiwi and on the control page, or `kiwi-server add ~/kiwi/fleet.yaml node --home`
    in a terminal. A machine that runs Debian already is adopted as it is, with the password of its login. Any other one
    is installed from a USB stick. Give it a static IP address beside the first one's.
 2. Tick the apps *Backup* and *Backup server* with its other apps. Its own backups go to the backup server your network
@@ -173,7 +173,7 @@ A machine at a branch office keeps your backups offsite, and can be the gateway 
 | A machine *does not answer yet* | it may still start. Wait a minute, then press the step again |
 | *Try again in a while*, with the name of a VPN provider | the provider is away at the moment. Nothing is wrong in your network |
 | *This page opens on the VPN only* | switch the VPN on this device on. When it is on, the device is in a group that may not open the page: *Devices* changes that |
-| A service does not open | is this device on the VPN? *Devices* shows when it was last connected |
+| A service does not open | is the VPN on on this device? *Devices* lists its VPN address and its group |
 | A machine waits after a power cut | type its LUKS password (the key of its encrypted disk) at its screen. It is among the machine's logins. The other machines then unlock automatically; *Disk unlock* says which one needs it |
 
 More: [Using your network](using.md), [Recovery](recovery.md), [Example setups](examples.md) with pictures.

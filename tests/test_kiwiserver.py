@@ -20419,7 +20419,7 @@ class TestWeb(WebBase):
             for do, kind in (("link-card", "download"), ("backup-file", "download"), ("incident-make", "download"), ("copy:abc", "copy"),
                              ("update-all", "job"), ("lock", "form"), ("snapshots:a", "page"), ("partner-ca:plum", "download")):
                 self.assertEqual(call("/api/act", {"do": do})[1].get("type"), kind, do)
-            self.assertEqual(call("/api/act", {"do": "update-all"})[1]["confirm"], "Update every machine now?")
+            self.assertEqual(call("/api/act", {"do": "update-all"})[1]["confirm"], "Update every machine now? A machine whose update needs it reboots.")
             self.assertEqual(call("/api/act", {"do": "nothing-like-it:x"})[0], 404)
             # the menus as data: a new area reaches Kiwi without its release
             got = call("/api/areas")[1]

@@ -811,7 +811,7 @@ def questions(found=None):
          "questions": [
             {"id": "master_where", "label": "Where it runs", "type": "choice", "default": next(iter(providers.PROVIDERS)),
              **({"help": "No master yet needs this machine's static IP address at home, and it could not find it here (it is "
-                         "reached through a forwarded port): give it under At home."}
+                         "reached through a forwarded port): give it under On site."}
                 if os.environ.get("KIWI_STARTER") == "1" and not found.get("this") else {}),
              "options": [{"value": p.id, "label": "A rented server at %s (Kiwi Server installs it for you)" % p.name}
                          for p in providers.PROVIDERS.values()] + [

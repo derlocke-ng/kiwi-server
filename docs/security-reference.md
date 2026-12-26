@@ -59,7 +59,7 @@ want hybrid keys (classic X25519 together with post-quantum ML-KEM-768), you
 can rekey it once:
 
 - on the control page: **Controllers**, then **Rekey to hybrid…**
-- in Kiwi Server: **Controllers**, **Idle timeout**, then **Rekey to hybrid…**
+- in Kiwi Server: **Controllers**, *Secret store*, then **Rekey to hybrid…**
 - in a terminal:
 
   ```bash
@@ -102,9 +102,8 @@ others:
   control node does the rekey. Your controller sends its new public key, the
   network password and the public half of the new recovery key. The recovery
   key itself never leaves your controller. The secret store as it was stays on
-  the control node. You delete it there with **Delete it** on Controllers, or
-  from Kiwi Server: **Controllers**, **Idle timeout**, **Delete the store from
-  before the move…**.
+  the control node. You delete it there with **Delete…** at *Pre-rekey store* on Controllers, or
+  from Kiwi Server: **Controllers**, *Secret store*, **Delete old store…**.
 - **A synced folder, or the control node over SSH**: the rekey runs on your
   controller. It first takes what is newer in the folder or on the control
   node. If that fails, nothing changes. As its last step it sends the new
@@ -113,8 +112,8 @@ others:
   folder or the control node has the new secret store, your controller keeps
   its old controller key as well, and opens their secret store with it; if
   sending fails, it says so, and the next sync sends it. The secret store as it
-  was stays on your controller: **Controllers**, **Idle timeout**, **Delete the
-  store from before the move…**, or
+  was stays on your controller: **Controllers**, *Secret store*, **Delete old
+  store…**, or
   `kiwi-server secrets move-pq fleet.yaml --delete-old`.
 
 If the control node does not answer whether it rekeyed (a timeout, or an error
@@ -122,7 +121,7 @@ on its side), your controller keeps its old controller key and its new one, and
 asks the control node again until it says. Keep the new recovery key until
 then. The next sync asks automatically; if this controller's key has a password of
 its own, the next open asks, because only then is the new key at hand. In
-Kiwi Server, **Idle timeout** also shows **Ask the control node again**; in a
+Kiwi Server, *Secret store* also shows **Retry**; in a
 terminal, run `kiwi-server secrets move-pq fleet.yaml` again. Only your
 controller can ask about its rekey, with its own controller key. The control
 node does not start a rekey while a job runs there: after 15 seconds it says it
@@ -151,7 +150,7 @@ kiwi-server secrets autolock ~/kiwi/fleet.yaml --screen off
 kiwi-server secrets password ~/kiwi/fleet.yaml                 # set or change; --off removes it
 ```
 
-In Kiwi Server: **Controllers**, **Idle timeout** (the same three). The first
+In Kiwi Server: **Controllers**, *Secret store*, *Idle timeout* (the same three). The first
 two are this controller's choice for every network on it. A forgotten
 password: the recovery key still opens the secret store, or remove this
 controller and join as controller again. None of it helps against something

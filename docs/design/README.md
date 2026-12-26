@@ -12,6 +12,7 @@ today is in the [documentation](../README.md).
 | [Two masters, both in use](two-masters.md) | two masters, each with its own exit, one VPN address on both; the network stays up when one is down. Built (2.336.0), tried in the lab |
 | [One address per machine](one-address.md) | every machine and device has one VPN address, on both masters and directly at a site; `NAME-boot` while a machine waits for its LUKS password. Built, proven in network namespaces |
 | [A PC at home](pc-at-home.md) | the PC's VPN stays up; at home the site's node is its other end instead of the masters (proposal) |
+| [A master at home](master-at-home.md) | a master behind a home router with one forwarded port: a public and a LAN endpoint, a changed address followed (step 1 built) |
 | [The phone's VPN in Kiwi](phone-vpn.md) | Kiwi, the Android app, switches the VPN by network, takes what goes through it from the page, moves the Internet to the other master |
 | [GDPR, GoBD and security rules](compliance.md) | what companies and public bodies need, what is there, what to build (proposal) |
 | [A firewall of our own](firewall.md) | what each group, device and app may reach, inside and on the Internet, as one list of rules at the masters, the gateways and the machines (proposal) |

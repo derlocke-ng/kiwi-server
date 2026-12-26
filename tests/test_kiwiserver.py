@@ -24407,7 +24407,8 @@ class TestNetworkCopy(StoreBase):
         self.assertIn("no machine is set up yet", err)                  # nobody to give it to
         cli.record_applied(f, "a", "c")
         sent = []
-        with mock.patch.object(backup, "store_remote", lambda data, tgt, name, keep=10, **kw: sent.append(tgt) or [name]):
+        with mock.patch.object(backup, "store_remote", lambda data, tgt, name, keep=10, **kw: sent.append(tgt) or [name]), \
+                mock.patch.object(backup, "store_boot", lambda *_a: ("none", "")):
             rc, out, err = self.run_cli("backup", f.path)
         self.assertEqual(rc, 0, err)
         self.assertEqual(len(sent), 2)                                  # a and c, not b
@@ -24417,7 +24418,8 @@ class TestNetworkCopy(StoreBase):
         self.init()
         f = self.fleet({"defaults": self.base_defaults(backup={"hosts": ["a"]}), "hosts": {"a": {}}})
         sent = []
-        with mock.patch.object(backup, "store_remote", lambda data, tgt, name, keep=10, **kw: sent.append((name, data)) or []):
+        with mock.patch.object(backup, "store_remote", lambda data, tgt, name, keep=10, **kw: sent.append((name, data)) or []), \
+                mock.patch.object(backup, "store_boot", lambda *_a: ("none", "")):
             cli.auto_backup(f)
         self.assertEqual(len(sent), 1)
         self.assertTrue(sent[0][0].endswith(".tar"))

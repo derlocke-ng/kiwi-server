@@ -42,6 +42,21 @@ On the control page, **Backup to file** on Backups downloads the
 file, and **Back up now** puts one on every machine that is set
 up, or on `backup.hosts` when the fleet file names them.
 
+**The newest one is on the boot partition too.** A machine's own disk is
+encrypted, and the network backups on it open only once the disk does. So each
+machine that gets a network backup, a rented master too, also keeps the newest
+one in `/boot/kiwi-network-backup/` (`20261226T030000Z.age`), where the boot
+partition is not encrypted. It is the same file an offsite host gets: whole,
+encrypted with `age` for the secret store's keys. The recovery key or a
+controller's key opens it, and two parts of the emergency recovery once there
+are parts; nothing on the machine does. One is kept, of at most 4 MB. None where
+`/boot` is no partition of its own, and none where the system would have too
+little room left for its next update: 64 MB beside its largest file there on
+Debian, 16 MB on Fedora CoreOS, whose updates make room by dropping the older
+deployment. A read-only `/boot`, as on Fedora CoreOS, stays read-only. What does not work there is a warning in the
+backup's output, never a failed backup. A machine that leaves the network keeps
+its last one, also after *Remove and erase*: encrypted, but as old as that day.
+
 ### What a network backup holds
 
 A network made by `kiwi-server init`, Kiwi Server or the control page keeps its

@@ -458,10 +458,23 @@ exit 3'''
 GIVEN = "kiwi-unlock-given"
 PREPARE_DRACUT_SSHD = (PREPARE_DRACUT_SSHD.replace("RING_TIMEOUT_FILES_HERE", RING_TIMEOUT_FILES.strip())
                        .replace("BOOT_UNLOCK_HERE", BOOT_UNLOCK))
-RING_TIMEOUTS_COREOS = "set -eu" + RING_TIMEOUT_FILES + r'''
+# CoreOS: what the deployment that boots next holds, the first that rpm-ostree lists (a staged or pending one, else the booted one).
+# The others, the booted one and the rollback, keep what they had until an OS update pushes them out: a look at the whole status
+# found them too (the lab proof of 26 Dec 2026). An rpm-ostree without --jsonpath: the whole status, as before
+NEXT_DEPLOYMENT = r'''
+next_deployment() {
+    rpm-ostree status --json --jsonpath '$.deployments[0]' 2>/dev/null | tr -d ' \n' | grep . || rpm-ostree status --json 2>/dev/null | tr -d ' \n' || true
+}
+field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\[\([^]]*\)\].*/\1/p"; }
+'''
+RING_TIMEOUTS_COREOS = "set -eu" + RING_TIMEOUT_FILES + NEXT_DEPLOYMENT + r'''
 set -- --track /etc/kiwi-curl/.curlrc --track /etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf
 [ -f /etc/systemd/system.conf.d/50-kiwi-watchdog.conf ] && set -- "$@" --track /etc/systemd/system.conf.d/50-kiwi-watchdog.conf
-if ! rpm-ostree status --json 2>/dev/null | grep -q 'kiwi-curl'; then
+# already in the next boot's: carried in (initramfs-etc), or taken in by its own regeneration (Boot SSH's)
+nx=$(next_deployment) have=
+case $(field "$nx" initramfs-etc) in *kiwi-curl*) have=1 ;; esac
+case $nx in *'"regenerate-initramfs":false'*) ;; *) case $(field "$nx" initramfs-args) in *kiwi-curl*) have=1 ;; esac ;; esac
+if [ -z "$have" ]; then
     n=0
     until out=$(rpm-ostree initramfs-etc "$@" 2>&1); do
         case $out in
@@ -1535,14 +1548,22 @@ echo removed
 # The same on CoreOS and uCore: the boot system rpm-ostree makes with dracut-sshd (PREPARE_DRACUT_SSHD) gives way to the
 # image's own from the next boot on, and dracut-sshd, its keys, its host key and the tunnel go. RING_TIMEOUTS_COREOS carries
 # Clevis's time limits in after it (rpm-ostree does not do both). stdout: "removed" when something went.
-REMOVE_DRACUT_SSHD = OSTREE_WAITS + r'''
+REMOVE_DRACUT_SSHD = OSTREE_WAITS + NEXT_DEPLOYMENT + r'''
 set -eu
 d=/etc/dracut-sshd k=/etc/ssh/dracut_ssh_host_ed25519_key r=@ON_MACHINE@ mf=/etc/kiwi-server/unlock-boot.mark
 there= regen=
+# what the next boot holds counts, not the rollback's (that has it until an OS update pushes it out)
+nx=$(next_deployment)
 # (its own regeneration, which PREPARE_DRACUT_SSHD turned on: by its files there, or by what it took in)
-now=$(rpm-ostree initramfs 2>/dev/null || true)
-case $now in *"regeneration: enabled"*) if [ -e $d ] || case $now in *kiwi-*) true ;; *) false ;; esac; then regen=1 there=1; fi ;; esac
-layered() { rpm-ostree status --json 2>/dev/null | grep -q '"dracut-sshd"'; }
+case $nx in
+    *'"regenerate-initramfs":true'*) on=1 ;;
+    *'"regenerate-initramfs":false'*) on= ;;
+    *) on=; case $(rpm-ostree initramfs 2>/dev/null || true) in *"regeneration: enabled"*) on=1 ;; esac ;;
+esac
+if [ -n "$on" ]; then
+    if [ -e $d ] || case $(field "$nx" initramfs-args) in *kiwi-*) true ;; *) false ;; esac; then regen=1 there=1; fi
+fi
+layered() { case $(next_deployment) in *'"dracut-sshd"'*) true ;; *) false ;; esac; }
 if layered; then there=1; fi
 for f in $d $k $k.pub $r $mf; do if [ -e "$f" ]; then there=1; fi; done
 [ -n "$there" ] || exit 0
@@ -1554,6 +1575,10 @@ if layered; then
 fi
 rm -rf "${d:?}" "${r:?}"; rm -f $k $k.pub $mf
 echo removed
+# an earlier deployment, kept for a rollback, still has it in its boot system on /boot
+n=$(next_deployment | grep -o '"dracut-sshd"' | wc -l)
+a=$(rpm-ostree status --json 2>/dev/null | tr -d ' \n' | grep -o '"dracut-sshd"' | wc -l)
+if [ "$a" -gt "$n" ]; then echo "kept for a rollback"; fi
 '''
 
 
@@ -1567,7 +1592,8 @@ def boot_ssh_off(host, tgt):
     script = (REMOVE_DROPBEAR if debian_like(host) else REMOVE_DRACUT_SSHD).replace("@ON_MACHINE@", bootrelay.ON_MACHINE) \
         .replace("@LOOPBACK@", LOOPBACK_PATH).replace("@POST_UPDATE@", bootrelay.POST_UPDATE_PATH)
     try:
-        went = b"removed" in remote.run(tgt, script)
+        out = remote.run(tgt, script)
+        went = b"removed" in out
     except KiwiError as e:
         util.warn("%s: its Boot SSH is off, but still in its boot system: %s. The next apply tries again" % (host.name, str(e).splitlines()[-1][:160]))
         return False
@@ -1577,7 +1603,8 @@ def boot_ssh_off(host, tgt):
         del got[host.name]
         util.write_text(host.fleet.resolve_path(CONTROLLER_KEYS_IN), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
     if went:
-        util.say("%s: Boot SSH is out of its boot system%s" % (host.name, "" if debian_like(host) else " from its next boot on"))
+        util.say("%s: Boot SSH is out of its boot system%s" % (host.name, "" if debian_like(host) else " from its next boot on" + (
+            "; its previous deployment, kept for a rollback, has it until the next OS update" if b"kept for a rollback" in out else "")))
     return went
 
 

@@ -348,18 +348,33 @@ DEBIAN_TOOLS = {
 
 COREOS_TOOLS = {
     # rpm-ostree as far as these scripts ask it: its own regeneration of the boot system, layered packages, initramfs-etc
-    "rpm-ostree": 'S=$R/state\ncase "$1 ${2:-}" in\n'
-                  '"initramfs ") if [ -e $S/regen ]; then echo "Initramfs regeneration: enabled"; echo "Initramfs args: $(cat $S/regen)"; '
-                  'else echo "Initramfs regeneration: disabled"; fi ;;\n'
-                  '"initramfs --enable") shift 2; echo "$*" > $S/regen ;;\n'
-                  '"initramfs --disable") rm -f $S/regen ;;\n'
-                  '"install "*) : > $S/dracut-sshd ;;\n'
-                  '"uninstall dracut-sshd") [ -e $S/dracut-sshd ] || { echo "error: Package/capability dracut-sshd is not currently requested" >&2; exit 1; }; rm $S/dracut-sshd ;;\n'
-                  '"status --json") p=; [ ! -e $S/dracut-sshd ] || p=\'"dracut-sshd"\'; e=$(cat $S/etc 2>/dev/null | tr "\\n" " ")\n'
-                  '  echo "{\\"requested-packages\\":[$p],\\"initramfs-etc\\":\\"$e\\"}" ;;\n'
-                  '"initramfs-etc --untrack-all") rm -f $S/etc ;;\n'
-                  '"initramfs-etc --track") shift; for a; do [ "$a" = --track ] || echo "$a" >> $S/etc; done ;;\n'
-                  '*) echo "rpm-ostree $*: not stood in for" >&2; exit 9 ;;\nesac\n',
+    # status --json as rpm-ostree writes it: its deployments, the one that boots next first, then (state/rollback) the one kept
+    # for a rollback, which holds what it had
+    "rpm-ostree": r"""S=$R/state
+q() { f=1; printf '['; for a in $(cat "$1" 2>/dev/null); do [ -n "$f" ] || printf ', '; f=; printf '"%s"' "$a"; done; printf ']'; }
+next() {
+    p='[]'; [ ! -e $S/dracut-sshd ] || p='[ "dracut-sshd" ]'
+    g=false; [ ! -e $S/regen ] || g=true
+    printf '{\n  "booted" : false,\n  "requested-packages" : %s,\n  "regenerate-initramfs" : %s,\n  "initramfs-args" : %s,\n  "initramfs-etc" : %s\n}' \
+        "$p" "$g" "$(q $S/regen)" "$(q $S/etc)"
+}
+case "$1 ${2:-}" in
+"initramfs ") if [ -e $S/regen ]; then echo "Initramfs regeneration: enabled"; echo "Initramfs args: $(cat $S/regen)"; else echo "Initramfs regeneration: disabled"; fi ;;
+"initramfs --enable") shift 2; echo "$*" > $S/regen ;;
+"initramfs --disable") rm -f $S/regen ;;
+"install "*) : > $S/dracut-sshd ;;
+"uninstall dracut-sshd") [ -e $S/dracut-sshd ] || { echo "error: Package/capability dracut-sshd is not currently requested" >&2; exit 1; }; rm $S/dracut-sshd ;;
+"status --json")
+    case "${3:-}" in
+    "") printf '{\n  "deployments" : [\n%s' "$(next)"; [ ! -e $S/rollback ] || printf ',\n%s' "$(cat $S/rollback)"; printf '\n  ]\n}\n' ;;
+    --jsonpath) [ "$4" = '$.deployments[0]' ] || exit 9; printf '[\n%s\n]\n' "$(next)" ;;
+    *) exit 9 ;;
+    esac ;;
+"initramfs-etc --untrack-all") rm -f $S/etc ;;
+"initramfs-etc --track") shift; for a; do [ "$a" = --track ] || echo "$a" >> $S/etc; done ;;
+*) echo "rpm-ostree $*: not stood in for" >&2; exit 9 ;;
+esac
+""",
     "ssh-keygen": 'for f; do :; done\necho PRIVATE > "$f"; echo "ssh-ed25519 AAAAC3NzaDracutHostKey" > "$f.pub"\n',
 }
 
@@ -390,11 +405,11 @@ class TestBootSSHOffIsOutOfTheBootSystem(unittest.TestCase):
         return types.SimpleNamespace(name="quince", target=target, fleet=fleet, cfg={"unlock": {"ssh": ssh, "rings": ["infra"]},
                                                                                        "debian": {"encrypt": True}})
 
-    def off(self, m, h):
+    def off(self, m, h, said=None):
         dropped = []
         with mock.patch.object(unlock.remote, "run", lambda tgt, script, data=b"", **k: m.run(script, data)), \
                 mock.patch.object(bootrelay, "no_boot_ssh", lambda host: dropped.append(host.name) or []), \
-                mock.patch.object(util, "say", lambda *a: None):
+                mock.patch.object(util, "say", said.append if said is not None else lambda *a: None):
             return unlock.boot_ssh_off(h, "root@quince"), dropped
 
     def with_boot_ssh(self, part):
@@ -461,6 +476,44 @@ class TestBootSSHOffIsOutOfTheBootSystem(unittest.TestCase):
         self.assertEqual(self.off(m, self.host("ucore"))[0], True)
         self.assertFalse(m.exists("etc", "dracut-sshd"))
         self.assertFalse(m.exists("state", "regen"))
+
+    def coreos_with_rollback(self):
+        """A CoreOS machine with Boot SSH whose deployment that had it is kept for a rollback (the lab proof of 26 Dec 2026,
+        Fedora CoreOS 45: its initramfs arguments still name dracut-sshd and kiwi-curl)."""
+        m = BootSystem(self, COREOS_TOOLS)
+        part, say = self.with_boot_ssh(bootrelay.coreos_part)
+        script = unlock.PREPARE_DRACUT_SSHD.replace("# KIWI_RELAY_PART", part).replace("# KIWI_RELAY_SAY", say)
+        m.run(script, b"restrict ssh-ed25519 AAAAunlock kiwi\n")
+        rollback = m.run("rpm-ostree status --json --jsonpath '$.deployments[0]'").decode().strip()[1:-1]
+        util.write_text(m.path("state", "rollback"), rollback)
+        return m
+
+    def test_coreos_clevis_time_limits_come_back_beside_a_rollback(self):
+        """The whole status was read, the rollback's arguments named kiwi-curl: the time limits were never carried in again
+        ("No tracked files" after 3 applies). Only the deployment that boots next counts."""
+        m = self.coreos_with_rollback()
+        self.assertEqual(self.off(m, self.host("coreos"))[0], True)
+        self.assertEqual(m.run(unlock.RING_TIMEOUTS_COREOS), b"updated\n")
+        self.assertEqual(coreos_boot(m), ["the image's own", "/etc/kiwi-curl/.curlrc",
+                                          "/etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf"])
+        self.assertEqual(m.run(unlock.RING_TIMEOUTS_COREOS), b"")       # the next apply: there already
+
+    def test_coreos_says_it_once_and_the_rollback_stays(self):
+        """The rollback still listed dracut-sshd: every apply said again that Boot SSH went. It is said once, with the rollback
+        that still has it; the rollback stays (an OS rollback is a safety net)."""
+        m = self.coreos_with_rollback()
+        said = []
+        for _apply in range(3):
+            self.off(m, self.host("coreos"), said)
+        self.assertEqual(said, ["quince: Boot SSH is out of its boot system from its next boot on; its previous deployment, "
+                                "kept for a rollback, has it until the next OS update"])
+        self.assertIn(b'"dracut-sshd"', m.run("rpm-ostree status --json"))
+        os.remove(m.path("state", "rollback"))                         # (pushed out by an OS update)
+        m = self.coreos_with_rollback()
+        os.remove(m.path("state", "rollback"))
+        said.clear()
+        self.off(m, self.host("coreos"), said)
+        self.assertEqual(said, ["quince: Boot SSH is out of its boot system from its next boot on"])
 
     def test_every_apply_takes_it_out(self):
         """unlock.bind (a machine with Tang servers; on CoreOS before Clevis's time limits go in), an apply of a machine without

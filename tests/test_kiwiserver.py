@@ -9074,6 +9074,20 @@ class TestAsleep(Base):
             h = json.loads(out)["hosts"][0]
             self.assertEqual((h["state"], bool(h["locked"])), (state, place is not None), h)
 
+    def test_one_that_opens_only_at_its_screen_may_wait_there(self):
+        """The lab proof of 26 Dec 2026: a machine without Tang servers and Boot SSH that did not answer was only "unreachable";
+        its disk opens only at its screen, so it may wait there (as Power on says it). Not for one with Boot SSH: that is asked."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "fig": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": [], "ssh": False}},
+            "kiwano": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": []}}}})
+        with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
+                mock.patch.object(unlock, "waiting_place", lambda h, tunnels=True: None):
+            rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
+        got = {h["host"]: [p["text"] for p in h["problems"] if p["key"] == "unreachable"] for h in json.loads(out)["hosts"]}
+        self.assertEqual(len(got["fig"]), 1, got)
+        self.assertRegex(got["fig"][0], r"^unreachable: fig does not answer \(.*\); it may wait for its LUKS password at its screen$")
+        self.assertNotIn("LUKS password", " ".join(got["kiwano"]))
+
     def test_asleep_in_its_window_is_no_problem_in_the_status(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "fig": {"role": "bare", "asleep": {"from": "00:00", "until": "23:59"}}}})

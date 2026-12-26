@@ -8369,6 +8369,9 @@ def cmd_status(args):
                 e = "%s: kiwi-server unlock %s %s --addresses" % (shown, args.fleet, h.name)
             if at or not (new or let):
                 key = "locked" if at else "boot-key" if stranger else "unreachable"
+            if key == "unreachable" and unlock._way(h) == "by a person" and not unlock.takes_password(h):
+                # (its disk opens only at its screen: a start nobody saw ends there, as wake.cause says it)
+                shown = "%s; it may wait for its LUKS password at its screen" % shown
             problems = [facts.problem("bad", ("%s" if at or stranger or new or let else "unreachable: %s") % shown, key)]
             if at and any(x["copied"] for x in new):
                 problems.insert(0, facts.problem("bad", "its key is used at another address at the same time: its disk may have been copied",

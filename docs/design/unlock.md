@@ -33,6 +33,9 @@ threshold is *Required responses*; SSH in the initramfs is *Boot SSH*; the leash
   machine; `unlock.ssh: false` turns it off, and the next apply takes it out of the boot system: its SSH server, the keys
   that may log in, its host key, and the unlock tunnel's key with its masters' lines (`unlock.boot_ssh_off`). On CoreOS and
   uCore from its next boot on; its previous deployment, kept for a rollback, has it until the next OS update.
+  On Debian and Armbian every kernel's boot system is made as set, on or off, not only the newest one's: each image carries
+  a mark of what went into it, and an apply makes again the ones without the mark of now (`unlock.BOOT_IMAGES`). A kernel's
+  that could not be made, a full `/boot`, is named in the apply's output and tried again at the next apply.
 - **Self-unlock**: its TPM, *Self-unlock once* or *Self-unlock for updates*, for hours ([Self-unlock](self-unlock.md)).
 - **The LUKS password** at its console, always. It is in `secrets/luks/<host>.key`.
 - A master at a hosting provider reaches no Tang server at boot: a tunnel into its initramfs brings one (`unlock.via`,

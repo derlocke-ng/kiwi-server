@@ -10613,7 +10613,7 @@ class TestUnlock(Base):
             if script == unlock.REMOVE_KEY_ONLY:         # "its key only" ends once it is bound: its own test
                 self.key_only_undone = tgt
                 return b""
-            if "dropbear-initramfs" in script or "unlock-boot.mark" in script:
+            if "install -y -q dropbear-initramfs" in script or "unlock-boot.mark" in script:     # (its own: the others name the package too)
                 # Boot SSH, on for every encrypted machine (docs/design/unlock.md): its own tests (TestBootSsh, unlock kit)
                 self.boot_ssh = tgt
                 return b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBootKeyOfTheTest\n"
@@ -13299,7 +13299,7 @@ class TestManage(Base):
         self.assertIn("role.sh.tmp", calls[1][0])            # the secrets come after the swap
         # no new volume key on a non-master; its disk opens with its key only: no restart for updates by itself. And Boot SSH,
         # on for every encrypted machine (docs/design/unlock.md)
-        boot = [c for c in calls if "dropbear-initramfs" in c[0] or "unlock-boot.mark" in c[0]]
+        boot = [c for c in calls if "install -y -q dropbear-initramfs" in c[0] or "unlock-boot.mark" in c[0]]
         self.assertEqual(len(boot), 1)
         rest = [c for c in calls if c not in boot]
         self.assertEqual(len(rest), 5)

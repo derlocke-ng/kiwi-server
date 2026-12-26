@@ -13509,8 +13509,10 @@ def cmd_unlock(args):
         failed = []
         for h in todo:
             try:
-                unlock._initramfs_ssh(h, remote.reach(h), servers)
-                util.say("%s: its boot system has the SSH keys of now" % h.name)
+                if unlock._initramfs_ssh(h, remote.reach(h), servers):     # (a kernel's boot system not made: said by its kernel)
+                    failed.append(h.name)
+                else:
+                    util.say("%s: its boot system has the SSH keys of now" % h.name)
             except KiwiError as e:
                 failed.append(h.name)
                 util.warn("%s: its boot system's SSH keys were not written: %s" % (h.name, str(e).splitlines()[-1][:160]))

@@ -863,7 +863,7 @@ hosts:
   one at the same site with an address in the same subnet, or the one named with
   `--via`. The site is the one the machine reports from, once the control node has seen
   it there. On the control page and in Kiwi Server, a machine with `wol: true` that is
-  unreachable has **Wake**, a suspended one **Power on**.
+  unreachable or suspended has **Power on**.
 
 The signal goes to the machine's IP address through a neighbour entry that names its MAC
 address for that moment: no broadcast is needed. `tests/drills/wake-netns.py` shows that the

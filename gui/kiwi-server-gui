@@ -59,6 +59,7 @@ CSS = b"""
 .ks-part { font-family: monospace; font-size: 0.82em; padding: 1px 6px; border-radius: 6px;
            background-color: alpha(@view_fg_color, 0.07); color: alpha(@view_fg_color, 0.8); }
 .ks-part.more { background-color: transparent; }
+button.ks-cellbtn { padding: 2px 0; min-height: 0; font-weight: normal; }
 .ks-dot { min-width: 10px; min-height: 10px; border-radius: 999px; background: alpha(currentColor, .25); }
 .ks-dot.ks-big { min-width: 16px; min-height: 16px; }
 /* the solid colours: the lighter ones are mixed at run time, and one renderer (Broadway) showed the green as red */
@@ -8065,6 +8066,8 @@ class Window(Adw.ApplicationWindow):
         self.jobbar = Adw.Banner(revealed=False, use_markup=True, css_classes=["ks-jobbar"])
         self.jobbar.connect("button-clicked", lambda *_: self.jobbar_open())
         self._jobbar, self._jobbar_failed, self._job_lines = None, None, None
+        # a job of the control node's (heard_bar); the ones opened here; the ones that were this window's own
+        self._node_bar, self._node_seen, self._node_mine = None, set(), set()
         content_tb.add_top_bar(self.jobbar)
         self.content_page = Adw.NavigationPage(title="Overview", child=content_tb)
 
@@ -9568,9 +9571,10 @@ class Window(Adw.ApplicationWindow):
             self.toast(said, "ok")
             self.sync(after_save=True)
 
-    def leave_out(self, host, key):
+    def leave_out(self, host, key, on=True):
         """A warning this machine does not show any more (its setting `quiet`): it stays as a note.
-        Gone from the screen at once; the next look at the machines says the same by itself."""
+        Gone from the screen at once; the next look at the machines says the same by itself. `on` False: Unmute, the
+        key out of that setting again; the note goes at once, the warning comes back with the next look."""
         if self.doc.dirty:
             self.toast("Save your other changes first")
             return
@@ -9581,13 +9585,17 @@ class Window(Adw.ApplicationWindow):
             self.toast("Saving on the control node…")
             return
         now = list(self.doc.get(host, ("quiet",)) or [])
-        if key in now:
+        if on and key in now:
             self.toast("%s: that warning is muted already" % host)
             return
-        self.doc.set(host, ("quiet",), now + [key])
+        if not on and key not in now:
+            self.toast("%s: that warning is not muted" % host)
+            return
+        self.doc.set(host, ("quiet",), (now + [key]) if on else [k for k in now if k != key])
         self.undo_discard = None
         said = ("%s stays without a backup (its setting Muted warnings brings the row back)" if key == "no-backup"
-                else "%s: that warning is muted from now on (its settings bring it back)") % host
+                else "%s: that warning is muted from now on (its settings bring it back)" if on
+                else "%s: unmuted, the warning is back with the next status check") % host
         where, done = self.save_on_node(said)       # (the network has a control node: there, as a change)
         if where == "node" and not done and done is not SAVED_THERE:
             return
@@ -9597,10 +9605,12 @@ class Window(Adw.ApplicationWindow):
             except OSError as e:
                 self.alert("Save failed", str(e))
                 return
-        if key == "no-backup":              # (Overview's row, from the listing: gone until the next one says the same)
+        if key == "no-backup" and on:       # (Overview's row, from the listing: gone until the next one says the same)
             (self.status.get(host) or {})["unbacked"] = []
         live = self.live.get(host)
-        if live:
+        if live and not on:                 # (its note goes; the warning is the next look's to say)
+            live["details"] = [d for d in live.get("details") or [] if d.get("quiet") != key]
+        elif live:
             gone = [p for p in live.get("problems") or [] if p.get("key") == key and p.get("level") == "warn"]
             live["problems"] = [p for p in live["problems"] if p not in gone]
             live.setdefault("notes", []).extend("muted: " + p["text"] for p in gone)
@@ -9797,9 +9807,18 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(self.render_machines)
         every.connect("toggled", all_of_them)
         row = Gtk.ListBoxRow(activatable=False, selectable=False, css_classes=["ks-thead"])
-        row.set_child(self.ui_cells(t, [(k, every if k == "tick" else Gtk.Label(label=h, xalign=0, tooltip_text=tip or None,
-                                                                               hexpand=k == "name"))
-                                        for k, h, tip in t["cols"]], cols))
+        def column(k, h, tip):
+            if k == "tick":
+                return every
+            if k == "use":              # the load's three bars, each under its word (ui.LOAD_HEADS)
+                words = Gtk.Box(spacing=3, tooltip_text=tip or None)
+                for w in uimod.LOAD_HEADS:
+                    label = Gtk.Label(label=w, xalign=.5)
+                    label.set_size_request(30, -1)
+                    words.append(label)
+                return words
+            return Gtk.Label(label=h, xalign=0, tooltip_text=tip or None, hexpand=k == "name")
+        row.set_child(self.ui_cells(t, [(k, column(k, h, tip)) for k, h, tip in t["cols"]], cols))
         lb.append(row)
         for r in g["rows"]:
             lb.append(self.ui_table_row(r, t, cols))
@@ -9858,10 +9877,16 @@ class Window(Adw.ApplicationWindow):
                 parts.append(caption("–"))
             parts.set_size_request(250, -1)
             parts.set_tooltip_text(titles or None)   # what each is, in full
+            go = self.ui_action(r["parts_go"]) if r.get("parts_go") else None
+            if go:                  # (its apps lead to where they are set, its Settings tab's Apps: 514 step 2)
+                inner, parts = parts, Gtk.Button(child=parts, css_classes=["flat", "ks-cellbtn"], valign=Gtk.Align.CENTER,
+                                                 tooltip_text=titles or None)
+                inner.set_tooltip_text(None)
+                parts.connect("clicked", lambda *_: go())
             use = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER)
             use.set_size_request(96, -1)
             for label, used in r["use"]:
-                bar = meter(used, tooltip_text="%s %d %%" % (label, used * 100))
+                bar = meter(used or 0, tooltip_text="%s %d %%" % (label, used * 100) if used is not None else "%s: not reported" % label)
                 bar.set_size_request(30, -1)
                 use.append(bar)
             if not r["use"]:
@@ -9880,7 +9905,20 @@ class Window(Adw.ApplicationWindow):
         else:
             row.ks_host = name
         row.ks_go = self.ui_action(r["go"])
-        row.set_child(self.ui_cells(t, [("tick", tick), ("name", who), ("state", state)] + cells, cols))
+        box = self.ui_cells(t, [("tick", tick), ("name", who), ("state", state)] + cells, cols)
+        if r.get("load") and self.compact:
+            # its load in words where the load's column is left out (a narrow window): a line under its name and state, as
+            # on the page (521 C)
+            line = caption(r["load"])
+            line.set_margin_start(box.get_margin_start() + tick.measure(Gtk.Orientation.HORIZONTAL, -1)[1] + box.get_spacing())
+            line.set_margin_end(box.get_margin_end())
+            line.set_margin_bottom(box.get_margin_bottom())
+            box.set_margin_bottom(0)
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            outer.append(box)
+            outer.append(line)
+            box = outer
+        row.set_child(box)
         return row
 
     def render_machines_classic(self):
@@ -11564,6 +11602,7 @@ class Window(Adw.ApplicationWindow):
                 ["netboot", path, host, "--cancel"], "Cancelling the reinstall of %s…" % host)),
             "apply": lambda: self.confirm_apply(host), "apply-at": lambda: self.apply_at_dialog(host),
             "firmware": lambda: self.firmware_ask(host), "mute": lambda: self.leave_out(rest.split(":")[0], host),
+            "unmute": lambda: self.leave_out(rest.split(":")[0], host, on=False),
             "take-site": lambda: self.take_site(host, rest.rpartition(":")[0]),
             "firmware-now": lambda: self.firmware_ask(host),        # (its question offers Install and reboot now)
             "luks": lambda: self.show_luks(host), "master-use": lambda: self.master_use_ask(host),
@@ -13429,10 +13468,17 @@ class Window(Adw.ApplicationWindow):
                 except OSError:
                     return
                 self.watcher, first, down = p, True, None
+                GLib.idle_add(self.heard_bar, gen, None)        # (a stream opened anew says its bar again, if one runs)
                 for line in p.stdout:
                     if self.watching != gen:
                         break
                     kind, _, what = line.strip().partition(" ")
+                    if kind == "applying":      # the bar of a job there, whoever started it (ui.applying)
+                        try:
+                            GLib.idle_add(self.heard_bar, gen, json.loads(what))
+                        except ValueError:
+                            pass
+                        continue
                     if kind == "down":          # (what goes down on purpose, told before it goes)
                         try:
                             down = json.loads(what)
@@ -13455,6 +13501,27 @@ class Window(Adw.ApplicationWindow):
                         return
                     time.sleep(1)
         threading.Thread(target=worker, daemon=True).start()
+
+    def heard_bar(self, gen, bar):
+        """The bar of a job on the control node, whoever started it (the page, Kiwi, another controller), as its event
+        `applying` says it; None: none. Shown under the header bar while this window runs no job of its own (521 A). A
+        job that runs while this window runs its own is that one (the node runs one job at a time): not shown again."""
+        if gen != self.generation:
+            return False
+        bar = bar if isinstance(bar, dict) and bar.get("title") else None
+        if bar and bar.get("job") and self.busy and self._job_lines is not None:
+            self._node_mine.add(bar["job"])
+        self._node_bar = bar
+        self.update_jobbar()
+        return False
+
+    def node_bar(self):
+        """Is the control node's bar (heard_bar) one to show? Not this window's own job again, not a failed one opened."""
+        b = self._node_bar
+        if not b:
+            return False
+        job = b.get("job") or ""
+        return not (job and (job in self._node_mine or (b.get("level") == "bad" and job in self._node_seen)))
 
     def heard_down(self, gen, got):
         """The machines that go down on purpose, as the control node says it before they go ({down, say}; {}: none), kept while
@@ -14679,11 +14746,18 @@ class Window(Adw.ApplicationWindow):
         return said
 
     def jobbar_open(self):
-        """Open job: this window's job's output, or where the bar leads (the machines that follow: Overview)."""
+        """Open job: this window's job's output, a job of the control node's on its control page, or where the bar leads
+        (the machines that follow: Overview)."""
         b = self._jobbar or {}
         if b.get("go") == "output":
             self._jobbar_failed = None
             self.b_log.set_active(True)
+            self.update_jobbar()
+        elif b.get("job") and str(b.get("go") or "").startswith("/jobs/"):
+            page = self.control_url()
+            self._node_seen.add(b["job"])       # (a failed one goes once opened, as on the page)
+            if page:
+                Gtk.UriLauncher.new(page + b["go"]).launch(self, None, None)
             self.update_jobbar()
         elif b.get("go"):
             then = self.ui_action(b["go"])
@@ -14701,6 +14775,8 @@ class Window(Adw.ApplicationWindow):
                 go="output", button="Open job")
         elif self._jobbar_failed:
             b = self._jobbar_failed
+        elif self.node_bar():
+            b = self._node_bar
         elif self.doc.path and not self.locked():
             try:
                 b = uimod.applying((), {m["name"]: m["engine"] for m in self.ui_net()["machines"] if m.get("engine")})

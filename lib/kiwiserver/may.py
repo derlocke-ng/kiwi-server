@@ -203,7 +203,7 @@ ROUTES.update(_routes(
     "settings",
     # settings: the forms and their saves (a form shows what is written free-form, which may be a secret)
     "GET:/settings POST:/settings GET:/hosts/{name}/settings POST:/hosts/{name}/settings GET:/api/settings POST:/api/settings",
-    "POST:/api/secrets/keep POST:/hosts/{name}/quiet POST:/api/hosts/{name}/quiet GET:/modules POST:/modules/{what}",
+    "POST:/api/secrets/keep POST:/hosts/{name}/quiet POST:/hosts/{name}/unquiet POST:/api/hosts/{name}/quiet GET:/modules POST:/modules/{what}",
     "GET:/api/modules POST:/api/modules",
     # machines: added, adopted, reinstalled, their parts moved, their disks
     "GET:/machines/add POST:/machines/add POST:/machines/add-master POST:/machines/adopt POST:/machines/bare",

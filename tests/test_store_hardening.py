@@ -55,16 +55,33 @@ def left_in(d, prefix):
 
 
 class TestWhatAStoreHolds(unittest.TestCase):
-    def test_a_link_out_of_the_store_is_refused(self):
-        """A store is encrypted for public keys: what is in it stays inside it, also a link that nothing is written through
-        yet (util._write follows links). A link to a place inside it is kept."""
+    def test_a_link_out_of_the_store_is_left_out_and_the_store_opens(self):
+        """A store is encrypted for public keys: what is in it stays inside it. A link that points out of it is not made
+        (util._write follows links), the rest opens, and it is said; one to a place inside it is kept."""
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
-        store.extract(tar_of(("ca", None), ("ca/key", "k"), ("same", "->ca/key"), ("ca/up", "->../same")), os.path.join(d, "tree"))
-        self.assertEqual(os.readlink(os.path.join(d, "tree", "same")), "ca/key")
-        for i, link in enumerate(("/etc/passwd", "../../elsewhere", "../ca/../../x")):
-            with self.assertRaisesRegex(KiwiError, "through a link"):
-                store.extract(tar_of(("ca", None), ("ca/out", "->" + link)), os.path.join(d, "t%d" % i))
+        os.makedirs(os.path.join(d, "elsewhere"))
+        for i, link in enumerate(("/etc/passwd", os.path.join(d, "elsewhere"), "../../elsewhere", "../ca/../../x")):
+            tree = os.path.join(d, "t%d" % i)
+            with mock.patch.object(util, "warn") as warned:
+                store.extract(tar_of(("ca", None), ("ca/key", "k"), ("same", "->ca/key"), ("ca/up", "->../same"),
+                                     ("ca/out", "->" + link), ("seed", "S")), tree)
+            self.assertFalse(os.path.lexists(os.path.join(tree, "ca", "out")))
+            self.assertEqual(os.readlink(os.path.join(tree, "same")), "ca/key")
+            self.assertEqual(util.read_text(os.path.join(tree, "seed")), "S")
+            self.assertEqual([c.args[0] for c in warned.call_args_list], ["ca/out: a link that leaves the secret store was left out"])
+        self.assertEqual(os.listdir(os.path.join(d, "elsewhere")), [])
+
+    def test_what_would_be_written_through_such_a_link_is_refused(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "elsewhere"))
+        out = "->" + os.path.join(d, "elsewhere")
+        for i, members in enumerate(((("ca", out), ("ca/planted", "x")), (("seed", out), ("seed", "x")),
+                                     (("ca", out), ("ca/deeper", None), ("ca/deeper/planted", "x")))):
+            with mock.patch.object(util, "warn"), self.assertRaisesRegex(KiwiError, "through a link"):
+                store.extract(tar_of(*members), os.path.join(d, "t%d" % i))
+        self.assertEqual(os.listdir(os.path.join(d, "elsewhere")), [])
 
 
 @unittest.skipUnless(AGE, "age not installed")

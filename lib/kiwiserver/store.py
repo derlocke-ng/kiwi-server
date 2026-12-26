@@ -419,24 +419,31 @@ def _pack(root):
 def extract(data, target):
     """A store's tar into a directory. A store is encrypted for public keys, which anyone can
     read: a file that opens is not proof of who made it. So nothing in it may write outside
-    the directory, not by its name and not through a link an earlier entry made."""
+    the directory, not by its name and not through a link an earlier entry made. A link that points
+    out of it is left out, with a warning, and the store opens all the same: it is not in the open
+    tree, so the next save drops it. Something written through such a link is refused."""
     os.makedirs(target, mode=0o700, exist_ok=True)
     root = os.path.realpath(target)
+    left = []                           # the links that point out of it, not made
     with tarfile.open(fileobj=io.BytesIO(data), mode="r") as tar:
         for m in tar.getmembers():
             if os.path.isabs(m.name) or ".." in m.name.split("/"):
                 raise KiwiError("the secret store holds a path that is not allowed: %s" % m.name)
             dest = os.path.join(target, m.name)
-            if os.path.commonpath([root, os.path.realpath(os.path.dirname(dest))]) != root or (
+            name = os.path.normpath(m.name)
+            if any(name == n or name.startswith(n + "/") for n in left) or \
+                    os.path.commonpath([root, os.path.realpath(os.path.dirname(dest))]) != root or (
                     os.path.islink(dest) and not m.issym()):
                 raise KiwiError("the secret store holds a path that leaves it through a link: %s" % m.name)
             if m.isdir():
                 os.makedirs(dest, mode=0o700, exist_ok=True)
             elif m.issym():
-                # (also one that points out of it and nothing comes after: util._write follows links, a later write would go there)
+                # (util._write follows links: a later write through this one would go outside)
                 to = os.path.realpath(os.path.join(os.path.dirname(dest), m.linkname))
                 if os.path.isabs(m.linkname) or os.path.commonpath([root, to]) != root:
-                    raise KiwiError("the secret store holds a path that leaves it through a link: %s" % m.name)
+                    util.warn("%s: a link that leaves the secret store was left out" % m.name)
+                    left.append(name)
+                    continue
                 os.symlink(m.linkname, dest)
             elif m.isreg():
                 os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)

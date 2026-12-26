@@ -3070,7 +3070,7 @@ def make_app(control: Control):
         """423 {"error", "reset": true}: a credential reset is under way (GET /api/credential-reset), and one click stops it."""
         if wants_json(request) or request.url.path.startswith("/api/") or "authorization" in request.headers:
             return JSONResponse({"error": credreset.FROZEN, "reset": True}, status_code=423, headers={"Cache-Control": "no-store"})
-        return went(request, "/", error=credreset.FROZEN)
+        return await run_in_threadpool(went, request, "/", error=credreset.FROZEN)
 
     @app.exception_handler(util.Unsaved)
     async def not_done(request: Request, exc):
@@ -3081,7 +3081,7 @@ def make_app(control: Control):
             return JSONResponse({"error": str(exc)}, status_code=409, headers={"Cache-Control": "no-store"})
         if request.method in ("GET", "HEAD"):
             return PlainTextResponse("kiwi-server: %s\n" % exc, status_code=503)
-        return went(request, "/", error=str(exc))
+        return await run_in_threadpool(went, request, "/", error=str(exc))
 
     @app.exception_handler(ClientDisconnect)
     async def hung_up(request: Request, exc):
@@ -3269,7 +3269,7 @@ def make_app(control: Control):
         """Why an action was not done, as a sentence: a capital first, but where it starts with a name (papaya, anna-phone)."""
         text = plain(error)
         first = text.split(" ", 1)[0].strip(":,")
-        names = {h.get("name") for h in ((control.fleet_kept() or {}).get("hosts") or [])} | set(control.devices()) if HOST.match(first) else ()
+        names = {h.get("name") for h in ((control.fleet_info() or {}).get("hosts") or [])} | set(control.devices()) if HOST.match(first) else ()
         return text if first in names else uimod.capital(text)
 
     def came(request):
@@ -6047,6 +6047,7 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e)}, status_code=400)
 
     @app.post("/hosts/{name}/remove")
+    @in_a_thread
     async def remove_erase_do(request: Request, name: str):
         """Remove and erase: its name as it was typed, and the data that is only there, ticked (lose:APP)."""
         form = await request.form()
@@ -6847,6 +6848,7 @@ def make_app(control: Control):
     ORDERED_SOME = {"desk-update": "OS update", "desk-profile": "Profile", "desk-restart": "Restart"}
 
     @app.post("/run-many")
+    @in_a_thread
     async def run_many(request: Request):
         """One action on the ticked machines (after Foreman): check, preview, apply, update or reboot."""
         form = await request.form()
@@ -8015,6 +8017,7 @@ def make_app(control: Control):
         return offboard_page(request, name)
 
     @app.post("/accounts/offboard/{name}")
+    @in_a_thread
     async def offboard_post(request: Request, name: str, csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
@@ -10409,6 +10412,7 @@ def make_app(control: Control):
         return controllers_page(request, removed=came(request).get("removed") or "")
 
     @app.post("/restored/publish")
+    @in_a_thread
     async def restored_publish(request: Request, csrf: str = Form("")):
         """The restored network reaches the machines (Control.publish_restored): Home's banner's button, and the controllers that
         were not ticked there go first."""

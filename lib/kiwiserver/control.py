@@ -11993,13 +11993,6 @@ class Control:
                 return None
             self._put(path, r.stdout)
             return data
-        return self.fleet_kept()
-
-    def fleet_kept(self):
-        """fleet_info as it is kept, None before the first look: it runs no command (for the event loop: web.why)."""
-        path = os.path.join(self.run, "fleet.json")
-        if self.locked():
-            return None
         try:
             data = json.loads(util.read_text(path))
         except (OSError, ValueError):

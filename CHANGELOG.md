@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.439.0 — 2.439.0: Review for sign-ups, settings set where shown, Kiwi Server as a Flatpak
+
+- New: Accounts: a sign-up request has one button, Review; it opens the request (who, their words, when, what Accept makes) with Deny and Accept inside.
+- New: a machine's Overview, its Next step and Rebuild…, and Erase everywhere lead from the words that name a setting to where it is set (Restart scheduled, Suspended and Wake-on-LAN, After install, Role, Restore after rebuild, Apps, the backup server's retention); a muted warning has Unmute, a data disk Disks…, and the Apps chips on Machines open a machine's apps.
+- New: Machines: the load's three bars stand under CPU, RAM and DISK; on a phone and in a narrow Kiwi Server the same as a line under each machine.
+- New: Kiwi Server as a Flatpak does what the installed app does on this computer (Connect, Kiwi Agent, kill switch, timers, operator Tang, certificates) and has the build tools of install media; `kiwi-server stick`, and Write stick… in the app, write install media onto a USB stick through UDisks2.
+- New: Kiwi Server shows the bar of a job on the control node that someone else started, and its sidebar counts a machine waiting for unlock.
+- Changed: a rotation of the service secrets ends the desktop enrolment codes that are out; make new ones after it.
+- Changed: words: Power on (was Wake), Kiwi (was Kiwi app), Use old key (was Restore old key and Revert key).
+- API: /api/home has waiting, waiting_all and each fact's to; /api/watch has restarted; /api/v1/events sends applying; POST /api/settings answers with said; /api/steps carries links; a sign-up request row has opens.
+- Hardening after an outside review: joining (enrolment codes, controller invites, one-time VPN keys, the first contact), and what the reverse proxy's log keeps of a request (kiwi-modules 0.236.1).
+- Tests: the drills of Disk unlock run on the VM host they are given.
+
 ## 2.438.0 — 2.438.0: Disk unlock with one setting and one button; a master at home; the applying bar
 
 - New: Disk unlock: one setting, At boot (Automatic, Planned restarts, On demand), for every machine and PC, asked in the first-run wizard and every Add; one button, Unlock disk (also Unlock all), on Overview, Machines, a machine's page and Disk unlock, in Kiwi and the CLI. Each machine has a key of its own on each Tang server, so a Tang server is silent for one machine without a change to its disk; Pause automatic unlock for the whole network; a Tang server's own switch; Rotate keys per machine. A machine's Tang servers, Required responses, Boot SSH, Allowed networks and Reboot on Tang loss are set in its row of Disk unlock too. Where Tang is silent the control node sends the LUKS password over Boot SSH on its LAN. A restart nobody planned sends a message.

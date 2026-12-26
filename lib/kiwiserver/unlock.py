@@ -460,10 +460,16 @@ PREPARE_DRACUT_SSHD = (PREPARE_DRACUT_SSHD.replace("RING_TIMEOUT_FILES_HERE", RI
                        .replace("BOOT_UNLOCK_HERE", BOOT_UNLOCK))
 # CoreOS: what the deployment that boots next holds, the first that rpm-ostree lists (a staged or pending one, else the booted one).
 # The others, the booted one and the rollback, keep what they had until an OS update pushes them out: a look at the whole status
-# found them too (the lab proof of 26 Dec 2026). An rpm-ostree without --jsonpath: the whole status, as before
+# found them too (the lab proofs of 26 Dec 2026). `status --jsonpath` (never with --json: rpm-ostree refuses both) answers an
+# array of one, here on one line. No answer: said, and nothing done
 NEXT_DEPLOYMENT = r'''
 next_deployment() {
-    rpm-ostree status --json --jsonpath '$.deployments[0]' 2>/dev/null | tr -d ' \n' | grep . || rpm-ostree status --json 2>/dev/null | tr -d ' \n' || true
+    local got
+    got=$(rpm-ostree status --jsonpath '$.deployments[0]' 2>/dev/null | tr -d ' \n') || got=
+    case $got in
+        '[{'*'"booted":'*'}]') printf '%s' "$got" ;;
+        *) echo "rpm-ostree did not say what its next boot holds (status --jsonpath)" >&2; return 1 ;;
+    esac
 }
 field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\[\([^]]*\)\].*/\1/p"; }
 '''
@@ -471,9 +477,10 @@ RING_TIMEOUTS_COREOS = "set -eu" + RING_TIMEOUT_FILES + NEXT_DEPLOYMENT + r'''
 set -- --track /etc/kiwi-curl/.curlrc --track /etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf
 [ -f /etc/systemd/system.conf.d/50-kiwi-watchdog.conf ] && set -- "$@" --track /etc/systemd/system.conf.d/50-kiwi-watchdog.conf
 # already in the next boot's: carried in (initramfs-etc), or taken in by its own regeneration (Boot SSH's)
-nx=$(next_deployment) have=
+nx=$(next_deployment) || { echo unknown; exit 0; }
+have=
 case $(field "$nx" initramfs-etc) in *kiwi-curl*) have=1 ;; esac
-case $nx in *'"regenerate-initramfs":false'*) ;; *) case $(field "$nx" initramfs-args) in *kiwi-curl*) have=1 ;; esac ;; esac
+case $nx in *'"regenerate-initramfs":true'*) case $(field "$nx" initramfs-args) in *kiwi-curl*) have=1 ;; esac ;; esac
 if [ -z "$have" ]; then
     n=0
     until out=$(rpm-ostree initramfs-etc "$@" 2>&1); do
@@ -1552,33 +1559,30 @@ REMOVE_DRACUT_SSHD = OSTREE_WAITS + NEXT_DEPLOYMENT + r'''
 set -eu
 d=/etc/dracut-sshd k=/etc/ssh/dracut_ssh_host_ed25519_key r=@ON_MACHINE@ mf=/etc/kiwi-server/unlock-boot.mark
 there= regen=
-# what the next boot holds counts, not the rollback's (that has it until an OS update pushes it out)
-nx=$(next_deployment)
+# what the next boot holds counts, not the rollback's (that has it until an OS update pushes it out). Not known: nothing done
+nx=$(next_deployment) || exit 1
 # (its own regeneration, which PREPARE_DRACUT_SSHD turned on: by its files there, or by what it took in)
-case $nx in
-    *'"regenerate-initramfs":true'*) on=1 ;;
-    *'"regenerate-initramfs":false'*) on= ;;
-    *) on=; case $(rpm-ostree initramfs 2>/dev/null || true) in *"regeneration: enabled"*) on=1 ;; esac ;;
+case $nx in *'"regenerate-initramfs":true'*)
+    if [ -e $d ] || case $(field "$nx" initramfs-args) in *kiwi-*) true ;; *) false ;; esac; then regen=1 there=1; fi ;;
 esac
-if [ -n "$on" ]; then
-    if [ -e $d ] || case $(field "$nx" initramfs-args) in *kiwi-*) true ;; *) false ;; esac; then regen=1 there=1; fi
-fi
-layered() { case $(next_deployment) in *'"dracut-sshd"'*) true ;; *) false ;; esac; }
-if layered; then there=1; fi
+layered() { case $(field "$1" requested-packages) in *'"dracut-sshd"'*) true ;; *) false ;; esac; }
+if layered "$nx"; then there=1; fi
 for f in $d $k $k.pub $r $mf; do if [ -e "$f" ]; then there=1; fi; done
 [ -n "$there" ] || exit 0
-if [ -n "$regen" ]; then ostree_waits initramfs --disable >/dev/null; fi
-if layered; then
+if [ -n "$regen" ] && ! out=$(ostree_waits initramfs --disable 2>&1); then
+    case $out in *"already disabled"*) ;; *) printf '%s\n' "$out" >&2; exit 1 ;; esac
+fi
+if layered "$nx"; then
     if ! out=$(ostree_waits uninstall dracut-sshd 2>&1); then
         case $out in *"not currently requested"*|*"not requested"*) ;; *) printf '%s\n' "$out" >&2; exit 1 ;; esac
     fi
 fi
 rm -rf "${d:?}" "${r:?}"; rm -f $k $k.pub $mf
 echo removed
-# an earlier deployment, kept for a rollback, still has it in its boot system on /boot
-n=$(next_deployment | grep -o '"dracut-sshd"' | wc -l)
-a=$(rpm-ostree status --json 2>/dev/null | tr -d ' \n' | grep -o '"dracut-sshd"' | wc -l)
-if [ "$a" -gt "$n" ]; then echo "kept for a rollback"; fi
+# another deployment, kept for a rollback, still has it in its boot system on /boot (the next one: no longer)
+nx=$(next_deployment) || exit 0
+had() { tr -d ' \n' | grep -o '"requested-packages":\[[^]]*\]' | grep -c '"dracut-sshd"' || true; }
+if [ "$(rpm-ostree status --json 2>/dev/null | had)" -gt "$(printf '%s' "$nx" | had)" ]; then echo "kept for a rollback"; fi
 '''
 
 
@@ -1643,8 +1647,12 @@ def bind(host, tgt, servers, force=False):
         util.say("%s: the leash is off" % host.name)
     if not host.cfg["unlock"].get("ssh"):      # (first: on CoreOS its own boot system gives way before the time limits go in)
         boot_ssh_off(host, tgt)
-    if coreos and not host.cfg["unlock"].get("ssh") and b"updated" in remote.run(tgt, RING_TIMEOUTS_COREOS):
+    timeouts = remote.run(tgt, RING_TIMEOUTS_COREOS) if coreos and not host.cfg["unlock"].get("ssh") else b""
+    if b"updated" in timeouts:
         util.say("%s: the unlock at boot gives a silent Tang server seconds, not minutes, from the next boot on" % host.name)
+    elif b"unknown" in timeouts:
+        util.warn("%s: rpm-ostree did not say what its next boot holds: Clevis's time limits stay as they are. The next apply "
+                  "asks again" % host.name)
     if host.cfg["unlock"].get("ssh"):
         _initramfs_ssh(host, tgt, servers)
         if coreos:

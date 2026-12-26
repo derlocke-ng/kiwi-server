@@ -266,7 +266,15 @@ class RestartGuardTest(unittest.TestCase):
         self.assertEqual(careful.kept_from_restart(ring, "t", run=says()), "")
         self.assertIn("do not answer", careful.kept_from_restart(ring, "t", run=says("rings-silent")))
         self.assertIn("forwarded", careful.kept_from_restart(host(rings=["infra"], via={"infra": "http://127.0.0.1:7500"}), "t", run=says()))
-        self.assertIn("someone unlocks", careful.kept_from_restart(host(rings=["infra"], opens="by-a-person"), "t", run=says()))
+        self.assertIn("someone unlocks", careful.kept_from_restart(host(rings=["infra"], at_boot="on-demand"), "t", run=says()))
+        self.assertIn("someone unlocks", careful.kept_from_restart(host(rings=["infra"], at_boot="planned"), "t", run=says()))
+        self.assertEqual(careful.kept_from_restart(host(rings=["infra"], at_boot="on-demand"), "t", run=says(), opened=True), "")
+        # On demand and Self-unlock for updates (the owner, 25 Dec 2026: Self-unlock wins): an update's restart goes ahead once its
+        # TPM opens the disk (cli.self_unlock_for_update turned it on first); without that it is kept back, and so is every
+        # restart outside an update, where Self-unlock is off
+        both = host(rings=["infra"], at_boot="on-demand", self="updates")
+        self.assertEqual(careful.kept_from_restart(both, "t", run=says("self-unlock")), "")
+        self.assertIn("someone unlocks", careful.kept_from_restart(both, "t", run=says()))
         self.assertIn("did not say", careful.kept_from_restart(host(), "t", run=silent))           # no answer: not rebooted
         self.assertEqual(careful.kept_from_restart(host()), "")                                    # (not asked: the fleet's word)
         self.assertIn("/usr/local/sbin/kiwi-key-only", careful.GUARDS_SCRIPT % {"key": "/usr/local/sbin/kiwi-key-only", "rings": "/r"})

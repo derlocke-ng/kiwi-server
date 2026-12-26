@@ -784,10 +784,10 @@ class ControlTest(WebBase):
         self.assertEqual([e["what"] for e in self.c.audit_tail(2)], ["login", "ssh logins left out"])        # (as before: every line)
         others = [e for e in self.said()[::-1] if not e["what"].startswith("ssh")]
         with mock.patch.object(type(self.c), "audit_tail", lambda s, n=50, ssh=True: [] if ssh else others):
-            self.assertEqual({x["text"] for x in self.c.odd()}, {"fig restarted, and nobody had asked for it", "The network password was changed"})
+            self.assertEqual({x["text"] for x in self.c.odd()}, {"fig restarted, not planned", "The network password was changed"})
         # and the page's Audit log has the others too
         body = self.ask("/activity")[1]
-        self.assertIn("Restarted, and nobody had asked for it", body)
+        self.assertIn("Restarted, not planned", body)
         self.assertIn("carla (10.8.1.%d)" % sshlogins.MOST_AN_HOUR, body)
 
     def flood(self, machines, hours=48):

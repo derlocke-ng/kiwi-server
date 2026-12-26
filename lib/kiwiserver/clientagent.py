@@ -65,7 +65,8 @@ LIMIT = 64 * 1024
 # 60: with the kill switch armed, a master's new address that the kill switch found (kiwi-killswitch 0.8.0, network_master_found) is
 # taken; its file names each master's server (backlog 517 a). One wrong answer for a silent master's name no longer keeps the right
 # address shut for ten minutes, and a key that wg_next turned stays turned there too
-VERSION = 60        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 61: the keys' HMACs by kiwi_hmac (unitsh.HMAC), never on a command line (hardening)
+VERSION = 61        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -191,7 +192,7 @@ st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
 ks_needs() { if [ "$(cat "$st/kind" 2>/dev/null)" = managed ]; then echo "$KS_MANAGED"; else echo "$KS_NEEDS"; fi; }
 ks_new() { local n; n=$(ks_needs); [ -n "$1" ] && [ "$(printf '%%s\n%%s\n' "$n" "$1" | sort -V | head -n 1)" = "$n" ]; }      # VERSION: new enough
 # With the kill switch in full, the control node's LAN address is not reached (the LAN is closed): its VPN address is, at home too
-''' + machineagent.WAYS.strip("\n").replace("%", "%%") + r'''
+''' + machineagent.WAYS.strip("\n").replace("%", "%%") + "\n" + unitsh.HMAC.strip("\n").replace("%", "%%") + r'''
 luks() {        # the LUKS disk the system starts from (under /sysroot on Fedora Atomic, else /), and once bound the one with
     # its UUID: not the first one lsblk lists, which may be a stick or a second encrypted disk (the outside review of
     # 20 Dec 2026, L1: its slot was unbound on whatever disk came first)
@@ -2658,7 +2659,7 @@ send() {        # its report: the answer's code
 }
 first() {       # the first contact, with its public half ($pub), signed with the one-time key its enrolment code brought: the answer's code
     curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' -X POST -H "Content-Type: text/plain" \
-        -H "X-Kiwi-Client: $NAME" -H "X-Kiwi-Sign: $(printf 'client-first-key\n%%s\n%%s' "$NAME" "$pub" | openssl dgst -sha256 -hmac "$(cat "$d/first")" -r 2>/dev/null | cut -d' ' -f1)" \
+        -H "X-Kiwi-Client: $NAME" -H "X-Kiwi-Sign: $(printf 'client-first-key\n%%s\n%%s' "$NAME" "$pub" | kiwi_hmac "$d/first" 2>/dev/null)" \
         --data-binary "$pub" "$URL/api/client/first-key" 2>"$err"
 }
 enrolled() {    # does it have a signing key the control node knows? An enrolment code brought a one-time key ($d/first): a new
@@ -3111,16 +3112,19 @@ def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
     crypt, clevis, updates, agent, exit, exit_via, exit_gateway, auto_connect, killswitch, network_mode, network_choice, ca, wg, next}."""
     out = {"vpn": []}
+
+    def plain(v):               # free text without control characters: it is printed as it came, in a terminal too
+        return re.sub(r"[\x00-\x1f\x7f-\x9f]", "", v)
     for line in (text or "").splitlines():
         k, _sp, v = line.partition(" ")
         v = v.strip()
         if k == "vpn":
-            link, _sp, addr = v.partition(" ")
+            link, _sp, addr = plain(v).partition(" ")
             out["vpn"].append({"link": link[:32], "address": addr[:64]})
         elif k in ("uptime", "crypt", "clevis") and v.isdigit():
             out[k] = int(v)
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust", "joined"):
-            out[k] = v[:200]
+            out[k] = plain(v)[:200]
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
             out[k] = v
         elif k == "exit_gateway" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .:()-]{0,79}", v):     # or the node at home (agent 55)
@@ -3876,13 +3880,13 @@ def join_command(url, code, ca_b64):
             % (ca_b64, url, code))
 
 
-def unlock_tree(name, block, servers, facts):
-    """The clevis policy of a client's disk (docs/design/unlock.md, desktops; the switched rings of
-    the machines): every ring it names (or `threshold` of them), and with `switch` its own ring as
-    well, which the control node runs, stops or runs for a while: auto-unlock on, off, for N
-    minutes. None without rings. `servers`: unlock.ring_servers; `facts(server, ring)`: (thumbprint,
-    advertisement). A computer finds a ring at boot at its machine's fixed address at home, one on the
-    master at the master's public address, or where `unlock.via` says."""
+def unlock_tree(name, block, servers, adv):
+    """The clevis policy of a client's disk (docs/design/unlock.md, PCs): every Tang server it names (or `threshold` of them),
+    each with the PC's own key there, and where more than one is required its emergency key on any one of them. When they
+    answer for it is At boot's, the Tang servers' folder (tangkeys.py), not the disk's. None without rings.
+    `servers`: unlock.ring_servers; `adv(server, ring, key)`: the advertisement of that key (tangkeys.advs). A computer finds
+    a ring at boot at its machine's fixed address at home, one on the master at the master's public address, or where
+    `unlock.via` says."""
     import json
     from . import unlock as unlockmod
     u = (block or {}).get("unlock") or {}
@@ -3891,7 +3895,7 @@ def unlock_tree(name, block, servers, facts):
         return None
     via = u.get("via") or {}
 
-    def pin(ring):
+    def pin(ring, key=name):
         if ring not in servers:
             raise KiwiError("%s: no machine of this network runs the Tang server %s (the `tang` app's Tang servers)" % (name, ring))
         server, port = servers[ring]
@@ -3910,12 +3914,9 @@ def unlock_tree(name, block, servers, facts):
         else:
             raise KiwiError("%s: the Tang server %s is on %s, which has no static IP address on site: unlock.via says where "
                             "the desktop finds it at boot" % (name, ring, server.name))
-        _thp, adv = facts(server, ring)
-        return {"url": where, "adv": json.loads(adv)}
+        return {"url": where, "adv": json.loads(adv(server, ring, key))}
     t = int(u.get("threshold") or len(rings))
     if not 1 <= t <= len(rings):
         raise KiwiError("%s: unlock.threshold is between 1 and %d, its Tang servers" % (name, len(rings)))
-    base = {"t": t, "pins": {"tang": [pin(r) for r in rings]}}
-    if u.get("switch"):
-        return {"t": 2, "pins": {"sss": [base], "tang": [pin(str(u["switch"]))]}}
-    return base
+    main = [pin(r) for r in rings]
+    return unlockmod.tree_of(main, t, [pin(r, name + ".now") for r in rings] if t > 1 and len(rings) > 1 else None)

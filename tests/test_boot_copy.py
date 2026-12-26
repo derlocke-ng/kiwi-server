@@ -1,0 +1,406 @@
+"""The network backup on each machine's boot partition (backlog 365, piece 3; docs/design/emergency-recovery.md): the same
+file as the offsite host gets, one copy, only where /boot is a partition of its own and keeps room for the system's updates,
+a read-only /boot written in a mount namespace of its own. The machine side runs here against a folder that stands in for
+/boot, with findmnt, unshare and mount stood in for (df, find and sync where a test says so); tests/drills/boot-copy-vm.py
+proves it on Fedora CoreOS and Debian."""
+import os
+import shutil
+import subprocess
+import time
+import unittest
+from unittest import mock
+
+import yaml
+
+from kiwiserver import backup, cli, config, emergency, fleetstate, remote, store as storemod
+from test_kiwiserver import StoreBase, have, write
+
+AGE = have("age") and have("age-keygen")
+NAME = "20261226T030000Z.age"
+COPY = b"age-encryption.org/v1\n" + b"x" * 1002          # (1 KB, as an age file begins)
+# findmnt: FAKE_MNT's lines for --mountpoint (FSTYPE VFS-OPTIONS FS-OPTIONS FSROOT MAJ:MIN, bottom mount first), FAKE_ALL's
+# for a list of every mount (MAJ:MIN VFS-OPTIONS); without -r its first column padded as findmnt pads it
+STUBS = {
+    "findmnt": '#!/bin/sh\ncase " $* " in *" --mountpoint "*) t=${FAKE_MNT:-} ;; *) t=${FAKE_ALL:-} ;; esac\n[ -n "$t" ] || exit 1\n'
+               'case " $* " in *" -r "*) printf \'%s\\n\' "$t" ;; *) printf \'%s\\n\' "$t" | awk \'{ l[NR] = $0; if (length($1) > w) w = length($1) }'
+               ' END { for (i = 1; i <= NR; i++) { split(l[i], a, " "); printf "%-" w "s %s\\n", a[1], substr(l[i], length(a[1]) + 2) } }\' ;; esac\n',
+    "unshare": '#!/bin/sh\necho "unshare $1 $2 $3" >> "$FAKE_LOG"\nshift 3\nexec "$@"\n',
+    "mount": '#!/bin/sh\necho "mount $*" >> "$FAKE_LOG"\n[ -z "${FAKE_RO:-}" ]\n',
+    # FAKE_DF_K: KB free without our folder's files (FAKE_TAKEN_K fewer once FAKE_TAKEN_ON is there: the system took it)
+    "df": '#!/bin/sh\ncase " ${FAKE_FAIL:-} " in *" df "*) exit 1 ;; esac\n[ -n "${FAKE_DF_K:-}" ] || exec "$REAL_DF" "$@"\n'
+          'eval b=\\${$#}\nu=$("$REAL_FIND" "$b/kiwi-network-backup" -type f -printf \'%s\\n\' 2>/dev/null | awk \'{ s += $1 } END { print int(s / 1024) }\')\n'
+          '[ -n "${FAKE_TAKEN_ON:-}" ] && [ -f "$b/kiwi-network-backup/$FAKE_TAKEN_ON" ] && u=$(( u + FAKE_TAKEN_K ))\n'
+          'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "fake 1000000 $u $(( FAKE_DF_K - u )) 1% $b"\n',
+    "find": '#!/bin/sh\ncase " ${FAKE_FAIL:-} " in *" find "*) exit 1 ;; esac\nexec "$REAL_FIND" "$@"\n',
+    "sync": '#!/bin/sh\nif [ "${1:-}" != -f ]; then case " ${FAKE_FAIL:-} " in *" sync "*) exit 1 ;; esac; [ -z "${FAKE_SLOW:-}" ] || sleep "$FAKE_SLOW"; fi\n'
+            'exec "$REAL_SYNC" "$@"\n',
+}
+
+
+class Machine:
+    """A machine as backup.store_boot meets it: the script with sh, here, against a folder in place of /boot."""
+    def __init__(self, tmp, mnt="ext4 rw,relatime rw,seclabel / 8:1", ro=False, sent=None, ostree=False, **env):
+        self.boot, self.work, self.bin, self.log = (os.path.join(tmp, d) for d in ("boot", "work", "stubs", "log"))
+        self.mark = os.path.join(tmp, "ostree-booted")
+        for d in (self.boot, self.work, self.bin):
+            os.makedirs(d, exist_ok=True)
+        if ostree:
+            write(self.mark, "")
+        for name, text in STUBS.items():
+            write(os.path.join(self.bin, name), text)
+            os.chmod(os.path.join(self.bin, name), 0o755)
+        self.env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_MNT=mnt, FAKE_LOG=self.log,
+                        FAKE_RO="1" if ro else "", REAL_DF=shutil.which("df"), REAL_FIND=shutil.which("find"),
+                        REAL_SYNC=shutil.which("sync"), **env)
+        self.env.setdefault("FAKE_ALL", " ".join(mnt.splitlines()[-1].split()[4:5] + mnt.splitlines()[-1].split()[1:2]) if mnt else "")
+        self.sent, self.scripts = sent, []
+
+    def __call__(self, tgt, script, data, runner, timeout=None):
+        self.scripts.append((tgt, timeout))
+        r = subprocess.run(["sh", "-c", script], input=self.sent if self.sent is not None else data, env=self.env,
+                           capture_output=True, timeout=60)
+        self.err = r.stderr.decode(errors="replace")
+        if r.returncode:
+            raise backup.KiwiError("exit %d: %s" % (r.returncode, self.err))
+        return r.stdout
+
+    def store(self, data, name=NAME, **over):
+        with mock.patch.object(backup, "BOOT", self.boot), mock.patch.object(backup, "BOOT_WORK", self.work), \
+                mock.patch.object(backup, "BOOT_OSTREE_MARK", self.mark, create=True), \
+                mock.patch.object(remote, "run", self), mock.patch.multiple(backup, create=True, **over) if over else _nothing():
+            return backup.store_boot(data, "core@192.0.2.5", name)
+
+    def folder(self):
+        d = os.path.join(self.boot, backup.BOOT_FOLDER)
+        return sorted(os.listdir(d)) if os.path.isdir(d) else None
+
+    def said(self):
+        return open(self.log).read() if os.path.exists(self.log) else ""
+
+
+class _nothing:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *_a):
+        return False
+
+
+class TestOnTheMachine(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-boot-copy-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_one_copy_the_newest_root_only_and_nothing_half_written_left(self):
+        m = Machine(self.tmp)
+        self.assertEqual(m.store(COPY, "20261224T030000Z.age"), ("kept", "20261224T030000Z.age"))
+        write(os.path.join(m.boot, backup.BOOT_FOLDER, ".incoming.Ab12Cd"), "cut off by a power cut")
+        self.assertEqual(m.store(COPY + b"2"), ("kept", NAME))
+        self.assertEqual(m.folder(), [NAME])
+        d = os.path.join(m.boot, backup.BOOT_FOLDER)
+        self.assertEqual(open(os.path.join(d, NAME), "rb").read(), COPY + b"2")
+        self.assertEqual((oct(os.stat(d).st_mode & 0o777), oct(os.stat(os.path.join(d, NAME)).st_mode & 0o777)), ("0o700", "0o600"))
+        self.assertEqual(m.scripts[-1], ("core@192.0.2.5", backup.BOOT_TIMEOUT))
+        self.assertEqual(os.listdir(m.work), ["kiwi-boot-copy.lock"])           # (what waited in /run is gone)
+        # an older one that comes late does not replace the newer one
+        self.assertEqual(m.store(COPY, "20261225T030000Z.age"), ("kept", NAME))
+        self.assertEqual(m.folder(), [NAME])
+        self.assertEqual(m.said(), "")                                          # (a writable /boot: no namespace, no remount)
+
+    def test_no_boot_partition_of_its_own_nothing_is_written(self):
+        for mnt in ("", "tmpfs rw,nosuid rw / 0:30", "overlay rw rw / 0:31", "btrfs rw rw,subvol=/root / 0:32",
+                    "ext4 rw,relatime rw /boot 253:0"):                     # (a folder of / bound there: no partition)
+            m = Machine(os.path.join(self.tmp, str(len(mnt))), mnt)
+            self.assertEqual(m.store(COPY), ("none", ""), mnt)
+            self.assertIsNone(m.folder())
+
+    def test_the_mount_on_top_counts(self):
+        # findmnt lists the mounts at /boot bottom first: an automount's autofs under the partition, a partition under a tmpfs
+        m = Machine(self.tmp, "autofs rw,relatime rw / 0:40\next4 ro,relatime ro,seclabel / 8:1")
+        self.assertEqual(m.store(COPY), ("kept", NAME))
+        self.assertEqual(m.said().splitlines()[0], "unshare -m --propagation private")     # (and its ro seen: padded otherwise)
+        m = Machine(os.path.join(self.tmp, "2"), "ext4 rw,relatime rw / 8:1\ntmpfs rw,relatime rw / 0:41")
+        self.assertEqual(m.store(COPY), ("none", ""))
+
+    def test_the_system_keeps_its_room_and_ours_goes_first(self):
+        m = Machine(self.tmp, FAKE_DF_K="4000")
+        m.store(COPY, "20261224T030000Z.age", BOOT_ROOM=1)
+        self.assertEqual(m.store(COPY, BOOT_ROOM=4000 << 10), ("full", ""))
+        self.assertIsNone(m.folder())                                           # the old one too: the room is the system's
+        self.assertEqual(m.store(COPY, BOOT_ROOM=4000 << 10), ("full", ""))
+        self.assertIsNone(m.folder())                                           # (no folder left behind either)
+        m.store(COPY, "20261224T030000Z.age", BOOT_ROOM=1000 << 10)
+        with open(os.path.join(m.boot, "initramfs.img"), "wb") as f:           # the biggest file of the system counts
+            f.truncate(3500 << 10)
+        self.assertEqual(m.store(COPY, BOOT_ROOM=1000 << 10), ("full", ""))
+        self.assertIsNone(m.folder())
+        m.env["FAKE_FAIL"] = "find"                                             # not known: none written
+        self.assertEqual(m.store(COPY, BOOT_ROOM=1), ("failed", ""))
+        self.assertIsNone(m.folder())
+
+    def test_a_free_space_not_known_keeps_what_is_there(self):
+        m = Machine(self.tmp, FAKE_DF_K="4000")
+        self.assertEqual(m.store(COPY, "20261224T030000Z.age", BOOT_ROOM=1), ("kept", "20261224T030000Z.age"))
+        m.env["FAKE_FAIL"] = "df"
+        self.assertEqual(m.store(COPY, BOOT_ROOM=1), ("failed", ""))
+        self.assertEqual(m.folder(), ["20261224T030000Z.age"])
+
+    def test_with_little_room_the_newer_one_stays_and_one_is_always_there(self):
+        # 1001 KB of room: the copy (1 KB) fits beside the room, two do not
+        m = Machine(self.tmp, FAKE_DF_K="1002")
+        self.assertEqual(m.store(COPY, BOOT_ROOM=1001 << 10), ("kept", NAME))
+        self.assertEqual(m.store(COPY, "20261225T030000Z.age", BOOT_ROOM=1001 << 10), ("kept", NAME))   # an older one came late
+        self.assertEqual(m.folder(), [NAME])
+        m.env["FAKE_FAIL"] = "sync"                                             # the next one cut off while it is written
+        self.assertEqual(m.store(COPY, "20261227T030000Z.age", BOOT_ROOM=1001 << 10), ("failed", ""))
+        self.assertEqual(m.folder(), [NAME])                                    # (the one before it is still there)
+        del m.env["FAKE_FAIL"]
+        self.assertEqual(m.store(COPY, "20261227T030000Z.age", BOOT_ROOM=1001 << 10), ("kept", "20261227T030000Z.age"))
+        self.assertEqual(m.folder(), ["20261227T030000Z.age"])
+        # a bigger one that does not fit: the one there stays while it leaves the system its room
+        self.assertEqual(m.store(COPY + b"y" * 2048, "20261228T030000Z.age", BOOT_ROOM=1001 << 10), ("full", "20261227T030000Z.age"))
+        self.assertEqual(m.folder(), ["20261227T030000Z.age"])
+
+    def test_what_the_system_takes_meanwhile_is_its_own(self):
+        m = Machine(self.tmp, FAKE_DF_K="3000", FAKE_TAKEN_ON=NAME, FAKE_TAKEN_K="2500")
+        self.assertEqual(m.store(COPY, BOOT_ROOM=1000 << 10), ("full", ""))
+        self.assertIsNone(m.folder())
+
+    def test_anything_else_with_such_a_name_gives_way(self):
+        m = Machine(self.tmp)
+        d = os.path.join(m.boot, backup.BOOT_FOLDER)
+        write(os.path.join(d, "20990101T000000Z.age"), "")                     # empty
+        write(os.path.join(d, "20980101T000000Z.age"), "x")                    # no age file
+        os.makedirs(os.path.join(d, "20970101T000000Z.age", "inside"))        # a folder
+        write(os.path.join(self.tmp, "outside"), "not ours")
+        os.symlink(os.path.join(self.tmp, "outside"), os.path.join(d, "20960101T000000Z.age"))
+        with open(os.path.join(d, "20950101T000000Z.age"), "wb") as f:        # a whole one, but dated years ahead
+            f.write(COPY)
+        self.assertEqual(m.store(COPY), ("kept", NAME))
+        self.assertEqual(m.folder(), [NAME])
+        self.assertEqual(open(os.path.join(d, NAME), "rb").read(), COPY)
+        self.assertEqual(open(os.path.join(self.tmp, "outside")).read(), "not ours")     # (what a link pointed at is left alone)
+
+    def test_on_ostrees_boot_partition_its_rollback_is_its_room(self):
+        m = Machine(self.tmp, ostree=True, FAKE_DF_K="3000")
+        os.makedirs(os.path.join(m.boot, "ostree", "fedora-coreos-0a1b"))
+        os.makedirs(os.path.join(m.boot, "loader.1", "entries"))
+        os.symlink("loader.1", os.path.join(m.boot, "loader"))
+        with open(os.path.join(m.boot, "ostree", "fedora-coreos-0a1b", "initramfs.img"), "wb") as f:
+            f.truncate(5000 << 10)                                              # (not counted: ostree drops its rollback's)
+        self.assertEqual(m.store(COPY, BOOT_ROOM_OSTREE=2000 << 10), ("kept", NAME))
+        self.assertEqual(m.store(COPY, BOOT_ROOM_OSTREE=3000 << 10), ("full", ""))
+        self.assertIsNone(m.folder())
+        os.remove(m.mark)                                                       # left from ostree, the system is not: apt's rule
+        self.assertEqual(m.store(COPY, BOOT_ROOM_OSTREE=1, BOOT_ROOM=1), ("full", ""))
+
+    def test_a_read_only_boot_partition_is_written_in_a_namespace_of_its_own(self):
+        m = Machine(self.tmp, "ext4 ro,relatime ro,seclabel / 8:1")
+        self.assertEqual(m.store(COPY), ("kept", NAME))
+        self.assertEqual(m.said().splitlines(), ["unshare -m --propagation private", "mount -o remount,rw " + m.boot])
+        m = Machine(os.path.join(self.tmp, "2"), "ext4 ro,relatime ro / 8:1", ro=True)   # it cannot be written: nothing is
+        self.assertEqual(m.store(COPY), ("read-only", ""))
+        self.assertIsNone(m.folder())
+
+    def test_read_only_beneath_a_writable_mount_is_left_so(self):
+        # the file system read-only under a mount that is not (ext4 after an error, errors=remount-ro): a remount would make
+        # it writable for everybody
+        m = Machine(self.tmp, "ext4 rw,relatime ro,seclabel / 8:1")
+        self.assertEqual((m.store(COPY), m.said(), m.folder()), (("read-only", ""), "", None))
+        # mounted once more elsewhere without ro of its own: that one would become writable
+        m = Machine(os.path.join(self.tmp, "2"), "ext4 ro,relatime ro / 8:1", FAKE_ALL="8:1 ro,relatime\n8:1 rw,relatime")
+        self.assertEqual((m.store(COPY), m.said(), m.folder()), (("read-only", ""), "", None))
+
+    def test_what_a_run_cut_off_left_in_run_goes(self):
+        m = Machine(self.tmp)
+        write(os.path.join(m.work, "kiwi-boot-copy.Ab12Cd", "in"), "killed")
+        self.assertEqual(m.store(COPY), ("kept", NAME))
+        self.assertEqual(os.listdir(m.work), ["kiwi-boot-copy.lock"])
+
+    def test_a_write_that_hangs_is_ended(self):
+        m = Machine(self.tmp, FAKE_SLOW="20")
+        began = time.time()
+        self.assertEqual(m.store(COPY, BOOT_PUT_TIMEOUT=2), ("failed", ""))
+        self.assertLess(time.time() - began, 15)
+        self.assertEqual([x for x in m.folder() if not x.startswith(".incoming.")], [])
+
+    def test_only_a_name_is_an_answer(self):
+        for said in (b"kept \n", b"kept\n", b"kept ../x\n", b"", b"kept %s failed\n" % NAME.encode()):
+            with mock.patch.object(remote, "run", lambda *_a, **_k: said):
+                self.assertEqual(backup.store_boot(COPY, "core@192.0.2.5", NAME), ("failed", ""), said)
+        with mock.patch.object(remote, "run", lambda *_a, **_k: b"full 20261225T030000Z.age\n"):
+            self.assertEqual(backup.store_boot(COPY, "core@192.0.2.5", NAME), ("full", "20261225T030000Z.age"))
+
+    def test_what_came_cut_short_or_changed_is_not_written(self):
+        m = Machine(self.tmp, sent=b"y")
+        self.assertEqual(m.store(b"x"), ("changed", ""))
+        self.assertIsNone(m.folder())
+
+    def test_too_large_goes_nowhere_and_a_name_is_a_time(self):
+        m = Machine(self.tmp)
+        self.assertEqual(m.store(b"x" * 9, BOOT_MOST=8), ("too-large", ""))
+        self.assertEqual(m.scripts, [])
+        with self.assertRaises(backup.KiwiError):
+            m.store(b"x", "../../etc/passwd")
+        self.assertEqual(m.scripts, [])
+
+    def test_the_stick_finds_the_newest(self):
+        d = os.path.join(self.tmp, "mnt", backup.BOOT_FOLDER)
+        self.assertIsNone(backup.boot_newest(os.path.join(self.tmp, "mnt")))
+        for n in ("20261224T030000Z.age", "20261225T030000Z.age"):
+            with open(os.path.join(d, n) if os.path.isdir(d) else (os.makedirs(d) or os.path.join(d, n)), "wb") as f:
+                f.write(COPY)
+        for n in ("notes.txt", ".incoming.Ab12Cd"):
+            write(os.path.join(d, n), "x")
+        write(os.path.join(d, "20261226T030000Z.age"), "")                     # (empty: a write cut off)
+        write(os.path.join(d, "20261228T030000Z.age"), "y")                    # (no age file)
+        self.assertEqual(backup.boot_newest(os.path.join(self.tmp, "mnt")), os.path.join(d, "20261225T030000Z.age"))
+        os.symlink(os.path.join(d, "20261224T030000Z.age"), os.path.join(d, "20261227T030000Z.age"))
+        self.assertEqual(backup.boot_newest(os.path.join(self.tmp, "mnt")), os.path.join(d, "20261225T030000Z.age"))
+        os.mkfifo(os.path.join(d, "20261229T030000Z.age"))                    # (never waited on)
+        self.assertEqual(backup.boot_newest(os.path.join(self.tmp, "mnt")), os.path.join(d, "20261225T030000Z.age"))
+
+    def test_the_stick_passes_over_what_goes_while_it_looks(self):
+        d = os.path.join(self.tmp, "mnt", backup.BOOT_FOLDER)
+        os.makedirs(d)
+        with open(os.path.join(d, "20261224T030000Z.age"), "wb") as f:
+            f.write(COPY)
+        listed = os.listdir
+        gone = mock.patch.object(os, "listdir", lambda p: listed(p) + ["20261230T030000Z.age"])    # listed, then gone
+        with gone, mock.patch.object(os.path, "isfile", lambda p: True), mock.patch.object(os.path, "islink", lambda p: False):
+            self.assertEqual(backup.boot_newest(os.path.join(self.tmp, "mnt")), os.path.join(d, "20261224T030000Z.age"))
+
+
+@unittest.skipUnless(AGE, "age not installed")
+class TestFromTheController(StoreBase):
+    def setUp(self):
+        super().setUp()
+        self.recovery = self.init()
+        raw = yaml.safe_load(open(self.f.path))
+        raw["hosts"] = {"a": {}, "b": {}, "c": {}}
+        with open(self.f.path, "w") as f:
+            yaml.safe_dump(raw, f)
+        self.fleet = config.Fleet.load(self.f.path)
+
+    def backup_to(self, *hosts, reach=None, boot=None):
+        stored, booted = [], []
+
+        def store_remote(data, tgt, name, keep=10):
+            if reach and tgt not in reach:
+                raise backup.KiwiError("ssh: connect to host %s: No route to host" % tgt)
+            stored.append(tgt)
+            return [name]
+
+        def store_boot(data, tgt, name):
+            booted.append((tgt, name, data))
+            return (boot or {}).get(tgt, ("kept", name))
+        with mock.patch.object(backup, "store_remote", store_remote), mock.patch.object(backup, "store_boot", store_boot), \
+                mock.patch.object(backup, "ssh_target", lambda h, over=None: h.name), \
+                mock.patch.object(cli, "copy_login", lambda *_a: None), mock.patch.object(cli, "offsite_copies", lambda *_a: []):
+            rc, out, err = self.run_cli("backup", self.f.path, *hosts)
+        return rc, out, err, stored, booted
+
+    def test_every_machine_that_got_it_gets_it_on_its_boot_partition_encrypted_whole(self):
+        rc, out, err, stored, booted = self.backup_to("a", "b", "c", reach={"a", "c"})
+        self.assertEqual(rc, 1, out + err)                                     # (b was not reached: that one fails as before)
+        self.assertEqual(stored, ["a", "c"])
+        self.assertEqual([t for t, _n, _d in booted], ["a", "c"])              # never one that did not get the network backup
+        self.assertEqual(len({d for _t, _n, d in booted}), 1)                  # (encrypted once, the same file for each)
+        tgt, name, wrapped = booted[0]
+        self.assertTrue(backup.OFFSITE_NAME.fullmatch(name))
+        for seen in (b"MANIFEST", b"secrets.recipients", b"kiwi-server", b"fleet.yaml"):
+            self.assertNotIn(seen, wrapped)
+        inner = backup.from_offsite(wrapped, self.recovery)
+        self.assertEqual(backup.read_copy(inner)[0]["fleet"], "fleet.yaml")
+        self.assertIn("a: the network backup on its boot partition too (%s)" % name, out)
+        state = cli.fleet_state(self.fleet)
+        self.assertEqual([cli.boot_copy_of(state, n) for n in "abc"], [name, "", name])     # (noted: a machine that leaves keeps it)
+
+    def test_what_did_not_work_there_is_a_warning_and_no_boot_partition_says_nothing(self):
+        first = self.backup_to("a", "b", "c")[4][0][1]
+        rc, out, err, stored, booted = self.backup_to("a", "b", "c", boot={"a": ("full", ""), "b": ("none", ""), "c": ("failed", "")})
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(stored, ["a", "b", "c"])
+        self.assertIn("a: the network backup is not on its boot partition: its boot partition has too little room left", err)
+        self.assertIn("c: the network backup is not on its boot partition: it could not be written there", err)
+        self.assertNotIn("b: the network backup on its boot", out + err)
+        # full: none kept there now; none: no boot partition (any more); failed: what it held before, as far as anyone knows
+        self.assertEqual([cli.boot_copy_of(cli.fleet_state(self.fleet), n) for n in "abc"], ["", "", first])
+        self.assertNotIn("b: the network backup is not on its boot", out + err)
+        with mock.patch.object(backup, "store_boot", side_effect=backup.KiwiError("core@b did not answer within 120 s")), \
+                mock.patch.object(backup, "store_remote", lambda *_a, **_k: ["x"]), mock.patch.object(cli, "copy_login", lambda *_a: None), \
+                mock.patch.object(backup, "ssh_target", lambda h, over=None: h.name), mock.patch.object(cli, "offsite_copies", lambda *_a: []):
+            rc, out, err = self.run_cli("backup", self.f.path, "a")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("a: the network backup is not on its boot partition: it could not be written there: core@b did not answer", err)
+
+    def test_the_two_parts_open_it(self):
+        st = storemod.Store.for_fleet(self.f.path)
+        made = emergency.make(st.pq())
+        st.take_emergency(made.public, made.copy_key)
+        _rc, _out, _err, _stored, booted = self.backup_to("a")
+        identity = emergency.from_parts(made.parts[1:], made.pq)
+        inner = backup.from_offsite(booted[0][2], identity)
+        backup.open_copy(inner, identity, emergency=True)                      # (its second signature checked)
+
+    def test_after_a_render_too_where_backup_hosts_names_them(self):
+        raw = yaml.safe_load(open(self.f.path))
+        raw["defaults"]["backup"] = {"hosts": ["a", "b"]}
+        with open(self.f.path, "w") as f:
+            yaml.safe_dump(raw, f)
+        booted = []
+        with mock.patch.object(backup, "store_remote", lambda *_a, **_k: ["x"]), \
+                mock.patch.object(backup, "store_boot", lambda data, tgt, name: booted.append(tgt) or ("kept", name)), \
+                mock.patch.object(backup, "ssh_target", lambda h, over=None: h.name), \
+                mock.patch.object(cli, "copy_login", lambda *_a: None), mock.patch.object(cli, "offsite_copies", lambda *_a: []):
+            cli.auto_backup(config.Fleet.load(self.f.path))
+        self.assertEqual(booted, ["a", "b"])
+
+
+    def test_a_machine_not_reached_for_it_keeps_nobody_else_from_theirs(self):
+        asked = []
+
+        def ssh_target(h, over=None):
+            asked.append(h.name)
+            if h.name == "a" and asked.count("a") == 3:     # (its network backup and its copy login went through)
+                raise backup.KiwiError("a: its name does not resolve")
+            return h.name
+        offsite, booted = [], []
+        with mock.patch.object(backup, "store_remote", lambda *_a, **_k: ["x"]), mock.patch.object(backup, "ssh_target", ssh_target), \
+                mock.patch.object(backup, "store_boot", lambda data, tgt, name: booted.append(tgt) or ("kept", name)), \
+                mock.patch.object(cli, "copy_login", lambda fleet, h, tgt: None), \
+                mock.patch.object(cli, "offsite_copies", lambda *_a: offsite.append(1) or []):
+            rc, out, err = self.run_cli("backup", self.f.path, "a", "b")
+            self.assertEqual((rc, booted, offsite), (0, ["b"], [1]), out + err)
+            self.assertIn("a: the network backup is not on its boot partition: it could not be written there: a: its name does not resolve", err)
+            asked.clear()
+            del booted[:], offsite[:]
+            raw = yaml.safe_load(open(self.f.path))
+            raw["defaults"]["backup"] = {"hosts": ["a", "b"]}
+            with open(self.f.path, "w") as f:
+                yaml.safe_dump(raw, f)
+            cli.auto_backup(config.Fleet.load(self.f.path))
+            self.assertEqual((booted, offsite), (["b"], [1]))
+
+    def test_a_new_recovery_key_meanwhile_still_opens_all_of_it(self):
+        data = backup.create_copy(self.fleet)
+        st = storemod.Store.for_fleet(self.f.path)
+        st.new_recovery()                                   # (between the network backup and its boot partitions)
+        wrapped = []
+        with mock.patch.object(backup, "store_boot", lambda data, tgt, name: wrapped.append(data) or ("kept", name)), \
+                mock.patch.object(backup, "ssh_target", lambda h, over=None: h.name):
+            cli.BootCopies(self.fleet, data, time.time()).put(self.fleet.hosts["a"], None)
+        self.assertEqual(backup.from_offsite(wrapped[0], self.recovery), data)      # the key it was made for opens the whole
+
+    def test_a_partition_that_became_full_is_noted_from_any_controller(self):
+        self.backup_to("a", boot={"a": ("full", "")})
+        self.assertIn("a", cli.fleet_state(self.fleet)["copy"]["boot"])             # (handed over: it clears another's note)
+        steps = fleetstate.hand_over(cli._state_dir(self.fleet), {"copy": {"boot": {"a": {"at": None, "name": "x"}}}})
+        self.assertEqual([s[1] for s in steps if s[1][:2] == ["copy", "boot"]], [["copy", "boot", "a"]])
+        with mock.patch.object(fleetstate, "read", lambda _d: {"copy": {"boot": {"a": {"at": None, "name": "x"}}}}):
+            self.assertEqual(fleetstate.hand_over(cli._state_dir(self.fleet), {}), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

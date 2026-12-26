@@ -71,12 +71,12 @@ disk is not a backup: when the disk fails, what was on it is lost. [Data disks i
 
 ## Restart, rebuild, remove
 
-These are behind the ⋮ on the machine's page, except **Wake**. Each asks first.
+These are behind the ⋮ on the machine's page, except **Power on**. Each asks first.
 
 | | |
 |---|---|
 | **Reboot…**, **Power off…** | as the names say |
-| **Wake** (on its page) | starts a machine at your site that is off, if you allowed that in its settings and the PC can do it |
+| **Power on** (on its page) | starts a machine at your site that is off, if you allowed that in its settings and the PC can do it |
 | **Rebuild…** | installs it anew under the same name. Press *Back up now* first: it gets its data back from the last backup |
 | **Remove…** | takes it out of the network. The machine itself is not erased, so wipe it or keep it safe |
 

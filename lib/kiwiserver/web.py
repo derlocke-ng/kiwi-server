@@ -31,7 +31,7 @@ from starlette.routing import Match
 from . import addflow, addone
 from . import areas as areasmod
 from .areas import ICONS, NAV
-from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml
+from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
 from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
 from .control import ACTIONS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control, not_taken
@@ -139,7 +139,7 @@ LIVE = """<script>(function () {
     (list || []).forEach(function (w) {
       var k = w.name + ":" + w.since; seen[k] = 1;
       if (!before[k] && allowed()) {
-        var n = new N(w.name + " waits for unlock", {body: "Unlock disk", tag: k});
+        var n = new N(w.name + " waits for unlock", {body: "Tap to unlock.", tag: k});
         n.onclick = function () { window.focus(); location.href = "/hosts/" + encodeURIComponent(w.name); };
       }
     });
@@ -492,12 +492,12 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 {% if nav and not open_frame and tok %}<form method="post" action="/refresh">{{ tok }}<input type="hidden" name="back" value="{{ here or "/" }}"><button class="ib" title="Check now" aria-label="Check now">{{ icon("view-refresh-symbolic" if adw_look() else "refresh") }}</button></form>{% endif %}</div>
 <div class="hb-t"><div class="hb-h"><h1>{{ hbn.title }}</h1>{% if hb.info %}{{ info(hb.info) }}{% endif %}</div>{% if hb.sub %}<small{% if hb.tip %} title="{{ hb.tip }}"{% endif %}>{{ hb.sub }}</small>{% endif %}</div>
 <div class="hb-e">{% block acts %}{% endblock %}</div></header>{% endif %}{% endblock %}
-<main{% if adw %} class="adw-main"{% endif %}>{% if answer is defined and answer %}{% if answer.say %}<p class="banner ok" role="status">{{ answer.say }}</p>{% endif %}
+<main{% if adw %} class="adw-main"{% endif %}>{% if jobbar %}{% if adw %}<div class="adw-clamp">{{ jobbar }}</div>{% else %}{{ jobbar }}{% endif %}{% endif %}{% if answer is defined and answer %}{% if answer.say %}<p class="banner ok" role="status">{{ answer.say }}</p>{% endif %}
 {% if answer.error %}<p class="banner bad" role="alert">{{ answer.error }}</p>{% endif %}{% endif %}{% block main %}{% endblock %}</main></div>
 <nav class="bar">{{ links(navitems[:3], "") }}{% if not open_frame and sh.side %}<button type="button" class="adw-sidemore" data-side aria-controls="adw-side" aria-expanded="false">{{ icon("more") }}<span>More</span></button>
 {% elif navitems|length > 3 or not open_frame %}<details><summary>{{ icon("more") }}<span>More</span></summary>
 <div class="sheet">{{ links(navitems[3:], "nav") }}{% if not open_frame %}<form method="post" action="/logout">{{ tok }}<button>Log out</button></form>{% endif %}</div></details>{% endif %}</nav></div>
-{% else %}{{ self.hb() }}<main>{{ self.main() }}</main>{% endif %}{% if live or (nav and not open_frame and tok) %}""" + LIVE + """{% endif %}""" + MENUS_JS + APP_JS + uihtml.ROW_JS + """{% if adw %}""" + uihtml.ALERT + """{% endif %}</body></html>"""
+{% else %}{{ self.hb() }}<main>{{ self.main() }}</main>{% endif %}{% if live or (nav and not open_frame and tok) %}""" + LIVE + uihtml.BAR_JS + """{% endif %}""" + MENUS_JS + APP_JS + uihtml.ROW_JS + """{% if adw %}""" + uihtml.ALERT + """{% endif %}</body></html>"""
 
 STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
@@ -506,7 +506,7 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 <button class="primary">Try again</button></form>{% endif %}
 {% elif m.phase == "invalid" %}<p class="bad">Its settings are not complete: {{ m.next }}</p>
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open settings</a></div>
-{% elif m.phase == "bare" %}<p>No role yet. <span class="muted">Set it in its settings, under Role.</span></p>
+{% elif m.phase == "bare" %}<p>No role yet. <span class="muted">{{ sentence(uimod.no_role_words(m.name)) }}</span></p>
 <div class="actions"><a class="btn primary" href="/hosts/{{ m.name }}/settings">Open settings</a></div>
 {% elif m.again %}<p><strong>{{ not_taken_in }}</strong></p><p>{{ again_words }}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="adopt"><input type="hidden" name="host" value="{{ m.name }}">
@@ -547,8 +547,7 @@ takes a few minutes; it downloads what it runs.</p>{% endif %}
 from your computer afterwards.</span></p>
 <div class="actions"><a class="btn" href="/hosts/{{ m.name }}/media">Fetch install media</a>
 <form class="inline" method="post" action="/hosts/{{ m.name }}/media/drop">{{ tok }}<button>Remove install media</button></form></div>
-<p><strong>2.</strong> Start the machine from {{ "them" if m.role == "master" else "the USB stick" }}. It erases its disk, installs itself and
-{{ ("powers itself off: take the " ~ ("ISO or USB stick" if m.role == "master" else "USB stick") ~ " out and power it on again") if m.on_done != "reboot" else "reboots" }}.</p>
+<p><strong>2.</strong> {{ sentence(uimod.install_done_words(m.name, m.on_done, "them" if m.role == "master" else "the USB stick")) }}</p>
 <p>{% if m.over_vpn %}<strong>3.</strong> {{ (over_vpn_key if m.luks_kept else over_vpn_words)[3:] }}{% else %}<strong>3.</strong> When it is on again:{% endif %}</p>{% else %}<p>{% if m.media_old %}{{ media_old_words }}{% else %}Its install media are not here any more (they are kept in memory
 only).{% endif %} When the machine is installed and on:</p>{% endif %}
 <div class="actions">{% if m.media and m.over_vpn and m.luks_kept %}<a class="btn" href="/hosts/{{ m.name }}">Show LUKS password</a> {% endif %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup">
@@ -1311,14 +1310,15 @@ name="reset:{{ f.name }}" value="1"><span>From Network settings{% set as_all = y
 {% if wrong.get(f.name) %}<p class="bad">{{ wrong[f.name] }}</p>{% endif %}</div>{% endmacro %}
 {% if host %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(host, "settings") }}{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-{% if saved == "1" and host and running %}<p class="banner ok">Saved. Apply brings it to the machine.</p>
+{% if saved in ("1", "apply") and running and follow and saved != "apply" %}<p class="banner ok">Saved. {{ "It takes" if host else "The machines take" }} it within a minute.</p>
+{% elif saved in ("1", "apply") and host and running %}<p class="banner ok">Saved. Apply brings it to the machine.</p>
 <form method="post" action="/run" onsubmit="return confirm('Apply to {{ host }} now? Apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ host }}"><button class="primary">Apply</button></form>
-{% elif saved == "1" and host %}<p class="banner ok">Saved. The machine gets it when it is set up.</p>
-{% elif saved == "1" and running %}<p class="banner ok">Saved. Update network brings it to every machine.</p>
+{% elif saved in ("1", "apply") and host %}<p class="banner ok">Saved. The machine gets it when it is set up.</p>
+{% elif saved in ("1", "apply") and running %}<p class="banner ok">Saved. Update network brings it to every machine.</p>
 <form method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="update"><button class="primary">Update network</button></form>
-{% elif saved == "1" %}<p class="banner ok">Saved. Every machine gets it when it is set up.</p>
+{% elif saved in ("1", "apply") %}<p class="banner ok">Saved. Every machine gets it when it is set up.</p>
 {% elif saved %}<p class="banner warn">Nothing was changed.</p>{% elif warning %}<p class="banner warn">{{ warning[:1]|upper }}{{ warning[1:] }}</p>{% endif %}
 {% if groups %}<p class="muted">{% if host %}What you leave empty comes from Network settings; the grey text says what that is.
 {% else %}What a machine does not set for itself, it takes from here.{% endif %} Only what you change is saved.</p>
@@ -1356,7 +1356,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 {% endblock %}""",
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
-<p id="say" class="banner {{ 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
+<p id="say" class="banner {{ 'warn' if job.state == 'ok' and job.kept else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
 {% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
 {% if job.state == "waiting" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? It has not begun: nothing changes.')">{{ tok }}<button>Stop</button></form>{% endif %}
@@ -1840,7 +1840,7 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 <form class="inline" method="post" action="/run">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="finish"><button class="small primary">Finish now</button></form>{% endif %}
 <form class="inline" method="post" action="/run" onsubmit="return confirm('Put the old WireGuard key on {{ w.name }} again? Its VPN server starts again; machines and desktops go back by themselves.')">{{ tok }}
-<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Restore old key</button></form>{% endif %}
+<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="back"><button class="small">Use old key</button></form>{% endif %}
 {% if w.devices and w.begun %}<p class="muted small" style="margin:4px 0 0">{{ "Need" if w.switched else "After the switch, these need" }} their new WireGuard config (Devices, its QR code):
 {{ w.devices|join(", ") }}. A device with only a WireGuard app does not follow by itself.</p>{% endif %}</div>{% endfor %}</div></details>{% endif %}
 <details class="lf"><summary class="li"><span><b>{{ n0 + (1 if rot.ca else 0) + (1 if rot.wireguard else 0) + 1 }}. Network password</b><small>Logs in to this page</small></span><span class="go">›</span></summary><div class="lb">
@@ -2104,7 +2104,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 {% elif r.why == "shared" %} <span class="badge plain">kept: name used before</span>{{ info("A request says only a name, and several accounts had this one. Tick it if it is theirs.") }}
 {% elif r.why == "orgs" %} <span class="badge warn">kept: owns organisations</span>{{ info("Erasing them in Forgejo deletes the organisations they own alone, with all their repositories. Hand them over to someone else in Forgejo first, or tick it to delete them too.") }}{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 <div class="card"><p>It deletes what the ticked apps keep of {{ name }}, and the account. This cannot be undone.</p>
-<p>{% if backups.text %}The backups keep it until they are pruned: {{ backups.text }} (the backup settings).{% else %}No backup holds it.{% endif %}
+<p>{{ sentence(uimod.kept_words(backups)) }}
 The audit log keeps the account's name and what was done.</p>
 {% if failing %}<p class="bad">{{ failing|join(", ") }}: unreachable. The account stays until they answer: erase again then.</p>{% endif %}
 {% if anything %}<button class="primary">Erase {{ name }}</button>{% endif %}</div></form>{% endif %}
@@ -2250,7 +2250,7 @@ TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "A
 <p class="muted small">Once, for 15 minutes. Do not send it around. <a href="/controllers?show=invites#invites">Revoke</a></p>
 <p class="row" id="kiwi-wait" data-name="{{ made.name }}" hidden><span><span class="dot busy"></span><span>Waiting for {{ made.name }} to scan the QR code…</span></span></p>
 <p class="muted small">{{ aw.ANDROID_VPN }}</p>
-<p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link, android) }}">Open in Kiwi app</a>
+<p><a class="btn primary" id="kiwi-open" href="{{ aw.app_link(made.link, android) }}">Open in Kiwi</a>
 <span class="muted small">on the phone itself: the same QR code as a link, which the Kiwi app opens</span></p>
 <details><summary>As a link</summary><pre id="pl">{{ made.link }}</pre>
 <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('pl').textContent);this.textContent='Copied'">Copy link</button></details>
@@ -2345,7 +2345,7 @@ TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" 
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
 <p>{{ m.name }} installed anew, same name.{% if m.provider %} Not answering: erased and installed at {{ m.provider }}.{% else %} Its install media erase the disk.{% endif %}</p>
-<p class="muted">{% if "backup" in m.modules %}Then it restores its data automatically, unless its Restore after rebuild is hold.{% elif m.role == "master" %}Its VPN state comes back from the network's copy (<a href="/recovery">Recovery plan</a>).{% else %}No backups: it starts empty.{% endif %}</p>
+<p class="muted">{{ sentence(uimod.rebuild_data_words(m.name, m.modules, m.role)) }}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
 It gets back its last backup{% if m.facts.backup and m.facts.backup.age is not none %} ({{ age(m.facts.backup.age) }} old){% endif %}; newer changes are lost.</p>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">
@@ -2418,7 +2418,7 @@ RESTORED_BANNER = ("{% if restored is not none %}<div class=\"banner warn\"><str
                    "{{ restored.made|day_time }}{% endif %}.</strong> The machines keep "
                    "what they run until the restored network is published: a network backup can be older than they are. "
                    "Check first whether an app was moved or a machine was added since that network backup."
-                   "{% if roles_off %} <strong>Roles are off in it: every controller is an admin.</strong> They are turned on under Controllers.{% endif %}"
+                   "{% if roles_off %} <strong>Roles are off in it: every controller is an admin.</strong> They are turned on under <a href=\"/controllers\">Controllers</a>.{% endif %}"
                    "<form method=\"post\" "
                    "action=\"/restored/publish\" onsubmit=\"return confirm('Publish the restored network? Every machine then "
                    "follows it, as after a change.')\" style=\"margin-top:8px\">{{ tok }}{% if restored.controllers %}<p>These controllers "
@@ -2456,23 +2456,16 @@ TEMPLATES["ui.html"] = """{% extends "base.html" %}{% set bar = {"title": place.
 TEMPLATES["unlock.html"] = """{% extends "base.html" %}{% set bar = {"title": "Disk unlock",
 "info": "Network unlock (NBDE), Network-bound disk encryption: Clevis on each machine unlocks its LUKS disk at boot while its Tang servers answer."} %}{% block main %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-{% if said %}<p class="banner {{ 'ok' if said[0] == 'ok' else 'bad' }}">{{ said[1] }}</p>{% endif %}
+{% if said %}<p class="banner {{ said[0] if said[0] in ('ok', 'warn') else 'bad' }}">{{ said[1] }}</p>{% endif %}
 {#- each machine a row, as Kiwi Server's: what unlocks it, its switch on the right, its Clevis binding as a fold under it -#}
 {% if machines %}<div class="list">{% for m in machines %}<div class="row"><span class="rt"><strong>{{ m.name }}</strong>
 {% if m.attention %} <span class="badge warn">Waiting for unlock</span>{% endif %}<small>{{ m.line or m.way }}</small></span>
-{% if m.switch %}<span class="ra">{% if not m.switch_on %}<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action"
-value="ring-window"><input type="hidden" name="module" value="{{ m.switch }}"><button title="Its Tang server runs for the unlock window: reboot the machine
-right after, and if it waits at boot it unlocks within seconds">Unlock window: {{ m.window }} min</button></form>{% endif %}
-<form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="{{ 'ring-off' if m.switch_on else 'ring-on' }}">
-<input type="hidden" name="module" value="{{ m.switch }}"><button>{{ "Network unlock off" if m.switch_on else "Network unlock on" }}</button></form></span>
-{% elif m.rings %}<span class="ra"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action"
-value="{{ 'nbde-off' if m.auto else 'nbde-on' }}"><input type="hidden" name="host" value="{{ m.name }}"><button>{{ "Network unlock off" if m.auto
-else "Network unlock on" }}</button></form></span>{% endif %}
+{% if m.chip %}<span class="ra"><span class="badge">{{ m.chip }}</span> <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden"
+name="action" value="unlock"><input type="hidden" name="host" value="{{ m.name }}"><button>Unlock disk</button></form></span>{% endif %}
 {% if m.rings %}<details class="full small muted"><summary>Bound to (Clevis binding)</summary><ul>{% for r in m.rings %}<li>{{ r.ring }} on {{ r.server or "nobody" }}{% if r.path != "the LAN" %}:
-{{ r.path }}{% endif %}</li>{% endfor %}{% if m.switch %}<li>its dedicated Tang server {{ m.switch }} on {{ m.switch_server }}: {{ "running" if m.switch_on else "stopped" }}</li>{% endif %}</ul>
+{{ r.path }}{% endif %}</li>{% endfor %}</ul>
 </details>{% endif %}</div>{% endfor %}</div>{% endif %}
-<p class="muted small">Network unlock off does not protect a machine that is off or stolen (a Tang server answers anyone who
-reaches it): rotating its Tang keys does (Controllers, <a href="/controllers#lost">Lost controller</a>). A machine's Tang servers are in its Settings (Disk unlock).</p>
+<p class="muted small">Machine stolen? Rotate the Tang keys (Controllers, <a href="/controllers#lost">Rotate keys</a>). A machine's Tang servers and At boot are in its Settings (Disk unlock).</p>
 {% endblock %}"""
 
 
@@ -2563,7 +2556,7 @@ def bars(facts):
     mem = facts.get("memory") or {}
     if mem.get("total"):
         used = mem["total"] - (mem.get("available") or 0)
-        row("Memory", 100 * used / mem["total"], 85, 95, "%s of %s in use" % (size(used), size(mem["total"])))
+        row("RAM", 100 * used / mem["total"], 85, 95, "%s of %s in use" % (size(used), size(mem["total"])))
     disks = [d for d in facts.get("disks") or [] if d.get("size")]
     if disks:
         d = max(disks, key=lambda d: d["used"] / d["size"])
@@ -2826,6 +2819,14 @@ def wants_json(request):
                                     or request.query_params.get("format") == "json")
 
 
+
+# what the page hands ui.machine of a machine's listing, as the app hands it all of `list`'s (a key missing here is a
+# field the page shows empty while the app shows it: At boot on the Overview, 25 Dec 2026)
+LISTED = ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip",
+          "applied", "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "keep_ready",
+          "standby", "address", "at_boot")
+
+
 def make_app(control: Control):
     env = jinja2.Environment(loader=jinja2.DictLoader(TEMPLATES), autoescape=True)
     # the network's own name, colour and words on the pages for everyone (the control module's settings)
@@ -2835,15 +2836,17 @@ def make_app(control: Control):
     env.globals.update(clock_words=clientagentmod.clock_words, enrol_words=clientagentmod.enrol_words, killswitch_words=clientagentmod.killswitch_words, desk_enforce=uimod.desk_enforce)
 
     env.globals.update(engine_words=uimod.engine_words, uimod=uimod)
+    env.globals.update(sentence=lambda pieces: markupsafe.Markup(uihtml.said(pieces)))     # (a sentence of ui.py with its links)
 
-    def power_ask(m, action):
+    def power_ask(m, action, self_unlock=False):
         """The page's question before Reboot or Power off, in power.words' sentences: the same on every surface, true
         for this machine (its disk may wait for its LUKS password after), and without a command."""
         from . import power as powermod
         said = powermod.words(action, master=m.get("role") == "master", control="control" in (m.get("modules") or []),
                               opens=m.get("opens") or "", ssh=bool(m.get("unlock_ssh")), wol=bool(m.get("wol")),
-                              rented=bool(m.get("provider")))
-        return "%s %s? %s" % ("Reboot" if action == "restart" else "Power off", m.get("name") or "it", " ".join(said))
+                              rented=bool(m.get("provider")), self_unlock=self_unlock)
+        return "%s %s%s? %s" % ("Reboot" if action == "restart" else "Power off", m.get("name") or "it",
+                                " with self-unlock" if self_unlock else "", " ".join(said))
     env.globals.update(power_ask=power_ask)
 
     def join_card(name, code):
@@ -3275,6 +3278,9 @@ def make_app(control: Control):
             kw["mark"] = control.changes()
         # where the header bar's Check now comes back to: this page, or its area after a form was sent
         kw.setdefault("here", here(request, nav))
+        # the bar of a running job, on every page of the frame but the job's own (521 A)
+        if nav and not kw.get("open_frame") and template != "job.html" and request is not None and user(request):
+            kw["jobbar"] = markupsafe.Markup(uihtml.bar(applying_now()))
         frame =({"counts": {}, "total": 0, "domain": ""} if kw.get("open_frame") else shell_state()) if nav else None
         # what the role of who looks may not do is not offered: the areas, the + menu, then every form and link (lacks)
         who = role(request) if request is not None and nav else None
@@ -3420,6 +3426,15 @@ def make_app(control: Control):
             return ""
         return next((h["name"] for h in hosts if "dns" in (h.get("modules") or [])), hosts[0]["name"])
 
+    def applying_now(watched=""):
+        """ui.applying from what this node knows: its newest jobs (the running one and the newest that ended, with their
+        summaries) and the machines that fetch a saved change themselves. `watched`: a job a page follows, read whole."""
+        listed = control.jobs(8)
+        pick = {j["id"] for j in (next((x for x in listed if x.get("state") in ("waiting", "running")), None),
+                                  next((x for x in listed if x.get("ended")), None)) if j} | ({watched} if watched else set())
+        full = {jid: control.job(jid) for jid in pick}
+        return uimod.applying([full.get(j["id"]) or j for j in listed], control.engine())
+
     def shell_state():
         """What every page's frame shows: how the machines are, and how many there are; Kiwi Server's sidebar
         (kiwiserver.ui.sidebar), but with KIWI_UI=classic."""
@@ -3507,6 +3522,7 @@ def make_app(control: Control):
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
+                        "at_boot": h.get("at_boot") or "",
                         "luks_disk": bool(h.get("luks_disk")), "luks_waits": bool(h.get("luks_waits")),
                         "over_vpn": bool(h.get("over_vpn")) and h.get("role") != "master", "control_url": h.get("control_url") or "",
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
@@ -4880,26 +4896,33 @@ def make_app(control: Control):
         """To the step of Add a machine the form was on, with why it was not added."""
         return went(request, "/machines/add?" + urllib.parse.urlencode({"kind": kind, "way": way}), error=error)
 
-    def added(request, name, said=()):
-        """To a new machine's page, which shows its next step. `said`: what else changed with it."""
+    def added(request, name, said=(), at_boot=""):
+        """To a new machine's page, which shows its next step. `said`: what else changed with it. `at_boot`: its At boot, when the
+        form gave one (docs/design/unlock.md: settable wherever a machine is added), as the control node's job."""
+        if at_boot in ("automatic", "planned", "on-demand"):
+            try:
+                control.start("at-boot", [name], user=user(request) or "admin", at=at_boot)
+            except KiwiError as e:
+                said = list(said) + ["At boot was not set: %s" % e]
         return went(request, "/hosts/" + name, " ".join(["%s is added: its next step is below." % name] + ["%s." % x for x in said]))
 
     @app.post("/machines/take-in")
     async def machines_take_in(request: Request, address: str = Form(""), code: str = Form(""), preset: str = Form("cloud"),
-                               name: str = Form(""), gateway: str = Form(""), csrf: str = Form("")):
+                               name: str = Form(""), gateway: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
         modules = ticked(await request.form())
         try:
-            jid = await run_in_threadpool(control.take_in, address, code, preset, name, user=u, gateway=gateway, modules=modules)
+            jid = await run_in_threadpool(control.take_in, address, code, preset, name, user=u, gateway=gateway, modules=modules,
+                                          at_boot=at_boot)
         except KiwiError as e:
             return back_to_add(request, "home", "stick", e)
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
 
     @app.post("/machines/add")
     async def machines_add(request: Request, preset: str = Form("cloud"), address: str = Form(""), name: str = Form(""),
-                     target: str = Form("ucore"), gateway: str = Form(""), then: str = Form("media"), csrf: str = Form("")):
+                     target: str = Form("ucore"), gateway: str = Form(""), then: str = Form("media"), at_boot: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -4907,7 +4930,7 @@ def make_app(control: Control):
         modules = ticked(await request.form())
         try:
             made = await run_in_threadpool(control.add_machine, preset, address, name, target,
-                                           user=u, gateway=gateway, modules=modules)
+                                           user=u, gateway=gateway, modules=modules, at_boot=at_boot)
         except KiwiError as e:
             return back_to_add(request, "home", then, e)
         return added(request, made)
@@ -4938,7 +4961,7 @@ def make_app(control: Control):
     @app.post("/machines/adopt")
     async def machines_adopt(request: Request, address: str = Form(""), login: str = Form("root"), password: str = Form(""),
                              preset: str = Form("cloud"), name: str = Form(""), gateway: str = Form(""), kind: str = Form("home"),
-                             plain: str = Form(""), csrf: str = Form("")):
+                             plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
         """It runs Debian already: taken over by a job, its login's password given once (adopt_debian)."""
         u = posted(request, csrf)
         if not u:
@@ -4948,14 +4971,14 @@ def make_app(control: Control):
         try:
             _made, jid = await run_in_threadpool(control.adopt_debian, address, login, password, preset, name, user=u,
                                                  gateway=gateway, modules=modules, arch="arm64" if kind == "board" else "",
-                                                 accept_plain=bool(plain))
+                                                 accept_plain=bool(plain), at_boot=at_boot)
         except KiwiError as e:
             return back_to_add(request, kind, "debian", e)
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
 
     @app.post("/machines/board")
     async def machines_board(request: Request, board: str = Form(""), preset: str = Form("cloud"), name: str = Form(""),
-                             address: str = Form(""), gateway: str = Form(""), plain: str = Form(""), csrf: str = Form("")):
+                             address: str = Form(""), gateway: str = Form(""), plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
         """A board: Armbian for it, made here (its page's next steps: VPN, image, set-up)."""
         u = posted(request, csrf)
         if not u:
@@ -4963,7 +4986,7 @@ def make_app(control: Control):
         modules = ticked(await request.form())
         try:
             made = await run_in_threadpool(control.add_machine, preset, address, name, "armbian", user=u, gateway=gateway,
-                                           modules=modules, board=board.strip().lower(), accept_plain=bool(plain))
+                                           modules=modules, board=board.strip().lower(), accept_plain=bool(plain), at_boot=at_boot)
         except KiwiError as e:
             return back_to_add(request, "board", "image", e)
         return added(request, made)
@@ -4982,7 +5005,7 @@ def make_app(control: Control):
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
 
     @app.post("/machines/standby")
-    def machines_standby(request: Request, address: str = Form(""), name: str = Form(""), csrf: str = Form("")):
+    def machines_standby(request: Request, address: str = Form(""), name: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -4990,10 +5013,10 @@ def make_app(control: Control):
             made = control.add_standby(address, name, user=u)
         except KiwiError as e:
             return back_to_add(request, "rented", "standby", e)
-        return added(request, made)
+        return added(request, made, at_boot=at_boot)
 
     @app.post("/machines/bare")
-    def machines_bare(request: Request, name: str = Form(""), target: str = Form("ucore"), csrf: str = Form("")):
+    def machines_bare(request: Request, name: str = Form(""), target: str = Form("ucore"), at_boot: str = Form(""), csrf: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -5001,10 +5024,10 @@ def make_app(control: Control):
             made = control.add_bare(name, target, user=u)
         except KiwiError as e:
             return back_to_add(request, "home", "bare", e)
-        return added(request, made)
+        return added(request, made, at_boot=at_boot)
 
     @app.post("/machines/add-master")
-    def machines_add_master(request: Request, address: str = Form(""), name: str = Form(""), csrf: str = Form(""),
+    def machines_add_master(request: Request, address: str = Form(""), name: str = Form(""), at_boot: str = Form(""), csrf: str = Form(""),
                             hoster: str = Form(""), provider_server: str = Form(""), way: str = Form("")):
         u = posted(request, csrf)
         if not u:
@@ -5013,7 +5036,7 @@ def make_app(control: Control):
             made, _moved, said = control.add_master(address, name, user=u, hoster=hoster, server=provider_server)
         except KiwiError as e:
             return back_to_add(request, "rented", way if way in ("netcup", "elsewhere") else "elsewhere", e)
-        return added(request, made, said)
+        return added(request, made, said, at_boot=at_boot)
 
     MEDIA_GONE = "The install media of %s are deleted."
 
@@ -5134,19 +5157,19 @@ def make_app(control: Control):
         (and `machine` for a machine, `join_code` for a desktop). KiwiError says why not."""
         def text(k):
             return str(v.get(k) or "").strip()
-        jid = None
+        jid, at_boot = None, text("at_boot")
         if form == "stick":
             jid = control.take_in(text("address"), text("code"), text("preset") or "cloud", text("name"), user=who,
-                                  gateway=text("gateway"), modules=v.get("modules"))
+                                  gateway=text("gateway"), modules=v.get("modules"), at_boot=at_boot)
             name = ((control.job(jid) or {}).get("hosts") or [""])[0]
         elif form == "media":
             name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), text("target") or "ucore",
-                                       user=who, gateway=text("gateway"), modules=v.get("modules"))
+                                       user=who, gateway=text("gateway"), modules=v.get("modules"), at_boot=at_boot)
         elif form == "debian":
             name, jid = control.adopt_debian(text("address"), text("login") or "root", str(v.get("password") or ""),
                                              text("preset") or "cloud", text("name"), user=who, gateway=text("gateway"),
                                              modules=v.get("modules"), arch="arm64" if kind == "board" else "",
-                                             accept_plain=v.get("plain") is True)
+                                             accept_plain=v.get("plain") is True, at_boot=at_boot)
         elif form == "bare":
             name = control.add_bare(text("name"), text("target") or "ucore", user=who)
         elif form == "master":
@@ -5157,7 +5180,7 @@ def make_app(control: Control):
         elif form == "board":
             name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), "armbian", user=who,
                                        gateway=text("gateway"), modules=v.get("modules"), board=text("board").lower(),
-                                       accept_plain=v.get("plain") is True)
+                                       accept_plain=v.get("plain") is True, at_boot=at_boot)
         elif form == "router":
             name, jid = control.router_apply(text("name") or "router", text("address"), str(v.get("password") or ""),
                                              full=text("full") == "yes", user=who)
@@ -5168,6 +5191,9 @@ def make_app(control: Control):
             return {"kind": "desktop", "name": made["name"], "join_code": made["join_code"], "job": None, "next": None}
         else:
             raise KiwiError("no such way")
+        if at_boot and form in ("bare", "master", "standby"):
+            # (as the page's forms: written by the control node's job, docs/design/unlock.md; it was taken and dropped here)
+            control.start("at-boot", [name], user=who, at=at_boot)
         return {"kind": "machine", "name": name, "machine": name, "job": jid, "next": next_step(name)}
 
     # what refuses an add as things are (409): a name that is taken, a master that is there already or not yet
@@ -6180,7 +6206,7 @@ def make_app(control: Control):
         if not classic(request):
             return shared_settings(request, host, groups, typed, wrong, error, running, documents_error)
         return page("settings.html", request, "/machines" if host else "/settings", host=host, groups=groups, typed=typed or {}, wrong=wrong or {},
-                    error=error, touched=list(touched), running=running, saved=request.query_params.get("saved"),
+                    error=error, touched=list(touched), running=running, saved=request.query_params.get("saved"), follow=follows(running),
                     only=bool(host) and request.query_params.get("only") == "set",
                     open=[g["id"] for g in groups if any(f["name"] in touched for f in g["fields"])],
                     same="as inherited" if host else "the usual", documents_error=documents_error, warning=settings_warning(host))
@@ -6220,7 +6246,8 @@ def make_app(control: Control):
                 '<select class="adw-combo" name="lang" form="ksdocs"><option value="de" selected>Deutsch</option><option value="en">English'
                 '</option></select></span></label></div><div><button class="adw-btn pill" form="ksdocs">Download…</button></div>'
                 % (bad, markupsafe.escape(DOCUMENTS))))
-        said = [] if error else uimod.settings_saved(host, request.query_params.get("saved"), bool(running), settings_warning(host))
+        said = [] if error else uimod.settings_saved(host, request.query_params.get("saved"), bool(running), settings_warning(host),
+                                                    follows(running))
         if not groups:                      # (nothing could be read: what went wrong, and no empty form)
             place = dict(place, parts=[])
         ctx = PageCtx(request, net, {"documents": documents}, "/hosts/%s/settings" % host if host else "/settings")
@@ -6236,8 +6263,11 @@ def make_app(control: Control):
         return page("ui.html", request, "/machines" if host else "/settings", adw=True, place=dict(place, parts=said + place["parts"]),
                     body=body, error=error)
 
-    # settings whose effect only an apply carries out (cli.cmd_apply's steps after the role script), not the pieces
-    APPLY_ONLY = (("unlock",), ("keep_ready",), ("admin", "ssh_port"), ("runbook",), ("tang",))
+    def follows(names):
+        """Do these machines fetch a saved change themselves (their agent runs the whole role its pieces bring)? Then a
+        Save needs no apply for them (control.engine; ui.settings_saved says so)."""
+        whole = {n for n, e in control.engine().items() if e.get("whole")}
+        return bool(names) and all(n in whole for n in names)
 
     def settings_change(host, groups, typed, secrets, u, apply=False):
         """Values against the form's fields (form.changes): only what changed is written; with `apply`,
@@ -6246,7 +6276,8 @@ def make_app(control: Control):
         job, touched}."""
         changes, wrong = formmod.changes(groups, dict(typed, **secrets))
         done = {"saved": 0, "wrong": wrong, "error": "", "job": "",
-                "touched": set(wrong) | {".".join(path) for path in changes}}
+                "touched": set(wrong) | {".".join(path) for path in changes},
+                "only": [".".join(p) for p in changes if uimod.apply_only(p)]}
         if wrong:
             return done
         try:
@@ -6265,7 +6296,7 @@ def make_app(control: Control):
             # only an apply carries out (APPLY_ONLY: the Clevis binding to its Tang servers, a warm standby's
             # link, the runbook, the SSH port): until those come with the pieces (docs/design/engine.md, "The steps
             # that needed SSH"), a Tang server changed on the page would never be bound (recovery audit, 9 Dec 2026)
-            only = [".".join(p) for p in changes if any(tuple(p[:len(k)]) == k for k in APPLY_ONLY)]
+            only = done["only"]
             follow = set() if only else {n for n, e in control.engine().items() if e.get("whole")}
             todo = [n for n in dict.fromkeys(todo) if n in names and n not in follow]
             if todo:
@@ -6308,7 +6339,9 @@ def make_app(control: Control):
             return RedirectResponse("/jobs/" + done["job"], status_code=303)
         keys = done["saved"]
         where = "/hosts/%s/settings" % host if host else "/settings"
-        return went(request, where + "?saved=1", "Saved.", drawn=True) if keys else went(request, where, "Nothing was changed.")
+        # (?saved=apply: a setting only an apply carries out was among them: ui.settings_saved says what brings it)
+        return went(request, where + "?saved=%s" % ("apply" if done["only"] else "1"), "Saved.", drawn=True) if keys \
+            else went(request, where, "Nothing was changed.")
 
     async def settings_post(request, host):
         sent = await request.form()
@@ -6480,8 +6513,8 @@ def make_app(control: Control):
 
     @app.post("/api/settings")
     async def api_settings_do(request: Request):
-        """{host, values: {field: value}, clear: [secret fields], apply} -> {saved, job}, or 400 with
-        {error, wrong: {field: why}}. A value of "" puts a field back to what every machine has; a
+        """{host, values: {field: value}, clear: [secret fields], apply} -> {saved, job, error, said}, or 400 with
+        {error, wrong: {field: why}}. `said`: the sentence the page shows after Save (ui.saved_said), or null. A value of "" puts a field back to what every machine has; a
         module list is a list of names. Only what changed is written, in the controller's name."""
         who = bearer(request)
         if not who:
@@ -6509,12 +6542,18 @@ def make_app(control: Control):
             wrong = done["wrong"] or ({done["field"]: done["error"].replace("Not saved: ", "", 1)} if done.get("field") else {})
             return JSONResponse({"error": done["error"] or "Not saved: %s" % next(iter(done["wrong"].values())),
                                  "wrong": wrong}, status_code=400)
-        return {"saved": done["saved"], "job": done["job"] or None, "error": done["error"] or None}
+        # (what the page says after Save, from the same code: ui.settings_saved; a job instead: that job says it)
+        rows = {h["name"]: h for h in (control.fleet_info() or {}).get("hosts") or []}
+        running = [n for n, h in rows.items() if (h.get("phase") or "") not in FRESH and host in (None, n)]
+        said = "" if done["job"] or not done["saved"] else uimod.saved_said(host, "apply" if done.get("only") else "1", bool(running),
+                                                                            follows(running))
+        return {"saved": done["saved"], "job": done["job"] or None, "error": done["error"] or None, "said": said or None}
 
-    def quiet_warning(name, key, u):
+    def quiet_warning(name, key, u, on=True):
         """A warning this machine leaves out from now on (its setting `quiet`), for the page's Mute and for a controller:
-        written once, and gone from the pages at once (the next look says the same by itself). -> the machine's quiet
-        list. KiwiError: not a warning that can be left out, or no such machine."""
+        written once, and gone from the pages at once (the next look says the same by itself). `on` False: Unmute, the
+        key out of the list again; its note goes at once, the warning comes back with the next status check. -> the
+        machine's quiet list. KiwiError: not a warning that can be left out, or no such machine."""
         from .facts import QUIETABLE
         if key not in QUIETABLE:
             raise KiwiError("%s is not a warning that can be left out (%s)" % (key or "nothing", ", ".join(sorted(QUIETABLE))))
@@ -6525,6 +6564,17 @@ def make_app(control: Control):
         if name not in {h["name"] for h in info.get("hosts") or []}:
             raise KiwiError("there is no machine called %s" % name)
         now = list(doc.get(name, ("quiet",)) or [])
+        if not on:
+            if key in now:
+                now.remove(key)
+                control.save_settings(name, {("quiet",): now}, u)
+            st = control.status() or {}
+            for h in st.get("hosts") or []:
+                if h.get("host") == name:
+                    h["details"] = [d for d in h.get("details") or [] if d.get("quiet") != key]
+            if st:
+                control._put(os.path.join(control.run, "status.json"), json.dumps(st))
+            return now
         if key not in now:
             control.save_settings(name, {("quiet",): now + [key]}, u)
             now.append(key)
@@ -6560,11 +6610,23 @@ def make_app(control: Control):
             return went(request, "/", "%s stays without a backup: its setting Muted warnings brings the row back." % name)
         return went(request, "/hosts/" + name, "Muted: a note on %s from now on, no warning." % name)
 
+    @app.post("/hosts/{name}/unquiet")
+    def host_unquiet(request: Request, name: str, key: str = Form(""), csrf: str = Form("")):
+        """Unmute: a warning this machine left out is shown again (quiet_warning, on=False)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            quiet_warning(name, key, u, on=False)
+        except KiwiError as e:
+            return went(request, "/hosts/" + name if HOST.match(name) else "/", error=e)
+        return went(request, "/hosts/" + name, "Unmuted: the warning is back with the next status check of %s." % name)
+
     @app.post("/api/hosts/{name}/quiet")
     async def api_host_quiet(request: Request, name: str):
         """{key}: the warning a problem's Mute leaves out on this machine from now on (quiet_warning), as the page's
-        Mute; the audit log names the controller. {quiet: [...]}; 400 for a key that cannot be left out, 404 for no
-        such machine."""
+        Mute; {key, on: false}: Unmute, shown again. The audit log names the controller. {quiet: [...]}; 400 for a key
+        that cannot be left out, 404 for no such machine."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -6575,7 +6637,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "a JSON body with key"}, status_code=400)
         name = name.strip().lower()
         try:
-            quiet = await run_in_threadpool(quiet_warning, name, key, who)
+            quiet = await run_in_threadpool(quiet_warning, name, key, who, (body or {}).get("on") is not False)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=404 if "no machine called" in str(e) else 400)
         return {"quiet": quiet}
@@ -6750,6 +6812,9 @@ def make_app(control: Control):
             say["ok"] = "Done. Go back: the machine's page has the install media and says what to do with them."
         if j["action"] == "setup":
             say["ok"] = "Done. Go back for the next step."
+        if j["action"] == "remove-erase" and j.get("kept"):        # (wipe.not_erased: the machine is out, and not called erased)
+            from . import wipe
+            say["ok"] = "%s is out of the network. %s. Erase that disk yourself." % (what, wipe.not_erased(j["kept"]))
         if j["action"] == "erase":
             say["ok"] = "Done. The lines below say what was erased and what was kept."
             say["failed"] = "Not erased everywhere, so the account stays. The lines below say where; erase again when it answers."
@@ -6892,7 +6957,7 @@ def make_app(control: Control):
                     names = None
                 if names:
                     lines.append(names)
-                # a machine whose mesh app listens for the machines at its site: its neighbours (near.py)
+                # its neighbours and the masters at its site (near.py; `-`: none any more)
                 try:
                     near = await run_in_threadpool(control.near_line, h.get("x-kiwi-host") or "")
                 except (KiwiError, OSError, ValueError, KeyError):
@@ -6906,6 +6971,11 @@ def make_app(control: Control):
                     opens = None
                 if opens:
                     lines.append(opens)
+                # a machine that runs Tang servers: whom they may answer for (tangkeys.py)
+                try:
+                    lines += await run_in_threadpool(control.tang_lines, h.get("x-kiwi-host") or "")
+                except (KiwiError, OSError, ValueError, KeyError):
+                    pass
             return PlainTextResponse("".join(line + "\n" for line in lines))
         return JSONResponse({"ok": True})
 
@@ -7332,7 +7402,8 @@ def make_app(control: Control):
 
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
-        has them: its sentences as plain text (one line per paragraph), each button as the job POST /api/jobs
+        has them: its sentences as plain text (one line per paragraph), `links` the words in them that lead to where a
+        setting is set ([{words, go}], 514 step 3), each button as the job POST /api/jobs
         takes for what the card's form posts to /run, or as a page to open. None: a machine with no card.
         `media`: its install media as GET /api/machines/{name}/media?info=1 gives them (the SHA-256 once it was
         taken: a build takes it); `busy`: control.building(), when asked for many cards."""
@@ -7353,7 +7424,9 @@ def make_app(control: Control):
         elif ph == "invalid":
             title, text, acts = "Its settings are not complete", m["next"], [settings]
         elif ph == "bare":
-            title, text, acts = "No role yet.", "Set it in its settings, under Role.", [settings]
+            words = uimod.no_role_words(name)
+            title, text, acts = "No role yet.", uimod.said_plain(words), [settings]
+            more["links"] = uimod.said_links(words)
         elif m.get("again"):
             title, text = NOT_TAKEN_IN, AGAIN_WORDS
             acts = [{"label": "Adopt again", "job": job("adopt", at=str(m["address"]).split("/")[0])}]
@@ -7398,16 +7471,15 @@ def make_app(control: Control):
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"
+            done = uimod.install_done_words(name, m["on_done"], "them" if master else "the USB stick")
+            more["links"] = uimod.said_links(done)
             title = "1. Fetch its install media (%d MB) %s" % (mb, "and upload them as an ISO at your hosting provider (a master on "
                                                               "site: write them to a USB stick)." if master
                                                               else "and write them to a USB stick.")
             text = "\n".join([
                 "Fedora Media Writer and balenaEtcher write sticks. The file holds this machine's secrets: delete it from your "
                 "computer afterwards.",
-                "2. Start the machine from %s. It erases its disk, installs itself and %s." % (
-                    "them" if master else "the USB stick",
-                    "powers itself off: take the %s out and power it on again" % ("ISO or USB stick" if master else "USB stick")
-                    if m["on_done"] != "reboot" else "reboots"),
+                "2. " + uimod.said_plain(done),
                 (OVER_VPN_KEY if m.get("luks_kept") else OVER_VPN) if m.get("over_vpn") else "3. When it is on again:"])
             # Remove install media: no route of the API drops them, so the machine's page, where the card has the button
             acts = [{"label": "Fetch install media", "href": "/hosts/%s/media" % name},
@@ -7439,7 +7511,10 @@ def make_app(control: Control):
             return JSONResponse({"error": "there is no machine called %s" % name}, status_code=404)
         if m["phase"] == "applied":
             again = dict(m, phase="build" if m["provider"] or not m["media"] else "install")
-            return {"steps": [dict(step_json(again, busy), rebuild=True)]}
+            card, data = step_json(again, busy), uimod.rebuild_data_words(name, m["modules"], m["role"])
+            # (what it gets back first, as the page's Rebuild… says it, its words that name a setting among the links)
+            return {"steps": [dict(card, rebuild=True, text="\n".join(x for x in (uimod.said_plain(data), card["text"]) if x),
+                                   links=uimod.said_links(data) + card.get("links", []))]}
         s = step_json(m, busy)
         return {"steps": [s] if s else []}
 
@@ -8103,6 +8178,8 @@ def make_app(control: Control):
             return devices_page(request, error="There is no device called %s." % name)
         if wgeasy.own_key(config):              # QR code and download: its key is on the phone, the config here has none
             return devices_page(request, own=wgeasy.OWN_KEY % name)
+        if what != "add":                       # (its keys are in it: whoever sees it is named, as over /api/devices/NAME)
+            control.audit(u, "VPN configuration shown", device=name, address=address(request))
         if what == "download":          # the file itself, as a download: works in every browser, no script
             safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name) or "device"
             return Response(config, media_type="text/plain; charset=utf-8", headers={
@@ -8420,7 +8497,7 @@ def make_app(control: Control):
         async def pieces():         # a download counts for Recovery once all of it went out: one that breaks off ends here
             for i in range(0, len(data), 65536):
                 yield data[i:i + 65536]
-            await run_in_threadpool(control.network_copy_sent)
+            await run_in_threadpool(control.network_copy_sent, data)
         return StreamingResponse(pieces(), media_type="application/x-tar", headers={
             "Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store",
             "Content-Length": str(len(data)), "X-Accel-Buffering": "no"})       # (nginx would take it all at once)
@@ -8648,7 +8725,8 @@ def make_app(control: Control):
                 hidden = None
         grouped = {d for w in (a or {}).get("who") or [] for d in w["devices"]}
         loose = sorted(d for d in control.devices() if d not in grouped) if a else []
-        place = uimod.access(a, hidden, loose, unread, kw.get("saved") or "")
+        place = uimod.access(a, hidden, loose, unread, kw.get("saved") or "",
+                             follows([h["name"] for h in (control.fleet_info() or {}).get("hosts") or [] if h.get("phase") == "applied"]))
         ok = ["emblem-ok-symbolic", "ok", ""]
         said = []
         if kw.get("key"):               # a client authorization key, shown this once
@@ -9159,35 +9237,75 @@ def make_app(control: Control):
             machines, error = [], "Disk unlock could not be worked out: %s" % e
         said = unlockmod.summary(machines) if machines else None
         if not classic(request):
-            waiting = [m["name"] for m in page_net()[0]["machines"] if m["locked"]]
-            return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting))
+            # (each with its last report: about when it went down, "Restarted 04:12")
+            listed = page_net()[0]["machines"]
+            waiting = {m["name"]: m.get("last_seen") or 0 for m in listed if m["locked"]}
+            # (and the one just saved from its row: a setting of Disk unlock waits for Apply, unlock_set)
+            pending = {m["name"] for m in listed if m.get("pending") or m["name"] == request.query_params.get("saved")}
+            return shared_place(request, "/unlock", uimod.nbde(None if error else machines, said, error or "", waiting, pending))
         return page("unlock.html", request, "/unlock", machines=machines, error=error, said=said)
 
-    @app.post("/unlock/control")
-    def unlock_by_control(request: Request, on: str = Form(""), csrf: str = Form("")):
-        """The control node sends waiting machines their LUKS password, or does not (recovery.unlock, Control node unlock): its switch on Disk unlock."""
+    @app.post("/unlock/pause")
+    def unlock_pause(request: Request, on: str = Form(""), csrf: str = Form("")):
+        """Pause automatic unlock, the whole network's switch (docs/design/unlock.md): a job of the control node."""
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            control.save_settings(None, {("recovery", "unlock"): bool(on)}, user=u)
+            control.start("unlock-pause", [], user=u, at="on" if on else "off")
         except KiwiError as e:
             return went(request, "/unlock", error=e)
-        return went(request, "/unlock", "The control node %s to waiting machines now." % (
-            "sends the LUKS password" if on else "sends no LUKS password"))
+        return went(request, "/unlock", "Automatic unlock is paused." if on else "Automatic unlock is on again.")
 
-    @app.post("/unlock/{name}/opens")
-    def unlock_opens(request: Request, name: str, opens: str = Form(""), csrf: str = Form("")):
-        """Auto-unlock on or off for one machine (unlock.opens): into the fleet file, then an apply binds
-        or unbinds its rings."""
+    @app.post("/unlock/at-boot")
+    def unlock_at_boot(request: Request, at: str = Form(""), name: str = Form(""), csrf: str = Form("")):
+        """At boot of one machine or PC, or the network's (no name): Automatic, Planned restarts or On demand. Nothing on a disk
+        changes: its Tang servers are told at once."""
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            if opens not in ("by-itself", "by-a-person"):
-                raise KiwiError("At boot: Automatic or Manual?")
-            control.save_settings(name, {("unlock", "opens"): opens}, user=u)
-            jid = control.start("apply", [name], user=u)
+            if at not in ("automatic", "planned", "on-demand"):
+                raise KiwiError("At boot: Automatic, Planned restarts or On demand?")
+            control.start("at-boot", [name] if name else [], user=u, at=at)
+        except KiwiError as e:
+            return went(request, "/unlock", error=e)
+        from . import unlock as unlockmod
+        return went(request, "/unlock", "%s: %s." % (name or "Every machine", next(lab for v, lab, _l in unlockmod.AT_BOOT if v == at)))
+
+    @app.post("/unlock/set")
+    def unlock_set(request: Request, name: str = Form(""), what: str = Form(""), value: str = Form(""), csrf: str = Form("")):
+        """A setting of a machine's row of Disk unlock (unlockset.py): typed into its Settings form and saved as Save there
+        does it (settings_change: form.changes, then `validate`), refused in words before anything is saved. It waits for
+        Apply, as every setting does."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            groups = control.settings(name)["groups"]
+            row = next((m for m in control.unlock_picture() if m.get("name") == name), {})
+            unlocksetmod.check(row, what, value)
+            typed = unlocksetmod.typed(groups, name, what, value)
+        except KiwiError as e:
+            return went(request, "/unlock", error="Not saved: %s" % e)
+        done = settings_change(name, groups, typed, {}, u)
+        if done["wrong"] or done["error"]:
+            return went(request, "/unlock", error=done["error"] or "Not saved: %s" % next(iter(done["wrong"].values())))
+        if not done["saved"]:
+            return went(request, "/unlock", "Nothing was changed.")
+        return went(request, "/unlock?saved=%s" % urllib.parse.quote(name), unlocksetmod.SAVED % name)
+
+    @app.post("/unlock/all")
+    def unlock_all(request: Request, hosts: str = Form(""), csrf: str = Form("")):
+        """Unlock all: these waiting machines, in the order they need each other (cli.unlock_order)."""
+        u = posted(request, csrf)
+        if not u:
+            return login_page()
+        try:
+            names = [n for n in hosts.split(",") if n]
+            if not names:
+                raise KiwiError("which machines?")
+            jid = control.start("unlock", names, user=u)
         except KiwiError as e:
             return went(request, "/unlock", error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -9230,7 +9348,10 @@ def make_app(control: Control):
         """{safe, why}: asked by a controller right before it sends this machine's LUKS password to its boot name, through a
         master. safe true: the masters say that its tunnel comes from its own place, or from the address allowed once. Else
         `why`, a sentence without an address, and nothing may be sent there. ?master=NAME: the master the controller's VPN goes
-        through, asked alone; without it all have to answer. It asks them live, up to a minute."""
+        through, asked alone; without it all have to answer. It asks them live, up to a minute. Logged in or a controller's
+        token only: it says which machines there are, and each call asks the masters (the outside review of 25 Dec 2026, 6.1)."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
         master = request.query_params.get("master") or ""
         if not HOST.fullmatch(name or "") or (master and not HOST.fullmatch(master)):
             return JSONResponse({"error": "not a machine's name"}, status_code=400)
@@ -9328,8 +9449,7 @@ def make_app(control: Control):
         for m in ms:
             if not m.get("role"):
                 continue                    # a look at a machine the fleet file no longer names
-            listed = {k: m.get(k) for k in ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip", "applied",
-                                            "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "keep_ready", "standby")}
+            listed = {k: m.get(k) for k in LISTED}
             listed["netboot"] = reinstalls.get(m["name"])
             listed["places"] = m.get("places")          # (two masters in use: its VPN address on each)
             x = uimod.machine(m["name"], listed, said.get(m["name"]), changed=changed, last_seen=m.get("seen") or 0, locked=locked)
@@ -9365,9 +9485,9 @@ def make_app(control: Control):
     def tang_off_ask(ring):
         """What turning a Tang server off does, with the machines' names; "" when they cannot be read now."""
         try:
-            asked = next((r["switch"].get("ask") for r in uimod.tang_rows(control.unlock_picture()) if r["tag"] == ring), None)
+            asked = next((r["switch"].get("ask") for r in uimod.tang_rows(control.unlock_picture()) if r.get("mark") == ("tang", ring)), None)
         except (KiwiError, OSError, TypeError, KeyError):
-            return "Turn it off? The machines it unlocks then wait for a person after a restart."
+            return "Turn it off? The machines it unlocks then wait for Unlock disk after a restart."
         return " ".join(asked[:2]) if asked else ""
 
     ACT_FILES = re.compile(r"/backups/network\.tar|/federation/card\.yaml|/federation/[^/?]+/ca\.pem|/(hosts|desktops)/[^/?]+/media"
@@ -9458,6 +9578,8 @@ def make_app(control: Control):
                 if key == "inspect":
                     return {"href": "/hosts/%s/inspect" % host}
                 m = (by.get(host) or {}).get("page") or {}
+                if key == "reboot-self":
+                    return dict(run("reboot", at="self"), confirm=power_ask(dict(m, name=host), "restart", True), verb="Reboot")
                 ask = {"reboot": power_ask(dict(m, name=host), "restart"), "poweroff": power_ask(dict(m, name=host), "off"),
                        "vps-restart": "Restart %s at its hosting provider? It is switched off and on: what it was doing "
                                       "stops, as with a power cut." % host,
@@ -9513,6 +9635,7 @@ def make_app(control: Control):
                           else {"post": "/refresh", "fields": {"back": here}}),
                 "preview": run("plan"), "apply": dict(run("apply"), confirm="Apply to %s now? Apps that changed restart for a moment." % host),
                 "mute": {"post": "/hosts/%s/quiet" % rest.split(":")[0], "fields": {"key": host}},
+                "unmute": {"post": "/hosts/%s/unquiet" % rest.split(":")[0], "fields": {"key": host}},
                 "ack": {"post": "/ack", "fields": {"key": rest}},
                 "store": {"post": "/lock"} if not net.get("locked") else {"href": "/login"},
                 "add-controller": {"post": "/controllers/invite"}, "invites": {"href": "/controllers?show=invites#invites"},
@@ -9585,8 +9708,11 @@ def make_app(control: Control):
                 "switch-gone": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0], "gone": "1"}},
                 "container": {"post": "/run", "fields": {"action": "service", "host": host, "module": rest.split(":")[1] if ":" in rest else "",
                                                          "at": rest.split(":")[0]}},
-                "control-unlock": dict({"post": "/unlock/control", "fields": {"on": "1" if rest == "on" else ""}},
-                                       **({"confirm": tang_off_ask("control node")} if rest == "off" else {})),
+                "unlock-pause": {"post": "/unlock/pause", "fields": {"on": "1" if rest == "on" else ""}},
+                "at-boot": {"post": "/unlock/at-boot", "fields": {"at": rest.split(":")[0], "name": host if ":" in rest else ""}},
+                "unlock-all": {"post": "/unlock/all", "fields": {"hosts": rest}},
+                # a machine's Tang servers, Required responses, Boot SSH … from its row (unlockset.py): its Settings tab's fields
+                "unlock-set": {"post": "/unlock/set", "fields": dict(zip(("what", "value", "name"), unlocksetmod.parts(rest)))},
                 "ring": dict({"post": "/run", "fields": {"action": "ring-" + rest.split(":")[0], "module": host}},
                              # (asked by the act too: Kiwi's switch knows no question of its own)
                              **({"confirm": tang_off_ask(host)} if rest.startswith("off:") else {})),
@@ -10645,9 +10771,9 @@ def make_app(control: Control):
     @app.get("/api/watch")
     async def api_watch(request: Request):
         """With a watch token (Authorization: Bearer TOKEN) -> {waiting: [{name, since, new_address}], down, emergencies: [{key, text,
-        since}], odd: [{key, text, at}]}: the machines that wait for
+        since}], odd: [{key, text, at}], restarted: [{host, at, how}]}: the machines that wait for
         their unlock now, `since` when this node first saw that wait (a notification once per name and since), and those down
-        on purpose (control.down). 401: the
+        on purpose (control.down), and those back from a restart nobody planned (control.restarted, a day). 401: the
         token is not (or no longer) valid; stop asking. From the VPN and from a controller LAN. ?device=NAME adds
         {vpn_next} of that device (null: none announced; left out: no such device)."""
         auth = request.headers.get("authorization") or ""
@@ -10655,7 +10781,7 @@ def make_app(control: Control):
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
         if not may_watch(who):          # (a role that ran out, or none: a credential reset is said to every controller)
-            return JSONResponse({"waiting": [], "down": [], "emergencies": [], "odd": control.cred_reset().odd(who), "joining": []},
+            return JSONResponse({"waiting": [], "down": [], "emergencies": [], "odd": control.cred_reset().odd(who), "joining": [], "restarted": []},
                                 headers={"Cache-Control": "no-store"})
         try:
             waiting = await run_in_threadpool(waiting_now)
@@ -10667,6 +10793,8 @@ def make_app(control: Control):
         out = {"waiting": waiting, "down": control.down(),
                "emergencies": [{"key": e["key"], "text": bare(e["text"]), "since": e["since"]} for e in control.emergencies() if not e["by"]],
                "odd": await run_in_threadpool(control.odd, who),
+               # the machines back from a restart nobody planned, unlocked without a person (told by push once; kept a day)
+               "restarted": control.restarted(),
                # a device that asks to manage the network: somebody must say yes within fifteen minutes (read only here;
                # for who may answer it)
                "joining": [{k: j[k] for k in ("name", "fingerprint", "since")} for j in control.joining()]
@@ -10809,6 +10937,22 @@ def make_app(control: Control):
             return JSONResponse({"error": "log in"}, status_code=401)
         return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(50)], "queue": control.queue()}
 
+    @app.get("/api/applying")
+    def api_applying(request: Request, job: str = ""):
+        """The bar of a running job as the page draws it (ui.applying, uihtml.bar): {html, bar, toast}. `job`: the one the
+        page showed; once it ended well, `toast` says so (ui.bar_ended) and the bar is gone, or it is the next one's. No
+        job: the machines that fetch a saved change, and a toast once all have it."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        b, toast = applying_now(job), ""
+        if job and (b or {}).get("job") != job:
+            j = control.job(job)
+            if j and j.get("state") == "ok" and not uimod.bar_steps(j)[1]:
+                toast = uimod.bar_ended(j)
+        elif not job and b is None and not any(e.get("state") == "follows" for e in control.engine().values()):
+            toast = "The machines took the change"
+        return {"html": uihtml.bar(b), "bar": b, "toast": toast}
+
     @app.get("/api/jobs/{jid}")
     def api_job(request: Request, jid: str):
         if not (user(request) or bearer(request)):
@@ -10909,6 +11053,7 @@ def make_app(control: Control):
 
         async def stream():
             last, quiet, waited, told, said = None, 0, [], [], None
+            bar, tick = None, 0         # (the applying bar told last, and how often it is asked while one runs)
             while not await request.is_disconnected() and control.charge.over is None:
                 if quiet >= EVENT_QUIET:
                     if not await run_in_threadpool(in_still):
@@ -10926,7 +11071,8 @@ def make_app(control: Control):
                 if going != told or say != said:
                     yield "event: down\ndata: %s\n\n" % json.dumps({"down": going, "say": say})
                     told, said, quiet = going, say, 0
-                if mark != last:
+                moved = mark != last
+                if moved:
                     yield "event: change\ndata: %s\n\n" % json.dumps({"mark": mark})
                     last, quiet = mark, 0
                     # the machines that wait for their unlock, when that list changed: the page notifies (backlog 74)
@@ -10937,6 +11083,18 @@ def make_app(control: Control):
                     if now != waited:
                         yield "event: waiting\ndata: %s\n\n" % json.dumps({"waiting": now})
                         waited = now
+                # the bar of a job on this node (ui.applying), whoever started it: when something changed, and every 3 s
+                # while one runs, as the page asks /api/applying (Kiwi Server shows it beside its own jobs: 521 A)
+                tick += 1
+                if moved or (bar and tick >= 3):
+                    tick = 0
+                    try:
+                        now_bar = await run_in_threadpool(applying_now)
+                    except (KiwiError, OSError, ValueError):
+                        now_bar = bar
+                    if now_bar != bar:
+                        yield "event: applying\ndata: %s\n\n" % json.dumps({"bar": now_bar})
+                        bar, quiet = now_bar, 0
                 await asyncio.sleep(1)
                 quiet += 1
         return StreamingResponse(stream(), media_type="text/event-stream",

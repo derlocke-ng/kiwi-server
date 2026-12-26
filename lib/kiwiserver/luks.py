@@ -448,7 +448,14 @@ def renew(host, tgt, keep=lambda: None, anew=False):
     another new one follows.
 
     One that a person chose (choose) is the new one. The disk may have the one that waits from a run that was cut off: that
-    run is finished first here too. `anew` drops it: who left may know it as well."""
+    run is finished first here too. `anew` drops it: who left may know it as well.
+
+    One run at a time (a lock in secrets/luks): the new one on record is always the one its disk took."""
+    with util.dir_lock(os.path.dirname(_path(host.fleet, host.name, "renew"))):
+        return _renew(host, tgt, keep, anew)
+
+
+def _renew(host, tgt, keep, anew):
     from . import unlock
     key = current_key(host)
     if not key:

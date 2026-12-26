@@ -66,12 +66,23 @@ EXCLUDE_SUFFIXES = (".iso", ".tmp", ".part")
 def _openssl(args, data, passphrase):
     if "\0" in passphrase:         # (no variable carries one: no network backup was ever made with it)
         raise KiwiError("a backup passphrase holds no NUL character")
-    env = {**os.environ, "KIWI_BACKUP_PASS": passphrase}
+    if "\n" in passphrase or "\r" in passphrase or len(passphrase.encode()) > 1000:
+        # (openssl reads its first line from the pipe, 1023 bytes at most: it would take another one)
+        raise KiwiError("a backup passphrase is one line of 1000 characters at most")
+    # on a pipe of its own, as pieces._openssl: in no process's environment and on no command line
+    rfd, wfd = os.pipe()
     try:
-        r = subprocess.run(["openssl", "enc"] + args + ["-pass", "env:KIWI_BACKUP_PASS"],
-                           input=data, capture_output=True, env=env)
+        os.write(wfd, passphrase.encode() + b"\n")
+        os.close(wfd)
+        wfd = None
+        r = subprocess.run(["openssl", "enc"] + args + ["-pass", "fd:%d" % rfd],
+                           input=data, capture_output=True, pass_fds=(rfd,))
     except FileNotFoundError:
         raise KiwiError("openssl is required for network backups")
+    finally:
+        os.close(rfd)
+        if wfd is not None:
+            os.close(wfd)
     if r.returncode != 0:
         lines = (r.stderr or b"").decode(errors="replace").strip().splitlines() or ["failed"]
         raise KiwiError("openssl: %s" % lines[-1])
@@ -86,7 +97,7 @@ def decrypt(data, passphrase):
     try:
         return _openssl(["-d"] + ENC_ARGS, data, passphrase)
     except KiwiError as e:
-        if "openssl is required" in str(e) or "NUL" in str(e):
+        if "openssl is required" in str(e) or "NUL" in str(e) or "one line" in str(e):
             raise
         raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup")
 
@@ -256,27 +267,60 @@ def restore(data, passphrase, into, most=None):
         raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup, "
                               "or it is not a kiwi-server network backup",
                               page="the backup passphrase does not open this network backup, or it is not a network backup")
-    os.makedirs(into, mode=0o700, exist_ok=True)
     names = []
     kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
     with tar:
+        there = []
         for m in members:
             parts = m.name.split("/")
             if m.name.startswith("/") or ".." in parts or not (m.isfile() or m.isdir()):
                 raise KiwiError("refusing archive member %r" % m.name)
+            # what is there already and is not as this backup has it: nothing is written over it (the same rule as restore_copy's)
+            if differs(into, m.name, tar.extractfile(m).read() if m.isfile() else None):
+                there.append(m.name)
+        if there:
+            raise KiwiError("%s holds a network already (%s): give an empty directory with --into"
+                            % (into, ", ".join(sorted(there)[:NAMED_MOST])))
+        os.makedirs(into, mode=0o700, exist_ok=True)
+        for m in members:
             try:
                 tar.extract(m, into, **kw)
             except (OSError, ValueError, tarfile.TarError) as e:    # a folder and a file of one name, a full disk …
                 raise KiwiError("the network backup could not be unpacked (%s): %s" % (m.name[:80], getattr(e, "strerror", None) or e))
             if m.isfile():
                 names.append(m.name)
-    runs = {os.path.normpath(m.name) for m in members if m.isfile() and m.mode & 0o100}
-    for root, dirs, files in os.walk(into):
-        os.chmod(root, 0o700)
-        for f in files:
-            name = os.path.relpath(os.path.join(root, f), into)
-            os.chmod(os.path.join(root, f), 0o700 if name in runs and name.split(os.sep)[0] != "secrets" else 0o600)
+    # (its own files and folders only, and the folders on their way: what else the directory holds keeps its modes)
+    folders = {os.path.dirname(os.path.normpath(m.name)) for m in members} | {os.path.normpath(m.name) for m in members if m.isdir()}
+    for d in folders:
+        while d:
+            os.chmod(os.path.join(into, d), 0o700)
+            d = os.path.dirname(d)
+    for m in members:
+        if m.isfile():
+            name = os.path.normpath(m.name)
+            runs = m.mode & 0o100 and name.split(os.sep)[0] != "secrets"
+            os.chmod(os.path.join(into, m.name), 0o700 if runs else 0o600)
     return names
+
+
+def differs(into, name, mine):
+    """Is `name` in `into` there already and not as a restore would write it: `mine` its bytes, None a folder. Through a link on
+    the way there, it is another (a file written through it would land outside `into`)."""
+    path, at = os.path.join(into, name), into
+    for part in name.split("/")[:-1]:
+        at = os.path.join(at, part)
+        if os.path.islink(at) or (os.path.lexists(at) and not os.path.isdir(at)):
+            return True
+    if not os.path.lexists(path):
+        return False
+    if os.path.islink(path):
+        return True
+    if mine is None:
+        return not os.path.isdir(path)
+    try:
+        return not os.path.isfile(path) or util.read_bytes(path) != mine
+    except OSError:
+        return True
 
 
 # ---- the copy of a fleet that has a secret store ---------------------------------------
@@ -403,6 +447,13 @@ def create_copy(fleet, when=None):
     st.sync()                   # what changed in the open store, into secrets.age first
     with st.settled():          # (all of it for the same keys, else no recovery key opened the whole backup)
         files = {storemod.FILE: util.read_bytes(st.file), storemod.RECIPIENTS: util.read_bytes(st.recipients)}
+        # the store as it rests: an age file, and the one this controller wrote while it is open here (a file cut short on the
+        # disk would be signed and taken as a backup, and no key would open it)
+        written = st.written()
+        if not files[storemod.FILE].startswith(AGE_HEAD) or (
+                written and hashlib.sha256(files[storemod.FILE]).hexdigest() != written):
+            raise KiwiError("%s on the disk is not the secret store this controller opened or saved (damaged, or another controller's "
+                            "came in since): no network backup was made" % storemod.FILE)
         read, left = _read(fleet, _copy_files)
         for name, data, _mode, _time in read:
             files[name + ".age"] = storemod.encrypt_bytes(st.recipients, data)
@@ -612,15 +663,9 @@ def restore_copy(data, identity, into, unsigned_ok=False, emergency=False):
     2026, C2). Returns (the fleet file's name, the files written)."""
     fleet_name, plain, kept = open_copy(data, identity, unsigned_ok, emergency)
 
-    def another(name):                  # there, and not as this copy has it
-        path = os.path.join(into, name)
-        if not os.path.lexists(path):
-            return False
+    def another(name):                  # there, and not as this copy has it (a link on the way there too)
         mine = kept.get(name, plain.get(name))
-        try:
-            return mine is None or os.path.islink(path) or util.read_bytes(path) != mine
-        except OSError:
-            return True
+        return differs(into, name, mine) if mine is not None else os.path.lexists(os.path.join(into, name))
     there = [n for n in (storemod.FILE, storemod.RECIPIENTS, "secrets", fleet_name) if another(n)]
     there += [n for n in sorted(plain) if n != fleet_name and another(n)]
     if there:
@@ -765,6 +810,9 @@ def store_local(data, directory, name):
 
 # both kinds, newest first; a kind the node keeps none of is not an error
 _LIST = "ls -1t %s/fleet-*" + SUFFIX + " %s/fleet-*" + OLD_SUFFIX + " 2>/dev/null"
+# (in "$d", "$t" the file that came: what follows runs for one at a time; one that waits too long removes its file and fails)
+_ONE_AT_A_TIME = ("if command -v flock >/dev/null 2>&1; then exec 9>\"$d/.lock\"; flock -w 300 9 || { rm -f \"$t\"; "
+                  "echo 'another network backup was being stored there for 5 minutes: nothing was replaced' >&2; exit 1; }; fi; ")
 
 
 def store_remote(data, target, name, keep=10, runner=subprocess.run):
@@ -772,14 +820,16 @@ def store_remote(data, target, name, keep=10, runner=subprocess.run):
     Returns what the node keeps afterwards. It takes its name only when all of it came, as long and with the sum it had here, and is
     on the disk before an older one goes (a review, 25 Dec 2026)."""
     d, n = REMOTE_DIR, shlex.quote(name)
-    # (the one just stored is never pruned, whatever time the others have; one name a line)
+    # (the one just stored is never pruned, whatever time the others have; one name a line. One at a time from its name to the
+    # end of the pruning: two controllers at once, with keep 1, each took the other's away and none was left)
     script = ("set -e; d=%s; install -d -m 0700 \"$d\"; find \"$d\" -maxdepth 1 -name '.incoming.??????' -mtime +0 -exec rm -f {} + 2>/dev/null || true; "
               "t=$(mktemp \"$d\"/.incoming.XXXXXX); cat > \"$t\"; "
               "if [ \"$(wc -c < \"$t\")\" -ne %d ] || [ \"$(sha256sum < \"$t\" | cut -c1-64)\" != %s ]; then "
               "rm -f \"$t\"; echo 'the network backup came cut short or changed: nothing was replaced' >&2; exit 1; fi; "
-              "chmod 0600 \"$t\"; sync \"$t\"; mv -f \"$t\" \"$d\"/%s; sync -f \"$d\"; "
+              "chmod 0600 \"$t\"; sync \"$t\"; %s mv -f \"$t\" \"$d\"/%s; sync -f \"$d\"; "
               "{ %s || true; } | grep -vxF -- \"$d\"/%s | tail -n +%d | while IFS= read -r f; do rm -f -- \"$f\"; done; "
-              "ls -1t \"$d\"" % (d, len(data), hashlib.sha256(data).hexdigest(), n, _LIST % ('"$d"', '"$d"'), n, max(int(keep), 1)))
+              "ls -1t \"$d\"" % (d, len(data), hashlib.sha256(data).hexdigest(), _ONE_AT_A_TIME, n, _LIST % ('"$d"', '"$d"'), n,
+                                 max(int(keep), 1)))
     return _ssh(target, script, data, runner).decode(errors="replace").splitlines()
 
 
@@ -815,10 +865,19 @@ def offsite_hosts(fleet, set_up=None):
 
 
 def for_offsite(fleet, data):
-    """A network backup (create_copy) as its offsite host gets it: whole, encrypted once more for the secret store's keys.
-    Needs the public keys only."""
-    st = storemod.Store.for_fleet(fleet.path)
-    return storemod.encrypt_bytes(st.recipients, data, " the network backup for the offsite copy")
+    """A network backup (create_copy) as its offsite host gets it: whole, encrypted once more for the secret store's keys:
+    those it holds itself (its secrets.recipients), so the keys that open its store open it, also after a new recovery key
+    since it was made. Needs the public keys only."""
+    listed = read_copy(data)[1].get(storemod.RECIPIENTS)
+    if not listed:
+        raise KiwiError("this network backup names no keys to encrypt it for: it has no secret store")
+    tmp = tempfile.mkdtemp(prefix="kiwi-offsite-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
+    try:
+        keys = os.path.join(tmp, "recipients")
+        util.write_bytes(keys, listed, 0o600)
+        return storemod.encrypt_bytes(keys, data, " the network backup for the offsite copy")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def store_offsite(data, target, name, keep=OFFSITE_KEEP, runner=subprocess.run):
@@ -826,9 +885,15 @@ def store_offsite(data, target, name, keep=OFFSITE_KEEP, runner=subprocess.run):
     if not OFFSITE_NAME.fullmatch(name):
         raise KiwiError("not a name of a network backup for an offsite copy: %r" % name)
     d = OFFSITE_DIR
-    script = ("set -e; d=%s; install -d -m 0700 %s \"$d\"; cat > \"$d\"/%s.tmp; chmod 0600 \"$d\"/%s.tmp; mv -f \"$d\"/%s.tmp \"$d\"/%s; "
-              "ls -1 \"$d\" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | sort -r | tail -n +%d | sed \"s|^|$d/|\" | xargs -r rm -f; "
-              "ls -1 \"$d\"" % (d, REMOTE_DIR, name, name, name, name, int(keep) + 1))
+    # as store_remote: its name only when all of it came, on the disk before an older one goes, one at a time, and the one just
+    # stored stays whatever names the others have (a controller's clock behind made it the oldest)
+    script = ("set -e; d=%s; install -d -m 0700 %s \"$d\"; find \"$d\" -maxdepth 1 -name '.incoming.??????' -mtime +0 -exec rm -f {} + 2>/dev/null || true; "
+              "t=$(mktemp \"$d\"/.incoming.XXXXXX); cat > \"$t\"; "
+              "if [ \"$(wc -c < \"$t\")\" -ne %d ] || [ \"$(sha256sum < \"$t\" | cut -c1-64)\" != %s ]; then "
+              "rm -f \"$t\"; echo 'the network backup came cut short or changed: nothing was replaced' >&2; exit 1; fi; "
+              "chmod 0600 \"$t\"; sync \"$t\"; %s mv -f \"$t\" \"$d\"/%s; sync -f \"$d\"; "
+              "ls -1 \"$d\" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | grep -vxF %s | sort -r | tail -n +%d | sed \"s|^|$d/|\" | xargs -r rm -f; "
+              "ls -1 \"$d\"" % (d, REMOTE_DIR, len(data), hashlib.sha256(data).hexdigest(), _ONE_AT_A_TIME, name, name, int(keep)))
     return _ssh(target, script, data, runner).decode(errors="replace").split()
 
 
@@ -850,6 +915,152 @@ def from_offsite(data, identity):
     if kind(inner) != "store":
         raise util.NamedError("copy", "what the offsite host holds is no network backup")
     return inner
+
+
+# ---- the network backup on a machine's boot partition (backlog 365, piece 3) --------------------
+#
+# The network backups in REMOTE_DIR lie on the machine's encrypted disk: to open that disk one needs what is in them. So each
+# machine that gets a network backup keeps the newest one on its boot partition too, which is not encrypted: the same file as
+# its offsite host gets (for_offsite: whole, encrypted once more for the store's keys, the emergency key among them), named by
+# its time only. The stick of docs/design/emergency-recovery.md looks there ("What the stick does", step 2; boot_newest).
+# Nothing here may stop a machine from booting or updating: only where /boot is a partition of its own, only one copy, only
+# while the system keeps room for its next kernel, and a read-only /boot stays read-only for everybody else.
+# The room: apt (Debian, Armbian) writes a new kernel and initramfs beside the old ones, so BOOT_ROOM and the biggest file
+# there stay free. ostree (CoreOS, uCore) drops its rollback's boot files to make room for a new deployment, and its /boot is
+# that full by design: 34 MB of 350 free with two deployments (Fedora CoreOS 45, the drill, 26 Dec 2026), so BOOT_ROOM_OSTREE.
+# The room is counted for what stays: a new copy is written before the old one goes (there is always one), and for that
+# moment it may take the old one's size of the room; if the system took room meanwhile, ours goes.
+
+BOOT = "/boot"
+BOOT_FOLDER = "kiwi-network-backup"     # on the boot partition, at its top
+BOOT_MOST = 4 << 20                     # bytes of one copy there (a real network backup is tens to hundreds of KB)
+BOOT_ROOM = 64 << 20                    # free after it at least, beside the biggest file there
+BOOT_ROOM_OSTREE = 16 << 20             # ... on a boot partition of ostree's
+BOOT_OSTREE_MARK = "/run/ostree-booted"  # (the system runs on ostree: an ostree/ folder left on /boot is not enough)
+BOOT_WORK = "/run"                      # (tmpfs, root's: where it waits until it is checked, and the lock)
+BOOT_TIMEOUT = 120
+BOOT_PUT_TIMEOUT = 50                   # for the write itself, on the machine (after up to 60 s for the lock)
+BOOT_FS = ("ext2", "ext3", "ext4", "xfs", "vfat")
+AGE_HEAD = b"age-encryption.org/v1"
+
+# Run as `sh PUT BOOT FILE` with the boot partition writable, the lock held. Says one word: kept NAME, full [NAME],
+# failed. Of ours there it keeps the newest whole one (an age file of at most BOOT_MOST, not dated after tomorrow); anything
+# else with such a name goes. One that comes late does not replace a newer one.
+_BOOT_PUT = r"""set -u
+b=$1; src=$2; f=$b/@FOLDER@; n=@NAME@; size=@SIZE@; room=@ROOM@
+fail() { echo failed; exit 0; }
+free() { k=$(df -P -k "$b" | awk 'NR == 2 { print $4 }') && [ "$k" -ge 0 ] 2>/dev/null && echo $(( k * 1024 )); }
+full() { rm -rf -- "$f"/*.age "$f"/.incoming.*; rmdir "$f" 2>/dev/null; sync -f "$b"; echo full; exit 0; }
+[ -L "$f" ] && fail
+[ ! -e "$f" ] || [ -d "$f" ] || fail
+if [ -e @MARK@ ] && [ -d "$b/ostree" ]; then room=@OSTREE@
+else s=$(find "$b" -xdev -type f ! -path "$f/*" -printf '%s\n') || fail
+    big=$(printf '%s\n' 0 $s | sort -n | tail -n 1); room=$(( room + big )); fi
+lim=$(date -u -d tomorrow +%Y%m%dT%H%M%SZ) || fail
+have=; old=0
+if [ -d "$f" ]; then
+    rm -f -- "$f"/.incoming.*
+    for x in $(ls -1 "$f" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | sort -r); do
+        p=$f/$x
+        if [ -z "$have" ] && [ -f "$p" ] && [ ! -L "$p" ] && ! expr "$x" \> "$lim" > /dev/null && k=$(wc -c < "$p") \
+                && [ "$k" -gt 0 ] && [ "$k" -le @MOST@ ] && [ "$(head -c 21 "$p")" = age-encryption.org/v1 ]; then have=$x; old=$k
+        else rm -rf --one-file-system -- "$p"; fi
+    done
+fi
+fr=$(free) || fail
+if [ -n "$have" ] && ! expr "$n" \> "$have" > /dev/null; then [ "$fr" -ge "$room" ] || full; echo "kept $have"; exit 0; fi
+if [ $(( fr + old - size )) -lt "$room" ]; then [ -n "$have" ] && [ "$fr" -ge "$room" ] && { echo "full $have"; exit 0; }; full; fi
+install -d -m 0700 "$f" 2>/dev/null || fail
+t=$(mktemp "$f/.incoming.XXXXXX") || fail
+{ cat "$src" > "$t" && sync "$t" && mv -fT "$t" "$f/$n" && sync -f "$f"; } || { rm -f "$t"; fail; }
+[ -z "$have" ] || { rm -f -- "$f/$have"; sync -f "$f"; }
+fr=$(free) && [ "$fr" -ge "$room" ] || full
+echo "kept $n"
+"""
+
+# The whole of it, as root on the machine; the copy on stdin. Says one word: kept NAME, none, full [NAME], read-only, busy,
+# changed, failed. Always exit 0: a word is the answer, a failed ssh is the only error. Its work folder in /run is made under
+# the lock, so one that a killed run left is removed by the next. The mount on top at /boot counts (findmnt lists the bottom
+# one first); a whole partition only (FSROOT /, not a folder bound there). Read-only: its own mount's flag (VFS-OPTIONS) is
+# what a private namespace may lift; read-only beneath a writable mount (the file system after an error), or mounted once
+# more without that flag of its own, is left as it is: a remount would make it writable for everybody.
+_BOOT_SCRIPT = r"""set -u
+b=@BOOT@
+command -v findmnt > /dev/null && command -v flock > /dev/null || { cat > /dev/null; echo failed; exit 0; }
+exec 9> @WORK@/kiwi-boot-copy.lock
+flock -w 60 9 || { cat > /dev/null; echo busy; exit 0; }
+rm -rf @WORK@/kiwi-boot-copy.??????
+w=$(mktemp -d @WORK@/kiwi-boot-copy.XXXXXX) || { cat > /dev/null; echo failed; exit 0; }
+trap 'rm -rf "$w"' EXIT
+trap 'exit 1' HUP INT TERM PIPE
+cat > "$w/in" || { echo failed; exit 0; }
+if [ "$(wc -c < "$w/in")" -ne @SIZE@ ] || [ "$(sha256sum < "$w/in" | cut -c1-64)" != @SUM@ ]; then echo changed; exit 0; fi
+set -f; set -- $(findmnt -n -r -o FSTYPE,VFS-OPTIONS,FS-OPTIONS,FSROOT,MAJ:MIN --mountpoint "$b" | tail -n 1); set +f
+case "${1:-}" in @FS@) ;; *) echo none; exit 0 ;; esac
+[ "${4:-}" = / ] || { echo none; exit 0; }
+cat > "$w/put.sh" <<'KIWI_EOF' || { echo failed; exit 0; }
+@PUT@KIWI_EOF
+case ",${2:-}," in
+    *,ro,*) findmnt -n -r -o MAJ:MIN,VFS-OPTIONS | awk -v d="${5:-}" '$1 == d && ("," $2 ",") !~ /,ro,/ { x = 1 } END { exit x }' \
+                || { echo read-only; exit 0; }
+            timeout -k 5 @PUTTIME@ unshare -m --propagation private sh -c 'mount -o remount,rw "$1" 2>/dev/null || { echo read-only; exit 0; }; sh "$2" "$1" "$3"' \
+                _ "$b" "$w/put.sh" "$w/in" || echo failed ;;
+    *) case ",${3:-}," in *,ro,*) echo read-only; exit 0 ;; esac
+       timeout -k 5 @PUTTIME@ sh "$w/put.sh" "$b" "$w/in" || echo failed ;;
+esac
+"""
+
+
+def boot_script(data, name):
+    """The shell script that puts `data` (for_offsite) on the boot partition as `name`."""
+    if not OFFSITE_NAME.fullmatch(name):
+        raise KiwiError("not a name of a network backup for a boot partition: %r" % name)
+    put = (_BOOT_PUT.replace("@FOLDER@", BOOT_FOLDER).replace("@NAME@", name).replace("@SIZE@", str(len(data)))
+           .replace("@ROOM@", str(int(BOOT_ROOM))).replace("@OSTREE@", str(int(BOOT_ROOM_OSTREE)))
+           .replace("@MARK@", shlex.quote(BOOT_OSTREE_MARK)).replace("@MOST@", str(int(BOOT_MOST))))
+    return (_BOOT_SCRIPT.replace("@PUT@", put).replace("@BOOT@", shlex.quote(BOOT)).replace("@WORK@", shlex.quote(BOOT_WORK))
+            .replace("@SIZE@", str(len(data))).replace("@SUM@", hashlib.sha256(data).hexdigest()).replace("@FS@", "|".join(BOOT_FS))
+            .replace("@PUTTIME@", str(int(BOOT_PUT_TIMEOUT))))
+
+
+def store_boot(data, target, name, runner=subprocess.run):
+    """The network backup for the boot partition (for_offsite) onto the machine's: (word, name). The word: kept, none (no boot
+    partition of its own), full (too little room for the system's updates: none is kept, or the one there that is named),
+    read-only, busy, changed, failed, too-large. A KiwiError only when the machine did not answer."""
+    if len(data) > BOOT_MOST:
+        return "too-large", ""
+    out = remote.run(target, boot_script(data, name), data, runner, timeout=BOOT_TIMEOUT).decode(errors="replace").split()
+    if out[-2:-1] in (["kept"], ["full"]) and OFFSITE_NAME.fullmatch(out[-1]):
+        return out[-2], out[-1]             # (full NAME: a newer one did not fit, the one there stays)
+    word = out[-1] if out else "failed"
+    return (word if word in ("none", "full", "read-only", "busy", "changed") else "failed"), ""
+
+
+def boot_newest(mounted):
+    """The newest network backup on a boot partition mounted at `mounted`: its path, or None. For the stick, which opens it
+    as one from an offsite host (from_offsite)."""
+    d = os.path.join(mounted, BOOT_FOLDER)
+    try:
+        if not stat.S_ISDIR(os.lstat(d).st_mode):
+            return None
+        names = sorted((n for n in os.listdir(d) if OFFSITE_NAME.fullmatch(n)), reverse=True)
+    except OSError:
+        return None
+    for n in names:                         # (a file only, never through a link, never waiting on one; an age file)
+        p = os.path.join(d, n)
+        try:
+            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and 0 < st.st_size <= BOOT_MOST and os.read(fd, len(AGE_HEAD)) == AGE_HEAD:
+                return p
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return None
 
 
 # ---- old snapshots of the machines' data (the backup and backup-server modules) ----------
@@ -966,8 +1177,8 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
               "removed": sum(len(g.get("remove") or []) for g in groups) + len(old), "freed": ""}
     if moved:
         result["moved"] = len(old)
-    if result["removed"] and not dry_run:
-        out = run(restic + " prune").decode(errors="replace")
+    if not dry_run:         # (also when nothing was forgotten now: a prune that failed or waited after a forget had nothing left to call it)
+        out = run("[ -d %s ] || exit 0\n%s prune" % (shlex.quote(repo), restic)).decode(errors="replace")
         result["freed"] = " ".join(ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.startswith("total prune:"))
     return result
 
@@ -1048,8 +1259,7 @@ def last_prune(rec, host):
     return None, []
 
 
-def record_prune(fleet, nodes, failed, now=None, failed_by=None):
-    """The prune of `nodes` now; `failed_by`: {server: [repositories that failed]} (all of `failed` on each, unsaid)."""
+def _record_prune(fleet, nodes, failed, now, failed_by):
     path, now = _prune_record(fleet), int(now if now is not None else time.time())
     old = read_prune(fleet)
     each = dict(old.get("each") or {})
@@ -1060,6 +1270,13 @@ def record_prune(fleet, nodes, failed, now=None, failed_by=None):
         each[n] = {"time": now, "failed": list((failed_by or {}).get(n, failed if failed_by is None else []))}
     os.makedirs(os.path.dirname(path), exist_ok=True)
     util.write_bytes(path, json.dumps({"time": now, "nodes": nodes, "failed": list(failed), "each": each}).encode(), 0o600)
+
+
+def record_prune(fleet, nodes, failed, now=None, failed_by=None):
+    """The prune of `nodes` now; `failed_by`: {server: [repositories that failed]} (all of `failed` on each, unsaid). One at a
+    time: the control node prunes its backup servers side by side, and one record was written over the other's."""
+    with util.dir_lock(os.path.dirname(_prune_record(fleet))):
+        _record_prune(fleet, nodes, failed, now, failed_by)
 
 
 def prune_every(h):
@@ -1154,11 +1371,11 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
     # (a master back from plain WireGuard: its peers are the network's data, wg-easy's file there may be older)
     was_plain = shlex.quote(_wireguard_file(host)[:-len(".json")] + ".conf")
     script = ('grep -q "^# The VPN server of" %s 2>/dev/null || { [ -s %s ] && { echo present; exit 0; }; }\n'
-              'mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new && mv %s.new %s\necho restored'
-              % (was_plain, f, f, f, f, f))
+              'mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new && mv %s.new %s && echo restored'
+              % (was_plain, f, f, f, f, f))     # (not written, a full disk: no word that it was, and the run fails)
     if getattr(host, "standby_of", None):       # a standby: the master's peers, whenever they changed
-        script = ('mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
-                  'mv %s.new %s\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
+        script = ('mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new || exit 1\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
+                  'mv %s.new %s || exit 1\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
                   'echo restored' % (f, f, f, f, f, f, f))
     if os.path.isfile(path):
         with open(path, "rb") as stored:
@@ -1207,7 +1424,7 @@ def _put_keys(host, tgt, state, changes, runner):
         c["privateKey"], c["publicKey"] = private, public
         c["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
     q, qc = shlex.quote(f), shlex.quote(conf)
-    script = 'cat > %s.new\nchmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new\nmv %s.new %s\n' % (q, q, q, q, q, q)
+    script = 'umask 077\ncat > %s.new\nchmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new\nmv %s.new %s\n' % (q, q, q, q, q, q)
     if odd:
         live = "false"
     elif not lines:
@@ -1397,7 +1614,8 @@ def give_back(host, tgt, keys, runner=subprocess.run):
 
 def keep_wireguard(host, tgt, runner=subprocess.run):
     """The machine's state into the fleet's secrets, when there is one worth keeping. Never a
-    standby's: the master's peers are the ones it carries."""
+    standby's: the master's peers are the ones it carries. True when the copy changed; None when the master holds no state of
+    wg-easy's that could be read."""
     from . import wgplain
     if getattr(host, "standby_of", None) or wgplain.plain(host):     # (plain: the network's data is the state itself)
         return False
@@ -1406,9 +1624,9 @@ def keep_wireguard(host, tgt, runner=subprocess.run):
     try:
         server = json.loads(out)["server"]
         if not server["privateKey"]:
-            return False
+            return None
     except (ValueError, KeyError, TypeError):
-        return False                        # not started yet, or not wg-easy's
+        return None                         # not started yet, or not wg-easy's: None, nothing was read (keep_identity)
     if server.get("publicKey") in other_masters_keys(host):     # never another master's keys as its own (backlog 60)
         util.warn("%s: its VPN server runs with the keys of another master: not kept as its own" % host.name)
         return False

@@ -10,6 +10,8 @@ line holds the pair's pre-shared key, and keeps it where the mesh app reads it (
 kiwi-modules' mesh.sh). A line of the piece:
 
     NAME PUBLIC-KEY PRE-SHARED-KEY VPN-ADDRESS LAN-ADDRESS:PORT
+    @master VPN-ADDRESS LAN-ADDRESS:PORT          a master in use that stands at this site (masters_here): where it is dialled
+                                                  in the LAN instead of at its public endpoint (docs/design/master-at-home.md)
 
 Who is a neighbour of whom:
 - both run the mesh app with direct connections on (their reports name a port), and reported within FRESH seconds;
@@ -73,15 +75,19 @@ def signature(key_text, name, total, at):
 
 
 def said(body):
-    """What a machine's report says for its neighbours: {port, lan, place, here, ways}. `port`, `lan`: where its mesh app
-    listens for them (None: it does not); `place`, `here`: its router's card and its own, summed (facts); `ways`: {name:
-    "direct" or "master"}, how it reaches each neighbour now."""
-    out = {"port": None, "lan": "", "place": "", "here": "", "ways": {}}
+    """What a machine's report says for its neighbours: {port, lan, place, here, ways, address}. `port`, `lan`: where its mesh
+    app listens for them (None: it does not); `place`, `here`: its router's card and its own, summed (facts); `ways`: {name:
+    "direct" or "master"}, how it reaches each neighbour now; `address`: its own LAN address (facts' `lan`, a private one), ""
+    without."""
+    out = {"port": None, "lan": "", "place": "", "here": "", "ways": {}, "address": ""}
     for line in (body.decode(errors="replace") if isinstance(body, bytes) else str(body or "")).splitlines():
         if line.startswith("place=") or line.startswith("here="):
             key, _, value = line.partition("=")
             if _PLACE.match(value.strip()):
                 out[key] = value.strip()
+            continue
+        if line.startswith("lan="):
+            out["address"] = _private(line[4:].strip())
             continue
         parts = line.split()
         if len(parts) < 4 or parts[0] != "kiwi-engine":
@@ -115,6 +121,47 @@ def places(told):
             if s["here"] and s["here"] != s["place"]:
                 parent[find(s["here"])] = find(s["place"])
     return {n: find(s["place"]) for n, s in told.items() if s["place"]}
+
+
+def _private(text):
+    """The IPv4 address in `text` when it is one of a LAN, else ""."""
+    try:
+        address = ipaddress.IPv4Address(text)
+    except ValueError:
+        return ""
+    return str(address) if any(address in net for net in _LANS) else ""
+
+
+def masters_here(fleet, told, name, masters):
+    """The lines `@master VPN-ADDRESS LAN-ADDRESS:PORT` of `name`'s piece: each master in use that stands at its site, by the
+    sums of the two reports (places: never by an address), at the LAN address its own report gives and its WireGuard port
+    (vpn-server.wg_port). The machine dials it there while it answers there, else at its public endpoint (backlog 476). None
+    for a master or a standby master, and none of a master whose public endpoint is that LAN address already or whose VPN
+    server listens on one address only (vpn-server.public_ip). `masters`: cli.masters_seen."""
+    me = fleet.hosts.get(name)
+    if me is None or me.role == "master" or me.standby_of or name not in told:
+        return []
+    at = places(told)
+    if name not in at:
+        return []
+    lines = []
+    for x in masters:
+        m, s = fleet.hosts.get(x["name"]), told.get(x["name"])
+        if m is None or not s or not s["address"] or at.get(x["name"]) != at[name] \
+                or not re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}", str(x.get("address") or "")):
+            continue
+        raw = getattr(m, "module_settings", None) or {}
+        vs = raw.get("vpn-server") if isinstance(raw.get("vpn-server"), dict) else ((m.role_settings_raw or {}).get("vpn-server") or {})
+        port, bound = vs.get("wg_port") or 51820, str(vs.get("public_ip") or "").strip()
+        if str(x.get("wg_host") or "").strip() == s["address"] or (bound and bound != s["address"]):
+            continue
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= port <= 65535:
+            lines.append("@master %s %s:%d" % (x["address"], s["address"], port))
+    return lines
 
 
 def psk(fleet, a, b):

@@ -406,22 +406,49 @@ def _key_blobs(lines):
     return {f[2] for f in (line.split() for line in lines) if len(f) >= 3 and not f[0].startswith("#")}
 
 
-def shows_key_from(address, port, known_hosts, runner=subprocess.run):
-    """Does the SSH server there show a key from that known_hosts file? Nothing is logged into."""
+def shows_key_from(address, port, known_hosts, runner=subprocess.run, names=None):
+    """Does the SSH server there show a key from that known_hosts file? Nothing is logged into. `names`: only the keys on
+    record under these (one machine's: unlock.boot_names), so that another machine's boot key at its address does not count
+    (the outside review of 25 Dec 2026, 5.2)."""
     if not os.path.isfile(known_hosts):
         return False
     with open(known_hosts) as f:
         lines = f.read().splitlines()
+    if names is not None:
+        lines = [ln for ln in lines if ln.split() and set(ln.split()[0].split(",")) & set(names)]
     pinned = _key_blobs(lines)
     # only the kinds of key on record: one connection each. Every kind asked for meant six, some of
     # them a kind the server does not have, and fail2ban there (aggressive) banned whoever asked often
     kinds = sorted({_KIND.get(f[1], "") for f in (x.split() for x in lines) if len(f) >= 3 and not f[0].startswith("#")} - {""})
+    jump = os.environ.get("KIWI_SSH_JUMP", "").strip()
+    if jump and pinned:
+        # (under the name it is on record with: ssh itself looks for the bare address on port 22, and a key on record as
+        # [address]:22 was never found, so a CoreOS machine behind the jump host never showed as waiting)
+        tags = [t for t in (names or ["[%s]:%s" % (address, port)]) if any(t in ln.split()[0].split(",") for ln in lines)]
+        return _shows_key_through(jump, address, port, known_hosts, runner, alias=tags[0] if tags else None)
     try:
         r = runner(["ssh-keyscan", "-T", "4"] + (["-t", ",".join(kinds)] if kinds else []) + ["-p", str(port), address],
                    capture_output=True) if pinned else None
     except FileNotFoundError:
         return False
     return bool(r and pinned & _key_blobs((r.stdout or b"").decode(errors="replace").splitlines()))
+
+
+def _shows_key_through(jump, address, port, known_hosts, runner, alias=None):
+    """shows_key_from behind KIWI_SSH_JUMP: ssh-keyscan cannot go through it, so ssh itself checks the key against that file and
+    offers no way to log in (a lab's boot system was never seen waiting: 25 Dec 2026)."""
+    if not re.fullmatch(r"[A-Za-z0-9._:-]+", str(address or "")):
+        return False
+    try:
+        r = runner(["ssh", "-o", "ProxyJump=%s" % jump, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ControlPath=none",
+                    "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=%s" % known_hosts, "-o", "GlobalKnownHostsFile=/dev/null",
+                    "-o", "PreferredAuthentications=none", "-o", "IdentitiesOnly=yes", "-o", "IdentityFile=/dev/null"]
+                   + (["-o", "HostKeyAlias=%s" % alias] if alias else [])
+                   + ["-p", str(int(port)), "kiwi-probe@%s" % address, "true"], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    err = (r.stderr or b"").decode(errors="replace")
+    return "Host key verification failed" not in err and "Permission denied" in err
 
 
 # what ssh says when it did not get as far as a session (stdout empty): it was not connected, the host key was not the one, the
@@ -650,7 +677,7 @@ def _line(prefix, text):
 def put(tgt, data, path, mode="0600", runner=subprocess.run):
     """A file onto the machine, written as root, atomically."""
     q = shlex.quote(path)
-    script = ("set -e; install -d -m 0700 \"$(dirname %s)\"; cat > %s.tmp; chmod %s %s.tmp; mv -f %s.tmp %s"
+    script = ("set -e; umask 077; install -d -m 0700 \"$(dirname %s)\"; cat > %s.tmp; chmod %s %s.tmp; mv -f %s.tmp %s"
               % (q, q, shlex.quote(mode), q, q, q))
     run(tgt, script, data, runner)
 

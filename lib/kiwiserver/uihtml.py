@@ -72,6 +72,22 @@ def control(b, ctx, cls="adw-btn"):
                   '<button class="%s%s">%s</button>' % (cls, style, label), ctx)
 
 
+def choice(c, ctx, title):
+    """A drop-down that acts at once (a row's `choice`: {value, options [(value, label)], do with %s for the value chosen}): a
+    form whose select is the field that carries the value, sent when another one is chosen."""
+    a = ctx.act(c["do"] % c["value"], title)
+    if a is None or "post" not in a:
+        return ""
+    key = next((k for k, v in (a.get("fields") or {}).items() if v == c["value"]), None)
+    if key is None:
+        return ""
+    keep = dict(a, fields={k: v for k, v in a["fields"].items() if k != key})
+    select = ('<select class="adw-select" name="%s" aria-label="%s" onchange="this.form.requestSubmit()">%s</select>' % (
+        esc(key), esc(title), "".join('<option value="%s"%s>%s</option>' % (esc(v), " selected" if v == c["value"] else "", esc(label))
+                                      for v, label in c["options"])))
+    return posted(keep, "", select, ctx, "adw-f adw-choice")
+
+
 def posted(a, ask, button, ctx, cls="adw-f"):
     """A button that posts: in a form of its own; inside another form (Settings) the form goes after it, and the
     button names it (HTML has no form in a form)."""
@@ -142,13 +158,19 @@ def menu(entries, ctx, title):
             items.append('<a class="%s" role="menuitem" href="%s"%s>%s</a>' % (
                 mi, esc(a["href"]), ' target="_blank" rel="noopener"' if a["href"].startswith("http") else "", inner))
         else:                           # (inside a form of setting rows its form goes after that one: posted())
-            items.append(posted(a, asks(None if a.get("confirm") else e.get("ask"), a.get("confirm") or "", e["label"]),
+            items.append(posted(a, asks(None if a.get("confirm") else e.get("ask"), a.get("confirm") or "", a.get("verb") or e["label"]),
                                 '<button class="%s" role="menuitem">%s</button>' % (mi, inner), ctx, "mf adw-narrow" if e.get("narrow") else "mf"))
     items = ui.no_stray_lines(items, "<hr>")
     if not items:
         return ""
     return ('<details class="pm adw-menu" data-menu="row"><summary class="adw-btn flat circular" title="%s" aria-label="%s">%s</summary>'
             '<div class="pop" role="menu">%s</div></details>' % (esc(title), esc(title), icon("view-more-symbolic"), "".join(items)))
+
+
+def said(pieces):
+    """A sentence of kiwiserver.ui (said_link, 514 step 3) as HTML: the words that name a setting or a place are its link.
+    A link the reader's role may not open goes as plain words where the page is filtered (only())."""
+    return "".join(esc(p) if isinstance(p, str) else '<a class="said" href="%s">%s</a>' % (esc(p["go"]), esc(p["words"])) for p in pieces or [])
 
 
 def help_mark(text, link=""):
@@ -195,7 +217,11 @@ def row(r, ctx):
     tail += "".join(pill(t, k) for t, k in r.get("pills") or []) + (pill(r["tag"], "acc") if r.get("tag") else "")
     if r.get("value") is not None:
         tail += '<span class="adw-value dim%s">%s</span>' % (" sel" if r.get("copy") else "", esc(r["value"]))
+    if r.get("choice"):
+        tail += choice(r["choice"], ctx, r["title"])
     tail += "".join(buttons)
+    if r.get("opens") and r.get("arrow"):   # (the head of an expander: a click on it opens the row, as the arrow does)
+        tail += '<span class="adw-btn adw-opens">%s</span>' % esc(r["opens"])
     if r.get("switch"):
         tail += switch(r["switch"], ctx, r["title"])
     if r.get("info"):
@@ -309,6 +335,8 @@ def group(p, ctx):
 
 
 def tiles(p, ctx):
+    if p.get("chips"):
+        return chips(p, ctx)
     out = []
     for t in p["tiles"]:
         a = ctx.act(t["go"], t["label"]) if t.get("go") else None
@@ -320,6 +348,51 @@ def tiles(p, ctx):
         else:
             out.append('<div class="adw-tile card">%s</div>' % inner)
     return '<div class="adw-tiles" style="--most:%d">%s</div>' % (p.get("most") or 4, "".join(out))
+
+
+def chips(p, ctx):
+    """The tiles as a line of chips (Overview, 521 B1): the number bold, its words beside it, each leading where it comes
+    from; they wrap on a phone."""
+    out = []
+    for t in p["tiles"]:
+        a = ctx.act(t["go"], t["label"]) if t.get("go") else None
+        inner = '<b class="adw-tv%s">%s</b><span>%s</span>' % ((" " + t["level"]) if t.get("level") else "", esc(t["value"]), esc(t["label"]))
+        if a and "href" in a:
+            out.append('<a class="adw-chip" href="%s" title="%s">%s</a>' % (esc(a["href"]), esc(t.get("tip") or ""), inner))
+        else:
+            out.append('<span class="adw-chip">%s</span>' % inner)
+    return '<div class="adw-chips">%s</div>' % "".join(out)
+
+
+def bar(b):
+    """The bar of a running job (ui.applying): what runs, how far, what failed, Open job; a failed one red. Under the
+    header bar of every place; BAR_JS follows it."""
+    if not b:
+        return ""
+    words = [x for x in (b.get("count"), b.get("failed")) if x]
+    said = '<b>%s</b>%s' % (esc(b["title"]), "".join(
+        ' · <span%s>%s</span>' % (' class="f"' if x == b.get("failed") else "", esc(x)) for x in words))
+    mark = '<span class="adw-spin" aria-hidden="true"></span>' if b["level"] == "run" else '<b class="adw-bang" aria-hidden="true">!</b>'
+    fill = ('<span class="adw-fill" style="width:%d%%"></span>' % round(100 * b["fraction"])) if b.get("fraction") is not None else ""
+    return ('<div class="adw-jobbar %s" id="kiwi-bar" role="status" data-level="%s" data-job="%s">%s<span class="adw-bt">%s</span>'
+            '<a class="adw-btn pill" href="%s">%s</a>%s</div>' % (
+                esc(b["level"]), esc(b["level"]), esc(b.get("job") or ""), mark, said, esc(b["go"]), esc(b["button"]), fill))
+
+
+# the bar's script, once per page (outside what a page's live update replaces): while a job runs it asks /api/applying
+# every 3 s and puts the answer in place; when the job ended well the bar goes and a toast says so for 4 s; a failed one
+# stays until its job is opened (remembered in this browser); a job's own page needs no bar
+BAR_JS = """<script>(function(){var K='kiwi-seen-jobs',d=document;
+function seen(){try{return JSON.parse(localStorage.getItem(K)||'[]')}catch(x){return[]}}
+var m=location.pathname.split('/');if(m[1]=='jobs'&&m[2]){var s=seen();if(s.indexOf(m[2])<0){s.push(m[2]);try{localStorage.setItem(K,JSON.stringify(s.slice(-50)))}catch(x){}}}
+function own(){var b=d.getElementById('kiwi-bar');if(b&&b.dataset.level=='bad'&&seen().indexOf(b.dataset.job)>=0)b.remove();return d.getElementById('kiwi-bar')}
+function toast(t){var o=d.getElementById('kiwi-toast');if(!o){o=d.createElement('div');o.id='kiwi-toast';o.className='adw-toast';o.setAttribute('role','status');d.body.appendChild(o)}
+o.textContent=t;o.hidden=false;clearTimeout(o._t);o._t=setTimeout(function(){o.hidden=true},4000)}
+var busy=false;function ask(){var b=own();if(!b||b.dataset.level!='run'||busy||d.hidden)return;busy=true;
+fetch('/api/applying?job='+encodeURIComponent(b.dataset.job||''),{cache:'no-store',credentials:'same-origin'}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(a){
+var now=d.getElementById('kiwi-bar');if(!now)return;if(a.html){var t=d.createElement('div');t.innerHTML=a.html;now.replaceWith(t.firstChild);own()}else now.remove();if(a.toast)toast(a.toast)
+}).catch(function(){}).then(function(){busy=false})}
+own();setInterval(ask,3000)})()</script>"""
 
 
 def _menu_entries(entries, ctx):
@@ -363,6 +436,9 @@ def table(p, ctx):
         head = '<div class="adw-tr adw-thead">%s</div>' % "".join(
             ('<label class="c-tick"><input type="checkbox" aria-label="Tick all of %s"%s onclick="mtall(this)"></label>' % (
                 esc(g["title"]), "" if ticks else " disabled")) if k == "tick" else
+            # (the load's three bars, each under its word: ui.LOAD_HEADS)
+            '<span class="c-use"%s>%s</span>' % ((' title="%s"' % esc(tip)) if tip else "", "".join(
+                '<span class="ks-mh">%s</span>' % esc(w) for w in ui.LOAD_HEADS)) if k == "use" else
             '<span class="c-%s"%s>%s</span>' % (k, (' title="%s"' % esc(tip)) if tip else "", esc(h)) for k, h, tip in p["cols"])
         rows = []
         for r in g["rows"]:
@@ -381,17 +457,24 @@ def table(p, ctx):
                           '<span class="c-use"></span>', '<span class="c-backup"></span>', '<span class="c-applied"></span>']
             else:
                 chips, extra, titles = r["parts"]
-                cells.append('<span class="c-parts"%s>%s%s</span>' % ((' title="%s"' % esc(titles)) if titles else "",
+                # (its apps lead to where they are set, its Settings tab's Apps: 514 step 2)
+                to = (ctx.act(r["parts_go"], "Apps") or {}).get("href") if r.get("parts_go") else None
+                cells.append('<%s class="c-parts"%s%s>%s%s</%s>' % ("a" if to else "span", (' href="%s"' % esc(to)) if to else "",
+                                                                     (' title="%s"' % esc(titles)) if titles else "",
                                                                        "".join('<span class="ks-part">%s</span>' % esc(x) for x in chips)
                                                                        or '<span class="caption dim">–</span>',
-                                                                       ('<span class="ks-part more">+%d</span>' % extra) if extra else ""))
+                                                                       ('<span class="ks-part more">+%d</span>' % extra) if extra else "",
+                                                                       "a" if to else "span"))
                 cells.append('<span class="c-use">%s</span>' % ("".join(
-                    '<span class="ks-meter" title="%s %d %%"><span class="%s" style="width:%d%%"></span></span>' % (
-                        esc(label), used * 100, "bad" if used > .95 else "warn" if used > .85 else "ok", round(used * 100))
+                    ('<span class="ks-meter" title="%s %d %%"><span class="%s" style="width:%d%%"></span></span>' % (
+                        esc(label), used * 100, "bad" if used > .95 else "warn" if used > .85 else "ok", round(used * 100)))
+                    if used is not None else '<span class="ks-meter" title="%s: not reported"></span>' % esc(label)
                     for label, used in r["use"]) or '<span class="caption dim">–</span>'))
                 cells.append('<span class="c-backup caption%s">%s</span>' % ({"warn": " warning", "bad": " error"}.get(r["backup"][1], " dim"),
                                                                             esc(r["backup"][0])))
                 cells.append('<span class="c-applied caption dim">%s</span>' % esc(r["applied"]))
+                if r.get("load"):       # (its load as words, a line under its name and state where the load's column is left out)
+                    cells.append('<span class="caption dim c-load">%s</span>' % esc(r["load"]))
             rows.append('<div class="adw-tr"%s%s>%s</div>' % ((' data-go="%s"' % esc(a["href"])) if a.get("href") else "",
                                                               (' title="%s"' % esc(r["tip"])) if r.get("tip") else "", "".join(cells)))
         sites.append('<details class="adw-fold adw-site" open><summary>%s<span class="heading">%s</span><span class="caption dim">(%d)</span>%s</summary>'
@@ -739,12 +822,34 @@ def form_of(p, ctx, inside, cls, here=False):
     finally:
         ctx.outside, ctx.here = None, None
     hidden = "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in save.get("fields", {}).items())
-    bar = "".join('<button class="adw-btn pill%s" name="then" value="%s">%s</button>' % (
-        " suggested" if b.get("style") == "suggested" else "", "apply" if b["do"].startswith("settings-apply") else "", esc(b["label"]))
-        for b in p["buttons"])
-    return ('<form class="%s" method="post" action="%s" autocomplete="off">%s%s%s<div class="adw-sbar"><span class="dim caption">%s</span>'
-            '%s</div></form>%s' % (cls, esc(save["post"]), ctx.tok, hidden, body, esc(p.get("note", "Only what you change is saved.")),
-                                   bar, outside))
+    # (the foot as Discard / Save, 521 A: how many changes, Discard takes them back; Save is the blue one, Save and apply
+    # once a setting only an apply carries out is among them: data-apply, ui.APPLY_ONLY; FOOT_JS)
+    bar = '<button class="adw-btn pill" type="reset" disabled>Discard</button>' + "".join(
+        '<button class="adw-btn pill%s" name="then" value="%s"%s>%s</button>' % (
+            " suggested" if b.get("style") == "suggested" else "", "apply" if b["do"].startswith("settings-apply") else "",
+            ' data-blue="apply"' if b["do"].startswith("settings-apply") else ' data-blue="save"' if b.get("style") == "suggested" else "",
+            esc(b["label"])) for b in p["buttons"])
+    note = p.get("note", "Only what you change is saved.")
+    return ('<form class="%s" method="post" action="%s" autocomplete="off">%s%s%s<div class="adw-sbar" data-apply="%s"><span class="dim caption" '
+            'data-note="%s">%s</span>%s</div></form>%s%s' % (cls, esc(save["post"]), ctx.tok, hidden, body,
+                                                          esc(" ".join(".".join(k) for k in ui.APPLY_ONLY)), esc(note), esc(note),
+                                                          bar, FOOT_JS, outside))
+
+
+# the foot of a form of settings: how many changed (a setting counts once, a switch of several too), Discard while there
+# are any; the blue button moves to Save and apply while one only an apply carries out is among them
+FOOT_JS = """<script>(function(){var f=document.currentScript.previousElementSibling;while(f&&f.tagName!='FORM')f=f.previousElementSibling;
+if(!f||f.dataset.foot)return;f.dataset.foot=1;var bar=f.querySelector('.adw-sbar'),note=bar.querySelector('[data-note]'),only=(bar.dataset.apply||'').split(' ').filter(Boolean);
+function key(n){return n.replace(/^[a-z]+:/,'')}
+function count(){var names={},late=false;f.querySelectorAll('input[name],select[name],textarea[name]').forEach(function(e){
+var t=e.type;if(t=='hidden'||t=='search'||t=='submit'||e.name=='csrf')return;var ch=(t=='checkbox'||t=='radio')?e.checked!=e.defaultChecked:
+e.tagName=='SELECT'?[].some.call(e.options,function(o){return o.selected!=o.defaultSelected}):e.value!=e.defaultValue;
+if(ch){var k=key(e.name);names[k]=1;if(only.some(function(p){return k==p||k.indexOf(p+'.')==0}))late=true}});
+var n=Object.keys(names).length;note.textContent=n?n+(n==1?' change':' changes'):note.dataset.note;note.classList.toggle('dim',!n);
+var r=bar.querySelector('[type=reset]');if(r)r.disabled=!n;var s=bar.querySelector('[data-blue=save]'),a=bar.querySelector('[data-blue=apply]');
+if(s&&a){s.classList.toggle('suggested',!late);a.classList.toggle('suggested',late)}}
+f.addEventListener('input',count);f.addEventListener('change',count);
+f.addEventListener('reset',function(){setTimeout(function(){f.querySelectorAll('input[data-module]').forEach(function(c){c.dispatchEvent(new Event('change'))});count()})});count()})()</script>"""
 
 
 def sheet(p, ctx):
@@ -774,7 +879,9 @@ def draw(parts, ctx):
             out.append(grid(p, ctx) if p.get("widths") else table(p, ctx))
         elif p["kind"] == "note":
             links = [(label, ctx.act(go, label)) for label, go in p.get("links") or []]
-            out.append('<p class="caption adw-note"><span class="dim">%s</span>%s</p>' % (esc(p["text"]), "".join(
+            out.append('<p class="caption adw-note">%s%s</p>' % (
+                ('<span class="warn-t">%s %s</span>' % (theme_icon("dialog-warning-symbolic"), esc(p["text"])) if p.get("warn")
+                 else '<span class="dim">%s</span>' % esc(p["text"])), "".join(
                 ' <a href="%s">%s</a>' % (esc(a["href"]), esc(label)) for label, a in links if a and "href" in a)))
         elif p["kind"] == "status":
             buttons = "".join(control(b, ctx, "adw-btn pill") for b in p.get("buttons") or [])
@@ -914,6 +1021,21 @@ details.adw-exp{margin:0}details.adw-exp>summary{list-style:none;display:block;c
 .ks-pill.dim{background:color-mix(in srgb,var(--adw-fg) 10%,transparent);opacity:.75}
 /* tiles: Kiwi Server's: a card, 12 px 16 px inside, the number 1.7em bold; a homogeneous FlowBox, 12 px apart */
 .adw-tiles{display:grid;grid-template-columns:repeat(var(--most),minmax(0,1fr));gap:12px}.adw-tiles>*{margin:3px}
+/* the counts as chips (Overview): a pill each, the number bold; they wrap */
+.adw-chips{display:flex;flex-wrap:wrap;gap:8px}.adw-chip{display:inline-flex;align-items:baseline;gap:6px;padding:6px 14px;border-radius:999px;
+font-size:.9em;color:inherit;text-decoration:none;background:color-mix(in srgb,currentColor 8%,transparent)}
+a.adw-chip:hover{background:color-mix(in srgb,currentColor 13%,transparent)}.adw-chip .adw-tv{font-size:inherit}
+/* the bar of a running job (AdwBanner in Kiwi Server): blue while it runs, red once it failed; its progress at its foot */
+.adw-jobbar{position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;padding:6px 6px 6px 16px;margin:0 0 14px;border-radius:12px;
+background:color-mix(in srgb,var(--adw-accent-bg) 16%,transparent);color:var(--adw-accent)}
+.adw-jobbar.bad{background:color-mix(in srgb,var(--adw-error-bg) 16%,transparent);color:var(--adw-error)}
+.adw-jobbar .adw-bt{flex:1;min-width:0}.adw-jobbar .adw-bt>span:not(.f){color:var(--adw-fg)}.adw-jobbar .f{color:var(--adw-error);font-weight:700}
+.adw-jobbar>.adw-btn{padding:6px 18px;min-height:30px;background:color-mix(in srgb,currentColor 14%,transparent);color:inherit}
+.adw-fill{position:absolute;left:0;bottom:0;height:3px;background:var(--adw-accent-bg);transition:width .4s}
+.adw-spin{flex:none;width:14px;height:14px;border-radius:50%;border:2px solid color-mix(in srgb,currentColor 30%,transparent);border-top-color:currentColor;
+animation:adw-spin 1s linear infinite}@keyframes adw-spin{to{transform:rotate(360deg)}}.adw-bang{flex:none;width:14px;text-align:center}
+.adw-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:60;padding:10px 20px;border-radius:999px;font-weight:700;
+background:#353538;color:#fff;box-shadow:0 2px 8px rgb(0 0 6/30%)}.adw-toast[hidden]{display:none}
 @media (max-width:900px){.adw-tiles{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
 .card{background:var(--adw-card);border-radius:12px;box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb(0 0 6/3%)}
 .adw-tile{display:flex;flex-direction:column;gap:2px;padding:12px 16px;color:inherit;text-decoration:none;margin:0}
@@ -941,7 +1063,8 @@ background:var(--adw-bg);border-top:1px solid var(--adw-shade)}
 .adw-thead>span{font-size:.7em;font-weight:700;opacity:.55;letter-spacing:.04em}.adw-thead>.c-tick{opacity:1}
 .c-name{display:flex;flex-direction:column;gap:1px;min-width:0}.c-name .n1{display:flex;align-items:baseline;gap:8px;min-width:0}
 .c-name a.heading{color:inherit;text-decoration:none}.c-name .caption{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.c-parts{display:flex;gap:4px;overflow:hidden;white-space:nowrap}.c-parts>.ks-part:not(.more){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:clip}.c-use{display:flex;gap:3px}
+.c-parts{display:flex;gap:4px;overflow:hidden;white-space:nowrap}a.c-parts{color:inherit;text-decoration:none;border-radius:6px}a.c-parts:hover .ks-part{background:color-mix(in srgb,var(--adw-fg) 14%,transparent)}
+.ks-mh{display:inline-block;width:30px;text-align:center;letter-spacing:0}.c-load{display:none}.c-parts>.ks-part:not(.more){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:clip}.c-use{display:flex;gap:3px}
 .ks-part{font-family:monospace;font-size:.82em;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--adw-fg) 7%,transparent);opacity:.9}
 .ks-part.more{background:transparent}
 .ks-meter{display:inline-block;width:30px;height:8px;border-radius:99px;background:color-mix(in srgb,currentColor 15%,transparent);overflow:hidden}
@@ -1104,7 +1227,9 @@ dialog.adw-alert .adw-alert-b>.adw-btn{min-height:48px}
 .adw-counts{gap:6px 8px;padding:0}
 .adw-tr{grid-template-columns:44px minmax(96px,1fr) minmax(0,112px) minmax(0,72px);column-gap:8px;padding:7px 8px;min-height:48px}
 .adw-shell .adw-tr.adw-thead{min-height:44px}.adw-tr>.c-tick{align-self:stretch;margin:-7px 0 -7px -8px;padding-left:8px;justify-content:center}
-.c-tick input{margin:0;width:20px;height:20px}.adw-tr .ks-pill{max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+.c-tick input{margin:0;width:20px;height:20px}
+.adw-tr .ks-pill{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:center;border-radius:10px;vertical-align:middle}
+.hide-narrow-use .c-load{display:block;grid-column:2/-1;margin-top:-4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .adw-shell .adw-mbar{bottom:calc(60px + env(safe-area-inset-bottom,0px))}
 .adw-settings{display:block}.adw-settings>.adw-snav{position:static;display:flex;flex-direction:column;gap:0;padding:0;border:0;margin:0}
 .adw-sgroup{display:flex;flex-direction:column;margin:0 0 24px;background:var(--adw-card);border-radius:12px;overflow:hidden;
@@ -1115,9 +1240,11 @@ box-shadow:0 0 0 1px rgb(0 0 6/3%),0 1px 3px 1px rgb(0 0 6/7%),0 2px 6px 2px rgb
 .adw-snav .adw-shead{margin:0 2px 10px;font-size:.8em}.adw-snav .adw-only{margin:0;padding:8px 4px;min-height:44px;border:0}
 .adw-settings>.adw-spages,.adw-settings.adw-in>.adw-snav{display:none}.adw-settings.adw-in>.adw-spages{display:block}
 .adw-sback{display:flex;align-items:center;gap:6px;margin:-8px 0 14px -6px}
-.adw-sbar{position:static;padding:12px 0 0;margin-top:18px;border-top:0;background:none}.adw-sbar>span{display:none}.adw-sbar>.adw-btn{flex:1}
+.adw-sbar{position:static;padding:12px 0 0;margin-top:18px;border-top:0;background:none;flex-wrap:wrap}.adw-sbar>span{flex:1 1 100%}
+.adw-sbar>.adw-btn{flex:1;padding:10px 12px}
 .adw-settings:not(.adw-in):not(.adw-dirty)>.adw-sbar{display:none}
-.adw-dirty>.adw-sbar{position:sticky;bottom:calc(60px + env(safe-area-inset-bottom,0px));padding:8px 0;border-top:1px solid var(--adw-shade);background:var(--adw-bg)}}
+.adw-dirty>.adw-sbar{position:sticky;bottom:calc(60px + env(safe-area-inset-bottom,0px));padding:8px 0;border-top:1px solid var(--adw-shade);background:var(--adw-bg)}
+.adw-toast{bottom:calc(76px + env(safe-area-inset-bottom,0px))}}
 """
 
 # Find (Ctrl+K) in the sidebar as Kiwi Server's: what is typed is asked of /find (kiwiserver.ui.find, the same code

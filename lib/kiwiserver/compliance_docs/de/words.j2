@@ -79,7 +79,7 @@
 {%- endmacro %}
 
 {% macro opens(m) -%}
-{% if m.disk == "ram" %}nichts zu öffnen{% elif m.disk != "encrypted" %}keine Verschlüsselung{% elif m.opens == "by-a-person" %}eine Person, mit dem LUKS-Passwort (automatisches Entsperren aus){% elif m.rings %}{{ m.rings }} Tang-Server von selbst (NBDE), sonst das LUKS-Passwort{% if m.leash %}; sperrt sich selbst, wenn die Maschine fortgetragen wird (Leine){% endif %}{% else %}das LUKS-Passwort{% endif %}
+{% if m.disk == "ram" %}nichts zu öffnen{% elif m.disk != "encrypted" %}keine Verschlüsselung{% elif m.rings and m.at_boot == "on-demand" %}{{ m.rings }} Tang-Server nach „Unlock disk“ durch eine Person (At boot: On demand), sonst das LUKS-Passwort{% elif m.rings and m.at_boot == "planned" %}{{ m.rings }} Tang-Server nach einem geplanten Neustart, sonst „Unlock disk“ durch eine Person oder das LUKS-Passwort{% elif m.rings %}{{ m.rings }} Tang-Server von selbst (NBDE), sonst das LUKS-Passwort{% if m.leash %}; sperrt sich selbst, wenn die Maschine fortgetragen wird (Leine){% endif %}{% else %}das LUKS-Passwort{% endif %}
 {%- endmacro %}
 
 {% macro disks(m) -%}

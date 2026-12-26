@@ -31,14 +31,12 @@ ALSO = {
     ("area", "Network settings"): ("defaults", "every machine"),
     ("area", "Linked networks"): ("federation",),
     ("area", "Module sources"): ("repositories",),
-    ("setting", "At boot"): ("automated unlocking", "automatic", "manual"),
+    ("setting", "At boot"): ("automated unlocking", "automatic", "planned restarts", "on demand", "pause"),
     ("setting", "Tang servers"): ("clevis binding", "rings"),
-    ("setting", "Dedicated Tang server"): ("switch tang server", "own tang server"),
     ("setting", "Required responses"): ("threshold",),
     ("setting", "Boot SSH"): ("initramfs ssh", "dropbear", "ssh in the initramfs"),
     ("setting", "Allowed networks"): ("only from",),
     ("setting", "Reboot on Tang loss (min)"): ("leash",),
-    ("setting", "Control node unlock"): ("remote unlock", "controller unlock"),
     ("setting", "Maintenance window days"): ("update window", "reboot days"),
     ("setting", "Maintenance window start"): ("update window", "reboot time"),
     ("setting", "SMTP server"): ("mail server",),
@@ -83,6 +81,8 @@ ADD_APP = "To which machine?"           # the App entry's own list: the machines
 # (key, name, one line, section). A line between sections (GNOME HIG: what destroys stands last, in a section of its
 # own; the UX review of 8 Dec 2026); Kiwi Server's Install media and Inspect come before the last one.
 MACHINE_MENU = (("reboot", "Reboot…", "Down a few minutes", 1),
+                # (its question says what a theft means meanwhile; not for a machine without a TPM 2.0: ui.machine_menu)
+                ("reboot-self", "Reboot with self-unlock…", "Its TPM unlocks its disk, once", 1),
                 ("poweroff", "Power off…", "It stays off until someone powers it on", 1),
                 # a rented server that hangs: off and on at its hosting provider (the research of 13 Dec 2026: Help said
                 # "reboot it in its hosting provider's panel"). Only for a machine with a provider (vps.provider)
@@ -106,7 +106,7 @@ MACHINE_MENU = (("reboot", "Reboot…", "Down a few minutes", 1),
                 ("rebuild", "Rebuild…", "For a machine that is lost or was replaced", 4),
                 ("remove", "Remove…", "Permanent", 4))
 # of these, what runs on the machine: no entries of one that is not installed yet (its Next step sets it up)
-MACHINE_MENU_INSTALLED = ("reboot", "poweroff", "apply", "update", "mtu")
+MACHINE_MENU_INSTALLED = ("reboot", "reboot-self", "poweroff", "apply", "update", "mtu")
 # what is made of a machine's settings, under its ⋮ before the last section: Kiwi Server's two submenus, the control
 # page's two places with their entries (14 Dec 2026, page parity): (key, name, one line, section, [(key, name)]). The
 # entries' keys are Kiwi Server's actions (build-host …); the page offers the ones it can, a file as a download
@@ -118,12 +118,12 @@ MACHINE_SUBMENUS = (("media", "Install media", "Its ISO or disk image", 3,
 # controller of their own, the first controller, and the others by what they joined as
 CONTROLLER_WORDS = {"control": "Network password", "recovery": "Recovery key (paper)", "emergency": "Emergency key (parts)",
                     "desktop": "Kiwi Server, first controller"}
-CONTROLLER_KINDS = {"computer": "Kiwi Server", "phone": "Kiwi app"}
+CONTROLLER_KINDS = {"computer": "Kiwi Server", "phone": "Kiwi"}
 
 
 def controller_words(name, kind=None):
     """What the list of controllers says a controller is (a subtitle that is always there)."""
-    return CONTROLLER_WORDS.get(name) or CONTROLLER_KINDS.get(kind or "") or "Kiwi Server or the Kiwi app"
+    return CONTROLLER_WORDS.get(name) or CONTROLLER_KINDS.get(kind or "") or "Kiwi Server or Kiwi"
 
 NOT_REMOVED = ("control", "recovery", "emergency")   # removed nowhere: the control node's own key, the recovery key, the emergency key
 # line drawings, 24 by 24, drawn here: nothing is fetched from anywhere

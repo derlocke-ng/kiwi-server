@@ -77,16 +77,18 @@ def _header(text):
         return "=?UTF-8?B?%s?=" % base64.b64encode(text.encode()).decode()
 
 
-def _ntfy(c, title, text, level):
+def _ntfy(c, title, text, level, click=""):
     headers = {"Title": _header(title), "Priority": {"emergency": "urgent", "bad": "high", "warn": "default"}.get(level, "low"),
                "Tags": {"emergency": "sos", "bad": "rotating_light", "warn": "warning"}.get(level, "white_check_mark")}
+    if click:
+        headers["Click"] = _header(click)       # (the tap: the control page where the button is)
     if c.get("token"):
         headers["Authorization"] = "Bearer %s" % c["token"]
     _post(str(c["url"]), text.encode(), headers)
 
 
-def _webhook(c, title, text, level, network):
-    body = {"title": title, "text": text, "level": level, "network": network}
+def _webhook(c, title, text, level, network, click=""):
+    body = dict({"title": title, "text": text, "level": level, "network": network}, **({"url": click} if click else {}))
     _post(str(c["url"]), json.dumps(body).encode(), {"Content-Type": "application/json"})
 
 
@@ -103,10 +105,10 @@ def team(cfg):
     return out
 
 
-def send(cfg, title, text, level="bad", network="", only=None):
+def send(cfg, title, text, level="bad", network="", only=None, click=""):
     """The message on every channel that is set: [(channel, went out, why not)]. An emergency also
     goes to the team's addresses (team), as "team mail" and "team ntfy". `only`: just the channels of these names, as given
-    back here (the ones that failed before)."""
+    back here (the ones that failed before). `click`: where a tap on it leads (the control page's machine or Disk unlock)."""
     out = []
     if level == "emergency":
         for name, c in team(cfg).items():
@@ -122,11 +124,11 @@ def send(cfg, title, text, level="bad", network="", only=None):
             continue
         try:
             if name == "mail":
-                _mail(cfg["mail"], title, text)
+                _mail(cfg["mail"], title, text + ("\n\n" + click if click else ""))
             elif name == "ntfy":
-                _ntfy(cfg["ntfy"], title, text, level)
+                _ntfy(cfg["ntfy"], title, text, level, click)
             else:
-                _webhook(cfg["webhook"], title, text, level, network)
+                _webhook(cfg["webhook"], title, text, level, network, click)
             out.append((name, True, ""))
         except (OSError, smtplib.SMTPException, urllib.error.URLError, ValueError, KeyError, KiwiError) as e:
             out.append((name, False, str(e)[:200] or type(e).__name__))

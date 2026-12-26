@@ -18,7 +18,7 @@ from . import auditwords, util
 
 # what the control node's actions are called, as the page and the app say them (done, not doing)
 VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS password refused at boot",
-         "boot key differs": "Boot system with another SSH key: nothing sent", "restarted unasked": "Restarted, and nobody had asked for it", "login": "Login", "login failed": "Login failed", "opened the secret store": "Store opened", "status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
+         "boot key differs": "Boot system with another SSH key: nothing sent", "restarted unasked": "Restarted, not planned", "login": "Login", "login failed": "Login failed", "opened the secret store": "Store opened", "status": "Checked", "plan": "Previewed", "apply": "Applied", "check": "Checked the names",
          "backup": "Backed up the network", "watch": "Checked for rebooted masters", "save": "Backed up",
          "update": "Updated", "self-update": "Updated the control node", "vps-restart": "Restarted at its hosting provider", "vps-snapshot": "Took a server snapshot of", "boot-keys": "Wrote the boot systems' SSH keys", "address-allow": "Allowed a new address for the unlock of", "boot-key-accept": "Accepted a new boot key of", "router": "Set up the router",
          "rotate-ca": "CA rotation", "rotate-wireguard": "WireGuard key rotation of a master",
@@ -32,10 +32,9 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
          "old-data": "Removed old data",
          "mtu": "Measured the MTU", "mtu-write": "Wrote the MTU found", "rotate-luks": "Gave a new LUKS password to", "rotate-ring": "Rotated the Tang keys of a Tang server",
          "rotate-machine-key": "Rotated the machines' WireGuard keys",
-         "window": "Opened an unlock window:", "ring-off": "Turned network unlock off:",
-         "nbde-tang": "Set up network unlock",
-         "nbde-off": "Turned network unlock off:", "nbde-on": "Turned network unlock on:",
-         "ring-on": "Turned network unlock on:", "ring-window": "Opened an unlock window:",
+         "ring-off": "Turned a Tang server off:", "ring-on": "Turned a Tang server on:",
+         "nbde-tang": "Set up network unlock", "nbde-bind": "Bound a disk to its Tang servers:",
+         "at-boot": "Set At boot:", "unlock-pause": "Paused or resumed automatic unlock",
          "self-unlock-on": "Turned self-unlock on:", "self-unlock-off": "Turned self-unlock off:", "self-unlock over": "Self-unlock ended:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data",
@@ -64,12 +63,11 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "rotate-seed": "Rotating the service secrets", "tell-test": "Sending a test notification",
         "rotate-ring": "Rotating the Tang keys of a Tang server", "rotate-luks": "Giving a new LUKS password to",
         "rotate-machine-key": "Rotating the machines' WireGuard keys",
-        "window": "Opening an unlock window:",
         "nbde-tang": "Setting up network unlock",
         "self-unlock-on": "Turning self-unlock on:", "self-unlock-off": "Turning self-unlock off:",
-        "nbde-off": "Turning network unlock off:", "nbde-on": "Turning network unlock on:",
-        "ring-off": "Turning network unlock off:", "ring-on": "Turning network unlock on:",
-        "ring-window": "Opening an unlock window:",
+        "ring-off": "Turning a Tang server off:", "ring-on": "Turning a Tang server on:",
+        "nbde-bind": "Binding a disk to its Tang servers:", "at-boot": "Setting At boot:",
+        "unlock-pause": "Pausing or resuming automatic unlock",
         "move": "Moving an app between", "move-gone": "Moving an app from its newest backup, between", "switch": "Switching over to its warm standby, from",
         "switch-gone": "Starting an app on its warm standby, instead of on",
         "old-data": "Removing old data",
@@ -200,6 +198,10 @@ def _logged(e):
         what += " · %s" % e["allowed_address"]
     if a == "ssh login" and (e.get("count") or 1) > 1:
         what += " · %d times" % e["count"]
+    if a == "remove-erase" and e.get("kept"):          # (a data disk its erase did not take: never "Erased and removed")
+        from . import wipe
+        what, detail = "Removed · Disk not erased", wipe.not_erased(e["kept"])[:200]
+        info = detail + "."
     if a in ("erase", "export") and e.get("name"):      # whom: the account's name, nothing more of the person
         what += " · %s" % e["name"]
     # told later than it happened (an unlock while the control node itself was down): in its place by when it happened

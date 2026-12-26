@@ -133,7 +133,7 @@ def first_run(media=False, installed=()):
         case.FORM = dict(case.FORM, **{"master_name": "sorbet", "nodes.0.name": "papaya"})      # (else picked at random)
         cookie, csrf = case.made()
         if media:
-            name = next(h["name"] for h in case.c.fleet_info()["hosts"] if h["role"] == "node")
+            name = media if isinstance(media, str) else next(h["name"] for h in case.c.fleet_info()["hosts"] if h["role"] == "node")
             folder = os.path.join(case.c.media_dir(), name)
             os.makedirs(folder, exist_ok=True)
             with open(os.path.join(folder, name + ".iso"), "w") as fh:
@@ -152,6 +152,11 @@ def media_made():
 
 def master_only():
     return first_run(installed=("sorbet",))
+
+
+def master_media():
+    """The master's install media made: its Next step's install steps."""
+    return first_run(media="sorbet")
 
 
 @contextlib.contextmanager

@@ -6,7 +6,7 @@ waits for its key, a machine without Wake-on-LAN comes back only by hand.
 import os
 import shlex
 
-from . import remote, unlock, util
+from . import remote, selfunlock, unlock, util
 from .util import KiwiError
 
 ACTIONS = ("off", "restart")
@@ -37,7 +37,7 @@ def words(action, master=False, control=False, opens="", ssh=False, wol=False, r
         else:
             out.append("%s disk waits for its LUKS password, typed at its screen." % when)
     elif self_unlock:
-        out.append("Its TPM unlocks its disk, once. Not secure if the machine is stolen meanwhile.")
+        out.append("Its TPM unlocks its disk, once. " + selfunlock.THEFT)
     elif opens == "by itself" and action == "restart":
         out.append("Its disk unlocks by its Tang servers, when enough of them answer.")
     elif opens == "in RAM" and action == "restart":

@@ -188,10 +188,11 @@ def _kept_copy(host):
 
 
 def keep(host, tgt, runner=subprocess.run):
-    """KEPT, as one tar, into the fleet's secrets when it changed. True when it did."""
+    """KEPT, as one tar, into the fleet's secrets when it changed. True when it did. A tar that fails (a file that could not be
+    read) is a KiwiError, and the copy here stays as it was: part of it would have replaced all of it."""
     d = shlex.quote(stack_dir(host))
     script = ('cd %s 2>/dev/null || exit 0\nset --\nfor p in %s; do [ -d "$p" ] && set -- "$@" "$p"; done\n'
-              '[ $# -gt 0 ] && tar -cf - --sort=name "$@"\nexit 0' % (d, " ".join(KEPT)))
+              '[ $# -gt 0 ] || exit 0\nexec tar -cf - --sort=name "$@"' % (d, " ".join(KEPT)))
     out = remote.run(tgt, script, runner=runner)
     path = _kept_copy(host)
     if not out or (os.path.isfile(path) and util.read_bytes(path) == out):

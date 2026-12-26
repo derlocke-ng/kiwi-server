@@ -336,23 +336,15 @@ on one node runs a *Tang server*, and another machine's `unlock:` block binds it
 - A Tang server taken out of a machine's `unlock.rings` is unbound from its disk with the
   next apply too, once its LUKS password on record is checked to unlock that disk (since
   2.234.0; before, the Clevis binding stayed and the Tang server still unlocked the disk).
-- **Network unlock on and off for one machine**: give it a dedicated Tang server
-  (*Dedicated Tang server*, `unlock.switch: RING`: a Tang server of the tang app on another machine, for this
-  machine alone). Its disk is then
-  unlocked by its Tang servers **and** its dedicated Tang server. The switch in the *Disk unlock* area
-  of the control page and of Kiwi Server, or `kiwi-server
-  ring FLEET RING off|on`, stops or starts that Tang server at once, also while the machine is
-  off; `tang.stopped` keeps it so across reboots and applies. **An unlock window**
-  (`ring … window`, `unlock.window`, 5 minutes by default) runs it for that many minutes: a
-  machine Waiting for unlock at boot unlocks within seconds, and the Tang server stops again
-  automatically (drilled on quince, 23 Nov 2026: waited 4 minutes, unlocked 21 s after the unlock
-  window opened). A stopped Tang server answers nobody, so this also holds for a machine that
-  is off or stolen; a running one answers every client that reaches it. A machine without a dedicated
-  Tang server has the same switch: there it removes the machine's Clevis binding from its disk, or
-  binds it again (`kiwi-server unlock FLEET MACHINE --automated off|on`), so the machine has to
-  run while you switch it.
-- *At boot*: *Manual* (`unlock.opens: by-a-person`) removes a machine's Clevis bindings at its next apply instead
-  (no dedicated Tang server needed); the runbook then leaves it Waiting for unlock.
+- **Network unlock on and off for one machine**: its *At boot* (`unlock.at_boot`): *Automatic* (after every restart),
+  *Planned restarts* (the restarts Kiwi makes; after a power cut it waits) or *On demand* (it always waits). Each machine
+  has a Tang key of its own on each Tang server, and that key is in the Tang server's memory only while its At boot lets it
+  answer. So the setting holds at once, also while the machine is off or stolen, and nothing on its disk changes.
+  *Unlock disk* (`kiwi-server unlock FLEET MACHINE`) lets its Tang servers answer for its minutes (`unlock.minutes`,
+  5 by default), or sends its LUKS password over Boot SSH. *Pause automatic unlock* (`unlock.paused` under `defaults:`)
+  makes every Automatic machine act as Planned restarts (drilled on the lab of 25 Dec 2026, tests/drills/disk-unlock-lab.sh).
+- **A Tang server's own switch** (`kiwi-server ring FLEET NAME off|on`, the switch in *Disk unlock*, `tang.stopped`): off,
+  it answers nobody, also across reboots and applies, and the machines it unlocks wait for Unlock disk.
 - A Tang server cannot unlock the machine it runs on. The controller Tang server, named
   `operator`, is served from the controller running kiwi-server while it is needed, for what
   no other machine can unlock.

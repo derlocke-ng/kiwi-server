@@ -19,7 +19,7 @@ Everyone opens `https://<your chat's name>/join`:
 | | |
 |---|---|
 | **Invite code** | you make a code under **Accounts**, *XMPP invite code…*, and the person chooses a name and a password |
-| **Sign-up request** | the person asks, and you press **Accept** under **Accounts** |
+| **Sign-up request** | the person asks, and you press **Review**, then **Accept**, under **Accounts** |
 | **Registration** | anyone can make an address. Off unless you switch it on |
 
 These addresses are separate from the [accounts](accounts.md) for your other services.

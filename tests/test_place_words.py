@@ -206,7 +206,7 @@ class NetworksTest(unittest.TestCase):
             self.read(net, 20, ("papaya",))
             machines = next(p for p in net.json("/unlock")["place"]["parts"] if p.get("title") == "Each machine")
             self.assertEqual([(r["title"], r["sub"], bool(r.get("switch"))) for r in machines["rows"]],
-                             [("papaya", "Not installed yet", False), ("sorbet", "Manual until papaya is installed", True)])
+                             [("papaya", "Not installed yet", False), ("sorbet", "Once papaya is installed", False)])
 
     def test_a_machine_whose_install_media_wait(self):
         with networks.media_made() as net:
@@ -242,7 +242,8 @@ class NetworksTest(unittest.TestCase):
             self.assertEqual([(r["title"], r["sub"]) for r in ready["rows"] if "papaya" in r["title"] + r["sub"] or "sorbet" in r["title"] + r["sub"]],
                              [("Not installed yet", "papaya and sorbet"), ("Backup not planned", "papaya")])     # (its settings, before its install)
             self.assertEqual([(r["title"], r["sub"]) for p in net.json("/unlock")["place"]["parts"] for r in p.get("rows") or []],
-                             [("After a restart", "No machine is installed yet"), ("papaya", "Not installed yet"), ("sorbet", "Not installed yet")])
+                             [("After a restart", "No machine is installed yet"), ("Pause automatic unlock", "Automatic machines unlock after every restart"),
+                              ("papaya", "Not installed yet"), ("sorbet", "Not installed yet")])
             self.assertEqual({b["cap"] for b in net.json("/api/home")["map"]["boxes"]}, {"not installed"})
             self.assertIn("not installed", next(p for p in home["parts"] if p.get("name") == "picture")["desc"])
 

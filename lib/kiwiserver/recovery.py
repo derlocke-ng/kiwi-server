@@ -635,7 +635,7 @@ def start_alone(fleet, hosts, servers, off=(), on=()):
     needs = {}
     for h in fleet.hosts.values():
         cfg = h.cfg.get("unlock") or {}
-        rings = [str(r) for r in cfg.get("rings") or []] if not unlockmod.waits_for_a_person(h) else []
+        rings = [str(r) for r in cfg.get("rings") or []] if not unlockmod.waits_for_a_person(h) else []      # (At boot: it waits)
         if h.name in on:
             continue
         if not rings:
@@ -657,6 +657,8 @@ def start_alone(fleet, hosts, servers, off=(), on=()):
                 who |= {control.name}
                 any_of = set(opens_control)     # and one machine whose ring opens the control node
             givers.append((who, any_of))
+        if unlockmod.control_sends(h, control):     # Tang silent: the control node sends its LUKS password
+            givers.append(({control.name}, set(opens_control)))
         needs[h.name] = (int(cfg.get("threshold") or 1), givers)
     up = {h.name for h in fleet.hosts.values() if h.name not in needs and h.name not in off}
     grew = True
@@ -1123,12 +1125,12 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 "by_itself": "Its disk stays closed: it opens only with its Tang servers, which answer on site and, through "
                              "the master, only the address it last connected from. Away from your network it waits for its "
                              "LUKS password.",
-                "you": "Turn off network unlock for it under Disk unlock at once, then rotate its Tang servers' keys. Count "
+                "you": "Remove it at once: its keys go from every Tang server, and its disk no longer opens by them. Count "
                        "what it held while it ran as known: the passwords of its apps, a warm standby's way to another "
                        "machine's data, on a backup server the key of the copy at another place. So rotate the SSH keys and "
                        "the service secrets too. Then install a new machine under its name: it brings its data back from "
                        "its backups.",
-                "how": [_how("Turn off network unlock", "", "/unlock", None, "For this machine, at once"),
+                "how": [_how("Remove it", "kiwi-server remove %s %s" % (f, "<machine>"), "/machines", None, "Its Tang keys go at once"),
                         _how("Rotate keys", "kiwi-server rotate %s ring all\nkiwi-server rotate %s ssh\nkiwi-server rotate %s seed"
                              % (f, f, f), "/controllers", "rotate", "Tang keys, SSH keys and service secrets",
                              "Count what it held while it ran as known, app passwords too."),

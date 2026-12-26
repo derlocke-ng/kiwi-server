@@ -904,13 +904,18 @@ class TestClientProfileAndOrders(unittest.TestCase):
         lime = types.SimpleNamespace(name="lime", cfg={"network": {"dhcp": False, "address": "192.168.2.64/16"}})
         sorbet = types.SimpleNamespace(name="sorbet", cfg={"network": {"dhcp": True}})
         servers = {"home": (lime, 7500), "infra": (lime, 7501), "desk": (lime, 7502), "far": (sorbet, 7500)}
-        facts = lambda server, ring: ("thp-" + ring, json.dumps({"ring": ring}))      # noqa: E731
+        facts = lambda server, ring, key: json.dumps({"ring": ring, "key": key})      # noqa: E731  (the PC's own key there)
         self.assertIsNone(clientagent.unlock_tree("desk", {}, servers, facts))
         tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["home", "infra"]}}, servers, facts)
-        self.assertEqual(tree, {"t": 2, "pins": {"tang": [{"url": "http://192.168.2.64:7500", "adv": {"ring": "home"}},
-                                                          {"url": "http://192.168.2.64:7501", "adv": {"ring": "infra"}}]}})
-        tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["home"], "switch": "desk"}}, servers, facts)
-        self.assertEqual((tree["t"], tree["pins"]["tang"][0]["url"]), (2, "http://192.168.2.64:7502"))   # its rings AND its own
+        both = {"t": 2, "pins": {"tang": [{"url": "http://192.168.2.64:7500", "adv": {"ring": "home", "key": "desk"}},
+                                          {"url": "http://192.168.2.64:7501", "adv": {"ring": "infra", "key": "desk"}}]}}
+        # both required: those, or its emergency key on any one of them (after Unlock disk only)
+        self.assertEqual(tree, {"t": 1, "pins": {"sss": [both, {"t": 1, "pins": {"tang": [
+            {"url": "http://192.168.2.64:7500", "adv": {"ring": "home", "key": "desk.now"}},
+            {"url": "http://192.168.2.64:7501", "adv": {"ring": "infra", "key": "desk.now"}}]}}]}})
+        tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["home", "infra"], "threshold": 1}}, servers, facts)
+        self.assertEqual(tree["t"], 1)
+        self.assertEqual([p["adv"]["key"] for p in tree["pins"]["tang"]], ["desk", "desk"])          # one is enough: no emergency key
         with self.assertRaisesRegex(KiwiError, "no static IP address on site"):
             clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"]}}, servers, facts)
         self.assertEqual(clientagent.unlock_tree("desk", {"unlock": {"rings": ["far"], "via": {"far": "http://203.0.113.7:7600"}}},
@@ -1197,3 +1202,13 @@ class TestDiskPolicyIsSteady(unittest.TestCase):
             self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), first)
             answers.append(policy("sig-c", payload="keys-2"))       # the ring has new keys: the new policy
             self.assertEqual(controlmod.Control._client_unlock(c, fleet, "desk"), policy("sig-c", payload="keys-2"))
+
+
+class TestReportText(unittest.TestCase):
+    def test_a_report_brings_no_control_characters(self):
+        """What a desktop says is printed as it came (kiwi-server desktop list): an escape sequence in it reached the
+        admin's terminal."""
+        got = clientagent.parse("os Fedora\x1b]0;owned\x07 43\nhostname desk\x1b[2J\nvpn wg0\x1b[1m 10.9.1.9\x9b\n")
+        self.assertEqual((got["os"], got["hostname"]), ("Fedora]0;owned 43", "desk[2J"))
+        self.assertEqual(got["vpn"], [{"link": "wg0[1m", "address": "10.9.1.9"}])
+        self.assertEqual(clientagent.parse("os Fedora Linux 43 (Silverblue) ünd\n")["os"], "Fedora Linux 43 (Silverblue) ünd")

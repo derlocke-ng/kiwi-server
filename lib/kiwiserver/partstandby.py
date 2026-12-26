@@ -411,7 +411,7 @@ fi
 # over a home line that middle is minutes long). A folder that is a disk of its own cannot be exchanged: written in place
 swap() { # FOLDER
     [[ -d $1.kiwi-next ]] || return 0
-    sync -f "$1.kiwi-next"      # (on the disk before the one it replaces goes: the power may)
+    sync -f "$1.kiwi-next" || return 1      # (on the disk before the one it replaces goes: the power may)
     if ! mv --exchange -T "$1.kiwi-next" "$1" 2>/dev/null; then     # (coreutils 9.5 or later, in one step)
         rm -rf "$1.kiwi-old"; mv -T "$1" "$1.kiwi-old" && mv -T "$1.kiwi-next" "$1" || return 1
     fi
@@ -1157,7 +1157,7 @@ def _listed(host):
 
 def errors(fleet, roles):
     """What is wrong with the fleet's keep_ready blocks."""
-    errs = []
+    errs, ready_for = [], {}
     for h in fleet.hosts.values():
         k = h.cfg.get("keep_ready")
         if k in (None, {}):
@@ -1175,6 +1175,10 @@ def errors(fleet, roles):
                 continue
             if other is h:
                 errs.append("%s: a machine cannot be its own warm standby" % where)
+            # (one place on the standby for each app: a second machine's copy of it would land over the first one's)
+            first = ready_for.setdefault((m, part), h.name)
+            if first != h.name:
+                errs.append("%s: %s keeps %s ready for %s already" % (where, m, part, first))
             if part in _listed(other):
                 errs.append("%s: %s runs %s itself" % (where, m, part))
             if h.role in roles and other.role in roles and roles[h.role].node_type != roles[other.role].node_type:

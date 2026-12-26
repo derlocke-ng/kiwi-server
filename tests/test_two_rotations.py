@@ -58,10 +58,10 @@ class Case(tk.Base):
         tk.write(self.f.resolve_path("secrets/a.kiwi.conf"), "[Interface]\nPrivateKey = k\n[Peer]\nPublicKey = %s\n" % wgeasy.public_key(old))
 
     # ---- the machines ----
-    def rotate_ring(self, _server, _ring):
+    def rotate_ring(self, _server, _ring, _names=()):
         self.ring = {"new": self.ring["new"] + 1, "hidden": self.ring["hidden"] + [self.ring["new"]]}
 
-    def finish_ring(self, _server, _ring):
+    def finish_ring(self, _server, _ring, _names=()):
         self.ring["hidden"] = []
 
     def rebind(self, h):
@@ -87,7 +87,7 @@ class Case(tk.Base):
 
     def tang(self, rebind=None):
         f = self.fresh()
-        with mock.patch.multiple(unlock, rotate_ring=self.rotate_ring, finish_ring=self.finish_ring):
+        with mock.patch.multiple(unlock, rotate_ring=self.rotate_ring, finish_ring=self.finish_ring, retire=lambda *a: None):
             return rotate.ring(f, "house", {"house": (f.hosts["tang"], 7500)}, rebind or self.rebind, say=quiet)
 
     def ca(self, **kw):
@@ -154,7 +154,7 @@ class TestTwoAtOnce(Case):
                     if done == "ssh":
                         rotate.ssh(f, ["b", "tang", "gate"], reach=lambda h: "%s@%s" % (self.user, h.name), say=quiet, runner=self.runner)
                     else:
-                        with mock.patch.multiple(unlock, rotate_ring=self.rotate_ring, finish_ring=self.finish_ring):
+                        with mock.patch.multiple(unlock, rotate_ring=self.rotate_ring, finish_ring=self.finish_ring, retire=lambda *a: None):
                             rotate.ring(f, "house", {"house": (f.hosts["tang"], 7500)}, self.rebind, ["b"], say=quiet)
 
                 def at(h):

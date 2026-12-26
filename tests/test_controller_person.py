@@ -36,7 +36,7 @@ class WordsTest(unittest.TestCase):
              {"name": "fig", "kind": "computer", "person": "-"}, {"name": "olive", "kind": "computer", "person": "anna"}, {"name": "recovery"}]
         net = {"side": "app", "controllers": c, "admins": {"state": "on", "people": []}}
         rows = next(p for p in ui.controllers(net)["parts"] if p.get("title") == "Controllers")["rows"]
-        self.assertEqual([r["sub"] for r in rows], ["Kiwi app", "Kiwi Server · shared", "Kiwi Server", "Kiwi Server · anna", "Recovery key (paper)"])
+        self.assertEqual([r["sub"] for r in rows], ["Kiwi", "Kiwi Server · shared", "Kiwi Server", "Kiwi Server · anna", "Recovery key (paper)"])
         self.assertEqual([[b["do"] for b in r.get("buttons") or []] for r in rows], [["controller-person:pixel"], [], [], [], []])
         self.assertEqual([[m["label"] for m in r.get("menu") or []] for r in rows],
                          [["Person…", "Lost or stolen…", "Remove…"], [], ["Person…"], ["Person…"], []])     # (not one's own)
@@ -165,7 +165,7 @@ class PersonTest(WebBase):
         status, where = self.ask("/controllers/person", {"name": "pixel", "person": "anna", "csrf": csrf})
         self.assertEqual((status, where.partition("?answer=")[0]), (303, "/controllers"))
         self.assertEqual(self.c.controller_persons(), {"pixel": "anna"})
-        self.assertIn("Kiwi app · anna", self.ask("/controllers?look=shared")[1])
+        self.assertIn("Kiwi · anna", self.ask("/controllers?look=shared")[1])
         # a shared computer has its "Admin here" under it: off, turned on with the page's own form
         self.assertNotIn("Admin here", self.ask("/controllers/pixel/person")[1])
         status, where = self.ask("/controllers/person", {"name": "lime", "person": "*", "csrf": csrf})

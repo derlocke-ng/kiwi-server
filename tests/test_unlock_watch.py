@@ -39,19 +39,19 @@ class WatchTest(WebBase):
             watch = got["token"]
             self.assertNotIn(watch, open(os.path.join(self.c.dir, "watch.json")).read())     # only its sum is kept
             status, got = self.call("GET", "/api/watch", watch)
-            self.assertEqual((status, got), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "joining": []}))
+            self.assertEqual((status, got), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "joining": [], "restarted": []}))
             # ?device=NAME: that device's next master key too, noted as told (backlog 213); no such device: left out
             told = []
             nxt = [{"master": "a", "address": "203.0.113.7", "old": "OLD=", "new": "NEW="}]
             with mock.patch.object(self.c, "device_info", lambda n: {"name": n, "vpn_next": nxt} if n == "pixel" else None), \
                     mock.patch.object(self.c, "note_phone", lambda n, v: told.append((n, v))):
-                self.assertEqual(self.call("GET", "/api/watch?device=Pixel", watch), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "joining": [], "vpn_next": nxt}))
+                self.assertEqual(self.call("GET", "/api/watch?device=Pixel", watch), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "joining": [], "restarted": [], "vpn_next": nxt}))
                 self.assertEqual(told, [("pixel", nxt)])
                 for role, notes in (("viewer", 1), ("operator", 1), ("admin", 2)):  # (a master's switch goes by the note: read by all, noted
                     with mock.patch.object(self.c, "role_of", lambda *_a, **_kw: role):     # noqa: B023     for an admin's controller only)
                         self.assertEqual(self.call("GET", "/api/watch?device=pixel", watch)[1]["vpn_next"], nxt)
                     self.assertEqual(len(told), notes, role)
-                self.assertEqual(self.call("GET", "/api/watch?device=nobody", watch), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "joining": []}))
+                self.assertEqual(self.call("GET", "/api/watch?device=nobody", watch), (200, {"waiting": [], "down": [], "emergencies": [], "odd": [], "joining": [], "restarted": []}))
             # the watch token reads the list, and nothing else: it is no controller's token
             self.assertEqual(self.call("POST", "/api/watch", watch, {})[0], 401)
             self.assertEqual(self.call("GET", "/api/accounts", watch)[0], 401)
@@ -79,7 +79,7 @@ class PageNotifiesTest(WebBase):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         status, body = self.ask("/")
         self.assertIn('es.addEventListener("waiting"', body)
-        self.assertIn('" waits for unlock", {body: "Unlock disk"', body)
+        self.assertIn('" waits for unlock", {body: "Tap to unlock."', body)
         req = urllib.request.Request(self.url + "/api/v1/events", headers={"Cookie": self.cookie})
         with mock.patch.object(controlmod.Control, "waiting_since", lambda c, names, now=None: {"quince": 1766000000}):
             with urllib.request.urlopen(req, timeout=10) as r:

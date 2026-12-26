@@ -419,7 +419,8 @@ class Api:
 
     def events(self, path="/api/v1/events"):
         """The control node's changes as they come (server-sent events): ("change", mark) and ("down", {down, say}), the
-        machines that go down on purpose (control.down), sent before they go.
+        machines that go down on purpose (control.down), sent before they go; ("applying", bar or None), the bar of a
+        job there, whoever started it (ui.applying).
         Ends with the stream (the node went away, the login ended); KiwiError when it does not open."""
         headers = {"Host": self.u.netloc, "Accept": "text/event-stream"}
         if self.token:
@@ -446,10 +447,11 @@ class Api:
                     kind = line[6:].strip()
                     if kind == "gone":
                         return
-                elif line.startswith("data:") and kind in ("change", "down"):
+                elif line.startswith("data:") and kind in ("change", "down", "applying"):
                     try:
                         got = json.loads(line[5:])
-                        yield kind, str(got.get("mark") or "") if kind == "change" else {"down": list(got.get("down") or []), "say": got.get("say")}
+                        yield kind, str(got.get("mark") or "") if kind == "change" else got.get("bar") if kind == "applying" \
+                            else {"down": list(got.get("down") or []), "say": got.get("say")}
                     except (ValueError, AttributeError, TypeError):
                         pass
                 elif not line:
@@ -955,9 +957,11 @@ def settings_api(fleet_dir, bodies, key=None, on_saved=None):
                     return {"saved": saved, "done": done, "error": OLDER_DESKTOPS, "wrong": {}, "host": desk, "older": True}
                 raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its "
                                 "control page")
-            if status in (400, 404) and isinstance(out, dict) and out.get("error"):        # (404: no such machine there)
-                return {"saved": saved, "done": done, "error": str(out["error"]), "wrong": dict(out.get("wrong") or {}),
-                        "host": host}
+            if status in (400, 403, 404, 423) and isinstance(out, dict) and out.get("error"):    # (404: no such machine there)
+                # (403: this account may not; 423: the node's accounts are frozen. A refusal, never "not reached": a
+                # controller would else save it into its own copy, and the next sync would push it)
+                return {"saved": saved, "done": done, "error": "your account may not change settings there" if out["error"] == "role"
+                        else str(out["error"]), "wrong": dict(out.get("wrong") or {}), "host": host}
             if status != 200:
                 raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
         except Exception as e:  # noqa: BLE001     (after a body it took, whatever broke: part of it is there)
@@ -1022,15 +1026,20 @@ def join(fleet_dir, link, name, address=None, key_file=None):
         raise KiwiError("the network at %s is not the one this controller invite is from: nothing was sent" % url)
     if key_file and os.path.isfile(key_file):
         raise KiwiError("%s exists: a controller key file is written once" % key_file)
+    os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
+    util.write_text(os.path.join(fleet_dir, CA), out["ca"], 0o644)
+    api = Api(url, os.path.join(fleet_dir, CA), address)
+    # only the CA was checked in that answer: which store it is (the keyring's entry) and its kind of key, over the
+    # connection that trusts that CA
+    status, out = api.call("GET", "/api/ca")
+    if status != 200 or not out.get("store"):
+        raise KiwiError("%s is not a control node, or has no CA to show yet" % url)
     held = storemod.keyring_get(out["store"])
     # one of the other kind is from before the store moved to combined keys: it opens nothing new, and is replaced
     if not key_file and held and storemod.held_pq(held) == bool(out.get("pq")):
         raise KiwiError("a controller key for this network is in this controller's keyring already (it holds the network "
                         "somewhere, or joined before): nothing was sent")
     secret, public = storemod.keygen(bool(out.get("pq")))      # of the store's kind (an older node says none: classic)
-    os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
-    util.write_text(os.path.join(fleet_dir, CA), out["ca"], 0o644)
-    api = Api(url, os.path.join(fleet_dir, CA), address)
     status, got = api.call("POST", "/api/join", {"code": code, "name": name, "key": public, "client": "kiwi-server"})
     if status != 200 or not got.get("name"):
         raise KiwiError(got.get("error") if isinstance(got, dict) and got.get("error") not in (None, "refused") else

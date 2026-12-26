@@ -54,7 +54,8 @@ def main():
     case = t.TestWeb("test_the_page_changes_its_password_and_replaces_the_keys")
     case.setUp()
     listed, status = madeup.answers()
-    listed["changed"] = ["papaya"]          # one change not applied yet: Home and its page say so
+    # one change not applied yet: Home and its page say so (not in Disk unlock's pictures: Kiwi Server's stand-in has none)
+    listed["changed"] = [] if os.environ.get("KIWI_SHOTS_NBDE") else ["papaya"]
     stand_in = os.path.join(case.tmp, "stand-in.py")
     with open(stand_in, "w") as fh:
         fh.write(STAND_IN % {"here": HERE, "bin": BIN, "listed": json.dumps(listed), "status": json.dumps(status)})

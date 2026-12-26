@@ -46,6 +46,16 @@ class TestClientJoin(StoreBase):
         self.assertIsNone(self.c.client_join("the-code-on-the-stick"))
         self.assertIsNone(self.c.client_join("typed-by-hand"))                  # once
 
+    def test_a_removed_desktop_takes_its_codes_along(self):
+        """A code made for a desktop that was removed enrolled the next desktop of that name: its stick lay in a drawer for
+        up to two weeks."""
+        self.codes(hand=("typed-by-hand", 3600), stick=("the-code-on-the-stick", 86400))
+        with mock.patch.object(self.c, "_client_keys", lambda: {"desk1": {"public": "x"}}):
+            self.c.remove_computer("desk1")         # (its `client remove` is the stand-in's: it says nothing and ends well)
+        # a new desktop of the same name (names() still gives desk1): neither code is good for it
+        self.assertIsNone(self.c.client_join("the-code-on-the-stick"))
+        self.assertIsNone(self.c.client_join("typed-by-hand"))
+
 
 if __name__ == "__main__":
     unittest.main()

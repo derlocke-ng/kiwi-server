@@ -2585,15 +2585,22 @@ CARD_ASK_INFO = "A drive that is not plainly an SD card is written only with its
 CARD_INFO = "Read back after the write. One cut off leaves no partition table."
 
 
+def card_refused(d):
+    """Why a drive is not written, as a line says it, and the place it is mounted at for its info (a line names no file)."""
+    why = d["refused"]
+    return ("Mounted, in use", why) if why.startswith("Mounted at ") else (why, "")
+
+
 def card_rows(board, on, drives):
     """A source's drives as rows: what each is, and why it is not written; one that may be opens its own place."""
     out = []
     for d in drives:
         what = "%s %s" % (d["size_said"], "SD card" if d["kind"] == "card" else "USB drive")
         parts = d.get("parts") or []
-        line = d["refused"] or "%s · %s" % (d["model"], "%d partition%s" % (len(parts), "" if len(parts) == 1 else "s") if parts else "empty")
-        out.append(row(what, line[:60], mark=("drive", d["name"]),
-                       icon=["process-stop-symbolic", "dim", d["refused"]] if d["refused"] else None,
+        why, where = card_refused(d) if d["refused"] else ("", "")
+        line = why or "%s · %s" % (d["model"], "%d partition%s" % (len(parts), "" if len(parts) == 1 else "s") if parts else "empty")
+        out.append(row(what, line[:60], mark=("drive", d["name"]), info=where,
+                       icon=["process-stop-symbolic", "dim", why] if why else None,
                        go=None if d["refused"] else "card-drive:%s:%s:%s" % (board, on, d["id"])))
     return out
 
@@ -2628,7 +2635,7 @@ def card_drive_place(board, on, d, image):
                              row("Name", "%s · %s" % (d["name"], d["id"].rsplit("/", 1)[-1]), property=True, lines=0)]),
              group("On it", [row(a, b) for a, b in card.on_it(d)] or [row("Nothing", "No partitions")])]
     if d["refused"]:
-        parts.append({"kind": "note", "text": "Not written: %s." % d["refused"], "links": []})
+        parts.append({"kind": "note", "text": "Not written: %s." % card_refused(d)[0], "links": []})
     elif d["ask"]:
         parts.append({"kind": "form", "title": "Write", "do": do, "key": "card", "complete": True, "desc": CARD_ASK_DESC % d["ask"],
                       "info": CARD_ASK_INFO,

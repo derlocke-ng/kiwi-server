@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
-from kiwiserver import card, stick, util  # noqa: E402
+from kiwiserver import card, stick, ui, util  # noqa: E402
 
 LSBLK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lsblk")
 CARD = "/dev/disk/by-id/usb-Generic_SD_MMC_C542CARD-0:0"
@@ -56,6 +56,8 @@ class WhatIsOffered(unittest.TestCase):
 
     def test_what_is_in_use_or_holds_a_system_is_refused(self):
         self.assertEqual(sda(found("vm-mounted"))["refused"], "Mounted at /srv/x")
+        r = ui.card_rows("loquat", "lime", [sda(found("vm-mounted"))])[0]        # (a line names no file: its info says where)
+        self.assertEqual((r["sub"], r["info"], r["go"], r["icon"][0]), ("Mounted, in use", "Mounted at /srv/x", None, "process-stop-symbolic"))
         self.assertEqual(sda(found("vm-luks-open"))["refused"], "A LUKS volume on it is open")
         self.assertEqual(sda(found("vm-swap"))["refused"], "Swap in use on it")
         for at in ("/", "/boot", "/boot/efi", "/var", "/sysroot/ostree/deploy/default/var", "/var/home"):

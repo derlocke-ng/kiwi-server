@@ -258,6 +258,7 @@ READS = {
     "mtu": lambda g, d: "write" not in d,           # measures; --write changes the fleet file
     "backups": lambda g, d: not d & {"now", "new", "restore", "start_anyway", "from_offsite"},   # the snapshots' list
     "prune": lambda g, d: "dry_run" in d,           # says what would go
+    "card": lambda g, d: len(g) < 2,                # without a drive: the SD cards and USB drives there; with one it writes it
     "runbook": lambda g, d: "dry_run" in d,         # says what it would do
     # --dry-run only says, on every command that has it, also with --yes (cli.main)
     "power": lambda g, d: "dry_run" in d or "yes" not in d,         # without --yes it only says what it means

@@ -17,6 +17,7 @@ board's own login, then `apply`, which replaces the one-time key (luks.swap) and
 Built on an x86 machine, the framework runs ARM programs through QEMU: their handlers are
 registered with the builder's kernel (gone at its next restart).
 """
+import hashlib
 import ipaddress
 import os
 import shlex
@@ -204,11 +205,14 @@ def compile_args(cfg):
         ("BOARD", cfg["board"]), ("BRANCH", cfg.get("branch") or "current"), ("RELEASE", cfg.get("release") or "trixie"),
         ("BUILD_MINIMAL", "yes" if (cfg.get("variant") or "minimal") == "minimal" else "no"), ("BUILD_DESKTOP", "no"),
         ("KERNEL_CONFIGURE", "no"), ("CRYPTROOT_ENABLE", "yes"), ("CRYPTROOT_SSH_UNLOCK", "yes"),
-        ("CRYPTROOT_SSH_UNLOCK_PORT", "2222"), ("PREFER_DOCKER", "no"), ("COMPRESS_OUTPUTIMAGE", "sha,img")))
+        # an .img.xz with its SHA-256 beside it: what image writers take (balenaEtcher, Raspberry Pi Imager, GNOME Disks,
+        # xzcat | dd), a third of the size to download to a phone or PC (backlog 539)
+        ("CRYPTROOT_SSH_UNLOCK_PORT", "2222"), ("PREFER_DOCKER", "no"), ("COMPRESS_OUTPUTIMAGE", "sha,xz")))
 
 
 def image(host, out_img):
-    """Build the board's encrypted image on its builder and fetch it to `out_img`."""
+    """Build the board's encrypted image on its builder and fetch it to `out_img` (an .img.xz), its SHA-256 checked against
+    the one the framework wrote beside it."""
     cfg = host.cfg["armbian"]
     builder, wdir = Builder(host), str(cfg.get("builder_dir") or "/var/tmp/kiwi-armbian-build")
     if not cfg.get("board"):
@@ -237,20 +241,34 @@ def image(host, out_img):
     if rc != 0:
         raise KiwiError("%s: Armbian's build failed on %s (its log: %s/output/logs)" % (host.name, builder.name, wdir))
     board = str(cfg["board"]).lower()
-    rc, out = _ssh(builder, "ls -t %s/output/images/*.img | grep -i -- '_%s_' | grep -- '-crypt_' | head -1"
+    rc, out = _ssh(builder, "ls -t %s/output/images/*.img.xz | grep -i -- '_%s_' | grep -- '-crypt_' | head -1"
                    % (shlex.quote(wdir), board.replace("'", "")))
     src = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
     if not src:
         raise KiwiError("%s: no encrypted disk image of %s in %s/output/images" % (host.name, board, wdir))
+    rc, said = _ssh(builder, "cat %s" % shlex.quote(src + ".sha"))
+    want = said.split()[0].lower() if rc == 0 and said.split() else ""
     util.say("%s: fetching %s" % (host.name, os.path.basename(src)))
     os.makedirs(os.path.dirname(out_img), exist_ok=True)
+    digest = hashlib.sha256()
     with open(out_img + ".part", "wb") as fh:          # read as the builder's user (root on a machine of the fleet)
-        r = subprocess.run(builder.run("cat %s" % shlex.quote(src)), stdout=fh)
-    if r.returncode != 0:
-        raise KiwiError("%s: the disk image could not be fetched from %s" % (host.name, builder.name))
+        p = subprocess.Popen(builder.run("cat %s" % shlex.quote(src)), stdout=subprocess.PIPE)
+        for chunk in iter(lambda: p.stdout.read(1 << 20), b""):
+            digest.update(chunk)
+            fh.write(chunk)
+        rc = p.wait()
+    if rc != 0 or (want and digest.hexdigest() != want):
+        os.unlink(out_img + ".part")
+        raise KiwiError("%s: the disk image could not be fetched from %s%s" % (
+            host.name, builder.name, "" if rc else ": its SHA-256 is not the one the build wrote"))
     os.chmod(out_img + ".part", 0o600)
     os.replace(out_img + ".part", out_img)
-    util.say("%s: %s. Flash it; at its first start its initramfs asks for the LUKS password in %s: "
-             "kiwi-server unlock <network> %s --manual, then kiwi-server adopt and apply"
-             % (host.name, out_img, luks.once_file(host), host.name))
+    size = os.path.getsize(out_img)
+    util.say("%s: its disk image is ready, %s (%d MB, SHA-256 %s)" % (host.name, os.path.basename(out_img), size >> 20, digest.hexdigest()))
+    util.say(util.do("%s: write it to its SD card with any image writer, put the card into the board and power it on. Its first "
+                     "start waits for its LUKS password: Unlock disk on its page gives it" % host.name,
+                     "%s: write it to its SD card (balenaEtcher, or xzcat %s | sudo dd of=/dev/sdX bs=4M conv=fsync); at its first "
+                     "start its initramfs asks for the LUKS password in %s: kiwi-server unlock <network> %s --manual, then "
+                     "kiwi-server next <network> %s sets it up" % (host.name, os.path.basename(out_img), luks.once_file(host),
+                                                                   host.name, host.name)))
     return out_img

@@ -232,6 +232,13 @@ BASE_GROUPS = [
         dict(path=("debian", "packages"), type="list", label="Extra packages", default=[], help="Space separated"),
         dict(path=("debian", "proxy"), type="string", label="APT proxy", default="", help="An HTTP proxy for the installer's downloads, e.g. http://192.168.1.5:3142. Empty: none"),
     ]),
+    ("Armbian", [         # a board (backlog 539): the same keys as Add machine's Board form writes
+        dict(path=("armbian", "board"), type="string", label="Board", default="", help="Its name at Armbian, like orangepi4-lts"),
+        dict(path=("armbian", "encrypt"), type="bool", label="LUKS encryption", default=False,
+             help="Its image built encrypted on the machine below; unlocked by its Tang servers (NBDE) or its LUKS password."),
+        dict(path=("armbian", "builder"), type="string", label="Built on", default="",
+             help="The machine of the network that builds its encrypted image: 4 GB memory, 30 GB free. Needs LUKS encryption."),
+    ]),
     ("CoreOS (advanced)", [
         dict(path=("coreos", "stream"), type="string", label="Stream", default="stable", help="Fedora CoreOS' update stream: stable, testing or next"),
         dict(path=("coreos", "kernel_arguments"), type="list", label="Kernel arguments", default=[], help="Added to the kernel command line, space separated, e.g. mitigations=auto"),
@@ -247,7 +254,7 @@ BASE_GROUPS = [
 
 
 # the target groups a host shows only for its own target
-SECTION_TARGETS = {"uCore": ("ucore",), "RAM": ("coreos-ram",), "Debian": ("debian",), "Firewall": ("debian", "armbian", "coreos", "coreos-ram", "ucore"),
+SECTION_TARGETS = {"uCore": ("ucore",), "RAM": ("coreos-ram",), "Debian": ("debian",), "Armbian": ("armbian",), "Firewall": ("debian", "armbian", "coreos", "coreos-ram", "ucore"),
                    "CoreOS (advanced)": ("coreos", "ucore", "coreos-ram")}
 # the groups a settings page shows open; the others are for the rare case
 MAIN_GROUPS = ("Machine", "LAN", "OS updates")

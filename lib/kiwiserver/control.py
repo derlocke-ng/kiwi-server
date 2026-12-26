@@ -7892,20 +7892,47 @@ class Control:
                 return h["name"]
         return ""
 
+    def board_context(self):
+        """What Add machine's Board form says and fills in (addflow.board_context): the machines that can build its encrypted
+        image, as they last reported, who unlocks it, its default gateway and DNS server."""
+        import yaml
+        from . import addflow
+        info = self.fleet_info() or {}
+        said = {h.get("host"): h.get("facts") or {} for h in (self.status() or {}).get("hosts") or []}
+        try:
+            data = yaml.safe_load(util.read_text(os.path.realpath(self.fleet_path))) or {}
+        except (OSError, ValueError, yaml.YAMLError):
+            data = {}
+        control = next((h["name"] for h in info.get("hosts") or [] if "control" in (h.get("modules") or [])), "")
+        return addflow.board_context(info.get("hosts") or [], said, data, control)
+
     def add_machine(self, preset, address="", name="", target="", user="admin", gateway="", modules=None, as_is=False, arch="",
-                    board="", accept_plain=False, at_boot=""):
+                    board="", accept_plain=False, at_boot="", builder="", dns=""):
         """A machine on site, added to the fleet file as the first run's questions add one. `gateway`: the
         router's address, when the person was asked for it (no machine of the network names one yet). `at_boot`: its At boot
         when the form gave one (docs/design/unlock.md: settable wherever a machine is added), written with it as `add
-        --at-boot` does: no Tang server answers for it before its disk is bound."""
-        from . import cli, config, setup as setupmod
+        --at-boot` does: no Tang server answers for it before its disk is bound. A board (`target` armbian): `builder`, the
+        machine that builds its encrypted image, one of board_context's; `dns`, its DNS server."""
+        from . import addflow, cli, config, setup as setupmod
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if at_boot not in ("", "automatic", "planned", "on-demand"):
             raise KiwiError("At boot is Automatic, Planned restarts or On demand")
+        if target == "armbian" and not accept_plain:
+            can = [b["value"] for b in self.board_context()["builders"]]
+            if not builder:
+                raise KiwiError("Which machine builds its encrypted image? None of this network has %d GB of memory and %d GB "
+                                "free yet: accept an unencrypted SD card, or add such a machine first." % (
+                                    addflow.BUILD_MEMORY_GB, addflow.BUILD_DISK_GB) if not can else
+                                "Which machine builds its encrypted image? %s can." % " or ".join(can))
+            if builder not in can:
+                raise KiwiError("%s cannot build its encrypted image: it needs %d GB of memory and %d GB free, as it last "
+                                "reported.%s" % (builder, addflow.BUILD_MEMORY_GB, addflow.BUILD_DISK_GB,
+                                                 " %s can." % " or ".join(can) if can else ""))
         with self.lock:
             name = setupmod.add_home_machine(os.path.realpath(self.fleet_path), preset, address, name, target, gateway,
-                                             modules=modules, as_is=as_is, arch=arch, board=board, accept_plain=accept_plain)
+                                             modules=modules, as_is=as_is, arch=arch, board=board, accept_plain=accept_plain,
+                                             builder=builder if target == "armbian" else "", dns=dns)
             if at_boot:
                 cli.set_at_boot(config.Fleet.load(os.path.realpath(self.fleet_path)), {}, [name], at_boot)
             self.save_fleet()

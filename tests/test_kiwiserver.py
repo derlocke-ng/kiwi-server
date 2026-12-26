@@ -2191,19 +2191,32 @@ class TestArmbian(Base):
         # the run: the key goes on stdin into the container's tmpfs, the image comes back
         calls = []
 
+        made = "/var/tmp/kiwi-armbian-build/output/images/Armbian_26.11_Rockpi-e_trixie_current_6.18-crypt_minimal.img.xz"
+        written = {"sum": hashlib.sha256(b"image").hexdigest()}        # what the framework wrote beside it (.sha)
+
         def fake(cmd, input=None, capture_output=False, stdout=None, **_k):
             calls.append((cmd, input))
             out = b""
-            if cmd[-1] in ("bash -s", "sudo sh -c 'bash -s'") and input and b"output/images" in input:
-                out = b"/var/tmp/kiwi-armbian-build/output/images/Armbian_26.11_Rockpi-e_trixie_current_6.18-crypt_minimal.img\n"
-            if "cat " in cmd[-1] and cmd[-1].rstrip("'").endswith(".img") and stdout is not None:
-                stdout.write(b"image")                                  # the image, read on the builder
+            if cmd[-1] in ("bash -s", "sudo sh -c 'bash -s'") and input and b"output/images" in input and b"ls -t" in input:
+                out = (made + "\n").encode()
+            if cmd[-1] in ("bash -s", "sudo sh -c 'bash -s'") and input and b".img.xz.sha" in input:
+                out = ("%s  %s\n" % (written["sum"], os.path.basename(made))).encode()
             return types.SimpleNamespace(returncode=0, stdout=out, stderr=b"")
+
+        class Fetch:                # the image, read on the builder (cat FILE), as a stream
+            def __init__(self, cmd, stdout=None, **_k):
+                calls.append((cmd, None))
+                assert cmd[-1].rstrip("'").endswith(".img.xz"), cmd
+                self.stdout = io.BytesIO(b"image")
+
+            def wait(self):
+                return 0
         os.makedirs(os.path.join(self.tmp, "secrets"), exist_ok=True)
         write(os.path.join(self.tmp, "secrets", "admin_ed25519.pub"), KEY + "\n")
         write(os.path.join(self.tmp, "secrets", "unlock_ed25519.pub"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIUNLOCKKEY unlock\n")
-        out = os.path.join(self.tmp, "out", "n2.img")
-        with mock.patch.object(armbian_build.subprocess, "run", fake):
+        out = os.path.join(self.tmp, "out", "n2.img.xz")
+        self.assertIn("COMPRESS_OUTPUTIMAGE=sha,xz", args)               # what image writers take, a third of the size
+        with mock.patch.object(armbian_build.subprocess, "run", fake), mock.patch.object(armbian_build.subprocess, "Popen", Fetch):
             armbian_build.image(h, out)
         once = util.read_text(luks.once_file(h)).strip()
         self.assertEqual(len(once), luks.ONCE_LENGTH)
@@ -2213,6 +2226,14 @@ class TestArmbian(Base):
         self.assertTrue(all(once.encode() not in (i or b"") for c, i in calls if (c, i) not in sent))
         self.assertEqual(util.read_bytes(out), b"image")
         self.assertTrue(any(b"rm -f /secret/pass" in (i or b"") for _c, i in calls))
+        # a fetch whose SHA-256 is not the one the build wrote leaves nothing (backlog 539: the page shows the file's sum)
+        written["sum"] = "0" * 64
+        with mock.patch.object(armbian_build.subprocess, "run", fake), mock.patch.object(armbian_build.subprocess, "Popen", Fetch), \
+                self.assertRaisesRegex(KiwiError, "its SHA-256 is not the one the build wrote"):
+            armbian_build.image(h, os.path.join(self.tmp, "out", "bad.img.xz"))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "out", "bad.img.xz")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "out", "bad.img.xz.part")))
+        written["sum"] = hashlib.sha256(b"image").hexdigest()
         # The container has the builder's /dev: who owns each device node is noted before it works and
         # put back after, also when the build fails (its packages gave sh3's /dev/kvm to a group of
         # the container's, and no virtual machine started there for five days)
@@ -2237,12 +2258,12 @@ class TestArmbian(Base):
             "papaya": {"role": "node", "node": {"preset": "minimal", "modules": ["control"]}},
             "n2": {"target": "armbian", "armbian": {"board": "rockpi-e", "encrypt": True, "builder": "control"}}}})
         calls.clear()
-        with mock.patch.object(armbian_build.subprocess, "run", fake), \
+        with mock.patch.object(armbian_build.subprocess, "run", fake), mock.patch.object(armbian_build.subprocess, "Popen", Fetch), \
                 mock.patch("kiwiserver.remote.reach", lambda host, o=None: "admin@" + host.name), \
                 mock.patch("kiwiserver.remote.ssh_opts", lambda identities=True: ["-o", "BatchMode=yes"]):
             b = armbian_build.Builder(f.hosts["n2"])
             self.assertEqual((b.name, b.root), ("papaya", True))
-            armbian_build.image(f.hosts["n2"], os.path.join(self.tmp, "out", "n2b.img"))
+            armbian_build.image(f.hosts["n2"], os.path.join(self.tmp, "out", "n2b.img.xz"))
         ssh = [c for c, _i in calls if c[0] == "ssh"]
         self.assertTrue(ssh and all(c[:4] == ["ssh", "-o", "BatchMode=yes", "admin@papaya"] and c[-1].startswith("sudo sh -c ")
                                     for c in ssh), ssh[:2])
@@ -4686,14 +4707,26 @@ class TestSetup(Base):
         rc, _o, err = self.run_cli("add", path, "node", "lab", "--home", "--address", "10.79.0.20", "--gateway", "10.79.0.1")
         self.assertIn(rc, (0, None), err)               # behind another router: not the prefix of plum's network
         rc, _o, err = self.run_cli("add", path, "node", "fig", "--home", "--target", "armbian", "--board", "odroidm1")
+        self.assertIn("Which machine builds its encrypted image?", err)      # encrypted, as every machine (backlog 539)
+        rc, _o, err = self.run_cli("add", path, "node", "fig", "--home", "--target", "armbian", "--board", "odroidm1",
+                                   "--builder", "nobody")
+        self.assertIn("there is no nobody", err)
+        rc, _o, err = self.run_cli("add", path, "node", "fig", "--home", "--target", "armbian", "--board", "odroidm1",
+                                   "--builder", "plum", "--address", "192.168.1.33/16", "--gateway", "192.168.1.1",
+                                   "--dns", "192.168.1.20")
         self.assertIn(rc, (0, None), err)
         rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.8")
         self.assertIn(rc, (0, None), err)
         hosts = yaml.safe_load(util.read_text(path))["hosts"]
         self.assertEqual(hosts["plum"]["node"]["modules"], ["mesh", "git", "backup"])     # its VPN connection with them
         self.assertEqual(hosts["lab"]["network"]["address"], "10.79.0.20/24")
-        self.assertEqual((hosts["fig"]["target"], hosts["fig"]["armbian"]["board"]), ("armbian", "odroidm1"))
+        self.assertEqual((hosts["fig"]["target"], hosts["fig"]["armbian"]), ("armbian", {"board": "odroidm1", "encrypt": True,
+                                                                                          "builder": "plum"}))
+        self.assertEqual(hosts["fig"]["unlock"], {"ssh": True})         # its first start: its LUKS password over Boot SSH
+        self.assertEqual(hosts["fig"]["network"], {"dhcp": False, "address": "192.168.1.33/16", "gateway": "192.168.1.1",
+                                                   "dns": ["192.168.1.20"]})
         self.assertNotIn("disk", hosts["fig"])                                    # an image on its card, nothing erased
+        self.assertNotIn("unlock", hosts["sloe"])                                 # (Armbian's own: nothing to bind)
         self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8"}})
         rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.9")
         self.assertIn("already a machine called gate-b", err)
@@ -4904,6 +4937,22 @@ class TestSetup(Base):
                          ("build", "enroll", "enroll"))
         self.assertIn("once trifle runs: kiwi-server device add", hosts["mango"]["next"])
         self.assertNotIn("file not found", err)
+        # read on the control page and in the apps: their button, never a command to type (F5 of backlog 539)
+        with mock.patch.dict(os.environ, {"KIWI_FROM_APP": "1"}):
+            rc, out, err = self.run_cli("list", dest, "--porcelain")
+        app = {h["name"]: h for h in json.loads(out)["hosts"]}
+        self.assertEqual(app["mango"]["next"], "once trifle runs: Connect to VPN")
+        self.assertEqual([(n, h["next"]) for n, h in app.items() if "kiwi-server" in h["next"]], [])
+        self.assertEqual([(n, e) for n, h in app.items() for e in h["errors"] if "kiwi-server" in e], [])
+        # a board starts from its SD card: no install disk, no install that powers off (F6 of backlog 539)
+        board = os.path.join(self.tmp, "board.yaml")         # (a copy: the steps below go on with the network as it was)
+        shutil.copyfile(dest, board)
+        rc, _o, err = self.run_cli("add", board, "node", "opi", "--home", "--target", "armbian", "--board", "orangepi4-lts",
+                                   "--builder", "mango")
+        self.assertIn(rc, (0, None), err)
+        rc, out, err = self.run_cli("list", board, "--porcelain")
+        opi = next(h for h in json.loads(out)["hosts"] if h["name"] == "opi")
+        self.assertEqual((opi["disk"], opi["on_done"], opi["builder"], opi["target"]), (None, "", "mango", "armbian"))
         # enrolled: the same node is ready to be built
         write(os.path.join(self.tmp, "secrets", "mango.home.conf"), "[Interface]\nPrivateKey = x\nAddress = 10.8.0.2/24\n")
         rc, out, err = self.run_cli("list", dest, "--porcelain")
@@ -5160,6 +5209,14 @@ class TestSetup(Base):
         self.assertNotEqual(rc, 0)
         self.assertIn("--address takes an address", err)
         self.assertEqual(calls, [])
+        # a board from the encrypted image built for it (backlog 539): Armbian's own system with the network's key for root and
+        # no admin user yet, so after its unlock it is adopted as root, which applies
+        data["hosts"]["mango"].update(target="armbian", armbian={"board": "orangepi4-lts", "encrypt": True, "builder": "trifle"})
+        data["hosts"]["mango"].pop("disk", None)
+        write(dest, yaml.safe_dump(data, sort_keys=False))
+        self.assertEqual(run("--at", "192.168.2.77", waits=True, started=True)[0], 0)
+        self.assertEqual(calls, [["unlock", dest, "mango", "--manual", "--address", "192.168.2.77"],
+                                 ["adopt", dest, "mango", "--as", "root@192.168.2.77", "--new-host-key"]])
 
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_next_set_up_only_never_builds_or_installs(self):
@@ -25023,18 +25080,37 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Accept unencrypted disk", page)
         status, page, _c = self.ask("/machines/add?kind=board&way=image", cookie=cookie)
         self.assertIn("Accept unencrypted SD", page)
+        # encrypted by default (backlog 539): the machine that builds it, or that none can; who unlocks it; gateway and DNS
+        for words in ("Built on", "No machine can", "Encrypted (LUKS). At boot:", 'name="dns"', 'name="gateway"', "orangepi4-lts"):
+            self.assertIn(words, page)
+        self.assertIsNone(re.search(r"kiwi-server (add|device|build|next|enroll)", page))
         argv = self.c.argv("adopt-debian", ["quince"], "odroid@192.168.1.32", "", False)
         self.assertIn("--password-stdin", argv)
         self.assertNotIn("pw once", " ".join(argv))
         self.assertNotIn("pw once", util.read_text(os.path.join(self.dir, "fleet.yaml")))
         status, where, _c = self.ask("/machines/adopt", {"csrf": csrf, "address": "192.168.1.33", "password": ""}, cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=home&way=debian&answer="), where)
-        # a board: Armbian for it, made here
+        # a board: its encrypted image needs a machine that can build it; nobody here can, so it is said on its step
         status, where, _c = self.ask("/machines/board", {"csrf": csrf, "board": "odroidm1", "name": "medlar", "preset": "minimal",
                                                          "address": "192.168.1.34"}, cookie=cookie)
+        self.assertTrue(where.startswith("/machines/add?kind=board&way=image&answer="), where)
+        self.assertIn("Which machine builds its encrypted image?", self.ask(where, cookie=cookie)[1])
+        can = {"builders": [{"value": "mango", "label": "mango", "sub": "8 GB memory, 90 GB free"}], "unlock": "Tang on mango",
+               "gateway": "192.168.1.1", "dns": ""}
+        with mock.patch.object(self.c, "board_context", lambda: can):
+            status, where, _c = self.ask("/machines/board", {"csrf": csrf, "board": "odroidm1", "name": "medlar", "preset": "minimal",
+                                                             "address": "192.168.1.34", "builder": "mango",
+                                                             "gateway": "192.168.1.1"}, cookie=cookie)
         self.assertEqual(where.split("?")[0], "/hosts/medlar")
         hosts = yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]
-        self.assertEqual((hosts["medlar"]["target"], hosts["medlar"]["armbian"]["board"]), ("armbian", "odroidm1"))
+        self.assertEqual((hosts["medlar"]["target"], hosts["medlar"]["armbian"]), ("armbian", {"board": "odroidm1", "encrypt": True,
+                                                                                                "builder": "mango"}))
+        # Armbian's own image, not encrypted: with the tick only
+        status, where, _c = self.ask("/machines/board", {"csrf": csrf, "board": "odroidm1", "name": "rowan", "preset": "minimal",
+                                                         "address": "192.168.1.36", "plain": "yes"}, cookie=cookie)
+        self.assertEqual(where.split("?")[0], "/hosts/rowan")
+        self.assertEqual(yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]["rowan"]["armbian"],
+                         {"board": "odroidm1"})
         # a bare machine; a second rented server, refused while there is no master
         self.assertEqual(self.ask("/machines/bare", {"csrf": csrf, "name": "guava"}, cookie=cookie)[1].split("?")[0], "/hosts/guava")
         self.assertEqual(yaml.safe_load(util.read_text(os.path.join(self.dir, "fleet.yaml")))["hosts"]["guava"]["role"], "bare")

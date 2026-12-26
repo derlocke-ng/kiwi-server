@@ -1,48 +1,90 @@
 # Boards
 
-arm64 boards (Odroid M1 and N2+, Banana Pi, a Pi) run as nodes. Two ways:
+arm64 boards (Orange Pi 4 LTS, Odroid M1 and N2+, Rock Pi, a Pi) run as nodes. Two ways:
 
 | | When |
 |---|---|
-| [A ready disk image](#a-ready-disk-image) | the board can be flashed (SD card, eMMC) |
+| [A disk image](#a-disk-image) | the board starts from an SD card or eMMC you write |
 | [Adopt](#adopt-a-running-board) | it already runs Debian or Armbian and should keep it |
 
 Every app's container image has arm64 builds.
 
-## A ready disk image
+## A disk image
+
+A board's disk is encrypted with LUKS, as every machine's: its disk image is
+built with Armbian's build framework on a machine of your network, the
+builder. The network builds the image and never writes it to a card:
+you download it and write it with any image writer.
+
+On the control page or in Kiwi Server:
+
+1. **Add machine**, **Board**, **Disk image**. Fill in the board's name in
+   Armbian (`orangepi4-lts`, `odroidm1`, …), its apps, its static IP address, its
+   default gateway and DNS server (filled in with your network's router and the
+   site's gateway machine), and its name.
+2. **Built on**: the machine that builds the image. The form lists the machines
+   that are set up, are not a master and have 4 GB of memory and 30 GB free, as
+   they last reported; the control node's machine last. *No machine can* says
+   that none has the room yet. The line above it says who unlocks the disk at
+   boot: the site's Tang servers, or the control node over Boot SSH.
+3. **Add machine**. On its page: **Connect to VPN**, then **Build image**. The
+   build takes some minutes.
+4. **Image ready** shows the file (`NAME.img.xz`), its size and its SHA-256, and
+   **Download** (on the page and in Kiwi for Android) or **Save…** (Kiwi Server).
+   Write it to the SD card with any image writer: balenaEtcher, Raspberry Pi
+   Imager or GNOME Disks on a computer, an image writer app on a phone.
+5. Put the card into the board, then its network cable and power. Its first
+   start waits for its LUKS password: **Set up** on its page gives it the
+   one-time LUKS password over Boot SSH, adopts it and applies its role.
+
+The first apply replaces the one-time LUKS password with one of its own, binds
+the disk with Clevis to the Tang servers and grows the encrypted volume to the
+card's size. Its settings show it under **Armbian**: *LUKS encryption* and
+*Built on*.
+
+**Accept unencrypted SD** on the form takes Armbian's own image from
+dl.armbian.com instead, with the first start written in: not encrypted, so
+whoever has the card can read its passwords and keys.
+
+### The same from the command line
+
+```bash
+kiwi-server add ~/kiwi/fleet.yaml node opi --home --os armbian --board orangepi4-lts \
+    --builder lime --address 192.168.1.67/24 --gateway 192.168.1.1 --dns 192.168.1.20
+kiwi-server next ~/kiwi/fleet.yaml opi     # its VPN, then its image: output/opi/opi.img.xz
+xzcat output/opi/opi.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+kiwi-server next ~/kiwi/fleet.yaml opi     # at its first start: unlock, adopt, apply
+```
+
+It writes this block; the fleet file can say the same by hand:
 
 ```yaml
-n2plus:
+opi:
   role: node
   target: armbian
-  armbian: { board: odroidn2 }    # its name at dl.armbian.com: odroidm1, odroidn2, ...
-  network: { dhcp: true }
-  node:
-    modules: [mesh, reverse-proxy]
+  armbian: { board: orangepi4-lts, encrypt: true, builder: lime }
+  network: { dhcp: false, address: 192.168.1.67/24, gateway: 192.168.1.1, dns: [192.168.1.20] }
+  unlock: { ssh: true }
 ```
 
-```bash
-kiwi-server enroll ~/kiwi/fleet.yaml n2plus      # puts it on the VPN
-kiwi-server build ~/kiwi/fleet.yaml n2plus       # output/n2plus/n2plus.img
-sudo dd if=output/n2plus/n2plus.img of=/dev/sdX bs=4M status=progress oflag=sync
-```
-
-`build` takes the board's Armbian disk image (checksum checked) and writes the
-first boot into it; no root needed. On first boot the board makes the local
-admin user with the admin SSH keys from the fleet file, locks root, turns off
-Armbian's console autologin and runs the base role. Then:
-
-```bash
-kiwi-server apply ~/kiwi/fleet.yaml n2plus --ssh core@<its address>
-```
+`--accept-plain-disk` in place of `--builder` writes `armbian: { board: … }`
+alone: Armbian's own image, `output/opi/opi.img`.
 
 | Setting | Default | |
 |---|---|---|
 | `armbian.board` | — | required |
+| `armbian.encrypt` | `false` | `true`: built encrypted on its builder (Add machine writes it) |
+| `armbian.builder` | — | `control`, a machine of the network, or an SSH name |
 | `armbian.release` | `trixie` | |
 | `armbian.branch` | `current` | |
 | `armbian.variant` | `minimal` | or `server` |
-| `armbian.image_url` | — | another `.img.xz`, its `.sha` beside it |
+| `armbian.image_url` | — | another `.img.xz`, its `.sha` beside it (Armbian's own image only) |
+
+A board with a static IP address (`network.address`, `dhcp: false`) gets that
+address written at its first start, or with `adopt` for its next reboot: a file of
+systemd-networkd's that comes before netplan's, or the network interface's connection in
+NetworkManager. An encrypted board's initramfs takes it too, so its disk is first
+unlocked at that address.
 
 Odroid N2/N2+: the boot switch must be on MMC, not SPI.
 
@@ -63,32 +105,12 @@ are. A password login works; sudo may ask for it.
 - **Stock Armbian:** log in once by hand first; it asks for a new root password.
 - **Flashed again?** New SSH host key: add `--new-host-key`.
 
-## Not yet
+## How the encrypted image is built
 
-A board with a static IP address in the fleet file (`network.address`, `dhcp: false`) gets that
-address written at its first start, or with `adopt` for its next reboot: a file of
-systemd-networkd's that comes before netplan's, or the network interface's connection in
-NetworkManager.
-
-## An encrypted board
-
-A board's disk is encrypted when its disk image was built that way: with Armbian's build
-framework (`CRYPTROOT_ENABLE=yes`), which makes the separate `/boot` and the initramfs (the
-early-boot system) a locked root needs. kiwi-server builds that disk image on a machine of your
-network, the builder: `control` is the machine of your control node, or name any machine of the
-network. A computer of your own with Docker works too, by its SSH name:
-
-```yaml
-rockpi:
-  target: armbian
-  armbian: { board: rockpi-e, encrypt: true, builder: control }
-  network: { dhcp: false, address: 192.168.2.67/16, gateway: 192.168.2.1 }
-  unlock: { ssh: true }
-```
-
-```bash
-kiwi-server build ~/kiwi/fleet.yaml rockpi
-```
+Armbian's build framework (`CRYPTROOT_ENABLE=yes`) makes the separate `/boot` and the
+initramfs (the early-boot system) a locked root needs. kiwi-server runs it on the builder:
+`control` is the machine of your control node, or name any machine of the network. A computer
+of your own with Docker works too, by its SSH name (in the fleet file or the settings only).
 
 - `builder`: `control`, a machine's name of the network (reached as every apply reaches it, the
   build runs as root there, with Docker or Podman), or an SSH name as your controller's `ssh` knows
@@ -107,12 +129,15 @@ kiwi-server build ~/kiwi/fleet.yaml rockpi
   with the builder's kernel until its next reboot.
 - A build takes about five minutes when Armbian's cache has the board's kernel (the Rock Pi E,
   22 November 2026).
-- Flash the disk image. At its first start: `kiwi-server unlock <fleet> rockpi --manual` (the
-  one-time LUKS password is in `secrets/luks/rockpi.once`), then `kiwi-server adopt` with the
-  board's own login, then `apply`. The first `apply` replaces the one-time LUKS password with one
-  of its own, binds the disk with Clevis to the Tang servers and grows the encrypted volume to the
-  disk's size. This is network unlock (NBDE, Network-bound disk encryption): the disk unlocks at boot when its
-  Tang servers answer.
+- Writing a card in a machine of the network is not built: the image is downloaded and
+  written by you.
+- The image comes as `NAME.img.xz` with the SHA-256 the framework wrote beside it; the
+  fetch checks it.
+- At its first start **Set up** (`kiwi-server next`) gives the one-time LUKS password (in
+  `secrets/luks/NAME.once`) over Boot SSH, as `kiwi-server unlock <fleet> NAME --manual`
+  does, then adopts the board as root with the network's SSH key, which the image has for
+  root, and applies. This is network unlock afterwards (NBDE, Network-bound disk encryption):
+  the disk unlocks at boot when its Tang servers answer.
 
 A board whose disk image was made by hand is told so with `encrypt: true` and no builder; its
 LUKS password is in `secrets/luks/<name>.key`:

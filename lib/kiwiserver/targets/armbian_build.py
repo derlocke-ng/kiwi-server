@@ -123,8 +123,15 @@ exit $rc
 '''
 
 
-# the container runtime the builder has: Docker, else Podman (a machine of the fleet runs Podman)
-RUNTIME = ('KIWI_RT=$(command -v docker || command -v podman) || { echo "armbian.builder: no docker or podman on $(hostname)" >&2; exit 1; }\n'
+# the container runtime the builder has. A machine of the fleet says which one its stack runs under (stack.env, as careful.py
+# reads it): a machine can have both programs (uCore) with only one of them running (26 Dec 2026: the first real board's build
+# took docker on a Podman machine and ended at once, "failed to connect to the docker API"). Elsewhere, and where that one
+# does not answer: the one that answers, Docker first.
+RUNTIME = ('KIWI_RT=; rt=$(sed -n "s/^STACK_RUNTIME=//p" "${KIWI_STACK_ENV:-/etc/kiwi-server/stack.env}" 2>/dev/null)\n'
+           'for r in $rt docker podman; do\n'
+           '    command -v "$r" >/dev/null 2>&1 && "$r" info >/dev/null 2>&1 && { KIWI_RT=$(command -v "$r"); break; }\n'
+           'done\n'
+           '[ -n "$KIWI_RT" ] || { echo "armbian.builder: no docker or podman that runs on $(hostname)" >&2; exit 1; }\n'
            'docker() { command "$KIWI_RT" "$@"; }\n')
 
 
@@ -238,8 +245,8 @@ def image(host, out_img):
         if r.returncode != 0:
             raise KiwiError("%s: could not write %s on %s" % (host.name, name, builder.name))
     key = luks.install_key(host)           # the one-time key: the first apply replaces it
-    r = subprocess.run(builder.run("$(command -v docker || command -v podman) exec -i %s sh -c 'umask 077; cat > /secret/pass'"
-                                   % CONTAINER), input=key.encode(), capture_output=True)
+    r = subprocess.run(builder.run(RUNTIME + "docker exec -i %s sh -c 'umask 077; cat > /secret/pass'" % CONTAINER),
+                       input=key.encode(), capture_output=True)
     if r.returncode != 0:
         raise KiwiError("%s: the one-time LUKS password did not reach the build container on %s" % (host.name, builder.name))
     util.say("%s: building its encrypted disk image on %s (minutes; the kernel comes from Armbian's cache)" % (host.name, builder.name))

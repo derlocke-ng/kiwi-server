@@ -33,12 +33,16 @@ A_DAY = 3                   # acts on one machine in 24 hours
 OPEN_AGAIN = 300            # seconds between two tries to open one disk
 
 
+class Later(KiwiError):
+    """unlock(name) has nothing to do yet: its Tang servers get a minute first. Nothing is said."""
+
+
 def _waits_for_a_person(host):
-    """Auto-unlock switched off: for this machine (unlock.opens: by-a-person), or by its Tang servers, turned off for all they
-    unlock: the control node does not open it behind their back then (20 Dec 2026)."""
-    from . import rings
+    """It waits for Unlock disk after a restart nobody planned: its At boot or the pause says so (unlock.waits_for_a_person), or
+    Tang servers a person switched off keep it so. The control node does not open it behind their back then (20 Dec 2026)."""
+    from . import rings, unlock
     u = (getattr(host, "cfg", None) or {}).get("unlock") or {}
-    return bool(u.get("rings")) and (u.get("opens") == "by-a-person" or rings.held_off(host))
+    return unlock.waits_for_a_person(host) or (bool(u.get("rings")) and rings.held_off(host))
 
 
 def policy(fleet, kind, host=None):
@@ -123,36 +127,41 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
                 continue
             del pointed[name]
             events.append({"host": name, "kind": "moved", "text": "%s is reachable again: its devices are sent back to it" % name})
-    opened = state.setdefault("opened", {})
+    opened, since_wait = state.setdefault("opened", {}), state.setdefault("waiting_since", {})
+    for name in list(since_wait):
+        if not (locked or {}).get(name):
+            del since_wait[name]
     for name, kind in kinds.items():
         if (locked or {}).get(name):            # there, but its disk waits: not gone
             gone.pop(name, None)
+            since_wait.setdefault(name, now)
             what = "%s is waiting for unlock at boot" % name
             times = [t for t in opened.get(name, []) if now - t < 86400]
             opened[name] = times
             h = fleet.hosts.get(name)
             window = (state.get("unlock_windows") or {}).get(name) or 0
             if h is not None and _waits_for_a_person(h) and window < now:
-                events.append({"host": name, "kind": "locked", "text": what + ": network unlock is off for it, it waits for "
-                               "its LUKS password or Unlock disk"})
+                events.append({"host": name, "kind": "locked", "text": what + ": it waits for Unlock disk"})
                 continue
-            if unlock is None or (fleet.defaults.get("recovery") or {}).get("unlock", True) is False:
+            if unlock is None or (fleet.defaults.get("recovery") or {}).get("unlock", True) is False:   # (switched off: as before)
                 events.append({"host": name, "kind": "locked", "text": what})
             elif len(times) >= 2 * A_DAY:
                 events.append({"host": name, "kind": "locked",
-                               "text": what + ". Its Tang server was forwarded %d times today and it waits again: look at it" % len(times)})
+                               "text": what + ". It was unlocked %d times today and it waits again: look at it" % len(times)})
             elif times and now - times[-1] < OPEN_AGAIN and seen_ok.get(name, 0) <= times[-1]:
                 # (one that was up in between restarted again: a new wait, opened at once)
-                events.append({"host": name, "kind": "unlocked", "text": what + ": its Tang server was forwarded a moment ago"})
+                events.append({"host": name, "kind": "unlocked", "text": what + ": it was unlocked a moment ago"})
             else:
                 try:
                     unlock(name)
+                except Later:
+                    continue
                 except KiwiError as e:
                     events.append({"host": name, "kind": "locked", "text": what + ". It could not be unlocked from here (%s)"
                                    % str(e).splitlines()[0][:160]})
                     continue
                 times.append(now)
-                events.append({"host": name, "kind": "unlocked", "text": what + ": its Tang server was forwarded, it starts now"})
+                events.append({"host": name, "kind": "unlocked", "text": what + ": the control node unlocked it, it starts now"})
             continue
         if said.get(name, True):
             continue

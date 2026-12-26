@@ -11,11 +11,11 @@ import types
 import unittest
 from unittest import mock
 
-from kiwiserver import atrest, bootopen, careful, cli, config, control as controlmod, facts, machineagent as agent, may, power, selfunlock, targets, timeline, turns, unlock, util
+from kiwiserver import areas, atrest, bootopen, careful, cli, config, control as controlmod, facts, form, machineagent as agent, may, power, selfunlock, targets, timeline, turns, ui, unlock, util
 from kiwiserver.targets import coreos
 from kiwiserver.util import KiwiError
 import fake_luks
-from test_kiwiserver import Base, StoreBase, have
+from test_kiwiserver import Base, StoreBase, WebBase, _have_web, have
 
 AGE = have("age") and have("age-keygen")
 WINDOW = {"time": "04:15", "length_minutes": 90, "days": ["Sun"], "enabled": True}
@@ -741,7 +741,7 @@ class TestWhatItSays(unittest.TestCase):
 
     def test_what_a_restart_with_it_means(self):
         said = power.words("restart", opens="by a person", self_unlock=True)
-        self.assertEqual(said, ["It is away for a few minutes, then back by itself.", "Its TPM unlocks its disk, once. Not secure if the machine is stolen meanwhile."])
+        self.assertEqual(said, ["It is away for a few minutes, then back by itself.", "Its TPM unlocks its disk, once. " + selfunlock.THEFT])
 
     def test_too_few_tang_servers_answered_it_was_its_tpm(self):
         boot = bootopen.boot_of("60", "", [], "kept 28.20", 100, 1800000000)
@@ -750,6 +750,55 @@ class TestWhatItSays(unittest.TestCase):
         self.assertEqual(said(tpm=True, waited=True)["how"], "tpm")
         self.assertEqual(said(waited=True)["how"], "tang")
         self.assertEqual(bootopen.words(said(tpm=True, waited=True))[0], "Unlocked itself (TPM)")
+
+
+class TestItsButtons(unittest.TestCase):
+    """What the control page and Kiwi Server both draw (ui.py, areas.py)."""
+
+    def rows(self, updates=False, **facts_):
+        """Its one row (Self-unlock), opening to Self-unlock once and Self-unlock for updates (the owner's two names, 25 Dec 2026)."""
+        m = dict(name="quince", way="by itself", self_unlock={"updates": updates, "hours": 8})
+        return ui.self_unlock_rows(dict(m, self_unlock=selfunlock.shown(m, dict({"tpm2": True, "encryption": "bound"}, **facts_))))
+
+    def two(self, **kw):
+        row, = self.rows(**kw)
+        return row, row.get("expand") or []
+
+    def test_its_switch_says_until_when_and_asks_first(self):
+        row, (once, for_updates) = self.two()
+        self.assertEqual((row["title"], row["sub"], row["value"]), ("Self-unlock", "By TPM: once, or for updates", "Off"))
+        self.assertIn("Not safe if the machine is stolen", row["info"])
+        self.assertEqual((once["title"], once["switch"]["on"], once["switch"]["do"]), ("Self-unlock once", False, "run:self-unlock-on:quince"))
+        self.assertIn(selfunlock.THEFT, once["switch"]["ask"][1])
+        self.assertEqual((for_updates["title"], for_updates["value"]), ("Self-unlock for updates", "Off"))
+        self.assertIn("Disk%20unlock", for_updates["go"])
+        row, (once, for_updates) = self.two(updates=True, self_unlock={"until": 1800000000, "why": "restart"})
+        self.assertRegex(row["sub"], r"^On for the next reboot, until .*\d\d:\d\d$")
+        self.assertEqual((once["switch"]["on"], once["switch"]["do"], "ask" in once["switch"], for_updates["value"]), (True, "run:self-unlock-off:quince", False, "On"))
+        self.assertIn("On for its update", self.two(self_unlock={"until": 1800000000, "why": "update"})[0]["sub"])
+        stuck, (once, _u) = self.two(self_unlock={"stuck": True})
+        self.assertEqual((once["switch"]["on"], stuck["sub"]), (True, "Still on: its key slot was not removed"))
+
+    def test_without_a_tpm_it_says_why(self):
+        row, = self.rows(tpm2=False)
+        self.assertEqual((row["sub"], row.get("switch"), row.get("expand")), ("It has no TPM 2.0", None, None))
+
+    def test_after_new_secure_boot_keys_it_says_why_and_can_still_be_turned_off(self):
+        row, (for_updates,) = self.two(updates=True, firmware_waits=True)
+        self.assertEqual((row["sub"], row.get("switch"), for_updates["value"]), (selfunlock.WHY_NOT["firmware"].rstrip("."), None, "On"))
+        for was in ({"until": 1800000000, "why": "restart"}, {"stuck": True}):
+            self.assertEqual(self.two(firmware_waits=True, self_unlock=was)[1][0]["switch"]["do"], "run:self-unlock-off:quince")
+
+    def test_each_way_to_turn_it_on_says_what_a_theft_means(self):
+        self.assertIn(selfunlock.THEFT, power.words("restart", opens="by itself", self_unlock=True)[-1])
+        self.assertIn("within 1 hour.", selfunlock.ask("quince", {"hours": 1})[1])
+        field = next(f for _title, fields in form.BASE_GROUPS for f in fields if f["path"] == ("unlock", "self"))
+        self.assertIn("steals", field["help"])
+
+    def test_titles_have_three_words_at_most(self):
+        menu = next(e for e in areas.MACHINE_MENU if e[0] == "reboot-self")
+        for title in [menu[1].rstrip("…")] + [r["title"] for r in self.rows() + self.rows()[0]["expand"]]:
+            self.assertLessEqual(len(title.split()), 3, title)
 
 
 class TestTheSettings(Base):
@@ -856,6 +905,19 @@ class TestTheControlNode(StoreBase):
         self.assertEqual(may.job_needs("reboot"), "jobs")
         for a, at in (("reboot", "self"), ("self-unlock-on", ""), ("self-unlock-on", "8"), ("self-unlock-off", "")):
             self.assertEqual(may.job_needs(a, at), "settings")
+
+
+@unittest.skipUnless(AGE and _have_web(), "age, fastapi or uvicorn not installed")
+class TestThePage(WebBase):
+    def test_the_reboot_it_asked_about_is_the_one_that_starts(self):
+        """/run hands on how it was asked: a reboot without Self-unlock would wait at its disk."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        name, started = sorted(self.f.hosts)[0], []
+        token = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines")[1]).group(1)
+        with mock.patch.object(self.c, "start", lambda action, hosts=(), **kw: started.append((action, list(hosts), kw["at"])) or "j1"):
+            for action, at in (("reboot", "self"), ("self-unlock-on", ""), ("self-unlock-off", "")):
+                self.assertEqual(self.ask("/run", {"csrf": token, "action": action, "host": name, "at": at})[0], 303)
+        self.assertEqual(started, [("reboot", [name], "self"), ("self-unlock-on", [name], ""), ("self-unlock-off", [name], "")])
 
 
 if __name__ == "__main__":

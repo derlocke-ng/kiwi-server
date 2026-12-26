@@ -124,6 +124,14 @@ def _f(name, label, kind="text", help="", required=False, default=None, **more):
     return dict({"name": name, "label": label, "type": kind, "help": help, "required": required, "default": default}, **more)
 
 
+def at_boot_field():
+    """At boot, as Disk unlock has it (unlock.AT_BOOT): asked wherever a machine is added (docs/design/unlock.md)."""
+    from . import unlock
+    return _f("at_boot", "At boot", "choice", "First machine here: you unlock it in Kiwi. A second machine here adds Tang for this one.",
+              default="", choices=[{"value": "", "label": "As the network", "sub": "Its default, in Network settings"}] +
+              [{"value": v, "label": label, "sub": line} for v, label, line in unlock.AT_BOOT])
+
+
 def fields(form, router="", presets=(), groups=(), default_group="", provider=None):
     """The fields of a way's form (ways()[i]["form"]): [{name, label, type, help, required,
     default, ...}]. `type`: text, password, choice (`choices`: [{value, label}]), check (true or false), apps (the
@@ -144,7 +152,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
     if form == "stick":
         return [_f("address", "IP address", required=True, placeholder="192.168.1.40"),
                 _f("code", "Setup code", required=True, placeholder="abcd-1234",
-                   help="The code on the machine's screen: it shows that you are at that machine.")] + picker() + [name] + asked_gateway
+                   help="The code on the machine's screen: it shows that you are at that machine.")] + picker() + [name, at_boot_field()] + asked_gateway
     if form == "debian":
         return [_f("address", "IP address", required=True, placeholder="192.168.1.40", help="It keeps it as its static IP address."),
                 _f("login", "User name", required=True, default="root"),
@@ -152,9 +160,9 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
                    required=True)] + picker() + [name,
                 _f("gateway", "Default gateway", default=router if router and router != "?" else "", placeholder="192.168.1.1",
                    help="The router of the LAN it is in now, filled in with your network's."),
-                _f("plain", "Accept unencrypted disk", "check", default=False, info=PLAIN_DISK)]
+                _f("plain", "Accept unencrypted disk", "check", default=False, info=PLAIN_DISK), at_boot_field()]
     if form == "media":
-        return picker() + [_f("address", "Static IP address", help=STATIC)] + asked_gateway + [name, dict(os_pick, advanced=True)]
+        return picker() + [_f("address", "Static IP address", help=STATIC)] + asked_gateway + [name, at_boot_field(), dict(os_pick, advanced=True)]
     if form == "master":
         picked = []
         if provider:
@@ -166,14 +174,14 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
             _f("address", "Public IP address", required=not provider,
                help="As your hosting provider shows it, like 203.0.113.7. A master on site: its dynamic DNS name." + (
                    " Picked above: filled in." if provider else "")),
-            _f("name", "Name", help="Empty: named after a fruit dish.", advanced=True)]
+            _f("name", "Name", help="Empty: named after a fruit dish.", advanced=True), at_boot_field()]
     if form == "standby":
         return [_f("address", "Public IP address", required=True, placeholder="203.0.113.8", help="As your hosting provider shows it."),
                 _f("name", "Name", help="Empty: the master's name with -b.")]
     if form == "board":
         return [_f("board", "Board", required=True, placeholder="odroidm1", help="Its name at dl.armbian.com.",
                    suggestions=list(BOARDS))] + picker() + [_f("address", "Static IP address", help=STATIC)] + asked_gateway + [
-                name, _f("plain", "Accept unencrypted SD", "check", default=False, info=PLAIN_CARD)]
+                name, _f("plain", "Accept unencrypted SD", "check", default=False, info=PLAIN_CARD), at_boot_field()]
     if form == "router":
         from . import addone
         return [_f("name", "Name", required=True, default="router"),
@@ -188,7 +196,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
                                                                  for c in f["choices"]]} if f.get("choices") else {}))
                 for f in addone.fields("desktop", groups, default_group) if f["name"] != "manage"]
     if form == "bare":
-        return [name, os_pick]
+        return [name, os_pick, at_boot_field()]
     return []
 
 
@@ -198,23 +206,24 @@ def command(form, v, kind=""):
     given; `kind`: what the machine is (a board that runs Debian is an arm64)."""
     t = lambda k: str(v.get(k) or "").strip()  # noqa: E731
     name, address = t("name"), t("address")
+    at_boot = ["--at-boot", t("at_boot")] if t("at_boot") in ("automatic", "planned", "on-demand") else []
     apps = ["--preset", t("preset"), "--modules", ",".join(v.get("modules") or [])]
     gateway = ["--gateway", t("gateway")] if t("gateway") else []
     plain = ["--accept-plain-disk"] if v.get("plain") else []
     adding = "Adding %s…" % name
     if form == "stick":
-        return ["take-in", "{fleet}", address, "--code", t("code"), "--name", name] + apps + gateway, "Adopting the machine at %s…" % address
+        return ["take-in", "{fleet}", address, "--code", t("code"), "--name", name] + apps + gateway + at_boot, "Adopting the machine at %s…" % address
     if form == "debian":
         return (["add", "{fleet}", "node", name, "--take-over", "%s@%s" % (t("login") or "root", address), "--password-stdin"] + apps
-                + (["--arch", "arm64"] if kind == "board" else []) + plain + gateway), "Adopting %s at %s…" % (name, address)
+                + (["--arch", "arm64"] if kind == "board" else []) + plain + gateway + at_boot), "Adopting %s at %s…" % (name, address)
     if form in ("media", "board"):
         return (["add", "{fleet}", "node", name, "--home"] + apps
                 + (["--target", "armbian", "--board", t("board").lower()] if form == "board" else ["--target", t("target") or "ucore"])
-                + plain + (["--address", address] if address else []) + gateway), adding
+                + plain + (["--address", address] if address else []) + gateway + at_boot), adding
     if form == "bare":
-        return ["add", "{fleet}", "bare", name, "--target", t("target") or "ucore"], adding
+        return ["add", "{fleet}", "bare", name, "--target", t("target") or "ucore"] + at_boot, adding
     if form in ("master", "standby"):
-        return ["add", "{fleet}", form, name, "--address", address], adding
+        return ["add", "{fleet}", form, name, "--address", address] + at_boot, adding
     return (["openwrt", "{fleet}", "--router", name, "--apply", "root@%s" % address, "--password-stdin"]
             + (["--full"] if t("full") == "yes" else [])), "Putting the router %s on the VPN…" % name
 

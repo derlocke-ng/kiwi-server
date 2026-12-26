@@ -13,7 +13,7 @@ from unittest import mock
 import test_datadisk_keys as keys
 import test_kiwiserver
 from test_kiwiserver import write
-from kiwiserver import atrest, cli, config, datadisk, luks, remote, roles as rolesmod, unlock, util
+from kiwiserver import atrest, cli, config, datadisk, luks, remote, roles as rolesmod, tangkeys, unlock, util
 from kiwiserver.targets import debian
 from kiwiserver.util import KiwiError
 
@@ -496,41 +496,53 @@ class TestPasswordsThatADiskMayNeed(test_kiwiserver.Base):
                 h = self.host(line, target=target, debian={}, **more)
                 self.assertEqual((unlock.plain_system(h), unlock.data_rows(h)), (True, []))
 
-    def test_automated_unlocking_off_reaches_the_data_disks(self):
-        """Their Tang binding stayed: whoever has the machine and its Tang servers' network opened them."""
-        h = self.host("/dev/disk/by-id/ata-A /mnt/data xfs", unlock={"rings": ["home"]})
-        write(luks.key_file(h), PW)
-        ran = []
-        with mock.patch.object(remote, "run", lambda _t, script, data=None, **kw: ran.append((script, (data or b"").decode())) or b""), \
-                mock.patch.object(remote, "reach", lambda *_a: "core@x"), mock.patch.object(unlock, "openers", lambda *_a: []), \
-                mock.patch.object(unlock, "ssh_only", lambda _h: False), mock.patch.object(cli.util, "say", lambda *_a: None):
-            cli.unlock_automated(h.fleet, h, "off", {})
-        sent = [d for s, d in ran if s == unlock.DATA_SCRIPT]
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0].splitlines()[-1], "/mnt/data file %s" % util.b64(unlock.data_key(h, "/mnt/data")))
+    def test_on_demand_keeps_the_data_disks_bound(self):
+        """At boot On demand changes no disk: its Tang servers are silent for the machine (tangkeys.py), and its data disks keep
+        their binding to its own keys as the system disk does (docs/design/unlock.md)."""
+        h = self.host("/dev/disk/by-id/ata-A /mnt/data xfs", unlock={"rings": ["home"], "at_boot": "on-demand"})
+        self.assertEqual(unlock.data_rows(h), [("/mnt/data", "tang")])
 
-    def test_new_tang_keys_reach_the_data_disks(self):
-        """`rotate ring` bound the system disk alone to the new Tang keys; the old ones went, and with them the data disk's binding."""
+    def rotation(self, said):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "x": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "mounts": ["/dev/disk/by-id/ata-A /mnt/data xfs"], "unlock": {"rings": ["home"]}},
             "y": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": ["home"]}}}})
         for h in f.hosts.values():
             write(luks.key_file(h), PW)
-        ran = []
+        ran, why = [], {}
 
         def run(tgt, script, data=None, **kw):
             ran.append((tgt, script, (data or b"").decode()))
-            return b"regen /dev/sda3 1\n" if script == unlock.REGEN_SCRIPT else b"data /mnt/data bound now\ndata /mnt/data bound\n"
+            return said.encode() if script == unlock.DATA_SCRIPT else b""
         from kiwiserver import rotate
 
         def ring(fleet, name, servers, rebind, *a):
             for n in ("x", "y"):
-                rebind(fleet.hosts[n])
+                try:
+                    rebind(fleet.hosts[n])
+                except KiwiError as e:
+                    why[n] = str(e)
             return []
         with mock.patch.object(rotate, "ring", ring), mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, *a: h.name), \
-                mock.patch.object(unlock, "tree", lambda *_a: TREE), mock.patch.object(unlock, "ring_servers", lambda *_a: {"home": (f.hosts["y"], 7500)}):
+                mock.patch.object(unlock, "tree", lambda *_a: TREE), mock.patch.object(unlock, "_rebind", lambda *_a, **_k: True), \
+                mock.patch.object(unlock, "ring_servers", lambda *_a: {"home": (f.hosts["y"], 7500)}), \
+                mock.patch.object(unlock, "_initramfs_ssh", lambda *_a: None), mock.patch.object(tangkeys, "let", lambda *_a, **_k: {}), \
+                mock.patch.object(tangkeys, "shut", lambda *_a, **_k: {}), mock.patch.object(util, "say", lambda *_a: None):
             cli.main(["rotate", f.path, "ring", "home"])
-        self.assertEqual([(t, s == unlock.DATA_SCRIPT) for t, s, _d in ran], [("x", False), ("x", True), ("y", False)])
+        return ran, why
+
+    def test_new_tang_keys_reach_the_data_disks(self):
+        """`rotate ring` bound the system disk alone to the new Tang keys; the old ones went, and with them the data disk's binding."""
+        ran, why = self.rotation("data /mnt/data bound now\ndata /mnt/data bound\n")
+        self.assertEqual(why, {})
+        sent = [(t, d) for t, s, d in ran if s == unlock.DATA_SCRIPT]
+        self.assertEqual([t for t, _d in sent], ["x"])                                  # (y has no data disk)
+        self.assertIn("\nanew\n", sent[0][1])                                            # bound again, even where it opens
+
+    def test_a_machine_whose_data_disk_did_not_take_the_new_keys_stays_in_the_rotation(self):
+        """Its keys before must not go: the data disk would wait for its LUKS password after the next restart."""
+        ran, why = self.rotation("data /mnt/data waits its new Tang servers do not give its key from this machine now\n")
+        self.assertEqual(list(why), ["x"])
+        self.assertIn("its data disk at /mnt/data is still bound to the old Tang keys", why["x"])
 
 
 class TestNewTangKeys(Machine):
@@ -543,11 +555,94 @@ class TestNewTangKeys(Machine):
         sent = []
         with mock.patch.object(unlock, "data_rows", lambda _h: [(self.at, "tang")]), mock.patch.object(luks, "current_key", lambda _h: PW), \
                 mock.patch.object(luks, "earlier_keys", lambda _h: []), mock.patch.object(luks, "note_data", lambda *_a: None), \
-                mock.patch.object(remote, "run", lambda _t, _s, data=None, **kw: sent.append(data.decode()) or b""):
+                mock.patch.object(remote, "run", lambda _t, s, data=None, **kw: sent.append((s, data.decode())) or b""):
             unlock.data_disks(h, "core@x", TREE, anew=True)
-        r = subprocess.run(["sh", "-c", self.here(unlock.DATA_SCRIPT)], input=sent[0], env=self.env, capture_output=True, text=True, timeout=60)
+        data = [d for s, d in sent if s == unlock.DATA_SCRIPT][0]
+        r = subprocess.run(["sh", "-c", self.here(unlock.DATA_SCRIPT)], input=data, env=self.env, capture_output=True, text=True, timeout=60)
         self.assertIn("data %s bound now\n" % self.at, r.stdout)
         self.assertEqual(len(self.disk("a")["clevis"]), 1)
+        self.assertTrue(self.opens("a", PW))
+
+
+def adv(x):
+    """A Tang advertisement whose exchange key is `x`: the machine's own key on that Tang server (tangkeys.py)."""
+    import base64
+    payload = {"keys": [{"alg": "ES512", "key_ops": ["verify"], "x": "s"}, {"alg": "ECMR", "crv": "P-521", "key_ops": ["deriveKey"], "x": x, "y": "y"}]}
+    return {"payload": base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("="), "protected": "p", "signature": "s"}
+
+
+def keyed(x):
+    return {"t": 1, "pins": {"tang": [{"url": URL, "adv": adv(x)}]}}
+
+
+class TestSilentForTheMachine(Machine):
+    """The Tang server answers, but not for this machine: its own key is out while its At boot says so (On demand, Planned
+    restarts, the pause; tangkeys.py). Its data disks are bound to its own keys as its system disk is. Whether a disk is bound
+    to the keys wanted is what its Clevis token says; a binding made anew is proven while its keys answer for minutes
+    (tangkeys.let, as unlock._rebind does), and only then."""
+
+    def setUp(self):
+        super().setUp()
+        self.put(a={"slots": [PW]})
+        self.table((self.at, "uuid-a", "tang"))
+        self.assertEqual(self.run_slots([(self.at, "tang", "-")], tree=keyed("before"))[self.at], ["bound now", "bound"])
+        self.set(silent=True)
+        self.h = mock.Mock()
+        self.h.name, self.h.cfg = "x", {"unlock": {"rings": ["home"]}}
+        self.let_for = []
+
+    def apply(self, tree, servers=None, anew=False):
+        def let(fleet, servers, names, minutes, person=True):
+            self.let_for.append((names, minutes, person))
+            self.set(silent=False)
+            return {}
+
+        def shut(fleet, servers, names):
+            self.set(silent=True)
+            return {}
+
+        def run(_t, script, data=None, **kw):
+            r = subprocess.run(["sh", "-c", self.here(script)], input=data.decode(), env=self.env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.encode()
+        with mock.patch.object(unlock, "data_rows", lambda _h: [(self.at, "tang")]), mock.patch.object(luks, "current_key", lambda _h: PW), \
+                mock.patch.object(luks, "earlier_keys", lambda _h: []), mock.patch.object(luks, "note_data", lambda *_a: None), \
+                mock.patch.object(remote, "run", run), mock.patch.object(tangkeys, "let", let), mock.patch.object(tangkeys, "shut", shut), \
+                mock.patch.object(util, "say", lambda *_a: None), mock.patch.object(util, "warn", lambda *_a: None):
+            return unlock.data_disks(self.h, "core@x", tree, servers=servers, anew=anew)
+
+    def bound_to(self):
+        return [unlock._exchange(p["adv"]) for c in self.disk("a")["clevis"].values() for p in c["tree"]["pins"]["tang"]]
+
+    def binds(self):
+        return [c for c in self.calls("clevis") if "luks bind" in c]
+
+    def test_an_apply_leaves_a_disk_bound_to_its_keys_alone(self):
+        """Its key gave nothing, the Tang server answered: taken for a binding to keys that are gone, it was bound anew and
+        unbound again at every apply."""
+        had = len(self.binds())
+        self.assertEqual(self.apply(keyed("before"), servers={}), {self.at: "bound"})
+        self.assertEqual((len(self.binds()), self.let_for), (had, []))
+        self.assertEqual(self.bound_to(), [unlock._exchange(adv("before"))])
+
+    def test_a_rotation_binds_the_data_disk_to_the_new_keys(self):
+        self.assertEqual(self.apply(keyed("after"), servers={}, anew=True), {self.at: "bound"})
+        self.assertEqual(self.bound_to(), [unlock._exchange(adv("after"))])
+        self.assertTrue(self.opens("a", PW))
+        self.assertEqual(self.let_for, [(["x"], 2, False)])                              # (not its emergency key)
+        self.assertTrue(json.loads(util.read_text(self.state))["silent"])               # silent again after it
+
+    def test_a_disk_that_missed_a_rotation_is_bound_to_the_keys_of_now(self):
+        """It was not plugged in while the keys were rotated: its binding is to keys that are gone."""
+        self.assertEqual(self.apply(keyed("after"), servers={}), {self.at: "bound"})
+        self.assertEqual(self.bound_to(), [unlock._exchange(adv("after"))])
+
+    def test_where_nothing_can_open_its_keys_the_binding_it_has_stays(self):
+        """No Tang server to ask (a controller's own, one through a tunnel): the new binding is not proven, so the one it had
+        stays, and the rotation keeps the machine."""
+        said = self.apply(keyed("after"), servers=None, anew=True)
+        self.assertEqual(said[self.at], "waits its new Tang servers do not give its key from this machine now")
+        self.assertEqual(self.bound_to(), [unlock._exchange(adv("before"))])
         self.assertTrue(self.opens("a", PW))
 
 

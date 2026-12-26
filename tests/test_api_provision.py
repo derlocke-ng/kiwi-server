@@ -5,6 +5,7 @@ a desktop's install settings. Each read against the page: the same fields, the s
 import contextlib
 import hashlib
 import io
+import inspect
 import json
 import logging
 import os
@@ -172,6 +173,12 @@ class TestProvisionApi(StoreBase):
                 if f["type"] not in ("sign-in", "server", "apps"):
                     self.assertIn(">%s" % f["label"], form, (kind, way, f["name"]))
             self.assertEqual(addflow.ROUTES[w["form"]], re.search(r'action="([^"]+)"', form).group(1))
+            # ...and the route that form posts to takes each of its fields (At boot was shown and dropped on three, 25 Dec 2026)
+            if kind != "desktop":
+                route = next(r for r in self.server.config.app.routes if getattr(r, "path", "") == addflow.ROUTES[w["form"]]
+                             and "POST" in getattr(r, "methods", ()))
+                taken = set(inspect.signature(route.endpoint).parameters) | {"modules"}       # (the app picker: request.form())
+                self.assertEqual({f["name"] for f in w["fields"]} - taken, set(), (kind, way))
         # the router's address is on record: no field asks for it where the page asks only without one
         self.assertNotIn("gateway", [f["name"] for f in ways[("home", "media")]["fields"]])
         self.assertEqual(next(f for f in ways[("home", "debian")]["fields"] if f["name"] == "gateway")["default"], "192.168.1.1")
@@ -183,7 +190,8 @@ class TestProvisionApi(StoreBase):
         self.assertEqual([w["way"] for w in rented["ways"]], ["netcup", "elsewhere"])
         netcup = rented["ways"][0]
         self.assertEqual([(f["name"], f["type"]) for f in netcup["fields"]],
-                         [("hoster", "sign-in"), ("provider_server", "server"), ("address", "text"), ("name", "text")])
+                         [("hoster", "sign-in"), ("provider_server", "server"), ("address", "text"), ("name", "text"),
+                          ("at_boot", "choice")])                       # (asked wherever a machine is added: docs/design/unlock.md)
         body = self.page("/machines/add?kind=rented&way=netcup")[1]
         form = body.split("<main", 1)[1].split('<form class="adw-sheet', 1)[1].split("</form>", 1)[0]
         self.assertEqual(set(re.findall(r'\sname="([a-z_]+)"', form)) - {"csrf", "way", "then"}, {f["name"] for f in netcup["fields"]})
@@ -193,7 +201,7 @@ class TestProvisionApi(StoreBase):
         self.network()
         st, made, headers = self.call("POST", "/api/machines/add", {"kind": "home", "way": "media", "preset": "cloud",
                                                                      "address": "192.168.1.31", "name": "lychee",
-                                                                     "modules": ["git", "backup"]})
+                                                                     "modules": ["git", "backup"], "at_boot": "on-demand"})
         self.assertEqual(st, 200, made)
         self.assertEqual(headers.get("Cache-Control"), "no-store")
         self.assertEqual((made["kind"], made["name"], made["machine"], made["job"]), ("machine", "lychee", "lychee", None))
@@ -203,6 +211,7 @@ class TestProvisionApi(StoreBase):
         # (tang: the second machine on site runs a Tang server for the first one, setup.second_tang)
         self.assertEqual([m for m in lychee["node"]["modules"] if m != "mesh"], ["git", "backup", "tang"])
         self.assertEqual(lychee["target"], "ucore")
+        self.assertEqual(lychee["unlock"]["at_boot"], "on-demand")              # (it was taken and dropped, 25 Dec 2026)
         self.assertEqual((self.audit(1)[0]["user"], self.audit(1)[0]["what"], self.audit(1)[0]["hosts"]),
                          ("phone", "machine added", ["lychee"]))
         # what the page would say on its step, by field
@@ -252,8 +261,9 @@ class TestProvisionApi(StoreBase):
             st, out, _h = self.call("POST", "/api/machines/take-in", {"address": "192.168.1.40"})
             self.assertEqual((st, list(out["wrong"])), (400, ["code"]), out)        # needed
             st, made, _h = self.call("POST", "/api/machines/take-in", {"address": "192.168.1.40", "code": "abcd-1234",
-                                                                        "preset": "cloud", "name": "fig"})
+                                                                        "preset": "cloud", "name": "fig", "at_boot": "planned"})
         self.assertEqual(st, 200, made)
+        self.assertEqual(self.hosts()["fig"]["unlock"]["at_boot"], "planned")
         self.assertEqual((made["machine"], made["name"]), ("fig", "fig"))
         self.assertEqual(self.c.job(made["job"])["action"], "adopt")
         self.assertEqual(self.c.job(made["job"])["hosts"], ["fig"])

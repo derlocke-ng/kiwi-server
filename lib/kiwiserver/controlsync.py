@@ -955,9 +955,11 @@ def settings_api(fleet_dir, bodies, key=None, on_saved=None):
                     return {"saved": saved, "done": done, "error": OLDER_DESKTOPS, "wrong": {}, "host": desk, "older": True}
                 raise KiwiError("the control node is older than this kiwi-server: bring it up to date, or change it on its "
                                 "control page")
-            if status in (400, 404) and isinstance(out, dict) and out.get("error"):        # (404: no such machine there)
-                return {"saved": saved, "done": done, "error": str(out["error"]), "wrong": dict(out.get("wrong") or {}),
-                        "host": host}
+            if status in (400, 403, 404, 423) and isinstance(out, dict) and out.get("error"):    # (404: no such machine there)
+                # (403: this account may not; 423: the node's accounts are frozen. A refusal, never "not reached": a
+                # controller would else save it into its own copy, and the next sync would push it)
+                return {"saved": saved, "done": done, "error": "your account may not change settings there" if out["error"] == "role"
+                        else str(out["error"]), "wrong": dict(out.get("wrong") or {}), "host": host}
             if status != 200:
                 raise KiwiError((out or {}).get("error") or "the control node refused (%d)" % status)
         except Exception as e:  # noqa: BLE001     (after a body it took, whatever broke: part of it is there)

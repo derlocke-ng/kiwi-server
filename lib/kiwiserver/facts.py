@@ -180,6 +180,21 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     for c in $("$rt" ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-tang-[a-z0-9-]+$'); do
         tp=$("$rt" exec "$c" printenv TANG_PORT 2>/dev/null); case $tp in ""|*[!0-9]*) tp=7500 ;; esac
         kv tang_keys "${c#k?-tang-} $(timeout 10 "$rt" exec "$c" tang-show-keys "$tp" 2>/dev/null | grep -E '^[A-Za-z0-9_-]{20,}$' | tr '\n' ',' | sed 's/,$//')"
+        # whom it answers for: its list's number, and the machines open now (tangkeys.PATH, SCRIPT's `said`)
+        [ ! -x /usr/local/sbin/kiwi-tang-keys ] || kv tang_said "${c#k?-tang-} $(timeout 10 /usr/local/sbin/kiwi-tang-keys "$rt" "$c" 0 said 2>/dev/null | head -n 1 | cut -c1-2000)"
+        # ...and the machines whose boot system asked in the last minutes and got no answer: they wait for unlock now
+        # tangd's log cannot say which request got which answer: its lines are cut by jose's errors and by other requests (seen
+        # in the lab, 25 Dec 2026), and every request names every key whose link leads nowhere. So: the keys asked for in these
+        # minutes whose link leads nowhere now (not in the memory: tangkeys.py), as the container sees them
+        asks=$(timeout 10 "$rt" logs --since 3m --tail 300 "$c" 2>&1 | awk '{ s = $0; while (match(s, /POST \/rec\/[A-Za-z0-9_-]+/)) {
+            t = substr(s, RSTART + 10, RLENGTH - 10); s = substr(s, RSTART + RLENGTH)
+            if (s ~ /^ load JSON file/) t = substr(t, 1, length(t) - 6)       # (its "Cannot load JSON file" right after it)
+            if (length(t) >= 20) print t } }' | sort -u | head -n 300)
+        # the keys of no machine go before the 20 are counted: requests for keys nobody has hid the real ones (the outside
+        # review, 7.2). Anyone on the LAN can ask for a machine's key: a machine that is off shows as waiting then, and so does
+        # one that asked within these 3 minutes and went off again; Unlock disk is a person's look at it first
+        [ -z "$asks" ] || asks=$(timeout 10 "$rt" exec "$c" sh -c 'cd /db/machines && for t; do [ -e "/db/.$t.jwk" ] || ! grep -qsx "$t" *.thp || echo "$t"; done' sh $asks 2>/dev/null | head -n 20)
+        [ -z "$asks" ] || [ ! -x /usr/local/sbin/kiwi-tang-keys ] || kv tang_asks "${c#k?-tang-} $(timeout 10 /usr/local/sbin/kiwi-tang-keys "$rt" "$c" 0 whose $asks 2>/dev/null | head -n 1 | cut -c1-1000)"
 """ + bootopen.TANG + r"""    done
     # the seed its files are of and the ones before it, by their ids (seedline.py): a network restored from an older backup
     # does not know them
@@ -299,8 +314,6 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     for s in ${STACK_SERVICES:-}; do
         if [ -e "/run/kiwi-stack/sleeping/$s" ]; then
             kv service "$s sleeping"        # a game server nobody plays on: the first player wakes it
-        elif case $s in *-tang-*) [ -e "/etc/kiwi/rings-stopped/${s#*-tang-}" ] ;; *) false ;; esac; then
-            kv service "$s switched-off"    # a Tang server stopped on purpose: automated unlocking off (rings.py)
         elif [ "$rt" = podman ]; then
             kv service "$s $(systemctl is-active "$s.service" 2>/dev/null)"
         else
@@ -690,6 +703,8 @@ def parse(data, local_now=None):
     half, files, own_data, took, gate = set(), {}, [], [], []       # the parts another machine keeps ready, and those kept ready here
     silenced = []                   # what kiwi-stack keeps out of its log: [{name, since, message}]
     tang_keys = {}                  # the Tang servers it runs: {ring: [thumbprints of their signing keys]}
+    tang_said = {}                  # ...and whom they answer for: {ring: {silent, always, now, n}} (tangkeys.py)
+    tang_asks = set()               # ...and the machines whose boot system asks them in vain now: they wait for unlock
     bypath = {}                     # /dev/NAME -> its by-path name
     byid_pairs = []                 # (a by-id name, its device): by_id picks one for each disk
     boot_lines, tang_opened = [], []        # the logins to its boot system; when its Tang servers opened a disk (bootopen.py)
@@ -729,6 +744,16 @@ def parse(data, local_now=None):
             name, _, at = value.partition(" ")
             if at.isdigit() and len(tang_opened) < 10 * bootopen.MOST:
                 tang_opened.append((name, int(at)))
+        elif key == "tang_asks":
+            ring, _, who = value.partition(" ")
+            if re.fullmatch(r"[a-z0-9-]+", ring):
+                tang_asks |= {x for x in who.strip().split(",") if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", x)}
+        elif key == "tang_said":
+            ring, _, said = value.partition(" ")
+            got = re.fullmatch(r"(?:always:([a-z0-9.,-]*)|silent) now:([a-z0-9.,-]*) n:([0-9]{1,16})", said.strip())
+            if re.fullmatch(r"[a-z0-9-]+", ring) and got and len(tang_said) < 20:
+                tang_said[ring] = {"silent": got.group(1) is None, "always": [x for x in (got.group(1) or "").split(",") if x],
+                                   "now": [x for x in got.group(2).split(",") if x], "n": int(got.group(3))}
         elif key == "tang_keys":
             ring, _, prints = value.partition(" ")
             if re.fullmatch(r"[a-z0-9-]+", ring):
@@ -834,7 +859,7 @@ def parse(data, local_now=None):
         status = c[2] if c else ""
         health = _HEALTH.search(status)
         return {"name": name, "state": state, "running": state in RUNNING, "status": status,
-                "image": c[3] if c else "", "health": health.group(1) if health else "", "asleep": state in ("sleeping", "switched-off")}
+                "image": c[3] if c else "", "health": health.group(1) if health else "", "asleep": state == "sleeping"}
     for name, state in units:
         services.append(dict(entry(name, state, containers.pop(name, None)), stack=True))
     for name, c in sorted(containers.items()):     # started by hand: shown, never counted as missing
@@ -990,6 +1015,10 @@ def parse(data, local_now=None):
         out["peers"] = {"total": peers[0], "recent": peers[1]}
     if tang_keys:
         out["tang_keys"] = tang_keys
+    if tang_said:
+        out["tang_said"] = tang_said
+    if tang_asks:
+        out["tang_asks"] = sorted(tang_asks)[:50]
     if silenced:
         out["silenced"] = silenced
     if raw.get("ai_models") or raw.get("ai_said"):     # its local AI's models and its load after a start (backlog 41)
@@ -1126,6 +1155,7 @@ ACTIONS = {
                        "ask": ["Start {who} on {host} anyway?", "Only if it does not run on its warm standby. If it runs on both, the "
                                                                  "changes of one are lost.", "Start"]}],
     "restart-held": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
+    "self-unlock-stuck": [{"label": "Turn off", "do": "run:self-unlock-off:{host}"}],
     "restart-held-backup": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-master": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
     "restart-held-standby": [{"label": "Reboot…", "do": "machine:reboot:{host}"}],
@@ -1337,9 +1367,7 @@ def assess(f, quiet=(), now=None):
         if s["name"] in waiting and not s["running"]:
             continue
         if s.get("asleep"):
-            ring, who = s["name"].split("-tang-", 1)[-1], part_word(s["name"])
-            notes.append(Note("its Tang server %s is off: network unlock is off" % ring, "Tang server %s off" % ring, "Network unlock is off")
-                         if s["state"] == "switched-off" else Note("%s is idle until a player comes" % s["name"], "%s idle" % who, "Starts for a player"))
+            notes.append(Note("%s is idle until a player comes" % s["name"], "%s idle" % part_word(s["name"]), "Starts for a player"))
         elif s["name"] in (f.get("kept_down") or ()):
             continue                        # its app stays down after a restore that broke off: said once, below
         elif s["stack"] and not s["running"]:

@@ -55,10 +55,10 @@ class TestOdd(StoreBase):
 
     def test_a_restart_nobody_asked_for_and_a_power_cut_is_one(self):
         self.c.audit("control", "restarted unasked", hosts=["damson"])
-        self.assertEqual(self.texts(), ["damson restarted, and nobody had asked for it"])
+        self.assertEqual(self.texts(), ["damson restarted, not planned"])
         for h in ("kumquat", "nashi"):
             self.c.audit("control", "restarted unasked", hosts=[h])
-        self.assertEqual(self.texts(), ["3 machines restarted at once, and nobody had asked for it: a power cut?"])
+        self.assertEqual(self.texts(), ["3 machines restarted at once, not planned: a power cut?"])
         self.assertEqual(self.texts(now=time.time() + 25 * 3600), [])                             # yesterday's is in the audit log
 
     def test_a_restart_is_unasked_only_when_it_was(self):
@@ -87,6 +87,17 @@ class TestOdd(StoreBase):
         self.assertEqual(told(), [["kumquat"]])
         say("kumquat", "two")
         self.assertEqual(told(), [["kumquat"]])
+        # ...and told in the next look's message once it is known who opened its disk (health.restarts), else after a while
+        self.assertEqual(self.c._restarts_due(), [])
+        self.c.opened()["kumquat"] = {"boot": "two", "how": "tang", "by": [], "at": clock[0]}
+        self.assertEqual([(x["host"], x["how"]) for x in self.c._restarts_due()], [("kumquat", "tang")])
+        say("damson", "three", b"os=Debian\nuptime=40\n")
+        self.assertEqual([x["host"] for x in self.c._restarts_due()], ["kumquat"])      # (damson: who opened it is not known yet)
+        clock[0] += 400
+        got = {x["host"]: x for x in self.c._restarts_due()}
+        self.assertEqual((got["damson"]["how"], got["damson"]["at"]), ("", int(clock[0] - 400 - 40)))
+        self.c.opened()["damson"] = {"boot": "three", "how": "password", "by": ["control"], "at": clock[0]}
+        self.assertEqual(sorted(x["host"] for x in self.c._restarts_due()), ["kumquat"])     # (opened through Kiwi: told then)
 
 
 if __name__ == "__main__":

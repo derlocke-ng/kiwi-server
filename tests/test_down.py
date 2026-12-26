@@ -222,14 +222,14 @@ class KiwiServerTest(DownBase):
         """Its methods with a stand-in window: a machine that restarts as planned is not unreachable, and nothing is noted of it."""
         from test_app_changes import window_part
         from kiwiserver import machtable, ui
-        ns = {"time": time, "uimod": ui, "machtable": machtable}
+        ns = {"time": time, "uimod": ui, "machtable": machtable, "UnlockDialog": type("UnlockDialog", (), {})}
         for name in ("heard_down", "as_planned", "node_goes", "show_down", "answer_machines"):
             window_part(name, ns)
         shown, noted = [], []
         w = types.SimpleNamespace(generation=1, down=({}, 0), node_away=False, live={}, _last_live=None, checked=1, last_seen={}, _control_said=0,
                                   CONTROL_SAID=900, emergencies=[], silent=[], polling=True, locked=lambda: False,
                                   b_refresh=mock.Mock(), update_rows=mock.Mock(), render_current=mock.Mock(), notify_waits=mock.Mock(), poll_soon=mock.Mock(),
-                                  remember=lambda *a: noted.append(a[0]),
+                                  remember=lambda *a: noted.append(a[0]), area_bins={},       # (Disk unlock's area is not drawn here)
                                   down_banner=types.SimpleNamespace(set_title=shown.append, set_revealed=shown.append))
         for name in ("heard_down", "as_planned", "node_goes", "show_down", "answer_machines"):
             setattr(w, name, types.MethodType(ns[name], w))

@@ -1,0 +1,817 @@
+"""A key for each machine on each Tang server (tangkeys.py; docs/design/unlock.md): who may be answered, the numbered and signed
+lists, and the scripts in the Tang server's container and on its machine, run here with stand-ins for jose, the container runtime
+and systemd."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+from kiwiserver import tangkeys, util
+from kiwiserver.util import KiwiError
+
+JOSE = r'''#!/bin/sh
+# a stand-in for jose: files that look like keys, nothing secret
+arg() { want=$1; shift; while [ $# -gt 0 ]; do [ "$1" != "$want" ] || { echo "$2"; return; }; shift; done; }
+case "$1 $2" in
+"jwk gen") printf '{"kty":"EC","alg":"ECMR","d":"%s"}' "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" > "$(arg -o "$@")" ;;
+"jwk thp") sha256sum "$(arg -i "$@")" | cut -c1-20 > "$(arg -o "$@")" ;;
+"jwk pub") cp "$(arg -i "$@")" "$(arg -o "$@")" ;;
+"jws sig") printf '{"payload":"%s"}' "$(base64 -w0 < "$(arg -I "$@")")" > "$(arg -o "$@")" ;;
+*) exit 9 ;;
+esac
+'''
+# the container runtime: `RT exec -i CONTAINER sh -s -- ARG...` runs here, with that container's folders
+RUNTIME = r'''#!/bin/sh
+[ "$1" = exec ] && [ "$2" = -i ] || exit 9
+c=$3; shift 3
+KT_DB=$KT_ROOT/db-$c KT_RAM=$KT_ROOT/ram-$c exec "$@"
+'''
+SYSTEMD_RUN = '#!/bin/sh\necho "systemd-run $*" >> "$KT_ROOT/units"\n[ ! -e "$KT_ROOT/no-timer" ] || exit 1\n'
+SYSTEMCTL = '#!/bin/sh\necho "systemctl $*" >> "$KT_ROOT/units"\n'
+
+
+def here(script):
+    """SCRIPT with its two folders in this test's place (in the product they are written out: /db and /dev/shm/kiwi)."""
+    return script.replace("cd /db;", 'cd "$KT_DB";').replace("/dev/shm/kiwi", "$KT_RAM").replace("/proc/uptime", "${KT_UPTIME:-/proc/uptime}")
+
+
+class Sandbox:
+    def __init__(self, test, containers=("kn-tang-infra",)):
+        self.root = tempfile.mkdtemp(prefix="tangkeys-")
+        test.addCleanup(shutil.rmtree, self.root, True)
+        self.bin = os.path.join(self.root, "bin")
+        os.makedirs(self.bin)
+        for name, text in (("jose", JOSE), ("rt", RUNTIME), ("systemd-run", SYSTEMD_RUN), ("systemctl", SYSTEMCTL)):
+            with open(os.path.join(self.bin, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(self.bin, name), 0o755)
+        for c in containers:
+            os.makedirs(os.path.join(self.root, "db-" + c))
+            os.makedirs(os.path.join(self.root, "ram-" + c))
+            with open(os.path.join(self.root, "db-" + c, "sign.jwk"), "w") as f:
+                f.write('{"kty":"EC","key_ops":["sign","verify"]}')
+        self.agent = os.path.join(self.root, "agent")
+        os.makedirs(self.agent)
+        with open(os.path.join(self.agent, "conf"), "w") as f:
+            f.write("URL=https://control.example\nNAME=lychee\n")
+        with open(os.path.join(self.agent, "key"), "w") as f:
+            f.write("k-lychee")
+        self.conf = os.path.join(self.root, "tang-keys.conf")
+        with open(self.conf, "w") as f:
+            f.write('run=rt\ncontainers="%s"\n' % " ".join(containers))
+        self.host = os.path.join(self.root, "kiwi-tang-keys")
+        with open(self.host, "w") as f:
+            f.write(tangkeys.HOST_SCRIPT.replace(tangkeys.SCRIPT.rstrip("\n"), here(tangkeys.SCRIPT).rstrip("\n"))
+                    .replace(tangkeys.CONF, self.conf).replace(tangkeys.PATH, self.host)
+                    .replace(tangkeys.PEER_FILE, os.path.join(self.root, "peer-lists"))
+                    .replace('"$p" %d' % tangkeys.PEER_PORT, '"$p" "$KT_PEER_PORT"'))
+        os.chmod(self.host, 0o755)
+        self.env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], KT_ROOT=self.root, KIWI_AGENT_DIR=self.agent)
+
+    def t(self, *args, c="kn-tang-infra", ok=True):
+        """SCRIPT in that container."""
+        env = dict(self.env, KT_DB=self.db(c), KT_RAM=self.ram(c))
+        got = subprocess.run(["sh", "-s", "--"] + list(args), input=here(tangkeys.SCRIPT), text=True, capture_output=True, env=env, timeout=30)
+        if ok and got.returncode:
+            raise AssertionError("%s: %s %s" % (args, got.returncode, got.stderr))
+        return got
+
+    def h(self, *args):
+        """HOST_SCRIPT on the machine."""
+        return subprocess.run([self.host] + list(args), text=True, capture_output=True, env=self.env, timeout=30)
+
+    def db(self, c="kn-tang-infra"):
+        return os.path.join(self.root, "db-" + c)
+
+    def ram(self, c="kn-tang-infra"):
+        return os.path.join(self.root, "ram-" + c)
+
+    def answers(self, name, c="kn-tang-infra"):
+        """tangd would answer for it: the hidden link in its folder leads to a key in memory."""
+        thp = open(os.path.join(self.db(c), "machines", name + ".thp")).read().strip()
+        return os.path.exists(os.path.join(self.db(c), ".%s.jwk" % thp))
+
+    def units(self):
+        try:
+            return open(os.path.join(self.root, "units")).read()
+        except OSError:
+            return ""
+
+
+class TestTheScriptInTheContainer(unittest.TestCase):
+    def setUp(self):
+        self.s = Sandbox(self)
+        self.s.t("keys", "quince", "papaya", "quince.now")
+
+    def test_a_key_and_its_advertisement_for_each_machine(self):
+        said = self.s.t("keys", "quince").stdout.split(" ", 3)
+        self.assertEqual(said[:2], ["key", "quince"])
+        self.assertEqual(said[3], self.s.t("keys", "quince").stdout.split(" ", 3)[3])     # asked again: the same key
+        self.assertTrue(json.loads(said[3]))
+        self.assertFalse(self.s.answers("quince"))      # made silent
+        self.assertNotEqual(said[2], self.s.t("keys", "papaya").stdout.split()[2])
+
+    def test_the_list_says_who_always(self):
+        self.s.t("may", "5", "quince")
+        self.assertTrue(self.s.answers("quince"))
+        self.assertFalse(self.s.answers("papaya"))
+        self.assertFalse(self.s.answers("quince.now"))      # the emergency key never by the list
+        self.s.t("may", "6", "papaya")
+        self.assertEqual((self.s.answers("quince"), self.s.answers("papaya")), (False, True))
+        self.assertIn("always:papaya, now:papaya, n:6", self.s.t("said").stdout)
+
+    def test_never_an_older_list(self):
+        self.s.t("may", "7", "quince")
+        got = self.s.t("may", "6", "quince", "papaya", ok=False)
+        self.assertEqual(got.returncode, 3)
+        self.assertFalse(self.s.answers("papaya"))
+        self.assertEqual(self.s.t("may", "7", "quince").returncode, 0)        # the same again: confirmed
+        self.assertEqual(self.s.t("may", "x", "quince", ok=False).returncode, 2)
+        self.assertEqual(self.s.t("may", ok=False).returncode, 2)
+
+    def test_open_for_minutes_and_close(self):
+        self.s.t("open", "5", "quince")
+        self.assertTrue(self.s.answers("quince"))
+        self.assertFalse(self.s.answers("quince.now"))      # only when asked for
+        self.s.t("open", "5", "quince.now")
+        self.assertTrue(self.s.answers("quince.now"))
+        self.s.t("close", "quince")
+        self.assertEqual((self.s.answers("quince"), self.s.answers("quince.now")), (False, False))
+
+    def test_a_new_list_leaves_the_minutes(self):
+        self.s.t("may", "1", "quince")
+        self.s.t("open", "5", "quince")             # pressed before its restart
+        self.s.t("may", "2")                        # ...and then set to On demand
+        self.assertTrue(self.s.answers("quince"))
+        self.s.t("close", "quince")
+        self.assertFalse(self.s.answers("quince"))
+        self.s.t("may", "3", "quince")
+        self.s.t("close", "quince")                 # the list keeps it
+        self.assertTrue(self.s.answers("quince"))
+
+    def test_after_a_start_it_is_silent_until_it_has_the_newest_list(self):
+        self.s.t("may", "4", "quince")
+        shutil.rmtree(self.s.ram())                 # the container started anew: its memory is empty
+        os.makedirs(self.s.ram())
+        self.assertIn("silent: it waits", self.s.t("fill").stdout)
+        self.assertFalse(self.s.answers("quince"))
+        self.s.t("may", "4", "quince")              # the control node's answer, or another Tang host's
+        self.assertTrue(self.s.answers("quince"))
+
+    def test_by_its_own_list_only_when_nobody_answered_and_it_is_fresh(self):
+        self.s.t("may", "4", "quince")
+        for stale in (False, True):
+            shutil.rmtree(self.s.ram())
+            os.makedirs(self.s.ram())
+            with open(os.path.join(self.s.ram(), "since"), "w") as f:
+                f.write("0")                        # started long ago
+            if stale:
+                os.utime(os.path.join(self.s.db(), "machines", "may"), (0, 0))
+            said = self.s.t("fill").stdout
+            self.assertEqual(self.s.answers("quince"), not stale, said)
+        self.assertIn("nobody confirmed its list for a day", said)
+
+    def test_a_key_that_nothing_keeps_goes_with_the_next_run_whatever_cut_off_the_one_before(self):
+        """The outside review of 25 Dec 2026 (1.2): `fill` took a key out only when it had just left the list, so one whose
+        removal was cut off (or raced) stayed in the memory and answered until the next restart."""
+        self.s.t("may", "1", "quince")
+        self.assertTrue(self.s.answers("quince"))
+        with open(os.path.join(self.s.ram(), "may"), "w") as f:        # a run cut off: the list changed, the key still there
+            f.write("")
+        with open(os.path.join(self.s.db(), "machines", "may"), "w") as f:
+            f.write("")
+        self.s.t("fill")
+        self.assertFalse(self.s.answers("quince"))
+        self.s.t("may", "2", "papaya")
+        self.assertTrue(self.s.answers("papaya") and not self.s.answers("quince"))
+
+    def test_minutes_end_at_their_noted_end_without_their_timer(self):
+        up = os.path.join(self.s.root, "uptime")
+        with open(up, "w") as f:
+            f.write("1000.00 1.00\n")
+        self.s.env["KT_UPTIME"] = up
+        self.s.t("open", "5", "quince", "quince.now")
+        self.assertEqual(open(os.path.join(self.s.ram(), "quince.min")).read().strip(), "1300")
+        self.s.t("fill")
+        self.assertTrue(self.s.answers("quince") and self.s.answers("quince.now"))     # within its minutes
+        with open(up, "w") as f:
+            f.write("1301.00 1.00\n")
+        self.s.t("fill")                                                   # every minute, by the timer of kiwi-tang-keys
+        self.assertFalse(self.s.answers("quince") or self.s.answers("quince.now"))
+
+    def test_a_list_from_another_tang_host_never_stretches_its_day(self):
+        """The outside review of 25 Dec 2026 (2.1): the same list sent again refreshed its time, through the other Tang hosts'
+        port too, so a Tang host cut off from the control node went by an old list for good."""
+        may = os.path.join(self.s.db(), "machines", "may")
+        self.s.t("may", "4", "quince")
+        os.utime(may, (1000, 1000))
+        self.s.t("heard", "4", "quince")                          # the same again, from another Tang host
+        self.assertEqual(os.stat(may).st_mtime, 1000)
+        self.assertTrue(self.s.answers("quince"))                 # (used all the same)
+        self.s.t("heard", "5", "quince", "papaya")                # a newer one from there: used, its time stays
+        self.assertEqual((os.stat(may).st_mtime, self.s.answers("papaya")), (1000, True))
+        self.s.t("may", "5", "quince", "papaya")                  # the control node's own word confirms it
+        self.assertGreater(os.stat(may).st_mtime, 1000)
+
+    def test_a_clock_before_the_time_of_its_list_is_not_believed(self):
+        """The outside review (1.4): a list "from the future" (a clock that went back, a board without a battery) counted as
+        confirmed within a day."""
+        self.s.t("may", "4", "quince")
+        shutil.rmtree(self.s.ram())
+        os.makedirs(self.s.ram())
+        with open(os.path.join(self.s.ram(), "since"), "w") as f:
+            f.write("0")
+        os.utime(os.path.join(self.s.db(), "machines", "may"), (4102444800, 4102444800))      # 2100
+        self.assertIn("its clock is before the time of its list", self.s.t("fill").stdout)
+        self.assertFalse(self.s.answers("quince"))
+
+    def test_one_run_at_a_time(self):
+        lock = os.path.join(self.s.ram(), ".lock")
+        holder = subprocess.Popen(["flock", lock, "sleep", "3"])
+        self.addCleanup(holder.wait)
+        import time
+        time.sleep(0.5)
+        t0 = time.monotonic()
+        self.s.t("said")
+        self.assertGreater(time.monotonic() - t0, 1.5)                    # it waited for the other run
+
+    def test_a_new_key_and_the_one_before(self):
+        self.s.t("may", "1", "quince")
+        old = open(os.path.join(self.s.db(), "machines", "quince.thp")).read()
+        self.s.t("new", "quince")
+        self.assertNotEqual(open(os.path.join(self.s.db(), "machines", "quince.thp")).read(), old)
+        self.assertTrue(self.s.answers("quince") and self.s.answers("quince.old"))
+        self.s.t("done", "quince")
+        self.assertFalse(os.path.exists(os.path.join(self.s.db(), "machines", "quince.old.adv")))
+        self.assertFalse(os.path.exists(os.path.join(self.s.db(), ".%s.jwk" % old.strip())))
+        self.s.t("gone", "quince")
+        self.assertFalse([f for f in os.listdir(os.path.join(self.s.db(), "machines")) if f.startswith("quince.")])
+
+    def test_a_key_whose_name_begins_with_a_dash(self):
+        """A thumbprint may begin with "-" (the lab, 25 Dec 2026): cat and mv took such a name for their options."""
+        os.rename(os.path.join(self.s.db(), "sign.jwk"), os.path.join(self.s.db(), "-5nVDo.jwk"))
+        with open(os.path.join(self.s.db(), "-exch.jwk"), "w") as f:
+            f.write('{"kty":"EC","key_ops":["deriveKey"]}')
+        self.s.t("may", "1", "quince")
+        self.s.t("new", "quince")
+        self.assertTrue(self.s.answers("quince"))
+
+    def test_a_rotation_hides_keys_whose_name_begins_with_a_dash(self):
+        from kiwiserver import unlock
+        got = []
+        with mock.patch.object(unlock, "_in_ring", lambda _s, _r, command: got.append(command)), \
+                mock.patch.object(unlock, "renew", lambda *a: None), mock.patch.object(unlock, "_forget_ring", lambda *a: None):
+            unlock.rotate_ring(types.SimpleNamespace(name="lime"), "infra")
+        db = self.s.db()
+        for name in ("-5nVDo.jwk", "abc.jwk"):
+            with open(os.path.join(db, name), "w") as f:
+                f.write("{}")
+        with open(os.path.join(self.s.bin, "tangd-keygen"), "w") as f:
+            f.write('#!/bin/sh\necho "{}" > "$1/new.jwk"\n')
+        os.chmod(os.path.join(self.s.bin, "tangd-keygen"), 0o755)
+        r = subprocess.run(got[0].replace("/db", db), shell=True, capture_output=True, text=True, env=self.s.env, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([f for f in os.listdir(db) if f.endswith(".jwk") and not f.startswith(".")], ["new.jwk"])
+        self.assertTrue(os.path.exists(os.path.join(db, ".-5nVDo.jwk")) and os.path.exists(os.path.join(db, ".abc.jwk")))
+
+    def test_only_its_commands(self):
+        self.assertEqual(self.s.t("rm", ok=False).returncode, 2)
+
+
+class TestTheScriptOnTheMachine(unittest.TestCase):
+    def setUp(self):
+        self.s = Sandbox(self, ("kn-tang-infra", "kn-tang-home"))
+        for c in ("kn-tang-infra", "kn-tang-home"):
+            self.s.t("keys", "quince", "quince.now", "papaya", c=c)
+
+    def test_minutes_end_by_a_timer_there(self):
+        got = self.s.h("rt", "kn-tang-infra", "5", "open", "quince", "quince.now")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertTrue(self.s.answers("quince") and self.s.answers("quince.now"))
+        units = self.s.units()
+        self.assertEqual(units.count("systemd-run"), 1)         # one timer for the machine, its emergency key with it
+        self.assertIn("--on-active=5m --unit=kiwi-tang-kn-tang-infra-quince %s rt kn-tang-infra 0 close quince" % self.s.host, units)
+        self.assertEqual(self.s.h("rt", "kn-tang-infra", "0", "close", "quince").returncode, 0)  # what that timer runs
+        self.assertFalse(self.s.answers("quince") or self.s.answers("quince.now"))
+
+    def test_without_a_timer_it_is_closed_again(self):
+        open(os.path.join(self.s.root, "no-timer"), "w").close()
+        got = self.s.h("rt", "kn-tang-infra", "5", "open", "quince")
+        self.assertEqual(got.returncode, 1)
+        self.assertIn("not opened", got.stderr)
+        self.assertFalse(self.s.answers("quince"))      # (the timer comes first: a run cut off in between opens nothing)
+        self.assertEqual(self.s.h("rt", "kn-tang-infra", "0", "open", "quince").returncode, 2)
+
+    def take(self, lines):
+        path = os.path.join(self.s.root, "answer")
+        with open(path, "w") as f:
+            f.write(lines)
+        return self.s.h("take", path)
+
+    def test_it_takes_the_control_nodes_list(self):
+        ok = tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 9, ["quince"])
+        got = self.take("want 1 2 3\n%s\nopens 5 x\n" % ok)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertTrue(self.s.answers("quince", "kn-tang-infra"))
+        self.assertFalse(self.s.answers("quince", "kn-tang-home"))
+        self.take(tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 10, []) + "\n")      # nobody: "-"
+        self.assertFalse(self.s.answers("quince", "kn-tang-infra"))
+
+    def test_it_takes_nothing_else(self):
+        self.take(tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 20, ["papaya"]) + "\n")
+        bad = [tangkeys.line("k-other", "lychee", "kn-tang-infra", 30, ["quince"]),            # another key
+               tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 19, ["quince"]),           # an older number
+               tangkeys.line("k-lychee", "papaya", "kn-tang-infra", 31, ["quince"]),           # for another machine
+               tangkeys.line("k-lychee", "lychee", "kn-tang-gone", 32, ["quince"]),            # no Tang server of its own
+               tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 33, ["-rf"]),
+               tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 34, ["../x"]),
+               tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 35, ["quince"]) + " more",
+               "tang lychee kn-tang-infra 36 quince", "tang", "\x00\xff garbage ;rm -rf /", "x" * 200000]
+        got = self.take("\n".join(bad) + "\n")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("did not sign", got.stderr)
+        self.assertEqual((self.s.answers("papaya"), self.s.answers("quince")), (True, False))
+        self.assertIn("n:20", self.s.t("said").stdout)
+
+    def test_the_timer_fills_each_after_a_start(self):
+        for c in ("kn-tang-infra", "kn-tang-home"):
+            self.s.t("may", "3", "quince", c=c)
+            shutil.rmtree(self.s.ram(c))
+            os.makedirs(self.s.ram(c))
+        got = self.s.h("timer")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("kn-tang-home: silent: it waits", got.stdout)
+        self.assertFalse(self.s.answers("quince"))
+
+    def test_it_keeps_the_other_tang_hosts_lists_to_serve_them(self):
+        lines = [tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 9, ["quince"]),
+                 tangkeys.line("k-lime", "lime", "kn-tang-home", 4, ["papaya"]), "opens 5 x"]
+        self.assertEqual(self.take("\n".join(lines) + "\n").returncode, 0)
+        self.assertTrue(self.s.answers("quince", "kn-tang-infra"))
+        with open(os.path.join(self.s.root, "peer-lists")) as f:
+            self.assertEqual(f.read(), lines[1] + "\n")                  # lime's, as the control node signed it; not its own
+
+    def serve(self, text):
+        """Another Tang host of the site: what it holds, as its kiwi-tang-lists.socket gives it."""
+        import socket
+        import threading
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        self.addCleanup(srv.close)
+
+        def run():
+            while True:
+                try:
+                    c, _a = srv.accept()
+                except OSError:
+                    return
+                with c:
+                    c.sendall(text.encode())
+        threading.Thread(target=run, daemon=True).start()
+        self.s.env["KT_PEER_PORT"] = str(srv.getsockname()[1])
+        with open(self.s.conf, "a") as f:
+            f.write('peers="127.0.0.1"\n')
+
+    def started(self, c="kn-tang-infra"):
+        shutil.rmtree(self.s.ram(c))
+        os.makedirs(self.s.ram(c))
+
+    def test_after_a_start_it_asks_the_other_tang_hosts_for_its_newest_list(self):
+        self.s.t("may", "3", "papaya")
+        self.started()
+        self.serve("\n".join([tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 4, ["quince"]),
+                              tangkeys.line("k-lime", "lime", "kn-tang-home", 8, ["papaya"])]) + "\n")
+        got = self.s.h("timer")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual((self.s.answers("quince"), self.s.answers("papaya")), (True, False))      # the newest, at once
+        self.assertIn("n:4", self.s.t("said").stdout)
+
+    def test_what_another_tang_host_gives_is_checked(self):
+        self.s.t("may", "6", "papaya")
+        self.started()
+        self.serve("\n".join([tangkeys.line("k-lime", "lychee", "kn-tang-infra", 9, ["quince"]),      # not its key
+                              tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 5, ["quince"])])    # older
+                   + "\n" + "x" * 100000)
+        got = self.s.h("timer")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("did not sign", got.stdout)
+        self.assertIn("silent: it waits", got.stdout)                       # nothing taken: it waits on, then its own
+        self.assertFalse(self.s.answers("quince") or self.s.answers("papaya"))
+        self.assertIn("n:6", self.s.t("said").stdout)
+
+    def test_no_other_tang_host_answers(self):
+        self.s.t("may", "3", "papaya")
+        self.started()
+        with open(self.s.conf, "a") as f:
+            f.write('peers="127.0.0.1"\n')
+        self.s.env["KT_PEER_PORT"] = "9"                                   # (nothing listens)
+        got = self.s.h("timer")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("kn-tang-infra: silent: it waits", got.stdout)
+
+    def test_install_is_shell(self):
+        self.assertEqual(subprocess.run(["sh", "-n"], input=tangkeys.INSTALL, text=True).returncode, 0)
+        self.assertIn("kiwi-tang-keys.timer", tangkeys.INSTALL)
+        for text in (tangkeys.SCRIPT, tangkeys.HOST_SCRIPT, tangkeys.INSTALL):
+            self.assertNotRegex(text, r"(?m)^\s*set -[a-z]*x")           # it handles private keys
+
+
+def host(name, u=None, tang=None, role="node"):
+    return types.SimpleNamespace(name=name, role=role, cfg={"unlock": u or {}}, module_settings={"tang": tang} if tang else {},
+                                 role_settings={})
+
+
+class TestWhoMay(unittest.TestCase):
+    def fleet(self, defaults=None, **hosts):
+        d = tempfile.mkdtemp(prefix="tangkeys-fleet-")
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "secrets"))
+        hs = {"lime": host("lime", tang={"rings": {"infra": "7500"}}), "lychee": host("lychee", tang={"rings": {"home": "7501"}})}
+        hs.update({n: host(n, u) for n, u in hosts.items()})
+        return types.SimpleNamespace(hosts=hs, defaults=defaults or {}, resolve_path=lambda rel: os.path.join(d, rel), dir=d,
+                                     raw={"clients": {"yuzu": {"unlock": {"rings": ["home"], "at_boot": "on-demand"}}, "fig": {}}})
+
+    def test_a_machine_removed_loses_its_keys_everywhere_and_a_new_one_of_its_name_gets_its_own(self):
+        """The outside review of 25 Dec 2026 (1.3): nothing called `gone`, and a new machine of a removed one's name got the
+        same key on every Tang server, so the stolen and removed machine opened again once the new one was allowed."""
+        f = self.fleet(quince={"rings": ["infra", "home"]})
+        servers = {"infra": (f.hosts["lime"], 7500), "home": (f.hosts["lychee"], 7501)}
+        util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"lychee/home": {"quince": "{}", "sloe": "{}"}}), 0o600)
+        asked, away = [], {"lychee"}
+
+        def ask(server, ring, cmd, names, **_k):
+            if server.name in away:
+                raise KiwiError("unreachable")
+            asked.append((server.name, cmd, list(names)))
+            return "".join("key %s t {}\n" % n for n in names) if cmd == "keys" else ""
+        with mock.patch.object(tangkeys, "ask", ask):
+            failed = tangkeys.forget_machine(f, servers, "quince")
+            self.assertEqual((asked, list(failed)), ([("lime", "gone", ["quince"])], [("home", "lychee")]))
+            self.assertEqual(tangkeys._gone(f), {"lychee/home": ["quince"]})       # noted for the one that was away
+            self.assertEqual(tangkeys._known(f), {"lychee/home": {"sloe": "{}"}})   # its advertisement as heard is gone too
+            with self.assertRaises(KiwiError):                                      # never the old one while it is away
+                tangkeys.advs(f, f.hosts["lychee"], "home", ["quince"])
+            away.clear()
+            del asked[:]
+            tangkeys.advs(f, f.hosts["lychee"], "home", ["quince", "quince.now"])   # a new quince: its old keys go first
+            self.assertEqual(asked, [("lychee", "gone", ["quince"]), ("lychee", "keys", ["quince", "quince.now"])])
+            self.assertEqual(tangkeys._gone(f), {})
+
+    def test_the_other_tang_hosts_of_its_site(self):
+        def at(name, address, site="home", dhcp=False):
+            h = host(name, tang={"rings": {name: "7500"}})
+            h.cfg["network"] = {"dhcp": dhcp, "address": address, "site": site}
+            return h
+        lime, lychee, far, moving = at("lime", "192.168.1.64/24"), at("lychee", "192.168.1.65/24"), \
+            at("medlar", "192.168.1.66/24", site="mum"), at("sloe", "", dhcp=True)
+        other_lan = at("damson", "10.0.0.5/24")
+        servers = {h.name: (h, 7500) for h in (lime, lychee, far, moving, other_lan)}
+        self.assertEqual(tangkeys.peers(lime, servers), [("192.168.1.65", "lychee")])       # (a LAN of the same numbers elsewhere: no)
+        self.assertEqual(tangkeys.peers(lychee, servers), [("192.168.1.64", "lime")])
+        self.assertEqual(tangkeys.peers(moving, servers), [])
+        self.assertEqual(tangkeys.peers(lime, None), [])
+
+    def test_the_control_nodes_answer_carries_the_other_hosts_lists(self):
+        from kiwiserver import control as controlmod
+        c = controlmod.Control.__new__(controlmod.Control)
+        with mock.patch.object(c, "_tangs", lambda: {"lime": [], "lychee": []}, create=True), \
+                mock.patch.object(c, "_tang_peers", lambda: {"lime": ["lychee"], "lychee": ["lime"]}, create=True), \
+                mock.patch.object(c, "_tang_lines_of", lambda n: ["tang %s ..." % n], create=True):
+            self.assertEqual(c.tang_lines("lime"), ["tang lime ...", "tang lychee ..."])
+            self.assertEqual(c.tang_lines("quince"), [])                        # (it runs no Tang server)
+
+    def test_a_planned_restart_puts_it_in_and_takes_it_back_once_it_runs(self):
+        from kiwiserver import cli, unlock
+        f = self.fleet(quince={"rings": ["infra"], "at_boot": "planned"}, sloe={"rings": ["infra"], "at_boot": "on-demand"})
+        said = []
+        with mock.patch.object(unlock, "ring_servers", lambda fleet, resolve: {}), \
+                mock.patch.object(unlock, "wanted", lambda h: True), \
+                mock.patch.object(cli, "unlock_disks", lambda fleet, servers, names, planned=False: said.append(("in", names, planned))), \
+                mock.patch.object(tangkeys, "shut", lambda fleet, servers, names: said.append(("out", names)) or {}):
+            self.assertTrue(cli.planned_open(f, {}, {}, f.hosts["quince"]))
+            self.assertFalse(cli.planned_open(f, {}, {}, f.hosts["sloe"]))           # On demand: no person asked
+            cli.planned_over(f, {}, {}, f.hosts["quince"])
+        self.assertEqual(said, [("in", ["quince"], True), ("out", ["quince"])])
+
+    def test_at_boot_is_the_machines_then_the_networks(self):
+        self.assertEqual(tangkeys.mode({}), "automatic")
+        self.assertEqual(tangkeys.mode({}, {"unlock": {"at_boot": "planned"}}), "planned")
+        self.assertEqual(tangkeys.mode({"at_boot": "on-demand"}, {"unlock": {"at_boot": "planned"}}), "on-demand")
+        self.assertEqual(tangkeys.mode({"at_boot": "sometimes"}), "automatic")
+
+    def test_pause_makes_automatic_act_as_planned(self):
+        f = self.fleet({"unlock": {"paused": True}})
+        self.assertEqual(tangkeys.acts(f, {}), "planned")
+        self.assertEqual(tangkeys.acts(f, {"at_boot": "on-demand"}), "on-demand")
+        self.assertEqual(tangkeys.acts(self.fleet(), {}), "automatic")
+
+    def test_who_may_always(self):
+        f = self.fleet(papaya={"rings": ["infra", "home"]}, quince={"rings": ["infra"], "at_boot": "on-demand"},
+                       medlar={"rings": ["home"], "at_boot": "planned"}, sorbet={})
+        self.assertEqual(sorted(tangkeys.blocks(f)), ["medlar", "papaya", "quince", "yuzu"])       # a PC too; none without Tang
+        self.assertEqual(tangkeys.bound(f, "home"), ["medlar", "papaya", "yuzu"])
+        self.assertEqual(tangkeys.allowed(f, "home"), ["papaya"])
+        self.assertEqual(tangkeys.allowed(f, "home", stopped=True), [])        # its switch
+        f.defaults = {"unlock": {"paused": True}}
+        self.assertEqual(tangkeys.allowed(f, "infra"), [])
+
+    def test_a_list_keeps_its_number_until_it_changes(self):
+        f, lime = self.fleet(), host("lime")
+        with mock.patch.object(tangkeys.time, "time", return_value=1000.0):
+            a = tangkeys.numbered(f, lime, "infra", ["quince", "papaya"])
+            self.assertEqual(tangkeys.numbered(f, lime, "infra", ["papaya", "quince"]), a)
+            b = tangkeys.numbered(f, lime, "infra", ["papaya"])
+            self.assertGreater(b, a)
+            self.assertEqual(tangkeys.numbered(f, lime, "infra", ["papaya"], had=10 ** 13), 10 ** 13 + 1)   # it had more
+            # a number no control node gives (the outside review, 2.2): not believed, so the lists stay readable everywhere
+            self.assertLess(tangkeys.numbered(f, lime, "infra", ["quince"], had=10 ** 16), tangkeys.SANE)
+        self.assertGreater(tangkeys.numbered(f, lime, "home", []), 0)
+
+    def test_the_line_is_signed_with_the_machines_key(self):
+        a = tangkeys.line("k", "lime", "kn-tang-infra", 4, ["quince", "papaya"])
+        self.assertEqual(a.split()[:5], ["tang", "lime", "kn-tang-infra", "4", "papaya,quince"])
+        self.assertNotEqual(a.split()[5], tangkeys.line("k2", "lime", "kn-tang-infra", 4, ["papaya", "quince"]).split()[5])
+        self.assertEqual(tangkeys.line("k", "lime", "kn-tang-infra", 4, []).split()[4], "-")
+
+    def servers(self, f):
+        return {"infra": (f.hosts["lime"], 7500), "home": (f.hosts["lychee"], 7501)}
+
+    def test_unlock_disk_opens_the_emergency_key_a_planned_restart_does_not(self):
+        f = self.fleet(quince={"rings": ["infra", "home"], "threshold": 2})
+        asked = []
+        with mock.patch.object(tangkeys, "ask", lambda s, r, cmd, names, minutes=0, number=None: asked.append((s.name, cmd, sorted(names), minutes))):
+            self.assertEqual(tangkeys.let(f, self.servers(f), ["quince"], 5), {"quince": ["lime", "lychee"]})
+            self.assertEqual(sorted(asked), [("lime", "open", ["quince", "quince.now"], 5), ("lychee", "open", ["quince", "quince.now"], 5)])
+            del asked[:]
+            tangkeys.let(f, self.servers(f), ["quince"], 5, person=False)
+            self.assertEqual(sorted(asked), [("lime", "open", ["quince"], 5), ("lychee", "open", ["quince"], 5)])
+
+    def test_settle_numbers_each_list(self):
+        f = self.fleet(quince={"rings": ["infra"]}, medlar={"rings": ["home"], "at_boot": "on-demand"})
+        asked = {}
+        with mock.patch.object(tangkeys, "ask", lambda s, r, cmd, names, minutes=0, number=None: asked.__setitem__(r, (cmd, names, number))):
+            self.assertEqual(tangkeys.settle(f, self.servers(f), had={("home", "lychee"): 10 ** 14}), {})
+        self.assertEqual(asked["infra"][:2], ("may", ["quince"]))
+        self.assertEqual(asked["home"], ("may", [], 10 ** 14 + 1))
+
+    def test_settle_counts_on_from_a_higher_number_the_tang_server_has(self):
+        # (a control node restored from an older backup, or a list it signed and lost: the lab, 25 Dec 2026)
+        f = self.fleet(quince={"rings": ["infra"]})
+        asked = []
+
+        def ask(s, r, cmd, names, minutes=0, number=None):
+            asked.append(number)
+            if number <= 10 ** 14:
+                raise tangkeys.KiwiError("core@lime: an older list (%d): it keeps %d" % (number, 10 ** 14))
+        with mock.patch.object(tangkeys, "ask", ask), mock.patch.object(tangkeys.time, "time", return_value=1000.0):
+            self.assertEqual(tangkeys.settle(f, self.servers(f), only=["infra"]), {})
+        self.assertEqual(asked[-1], 10 ** 14 + 1)
+
+    def test_one_that_is_away_holds_no_other_up(self):
+        f = self.fleet(quince={"rings": ["infra", "home"]})
+
+        def ask(s, r, *a, **k):
+            if s.name == "lime":
+                raise tangkeys.KiwiError("ssh: connect to host lime: No route to host")
+        with mock.patch.object(tangkeys, "ask", ask):
+            self.assertEqual(tangkeys.let(f, self.servers(f), ["quince"], 5), {"quince": ["lychee"]})
+            self.assertEqual(list(tangkeys.shut(f, self.servers(f), ["quince"])), [("infra", "lime")])
+
+    def test_names_are_checked_before_anything_is_asked(self):
+        with self.assertRaises(tangkeys.KiwiError):
+            tangkeys.ask(host("lime"), "infra", "open", ["quince; reboot"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestAskedInVain(unittest.TestCase):
+    """The Tang host's report names the machines whose boot system asked for their own key and got none (facts.PROBE's `asks`).
+    tangd's log cannot say which request got which answer (the lab, 25 Dec 2026: lines cut by jose's errors and by other
+    requests), so: the keys asked for in these minutes whose link leads nowhere now."""
+    T1, T2, T3 = "3XaJhSEMAs9W0a229dBraOcFWQ02k0EPdCTdp-iyQz4", "bZsi-MRVyXepG9nxoNFRv_8AGVgL5ViJRn7DlvYUMPU", "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+    # as tangd wrote it in the lab: two requests at once, one for a key in memory (T1), one for a key out of it (T2)
+    LOG = ("<unknown> GET /adv => 200 (../src/tangd.c:101)\n"
+           "<unknown> POST /rec/%(a)s<unknown> POST /rec/%(b)sCannot load JSON file (/db/.%(b)s.jwk); skipping\n"
+           "error text unable to open /db/.%(b)s.jwk: No such file or directory, line -1, col -1, pos 0\n"
+           " => 404 (../src/tangd.c:157)\n"
+           " => 200 (../src/tangd.c:185)\n"
+           "<unknown> POST /rec/%(c)s => 404 (../src/tangd.c:157)\n")      # a key it never had
+    RT = """#!/bin/sh
+case $1 in
+logs) cat "%(log)s" ;;
+exec) shift 4; s=$(printf %%s "$1" | sed "s|/db/|%(db)s/|g"); shift; sh -c "$s" "$@" ;;
+esac
+"""
+
+    def test_the_keys_asked_for_that_are_out_of_the_memory(self):
+        from kiwiserver import facts
+        lines = facts.PROBE.splitlines()
+        i = next(n for n, ln in enumerate(lines) if ln.strip().startswith("asks=$("))
+        j = next(n for n in range(i + 1, len(lines)) if "exec" in lines[n])
+        block = "\n".join(lines[i:j + 1])
+        d = tempfile.mkdtemp(prefix="tang-asks-")
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "db", "machines"))
+        with open(os.path.join(d, "db", ".%s.jwk" % self.T1), "w") as f:
+            f.write("{}")                                                   # T1 is in the memory: answered
+        for n, t in (("papaya", self.T1), ("quince", self.T2)):
+            with open(os.path.join(d, "db", "machines", n + ".thp"), "w") as f:
+                f.write(t + "\n")
+        rt = os.path.join(d, "rt")
+        with open(rt, "w") as f:
+            f.write(self.RT % {"log": os.path.join(d, "log"), "db": os.path.join(d, "db")})
+        os.chmod(rt, 0o755)
+
+        def asks(log):
+            with open(os.path.join(d, "log"), "w") as f:
+                f.write(log)
+            got = subprocess.run(["sh", "-c", 'rt=%s; c=kn-tang-t1\n%s\nprintf "%%s\\n" "$asks"' % (rt, block)],
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            return got.stdout.split()
+        self.assertEqual(asks(self.LOG % {"a": self.T1, "b": self.T2, "c": self.T3}), [self.T2])     # (T3: no machine's key)
+        # requests for 25 keys nobody has, sorted before quince's: they no longer hide it (the outside review, 7.2)
+        flood = "".join("<unknown> POST /rec/0000000000000000000%02d => 404 (x)\n" % n for n in range(25))
+        self.assertEqual(asks(flood + self.LOG % {"a": self.T1, "b": self.T2, "c": self.T3}), [self.T2])
+
+    def test_whose_names_a_machine_by_its_own_key_only(self):
+        s = Sandbox(self)
+        s.t("keys", "quince", "quince.now", "papaya")
+        thp = {}
+        for n in ("quince", "quince.now", "papaya"):
+            with open(os.path.join(s.db(), "machines", n + ".thp")) as f:
+                thp[n] = f.read().strip()
+        self.assertEqual(s.t("whose", thp["quince.now"]).stdout.strip(), "")            # (out after every Automatic start)
+        self.assertEqual(s.t("whose", thp["quince"], thp["quince.now"], thp["papaya"]).stdout.strip(), "papaya,quince,")
+
+
+class TestTheKeyIsNeverOnACommandLine(unittest.TestCase):
+    """The outside review of 25 Dec 2026 (1.1): `openssl dgst -hmac "$(cat key)"` put the machine's own key on openssl's
+    command line, which every process of the machine reads in /proc. unitsh.HMAC reads it from its file."""
+
+    def test_no_script_hands_a_key_to_openssl(self):
+        from kiwiserver import clientagent, machineagent
+        for name, text in (("tangkeys.HOST_SCRIPT", tangkeys.HOST_SCRIPT), ("machineagent.SCRIPT", machineagent.SCRIPT),
+                           ("clientagent.SCRIPT", clientagent.SCRIPT % {"dir": clientagent.DIR, "version": clientagent.VERSION,
+                                                                       "cil": clientagent.CIL})):
+            self.assertNotIn("-hmac", text, name)
+            self.assertIn("kiwi_hmac() {", text, name)
+
+    def test_the_same_signature_as_python_gives(self):
+        import hashlib
+        import hmac
+        import random
+        from kiwiserver import unitsh
+        rnd = random.Random(7)
+        keys = ["k-lychee", "6666", "\\x36\\\\%s", "a" * 64, "with a newline\n", "".join(rnd.choice("0123456789abcdef") for _ in range(32))]
+        d = tempfile.mkdtemp(prefix="hmac-")
+        self.addCleanup(shutil.rmtree, d, True)
+        shells = [s for s in ("sh", "bash", "dash", "busybox") if shutil.which(s)]
+        for sh in shells:
+            for k in keys:
+                path = os.path.join(d, "key")
+                with open(path, "w") as f:
+                    f.write(k)
+                text = b"tang\nlychee\nkn-tang-infra\n9\nquince"
+                argv = [sh] + (["sh"] if sh == "busybox" else []) + ["-c", unitsh.HMAC + '\nkiwi_hmac "$1"', "x", path]
+                got = subprocess.run(argv, input=text, capture_output=True, timeout=30).stdout.decode().strip()
+                self.assertEqual(got, hmac.new(k.rstrip("\n").encode(), text, hashlib.sha256).hexdigest(), (sh, k))
+
+
+class TestHasNotHeardIt(unittest.TestCase):
+    """The outside review of 25 Dec 2026 (7.1): "has not heard it" was never shown: nothing set `heard`. Now the number in the
+    Tang host's report against the newest one the control node gave it."""
+
+    def test_by_the_number_of_its_list(self):
+        from kiwiserver import control, ui
+        lists = {"lime/infra": [1700, ["quince"]]}
+        serve = {"ring": "infra", "on": True, "unlocks": ["quince"], "alone": []}
+        facts = lambda n: {"tang_said": {"infra": {"silent": False, "always": [], "now": [], "n": n}}}      # noqa: E731
+        self.assertEqual(control.heard_of(lists, "lime", serve, facts(1699)), {"heard": False})
+        self.assertEqual(control.heard_of(lists, "lime", serve, facts(1700)), {"heard": True})
+        self.assertEqual(control.heard_of(lists, "lime", serve, None), {})            # no report: not known
+        self.assertEqual(control.heard_of({}, "lime", serve, facts(5)), {})           # no list given yet
+        rows = ui.tang_rows([{"name": "lime", "serves": [dict(serve, heard=False)], "way": "LUKS"}])
+        self.assertEqual(rows[0]["sub"], "Not heard yet: a restart goes by its old list")
+
+
+class TestTheMachinesOwnWindow(unittest.TestCase):
+    """The outside review of 25 Dec 2026: (4.2) a machine's ask for its planned restart opened its Tang servers at any time,
+    as often as it came; (4.1) nothing took them back when it came back from that restart: they stayed open for minutes."""
+
+    def control(self, now):
+        from kiwiserver import control as controlmod
+        c = controlmod.Control.__new__(controlmod.Control)
+        c.fleet_path, c._boots, c.started = "/x/fleet.yaml", {}, []
+        c.clock = lambda: now
+        c.start = lambda action, hosts, user="", at="": c.started.append((action, hosts[0], at)) or "j1"
+        return c
+
+    def test_only_within_its_window_once_and_taken_back_when_it_is_back(self):
+        import datetime
+        from kiwiserver import config
+        quince = types.SimpleNamespace(name="quince", cfg={"unlock": {"rings": ["infra"], "at_boot": "planned"}},
+                                       updates=lambda: {"days": ["sun"], "time": "03:30", "length_minutes": 60})
+        fleet = types.SimpleNamespace(hosts={"quince": quince}, defaults={"timezone": "UTC"})
+        sunday = datetime.datetime(2026, 12, 27, tzinfo=datetime.timezone.utc).timestamp()
+        ask = lambda q: ("tang_ask=%s\n" % q).encode()      # noqa: E731
+        with mock.patch.object(config.Fleet, "load", lambda path: fleet):
+            c = self.control(sunday + 12 * 3600)                                    # Sunday noon: not its window
+            c._tang_ask_seen("quince", ask("a" * 36), "boot-1")
+            self.assertEqual(c.started, [])
+            c = self.control(sunday + 3 * 3600 + 40 * 60)                           # 03:40: within it
+            c._tang_ask_seen("quince", ask("b" * 36), "boot-1")
+            c._tang_ask_seen("quince", ask("c" * 36), "boot-1")                     # once in a window
+            self.assertEqual(c.started, [("unlock", "quince", "planned")])
+            c._tang_planned_over("quince", "boot-1")                                # still the same start: open
+            c._tang_planned_over("quince", "boot-2")                                # back from its restart: closed at once
+            c._tang_planned_over("quince", "boot-3")
+            self.assertEqual(c.started, [("unlock", "quince", "planned"), ("unlock", "quince", "over")])
+
+
+class TestUnlockFromAController(unittest.TestCase):
+    """The outside review of 25 Dec 2026 (6.3): `kiwi-server unlock NETWORK MACHINE` on a controller unlocked from there, and
+    the control node's audit log never heard of it."""
+
+    def test_through_the_control_node_where_it_answers(self):
+        import argparse
+        from kiwiserver import cli, controlsync, machineagent
+        fleet = types.SimpleNamespace(dir="/x", path="/x/fleet.yaml", hosts={})
+        args = argparse.Namespace(manual=False, address=None, port=None, ring=None, minutes=None, planned=False, no_tunnel=False)
+        ran = []
+        with mock.patch.object(cli, "to_control_node", lambda d: True), \
+                mock.patch.object(machineagent, "control_host", lambda f: types.SimpleNamespace(name="papaya")), \
+                mock.patch.object(controlsync, "run_api", lambda d, f, action, hosts, **k: ran.append((action, hosts, k)) or True):
+            self.assertTrue(cli.unlock_by_control(fleet, ["quince"], args))
+            self.assertEqual(ran, [("unlock", ["quince"], {"bare": True})])
+            self.assertFalse(cli.unlock_by_control(fleet, ["papaya"], args))       # the control node itself: from here
+            self.assertFalse(cli.unlock_by_control(fleet, ["quince"], argparse.Namespace(**dict(vars(args), minutes=9))))
+        with mock.patch.object(cli, "to_control_node", lambda d: True), \
+                mock.patch.object(machineagent, "control_host", lambda f: None), \
+                mock.patch.object(controlsync, "run_api", mock.Mock(side_effect=KiwiError("unreachable"))):
+            self.assertFalse(cli.unlock_by_control(fleet, ["quince"], args))       # it does not answer: from here
+        with mock.patch.object(cli, "to_control_node", lambda d: False):
+            self.assertFalse(cli.unlock_by_control(fleet, ["quince"], args))
+
+
+class TestTheNewBindingFirst(unittest.TestCase):
+    """The outside review of 25 Dec 2026 (3.4): BIND_SCRIPT took the old binding out without trying the new one, and where
+    the header had no room it took it out first without a word."""
+
+    def run_bind(self, passes, room=True):
+        from kiwiserver import unlock
+        d = tempfile.mkdtemp(prefix="bind-")
+        self.addCleanup(shutil.rmtree, d, True)
+        log = os.path.join(d, "log")
+        stub = ('#!/bin/sh\necho "$(basename "$0") $*" >> %s\n' % log)
+        tools = {
+            "clevis": stub + 'case "$1 $2" in\n"luks bind") %s ;;\n"luks list") printf "1: sss \'{}\'\\n"; [ -e %s/bound ] && printf "2: sss \'{}\'\\n"; exit 0 ;;\n'
+                             '"luks pass") %s ;;\n"luks unbind") exit 0 ;;\nesac\n' % (
+                                 "touch %s/bound" % d if room else "exit 1", d, "exit 0" if passes else "exit 1"),
+            "cryptsetup": stub + "exit 0\n", "timeout": '#!/bin/sh\nshift; exec "$@"\n', "mktemp": '#!/bin/sh\nmkdir -p %s/t; echo %s/t\n' % (d, d)}
+        for n, text in tools.items():
+            with open(os.path.join(d, n), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(d, n), 0o755)
+        got = subprocess.run(["bash", "-c", unlock.BIND_SCRIPT], input=b"k\n/dev/vda3\n{}\n1\nprove\n", capture_output=True,
+                             env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]), timeout=30)
+        return got, open(log).read() if os.path.exists(log) else ""
+
+    def test_the_old_one_goes_only_after_the_new_one_gave_the_key(self):
+        got, log = self.run_bind(passes=True)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertLess(log.index("clevis luks pass -d /dev/vda3 -s 2"), log.index("clevis luks unbind -f -d /dev/vda3 -s 1"))
+        got, log = self.run_bind(passes=False)
+        self.assertEqual(got.returncode, 3)
+        self.assertIn(b"the one before stays", got.stderr)
+        self.assertNotIn("unbind -f -d /dev/vda3 -s 1", log)          # the old one stays
+        self.assertIn("unbind -f -d /dev/vda3 -s 2", log)              # the new one that did not give it goes
+
+    def test_without_room_it_says_so_before_the_old_one_goes(self):
+        got, log = self.run_bind(passes=True, room=False)
+        self.assertIn(b"no room beside the old binding", got.stdout)
+
+
+class TestWhenATangServerOpened(unittest.TestCase):
+    """The outside review of 25 Dec 2026 (7.3): bootopen.TANG read only `POST /rec/... => 200` on one line, and tangd's
+    lines are cut by jose's errors and by other requests: such an answer was lost, and the machine counted as opened by
+    its TPM."""
+
+    def test_an_answer_on_a_line_of_its_own_counts(self):
+        import re
+        from kiwiserver import bootopen
+        awk = re.search(r"awk '([^']*)'", bootopen.TANG).group(1)
+        log = ("2026-12-25T10:00:01Z <unknown> GET /adv => 200 (../src/tangd.c:101)\n"
+               "2026-12-25T10:00:02Z <unknown> POST /rec/abc<unknown> POST /rec/defCannot load JSON file (/db/.def.jwk); skipping\n"
+               "2026-12-25T10:00:02Z  => 404 (../src/tangd.c:157)\n"
+               "2026-12-25T10:00:03Z  => 200 (../src/tangd.c:185)\n"
+               "2026-12-25T10:00:09Z <unknown> POST /rec/ghi => 200 (../src/tangd.c:185)\n")
+        got = subprocess.run(["awk", awk], input=log, capture_output=True, text=True, timeout=10).stdout.split()
+        self.assertEqual(got, ["2026-12-25T10:00:03Z", "2026-12-25T10:00:09Z"])

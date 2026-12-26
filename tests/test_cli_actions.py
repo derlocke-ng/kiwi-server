@@ -219,7 +219,7 @@ class TestHelp(unittest.TestCase):
                       ["control", "join", F, "https://control.papaya.home/join#abc"],
                       ["accounts", F, "where", "anna"], ["sources", F], ["sources", "new", "/tmp/x/mods"], ["sshca", F],
                       ["service", F, "papaya", "kn-nginx", "logs"], ["rotate", F, "ca", "--finish", "--tell"], ["rotate", F],
-                      ["power", F, "papaya", "restart", "--yes"], ["ring", F, "papaya", "window"],
+                      ["power", F, "papaya", "restart", "--yes"], ["ring", F, "papaya", "off"],
                       ["ai", "models", F, "lemon"], ["device", "qr", "/tmp/x/phone.conf", "--png"], ["toolchain", "build"]):
             with self.subTest(words):
                 self.assertEqual(front.rewrite(words, PARSER), words)

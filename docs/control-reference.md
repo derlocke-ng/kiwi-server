@@ -953,7 +953,12 @@ kiwi-server rotate ~/kiwi/fleet.yaml machine-key                # new WireGuard 
 kiwi-server rotate ~/kiwi/fleet.yaml machine-key papaya         # on this machine only
 kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet           # announce sorbet's new WireGuard key
 kiwi-server rotate ~/kiwi/fleet.yaml wireguard sorbet --switch  # sorbet takes it now, not in its window
+kiwi-server rotate ~/kiwi/fleet.yaml ring lime-tang             # new Tang keys of a Tang server, every disk bound anew
+kiwi-server rotate ~/kiwi/fleet.yaml tang quince                # a new Tang key for quince alone (its disk was copied)
 ```
+
+A stolen machine: remove it. Its own keys are gone from every Tang server then, and a new machine of its name gets
+keys of its own.
 
 How the CA and the masters' WireGuard keys are rotated: [design/rotate-ca-vpn.md](design/rotate-ca-vpn.md);
 the machines' own: [design/rotate-machine-keys.md](design/rotate-machine-keys.md).

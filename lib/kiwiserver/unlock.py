@@ -84,14 +84,20 @@ if still; then echo "device $dev"; echo "header $ksum"
 elif cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1; then echo "device $dev"; echo "header $(headsum "$dev")"
 else echo none; exit 0; fi
 bindings "$dev"
+# the keys each Clevis binding is made with: its token, public (the advertisements it was bound to), one a line (_bound_keys)
+cryptsetup luksDump "$dev" 2>/dev/null </dev/null | sed -n '/^Tokens:/,/^Digests:/s/^  \([0-9][0-9]*\): clevis$/\1/p' | while read -r t; do
+    printf 'token %s\n' "$(cryptsetup token export --token-id "$t" "$dev" 2>/dev/null </dev/null | tr -d '\n')"
+done
 exit 0
 '''
 
-# stdin: the disk's key, the device, the Clevis tree, the slots to free. The new binding
-# is in place before an old one goes, so a run that is cut off still leaves a way in. Where the header has no room for it,
-# Self-unlock gives its up first.
+# stdin: the disk's key, the device, the Clevis tree, the slots to free, and "prove" or nothing. The new binding is in place
+# before an old one goes, so a run that is cut off still leaves a way in; with "prove" the old ones go only once the new one
+# gave the disk's key from this machine (its Tang servers answer for it then: _rebind opens them for these minutes). Where
+# the header has no room for it, Self-unlock gives its up first; where there is still none, that is said before the old one
+# goes (the outside review of 25 Dec 2026, 3.4).
 BIND_SCRIPT = luks._PRELUDE + selfunlock.BINDINGS + r'''
-IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old
+IFS= read -r key; IFS= read -r dev; IFS= read -r tree; IFS= read -r old; IFS= read -r prove
 printf %s "$key" > "$d/key"
 bound=
 if clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree"; then bound=1
@@ -104,9 +110,17 @@ if [ -z "$bound" ]; then
     # advertisement): the old one first, while the key opens the disk, then the new one
     cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1 || exit 1
     [ -n "$old" ] || exit 1
+    echo "no room beside the old binding: it goes first, and the LUKS password opens the disk meanwhile"
     for slot in $old; do clevis luks unbind -f -d "$dev" -s "$slot" || exit 1; done
     clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree" || { echo "the disk opens only with its key now" >&2; exit 1; }
     exit 0
+fi
+if [ -n "$prove" ] && [ -n "$old" ]; then
+    new=; for s in $(bindings "$dev" | sed -n 's/^\([0-9]*\): .*/\1/p'); do case " $old " in *" $s "*) ;; *) new=$s ;; esac; done
+    if [ -z "$new" ] || ! timeout 40 clevis luks pass -d "$dev" -s "$new" </dev/null >/dev/null 2>&1; then
+        [ -z "$new" ] || clevis luks unbind -f -d "$dev" -s "$new" </dev/null >/dev/null 2>&1
+        echo "the new binding did not give the disk's key from here: the one before stays" >&2; exit 3
+    fi
 fi
 for slot in $old; do clevis luks unbind -f -d "$dev" -s "$slot" || exit 1; done
 '''.replace("SELF_PATH", selfunlock.PATH)
@@ -369,13 +383,20 @@ done
 return 0
 }
 deadline=$(( $(date +%s) + ${1:-0} ))
-said=""
+said=""; asked=
 until check; do
-    if [ "$(date +%s)" -ge "$deadline" ]; then echo "$said"; exit 1; fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then [ -z "$asked" ] || rm -f TANG_ASK; echo "$said"; exit 1; fi
+    # (the window's restart, silent for Planned restarts: its report asks the control node to let them answer, as the window's
+    # script does; this guard runs before that script, so it asks here first)
+    if [ "${2:-}" = window ] && [ -z "$asked" ]; then
+        mkdir -p /run/kiwi-server && cat /proc/sys/kernel/random/uuid > TANG_ASK && asked=1
+        systemctl start --no-block kiwi-agent.service 2>/dev/null || true
+    fi
     sleep 30
 done
+[ -z "$asked" ] || rm -f TANG_ASK
 exit 0
-'''.replace("KIWI_OPENER_THERE\n", OPENER).replace("KIWI_OWN_DISKS\n", atrest.OWN_DISKS) \
+'''.replace("KIWI_OPENER_THERE\n", OPENER).replace("TANG_ASK", "/run/kiwi-server/tang.ask").replace("KIWI_OWN_DISKS\n", atrest.OWN_DISKS) \
     .replace("SELF_READY", selfunlock.READY).replace("SELF_SWITCH", selfunlock.SWITCH)
 INSTALL_RINGS_ANSWER = ("set -eu\n" + unitsh.PRELUDE + r'''
 install -d /usr/local/sbin
@@ -529,9 +550,8 @@ class OperatorRing:
 
 
 def wanted(host):
-    """Its disk is bound to rings: it names some, and it opens by itself (unlock.opens)."""
-    u = host.cfg["unlock"]
-    return bool(u.get("rings")) and u.get("opens", "by-itself") != "by-a-person"
+    """Its disk is bound to Tang servers: it names some. Whether they answer for it is At boot's (tangkeys.py), not the disk's."""
+    return bool(host.cfg["unlock"].get("rings"))
 
 
 def ssh_only(host):
@@ -542,9 +562,9 @@ def ssh_only(host):
 
 
 def waits_for_a_person(host):
-    """Auto-unlock switched off: rings named, not bound; its key or Open now opens it."""
-    u = host.cfg["unlock"]
-    return bool(u.get("rings")) and u.get("opens") == "by-a-person"
+    """After a restart nobody planned it waits for Unlock disk: its At boot says so (planned, on-demand), or the pause does."""
+    from . import tangkeys
+    return tangkeys.acts(getattr(host, "fleet", None), host.cfg.get("unlock") or {}) != "automatic"
 
 
 def control_rings(host):
@@ -737,44 +757,40 @@ def _inner_port(server, ring):
     return 7500
 
 
-# stdin: nothing. Every Tang binding of the machine's own LUKS disk made again in place with the rings'
-# keys as they are now (a ring's keys were rotated): no extra room in the header needed. Then each is
-# checked: it opens with the new keys. Prints "regen DEV SLOT" per binding, "none" without any.
-REGEN_SCRIPT = atrest.OWN_DISKS + r'''
-set -u
-n=0
-for dev in $(own_disks); do
-    for slot in $(clevis luks list -d "$dev" 2>/dev/null | grep tang | sed -n 's/^\([0-9]*\):.*/\1/p'); do
-        clevis luks regen -q -d "$dev" -s "$slot" >/dev/null 2>&1 || { echo "regen failed: $dev slot $slot" >&2; exit 1; }
-        clevis luks pass -d "$dev" -s "$slot" >/dev/null 2>&1 || { echo "the new binding of $dev slot $slot does not open" >&2; exit 1; }
-        echo "regen $dev $slot"; n=$((n + 1))
-    done
-done
-[ "$n" -gt 0 ] || echo none
-'''
-
-
-def regen(host, tgt):
-    """The machine's disk bound again to its rings' keys as they are now, in place (clevis luks regen);
-    each binding then opens with them. KiwiError when it cannot (a ring forwarded only at boot)."""
-    out = remote.run(tgt, REGEN_SCRIPT).decode(errors="replace")
-    if "regen " not in out:
-        raise KiwiError("%s: no Clevis binding on its disks" % host.name)
-    return out.count("regen ")
-
-
-def rotate_ring(server, ring):
-    """New keys for a ring on its machine; the old ones stay, hidden (.<thumbprint>.jwk), so what was
-    bound to them still opens until `finish_ring`."""
-    # what tangd-rotate-keys does, which not every tang image has: the keys hidden, new ones made
-    _in_ring(server, ring, "sh -c 'set -e; o=$(stat -c %u:%g /db); cd /db; for k in *.jwk; do [ -e \"$k\" ] && mv \"$k\" \".$k\"; done; "
+def rotate_ring(server, ring, names=()):
+    """New keys for a ring on its machine: its general ones (the control node's secret store, unlock.control), and a new key
+    for each of `names` (machines, NAME.now their emergency keys: tangkeys.py `new`). The old ones stay and answer as before,
+    so what is bound to them still opens until `retire` (a machine bound anew) or `finish_ring`."""
+    from . import tangkeys
+    # what tangd-rotate-keys does, which not every tang image has: the keys hidden, new ones made. ./ before a name: a
+    # thumbprint may begin with "-", which mv took for its options (the lab, 25 Dec 2026: "-5nVDo….jwk", the rotation stopped)
+    _in_ring(server, ring, "sh -c 'set -e; o=$(stat -c %u:%g /db); cd /db; for k in *.jwk; do [ -e \"$k\" ] && mv \"./$k\" \"./.$k\"; done; "
                            "g=$(command -v tangd-keygen || echo /usr/libexec/tangd-keygen); \"$g\" /db; chown -R \"$o\" /db'")
+    renew(server, ring, names)
     _forget_ring(server, ring)
 
 
-def finish_ring(server, ring):
-    """The hidden old keys of a ring gone: only the new ones open anything from now on."""
-    _in_ring(server, ring, "sh -c 'rm -f /db/.*.jwk'")
+def renew(server, ring, names):
+    """A new key of its own for each of these machines on that ring; the one before answers as it did until `retire`."""
+    from . import tangkeys
+    if names:
+        tangkeys.ask(server, ring, "new", names)
+    tangkeys.forget_heard(server)
+
+
+def retire(server, ring, names):
+    """The keys before a rotation of these machines gone from that ring: their disks are bound to the new ones."""
+    from . import tangkeys
+    if names:
+        tangkeys.ask(server, ring, "done", names)
+    tangkeys.forget_heard(server)
+
+
+def finish_ring(server, ring, names=()):
+    """The hidden old general keys of a ring gone, and the old keys of `names`: only the new ones open anything from now on.
+    The links of the machines' own keys (/db/.THUMBPRINT.jwk, tangkeys.py) are links, and stay."""
+    _in_ring(server, ring, "sh -c 'for k in /db/.*.jwk; do [ -L \"$k\" ] || [ ! -f \"$k\" ] || rm -f \"$k\"; done'")
+    retire(server, ring, names)
     _forget_ring(server, ring)
 
 
@@ -784,14 +800,10 @@ def _in_ring(server, ring, command):
     return remote.run(remote.reach(server), "%s exec %s-tang-%s %s" % (runtime, prefix, ring, command)).decode(errors="replace")
 
 
-def switch_ring(host):
-    """Its own ring (docs/design/unlock.md, switched rings): its disk opens with its rings AND this
-    one, so stopping it switches auto-unlock off for this machine alone."""
-    return str(host.cfg["unlock"].get("switch") or "")
-
-
-def pins(host, servers, rings=None):
-    """Where this host finds each of its rings, and the key each must answer with."""
+def pins(host, servers, rings=None, key=None):
+    """Where this host finds each of its rings, and the key each must answer with: the machine's own key there (tangkeys.py),
+    `key` another one of its own (NAME.now, its emergency key). The controller's Tang server: its general key."""
+    from . import tangkeys
     out = []
     for ring in (host.cfg["unlock"]["rings"] if rings is None else rings):
         if ring not in servers:
@@ -805,20 +817,34 @@ def pins(host, servers, rings=None):
             continue
         if server is host:
             raise KiwiError("%s cannot be unlocked by the Tang server %s: it runs that Tang server itself" % (host.name, ring))
-        thp, adv = ring_facts(server, ring)
+        thp, _general = ring_facts(server, ring)
+        name = key or host.name
+        adv = tangkeys.advs(host.fleet, server, ring, [name])[name]
         out.append({"url": url(host, ring, server, port), "thp": thp, "adv": adv})
     return out
 
 
 def tree(host, servers):
-    """The Clevis configuration for this host's rings: N of them; with a switch ring, those AND it."""
+    """The Clevis configuration for this host's rings: N of them, each with the machine's own key. Where more than one is
+    required: those, or its emergency key on any one of them (silent but for the minutes after Unlock disk)."""
+    return tree_of(pins(host, servers), int(host.cfg["unlock"]["threshold"]),
+                   pins(host, servers, key=host.name + ".now") if emergency(host) else None)
+
+
+def emergency(host):
+    """Does its disk have an emergency key: more than one of its Tang servers must answer, and none is the controller's."""
+    u = host.cfg["unlock"]
+    return int(u.get("threshold") or 1) > 1 and len(u.get("rings") or []) > 1 and OPERATOR not in [str(r) for r in u["rings"]]
+
+
+def tree_of(main, n, now=None):
+    """[{url, adv}] of its Tang servers, how many must answer, and the emergency key's: Clevis's sss tree."""
     def tang(p):
-        return {"url": p["url"], "adv": json.loads(p["adv"])}
-    base = {"t": int(host.cfg["unlock"]["threshold"]), "pins": {"tang": [tang(p) for p in pins(host, servers)]}}
-    sw = switch_ring(host)
-    if not sw:
+        return {"url": p["url"], "adv": json.loads(p["adv"]) if isinstance(p["adv"], str) else p["adv"]}
+    base = {"t": int(n), "pins": {"tang": [tang(p) for p in main]}}
+    if not now:
         return base
-    return {"t": 2, "pins": {"sss": [base], "tang": [tang(p) for p in pins(host, servers, [sw])]}}
+    return {"t": 1, "pins": {"sss": [base, {"t": 1, "pins": {"tang": [tang(p) for p in now]}}]}}
 
 
 def tang_urls(cfg):
@@ -831,12 +857,80 @@ def tang_urls(cfg):
     return sorted(out)
 
 
-def _sig(cfg):
-    """A clevis sss tree in a form two of them compare by: threshold, tang URLs, sub-trees."""
+def _sig(cfg, keys=False):
+    """A clevis sss tree in a form two of them compare by: threshold, tang URLs, sub-trees. `keys`: each URL with the exchange
+    keys of its advertisement, so that a disk bound to another key of the same Tang server (the general one, a key before a
+    rotation, one of a Tang server made anew) is told from one bound to the machine's own key now."""
     pins_ = (cfg or {}).get("pins") or {}
     subs = pins_.get("sss") or []
-    return (int(cfg.get("t", 1)), tuple(sorted(p["url"] for p in pins_.get("tang") or [] if isinstance(p, dict))),
-            tuple(sorted(_sig(s) for s in (subs if isinstance(subs, list) else [subs]))))
+    tang = [p for p in pins_.get("tang") or [] if isinstance(p, dict)]
+    return (int(cfg.get("t", 1)), tuple(sorted((p["url"], _exchange(p.get("adv"))) if keys else p["url"] for p in tang)),
+            tuple(sorted(_sig(s, keys) for s in (subs if isinstance(subs, list) else [subs]))))
+
+
+def _b64json(text):
+    text = str(text or "")
+    return json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
+
+
+def _exchange(adv):
+    """The exchange keys (ECMR, deriveKey) of a Tang advertisement, as a JWS or as its key set: what a binding is made with."""
+    try:
+        if isinstance(adv, str):
+            adv = json.loads(adv)
+        if isinstance(adv, dict) and "payload" in adv:
+            adv = _b64json(adv["payload"])
+        return tuple(sorted("%s:%s:%s" % (k.get("crv"), k.get("x"), k.get("y")) for k in (adv or {}).get("keys") or []
+                            if isinstance(k, dict) and "deriveKey" in (k.get("key_ops") or [])))
+    except (ValueError, TypeError, AttributeError):
+        return ()
+
+
+def _jwe_sig(header):
+    """_sig(keys=True) of a binding, from the protected header of its JWE (Clevis's token): the tree it was made with."""
+    c = (header or {}).get("clevis") or {}
+    if c.get("pin") == "tang":
+        return None
+    sss = c.get("sss") or {}
+    tang, subs = [], []
+    for compact in sss.get("jwe") or []:
+        h = _b64json(str(compact).split(".", 1)[0])
+        inner = h.get("clevis") or {}
+        if inner.get("pin") == "tang":
+            tang.append(((inner.get("tang") or {}).get("url"), _exchange((inner.get("tang") or {}).get("adv"))))
+        elif inner.get("pin") == "sss":
+            subs.append(_jwe_sig(h))
+        else:
+            return None                 # (another pin, a TPM's: no Tang tree)
+    return (int(sss.get("t", 1)), tuple(sorted(tang)), tuple(sorted(subs)))
+
+
+def _bound_keys(listing):
+    """{slot: _sig(keys=True)} of each Clevis binding whose token LIST_SCRIPT gave."""
+    out = {}
+    for m in re.finditer(r"^token (\{.*\})\s*$", listing, re.M):
+        try:
+            tok = json.loads(m.group(1))
+            got = _jwe_sig(_b64json((tok.get("jwe") or {}).get("protected")))
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+        for slot in tok.get("keyslots") or []:
+            out[str(slot)] = got
+    return out
+
+
+def _right(listing, wanted_tree):
+    """Is the disk bound as wanted, and to the keys wanted: one binding, the same tree, each Tang server with the key the
+    tree names (by the tokens; without them, by the tree alone). The tokens decide where each binding has one: `clevis luks
+    list` gives one sub-tree per kind of pin, so a tree with the emergency key (two sss beside each other) never matched its
+    listing and was bound anew at every apply (the lab, 25 Dec 2026)."""
+    slots = [b[0] for b in _bound(listing)]
+    keys = _bound_keys(listing)
+    if len(slots) == 1 and slots[0] in keys:
+        return keys[slots[0]] == _sig(wanted_tree, keys=True)
+    if _bound_sigs(listing) != [_sig(wanted_tree)]:
+        return False
+    return not keys or all(keys.get(s) == _sig(wanted_tree, keys=True) for s in slots)
 
 
 def _ip_setting(host):
@@ -1010,6 +1104,8 @@ def unbind_rings(host, tgt):
                       "here to check before they go" % host.name)
         return False
     out = remote.run(tgt, UNBIND_SCRIPT, data=key.encode()).decode(errors="replace")
+    from . import tangkeys
+    tangkeys.applied_now(host.fleet, host.name, None)
     gone = [ln for ln in out.splitlines() if ln.startswith("unbound ")]
     if gone:
         util.say("%s: it names no Tang server any more: %d Clevis binding(s) removed; its disk unlocks with its LUKS password"
@@ -1102,10 +1198,12 @@ def key_print(public):
     return hashlib.sha256(" ".join(str(public).split()[:2]).encode()).hexdigest()[:16]
 
 
-def controller_line(public, coreos=False):
-    """A controller's line in a boot system: the command `unlock` and nothing else, never a forwarding."""
+def controller_line(public, coreos=False, allowed=()):
+    """A controller's line in a boot system: the command `unlock` and nothing else, never a forwarding. `allowed`: its Allowed
+    networks (unlock.ssh_from, CoreOS), as for the fleet's unlock key: a controller's key sends the LUKS password too."""
     if coreos:
-        return 'restrict,command="%s" %s' % (_COREOS_COMMAND, " ".join(str(public).split()[:2]))
+        return 'restrict,%scommand="%s" %s' % ('from="%s",' % ",".join(str(a) for a in allowed) if allowed else "", _COREOS_COMMAND,
+                                               " ".join(str(public).split()[:2]))
     return ('no-agent-forwarding,no-X11-forwarding,no-pty,no-port-forwarding,'
             'command="case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo %s; sleep 900;; esac" %s'
             % (_CONNECTED, " ".join(str(public).split()[:2])))
@@ -1408,10 +1506,13 @@ def bind(host, tgt, servers, force=False):
     if not key:
         raise KiwiError("%s: unlock: is set but its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
     wanted_tree = tree(host, servers)
+    leash = leash_script(host, wanted_tree)     # (a leash that cannot work is refused before the disk changes)
     iface = str((host.cfg.get("network") or {}).get("interface") or "")     # a board with two ports: the one named
     if not coreos and b"updated" in remote.run(tgt, PREPARE_DEBIAN, (_ip_setting(host) + "\n" + iface + "\n").encode()):
         util.say("%s: the initramfs now brings up the network at boot" % host.name)
-    changed = _rebind(host, tgt, key, wanted_tree, force=force)
+    changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers)
+    from . import tangkeys          # (the Tang servers it was bound to before answer for it no longer: tangkeys.allowed)
+    tangkeys.applied_now(host.fleet, host.name, tangkeys.binding(host.cfg["unlock"]))
     if coreos and b"updated" in remote.run(tgt, BOOT_NETWORK_COREOS, ("\n".join(boot_network_kargs(host)) + "\n").encode()):
         util.say("%s: its boot brings up the network for its Tang servers from the next boot on" % host.name)
     # (CoreOS too: one that stood alone first opened with its password only, and never rebooted for updates again once it
@@ -1425,7 +1526,6 @@ def bind(host, tgt, servers, force=False):
         remote.run(tgt, "systemctl disable --now kiwi-reboot-if-required.timer kiwi-staged-reboot.timer zincati.service 2>/dev/null || true")
     # and no machine restarts for updates while the rings that open it do not answer
     remote.run(tgt, INSTALL_RINGS_ANSWER, RINGS_ANSWER.encode())
-    leash = leash_script(host, wanted_tree)
     if leash:
         remote.run(tgt, INSTALL_LEASH, leash.encode())
         util.say("%s: the leash is on: when the Tang servers of its site are gone for a while it reboots locked" % host.name)
@@ -1437,10 +1537,18 @@ def bind(host, tgt, servers, force=False):
         _initramfs_ssh(host, tgt, servers)
         if coreos:
             util.say("%s: SSH in the initramfs comes with the next boot" % host.name)
-    try:        # its data disks: bound to the same Tang servers, its LUKS password in a second key slot
-        data_disks(host, tgt, wanted_tree, anew=force)
+    try:        # its data disks: bound to the same keys, its LUKS password in a second key slot
+        got = data_disks(host, tgt, wanted_tree, servers=servers, anew=force)
     except KiwiError as e:
+        if force:
+            raise
         util.warn("%s: the key slots of its data disks were not looked at: %s" % (host.name, str(e).splitlines()[-1][:160]))
+        got = {}
+    # new keys (rotate ring, rotate tang): the keys before go next, and a data disk still bound to them stayed locked after its
+    # next restart. One that is not there now is bound anew when it is back: its LUKS password opens it meanwhile
+    left = sorted(at for at, words in got.items() if words not in DATA_FINE + ("missing",))
+    if force and left:
+        raise KiwiError("%s: its data disk at %s is still bound to the old Tang keys: %s" % (host.name, left[0], got[left[0]]))
     return changed
 
 
@@ -1582,7 +1690,9 @@ while read -r at way key <&3; do
         have_t=$(printf '%%s\n' "$listing" | head -n 1 | sed -n "s/^[0-9]*: sss '{\"t\":\([0-9]*\).*/\1/p")
         have_u=$(printf '%%s\n' "$listing" | grep -o '"url":"[^"]*"' | cut -d'"' -f4 | LC_ALL=C sort -u | tr '\n' ' ')
         stale=
-        if [ "$(printf '%%s' "$slots" | wc -w)" != 1 ] || [ "$have_t" != "$want_t" ] || [ "$have_u" != "$want_u" ]; then stale=1
+        if [ "$key" = stale ] || [ "$(printf '%%s' "$slots" | wc -w)" != 1 ] || [ "$have_t" != "$want_t" ] || [ "$have_u" != "$want_u" ]; then stale=1
+        elif [ "$key" = right ]; then
+            :   # (bound to the keys wanted, as its token says: a Tang server may be silent for this machine now, by its At boot)
         elif ! by_tang; then
             # the same Tang servers and no key: away, or its binding is to Tang keys that are gone (the disk was not
             # plugged in while they were rotated). When one answers, it is bound anew to the keys they have now
@@ -1648,6 +1758,43 @@ true
 
 DATA_FINE = ("bound", "file", "password", "plain", "absent")     # DATA_SCRIPT's last word of a disk that needs nothing more
 
+# The Clevis tokens of its data disks: public, the advertisements each binding was made with (_bound_keys). stdin: a place a
+# line. stdout: "data PLACE token JSON" for each binding of a disk that is there
+DATA_TOKENS = r"""
+table=%s
+while read -r at; do
+    [ -n "$at" ] || continue
+    real=$(realpath -m "$at"); name=kiwi-data$(printf %%s "$real" | tr / -)
+    uuid=$(awk -v n="$name" '$1 == n {print $2; exit}' "$table" 2>/dev/null)
+    case $uuid in ''|-) continue ;; esac
+    dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null </dev/null) || continue
+    [ -b "$dev" ] || continue
+    cryptsetup luksDump "$dev" 2>/dev/null </dev/null | sed -n '/^Tokens:/,/^Digests:/s/^  \([0-9][0-9]*\): clevis$/\1/p' | while read -r t; do
+        printf 'data %%s token %%s\n' "$at" "$(cryptsetup token export --token-id "$t" "$dev" 2>/dev/null </dev/null | tr -d '\n')"
+    done
+done
+true
+""" % luks.DATA_TABLE
+
+
+def _data_marks(host, tgt, rows, wanted_tree):
+    """{place: "right" or "stale"}: is each data disk bound to the keys of `wanted_tree`, by its Clevis tokens, without asking
+    a Tang server. A machine's own key is silent while its At boot says so (tangkeys.py): a binding that gave no key counted
+    as one to keys that are gone, and was made anew at every apply. A disk whose tokens say nothing is left out: DATA_SCRIPT
+    asks its Tang servers then."""
+    said = remote.run(tgt, DATA_TOKENS, ("\n".join(at for at, _w in rows) + "\n").encode()).decode(errors="replace")
+    lines = {}
+    for ln in said.splitlines():
+        parts = ln.split(" ", 3)
+        if len(parts) == 4 and parts[0] == "data" and parts[2] == "token":
+            lines.setdefault(parts[1], []).append("token " + parts[3])
+    want, out = _sig(wanted_tree, keys=True), {}
+    for at, got in lines.items():
+        keys = _bound_keys("\n".join(got))
+        if keys:
+            out[at] = "right" if len(got) == 1 and set(keys.values()) == {want} else "stale"
+    return out
+
 
 def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, anew=False):
     """The key slots of this machine's encrypted data disks, as its way asks for them (data_way, DATA_SCRIPT), after
@@ -1675,9 +1822,23 @@ def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, a
             want_t, want_u = str(int(wanted_tree.get("t", 1))), "".join(u + " " for u in sorted(set(tang_urls(wanted_tree))))
             if anew:                    # (no binding it has is the one that is wanted)
                 want_t = "anew"
+    marks, prove = {}, False
+    if tree_line:
+        marks = _data_marks(host, tgt, rows, wanted_tree)
+        # a binding made anew is proven before the ones it had go: where Tang servers can be asked, they answer for it these
+        # minutes (without its emergency key), as for the system disk (_rebind), and no longer
+        prove = (want_t == "anew" or any(marks.get(at) != "right" for at, _w in rows)) and servers is not None \
+            and not _forwarded_rings(host) and OPERATOR not in [str(r) for r in host.cfg["unlock"]["rings"]]
     head = [pw, str(len(before))] + before + [tree_line, want_t, want_u]
-    lines = ["%s %s %s" % (at, w, util.b64(data_key(host, at)) if w == "file" else "-") for at, w in rows]
-    said = remote.run(tgt, DATA_SCRIPT, ("\n".join(head + lines) + "\n").encode()).decode(errors="replace")
+    lines = ["%s %s %s" % (at, w, util.b64(data_key(host, at)) if w == "file" else marks.get(at, "-")) for at, w in rows]
+    from . import tangkeys
+    if prove:
+        tangkeys.let(host.fleet, servers, [host.name], 2, person=False)
+    try:
+        said = remote.run(tgt, DATA_SCRIPT, ("\n".join(head + lines) + "\n").encode()).decode(errors="replace")
+    finally:
+        if prove:
+            tangkeys.shut(host.fleet, servers, [host.name])
     out, has_it = {}, []
     for ln in said.splitlines():
         if not ln.startswith("data "):
@@ -1797,22 +1958,37 @@ def _listing(host, tgt, key):
     return listing
 
 
-def _rebind(host, tgt, key, wanted_tree, force=False):
+def _rebind(host, tgt, key, wanted_tree, force=False, servers=None):
     listing = _listing(host, tgt, key)
     if not listing.startswith("device "):
         raise KiwiError("%s: no disk on the machine opens with the LUKS password on record" % host.name)
     dev = listing.split()[1]
     now = _bound(listing)
-    if _bound_sigs(listing) == [_sig(wanted_tree)] and not force:
+    if _right(listing, wanted_tree) and not force:
         return False
     old = " ".join(b[0] for b in now)
-    data = "%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old)
-    if b"self-unlock off" in remote.run(tgt, BIND_SCRIPT, data.encode()):
+    # the new binding proven before the old one goes, where its Tang servers can be asked now: opened for these minutes
+    # (planned: without the emergency key), closed again after
+    from . import tangkeys
+    prove = bool(old) and servers is not None and not _forwarded_rings(host) and OPERATOR not in [str(r) for r in host.cfg["unlock"]["rings"]]
+    if prove:
+        tangkeys.let(host.fleet, servers, [host.name], 2, person=False)
+    data = "%s\n%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if prove else "")
+    try:
+        said = remote.run(tgt, BIND_SCRIPT, data.encode())
+    finally:
+        if prove:
+            tangkeys.shut(host.fleet, servers, [host.name])
+    if b"self-unlock off" in said:
         util.warn("%s: Self-unlock is off: its LUKS header has no room for both" % host.name)
-    sw = switch_ring(host)
+    if b"no room beside the old binding" in said:
+        util.warn("%s: no room beside its old Clevis binding: it went first, and its LUKS password opened the disk meanwhile" % host.name)
+    after = _listing(host, tgt, key)        # (by the tokens: which keys it is bound to now, without asking a Tang server)
+    if _bound_keys(after) and not _right(after, wanted_tree):
+        raise KiwiError("%s: its disk is not bound to the keys its Tang servers have for it now" % host.name)
     util.say("%s: its disk is unlocked by %d of the Tang servers %s%s; its LUKS password stays for the console"
              % (host.name, int(host.cfg["unlock"].get("threshold") or 1), ", ".join(host.cfg["unlock"]["rings"]),
-                " and its dedicated Tang server %s (network unlock on and off)" % sw if sw else ""))
+                ", or its emergency key on any one of them after Unlock disk" if emergency(host) else ""))
     return True
 
 
@@ -1848,6 +2024,41 @@ def reached_at_boot(host, control):
     return False
 
 
+def on_control_lan(host, control):
+    """Does the control node reach this machine's boot system on its own LAN, by an address at home that is not its VPN one,
+    without a tunnel? Where its LAN is not known (the control node on DHCP): an address at home. Never a public one. A machine
+    with Tang servers is sent its LUKS password by the control node only so (docs/design/unlock.md, the outside review 5.3).
+    `control` None (no control node, a controller runs the watchdog): its LAN is not known either."""
+    return bool(lan_ways(host, control))
+
+
+def lan_ways(host, control):
+    """on_control_lan's ways: [(address, port, None)] of its boot system on the control node's own LAN. The control node's
+    LUKS password to a machine with Tang servers goes there only, never to another address of it (the review of 26 Dec 2026)."""
+    lan = _lan(control) if control is not None else None
+    # (its VPN address as remote.addresses has it too: from its role's settings, or the mesh's)
+    try:
+        mesh = (getattr(host, "role_settings", None) or {}).get("vpn_ip") or remote._mesh_address(host)
+    except (KiwiError, OSError, AttributeError, KeyError, TypeError, ValueError):
+        mesh = None
+    vpn = {str(a).split("/")[0] for a in [host.cfg.get("vpn_ip"), getattr(host, "vpn_ip", None), mesh] if a}
+    out = []
+    for a, port, via in ways_in(host, tunnels=False):
+        try:
+            ip = ipaddress.ip_address(str(a))
+        except ValueError:
+            continue                    # (a name: where it leads at boot is not known)
+        if via is None and str(ip) not in vpn and any(ip in n for n in _AT_HOME) and (lan is None or ip in lan.network):
+            out.append((a, port, via))
+    return out
+
+
+def over_the_internet(host, control):
+    """The control node sends this machine its LUKS password at boot, and not on its own LAN: a master at a hosting provider
+    without Tang servers (opened_unasked), to its boot system's SSH host key on record."""
+    return not (host.cfg.get("unlock") or {}).get("rings") and control_sends(host, control) and not on_control_lan(host, control)
+
+
 def opened_unasked(host):
     """Does someone open this disk at boot without being asked: bring the Tang server that is forwarded to it, or send its
     LUKS password to its boot system? The network's control node does (watchdog.step), unless the network or this machine
@@ -1856,8 +2067,23 @@ def opened_unasked(host):
     from . import machineagent, watchdog
     fleet = getattr(host, "fleet", None)
     return (fleet is not None and machineagent.control_host(fleet) not in (None, host)
-            and (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False and not watchdog._waits_for_a_person(host)
+            and not watchdog._waits_for_a_person(host)
             and (not ssh_only(host) or reached_at_boot(host, machineagent.control_host(fleet))))
+
+
+def control_sends(host, control):
+    """Does the control node send this machine its LUKS password over Boot SSH by itself where its Tang servers are silent
+    (docs/design/unlock.md, "Automatic without Tang"): on its own LAN, never through a tunnel, and not where its At boot or the
+    pause says wait, more than one Tang server is required, a person switched them off, or it has a leash. A machine without
+    Tang servers (the master of a first network): as opened_unasked says, over the Internet too (over_the_internet)."""
+    from . import rings as ringsmod
+    u = host.cfg.get("unlock") or {}
+    if control is None or control is host or not takes_password(host) or waits_for_a_person(host):
+        return False
+    if not u.get("rings"):
+        return opened_unasked(host)
+    return (int(u.get("threshold") or 1) <= 1 and not u.get("leash") and not ringsmod.held_off(host) and not _forwarded_rings(host)
+            and on_control_lan(host, control))
 
 
 def locked_advice(host, fleet_path, app=None):
@@ -2016,6 +2242,15 @@ def _alias(host, address, port):
     return []
 
 
+def boot_names(host, address, port):
+    """The names this machine's boot key is on record under in known_hosts.initramfs, as _initramfs_ssh and _alias write and
+    read them: [ADDRESS]:PORT for the address asked and each of its own, and the bare ones on port 22."""
+    out = []
+    for n in [address] + [a for a in remote.addresses(host) if a != address]:
+        out += ["[%s]:%s" % (n, port)] + ([n] if str(port) == "22" else [])
+    return out
+
+
 def waiting_place(host, runner=subprocess.run, tunnels=True):
     """(address, port, master) where this machine's initramfs waits for its key, or None; master None on its LAN. It is
     known by the key it shows, without logging in: a port that merely answers could be the system. Through a tunnel the
@@ -2023,7 +2258,7 @@ def waiting_place(host, runner=subprocess.run, tunnels=True):
     if not host.cfg["unlock"].get("ssh"):
         return None
     for a, port, via in ways_in(host, tunnels=tunnels):
-        if via is None and remote._answers(a, port) and remote.shows_key_from(a, port, _known_hosts(host), runner):
+        if via is None and remote._answers(a, port) and remote.shows_key_from(a, port, _known_hosts(host), runner, boot_names(host, a, port)):
             return a, port, None
         if via is not None and remote._answers(a, port) and _proves_boot_key(host, a, port, runner):
             return a, port, via
@@ -2052,7 +2287,7 @@ def boot_key_unknown(host, runner=subprocess.run):
         return None
     port = ssh_port(host)
     for a in remote.addresses(host):
-        if remote._answers(a, port) and not remote.shows_key_from(a, port, _known_hosts(host), runner) \
+        if remote._answers(a, port) and not remote.shows_key_from(a, port, _known_hosts(host), runner, boot_names(host, a, port)) \
                 and remote.speaks_ssh(a, port):
             return a
     return None
@@ -2140,7 +2375,7 @@ def _waits_at(host, address, port, via, used=False):
     if via:
         return remote.speaks_ssh(address, port)
     return remote._answers(address, port) and (
-        used and debian_like(host) or remote.shows_key_from(address, port, _known_hosts(host)))
+        used and debian_like(host) or remote.shows_key_from(address, port, _known_hosts(host), names=boot_names(host, address, port)))
 
 
 def _over(host, used, deadline, clock=time.monotonic, sleep=time.sleep, again=False):
@@ -2216,15 +2451,18 @@ def _until(ways, wrong, doubts, deadline):
 
 
 def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, clock=time.monotonic, sleep=time.sleep,
-             tunnels=True):
+             tunnels=True, ways=None):
     """The disk's key, handed to the initramfs over SSH, for when no ring can help. It goes
-    on stdin without a line end: Debian passes stdin to cryptsetup as it is. `tunnels` False: never through a master."""
+    on stdin without a line end: Debian passes stdin to cryptsetup as it is. `tunnels` False: never through a master.
+    `ways`: only these (lan_ways); none of them: nothing is sent."""
     if not takes_password(host):
         raise KiwiError("%s: its boot system has no SSH (unlock.ssh): type the LUKS password at its console" % host.name)
     key = luks.current_key(host) or luks.one_time_key(host)
     if not key:
         raise KiwiError("%s: its LUKS password is not on record (secrets/luks/%s.key)" % (host.name, host.name))
-    ways = ways_in(host, address, port, tunnels)
+    if ways is not None and not ways:
+        raise KiwiError("%s: its boot system is not on the control node's LAN: its LUKS password is not sent" % host.name)
+    ways = list(ways) if ways is not None else ways_in(host, address, port, tunnels)
     deadline, last = clock() + timeout, ""
     # on the control node, for a machine at another site: its boot system has no VPN, so nothing at this site reaches it
     # behind that site's router. Said after a short look instead of 300 s (nashi, 17 Dec 2026). Not when it has a tunnel
@@ -2369,7 +2607,7 @@ def _way(host):
     if host.target == "coreos-ram":
         return "in RAM"
     if cfg.get("rings"):
-        return "by a person (automated unlocking off)" if cfg.get("opens") == "by-a-person" else "by itself"
+        return "by itself"
     d = host.cfg.get("debian") or {}
     if host.target == "debian" and (d.get("encrypt") or d.get("partitioning") == "crypto"):
         return "by a person"            # encrypted, no ring: its key at the screen or over SSH
@@ -2398,6 +2636,18 @@ def _password_on_record(host):
         return os.path.isfile(luks.key_file(host))
     except (AttributeError, TypeError):         # (a machine no fleet holds: a test's, a sketch's)
         return False
+
+
+def _ssh_nets(fleet, host):
+    """The networks Boot SSH may be limited to from Disk unlock, each with its word: the VPN and the machine's LAN. CoreOS and
+    uCore only (Dropbear on Debian has no such limit: form.py's Allowed networks)."""
+    if host.target not in ("coreos", "ucore"):
+        return []
+    out = [[fleet.mesh_default(), "VPN"]]
+    lan = _lan(host)
+    if lan is not None and str(lan.network) != out[0][0]:
+        out.append([str(lan.network), "Its LAN"])
+    return out
 
 
 def picture(fleet, roles, ms, new=()):
@@ -2434,6 +2684,7 @@ def picture(fleet, roles, ms, new=()):
         for lost in recmod.start_alone(fleet, hosts, servers, off=(m, *new))[1]:
             if lost != m:
                 needs.setdefault(lost, []).append(m)
+    from . import tangkeys
     rows = []
     for h in sorted(hosts.values(), key=lambda x: x.name):
         cfg = h.cfg.get("unlock") or {}
@@ -2457,82 +2708,73 @@ def picture(fleet, roles, ms, new=()):
             else:
                 path = "the master's Tang port forward"
             rings.append({"ring": r, "server": getattr(server, "name", None) if not isinstance(server, OperatorRing)
-                          else "operator", "path": path})
-        sw = ringsmod.own(fleet, h)
-        sw_server = servers.get(sw, (None, 0))[0] if sw else None
-        if isinstance(sw_server, OperatorRing) or (sw_server is None and not switch_ring(h)):
-            sw, sw_server = "", None        # (this controller's own, or nobody's: nothing to stop)
-        sw_on = bool(sw_server) and sw not in [str(x) for x in ((getattr(sw_server, "module_settings", None) or {}).get("tang") or {}).get("stopped") or []]
-        for x in rings:
-            x["on"] = not ringsmod.is_stopped(servers, x["ring"])
-        way, auto = _way(h), wanted(h) and (not sw or sw_on) and not ringsmod.switched_off(fleet, h, servers)
-        # after a restart (of this machine, or of every one at once, a power cut): `opens` by itself; `waits` for a
-        # machine that could unlock it and is not up; `you`: a person unlocks it by its settings (no Tang server,
-        # automated unlocking off, or only this controller's); `empty`: in memory, it starts empty; "": nothing to unlock.
-        # (The owner, 12 Dec 2026: the page said "comes back unlocked", green, for two machines he unlocks by hand
-        # and one in RAM.)
+                          else "operator", "path": path, "on": not ringsmod.is_stopped(servers, r)})
+        way, at_boot = _way(h), tangkeys.mode(cfg)
+        acts = tangkeys.acts(fleet, cfg)
+        off = bool(rings) and ringsmod.switched_off(fleet, h, servers)
+        sends = control is not None and control_sends(h, control)
+        # after a restart nobody planned: `opens` by itself; `waits` for a machine that could unlock it and is not up;
+        # `you`: a person unlocks it (its At boot, the pause, a Tang server switched off, no Tang server and nobody who sends
+        # its LUKS password); `empty`: in memory; "": nothing to unlock (the owner, 12 Dec 2026: no green for what is not true)
         if way == "in RAM":
             after = "empty"
         elif way == "not encrypted":
             after = ""
-        elif not rings or not auto or all(x["server"] == "operator" for x in rings):
+        elif acts != "automatic" or off or (not rings and not sends) or (rings and all(x["server"] == "operator" for x in rings) and not sends):
             after = "you"
         else:
             after = "waits" if h.name in stuck else "opens"
-        # the control node sends its LUKS password to a machine of its LAN that waits, unless the network says that a person
-        # does (recovery.unlock). The page called these "Manual", and the owner was told that nothing opens them (20 Dec 2026)
-        # It does so on its own LAN only, never through a tunnel, so a machine it cannot reach there still waits (tried 20 Dec
-        # 2026: nashi, behind another router, waited while damson said it could not)
-        by_control = control is not None and ssh_only(h) and h is not control and opened_unasked(h)
-        if by_control:
-            after = "waits" if h.name in stuck else "opens"
-        rows.append({"name": h.name, "way": way, "auto": auto, "window": int(cfg.get("window") or 5), "by_control": by_control,
-                     "switch": sw, "switch_on": sw_on, "switch_server": getattr(sw_server, "name", None),
-                     "can_window": waits_for_a_person(h) and bool(cfg.get("ssh")),
+        rows.append({"name": h.name, "way": way, "at_boot": at_boot, "acts": acts, "paused": tangkeys.paused(fleet),
+                     "off": off, "by_control": sends, "minutes": int(cfg.get("minutes") or 5),
+                     "internet": bool(sends) and over_the_internet(h, control),
                      "self_unlock": selfunlock.settings(h),
                      "over_ssh": takes_password(h),     # (else its LUKS password is typed at its screen)
-                     "threshold": int(cfg.get("threshold") or 1) if rings else 0,
+                     "luks_kept": _password_on_record(h), "leash": bool(cfg.get("leash")),
+                     # (what Disk unlock's controls set, as its Settings tab has them: unlockset.py)
+                     "target": h.target, "ssh": bool(cfg.get("ssh")), "ssh_from": [str(x) for x in cfg.get("ssh_from") or []],
+                     "ssh_nets": _ssh_nets(fleet, h), "leash_min": 10 if cfg.get("leash") is True else int(cfg.get("leash") or 0),
+                     "leash_can": any(x["path"] == "the LAN" for x in rings),
+                     "threshold": int(cfg.get("threshold") or 1) if rings else 0, "emergency": bool(rings) and emergency(h),
+                     "tunnel": bool(forwarded),
                      "rings": rings, "openers": who_opens, "needs": sorted(needs.get(h.name, [])),
-                     "power_cut": after, "refill": control.name if control is not None else ""})
-    # the Tang servers themselves, on the machine that runs them: NBDE lists and switches them (the owner, 20 Dec 2026: "if
-    # there was another Tang server, where was it? I don't see it")
+                     "power_cut": after, "refill": control.name if control is not None else "",
+                     "is_control": h is control})
+    # the Tang servers themselves, on the machine that runs them: one row each, with its switch (the owner, 20 Dec 2026: "just
+    # disable the Tang server"); who waits while it is off; a disk that is not encrypted, where its Tang keys lie readable
     byname = {r["name"]: r for r in rows}
     for ring, (server, _port) in servers.items():
         if isinstance(server, OperatorRing) or server.name not in byname:
             continue
         on, who = not ringsmod.is_stopped(servers, ring), ringsmod.bound(fleet, ring)
-        # those that wait for a person without it: too few of their other Tang servers run
         alone = [n for n in who if n in byname and sum(1 for x in byname[n]["rings"] if x["ring"] != ring and x["on"])
-                 < max(1, byname[n]["threshold"]) or byname.get(n, {}).get("switch") == ring]
+                 < max(1, byname[n]["threshold"])]
         byname[server.name].setdefault("serves", []).append({"ring": ring, "on": on, "unlocks": who, "alone": alone,
+                                                             "plain": byname[server.name]["way"] == "not encrypted",
                                                              "rented": bool(server.provider())})
-    if control is not None and control.name in byname:
-        me, on = byname[control.name], (fleet.defaults.get("recovery") or {}).get("unlock", True) is not False
-        mine = [h.name for h in sorted(hosts.values(), key=lambda x: x.name) if h is not control and ssh_only(h) and h.name in byname
-                and reached_at_boot(h, control)]
-        if mine:
-            me["sends"] = {"on": on, "unlocks": mine}
-    could = ringsmod.plan(fleet, servers)["by"]         # (no Tang server yet, and one at home could: NBDE offers it)
+    could = ringsmod.plan(fleet, servers)["by"]         # (no Tang server yet, and one at home could: Disk unlock offers it)
     for r in rows:
         if could.get(r["name"]):
             r["could"] = could[r["name"]]
-        r["line"], r["more"] = line(r), more(r)
         if r["name"] in stuck:
-            r["first"] = first          # a person unlocks those after a power cut, and this one follows
+            r["first"] = first          # a person unlocks those after a restart, and this one follows
         r["attention"] = r["power_cut"] == "waits" and not r.get("first")
         if r["name"] in new:
-            r.update(new=True, line="Not installed yet", more="", attention=False, power_cut="", needs=[], can_window=False)
-            for key in ("could", "first", "serves", "sends"):
+            r.update(new=True, attention=False, power_cut="", needs=[])
+            for key in ("could", "first", "serves"):
                 r.pop(key, None)
-            continue
-        for x in (r.get("serves") or []) + [y for y in [r.get("sends")] if y]:
-            x["unlocks"] = [n for n in x["unlocks"] if n not in new]
-        if not (r.get("sends") or {}).get("unlocks"):
-            r.pop("sends", None)
-        by = [x["server"] for x in r["rings"] if x["server"]] or ([r["refill"]] if r["by_control"] else [])
-        if by and r["auto"] and all(n in new for n in by):          # (the machine that will unlock it is not there yet)
-            r["line"], r["more"] = "Manual until %s is installed" % _either(list(dict.fromkeys(by))), ""
+        else:
+            for x in r.get("serves") or []:
+                x["unlocks"] = [n for n in x["unlocks"] if n not in new]
+            by_ = [x["server"] for x in r["rings"] if x["server"]] or ([r["refill"]] if r["by_control"] else [])
+            if by_ and all(n in new for n in by_):          # (the machine that will unlock it is not there yet)
+                r["later"] = list(dict.fromkeys(by_))
+        r["chip"], r["line"] = by(r)
+        r["more"] = more(r)
     return rows
+
+
+def capital(text):
+    return text[:1].upper() + text[1:]
 
 
 def _either(names, word="or"):
@@ -2540,116 +2782,136 @@ def _either(names, word="or"):
     return names[0] if len(names) == 1 else "%s %s %s" % (", ".join(names[:-1]), word, names[-1])
 
 
-def line(r):
-    """How a machine's disk opens, in one sentence a person reads: the machines, not the rings (the
-    owner, 23 Nov 2026: "by itself, with 1 of… dafuq is this trying to tell me?")."""
+TANG, SSH, PASSWORD, SELF = "Tang", "Boot SSH", "LUKS password", "Self-unlock"
+CHIPS = {"automatic": TANG, "planned": "Planned restarts", "on-demand": "On demand"}
+BY_YOU, WAITING = "By you", "Waiting for unlock"
+AT_BOOT = (("automatic", "Automatic", "Unlocks without a person"),
+           ("planned", "Planned restarts", "Unlocks after restarts Kiwi made"),
+           ("on-demand", "On demand", "Waits until you press Unlock disk"))
+
+
+def by(r):
+    """(chip, line) of a machine's disk (docs/design/unlock.md, part 9 of the owner's words of 25 Dec 2026): who unlocks it and
+    how, in one line of 50 characters at most; the machines, never their Tang servers' names; the chip says when."""
     way = r["way"]
+    if r.get("new"):                # (what its disk does is seen once it is installed: no judgement before)
+        return "", "Not installed yet"
     if way == "not encrypted":
-        return "Not encrypted"
+        return "", "Not encrypted"
     if way == "in RAM":
-        return "Runs in memory: nothing to unlock"
-    if r.get("by_control"):
-        return "Unlocked by %s, over the LAN" % (r.get("refill") or "the control node")
-    if not r["rings"]:
-        return "Manual: Unlock disk or LUKS password"
-    if not r.get("auto", True):
-        off = [x["server"] for x in r["rings"] if x.get("on") is False and x["server"]]
-        if off:
-            return "Manual: the Tang server on %s is off" % _either(off, "and")
-        return "Manual: " + ("Unlock disk or LUKS password" if r.get("over_ssh", True) else "LUKS password at the console")
-    if r.get("switch") and not r.get("switch_on", True):
-        return "Manual: Unlock disk or LUKS password"
+        return "", "Runs in RAM"
+    if r.get("later"):
+        return (TANG if r["rings"] else SSH), "Once %s installed" % ("%s is" % r["later"][0] if len(r["later"]) == 1 else "%s are" % _either(r["later"], "and"))
+    # what acts, not what is set: with the pause on an Automatic machine unlocks after planned restarts only, and says so
+    when = {"planned": "after planned restarts", "on-demand": "when you allow"}.get(r.get("acts") or r.get("at_boot") or "automatic", "")
+    if when == "when you allow" and (r.get("self_unlock") or {}).get("updates"):
+        # On demand and Self-unlock for updates both: Self-unlock wins for an update's restart, its TPM opens it; every other
+        # restart waits for Unlock disk (the owner, 25 Dec 2026: "self-unlock should win in that case", a rare case at all)
+        when = "when you allow; updates: TPM"
     who = list(dict.fromkeys("this controller" if x["server"] == "operator" else x["server"] for x in r["rings"] if x["server"]))
-    n = int(r.get("threshold") or 1)
-    if sum(1 for x in r["rings"] if x["server"]) < n:       # (not enough of its Tang servers have a machine, or none has)
-        return "Manual: no machine runs its Tang server" if not who else "Manual: too few of its Tang servers run"
-    return ("Unlocked by %s" % _either(who) if n <= 1 or len(who) == 1
-            else "Unlocked by %d of %s together" % (n, _either(who, "and")))
+    if who:
+        n = int(r.get("threshold") or 1)
+        if r.get("off"):           # (the ones switched off, not every one it has: lime off said "lime and medlar is off")
+            off = list(dict.fromkeys(x["server"] for x in r["rings"] if x["server"] and x.get("on") is False)) or who
+            return TANG, ("Tang on %s %s off: it waits for you" % (_either(off, "and"), "are" if len(off) > 1 else "is"))[:50]
+        text = "Tang on " + needed(who, n, short=bool(when))
+        if r.get("tunnel") and not when:
+            text += ", by tunnel"
+        text += ", " + when if when else ""
+        # (50 characters; then "Tang, after planned restarts": the same words as the pause's row and At boot, never shortened)
+        return TANG, text if len(text) <= 50 else ("Tang, " + when)[:50]
+    if r.get("by_control"):
+        if when:            # (50 characters)
+            return SSH, "LUKS password from %s, %s" % (r.get("refill") or "the control node", when)
+        text = "%s sends its LUKS password" % (r.get("refill") or "The control node")
+        if r.get("internet"):
+            text = text + ", over the Internet" if len(text) <= 31 else text.replace("its LUKS password", "it over the Internet")
+        return SSH, text[:50]
+    if r.get("over_ssh", True):
+        return SSH, ("No Tang yet: you unlock it in Kiwi" if r.get("is_control") or not r.get("refill")
+                     else "Unlock disk sends its LUKS password")
+    return PASSWORD, "Typed at its screen"
+
+
+def needed(who, n, short=False):
+    """The machines whose Tang servers unlock a disk, and how many of them it takes: "lychee or lime", "lime and medlar, both
+    needed" (`short`: "(both)", beside more words)."""
+    if n <= 1 or len(who) <= 1:
+        return _either(who, "or")
+    count = ("both" if len(who) == 2 else "all") if n >= len(who) else "%d" % n
+    return "%s (%s)" % (_either(who, "and"), count) if short else "%s, %s needed" % (_either(who, "and"), count)
+
+
+def line(r):
+    """What a machine's row says, the line under its name."""
+    return by(r)[1]
 
 
 def more(r):
-    """What the line of a machine's disk leaves out, for its row's ⓘ: "" when the LAN is the way."""
-    far = [x["server"] for x in r.get("rings") or [] if x["server"] and x["path"] != "the LAN"]
-    return "Through a tunnel to %s." % _either(list(dict.fromkeys(far)), "and") if far and r.get("auto", True) else ""
+    """What the line of a machine's disk leaves out, for its row's ⓘ."""
+    if r.get("emergency"):
+        return "All its Tang servers must answer; after Unlock disk any one of them is enough."
+    return ""
 
 
 def restart_words(rows):
-    """What a restart of every machine at once does, as a row's (line, info); summary() is the sentence of it."""
+    """What a restart of every machine at once does, in one line under "After a restart": "Tang unlocks 4. quince waits for
+    you." (the owner's words, 25 Dec 2026), and what follows, for its ⓘ."""
     there = [r for r in rows if not r.get("new")]
     if rows and not there:
         return "No machine is installed yet", ""
-    first = [n for n in next((r["first"] for r in rows if r.get("first")), []) if n in [r["name"] for r in there]]
-    wait = [r["name"] for r in rows if r.get("power_cut") in ("waits", "you") or r["name"] in first]
-    follow = [r["name"] for r in rows if r.get("first") and r["name"] not in first] if first else []
-    wait = [n for n in wait if n not in follow]
-    empty = [r["name"] for r in rows if r.get("power_cut") == "empty"]
     s = lambda xs: "s" if len(xs) == 1 else ""          # noqa: E731
-    more = ["Then %s unlock%s automatically." % (_either(follow, "and"), s(follow))] if follow else []
-    if wait:
-        if empty:
-            more.append("%s start%s empty, in memory." % (_either(empty, "and"), s(empty)))
-        return ("%s wait%s for a person" % (_either(wait, "and") if len(wait) < 4 else "%d machines" % len(wait), s(wait)), " ".join(more))
-    if empty:
-        who = sorted({r.get("refill") or "" for r in rows if r.get("power_cut") == "empty"})
-        return ("%s start%s empty, in memory" % (_either(empty, "and"), s(empty)),
-                "The control node %s applies %s again." % (who[0], "it" if len(empty) == 1 else "them") if who and who[0] and len(who) == 1
-                else "Nothing applies it until a controller does.")
-    needs = sorted({m for r in rows for m in r.get("needs") or []})
-    if needs:
-        return "Every disk unlocks if %s start%s" % (_either(needs, "and"), s(needs)), "The others unlock each other from there."
-    return "Every disk unlocks automatically", ""
+    first = [n for n in next((r["first"] for r in there if r.get("first")), []) if n in [r["name"] for r in there]]
+    follow = [r["name"] for r in there if r.get("first") and r["name"] not in first]
+    tang = [r["name"] for r in there if r.get("power_cut") == "opens" and r["rings"]]
+    sent = [r["name"] for r in there if r.get("power_cut") == "opens" and not r["rings"]]
+    you = [r["name"] for r in there if (r.get("power_cut") == "you" or r["name"] in first or
+                                        (r.get("power_cut") == "waits" and not r.get("first"))) and r["name"] not in follow]
+    unlocks = ("Tang unlocks %d%s." % (len(tang), ", Boot SSH %d" % len(sent) if sent else "") if tang else
+               "Boot SSH unlocks %d." % len(sent) if sent else "")
+    said = [x for x in (unlocks,) if x]
+    if you:
+        said.append("%s wait%s for you." % (_either(you, "and") if len(you) < 3 else "%d machines" % len(you), s(you)))
+        if len(" ".join(said)) > 50:            # (a line under a title: 50 characters at most)
+            said[-1] = "%d machines wait for you." % len(you) if len(you) > 1 else said[-1]
+    if not said:
+        said.append("Nothing to unlock.")
+    return " ".join(said), ("Then %s unlock%s by Tang." % (_either(follow, "and"), s(follow)) if follow else "")
+
+
+def in_ram(rows):
+    """[(machine, who sets it up again or "")] of the machines that run in RAM and start empty after a restart."""
+    return [(r["name"], r.get("refill") or "") for r in rows if r.get("power_cut") == "empty" and not r.get("new")]
+
+
+def ram_words(rows):
+    """A sentence for each machine in RAM, naming who sets it up again: the only place that says one stays empty (the
+    review of 25 Dec 2026 put it back; 4adfe3b5 had dropped it)."""
+    return ["%s runs in RAM: %s sets it up again." % (n, who or "nothing") for n, who in in_ram(rows)]
 
 
 def summary(rows):
-    """(state, sentence): what a restart of every machine at once does (a power cut), for the whole network. Green only
-    when everything comes back by itself: `bad` when a machine that should unlock by itself cannot, `warn` when one waits
-    for a person by its settings or starts empty in memory (the owner, 12 Dec 2026), `new` when none is installed yet."""
-    def names(xs):
-        return _either(xs, "and"), "s" if len(xs) == 1 else ""
+    """(state, sentence): what a restart of every machine at once does, for the whole network. `bad` only when a machine that
+    should unlock by itself cannot; `warn` when a machine in RAM is set up again by nothing; a machine that waits for a person
+    by its settings is his choice and no warning (the owner, 19 Dec 2026: "why is it orange?"); `new` when none is installed
+    yet."""
     if rows and all(r.get("new") for r in rows):
         return "new", "No machine is installed yet."
-    rows = [r for r in rows if not r.get("new")]
-    first = next((r["first"] for r in rows if r.get("first")), [])
-    follow = [r["name"] for r in rows if r.get("first") and r["name"] not in first]
-    if not follow:              # (nobody comes up after them: each is said as it is)
-        first = []
-    stuck = [r["name"] for r in rows if r.get("power_cut") == "waits" and r["name"] not in first + follow]
-    you = [r["name"] for r in rows if r.get("power_cut") == "you" and r["name"] not in first + follow]
-    empty = [r for r in rows if r.get("power_cut") == "empty"]
-    said = []
-    if first:
-        said.append("%s wait%s for %s%s" % ((names(first) if len(first) < 4 else ("%d machines" % len(first), ""))
-                                              + ("its LUKS password" if len(first) == 1 else "their LUKS passwords",
-            ("; then %s unlock%s automatically" % names(follow) if len(follow) < 4 else "; then %d others unlock automatically" % len(follow))
-            if follow else "")))
-    if stuck:
-        said.append("%s wait%s: no unlocking machine up" % names(stuck))
-    if you:
-        said.append("%s wait%s for a manual unlock (Unlock disk or LUKS password)" % names(you) if len(you) < 4
-                    else "%d machines wait for a manual unlock" % len(you))      # (which ones: each row says it)
-    if empty:
-        who = sorted({r.get("refill") or "" for r in empty})
-        said.append("%s run%s in memory and start%s empty: %s" % (
-            names([r["name"] for r in empty]) + ("s" if len(empty) == 1 else "",
-            "the control node %s applies %s role again" % (who[0], "its" if len(empty) == 1 else "their")
-            if who and who[0] and len(who) == 1 else "nothing applies %s role again until a controller does" % ("its" if len(empty) == 1 else "their"))))
-    if said:
-        return ("bad" if stuck else "warn"), "After a restart, " + "; ".join(said) + "."
-    first = sorted({m for r in rows for m in r.get("needs") or []})
-    if first:
-        return "ok", ("After a restart everything comes back unlocked by itself, as long as %s start%s: %s need%s no "
-                      "unlocking, and the others unlock each other from there." % (
-                          _either(first, "and"), "s" if len(first) == 1 else "", "it" if len(first) == 1 else "they",
-                          "s" if len(first) == 1 else ""))
-    return "ok", "After a restart everything comes back unlocked by itself."
+    words, then = restart_words(rows)
+    stuck = [r for r in rows if r.get("power_cut") == "waits" and not r.get("first")]
+    state = "bad" if stuck else "warn" if any(not who for _n, who in in_ram(rows)) else "ok"
+    return state, " ".join(["After a restart: " + words + (" " + then if then else "")] + ram_words(rows))
 
 
 def say_picture(rows, out=print):
-    """The rows in words: one line per machine, and what a restart does."""
+    """The rows in words: one line per machine with its chip, and what a restart does."""
     width = max([len(r["name"]) for r in rows] + [6])
     for r in rows:
-        out("%-*s  %s" % (width, r["name"], " · ".join(x for x in (r["line"], r.get("more")) if x)))
+        out("%-*s  %s%s" % (width, r["name"], r["line"], "  [%s]" % r["chip"] if r.get("chip") else ""))
+    paused = any(r.get("paused") for r in rows)
     out("")
+    if paused:
+        out("Automatic unlock is paused: machines unlock after planned restarts only.")
     out(summary(rows)[1])
 
 
@@ -2700,5 +2962,6 @@ def authorized_lines(host, servers=None):
     for opener, _ring, via, _port in (openers(host, servers) if servers else []):
         lines.append(opener_line(host, opener, via))
     # each controller phone's own key: the command `unlock` only (the unlock kit)
-    lines += [controller_line(k, coreos=not debian_like(host)) for _n, k in sorted(controller_keys(host.fleet).items())]
+    lines += [controller_line(k, coreos=not debian_like(host), allowed=host.cfg["unlock"].get("ssh_from") or [])
+              for _n, k in sorted(controller_keys(host.fleet).items())]
     return lines

@@ -20,6 +20,8 @@ general default". The usual ways stay a Tang server, a second control node, or *
   meanwhile."
 - **Self-unlock for updates** (`unlock.self: updates`, a switch per machine, off by default): the reboot an update needs, in its
   window or by **Update**. It is on only from right before that reboot until right after it.
+  It wins over At boot *On demand* for that reboot (the owner, 25 December 2026); every other restart of such a machine
+  waits for Unlock disk.
 - The info beside them: "Its TPM checks the Secure Boot keys, not which system starts. Whoever has the machine for minutes while
   this is on can keep the disk's key."
 - After the restart its status says *Unlocked itself (TPM)*, and the switch is off again.

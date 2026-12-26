@@ -349,9 +349,9 @@ class WriteAStick(unittest.TestCase):
             self.assertIn("USB sticks plugged in right now: /dev/sdb (16G SanDisk)", out.getvalue())
             with mock.patch.object(sys.stdin, "isatty", lambda: False), self.assertRaises(util.KiwiError) as e:
                 cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
-            self.assertIn("erases everything on /dev/sdb: run this in a terminal, or with --yes", str(e.exception))
+            self.assertIn("erases everything on /dev/sdb: run this in a terminal, or with --erase", str(e.exception))
             with mock.patch.object(stick, "Bus", lambda: Drives(self.target)):
-                cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb", "--yes"]))
+                cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb", "--erase"]))
         self.assertIn("papaya.iso is on /dev/sdb (9 MB): take the stick out and start the machine from it", out.getvalue())
         with open(self.image, "rb") as a, open(self.target, "rb") as b:
             self.assertEqual(a.read(), b.read())

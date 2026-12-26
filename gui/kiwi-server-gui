@@ -9472,7 +9472,7 @@ class Window(Adw.ApplicationWindow):
         def resp(_d, r):
             if r == "go":
                 dev = sticks[pick.get_selected()][0]
-                self.spawn(["stick", media, dev, "--yes"], "Writing %s's install media to %s…" % (h, dev))
+                self.spawn(["stick", media, dev, "--erase"], "Writing %s's install media to %s…" % (h, dev))
         dlg.connect("response", resp)
         dlg.present(self)
 

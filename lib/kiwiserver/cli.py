@@ -13815,9 +13815,9 @@ def cmd_stick(args):
             util.say("no USB stick is plugged in right now")
         return
     what = dict(sticks).get(args.device, "")
-    if not args.yes:
+    if not args.erase:
         if not sys.stdin.isatty():      # erasing a stick is never taken for granted
-            raise KiwiError("writing %s erases everything on %s: run this in a terminal, or with --yes" % (args.file, args.device))
+            raise KiwiError("writing %s erases everything on %s: run this in a terminal, or with --erase" % (args.file, args.device))
         if input("Write %s to %s%s? EVERYTHING ON IT IS ERASED. [y/N]: " % (
                 os.path.basename(args.file), args.device, " (%s)" % what if what else "")).strip().lower() not in ("y", "yes"):
             util.say("nothing written")
@@ -14357,7 +14357,7 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 module sources: modules from other repositories, pinned to a commit
   kiwi-server targets                           coreos, ucore, debian, armbian, coreos-ram: the operating systems
   kiwi-server toolchain [status|build]          the build tools: butane / coreos-installer / xorriso, native or container
-  kiwi-server stick <file> [device] [--yes]     install media onto a USB stick (everything on it is erased);
+  kiwi-server stick <file> [device] [--erase]   install media onto a USB stick (everything on it is erased);
                                                 without a device: the USB sticks plugged in now
   kiwi-server doctor                            is everything here?
 
@@ -15129,7 +15129,7 @@ def build_parser():
     sub("toolchain", cmd_toolchain).add_argument("action", nargs="?", choices=("status", "build"))
     s = sub("stick", cmd_stick); s.add_argument("file", help="the install media: an .iso or .img file")
     s.add_argument("device", nargs="?", help="the USB stick, as /dev/sdX (without: the sticks plugged in now)")
-    s.add_argument("--yes", action="store_true", help="write without asking first")
+    s.add_argument("--erase", action="store_true", help="write without asking first: everything on the stick is erased")
     sub("doctor", cmd_doctor)
     sub("version", cmd_version)
     s = sub("helper", cmd_agent, aliases=["agent"])

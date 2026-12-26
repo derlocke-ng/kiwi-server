@@ -101,7 +101,10 @@ esac
 """.replace("OPENED", OPENED)
 
 # in the loop over its Tang servers' containers ($rt, $c): when each opened a disk in the last half hour
-TANG = r"""        timeout 10 "$rt" logs -t --since 30m --tail 300 "$c" 2>&1 | awk '/POST \/rec\/.* => 200/ {print $1}' | tail -n 20 | while read -r t; do
+# Every answer 200 that is not an advertisement's: tangd's request and its answer stand on lines of their own when jose's
+# errors or another request cut them (the lab, 25 Dec 2026), and each line has its time (-t). Whose request it was the log
+# cannot say: the machine's own word decides that (resolve)
+TANG = r"""        timeout 10 "$rt" logs -t --since 30m --tail 300 "$c" 2>&1 | awk '/=> 200/ && !/GET \/adv/ {print $1}' | tail -n 20 | while read -r t; do
             kv tang_opened "${c#k?-tang-} $(date -d "$t" +%s 2>/dev/null)"
         done
 """

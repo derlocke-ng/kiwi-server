@@ -263,7 +263,8 @@ def update(state, machines, services, happened, now, after=600, acks=None, opene
             if due:
                 d = {"first": now, "last": now, "n": 1} if d is None else dict(d, last=now, n=d["n"] + 1)
                 events.append({"kind": "did", "level": "warn" if e["kind"] in ("restarted", "unlocked", "switch") else "bad",
-                               "text": e["text"] if d["n"] == 1 else "Still: %s" % e["text"]})
+                               "text": e["text"] if d["n"] == 1 else "Still: %s" % e["text"], "host": e["host"], "what": e["kind"],
+                               "first": d["n"] == 1})
             did[key] = d
             seen_did.add(key)
     for key in [k for k, d in did.items() if k not in seen_did and now - (d.get("last") if isinstance(d, dict) else d or 0) > 3600]:
@@ -325,6 +326,61 @@ def history(state, site, now, n=HISTORY_DAYS):
     return out, (100.0 * answered / asked if asked else None)
 
 
+WAITS = (" is waiting for unlock at boot", " is waiting for unlock at boot: it waits for Unlock disk")
+HOW = {"tang": "Unlocked by Tang.", "tpm": "Unlocked itself (TPM).", "console": "Unlocked at its console.",
+       "password": "Unlocked with its LUKS password."}
+
+
+def restarts(state, events, restarted, last, now=None):
+    """The restarts nobody planned, as ONE event of this look (docs/design/unlock.md; the owner, 19 and 25 Dec 2026: told in both
+    cases, a planned one is quiet): the machines that wait for unlock now, first told (watchdog's "locked"), and those that came
+    back unlocked (`restarted`: [{host, at, how}] of the control node's reports). `last`: {machine: its last report}, about when
+    it went down. A machine told as waiting is not told again when it comes back from that restart. The events with that one in
+    place of theirs."""
+    now = now or time.time()
+    told = state.setdefault("restart_told", {})
+    for h in [h for h, t in told.items() if now - t > 86400]:
+        del told[h]
+    waits, out = {}, []
+    for e in events:
+        if e.get("what") == "locked" and e.get("first") and e["text"] in (e["host"] + w for w in WAITS):
+            waits[e["host"]] = (last or {}).get(e["host"]) or now
+            told[e["host"]] = now
+        else:
+            out.append(e)
+    back = {}
+    for r in restarted or []:
+        h = r.get("host")
+        if not h or h in waits:
+            continue
+        if h in told:               # (told as waiting: this is that restart, it came back)
+            del told[h]
+            continue
+        back[h] = (r.get("at") or now, HOW.get(r.get("how") or "", "It runs again."))
+    if not waits and not back:
+        return out
+    at = min([t for t in waits.values()] + [t for t, _w in back.values()])
+    when = _clock(at, now)
+    names = sorted(waits) + sorted(back)
+    if len(names) == 1 and waits:
+        title, text = "%s waits for unlock" % names[0], "Restarted %s. Tap to unlock." % when
+    elif len(names) == 1:
+        title, text = "%s restarted" % names[0], "%s, not planned. %s" % (when, back[names[0]][1])
+    else:
+        hows = {w for _t, w in back.values()}
+        title = "%d machines restarted" % len(names)
+        text = " ".join([when + "."] + (["Waiting: %s." % ", ".join(sorted(waits))] if waits else []) +
+                        (["Unlocked: %s." % ", ".join(sorted(back))] if back else []) +
+                        ([hows.pop()] if len(hows) == 1 and back and not waits else []))
+    go = ("/hosts/%s" % names[0]) if len(names) == 1 else "/unlock" if waits else "/machines"
+    return [{"kind": "restart", "level": "bad" if waits else "info", "title": title, "text": text, "go": go,
+             "hosts": names}] + out
+
+
+def _clock(at, now):
+    return util.at(at) if util.at(at, "%Y-%m-%d") == util.at(now, "%Y-%m-%d") else util.at(at, "%-d %b %H:%M")
+
+
 def message(events, network="", ack_url=""):
     """(title, text, level) of one message about these events. An emergency in it: its title says
     so, and `ack_url` (the control page's) gives the link that says "I have it"."""
@@ -332,15 +388,21 @@ def message(events, network="", ack_url=""):
     urgent = [e for e in events if e.get("level") == "emergency"]
     if urgent:
         name += ", incident"
-    wrong = [e for e in events if e["kind"] != "fine"]
+    wrong = [e for e in events if e["kind"] not in ("fine", "restart")]
+    if len(events) == 1 and events[0]["kind"] == "restart":
+        return ("%s: %s" % (name, events[0]["title"]))[:200], events[0]["text"], events[0]["level"]
+    restart = next((e for e in events if e["kind"] == "restart"), None)
     if len(events) == 1:
         title = "%s: %s" % (name, events[0]["text"])
+    elif restart and not urgent:
+        title = "%s: %s" % (name, restart["title"])
     elif wrong:
         title = "%s: %d problems" % (name, len(wrong)) if len(wrong) > 1 else "%s: %s" % (name, wrong[0]["text"])
     else:
         title = "%s: OK again" % name
-    lines = ["%s %s%s" % ("OK again:" if e["kind"] == "fine" else "Done automatically:" if e["kind"] == "did" and e["level"] == "warn"
-                           else "Wrong:", e["text"], "\n  What to do: " + e["hint"] if e.get("hint") else "") for e in events]
+    lines = ["%s. %s" % (e["title"], e["text"]) if e["kind"] == "restart" else
+             "%s %s%s" % ("OK again:" if e["kind"] == "fine" else "Done automatically:" if e["kind"] == "did" and e["level"] == "warn"
+                          else "Wrong:", e["text"], "\n  What to do: " + e["hint"] if e.get("hint") else "") for e in events]
     level = "emergency" if urgent else "bad" if any(e["level"] == "bad" for e in events) else "warn" if wrong else "info"
     if urgent and ack_url:
         lines.append("")

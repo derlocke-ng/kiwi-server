@@ -29,8 +29,9 @@ This is network unlock, known as NBDE (Network-bound disk encryption).
 
 Open **Disk unlock** on the control page. It shows which machine unlocks which, and has:
 
-- **Set up**, if machines of yours could unlock each other and do not yet
-- a switch for each machine, to turn this off when it is stolen or when you want to type the password yourself
+- *At boot* for each machine: *Automatic*, *Planned restarts* or *On demand* (then it waits for you after a restart)
+- *Pause automatic unlock* for the whole network, and a switch for each Tang server
+- in each machine's row its Tang servers, *Required responses*, *Boot SSH* and *Reboot on Tang loss*
 
 If no Tang server answers, the machine shows *Waiting for unlock*, and you press **Unlock disk** on its page.
 

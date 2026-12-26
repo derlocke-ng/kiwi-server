@@ -41,6 +41,7 @@ sys.path.insert(0, os.path.join(SRC, "lib"))
 MASTERS = {"gate": "203.0.113.1", "gate-b": "203.0.113.2"}
 SITES = {"home": ("203.0.113.8", "192.168.1"), "office": ("203.0.113.9", "192.168.2")}
 START = {"lime": ("home", 20), "kumquat": ("home", 21), "nashi": ("office", 30)}
+OFF = ()                # machines whose mesh app has direct connections off (mesh.direct: false)
 PHONE = "annas-phone"
 bad = 0
 
@@ -185,7 +186,7 @@ class Drill:
         for n in START:
             hosts[n] = {"role": "node", "network": {"dhcp": True},
                         "node": {"modules": ["mesh"], "pub_iface": "lan", "docker_dir": os.path.join(self.w, n),
-                                 "mesh": {"config_a": "secrets/%s.home.conf" % n}}}
+                                 "mesh": dict({"config_a": "secrets/%s.home.conf" % n}, **({"direct": False} if n in OFF else {}))}}
         path = self.put("net/fleet.yaml", yaml.safe_dump({"defaults": {
             "target": "debian", "domain": "home", "timezone": "Europe/Berlin", "disk": "/dev/sda",
             "admin": {"user": "core", "password": "a-made-up-one", "ssh_keys": ["ssh-ed25519 " + "A" * 68 + " drill"]},
@@ -309,12 +310,19 @@ class Drill:
             with open(p, "w") as f:
                 f.write("\n".join(lines) + "\n")
         for n in START:
-            p = os.path.join(self.w, n, "peers")
-            with open(p + ".new", "w") as f:
-                f.write(self.control.near_text(n) or "")
-            os.chmod(p + ".new", 0o600)
-            os.replace(p + ".new", p)
-        return {n: [x.split()[0] for x in open(os.path.join(self.w, n, "peers"))] for n in START}
+            self.take(n)
+        return {n: [x.split()[0] for x in (open(p) if os.path.exists(p) else [])] for n in START for p in [os.path.join(self.w, n, "peers")]}
+
+    def take(self, n):
+        """The control node's answer, its neighbours, where the mesh app reads it."""
+        self.write(n, self.control.near_text(n) or "")
+
+    def write(self, n, text):
+        p = os.path.join(self.w, n, "peers")
+        with open(p + ".new", "w") as f:
+            f.write(text)
+        os.chmod(p + ".new", 0o600)
+        os.replace(p + ".new", p)
 
     # ---- what is looked at, and what happens ----
     def dev(self, n, address):

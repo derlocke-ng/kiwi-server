@@ -225,7 +225,7 @@ connected from. Away from your network it waits for its LUKS password.
 
 **What you do.**
 
-1. Turn off network unlock for it at once: **Disk unlock**, its switch.
+1. Remove it at once (its page, **Remove**): its keys go from every Tang server.
 2. Rotate its Tang servers' keys (**Rotate keys**, *Tang keys*).
 3. Count what it held while it ran as known: the passwords of its apps, a warm
    standby's way to another machine's data, and on a backup server the key of the

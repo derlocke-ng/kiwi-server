@@ -432,10 +432,11 @@ class TestWhoItWas(unittest.TestCase):
 
     def test_a_rented_tang_server_says_who_else_could(self):
         serves = {"ring": "infra", "on": True, "unlocks": ["damson"], "alone": ["damson"], "rented": True}
-        sub = lambda **kw: ui.tang_rows([{"name": "crumble", "serves": [dict(serves, **kw)]}])[0]["sub"]       # noqa: E731
-        self.assertEqual(sub(), "Unlocks damson. Its provider could too")
-        self.assertEqual(sub(rented=False), "Unlocks damson")
-        self.assertEqual(sub(on=False), "Off: damson waits for a person")
+        got = lambda **kw: ui.tang_rows([{"name": "crumble", "serves": [dict(serves, **kw)]}])[0]       # noqa: E731
+        # (the row says whom it unlocks, its ⓘ that the provider could too: docs/design/unlock.md, 25 Dec 2026)
+        self.assertEqual((got()["sub"], got()["info"]), ("Unlocks damson", "Rented server: its provider reads its disk, and with it these Tang keys."))
+        self.assertNotIn("info", got(rented=False))
+        self.assertEqual(got(on=False)["sub"], "Off: damson waits for you")
 
 
 @unittest.skipUnless(AGE, "age not installed")

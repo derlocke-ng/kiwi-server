@@ -1534,8 +1534,9 @@ def warn_master_at_lan(h):
         return
     other = next(m.name for m in every if m is not h)
     msg = ("its public endpoint %s (vpn-server.wg_host) is a LAN address: machines at other sites and phones on mobile data reach "
-           "it only through %s, and lose the VPN when %s is down. Give it an address the Internet reaches, with UDP %d forwarded "
-           "to it" % (lan, other, other, port))
+           "it only through %s, and lose the VPN when %s is down. Set vpn-server.wg_host to the line's public address or a dynamic "
+           "DNS name, and forward UDP %d on the router to %s. The machines at its own site go on dialling it at %s, also where the "
+           "router does not send its own public address back into the LAN" % (lan, other, other, port, lan, lan))
     if msg not in h.warnings:
         h.warnings.append(msg)
 
@@ -1795,6 +1796,30 @@ def add_on_node(args):
 
 
 def cmd_add(args):
+    """A new host in the fleet file, with At boot when it was given (--at-boot)."""
+    return with_at_boot(args, _cmd_add)
+
+
+def with_at_boot(args, add):
+    """An Add (add, take-in) and then its At boot (docs/design/unlock.md: settable wherever a machine is added): written for the
+    machine it added, here or, where the control node did the adding, as its job."""
+    import yaml
+    value = getattr(args, "at_boot", None)
+    if not value:
+        return add(args)
+    before = set((yaml.safe_load(util.read_text(args.fleet)) or {}).get("hosts") or {})
+    got = add(args)
+    after = set((yaml.safe_load(util.read_text(args.fleet)) or {}).get("hosts") or {})
+    new = sorted(after - before)
+    if new:
+        fleet = config.Fleet.load(args.fleet)
+        set_at_boot(fleet, {}, new, value)
+    elif getattr(args, "name", None):
+        forward_to_control(config.Fleet.load(args.fleet), "at-boot", [args.name], "", at=value)
+    return got
+
+
+def _cmd_add(args):
     """A new host in the fleet file, named after a fruit (a node) or a fruit dish (a master)
     unless a name is given."""
     import yaml
@@ -2059,6 +2084,7 @@ def cmd_remove(args):
     # its report key with it: the machine removed may still run, and a new one of its name gets another (17 Dec 2026)
     if not h.standby_of:
         fleet.name_is_free("machine", h.hostname)
+    forget_tang_keys(fleet, roles, ms, name)
     store.Store.for_fleet(fleet.path).sync()                    # into secrets.age at once
     kept = [str(x) for x in (fleet.defaults.get("backup") or {}).get("hosts") or []]
     util.write_text(fleet.path, file_without(fleet, name, unlocks), 0o600)      # (as the file is now: another change since stays in it)
@@ -2109,6 +2135,22 @@ def cmd_remove(args):
         util.say("%s is out of %s. The machine itself still has what it had: wipe it, or power it off" % (name, shown_path(fleet.path)))
     if is_master(h):            # (they take its key, and the other master its link, until they have their new files)
         util.say("Now apply the other machines: until then they still take %s for a master" % name)
+
+
+def forget_tang_keys(fleet, roles, ms, name):
+    """A machine or PC removed: its own keys gone from every Tang server (tangkeys.forget_machine); one that is away loses them
+    before it makes a key for that name again."""
+    from . import tangkeys
+    try:
+        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms) if x.role in roles else None)
+        failed = tangkeys.forget_machine(fleet, servers, name)
+    except (KiwiError, OSError) as e:
+        util.warn("%s: its Tang keys could not be taken out now: %s" % (name, str(e).splitlines()[-1][:160]))
+        return
+    for (_ring, machine), why in sorted(failed.items()):
+        util.warn("%s keeps the Tang keys of %s until it is reached again (%s)" % (machine, name, why))
+    if not failed and any(s.name != name for _r, s in tangkeys.servers_of(servers)):
+        util.say("%s: its own Tang keys are gone from every Tang server" % name)
 
 
 def cmd_validate(args):
@@ -2235,6 +2277,7 @@ def cmd_list(args):
                      # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
                      # the Reboot and Power off questions say on every surface (power.words)
                      "opens": disk_opens(fleet, h), "unlock_ssh": unlock.takes_password(h),
+                     "at_boot": str((h.cfg.get("unlock") or {}).get("at_boot") or "automatic"),
                      # a LUKS password of it is in the network's secrets (yes or no, never the password): its Show button
                      "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.shown_key(h)),
                      # its disk is encrypted, whatever is kept of it: a LUKS password of a person's own can be set for it, and
@@ -3622,55 +3665,33 @@ RING_TREE = "kiwi/unlock/tree.json"
 
 
 def ring_tree_files(fleet, roles, ms, h):
-    """The Tang servers its disk opens with, for its pieces (docs/design/engine.md, "Tang servers"): how many must answer,
-    each Tang URL and the thumbprint its signing key must have, as the Tang servers' own reports say them
-    (KIWI_AGENT_REPORTS, the control node's). Its machine agent binds the disk to them by itself when its disk is bound
-    otherwise. {} where it does not: no Tang servers, a forwarded one or the controller's, SSH in the initramfs, or a
-    Tang server whose keys no report has said yet. The keys last said are kept in the fleet's state (`tang_keys`,
-    public), so that a Tang server that is down for a while, also across a restart of the control node, changes no
-    machine's pieces; its keys change only with `rotate ring`, and its next report says the new ones (the lab, 12 Dec
-    2026)."""
-    reports = os.environ.get("KIWI_AGENT_REPORTS") or ""
-    cfg = h.cfg.get("unlock") or {}
-    if not reports or not unlock.wanted(h) or cfg.get("ssh") or unlock._forwarded_rings(h):
+    """The Tang servers its disk opens with, for its pieces (docs/design/engine.md, "Tang servers"): how many must answer, each
+    Tang URL and the machine's own key there (its advertisement, tangkeys.ADVS, as the binding of an apply made it), and its
+    emergency key where more than one is required. Its machine agent binds the disk to them by itself when its disk is bound
+    otherwise. {} where it does not: no Tang servers, a forwarded one or the controller's, or a Tang server that has not given
+    it its key yet (the binding at its first apply, or Control.bind_tick, does that)."""
+    from . import tangkeys
+    if not os.environ.get("KIWI_AGENT_REPORTS") or not unlock.wanted(h) or unlock._forwarded_rings(h):
         return {}
     try:
         servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
     except KiwiError:
         return {}
-    said = {}
-    kept = fleet_state(fleet).get("tang_keys") or {}
-    known = dict(kept) if isinstance(kept, dict) else {}
+    known, cfg = tangkeys._known(fleet), h.cfg["unlock"]
 
-    def tang(ring):
-        server, port = servers[ring]                    # (KeyError: no machine runs it)
-        if isinstance(server, unlock.OperatorRing) or server is h:
-            raise KeyError(ring)
-        if server.name not in said:
-            try:
-                said[server.name] = facts.parse(util.read_text(os.path.join(reports, server.name + ".txt"))).get("tang_keys") or {}
-            except OSError:
-                said[server.name] = {}
-        prints = said[server.name].get(ring)
-        where = "%s/%s" % (server.name, ring)
-        if prints:
-            known[where] = prints[0]
-        elif not known.get(where):
-            raise KeyError(ring)
-        return {"url": unlock.url(h, ring, server, port), "thp": known[where]}
+    def pins(key):
+        out = []
+        for ring in cfg["rings"]:
+            server, port = servers[ring]                    # (KeyError: no machine runs it)
+            adv = (known.get("%s/%s" % (server.name, ring)) or {}).get(key)
+            if isinstance(server, unlock.OperatorRing) or server is h or not adv:
+                raise KeyError(ring)
+            out.append({"url": unlock.url(h, ring, server, port), "adv": adv})
+        return out
     try:
-        base = {"t": int(cfg.get("threshold") or 1), "pins": {"tang": [tang(r) for r in cfg["rings"]]}}
-        sw = unlock.switch_ring(h)
-        tree = {"t": 2, "pins": {"sss": [base], "tang": [tang(sw)]}} if sw else base
+        tree = unlock.tree_of(pins(h.name), int(cfg.get("threshold") or 1), pins(h.name + ".now") if unlock.emergency(h) else None)
     except (KeyError, KiwiError, ValueError, TypeError):
         return {}
-    if known != kept:
-        def note(state):
-            state["tang_keys"] = known
-        try:
-            change_state(fleet, note)
-        except OSError:
-            pass
     return {RING_TREE: ((json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n").encode(), 0o644)}
 
 
@@ -4271,14 +4292,22 @@ def cmd_recover(args):
             # seen only through a master's tunnel: its boot system's key and its tunnel key lie on its unencrypted boot
             # partition, so whoever has its disk can be there. A person unlocks it, never the watchdog (backlog 209 review)
             raise KiwiError("it waits at %s, through a master: Unlock disk opens it" % tunneled[name])
-        key_only = not unlock.wanted(h) and h.cfg["unlock"].get("ssh")      # no ring bound (none, or auto-unlock off)
-        if not unlock._forwarded_rings(h) and not key_only:
-            # a ring at home it reaches by itself: it opens when a machine that serves it is back
-            raise KiwiError(unlock.locked_advice(h, args.fleet))
         if args.dry_run:
             return
-        if main(["unlock", args.fleet, name, "--no-tunnel"]):
-            raise KiwiError("forwarding its Tang server did not unlock it")
+        if unlock._forwarded_rings(h):      # its Tang server comes to it through a tunnel this node opens (openers): its key decides
+            try:
+                unlock.open_disk(h, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)), tunnels=False)
+                return
+            except KiwiError as e:
+                if isinstance(e, unlock.NotKnown) or not unlock.password_over_ssh(h) or fallback_refused(h, state, time.time()):
+                    raise KiwiError("forwarding its Tang server did not unlock it (%s)" % str(e).splitlines()[-1][:160])
+            unlock.type_key(h, tunnels=False)
+            return
+        why = fallback_refused(h, state, time.time())
+        if why:
+            raise (watchdog.Later if why.endswith(FIRST_MINUTE) else KiwiError)(why)
+        # (one with Tang servers: only to the addresses on this node's LAN that fallback_refused found, never another of its)
+        unlock.type_key(h, tunnels=False, ways=unlock.lan_ways(h, agentmod.control_host(h.fleet)) if (h.cfg.get("unlock") or {}).get("rings") else None)
 
     def where(name):
         h = fleet.hosts[name]
@@ -4473,10 +4502,22 @@ def cmd_notify(args):
         opened = {}
     events = health.update(state, machines, services, happened, time.time(), after=60 * (10 if after is None else int(after)),
                            acks=acks if isinstance(acks, dict) else {}, opened=opened if isinstance(opened, dict) else {})
+    # the restarts nobody planned, waiting or back, as one event (the control node's --restarts: those that came back)
+    restarted = []
+    if getattr(args, "restarts", None) and os.path.isfile(args.restarts):
+        with contextlib.suppress(OSError, ValueError):
+            restarted = [r for r in json.loads(util.read_text(args.restarts)) if isinstance(r, dict)]
+    reports = os.environ.get("KIWI_AGENT_REPORTS") or ""
+    last = {}
+    for n in rows:
+        with contextlib.suppress(OSError):
+            last[n] = os.path.getmtime(os.path.join(reports, n + ".txt")) if reports else 0
+    events = health.restarts(state, events, restarted, {n: t for n, t in last.items() if t})
     sent = []
     if events and not args.no_send:
         title, text, level = health.message(events, network, agentmod.url(fleet, ms) or "")
-        sent = notify.send(cfg, title, text, level, network)
+        go = next((e["go"] for e in events if e.get("go")), "")
+        sent = notify.send(cfg, title, text, level, network, click=(agentmod.url(fleet, ms) or "").rstrip("/") + go if go else "")
     if cfg.get("heartbeat") and machines and not args.no_send:
         notify.heartbeat(cfg["heartbeat"])
     util.write_text(path, json.dumps(state, indent=1, sort_keys=True) + "\n", 0o644)
@@ -6003,7 +6044,7 @@ def cmd_apply(args):
                     vpn_off_waiting(fleet, h, tgt)
                 wakemod.after_apply(h, tgt)     # its card's MAC for `wake`, and Wake-on-LAN on or off (network.wol)
                 if "tang" in (h.modules or []):
-                    ringsmod.after_apply(h, tgt)    # its stopped rings stay stopped (tang.stopped, switched rings)
+                    ringsmod.after_apply(h, tgt, fleet, servers)    # its Tang servers' keys for each machine, and whom they answer for
                 try:                            # its History: who applied what (kiwi-server history)
                     remote.run(tgt, "logger -t kiwi-role %s" % shlex.quote("applied: kiwi-server %s, from %s" % (
                         VERSION, os.environ.get("KIWI_ACTOR") or socket.gethostname())))
@@ -6083,10 +6124,7 @@ def cmd_apply(args):
                     ram_t.kept_now(fleet, h.name)
             if os.environ.get("KIWI_CONTROL_HOST") == h.name:
                 # its disk first (over SSH, nothing restarts): the starter's TPM gives way to the rings or the console key
-                if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
-                    util.say("%s: its network unlock is off: its Clevis binding stays as it is" % h.name)
-                    renew_boot_ssh(h, tgt, servers)
-                elif unlock.wanted(h):
+                if unlock.wanted(h):
                     try:
                         unlock.bind(h, tgt, servers)
                     except KiwiError as e:
@@ -6156,10 +6194,7 @@ def cmd_apply(args):
                 if got != 0:
                     util.warn("%s: the container images were not updated — %s"
                               % (h.name, util.do("Update on its page tries again", "sudo kiwi-stack update on the machine")))
-            if unlock.wanted(h) and ringsmod.switched_off(fleet, h, servers or {}):
-                util.say("%s: its network unlock is off: its Clevis binding stays as it is" % h.name)
-                renew_boot_ssh(h, tgt, servers)
-            elif unlock.wanted(h):
+            if unlock.wanted(h):
                 try:
                     unlock.bind(h, tgt, servers)
                 except KiwiError as e:
@@ -6176,6 +6211,8 @@ def cmd_apply(args):
             if not unlock.wanted(h) and (h.target in ("debian", "coreos", "ucore")
                                          or (h.target == "armbian" and h.cfg["armbian"].get("encrypt"))):
                 unlock.unbind_rings(h, tgt)     # rings taken out of the fleet: their bindings go too
+                if b"removed" in remote.run(tgt, unlock.REMOVE_LEASH):     # (and a leash with them: it had nothing to watch)
+                    util.say("%s: the leash is off" % h.name)
             data_disk_keys(h, tgt)
             follow_ups(tgt)
             tgt = sshport.ensure(h, tgt)     # admin.ssh_port: moved without locking anyone out
@@ -6349,10 +6386,13 @@ def cmd_apply(args):
                 # its disk open, its rings answering and its sites and services well (careful.py)
                 needs, boot = carefulmod.needs_restart(h, remote.reach(h))
                 itself = needs and self_unlock_for_update(h)
-                why = carefulmod.kept_from_restart(h, remote.reach(h)) if needs else ""
+                opened = needs and planned_open(fleet, roles, ms, h)     # Planned restarts: its Tang servers answer for it first
+                why = carefulmod.kept_from_restart(h, remote.reach(h), opened=opened) if needs else ""
                 if why:
                     if itself:
                         self_unlock_over(h)
+                    if opened:
+                        planned_over(fleet, roles, ms, h)
                     util.say("%s: its OS update waits for a reboot, but %s: not rebooted (Restart on its page when it can "
                              "be unlocked)" % (h.name, why))
                 elif needs:
@@ -6363,6 +6403,8 @@ def cmd_apply(args):
                         if itself:              # (it runs on, or it is away: then the next start ends it)
                             self_unlock_over(h)
                         raise
+                    if opened:                  # it runs again: its planned minutes are over now
+                        planned_over(fleet, roles, ms, h)
                     ports = carefulmod.ring_ports(h)
                     bad = carefulmod.unwell(h, remote.reach(h), own, [n for n in every if n not in silent] if master else [])
                     if bad:
@@ -6564,6 +6606,10 @@ def cmd_adopt(args):
 
 
 def cmd_take_in(args):
+    return with_at_boot(args, _cmd_take_in)
+
+
+def _cmd_take_in(args):
     """A machine started from the starter stick, waiting on the local network, taken into this
     network from here, as the control page's "Take in a machine" does:
     the code from its screen, the network's key told to it, the machine added to the fleet file with
@@ -8275,6 +8321,8 @@ def cmd_status(args):
     def ask(h):
         return wipe.shown(asked(h), wipe.record(remembered, h))
 
+    asking = tang_asking(getattr(args, "reports", None)) if not args.ssh else set()
+
     def asked(h):
         got = agentmod.fresh_report_at(getattr(args, "reports", None), h.name) if not args.ssh else None
         # its agent's report of the last minutes is enough; without one a login, but only where it
@@ -8290,6 +8338,8 @@ def cmd_status(args):
             human, data = facts.split(said)
         except KiwiError as e:
             place = unlock.waiting_place(h)     # (first: a machine that is off on demand and was switched on waits too)
+            if place is None and h.name in asking:  # its boot system asks its Tang servers in vain: it waits, whatever else is true
+                place = ("its Tang servers", 0, None)
             # (it may dial its masters from an address they do not know, and then it is neither asleep nor off)
             here = place is not None or ((asleepmod.now_asleep(h) or h.cfg.get("on_demand"))
                                          and h.name in relaymod.participants(fleet) and any(dials_from(h)))
@@ -8307,7 +8357,9 @@ def cmd_status(args):
             # (one that waits through a master too: its key may be used elsewhere at the same time)
             new, let = dials_from(h) if (place[2] if at else not stranger) and h.name in relaymod.participants(fleet) else ([], [])
             shown = e                   # a problem is read in the apps: their buttons; the terminal's lines: commands
-            if at:
+            if at == "its Tang servers":
+                e = shown = "waiting for unlock: its boot system asks its Tang servers, which may not answer for it now: Unlock disk"
+            elif at:
                 e = "waiting for unlock: its disk is locked, the machine waits at %s: %s" % (at, unlock.locked_advice(h, args.fleet))
                 shown = "waiting for unlock at %s: %s" % (at, unlock.locked_advice(h, args.fleet, app=True))
             elif stranger:
@@ -9236,7 +9288,7 @@ def cmd_client(args):
             if h.role in roles:
                 rolesmod.resolve_settings(roles[h.role], h, ms)
         servers = unlock.ring_servers(fleet, resolve)
-        print(json.dumps(clientagent.unlock_tree(args.name, have[args.name], servers, unlock.ring_facts) or {}))
+        print(json.dumps(clientagent.unlock_tree(args.name, have[args.name], servers, _pc_adv(fleet)) or {}))
         return
     if args.action == "list":
         if not controlsync.remote_of(fleet.dir):
@@ -9349,7 +9401,7 @@ def cmd_client(args):
                     if h.role in roles:
                         rolesmod.resolve_settings(roles[h.role], h, ms)
                 try:
-                    policy = clientagent.unlock_tree(name, block, unlock.ring_servers(fleet, resolve), unlock.ring_facts)
+                    policy = clientagent.unlock_tree(name, block, unlock.ring_servers(fleet, resolve), _pc_adv(fleet))
                 except (KiwiError, OSError) as e:
                     util.warn("%s: its Tang servers could not be asked now (%s): its Clevis binding is made after it enrolled" % (name, e))
         days = max(1, min(int(args.days or 14), 14))
@@ -9439,6 +9491,7 @@ def cmd_client(args):
         if text is None:
             raise KiwiError("the fleet file could not be changed in place: take %s out of clients: by hand" % name)
         fleet.name_is_free("desktop", name)         # it may still run: a new one of its name gets keys of its own
+        forget_tang_keys(fleet, roles, ms, name)
         store.Store.for_fleet(fleet.path).sync()
         util.write_text(path, text, 0o600)
         d = fleet.resolve_path("secrets/devices")
@@ -10312,28 +10365,33 @@ def cmd_rotate(args):
                 names = [r for r in names if set(args.waive) & set(rotate.ring_pending(fleet, r))]
 
         def rebind(h):
-            # in place: the header has no room for a second binding beside Ignition's (CoreOS)
-            tgt = remote.reach(h)
-            try:
-                unlock.regen(h, tgt)
-            except KiwiError:
-                if not any(str(v).startswith("http://127.0.0.1:") for v in (h.cfg["unlock"].get("via") or {}).values()):
-                    raise
-                unlock.bind(h, tgt, servers, force=True)     # a ring it reaches only at boot
-            # its data disks have a binding of their own to the same Tang servers: the old Tang keys go once every machine
-            # has changed, and one still bound to those stayed locked after its next restart. One that is not there now is
-            # bound anew when it is back: its LUKS password opens it
-            if unlock.data_way(h) == "tang" and unlock.data_rows(h):
-                got = unlock.data_disks(h, tgt, servers=servers, anew=True)
-                left = sorted(at for at, words in got.items() if words not in unlock.DATA_FINE + ("missing",))
-                if left:
-                    raise KiwiError("its data disk at %s is still bound to the old Tang keys: %s" % (left[0], got[left[0]]))
+            # to its own new key on each Tang server (tangkeys.py; Clevis's own regen would bind to the general key), with
+            # its LUKS password: no Tang server has to answer for it. Where the header has no room beside the old binding,
+            # BIND_SCRIPT takes the old one out first. Bound is what its tokens say (unlock._right), never what was sent. Its
+            # data disks too, to the same keys: bind raises while one is still bound to the keys before (they go next)
+            unlock.bind(h, remote.reach(h), servers, force=True)
         
         left = []
         for name in names:
             left += rotate.ring(fleet, name, servers, rebind, only, args.waive or (), args.why or "")
         if spread(args.fleet):
             util.say("the other controllers and the control node have the result")
+        if left:
+            raise SystemExit(1)
+        return
+    if args.action == "tang":       # a machine's disk was copied: a new key for it alone (a stolen one: remove it, forget_tang_keys)
+        if not args.hosts:
+            raise util.Worded("which machine? kiwi-server rotate %s tang <machine>" % args.fleet, "which machine?")
+        hosts = fleet.select(args.hosts)
+        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+        left = []
+        for h in hosts:
+            try:
+                rotate.machine_tang(fleet, h, servers, lambda x: unlock.bind(x, remote.reach(x), servers, force=True))
+            except (KiwiError, OSError) as e:
+                util.warn("%s: %s. Its key before still opens it: the same command again when it is reachable"
+                          % (h.name, str(e).splitlines()[-1][:160]))
+                left.append(h.name)
         if left:
             raise SystemExit(1)
         return
@@ -12932,8 +12990,11 @@ def cmd_old_data(args):
 def cmd_wake(args):
     """Wake a machine on site that is switched off (Wake-on-LAN): another machine of its LAN sends
     the magic packet. Its card must have waking on (network.wol, and often its firmware)."""
-    fleet, _roles, _ms = load(args, need_roles=False)
+    unlocks = not getattr(args, "no_unlock", False)
+    fleet, roles, ms = load(args, need_roles=unlocks)
     host = fleet.select([args.host])[0]
+    if unlocks:                         # Unlock it too: its Tang servers answer for it while it starts (docs/design/unlock.md)
+        unlock_too(fleet, roles, ms, [host])
     wakemod.wake(fleet, host, mac=args.mac, address=args.address, via=args.via)
     mark_off(fleet, host.name, False)
     util.say("%s: it takes a minute or two to start; kiwi-server status %s shows when it answers" % (host.name, typed_path(args.fleet)))
@@ -13101,11 +13162,12 @@ def reboot_several(args, fleet, roles, ms, hosts):
         return
     if not args.yes:
         raise KiwiError("nothing done: add --yes to reboot %s" % ", ".join(names))
-    if forward_to_control(fleet, "reboot", names, ""):
+    if forward_to_control(fleet, "reboot", names, "", at="no-unlock" if getattr(args, "no_unlock", False) else ""):
         return
+    opened = () if getattr(args, "no_unlock", False) else unlock_too(fleet, roles, ms, hosts)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), None, ms)
     r.scan()
-    carefulmod.reboot(fleet, roles, hosts, r, me=os.environ.get("KIWI_CONTROL_HOST"))
+    carefulmod.reboot(fleet, roles, hosts, r, me=os.environ.get("KIWI_CONTROL_HOST"), opened=opened)
 
 
 def cmd_power(args):
@@ -13134,6 +13196,8 @@ def cmd_power(args):
         raise KiwiError("nothing done: add --yes to %s %s" % ("power off" if args.action == "off" else "reboot", host.name))
     if self_on and not args.ssh and forward_to_control(fleet, "reboot", [host.name], "", at="self"):
         return                      # (its audit log says who)
+    if args.action == "restart" and not getattr(args, "no_unlock", False) and not args.dry_run:
+        unlock_too(fleet, roles, ms, [host])
     in_use = [m.name for m in fleet.masters()]
     if host.name in in_use and len(in_use) > 1:
         # two masters in use are never away at once (docs/design/two-masters.md): with a control node this is its job,
@@ -13414,6 +13478,28 @@ def cmd_unlock(args):
         if anew:
             return main(["apply", args.fleet] + anew)
         return
+    if getattr(args, "settle", False):  # every Tang server told whom it may answer for now (Control._settle_tang)
+        _settle(fleet.path, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+        return
+    if getattr(args, "pause", None) or getattr(args, "at_boot", None):     # the settings of when (docs/design/unlock.md)
+        servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+        names = [args.host] + list(getattr(args, "more", None) or []) if args.host else []
+        if args.pause:
+            if names:
+                raise KiwiError("--pause is the whole network's: name no machine")
+            set_pause(fleet, servers, args.pause == "on")
+        else:
+            set_at_boot(fleet, servers, names, args.at_boot)
+        return
+    if getattr(args, "all", False):     # Unlock all: every machine that waits at boot now, in the order they need each other
+        from concurrent.futures import ThreadPoolExecutor
+        can = [h for h in fleet.hosts.values() if unlock.takes_password(h)]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            waits = [h.name for h, place in zip(can, pool.map(lambda h: unlock.waiting_place(h, tunnels=not args.no_tunnel), can)) if place]
+        if not waits:
+            util.say("no machine waits for unlock")
+            return
+        args.host, args.more = waits[0], waits[1:]
     if not args.host:                   # who opens whom (docs/design/unlock.md)
         rows = unlock.picture(fleet, roles, ms, new=not_installed(fleet))
         if args.porcelain:
@@ -13421,106 +13507,322 @@ def cmd_unlock(args):
         else:
             unlock.say_picture(rows)
         return
-    hosts = fleet.select([args.host])
+    names = [args.host] + [n for n in getattr(args, "more", None) or [] if n != args.host]
     if getattr(args, "data", False):    # it runs, and a data disk of it is locked: its Tang servers are away
+        h = fleet.select(names[:1])[0]
         st = store.Store.for_fleet(fleet.path)
-        unlock.open_data(hosts[0], remote.reach(hosts[0]), keep=lambda: st.exists() and st.sync())
+        unlock.open_data(h, remote.reach(h), keep=lambda: st.exists() and st.sync())
         share(args.fleet, "push")
         return
-    if getattr(args, "window", False):  # auto-unlock off: the watchdog opens it for a while (docs/design/unlock.md)
-        h = hosts[0]
-        if not unlock.waits_for_a_person(h):
-            raise KiwiError("%s unlocks automatically already (unlock.opens): an unlock window is for one with At boot: Manual" % h.name)
-        if not h.cfg["unlock"].get("ssh"):
-            raise KiwiError("%s has no Boot SSH (unlock.ssh): nothing can type its LUKS password from here" % h.name)
-        minutes = max(1, min(int(h.cfg["unlock"].get("window") or 5), 120))
-        until = time.time() + minutes * 60
-        change_state(fleet, lambda s: s.setdefault("unlock_windows", {}).__setitem__(h.name, until))
-        util.say("%s unlocks automatically for the next %d minutes: if it waits at boot meanwhile, the runbook types its LUKS password "
-                 "(reboot it now)" % (h.name, minutes))
+    servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+    if getattr(args, "bind", False):    # its disk bound to its Tang servers now, nothing else applied (Control.bind_tick)
+        h = fleet.select(names[:1])[0]
+        unlock.bind(h, remote.reach(h), servers)
         return
-    if getattr(args, "automated", None):
-        unlock_automated(fleet, hosts[0], args.automated, unlock.ring_servers(
-            fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)))
+    if getattr(args, "over", False):    # a planned restart is over (the control node saw the new boot): its minutes end now
+        for h in fleet.select(names):
+            planned_over(fleet, roles, ms, h)
         return
     tunnels = not getattr(args, "no_tunnel", False)
-    if args.manual or not unlock.wanted(hosts[0]):     # no ring bound: its key opens it
-        unlock.type_key(hosts[0], address=args.address, port=args.port, timeout=args.timeout, tunnels=tunnels)
-        return
-    servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
-    h = hosts[0]
-    try:
-        unlock.open_disk(h, servers, ring=args.ring, address=args.address, port=args.port, timeout=args.timeout, tunnels=tunnels)
-    except KiwiError as e:
-        # no Tang server could be brought to it (its Tang server's machine is gone): its LUKS password opens it, where
-        # the boot system takes it over SSH. The button ended with "type the LUKS password at its console" (the
-        # research of 13 Dec 2026)
-        if args.ring or not unlock.password_over_ssh(h) or isinstance(e, unlock.NotKnown):
-            raise
-        if isinstance(e, unlock.NotForwarded):      # its Tang servers are elsewhere or switched off: nothing went wrong
-            util.say("%s: no Tang server of it can be brought to it from here: its LUKS password opens it" % h.name)
-        else:
-            why = str(e).splitlines()[-1]
-            util.warn("%s: no Tang server could open it (%s): its LUKS password instead"
-                      % (h.name, why if len(why) <= 200 else why[:200].rsplit(" ", 1)[0] + " …"))
+    if args.manual:
+        h = fleet.select(names[:1])[0]
         unlock.type_key(h, address=args.address, port=args.port, timeout=args.timeout, tunnels=tunnels)
-
-
-def unlock_automated(fleet, h, state, servers):
-    """Automated unlocking on or off for a machine whose Tang servers unlock others too (unlock.opens): stopping one of
-    them would keep the others waiting, so this machine's own Clevis binding goes, or comes back. The machine first, then
-    the fleet file: an answer that says off is one whose disk no Tang server opens."""
-    from . import fleettext
-    cfg = h.cfg["unlock"]
-    if not cfg.get("rings"):
-        raise KiwiError("%s has no Tang servers: its LUKS password unlocks it" % h.name)
-    if state == "off" and not unlock.wanted(h):
-        util.say("%s: network unlock is off already" % h.name)
         return
-    # ("on" again binds what is not bound yet: a machine set up before its Tang servers ran, Control.bind_tick)
-    new = None
-    if unlock.wanted(h) != (state == "on"):     # worked out before the machine is touched; `unlock: { … }` on one line too
-        text = util.read_text(fleet.path)
-        import yaml
-        block = dict(((yaml.safe_load(text).get("hosts") or {}).get(h.name) or {}).get("unlock") or {},
-                     opens="by-itself" if state == "on" else "by-a-person")
-        new = fleettext.put(text, ("hosts", h.name, "unlock"), block)
-        if not new:
-            raise KiwiError("%s: unlock.opens could not be written into the fleet file" % h.name)
-    tgt = remote.reach(h)
-    was, cfg["opens"] = cfg.get("opens", "by-itself"), "by-itself"
-    who = {o.name: o for o, _r, _v, _p in unlock.openers(h, servers)}
-    cfg["opens"] = "by-itself" if state == "on" else "by-a-person"
+    if unlock_by_control(fleet, names, args):
+        return
+    unlock_disks(fleet, servers, names, planned=getattr(args, "planned", False), minutes=getattr(args, "minutes", None),
+                 ring=args.ring, address=args.address, port=args.port, timeout=args.timeout, tunnels=tunnels,
+                 person=not getattr(args, "no_emergency", False))
+
+
+FIRST_MINUTE = "its Tang servers get a minute first"
+
+
+def tang_asking(folder):
+    """The machines whose boot system asked a Tang server in vain in the last minutes, as the fresh reports of the Tang servers'
+    machines say (facts' tang_asks): they wait for unlock now, also where their boot system has no SSH to look at."""
+    out = set()
+    if not folder or not os.path.isdir(folder):
+        return out
+    for f in os.listdir(folder):
+        if f.endswith(".txt"):
+            got = agentmod.fresh_report_at(folder, f[:-4])
+            if got and "tang_asks=" in got[0]:
+                out |= set(facts.parse(got[0]).get("tang_asks") or [])
+    return out
+
+
+def fallback_refused(h, state, now):
+    """Why the control node does not send this waiting machine its LUKS password over Boot SSH by itself (docs/design/unlock.md,
+    "Automatic without Tang"), or "" when it does: its At boot lets it unlock now (or a person's Unlock disk, or a planned
+    restart, within its minutes), it has Boot SSH, and no Tang server of its own was switched off, none is required beside
+    another, it has no leash, and its Tang servers had a minute first. Only on this node's LAN: the watchdog looks without
+    tunnels."""
+    from . import rings as ringsmod
+    u = h.cfg.get("unlock") or {}
+    asked = ((state.get("unlock_windows") or {}).get(h.name) or 0) > now
+    if not unlock.takes_password(h):
+        return "%s has no Boot SSH: its LUKS password at its screen, or Unlock disk" % h.name
+    if not asked and unlock.waits_for_a_person(h):
+        return "%s waits for Unlock disk: its At boot says so" % h.name
+    if not u.get("rings"):
+        return ""
+    # a machine with Tang servers gets it only on this node's own LAN: never through a tunnel, never over the Internet (the
+    # outside review, 5.3). One without (the master of a first network) gets it as opened_unasked says, over the Internet too
+    if unlock._forwarded_rings(h):
+        return "%s waits: its Tang servers come through a tunnel, so its LUKS password is not sent by itself" % h.name
+    if not unlock.on_control_lan(h, agentmod.control_host(h.fleet)):
+        return "%s waits: it is not on the control node's LAN, so its LUKS password is not sent by itself" % h.name
+    if ringsmod.held_off(h):
+        return "%s waits: a person switched its Tang server off" % h.name
+    if int(u.get("threshold") or 1) > 1:
+        return "%s waits: it needs more than one Tang server, so its LUKS password is not sent by itself" % h.name
+    if u.get("leash"):
+        return "%s waits: it has a leash (Reboot on Tang loss)" % h.name
+    since = (state.get("waiting_since") or {}).get(h.name) or now
+    if now - since < 60:
+        return "%s: %s" % (h.name, FIRST_MINUTE)
+    return ""
+
+
+def _pc_adv(fleet):
+    """adv(server, ring, key) for clientagent.unlock_tree: the PC's own key on that Tang server (tangkeys.py)."""
+    from . import tangkeys
+    return lambda server, ring, key: tangkeys.advs(fleet, server, ring, [key])[key]
+
+
+def planned_open(fleet, roles, ms, h):
+    """Before the restart of an update the control node makes: a machine whose At boot is Planned restarts (or Automatic while
+    paused) has its Tang servers answer for it for some minutes, without its emergency key. Not On demand: no person asked.
+    True when they were told."""
+    from . import tangkeys
+    if not unlock.wanted(h) or tangkeys.acts(fleet, h.cfg["unlock"]) != "planned":
+        return False
     try:
-        if state == "on":
-            unlock.bind(h, tgt, servers)
-        else:
-            if not luks.current_key(h):
-                raise KiwiError("%s: its LUKS password is not on record, so nothing would unlock it: Apply puts one on record" % h.name)
-            unlock.unbind_rings(h, tgt)
-            remote.run(tgt, unlock.INSTALL_KEY_ONLY)
-            data_disk_keys(h, tgt)      # (its data disks too: a key file on its system disk opens them, and no Tang server)
-            if unlock.ssh_only(h):      # its boot system's key on record: its password is sent there when you press Unlock disk
-                unlock.boot_ssh(h, tgt)
-        if new:
-            util.write_text(fleet.path, new, 0o600)
+        unlock_disks(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)), [h.name], planned=True)
+        return True
     except KiwiError:
-        cfg["opens"] = was
-        raise
-    # the machines that open the way to it at boot: its boot system takes their keys since this binding
-    from . import opener as openermod
-    for name in sorted(who):
+        return False
+
+
+def unlock_by_control(fleet, names, args):
+    """Unlock disk from a controller as a job on the control node, as the page's button: its audit log names who (the outside
+    review of 25 Dec 2026, 6.3). True when it ran there. Not for the control node itself, for a way of one's own (an address,
+    a port, one Tang server, minutes, without tunnels, the LUKS password by hand), and not while the control node does not
+    answer: then from here, and said."""
+    from . import controlsync
+    if any(getattr(args, k, None) for k in ("manual", "address", "port", "ring", "minutes", "planned", "no_tunnel")) \
+            or not to_control_node(fleet.dir):
+        return False
+    control = agentmod.control_host(fleet)
+    if control is not None and control.name in names:
+        return False
+    try:
+        if controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "unlock", names, bare=True):
+            return True
+    except (KiwiError, OSError) as e:
+        util.warn("the control node does not answer (%s): unlocked from here, without an entry in its audit log"
+                  % str(e).splitlines()[-1][:120])
+        return False
+    raise SystemExit(1)                 # (it ran there and did not unlock: its log said why)
+
+
+def planned_over(fleet, roles, ms, h):
+    """After the restart of an update, once the machine runs again, or when it was not restarted after all: what planned_open put
+    in is taken back at once (docs/design/unlock.md), so that a power cut in its minutes does not open it. One that cannot be
+    told ends them by its timer."""
+    from . import tangkeys
+    # (and the control node no longer sends its LUKS password by itself: a restart after this one is no planned one)
+    change_state(fleet, lambda st: (st.get("unlock_windows") or {}).pop(h.name, None))
+    try:
+        failed = tangkeys.shut(fleet, unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms)), [h.name])
+    except KiwiError as e:
+        failed = {("", ""): str(e)}
+    for (ring, _machine), why in sorted(dict(failed or {}).items()):
+        util.warn("%s: its planned minutes on the Tang server %s end by its timer (%s)" % (h.name, ring or "?", why))
+
+
+def unlock_too(fleet, roles, ms, hosts):
+    """"Unlock it too" of Reboot and Power on, a person's word that it may unlock (docs/design/unlock.md): Unlock disk before
+    it starts, also for On demand. The names it was done for; one that failed is said and starts as its At boot says."""
+    want = [h.name for h in hosts if unlock._way(h) not in ("not encrypted", "in RAM")]
+    if not want:
+        return []
+    servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
+    try:
+        unlock_disks(fleet, servers, want)
+    except KiwiError as e:
+        util.warn("Unlock it too: %s: it unlocks after the restart as its At boot says" % str(e).splitlines()[-1])
+        return [n for n in want if n not in str(e)]
+    return want
+
+
+def unlock_order(fleet, names):
+    """These machines in the order they need each other: one whose Tang servers run on another of them comes after it."""
+    left, out = sorted(set(names)), []
+    runs = {}
+    for h in fleet.hosts.values():
+        for r in ((h.module_settings.get("tang") or {}).get("rings") or {}) if "tang" in (h.modules or []) else ():
+            runs[str(r)] = h.name
+    while left:
+        free = [n for n in left if not any(runs.get(str(r)) in left and runs.get(str(r)) != n
+                                           for r in ((fleet.hosts[n].cfg.get("unlock") or {}).get("rings") or []) if n in fleet.hosts)]
+        pick = free[0] if free else left[0]         # (a circle: by name)
+        out.append(pick)
+        left.remove(pick)
+    return out
+
+
+def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, address=None, port=None, timeout=300, tunnels=True,
+                 person=True):
+    """Unlock disk (docs/design/unlock.md), for one machine or several, in the order they need each other: its Tang servers
+    answer for it for its minutes (unlock.minutes), with its emergency key; one that waits at boot now and that they do not
+    open gets its LUKS password over Boot SSH. One that runs unlocks at its next start within the minutes: its Tang servers,
+    or the control node with its LUKS password. `planned`: the control node's own, before a planned restart: no emergency key,
+    nothing sent now, and nothing said unless it fails. `person` False: the control node's own beside other jobs
+    (Control._open_beside_jobs): no emergency key, and no LUKS password to a machine with Tang servers."""
+    from . import tangkeys
+    hosts = {h.name: h for h in fleet.select(names)}
+    failed = []
+    for name in unlock_order(fleet, list(hosts)):
+        h = hosts[name]
+        mins = max(1, min(int(minutes or h.cfg["unlock"].get("minutes") or 5), 1440))
+        if planned:
+            mins = max(mins, PLANNED_MINUTES)
+        until = time.time() + mins * 60
+        change_state(fleet, lambda st: st.setdefault("unlock_windows", {}).__setitem__(name, until))
+        by = []
+        if unlock.wanted(h):
+            by = tangkeys.let(fleet, servers, [name], mins, person=person and not planned).get(name) or []
+        if planned:
+            if unlock.wanted(h) and not by:
+                failed.append(name)
+                change_state(fleet, lambda st: (st.get("unlock_windows") or {}).pop(name, None))     # (no restart: nothing opens)
+                util.warn("%s: none of its Tang servers could be told: it stays up until its next window" % name)
+            continue
+        place = unlock.waiting_place(h, tunnels=tunnels) if unlock.takes_password(h) and address is None else None
+        if place is None and address is None and not unlock._forwarded_rings(h):
+            if by or unlock.takes_password(h):
+                util.say("%s unlocks at its next start, until %s" % (name, util.at(until)))
+            else:
+                failed.append(name)
+                util.warn("%s: none of its Tang servers could be told, and it has no Boot SSH: its LUKS password at its screen" % name)
+            continue
+        util.say("Unlocking %s…" % name)
         try:
-            openermod.after_apply(who[name], remote.reach(who[name]), servers)
+            if unlock._forwarded_rings(h) and by:   # its Tang server comes to it through a tunnel
+                try:
+                    unlock.open_disk(h, servers, ring=ring, address=address, port=port, timeout=timeout, tunnels=tunnels)
+                    util.say("%s is unlocked. It boots." % name)
+                    continue
+                except (unlock.NotForwarded, KiwiError) as e:
+                    if ring or not unlock.takes_password(h) or isinstance(e, unlock.NotKnown) or not person:
+                        raise
+            elif by and _left_boot(h, tunnels):     # its Tang servers opened it within seconds
+                util.say("%s is unlocked. It boots." % name)
+                continue
+            if ring:            # one Tang server asked for (--ring): that way only, never its LUKS password instead
+                raise KiwiError("its Tang server %s did not open it; without --ring its LUKS password goes over Boot SSH" % ring)
+            if not person and unlock.wanted(h):
+                raise KiwiError("its Tang servers did not open it: its LUKS password is not sent by itself")
+            unlock.type_key(h, address=address, port=port, timeout=timeout, tunnels=tunnels)
+            util.say("%s is unlocked. It boots." % name)
         except KiwiError as e:
-            util.warn("%s: its opener was not set up (%s): its next apply does it" % (name, str(e).splitlines()[-1][:160]))
-    util.say("network unlock %s for %s: %s" % (state, h.name, "its Tang servers unlock it at boot" if state == "on" else
-                                                     "it waits at boot for you"))
+            failed.append(name)
+            util.warn("%s did not answer. Try again, or its screen (%s)" % (name, str(e).splitlines()[-1][:200]))
+    if failed:
+        raise KiwiError("not unlocked: %s" % ", ".join(failed))
+
+
+PLANNED_MINUTES = 15        # a planned restart: so long at least (a big server takes minutes to start)
+
+
+def _left_boot(h, tunnels, wait=20, step=2):
+    """Did it leave its boot system within `wait` seconds: no longer waiting there?"""
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        time.sleep(step)
+        if unlock.waiting_place(h, tunnels=tunnels) is None:
+            return True
+    return False
+
+
+def set_at_boot(fleet, servers, names, value):
+    """At boot for these machines and PCs, or the network's (no name): into the fleet file, then every Tang server told whom it
+    may answer for. Nothing on a disk changes, so it holds for a machine that is off as well."""
+    import yaml
+    from . import fleettext, tangkeys
+    text = util.read_text(fleet.path)
+    raw = yaml.safe_load(text) or {}
+    for name in names or [None]:
+        if name is None:
+            path = ("defaults", "unlock")
+            block = dict(((raw.get("defaults") or {}).get("unlock")) or {})
+        elif name in (raw.get("hosts") or {}):
+            path = ("hosts", name, "unlock")
+            block = dict(((raw["hosts"][name] or {}).get("unlock")) or {})
+        elif name in (raw.get("clients") or {}):
+            path = ("clients", name, "unlock")
+            block = dict(((raw["clients"][name] or {}).get("unlock")) or {})
+        else:
+            raise KiwiError("%s is no machine or PC of this network" % name)
+        block["at_boot"] = value
+        new = fleettext.put(text, path, block)
+        if not new:
+            raise KiwiError("%s could not be written into the fleet file" % ".".join(path))
+        text = new
+    _write_checked(fleet, text)
+    words = {"automatic": "unlocks without a person", "planned": "unlocks without a person after a planned restart",
+             "on-demand": "waits for Unlock disk after every restart"}[value]
+    util.say("%s: %s" % (", ".join(names) if names else "the network", words))
+    _settle(fleet.path, servers)
+
+
+def set_pause(fleet, servers, on):
+    """Pause automatic unlock: the whole network's switch (defaults.unlock.paused). Automatic machines act as Planned restarts
+    while it is on; no machine's setting changes."""
+    import yaml
+    from . import fleettext
+    text = util.read_text(fleet.path)
+    block = dict((((yaml.safe_load(text) or {}).get("defaults") or {}).get("unlock")) or {})
+    if on:
+        block["paused"] = True
+    else:
+        block.pop("paused", None)
+    new = fleettext.put(text, ("defaults", "unlock"), block) if block else _without(text, ("defaults", "unlock"))
+    if not new:
+        raise KiwiError("defaults.unlock could not be written into the fleet file")
+    _write_checked(fleet, new)
+    util.say("Automatic unlock is paused: machines unlock after planned restarts only" if on else "Automatic unlock is on again")
+    _settle(fleet.path, servers)
+
+
+def _without(text, path):
+    from . import fleettext
+    return fleettext.put(text, path, {})
+
+
+def _write_checked(fleet, text):
+    from . import config
+    before = util.read_text(fleet.path)
+    util.write_text(fleet.path, text, 0o600)
+    errs = config.Fleet.load(fleet.path).errors
+    if errs:
+        util.write_text(fleet.path, before, 0o600)
+        raise KiwiError("nothing was changed: %s" % errs[0])
+
+
+def _settle(path, servers):
+    """Every Tang server told the new lists now; one that is away hears them with its next report."""
+    from . import config, tangkeys
+    for (ring, machine), why in sorted(tangkeys.settle(config.Fleet.load(path), servers).items()):
+        util.warn("%s has not heard it (%s): it hears it with its next report; until then a restart goes by what it had"
+                  % (machine, why))
 
 
 def cmd_ring(args):
-    """A Tang server (docs/design/unlock.md): off, on, or on for a while. The machines it unlocks wait at boot while it is
-    off, all of them: one switch for the whole network (the owner, 20 Dec 2026), acting at once and without an apply."""
+    """A Tang server's own switch (docs/design/unlock.md): off, it answers nobody and the machines it unlocks wait for Unlock
+    disk; on, it answers as their At boot says. At once and without an apply (the owner, 20 Dec 2026)."""
     from . import rings as ringsmod
     fleet, roles, ms = load(args)
     servers = unlock.ring_servers(fleet, lambda x: rolesmod.resolve_settings(roles[x.role], x, ms))
@@ -13528,20 +13830,11 @@ def cmd_ring(args):
         raise KiwiError("no machine of this network serves the Tang server %s (the `tang` app's Tang servers)" % args.ring)
     server = servers[args.ring][0]
     who = ringsmod.bound(fleet, args.ring) or ["no machine"]
-    tgt = remote.reach(server, getattr(args, "ssh", None))
-    if args.state == "window":
-        minutes = args.minutes or max(int((fleet.hosts[n].cfg.get("unlock") or {}).get("window") or 5) if n in fleet.hosts else 5 for n in who)
-        if args.ring not in ringsmod.stopped(server):
-            util.say("the Tang server %s runs already: %s unlock%s automatically" % (args.ring, ", ".join(who), "s" if len(who) == 1 else ""))
-            return
-        ringsmod.window(server, args.ring, max(1, min(int(minutes), 120)), tgt)
-        util.say("the Tang server %s runs for %d minutes: %s unlock%s if %s wait%s at boot now (reboot %s)"
-                 % (args.ring, minutes, ", ".join(who), "s" if len(who) == 1 else "", "it" if len(who) == 1 else "they",
-                    "s" if len(who) == 1 else "", "it" if len(who) == 1 else "them"))
-        return
-    ringsmod.switch(fleet.path, server, args.ring, args.state, tgt)
-    util.say("network unlock %s for %s: the Tang server %s on %s %s" % (args.state, ", ".join(who), args.ring, server.name,
-                                                            "is stopped" if args.state == "off" else "runs"))
+    why = ringsmod.switch(fleet, server, args.ring, args.state, servers)
+    util.say("The Tang server on %s is %s: %s %s" % (server.name, args.state, ", ".join(who),
+                                                    "wait for Unlock disk after a restart" if args.state == "off" else "unlock as At boot says"))
+    if why:
+        util.warn("%s has not heard it (%s): it hears it with its next report" % (server.name, why))
 
 
 def cmd_prune(args):
@@ -14343,9 +14636,9 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server ai key|models|load|connect|bench <network> <machine> [MODEL...]
                                                 the local AI: its API key, its models, loading one, a benchmark;
                                                 connect --apply sets up OpenCode on this computer
-  kiwi-server ring <network> <name> off|on|window
-                                                network unlock of the machines whose dedicated Tang server it is: off, on,
-                                                or on for an unlock window (docs/design/unlock.md)
+  kiwi-server ring <network> <name> off|on
+                                                a Tang server's own switch: off, it answers nobody and its machines
+                                                wait for Unlock disk; on again (docs/design/unlock.md)
   kiwi-server runbook <network> [--dry-run]     unreachable machines and what their runbook allows done (old name: gone)
   kiwi-server remove <network> <machine> [--yes] [--erase]
                                                 a machine leaves for good: off the VPN, out of the fleet file
@@ -14535,6 +14828,7 @@ def build_parser():
     s = sub("add", cmd_add); s.add_argument("fleet", metavar="network"); s.add_argument("role", choices=["master", "node", "bare", "standby"],
                                                                      help="standby: a standby master")
     s.add_argument("name", nargs="?", help="default: a free fruit (a node) or fruit dish (a master)")
+    s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"), help="At boot: when it unlocks without a person (default: the network's)")
     s.add_argument("--preset", choices=["gateway", "cloud", "minimal"], help="a node's preset: gateway (Gateway), cloud (Files and passwords), minimal (VPN only; the default)")
     s.add_argument("--os", "--target", dest="target", choices=["ucore", "coreos", "debian", "armbian"],
                    help="its operating system (default: the network's); --target is its old name")
@@ -14653,6 +14947,7 @@ def build_parser():
     s.add_argument("--test", action="store_true", help="send one test notification on every channel that is set")
     s.add_argument("--status", metavar="FILE", help="what `status --porcelain` said, instead of asking the machines again")
     s.add_argument("--events", metavar="FILE", help="the control node's automatic actions in this status check (its recover.json)")
+    s.add_argument("--restarts", metavar="FILE", help="the machines that came back from a restart nobody planned (the control node's)")
     s.add_argument("--state", metavar="FILE", help="where the problems are kept (default: .kiwi-health.json beside the fleet file)")
     s.add_argument("--no-send", action="store_true", help="keep the state, send nothing")
     s = sub("openwrt", cmd_openwrt); s.add_argument("fleet", metavar="network")
@@ -14841,6 +15136,7 @@ def build_parser():
     from . import setup as _setupmod
     adopt = s
     s = sub("take-in", cmd_take_in); s.add_argument("fleet", metavar="network"); s.add_argument("address", help="the IP address the waiting machine shows")
+    s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"), help="At boot: when it unlocks without a person (default: the network's)")
     for t in (adopt, s):            # adopt --code: the new name of take-in
         t.add_argument("--code", required=t is s, help="the setup code on its screen" + (" (adopts a machine the starter stick runs)" if t is adopt else ""))
         t.add_argument("--preset", required=t is s, choices=sorted(_setupmod.PRESETS), help="with --code: its preset, as the first-run setup offers them")
@@ -14945,14 +15241,15 @@ def build_parser():
     s.add_argument("--days", type=int, default=sshca.USER_DAYS, help="sign: how long the SSH certificate is valid (default %(default)s)")
     s.add_argument("--known-hosts", metavar="FILE", help="trust: instead of ~/.ssh/known_hosts")
     s = sub("rotate", cmd_rotate); s.add_argument("fleet", metavar="network")
-    s.add_argument("action", nargs="?", choices=("ssh", "seed", "machine-key", "ring", "ca", "wireguard", "vpn-key", "luks"),
+    s.add_argument("action", nargs="?", choices=("ssh", "seed", "machine-key", "ring", "ca", "wireguard", "vpn-key", "luks", "tang"),
                    help="without: the list of what can be rotated. "
                    "ssh: the admin SSH key and the SSH CA. seed: the service secrets that a restart can change. "
                    "machine-key: the machines' own WireGuard keys, made on each machine. "
                    "ring NAME: the Tang keys of a Tang server, and every disk bound to it bound again. "
                    "ca: a new CA beside the old one (both trusted until --finish). "
                    "wireguard MASTER: the master's WireGuard key, announced, then --switch, then --finish (vpn-key: the same). "
-                   "luks MACHINE: a new LUKS password for its disk, the old one out")
+                   "luks MACHINE: a new LUKS password for its disk, the old one out. "
+                   "tang MACHINE: a new Tang key for it alone on each of its Tang servers (its disk was copied)")
     s.add_argument("hosts", nargs="*", metavar="machine", help="only these machines (default: all that still wait); for ring: the Tang server's name first")
     s.add_argument("--asked", metavar="ID", help=argparse.SUPPRESS)      # seed: the one to be replaced, when it was asked for (rotate.seed_asked)
     s.add_argument("--skip", "--waive", dest="waive", action="append", metavar="MACHINE",
@@ -15021,6 +15318,7 @@ def build_parser():
     s.add_argument("--mac", help="its network interface's MAC address, where no apply learned it (aa:bb:cc:dd:ee:ff)")
     s.add_argument("--address", help="its static IP address on the LAN, where the fleet file has none")
     s.add_argument("--via", metavar="MACHINE", help="the machine of its LAN that sends the packet")
+    s.add_argument("--no-unlock", action="store_true", help="without Unlock it too: it unlocks as its At boot says")
     s = sub("netboot", cmd_netboot); s.add_argument("fleet", metavar="network"); s.add_argument("host", nargs="?", metavar="machine")
     s.add_argument("--mac", help="its network interface's MAC address, where the fleet file has none and no apply learned it")
     s.add_argument("--via", metavar="MACHINE", help="the machine whose netboot app installs it (default: the one at its site)")
@@ -15104,6 +15402,8 @@ def build_parser():
     s.add_argument("--yes", action="store_true", help="do it (without: only say what it means)")
     s.add_argument("--dry-run", action="store_true", help="only say what it means: nothing is done, also with --yes")
     s.add_argument("--self-unlock", action="store_true", help="restart: its TPM unlocks its disk, once (Self-unlock)")
+    s.add_argument("--no-unlock", action="store_true",
+                   help="restart: without Unlock it too: it unlocks after the restart only as its At boot says")
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("firmware", cmd_firmware); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("--yes", action="store_true", help="install them (without: only say which fwupd offers)")
@@ -15113,19 +15413,26 @@ def build_parser():
                                                     "their tokens); nothing when one changed since")
     s.add_argument("--ssh", metavar="USER@ADDR")
     s = sub("ring", cmd_ring); s.add_argument("fleet", metavar="network"); s.add_argument("ring", metavar="name", help="the Tang server")
-    s.add_argument("state", choices=["off", "on", "window"],
-                   help="network unlock: off; on; window: on for an unlock window")
-    s.add_argument("--minutes", type=int, help="window: the unlock window in minutes (default: unlock.window of its machines, 5)")
-    s = sub("nbde", cmd_unlock); s.add_argument("fleet", metavar="network"); s.set_defaults(host=None)
+    s.add_argument("state", choices=["off", "on"], help="off: it answers nobody, its machines wait for Unlock disk; on: as their At boot says")
+    s = sub("nbde", cmd_unlock); s.add_argument("fleet", metavar="network"); s.set_defaults(host=None, more=[])
     s = sub("unlock", cmd_unlock); s.add_argument("fleet", metavar="network")
     s.add_argument("host", nargs="?", metavar="machine", help="none: Disk unlock, which Tang servers unlock which machine (new name: nbde)")
-    s.add_argument("--window", action="store_true",
-                   help="At boot: Manual: it unlocks automatically for its unlock window, unlock.window minutes "
-                        "(the runbook types its LUKS password)")
+    s.add_argument("more", nargs="*", metavar="machine", help="more machines: unlocked in the order they need each other")
+    s.add_argument("--all", action="store_true", help="Unlock all: every machine that waits at boot now")
+    s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"),
+                   help="At boot of these machines and PCs, or the network's: unlocked without a person after every restart, after "
+                        "planned ones, or never")
+    s.add_argument("--pause", choices=("on", "off"),
+                   help="Pause automatic unlock, the whole network's: Automatic acts as Planned restarts while it is on")
+    s.add_argument("--minutes", type=int, metavar="N", help="how long its Tang servers answer for it (default: unlock.minutes, 5)")
+    s.add_argument("--planned", action="store_true", help="the control node's own, before a planned restart: no emergency key")
+    s.add_argument("--no-emergency", action="store_true",
+                   help="the control node's own beside other jobs: no emergency key, no LUKS password to a machine with Tang servers")
+    s.add_argument("--over", action="store_true", help="the control node's own: the planned restart is over, its minutes end now")
+    s.add_argument("--bind", action="store_true", help="its disk bound to its Tang servers now, nothing else applied")
+    s.add_argument("--settle", action="store_true", help="every Tang server told whom it may answer for now, after a change of the fleet file")
     s.add_argument("--tang", action="store_true",
                    help="Tang servers on site for machines that wait for their LUKS password at boot, as a new network has; a second one there serves the first")
-    s.add_argument("--automated", choices=("on", "off"),
-                   help="network unlock on or off for this machine alone, where its Tang servers unlock others too")
     s.add_argument("--self", dest="self_unlock", nargs="?", const="on", choices=("on", "off", "update"),
                    help="Self-unlock: its TPM unlocks its disk at its next reboot, once; off takes it back "
                         "(update: for the update that waits)")

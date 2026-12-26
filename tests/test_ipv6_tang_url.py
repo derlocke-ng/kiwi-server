@@ -25,7 +25,7 @@ class TestIpv6TangUrl(unittest.TestCase):
             gate = host("gate", modules=["vpn-server", "tang"], wg_host=at)
             self.assertEqual(unlock.url(host("lime"), "away", gate, 7501), url)
             tree = clientagent.unlock_tree("desk", {"unlock": {"rings": ["away"]}}, {"away": (gate, 7501)},
-                                           lambda _s, _r: ("thp", json.dumps({"payload": "x"})))
+                                           lambda _s, _r, _k: json.dumps({"payload": "x"}))
             self.assertEqual(tree["pins"]["tang"][0]["url"], url)
 
     def test_a_ring_on_the_same_lan(self):

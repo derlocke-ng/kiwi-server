@@ -73,7 +73,8 @@ JOBS = {
     # an apply goes to the machine as the network's data names it; to an address the asker names instead: settings
     "apply": {"": "jobs", "*": "settings"},
     "backup": "jobs", "save": "jobs",                                   # back up now: the network's data, a machine
-    "unlock": "jobs", "wake": "jobs", "reboot": {"": "jobs", "*": "settings"}, "poweroff": "jobs", "vps-restart": "jobs", "vps-snapshot": "jobs",
+    # a reboot: with Self-unlock (`self`) or anything else named, settings; without "Unlock it too" it is the safer act, as before
+    "unlock": "jobs", "wake": "jobs", "reboot": {"": "jobs", "no-unlock": "jobs", "*": "settings"}, "poweroff": "jobs", "vps-restart": "jobs", "vps-snapshot": "jobs",
     "mtu": "jobs",
     # a container restarted, stopped, started, its log; back to the image before an update, or that note let go
     # (start-anyway: an app that may run on its warm standby already)
@@ -88,9 +89,9 @@ JOBS = {
     "move": "settings", "move-gone": "settings", "switch": "settings", "switch-gone": "settings", "old-data": "settings",
     "desk-joined": "settings", "desk-build": "settings",
     # how disks open at boot
-    "window": "settings", "nbde-off": "settings", "nbde-on": "settings", "nbde-tang": "settings",
+    "at-boot": "settings", "unlock-pause": "settings", "nbde-bind": "settings", "nbde-tang": "settings",
     "self-unlock-on": "settings", "self-unlock-off": "settings",       # (its TPM: Restart with self-unlock above is the same)
-    "ring-off": "settings", "ring-on": "settings", "ring-window": "settings",
+    "ring-off": "settings", "ring-on": "settings",
     "erase": "accounts", "export": "accounts",
     "rotate": "controllers", "rotate-seed": "controllers", "rotate-machine-key": "controllers", "rotate-ring": "controllers", "rotate-luks": "controllers",
     "rotate-ca": "controllers", "rotate-wireguard": "controllers", "boot-keys": "controllers", "boot-key-accept": "controllers",
@@ -183,7 +184,7 @@ ROUTES.update(_routes(
     "GET:/api/hosts/{name}/netboot GET:/api/machines/{name}/netboot GET:/api/hosts/{name}/snapshots",
     "GET:/api/machines/{name}/snapshots GET:/api/clients GET:/api/desktops GET:/api/desktops/{name}/install",
     "GET:/api/desktops/{name}/settings GET:/api/devices GET:/api/devices/{name}/seen GET:/api/access GET:/api/federation",
-    "GET:/api/jobs GET:/api/jobs/{jid} GET:/api/orders GET:/api/activity GET:/api/v1/activity",
+    "GET:/api/jobs GET:/api/jobs/{jid} GET:/api/applying GET:/api/orders GET:/api/activity GET:/api/v1/activity",
     "GET:/api/timeline GET:/api/v1/events GET:/api/unlock GET:/api/sshca GET:/api/control/where GET:/api/fleet/revision",
     # the spare control node: which machine it is and what it was sent (a controller asks here when the page is away)
     "GET:/api/spare",
@@ -193,6 +194,8 @@ ROUTES.update(_routes(
     "POST:/api/act POST:/api/watch DELETE:/api/watch"))
 ROUTES.update(_routes(
     "jobs", "POST:/refresh POST:/api/check POST:/ack POST:/api/v1/ack POST:/hosts/{name}/again",
+    # Unlock all: what Unlock disk is for each of them (the job's own rule, JOBS["unlock"]; the outside review, 6.2)
+    "POST:/unlock/all",
     # a job's log: what a machine printed (kept in memory only for that reason). Its state and summary: read
     "GET:/api/jobs/{jid}/log"))
 ROUTES.update(_routes("updates", "POST:/hosts/{name}/now"))
@@ -217,7 +220,7 @@ ROUTES.update(_routes(
     "POST:/api/machines/{name}/keep-ready POST:/hosts/{name}/netboot POST:/hosts/{name}/netboot/cancel",
     "POST:/api/hosts/{name}/netboot DELETE:/api/hosts/{name}/netboot POST:/api/machines/{name}/netboot",
     "DELETE:/api/machines/{name}/netboot POST:/hosts/{name}/media/{what} POST:/api/machines/{name}/media",
-    "POST:/api/desktops/{name}/media POST:/unlock/control POST:/unlock/{name}/opens",
+    "POST:/api/desktops/{name}/media POST:/unlock/pause POST:/unlock/at-boot POST:/unlock/set",
     # devices and desktops (a new one's VPN configuration or enrolment code is shown once to who made it)
     "GET:/add POST:/add/{what} GET:/api/add POST:/api/add POST:/devices/{what} GET:/devices/{name}/group",
     "POST:/api/devices PUT:/api/devices/{name} DELETE:/api/devices/{name} DELETE:/api/desktops/{name}",

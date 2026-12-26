@@ -1246,12 +1246,8 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         data += ["disk " + row for row in mount_rows(mounts, ways)]
     else:
         lines += mount_lines([])        # the last one that left the fleet file leaves the machine's files too
-    from . import rings as ringsmod
-    tangs = ringsmod.role_lines(host) if bundle is not None else []
-    lines += tangs
-    lines += ["ks_role_apply() {", "    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_mounts"] + (
-        ["    ks_tang_stopped"] if tangs else []) + [
-        "    ks_role_apply_role", "}", ""]
+    lines += ["ks_role_apply() {", "    ks_whose", "    ks_watchdog", "    ks_journal_days", "    ks_motd", "    ks_mounts",
+              "    ks_role_apply_role", "}", ""]
     lines += [
               "# ---- post script (fleet.yaml post_script) -----------------------------",
               "ks_post_script() {"]

@@ -40,3 +40,23 @@ kiwi_enable() {     # [--now] UNIT: enabled, and started, when it is not yet
     if [ -n "$kiwi_now" ]; then systemctl is-active -q "$1" 2>/dev/null || systemctl start "$1"; fi
 }
 '''
+
+
+# HMAC-SHA256 in hex of stdin, with the key in FILE (as `openssl dgst -hmac "$(cat FILE)"` gives it: trailing newlines left
+# out, 64 bytes at most), in POSIX sh with od, awk and sha256sum. The key is never on a command line, where every process
+# of the machine can read it in /proc (the outside review of 25 Dec 2026, 1.1). Nothing written to a disk
+HMAC = r'''kiwi_hmac() {
+    kiwi_p=$(od -An -v -tx1 "$1" | awk '
+        function x(a, b,   r, p) { r = 0; p = 1; while (a > 0 || b > 0) { if (a % 2 != b % 2) r += p; a = int(a / 2); b = int(b / 2); p *= 2 }; return r }
+        { for (i = 1; i <= NF; i++) k[n++] = $i }
+        END { while (n > 0 && k[n - 1] == "0a") n--
+              if (n > 64) exit 1
+              for (i = 0; i < 64; i++) { b = i < n ? (index("0123456789abcdef", substr(k[i], 1, 1)) - 1) * 16 + index("0123456789abcdef", substr(k[i], 2, 1)) - 1 : 0
+                  ip = ip sprintf("\\%03o", x(b, 54)); op = op sprintf("\\%03o", x(b, 92)) }
+              print ip; print op }') || return 1
+    kiwi_i=$( { printf "${kiwi_p%%
+*}"; cat; } | sha256sum | cut -c1-64 | awk '{ for (i = 1; i <= 64; i += 2) printf "\\%03o", (index("0123456789abcdef", substr($0, i, 1)) - 1) * 16 + index("0123456789abcdef", substr($0, i + 1, 1)) - 1 }')
+    { printf "${kiwi_p#*
+}"; printf "$kiwi_i"; } | sha256sum | cut -c1-64
+}
+'''

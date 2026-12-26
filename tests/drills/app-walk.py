@@ -655,21 +655,33 @@ def script(win):
     if not FRESH:           # Home's tiles lead to where their numbers come from
         win.select_scope(gui.FLEET)
         yield from settled(500)
-        tiles = {next((c.get_label() for c in walk(b) if isinstance(c, Gtk.Label) and "dim-label" in c.get_css_classes()), ""): b
-                 for b in walk(win.fleet_column.widget) if isinstance(b, Gtk.Button) and "ks-tile-button" in b.get_css_classes()}
-        # (the third tile counts the machines that are critical or have warnings, by their state as every count does: the
-        # UX review of 8 Dec 2026; its words say which: "with warnings", "critical", "1 critical · 2 with warnings")
-        worry = next((w for w in tiles if "warning" in w or "critical" in w), "warnings")
-        if not {"machines reachable", "containers running", worry} <= set(tiles):
-            raise RuntimeError("Home's tiles to click: %s" % sorted(tiles))
-        tiles[worry].emit("clicked")
+        if gui.CLASSIC_UI:
+            tiles = {next((c.get_label() for c in walk(b) if isinstance(c, Gtk.Label) and "dim-label" in c.get_css_classes()), ""): b
+                     for b in walk(win.fleet_column.widget) if isinstance(b, Gtk.Button) and "ks-tile-button" in b.get_css_classes()}
+            # (the third tile counts the machines that are critical or have warnings, by their state as every count does: the
+            # UX review of 8 Dec 2026; its words say which: "with warnings", "critical", "1 critical · 2 with warnings")
+            worry = next((w for w in tiles if "warning" in w or "critical" in w), "warnings")
+            if not {"machines reachable", "containers running", worry} <= set(tiles):
+                raise RuntimeError("Home's tiles to click: %s" % sorted(tiles))
+            tiles[worry].emit("clicked")
+        else:
+            # the counts as chips, and the first line leads to the machines it counts (521 B1: the tile "with warnings" before)
+            chips = {next((c.get_label() for c in walk(b) if isinstance(c, Gtk.Label) and "ks-chip-value" not in c.get_css_classes()), ""): b
+                     for b in walk(win.fleet_column.widget) if isinstance(b, Gtk.Button) and "ks-chip" in b.get_css_classes()}
+            if not {"machines reachable", "containers running"} <= set(chips):
+                raise RuntimeError("Home's chips to click: %s" % sorted(chips))
+            first = next((r for r in walk(win.fleet_column.widget) if getattr(r, "ks_summary", None)), None)
+            if first is None or not first.get_activatable():
+                raise RuntimeError("Home's first line leads nowhere")
+            first.emit("activated")
         yield from settled(500)
         shown = [x.get_label() for x in walk(win.m_body.widget) if isinstance(x, Gtk.Label) and "heading" in x.get_css_classes()]
         # (the filter is made from the states the counted machines are in: quince is critical (kn-vault kept on its new
-        # version, #761), lime and lychee want a look, medlar is down)
-        want, there, away = ("state:down state:warn", "medlar", "papaya") if gui.CLASSIC_UI else ("state:bad state:warn", "quince", "medlar")
+        # version, #761), lime and lychee want a look, medlar is down; the first line counts all of them, the classic tile
+        # the ones that answer)
+        want, there, away = ("state:down state:warn", "medlar", "papaya") if gui.CLASSIC_UI else ("state:bad state:down state:warn", "medlar", "papaya")
         if win.current_scope != ":machines" or win.m_filter.get_text() != want or there not in shown or away in shown:
-            raise RuntimeError("the tile 'warnings' leads to %r, filter %r, machines %s"
+            raise RuntimeError("Home's first line (classic: the tile 'warnings') leads to %r, filter %r, machines %s"
                                % (win.current_scope, win.m_filter.get_text(), shown))
         win.m_filter.set_text("")
         yield 300

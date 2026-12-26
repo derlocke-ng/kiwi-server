@@ -419,7 +419,8 @@ class Api:
 
     def events(self, path="/api/v1/events"):
         """The control node's changes as they come (server-sent events): ("change", mark) and ("down", {down, say}), the
-        machines that go down on purpose (control.down), sent before they go.
+        machines that go down on purpose (control.down), sent before they go; ("applying", bar or None), the bar of a
+        job there, whoever started it (ui.applying).
         Ends with the stream (the node went away, the login ended); KiwiError when it does not open."""
         headers = {"Host": self.u.netloc, "Accept": "text/event-stream"}
         if self.token:
@@ -446,10 +447,11 @@ class Api:
                     kind = line[6:].strip()
                     if kind == "gone":
                         return
-                elif line.startswith("data:") and kind in ("change", "down"):
+                elif line.startswith("data:") and kind in ("change", "down", "applying"):
                     try:
                         got = json.loads(line[5:])
-                        yield kind, str(got.get("mark") or "") if kind == "change" else {"down": list(got.get("down") or []), "say": got.get("say")}
+                        yield kind, str(got.get("mark") or "") if kind == "change" else got.get("bar") if kind == "applying" \
+                            else {"down": list(got.get("down") or []), "say": got.get("say")}
                     except (ValueError, AttributeError, TypeError):
                         pass
                 elif not line:

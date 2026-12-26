@@ -1318,17 +1318,19 @@ def problem(level, text, key, line=None, who="", title=None, **more):
 
 class Note(str):
     """A machine's note: a sentence (the command line, messages), and what the places show: a title, a line, an ⓘ.
-    `shown` False: another part of the page says it already."""
+    `shown` False: another part of the page says it already. `go`: where what it states is set (514 step 2); `quiet`:
+    the key of a warning muted by the machine's setting `quiet` (its Unmute)."""
 
-    def __new__(cls, text, title, line="", info="", shown=True):
+    def __new__(cls, text, title, line="", info="", shown=True, go="", quiet=""):
         n = str.__new__(cls, text)
-        n.title, n.line, n.info, n.shown = title, line, info, shown
+        n.title, n.line, n.info, n.shown, n.go, n.quiet = title, line, info, shown, go, quiet
         return n
 
 
 def details(notes):
-    """The notes as rows of a machine's page: [{title, line, info}]."""
-    return [{"title": n.title, "line": n.line, "info": n.info} for n in notes if isinstance(n, Note) and n.shown]
+    """The notes as rows of a machine's page: [{title, line, info}, with go and quiet where they have them]."""
+    return [dict({"title": n.title, "line": n.line, "info": n.info}, **{k: v for k, v in (("go", n.go), ("quiet", n.quiet)) if v})
+            for n in notes if isinstance(n, Note) and n.shown]
 
 
 def listed(names, most=50):
@@ -1565,7 +1567,8 @@ def assess(f, quiet=(), now=None):
     if self_on.get("stuck"):
         problems.append(bad("Self-unlock is still on: its TPM's key slot was not removed", "self-unlock-stuck"))
     elif self_on:
-        notes.append(Note("Self-unlock until %s" % util.at(self_on["until"]), "Self-unlock", "Until %s" % util.at(self_on["until"]), selfunlock.INFO))
+        notes.append(Note("Self-unlock until %s" % util.at(self_on["until"]), "Self-unlock", "Until %s" % util.at(self_on["until"]), selfunlock.INFO,
+                          go="/unlock"))
     if f.get("os_held"):
         problems.append(warn("an OS update failed: the image before it runs again, and OS updates wait until %s"
                              % util.at(f["os_held"] + 7 * 86400, "%d %b"), "os-held",
@@ -1695,7 +1698,8 @@ def assess(f, quiet=(), now=None):
     if encryption == "none":    # encrypted is the default: a machine without it says so, every time
         problems.append(warn("disk not encrypted: readable by whoever has it", "disk-plain"))
     elif encryption == "key":
-        notes.append(Note("the disk unlocks only with a typed LUKS password", "Disk encryption", "Unlocks with its LUKS password only"))
+        notes.append(Note("the disk unlocks only with a typed LUKS password", "Disk encryption", "Unlocks with its LUKS password only",
+                          go="/unlock"))          # (its Tang servers are switched on there)
     elif encryption == "ram":
         notes.append(Note("in RAM only: nothing stays on a disk", "Runs in memory", "Nothing stays on a disk"))
     swap = str(f.get("swap") or "")
@@ -1716,7 +1720,7 @@ def assess(f, quiet=(), now=None):
     kept = []
     for p in problems:      # what this machine leaves out on purpose stays visible, as a note
         if p["level"] == "warn" and p["key"] in quiet:
-            notes.append(Note("muted: " + p["text"], "Muted: %s" % p["title"], p["line"]))
+            notes.append(Note("muted: " + p["text"], "Muted: %s" % p["title"], p["line"], quiet=p["key"]))
         else:
             kept.append(p)
     problems = kept

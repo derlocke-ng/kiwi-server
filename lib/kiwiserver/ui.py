@@ -269,13 +269,21 @@ def engine_row(m, listed=True):
     e, name = m["engine"], m["name"]
     if e["state"] == "held":
         what = ", ".join(e["held"])
+        # (on its own page the row leads to where its maintenance window is set: 514 step 2)
         return row(name if listed else "Restart scheduled", what + (", " + e["window"] if e["window"] else ""), lines=2,
+                   go=None if listed else settings_at(name, "base:OS updates"),
                    info="The rest of the change is in place. Through the VPN, if just switched on for an app, starts with this restart.",
                    buttons=[button("Restart now", "held-now:" + name, ask=["Restart %s now?" % what, "%s away for a moment on %s." % (
                        "It is" if len(e["held"]) == 1 else "They are", name), "Restart now"])])
     failed = e["state"] == "failed"
     return row(name if listed else "Change not applied" if failed else "Change on its way", engine_words(e), dot="bad" if failed else None,
                go="/hosts/%s" % name if listed else None, lines=4, buttons=[button("Try again", "again:" + name)] if failed else [])
+
+
+def settings_at(name, section):
+    """Where a machine's setting is set: its Settings tab at that section (base:SECTION, mod:MODULE, parts, role), as
+    both sides open it (514: a row that states a setting leads there)."""
+    return "/hosts/%s?tab=settings&section=%s" % (name, urllib.parse.quote(section, safe=":"))
 
 
 def tags(modules, facts=None):
@@ -437,9 +445,9 @@ def _filled(text, host, p):
 
 
 def muted(p):
-    """A warning a machine leaves out (its setting `quiet`), as a note of it."""
+    """A warning a machine leaves out (its setting `quiet`), as a note of it: Unmute brings it back (`quiet`: its key)."""
     title, line = problem_words(p)
-    return {"title": "Muted: %s" % title, "line": line, "info": "Its settings bring it back."}
+    return {"title": "Muted: %s" % title, "line": line, "info": "Unmute or its settings bring it back.", "quiet": p.get("key") or ""}
 
 
 def problem_actions(host, p, every=False):
@@ -1115,7 +1123,7 @@ NEW_ADDRESS = {"new-address": "new address", "new-addresses": "several addresses
 
 def machine_banner(m, now=None):
     """A machine's one state that wants something, on top of it with its one next step (the UX review of 8 Dec 2026:
-    "why is it red" ended in text): waiting for unlock (Unlock disk), unreachable (Wake where its LAN can wake it, else
+    "why is it red" ended in text): waiting for unlock (Unlock disk), unreachable (Power on where its LAN can wake it, else
     Check now), with its last report."""
     now, name = now or time.time(), m["name"]
     if m["locked"]:
@@ -1136,9 +1144,9 @@ def machine_banner(m, now=None):
                 "button": button("Boot key…", "machine:boot-key:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] not in machtable.RESTS + ("new",):
         seen = " · seen %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
-        if m["wol"]:            # (Wake: another machine of its LAN wakes it)
+        if m["wol"]:            # (Power on: another machine of its LAN wakes it; the glossary's word, 527)
             return {"kind": "banner", "title": "Unreachable%s" % seen,
-                    "level": "bad", "button": button("Wake", "run:wake:%s" % name, "suggested")}
+                    "level": "bad", "button": button("Power on", "run:wake:%s" % name, "suggested")}
         return {"kind": "banner", "title": "Unreachable%s" % seen, "level": "bad",
                 "button": button("Check now", "check:%s" % name, "suggested")}
     if m.get("going_back"):         # (masters.stand_by: a master in use until the first one carries the network without it)
@@ -1238,9 +1246,13 @@ def site_row(m, now=None):
                buttons=[button("Take %s" % site, "take-site:%s:%s" % (site, m["name"]), "flat")])
 
 
-def note_row(n):
-    """A machine's note (facts.Note: its title, its line, what its ⓘ says) as a row."""
-    return row(n["title"], n.get("line") or "", info=n.get("info") or "")
+def note_row(n, host=""):
+    """A machine's note (facts.Note: its title, its line, what its ⓘ says) as a row. One that states a setting leads to
+    where it is set (`go`: Disk unlock for its unlock, 514 step 2); a muted warning has Unmute (its key out of the
+    machine's setting `quiet` again, as Mute put it there)."""
+    quiet = n.get("quiet")
+    return row(n["title"], n.get("line") or "", info=n.get("info") or "", go=n.get("go") or None,
+               buttons=[button("Unmute", "unmute:%s:%s" % (host, quiet), "flat")] if quiet and host else [])
 
 
 def opened_row(m, now=None):
@@ -1308,8 +1320,13 @@ def machine_overview(m, first=""):
     # too (the research of 13 Dec 2026, D7; they were the page's own HTML)
     if m["state"] in machtable.RESTS:
         why = (m["details"] or [{}])[0]
+        # suspended by its window: the row leads to where Suspend from/until are set, and without Wake-on-LAN to where
+        # that is switched on (514 step 2). Off on demand has no field (on_demand): it stays as it is
+        slept = m["state"] == "asleep" and why.get("title") == "Suspended"
         parts.append(group("", [row(word(m["state"]), why.get("line") or "", info=why.get("info") or "",
-                                    buttons=[button("Power on", "run:wake:%s" % name, "suggested")] if m["wol"] else [])]))
+                                    go=settings_at(name, "base:Machine") if slept else None,
+                                    buttons=[button("Power on", "run:wake:%s" % name, "suggested")] if m["wol"] else
+                                    [button("Wake-on-LAN", settings_at(name, "base:LAN"), "flat")] if slept else [])]))
     if m["answered"] and not m["ok"] and "resolve" in m["output"]:
         parts.append(group("Address", [row("Its name does not resolve from here", "No other address of it is on record",
                                            info="Applied once over its IP address, Kiwi Server remembers that address.",
@@ -1324,7 +1341,7 @@ def machine_overview(m, first=""):
                                   "pattern": r"[0-9]{1,3}(\.[0-9]{1,3}){3}"}]})
     # its LUKS password: under ⋮ (machine:luks), shown on asking, each time in the audit log (the owner, 13 Dec 2026:
     # not in its Overview); a controller keeps it in no place (Kiwi asks /api/hosts/NAME/luks-password)
-    details = [x for x in [opened_row(m) if m["ok"] else None] if x] + [note_row(n) for n in ([] if m["state"] in machtable.RESTS else m["details"])] \
+    details = [x for x in [opened_row(m) if m["ok"] else None] if x] + [note_row(n, name) for n in ([] if m["state"] in machtable.RESTS else m["details"])] \
         + [silenced_row(s) for s in (f or {}).get("silenced") or [] if s.get("name")]
     if details:
         parts.append(group("Details", details))
@@ -1338,7 +1355,7 @@ def machine_overview(m, first=""):
             tiles.append({"value": "%d %%" % (used * 100), "label": "CPU", "level": "warn" if used > .9 else None})
         if (f.get("memory") or {}).get("total"):
             used = 1 - f["memory"]["available"] / f["memory"]["total"]
-            tiles.append({"value": "%d %%" % (used * 100), "label": "memory", "level": "warn" if used > .9 else None})
+            tiles.append({"value": "%d %%" % (used * 100), "label": "RAM", "level": "warn" if used > .9 else None})
         disks = [(d["used"] / d["size"], d["mount"]) for d in f.get("disks") or [] if d.get("size")]
         if disks:
             used, mount = max(disks)
@@ -1397,10 +1414,13 @@ def disks_group(drives, host=""):
             continue
         pill = DISK_IS.get(d.get("is")) or (d.get("is") or "?", "dim")
         where = ", ".join(m for m in d.get("mounts") or [] if d.get("is") == "data")
+        # an empty disk: Use for data…; a data disk: Disks…, where its mount is changed (the setting Data disks'
+        # own button opens the same; 514 step 2)
         rows.append(row(d.get("model") or d.get("name") or "Disk", " · ".join(x for x in (
             size_word(d.get("size")), TRAN.get(d.get("tran") or "", (d.get("tran") or "").upper()) if d.get("tran") not in (None, "", "usb") else "",
             d.get("name") if d.get("model") else "") if x), pills=[pill], lines=0, info=info_of("Mounted at %s" % where if where else ""),
-            buttons=[button("Use for data…", "disks:" + host)] if host and d.get("is") in ("empty", "has-data") else []))
+            buttons=[button("Use for data…", "disks:" + host)] if host and d.get("is") in ("empty", "has-data") else
+            [button("Disks…", "disks:" + host, "flat")] if host and d.get("is") == "data" else []))
     return group("Disks", rows or [row("No disk reported yet")],
                  info="From the last status report. A data disk separates app data from the system.")
 
@@ -1408,7 +1428,11 @@ def disks_group(drives, host=""):
 # ---- Machines ----
 # the table's columns: (key, its heading, what the heading means); a narrower window leaves out the last ones (HIDE)
 MACHINE_COLS = (("tick", "", ""), ("name", "MACHINE", ""), ("state", "STATE", ""), ("parts", "APPS", ""),
-                ("use", "LOAD", "CPU, memory and the fullest disk"), ("backup", "BACKUP", ""), ("applied", "APPLIED", "Last apply"))
+                ("use", "CPU RAM DISK", "CPU load per core, RAM in use, the fullest disk"), ("backup", "BACKUP", ""),
+                ("applied", "APPLIED", "Last apply"))
+# the load's three bars, each under its own word (521 C, the owner: a column must say what it shows); where the column is
+# left out (a phone), the same as a line under the machine's name: "CPU 10 % · RAM 32 % · Disk 23 %"
+LOAD_HEADS = ("CPU", "RAM", "DISK")
 HIDE = {"medium": ("parts", "applied"), "narrow": ("parts", "applied", "use")}     # (Kiwi Server's breakpoints: 1150, 760 px)
 
 
@@ -1444,14 +1468,7 @@ def machine_cells(m, net, now, masters):
         + tags(m["modules"], f) + (["moved here"] if m.get("moved") else []) + (["apply waits"] if m.get("waiting") else [])
     chips, extra = machtable.part_chips(m["modules"])
     titles = net.get("titles") or {}
-    use = []
-    if f.get("load") and f.get("cpus"):
-        use.append(("CPU", min(1, f["load"][0] / f["cpus"])))
-    if (f.get("memory") or {}).get("total"):
-        use.append(("Memory", 1 - f["memory"]["available"] / f["memory"]["total"]))
-    disks = [d["used"] / d["size"] for d in f.get("disks") or [] if d.get("size")]
-    if disks:
-        use.append(("The fullest disk", max(disks)))
+    use = load_of(f)
     b = f.get("backup")
     backup = ("%s ago" % short(b["age"]), "warn" if b["age"] > 172800 else "") if b and b.get("age") is not None else \
         ("never", "bad") if b else ("–", "")
@@ -1464,7 +1481,20 @@ def machine_cells(m, net, now, masters):
                      (machtable.WORDS[m["st"]], {"bad": "bad", "warn": "warn", "ok": "ok"}.get(machtable.LEVEL[m["st"]], "dim"),
                       machine_tip(m["x"], net, now)),
             "parts": (chips, extra, ", ".join(titles.get(x) or x for x in machtable.parts_first(m["modules"]))),
-            "use": use, "backup": backup, "applied": "%s ago" % short(now - m["applied"]) if m["applied"] else "–"}
+            "use": use, "load": " · ".join("%s %d %%" % (w, x * 100) for w, x in use if x is not None),
+            # its apps lead to where they are set: its Settings tab's Apps (514 step 2)
+            "parts_go": "/hosts/%s?tab=settings&section=parts" % m["name"],
+            "backup": backup, "applied": "%s ago" % short(now - m["applied"]) if m["applied"] else "–"}
+
+
+def load_of(f):
+    """A machine's load from its report, the Machines table's three bars: [(word, used 0..1 or None)] for CPU (load per
+    core), RAM and the fullest disk, always the three in that order (each under its word); [] when it reported none."""
+    cpu = min(1, f["load"][0] / f["cpus"]) if f.get("load") and f.get("cpus") else None
+    ram = 1 - f["memory"]["available"] / f["memory"]["total"] if (f.get("memory") or {}).get("total") else None
+    disks = [d["used"] / d["size"] for d in f.get("disks") or [] if d.get("size")]
+    use = [("CPU", cpu), ("RAM", ram), ("Disk", max(disks) if disks else None)]
+    return use if any(x is not None for _w, x in use) else []
 
 
 def table_input(net):
@@ -1699,7 +1729,8 @@ def bar_level(pct):
 # ---- the places as data, for Kiwi (the phone app draws them in its own widgets) ----
 def home_json(net, picture=None):
     """Overview as data (GET /api/home), from the place the page draws (home()), top to bottom in its words: the first
-    line, the tiles, the masters (two in use), the services down, the problems, the Network card, the shortcuts, and
+    line, the machines waiting for unlock, the tiles, the masters (two in use), the services down, the problems, the
+    Network card (each fact with `to`, where it is set or None), the shortcuts, and
     the network map's layout (`picture`: picture.layout's boxes, lines and zones, or None). The restored banner, the
     setup steps and incidents are /api/machines', /api/steps' and /api/status'."""
     place = home(net)
@@ -1708,14 +1739,24 @@ def home_json(net, picture=None):
     first = by["summary"]["rows"][0]
     tiles = next(x for x in parts if x.get("kind") == "tiles")["tiles"]
     rows = lambda key: (by.get(key) or {}).get("rows") or []        # noqa: E731
+    # the group Waiting for unlock as the page draws it (waiting_part): each machine's line and its buttons, Unlock all
+    # for several (Kiwi's Overview equals the page's: 527)
+    waits = by.get("unlock-waits") or {}
+    every = (waits.get("buttons") or [None])[0]
     problems = []
+    waiting = {m["name"] for m in net["machines"] if machtable.state(m) == "unlock"}      # in "waiting", as home() leaves them out
     for host, p in numbers(net["machines"])["attention"]:
+        if host in waiting:
+            continue
         problems.append({"machine": host, "level": p.get("level") or "warn", "key": p.get("key") or "",
                          "text": in_words(p, "page"), "hint": p.get("hint") or "",
                          "target": p.get("target") or "", "actions": p.get("actions") or [],
                          "buttons": [{k: b[k] for k in ("label", "do", "ask")} for b in problem_actions(host, p, every=True)]})
     return {"sub": place["sub"], "locked": bool(net.get("locked")),
             "banner": {"text": first["title"], "level": first["mark"][1], "to": first.get("go")},
+            "waiting": [{"machine": r["machine"], "text": r["sub"], "buttons": [{k: b[k] for k in ("label", "do", "ask")} for b in r["buttons"]]}
+                        for r in waits.get("rows") or []],
+            "waiting_all": {"label": every["label"], "do": every["do"]} if every else None,
             "tiles": [{"value": t["value"], "words": t["label"], "level": t.get("level") or "plain", "to": t.get("go"),
                        "tip": t.get("tip") or ""} for t in tiles],
             "masters": [{"name": r["title"], "text": r["sub"], "words": r["pills"][0][0], "level": r["pills"][0][1]}
@@ -1724,7 +1765,7 @@ def home_json(net, picture=None):
             "down": [{"title": r["title"], "text": r["sub"], "machine": r["machine"], "url": r["url"]} for r in rows("down")],
             "problems": problems,
             "limits": [{"title": r["title"], "text": r["sub"], "hint": r["info"]} for r in rows("limits")],
-            "facts": [{"label": r["title"], "value": r["value"]} for r in rows("network")],
+            "facts": [{"label": r["title"], "value": r["value"], "to": r.get("go")} for r in rows("network")],
             "shortcuts": [{"to": r["go"], "title": r["title"], "text": r["sub"]} for r in rows("shortcuts")],
             "map": picture}
 
@@ -5066,9 +5107,9 @@ def rotate_keys(net, rot):
                     menu=[{"label": "Cancel…", "line": "The new key is forgotten", "do": do + ":cancel",
                            "ask": ["Forget the new WireGuard key of %s?" % m, "Nothing has switched yet.", "Forget"]}]))
             else:
-                back = [{"label": "Revert key…", "line": "Machines and desktops revert automatically",
+                back = [{"label": "Use old key…", "line": "Machines and desktops revert automatically",
                          "do": do + ":back", "ask": ["Put the old WireGuard key on %s again?" % m, "Its VPN server starts "
-                                                     "again; machines and desktops go back by themselves.", "Back"]}]
+                                                     "again; machines and desktops go back by themselves.", "Use old key"]}]
                 if w.get("waits"):
                     rows.append(row(m, "Switched; finish waits for %s" % _waiting(w["waits"]), info=info_of(_who_why(w["waits"])), menu=back))
                 else:
@@ -5112,7 +5153,8 @@ def sidebar(net):
     else:
         store = {"icon": "open", "words": "Secret store open", "tip": s.get("detail") or "",
                  "button": button("Close", "store", "flat")}
-    attention = 0 if locked else sum(c["by"].get(k, 0) for k in ("bad", "down", "warn"))   # (machines, as the tiles count)
+    # (machines, as the first line counts them: one that waits for unlock waits for a person too: 521 (1))
+    attention = 0 if locked else sum(c["by"].get(k, 0) for k in ("bad", "down", "unlock", "warn"))
     return {"areas": [(k, t, pic, g) for k, t, pic, g in areas.keys() if k != "help"],
             # beside Overview the warnings as a pill, beside Machines how many there are (Kiwi Server's)
             "counts": {"home": ("pill", attention) if attention else None,
@@ -5518,6 +5560,16 @@ def settings_saved(host, saved, running, warning="", follow=False):
     else:
         r = row("Saved. Every machine gets it at setup.", icon=ok)
     return [group("", [r], where="page")]
+
+
+def saved_said(host, saved, running, follow=False):
+    """The sentence the page shows after Save (settings_saved), for a controller's answer (POST /api/settings `said`): "The
+    machines take it within a minute", or what brings it (Apply, Update network, its setup); "" when nothing was saved."""
+    shown = settings_saved(host, saved, running, follow=follow)
+    if not shown:
+        return ""
+    r = shown[0]["rows"][0]
+    return r["sub"] if r["title"] == "Saved" else r["title"]
 
 
 # ---- Compliance (conformity.py): each measure the rules ask for, checked against the network ----

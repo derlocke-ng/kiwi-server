@@ -172,6 +172,41 @@ class KiwiServerTest(DownBase):
         self.assertEqual([x[0] for x in lines], ["down", "change"])
         self.assertEqual(json.loads(lines[0][2])["down"][0]["by"], "anna")
 
+    def test_a_job_there_reaches_the_app_as_its_bar(self):
+        """A job on the control node somebody else started (the page, Kiwi): the stream says its bar (ui.applying), the app
+        shows it under its header bar (521 A; build 1 showed only the app's own jobs)."""
+        from kiwiserver import cli, controlsync
+        gate = os.path.join(self.tmp, "gate")
+        self.c.kiwi = [sys.executable, "-c", "import os, sys, time\nwhile sys.argv[1:2] == ['apply'] and not os.path.exists(%r): "
+                                             "time.sleep(0.1)" % gate]
+        n = self.names[0]
+        try:
+            with mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
+                jid = self.c.start("apply", [n], user="anna")
+                for _ in range(100):
+                    if (self.c.job(jid) or {}).get("state") == "running":
+                        break
+                    time.sleep(0.1)
+                api = controlsync.Api(self.url)
+                api.token = "tok"
+                stream = api.events()
+                got = []
+                for kind, what in stream:
+                    got.append((kind, what))
+                    if kind == "applying" or len(got) > 4:
+                        break
+                stream.close()
+        finally:
+            open(gate, "w").close()
+        bar = dict(got)["applying"]
+        self.assertEqual((bar["level"], bar["job"], bar["go"], bar["button"]), ("run", jid, "/jobs/" + jid, "Open job"))
+        out = io.StringIO()
+        with mock.patch.object(controlsync, "watch_api", lambda *a: iter([("applying", bar), ("applying", None)])), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            cli.main(["control", "watch", self.c.fleet_path])
+        lines = [x.partition(" ") for x in out.getvalue().splitlines()]
+        self.assertEqual([(x[0], json.loads(x[2]) and json.loads(x[2])["job"]) for x in lines], [("applying", jid), ("applying", None)])
+
     def test_the_look_of_the_control_node_brings_it_too(self):
         from kiwiserver import cli, controlsync
         fleet = config.Fleet.load(self.c.fleet_path)

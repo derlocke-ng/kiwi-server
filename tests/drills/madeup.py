@@ -14,7 +14,9 @@ KIWI_PREVIEW_BROKE=1: papaya's Paperless stays down, its restore broke off.
 KIWI_PREVIEW_SELF=on|update|stuck: quince's Self-unlock is on, on for its update, or its key slot did not go.
 KIWI_PREVIEW_WELL=1: nothing is wrong: every machine and service answers, every backup is of last night.
 KIWI_PREVIEW_WAIT=NAME: that machine waits for unlock at boot (Disk unlock, its page, Overview, Machines).
-KIWI_PREVIEW_PAUSE=1: Pause automatic unlock is on."""
+KIWI_PREVIEW_PAUSE=1: Pause automatic unlock is on.
+KIWI_PREVIEW_ROWS=1: rows that state a setting (514 step 2): lime's warning that its disk is not encrypted is muted, kumquat's
+disk opens with its LUKS password only, guava is suspended by its window until 07:00 (no Wake-on-LAN)."""
 import os
 import time
 import json
@@ -407,13 +409,24 @@ def answers():
         w["facts"] = dict(w["facts"], self_unlock=on)
         said_of = _facts().assess(w["facts"])
         w["problems"] = w["problems"] + [p for p in said_of[1] if p["key"] == "self-unlock-stuck"]
-        w["details"] = w["details"] + [{"title": n.title, "line": n.line, "info": n.info} for n in said_of[2] if n.title == "Self-unlock"]
+        w["details"] = w["details"] + [d for d in _facts().details(said_of[2]) if d["title"] == "Self-unlock"]
     if os.environ.get("KIWI_PREVIEW_WAIT"):     # it waits for unlock at boot: no report, its boot system asks its Tang servers
         w = next(w for w in said if w["host"] == os.environ["KIWI_PREVIEW_WAIT"])
         w.update(ok=False, state="down", locked=True, answered=int(time.time()) - 8 * 60,       # (its last report: "Restarted 04:12")
                  output="waiting for unlock: its boot system asks its Tang servers",
                  problems=[{"level": "bad", "text": "waiting for unlock: its boot system asks its Tang servers", "key": "locked"}],
                  notes=[], details=[])
+    if os.environ.get("KIWI_PREVIEW_ROWS"):     # rows that state a setting, as the real look says them (facts.assess, details)
+        on = {w["host"]: w for w in said}
+        for name, f, quiet in (("lime", dict(on["lime"]["facts"], encryption="none"), ("disk-plain",)),
+                               ("kumquat", dict(on["kumquat"]["facts"], encryption="key"), ())):
+            _s, problems, notes = _facts().assess(f, quiet=quiet)
+            shown = [d for d in _facts().details(notes) if d.get("quiet") or d["title"] == "Disk encryption"]
+            on[name].update(facts=f, details=on[name]["details"] + shown,
+                            problems=[p for p in on[name]["problems"] if p["key"] not in quiet])
+        on["lime"]["state"] = "ok"
+        on["guava"].update(notes=["suspended until 07:00 (by its clock; Wake-on-LAN wakes it earlier)"],
+                           details=[{"title": "Suspended", "line": "Until 07:00", "info": "Wake-on-LAN wakes it earlier."}])
     # quince's disk was opened by lychee's Tang server at its last start, as the control node says it (Control.opened)
     next(w for w in said if w["host"] == "quince")["opened"] = {"at": int(time.time()) - 5 * 60, "how": "tang", "by": ["lychee"]}
     # kumquat's fwupd offers a firmware update (firmware.py): Install firmware updates on its page and in the app

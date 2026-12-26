@@ -9255,19 +9255,22 @@ class Control:
     def near_line(self, name):
         """The line that names a machine its neighbours, `near SUM AT SIGNATURE`, signed with its key as the names line is
         (near.py; docs/design/one-address.md). SUM `-`: none, and the machine drops the ones it had. None for a machine
-        whose mesh app listens for nobody (its report names no port): nothing is said to it. What the line names is kept
+        whose mesh app listens for nobody (its report names no port): nothing is said to it, unless a master stands at its
+        site (near.masters_here; it is dialled in the LAN with direct connections off too). What the line names is kept
         until the machine fetched it: another machine's report in between must not change it under its checksum."""
         from . import near
         if self.locked():
             return None
         fleet, _groups, _lan = self._near_data()
         got = self._fresh_said(name)
-        if name not in fleet.hosts or not got or not got["port"]:
+        if name not in fleet.hosts or not got:
             return None
         key = self._agent_keys().get(name)
         if not key:
             return None
         text = self.near_text(name)
+        if not got["port"] and not any(x.startswith("@master ") for x in text.splitlines()):
+            return None
         total = near.total(text)
         self.__dict__.setdefault("_near_told", {})[name] = (total, text)
         at = int(self.clock())
@@ -9643,6 +9646,39 @@ class Control:
         clientagent.keep(self.reports_dir, name, body)
         self._desk_joined(name, body)
         return None
+
+    HOME_AGAIN = 600        # seconds: a dynamic DNS name is not pointed at the same address again sooner (home_name_tick)
+
+    def home_name_tick(self):
+        """A master at home behind its line's router, dialled by a dynamic DNS name: when the other master in use sees its link
+        come from another public address than the name gives, the line has a new one, and the name is pointed there
+        (ddns.learnt; docs/design/master-at-home.md). Only with the provider's update address (secrets/ddns.url). The same
+        address is not pointed at again within HOME_AGAIN: the provider's answer takes its time to show. [(master, address)]."""
+        from . import cli, ddns, machineagent as agent
+        if self.locked():
+            return []
+        fleet, _groups, _lan = self._near_data()
+        if not ddns.template(fleet):
+            return []
+        said = {}
+        for m in fleet.masters():
+            got = agent.fresh_report_at(self.reports_dir, m.name, self.clock())
+            if got:
+                said[m.name] = got[0] if isinstance(got[0], str) else got[0].decode(errors="replace")
+        done, pointed = [], self.__dict__.setdefault("_home_pointed", {})
+        for master, name, address in ddns.learnt(fleet, said, cli.masters_seen(fleet)):
+            was = pointed.get(name)
+            if was and was[0] == address and self.clock() - was[1] < self.HOME_AGAIN:
+                continue
+            pointed[name] = (address, self.clock())
+            try:
+                ddns.point(fleet, name, address)
+            except KiwiError as e:
+                util.warn("control: the name %s of the master %s was not pointed at %s: %s" % (name, master, address, e))
+                continue
+            util.note("control: the line of the master %s has the public address %s now: %s points there" % (master, address, name))
+            done.append((master, address))
+        return done
 
     def join_tick(self):
         """A desktop's install media that nobody has used: their one-time VPN key ends with the enrolment code, by the same job."""
@@ -12227,6 +12263,10 @@ class Control:
                     self.first_admin_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the first admin account: %s" % e)
+                try:                            # the dynamic DNS name of a master at home, at its line's new address
+                    self.home_name_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the name of a master at home: %s" % e)
                 try:                            # the one-time VPN key of install media that nobody used
                     self.join_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

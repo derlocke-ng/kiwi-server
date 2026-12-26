@@ -276,6 +276,16 @@ class TestAMasterAtTheSite(AtSite):
             got = self.lines("lime", f, gate=gate, lime=lime)
             self.assertEqual([x.split()[-1] for x in got], [want] if want else [], vs)
 
+    @unittest.skipUnless(have("openssl"), "openssl not installed")
+    def test_a_machine_without_direct_connections_is_told_it_alone(self):
+        """A mesh app that listens for nobody has no neighbours, but dials a master at its site in the LAN all the same."""
+        c = self.control(self.f)
+        self.reported(gate=report(HOME, port=0) + "lan=192.168.1.2\n", lime=report(HOME, port=0), nashi=report(HOME, lan="192.168.1.21"),
+                      papaya=report(OFFICE, port=0))
+        self.assertEqual(c.near_line("lime").split(" ")[0], "near")
+        self.assertEqual([x.split()[0] for x in c.near_text("lime").splitlines()], ["@master"])
+        self.assertIsNone(c.near_line("papaya"))            # (elsewhere: nothing to say, as before)
+
     def test_the_piece_names_it_before_the_neighbours(self):
         c = self.control(self.f)
         self.reported(gate=report(HOME, port=0) + "lan=192.168.1.2\n", lime=report(HOME, lan="192.168.1.20"),

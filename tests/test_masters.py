@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import yaml  # noqa: E402
 
 from test_kiwiserver import KEY, Base, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import backup, careful, cli, config, facts, machineagent, masters, pieces, rotate, setup as setupmod, ui, unlock, util, wgplain  # noqa: E402
+from kiwiserver import backup, careful, cli, config, ddns, facts, machineagent, masters, pieces, rotate, setup as setupmod, ui, unlock, util, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -183,6 +183,8 @@ class TestMasters(Base):
         self.assertEqual(len(said), 1, f.hosts["crumble-b"].warnings)
         self.assertIn("192.168.2.70 (vpn-server.wg_host) is a LAN address: machines at other sites", said[0])
         self.assertIn("only through crumble", said[0])
+        self.assertIn("forward UDP 51820 on the router to 192.168.2.70. The machines at its own site go on dialling it at 192.168.2.70", said[0])
+        self.assertNotIn("hairpin", said[0].lower())
         lines = "applied=2026-12-18T10:00:00\nos=Debian\nclock=yes\n"
         with mock.patch.object(cli.remote, "answering", lambda h: "core@" + h.name), \
                 mock.patch.object(cli.remote, "run", lambda *a, **k: (facts.MARK + "\n" + lines + "master_away=10.10.0.2 20\n").encode()):
@@ -195,6 +197,50 @@ class TestMasters(Base):
                                          "machine's site cannot reach. With crumble off, this machine is cut off from the VPN")
         self.assertEqual(got[0]["hint"], "Give crumble-b an address the Internet reaches, with UDP 51820 forwarded to it.")
         self.assertNotRegex(got[0]["text"], r"\d\d:\d\d")
+
+    def test_a_master_at_home_has_its_name_pointed_at_the_lines_new_address(self):
+        """A master at home behind its line's router, dialled by a dynamic DNS name (backlog 476): the other master sees its
+        link come from the line's public address (masters_from), and the control node points the name there when the name gives
+        another. Only with the provider's update address, and the same address not again for ten minutes."""
+        part = facts.SCRIPT[facts.SCRIPT.index('        { "$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg-masters latest-handshakes'):].split("\n    fi\n")[0]
+        now = int(time.time())
+        rt = os.path.join(self.tmp, "rt")
+        for shook, end, want in (("%d" % (now - 30), "45.0.0.9:40211", "masters_from=45.0.0.9\n"), ("%d" % (now - 600), "45.0.0.9:40211", ""),
+                                 ("0", "(none)", ""), ("%d" % (now - 30), "[2001:db8::9]:40211", ""), ("", "", "")):
+            write(rt, "#!/bin/bash\n[ -n '%s' ] || exit 1\ncase ${@: -1} in latest-handshakes) echo 'ok=\t%s' ;; endpoints) echo 'ok=\t%s' ;; esac\n"
+                  % (shook, shook, end))
+            os.chmod(rt, 0o755)
+            r = subprocess.run(["bash", "-c", "rt=%s\n%s" % (rt, part)], capture_output=True, text=True, env=dict(os.environ, STACK_PREFIX="km"))
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, want, ""), (shook, end))
+        f = self.network(text=(FLEET % "").replace("endpoint: 45.0.0.8", "endpoint: home.example.net"))
+        masters.in_use(f, "crumble-b")
+        f = config.Fleet.load(f.path)
+        seen = cli.masters_seen(f)
+        self.assertEqual([x["wg_host"] for x in seen], ["vpn.example.org", "home.example.net"])
+        names = {"home.example.net": "45.0.0.5", "vpn.example.org": "198.51.100.7"}
+        said = {"crumble": "now=1\nmasters_from=45.0.0.9\n", "crumble-b": "now=1\nlan=192.168.1.2\nmasters_from=198.51.100.7\n"}
+        self.assertEqual(ddns.learnt(f, said, seen, resolve=names.__getitem__), [("crumble-b", "home.example.net", "45.0.0.9")])
+        # the name gives it already; a LAN address or none seen; no LAN address of its own (at a hosting provider); one master
+        for change in ({"home.example.net": "45.0.0.9"}, {"crumble": "masters_from=192.168.1.1\n"}, {"crumble": "now=1\n"},
+                       {"crumble-b": "masters_from=198.51.100.7\n"}):
+            self.assertEqual(ddns.learnt(f, dict(said, **{k: v for k, v in change.items() if k in said}), seen,
+                                         resolve=dict(names, **{k: v for k, v in change.items() if k in names}).__getitem__), [], change)
+        self.assertEqual(ddns.learnt(f, said, seen[:1], resolve=names.__getitem__), [])
+        self.assertEqual(ddns.learnt(f, said, seen, resolve=lambda n: (_ for _ in ()).throw(OSError())), [("crumble-b", "home.example.net", "45.0.0.9")])
+        # the control node's look: pointed once, with the update address only
+        from kiwiserver import control as controlmod, ddns as ddnsmod
+        c = controlmod.Control(f.path, kiwi_cmd=["false"], run_dir=os.path.join(self.tmp, "ram"))
+        self.enterContext(mock.patch.object(controlmod.Control, "locked", lambda _self: False))
+        for name, text in said.items():
+            write(os.path.join(c.reports_dir, name + ".txt"), text)
+        pointed = []
+        self.enterContext(mock.patch.object(ddnsmod, "point", lambda fleet, name, address: pointed.append((name, address)) or "45.0.0.5"))
+        self.enterContext(mock.patch.object(ddnsmod.socket, "gethostbyname", names.__getitem__))
+        self.assertEqual(c.home_name_tick(), [])                                     # (no secrets/ddns.url)
+        write(f.resolve_path(ddnsmod.FILE), "https://dyn.example.net/update?host={name}&ip={address}\n")
+        self.assertEqual(c.home_name_tick(), [("crumble-b", "45.0.0.9")])
+        self.assertEqual(c.home_name_tick(), [])                                     # (the name still gives the old one: not again)
+        self.assertEqual(pointed, [("home.example.net", "45.0.0.9")])
 
     # ---- the link between the two (backlog 363) -------------------------------------------------------------------------
     def of_link(self, f, name):

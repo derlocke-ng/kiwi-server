@@ -2,7 +2,7 @@
 
 A master does not have to be rented. It can stand at home, or at an office, behind the line's router, which forwards one UDP
 port to it. This page says how such a master is reached, from outside and from its own LAN, and what follows its address when
-the line gets a new one. Backlog 476, 478, 479. Step 1 is built (names are followed); steps 2 and 3 are not built yet.
+the line gets a new one. Backlog 476, 478, 479. Steps 1 and 2 are built (names are followed; two endpoints); step 3 is not built yet.
 
 For the person it stays one thing to do: forward the WireGuard port (UDP 51820) on the router to the master. Everything else
 is Kiwi's.
@@ -34,10 +34,12 @@ node signs a site file for every machine (`engine/site/peers`, one-address.md). 
 names the master's LAN endpoint too, as the line `@master VPN-ADDRESS LAN-ADDRESS:PORT` (near.py `masters_here`). "The master's site" is what the control node works out from where a machine reports
 (sites, `machtable.stands`); a LAN is never trusted by its address.
 
-- A node with the mesh app dials the LAN endpoint while the master answers there. After two misses it takes the public
-  endpoint, and goes back once the LAN endpoint answers, as a neighbour falls back to a master today.
-- A desktop or a phone with Kiwi does the same through its agent. At home is where the site's gateway node answers with its
-  key (pc-at-home.md); the master at home is one more peer checked that way.
+- A node with the mesh app dials the LAN endpoint while the master answers there, also with direct connections off. After two
+  misses it takes the public endpoint, and tries the LAN endpoint again after a minute, twice as long each time, up to a quarter
+  of an hour. A try without an answer is no miss of the master: no route moves to the other master on its account. An apply
+  leaves the tunnel at the LAN endpoint (kiwi-modules `modules/mesh/mesh.sh.j2`, `lan_ends`, `lan_switch`, `lan_back`).
+- A desktop at home needs nothing of its own: every site has its gateway node, and at home a PC's VPN goes through it
+  (pc-at-home.md), which dials the master at its LAN endpoint. A phone with Kiwi: in its own session (kiwi-app).
 - The plain WireGuard app on a phone has no such switch. At home it needs a router that sends the public address back into
   the LAN, or the phone stays on the other master there.
 - A guest network at home has the home's public address and no way into the LAN. It takes the public endpoint, so it works
@@ -50,7 +52,10 @@ Many home lines get a new address with every reconnect, on some lines every nigh
 **Who updates the name**, in this order:
 1. The router. Most home routers have a dynamic DNS client.
 2. The control node (`ddns.py`, `secrets/ddns.url`, built in 2.166.0 for a standby master). It learns the new address from the
-   other master, where one is at a hosting provider: that one sees where the home master's link comes from.
+   other master in use: that one's report says where the home master's link comes from (`masters_from`, within three minutes
+   of its last handshake). Once a minute, for a master whose own report gives a LAN address and whose `wg_host` is a name, the
+   control node points the name there when it gives another address (`ddns.learnt`, `Control.home_name_tick`); the same address
+   is not pointed at again within ten minutes. Not for a master with standby masters: the failover points its name.
 3. A fixed public address, where the line has one: nothing has to follow.
 
 **What follows a name whose address changed** (step 1, read in the code; the fixes tested):
@@ -113,9 +118,11 @@ On a router that Kiwi manages (OpenWrt) the router's setup sets the forward.
 ## Steps
 
 1. Names are followed (backlog 478, 479): the machine agent, as above. The masters' link needed no change.
-2. Two endpoints: the LAN endpoint in the master's block and in validate, the signed site file names it for the master's own
-   site, the mesh app's two-miss switch and way back, the machine agent at home, the control node's dynamic DNS update. A drill
-   in network namespaces: outside dials the name, inside the LAN endpoint, a silent LAN endpoint falls back to the public one,
-   the home's address changes during the run, the other master is off.
+2. Two endpoints (built): the signed site file names the LAN endpoint for the master's own site, from the master's own report;
+   the mesh app's two-miss switch and way back; validate's warning for a `wg_host` that is a LAN address says to set the public
+   address or name and forward the port; the control node's dynamic DNS update. A desktop needs nothing of its own: every site
+   has its gateway node, and a PC at home goes through it (pc-at-home.md). The drill `tests/drills/master-at-home-netns.py`:
+   outside dials the name, inside the LAN endpoint, the other master off, a silent LAN endpoint falls back to the public one, the
+   home's address changes during the run; kiwi-modules `tests/netns/lan-endpoint.sh` for the switch alone.
 3. What a person sees: the first run's and Add's questions, the check of the forward, the rows on Settings and on the
    machine's page.

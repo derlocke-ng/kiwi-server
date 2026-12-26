@@ -46,8 +46,10 @@ tunnel WAN or not is a kiwi one usually."
   the Devices page.
 - `POST /api/devices` `{name, public_key, group, split}` (8 December 2026): the device with the
   WireGuard key the phone made. The phone sends the public key only (44 letters and digits ending in `=`). The
-  answer is `{name, config, qr, dns_search}`: the config's `PrivateKey =` line is empty and the phone
-  fills in its own private key; `qr` is empty. With two masters in use, each gets the same public key.
+  answer is `{name, config, qr, dns_search, masters}`: the config's `PrivateKey =` line is empty and the phone
+  fills in its own private key; `qr` is empty. With two masters in use, each gets the same public key. The answer comes
+  once each master that answers has the key on its running VPN server; `masters` is `[{name, ready}]` in the config's
+  order, and Kiwi keeps its one-time place for a master whose `ready` is false (off, or slow to load it).
   `kiwi-server enroll FLEET NAME --public-key KEY` does the same. A public key that is on the VPN
   already is refused before anything is made; when the key cannot be written, the device made for
   it is removed again.

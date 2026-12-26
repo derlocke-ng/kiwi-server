@@ -721,6 +721,7 @@ class Harness(unittest.TestCase):
         self.w("nm", "")
         p = subprocess.Popen([os.path.join(self.t, "bin", "kiwi-client-agent"), "watch"], env=self.env(**env), start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        self.watch = p
         try:
             time.sleep(2)
             if then:
@@ -2153,6 +2154,15 @@ class TestTheQuietWatch(Harness):
                 return
         self.fail("it never came to rest: %s" % self.read("started"))
 
+    def said_by_watch(self, what):
+        """What a failed wait names: whether the watch still runs, and how often it started each program meanwhile (stat: its
+        rounds; flock: the whole looks it began). Three failures in CI on 26 Dec 2026 said "0 nmcli" alone, and none came again in
+        110 runs under load (backlog 530)."""
+        import collections
+        ended = self.watch.poll()
+        return "%s: the watch %s; it started %s" % (what, "runs" if ended is None else "ended with %s" % ended,
+                                                    dict(collections.Counter(self.started())) or "nothing")
+
     def looks_again(self, what, change, until=lambda: True, **env):
         """After `change`, which no event tells of, a whole look comes with the next round (`until`: what it puts right)."""
         def then():
@@ -2160,7 +2170,7 @@ class TestTheQuietWatch(Harness):
             self.w("started", "")
             change()
             self.wait_for(lambda: self.started().count("nmcli") >= 2 and until())
-            self.assertGreaterEqual(self.started().count("nmcli"), 2, what)
+            self.assertGreaterEqual(self.started().count("nmcli"), 2, self.said_by_watch(what))
             self.assertTrue(until(), what)
         self.watching(2, then, **dict(self.FAST, **env))
 

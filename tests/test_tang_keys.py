@@ -289,13 +289,19 @@ class TestTheScriptOnTheMachine(unittest.TestCase):
             self.s.t("keys", "quince", "quince.now", "papaya", c=c)
 
     def test_minutes_end_by_a_timer_there(self):
+        up = os.path.join(self.s.root, "uptime")
+        with open(up, "w") as f:
+            f.write("1000.00 1.00\n")
+        self.s.env["KT_UPTIME"] = up
         got = self.s.h("rt", "kn-tang-infra", "5", "open", "quince", "quince.now")
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertTrue(self.s.answers("quince") and self.s.answers("quince.now"))
         units = self.s.units()
         self.assertEqual(units.count("systemd-run"), 1)         # one timer for the machine, its emergency key with it
-        self.assertIn("--on-active=5m --unit=kiwi-tang-kn-tang-infra-quince %s rt kn-tang-infra 0 close quince" % self.s.host, units)
-        self.assertEqual(self.s.h("rt", "kn-tang-infra", "0", "close", "quince").returncode, 0)  # what that timer runs
+        self.assertIn("--on-active=5m --unit=kiwi-tang-kn-tang-infra-quince %s rt kn-tang-infra 0 ends quince" % self.s.host, units)
+        with open(up, "w") as f:                                # its five minutes later
+            f.write("1300.00 1.00\n")
+        self.assertEqual(self.s.h("rt", "kn-tang-infra", "0", "ends", "quince").returncode, 0)  # what that timer runs
         self.assertFalse(self.s.answers("quince") or self.s.answers("quince.now"))
 
     def test_without_a_timer_it_is_closed_again(self):
@@ -772,7 +778,9 @@ class TestTheNewBindingFirst(unittest.TestCase):
         log = os.path.join(d, "log")
         stub = ('#!/bin/sh\necho "$(basename "$0") $*" >> %s\n' % log)
         tools = {
-            "clevis": stub + 'case "$1 $2" in\n"luks bind") %s ;;\n"luks list") printf "1: sss \'{}\'\\n"; [ -e %s/bound ] && printf "2: sss \'{}\'\\n"; exit 0 ;;\n'
+            # (encrypt and decrypt: the tree tried without the header, where it has no room for a second binding)
+            "clevis": stub + 'case "$1" in\nencrypt) cat; exit 0 ;;\ndecrypt) %s ;;\nesac\n' % ("cat; exit 0" if passes else "exit 1") +
+                             'case "$1 $2" in\n"luks bind") %s ;;\n"luks list") printf "1: sss \'{}\'\\n"; [ -e %s/bound ] && printf "2: sss \'{}\'\\n"; exit 0 ;;\n'
                              '"luks pass") %s ;;\n"luks unbind") exit 0 ;;\nesac\n' % (
                                  "touch %s/bound" % d if room else "exit 1", d, "exit 0" if passes else "exit 1"),
             "cryptsetup": stub + "exit 0\n", "timeout": '#!/bin/sh\nshift; exec "$@"\n', "mktemp": '#!/bin/sh\nmkdir -p %s/t; echo %s/t\n' % (d, d)}
@@ -797,6 +805,16 @@ class TestTheNewBindingFirst(unittest.TestCase):
     def test_without_room_it_says_so_before_the_old_one_goes(self):
         got, log = self.run_bind(passes=True, room=False)
         self.assertIn(b"no room beside the old binding", got.stdout)
+        self.assertLess(log.index("clevis decrypt"), log.index("clevis luks unbind -f -d /dev/vda3 -s 1"))
+
+    def test_without_room_the_old_one_goes_only_once_the_new_tree_gave_a_key_from_here(self):
+        """The review of 26 Dec 2026: where the header had no room, the old binding went before anything showed that the new
+        one opens the disk, and a machine whose new Tang servers did not answer for it waited at its next start."""
+        got, log = self.run_bind(passes=False, room=False)
+        self.assertEqual(got.returncode, 3, got.stderr)
+        self.assertIn(b"the one before stays", got.stderr)
+        self.assertNotIn("luks unbind", log)
+        self.assertNotIn(b"no room beside the old binding", got.stdout)
 
 
 class TestWhenATangServerOpened(unittest.TestCase):

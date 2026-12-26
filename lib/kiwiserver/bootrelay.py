@@ -1558,6 +1558,27 @@ def take_back(fleet, roles, ms, name, run=None):
     return silent
 
 
+def no_boot_ssh(host, run=None):
+    """Its Boot SSH is off (unlock.ssh: false, backlog 535): its boot system dials no master any more, and its tunnel key goes
+    from the record and from every master that has it (they set it up as participants() says, without it). [the masters that
+    did not answer]: they lose it with their next apply."""
+    fleet = host.fleet
+    rec = _record(fleet)
+    had = [m for m, r in rec["masters"].items() if m != host.name and host.name in (r.get("keys") or {})]
+    if host.name in rec["machines"] or host.name in rec["allowed"]:
+        _update(fleet, lambda r: (r["machines"].pop(host.name, None), r["allowed"].pop(host.name, None)))
+    silent = []
+    for m in had:
+        if m not in fleet.hosts:
+            continue
+        try:
+            setup_master(fleet.hosts[m], run=run)
+            util.say("%s: no unlock tunnel for %s any more" % (m, host.name))
+        except KiwiError:
+            silent.append(m)
+    return silent
+
+
 # ---- the machine's side: its boot system --------------------------------------------------------------------------------
 def boot_targets(host, run=None):
     """[(master, address, SSH port, listen address, port, boot port)]: the masters this machine's boot system dials, each

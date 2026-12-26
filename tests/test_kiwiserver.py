@@ -4671,6 +4671,22 @@ class TestSetup(Base):
                 rc = e.code
         return rc, out.getvalue(), err.getvalue()
 
+    def test_the_first_admin_waits_for_the_accounts_app_added_later(self):
+        """The simulated network, 26 Dec 2026 (backlog 523, finding 18): the questions' Apps without Accounts, the admin
+        account named; Accounts added later on a machine, and the first admin had no account. The control node makes it once
+        the app answers (control.first_admin_tick): the name is kept for that also when no machine has the app yet."""
+        for apps, name in ((["cloud", "vault"], "alex"), (None, "anna")):
+            d = os.path.join(self.tmp, name)
+            os.makedirs(d)
+            answers = os.path.join(d, "answers.json")
+            nodes = [dict(n, apps=apps) if apps and n["preset"] == "cloud" else n for n in self.ANSWERS["nodes"]]
+            write(answers, json.dumps(dict(self.ANSWERS, nodes=nodes, admin_account=name)))
+            rc, _o, err = self.run_cli("init", os.path.join(d, "fleet.yaml"), "--answers", answers, "--no-store")
+            self.assertEqual(rc, 0, err)
+            hosts = yaml.safe_load(util.read_text(os.path.join(d, "fleet.yaml")))["hosts"]
+            self.assertEqual(any("accounts" in ((h.get("node") or {}).get("modules") or []) for h in hosts.values()), apps is None)
+            self.assertEqual(util.read_text(os.path.join(d, "secrets", "accounts", "first-admin")), name + "\n")
+
     def test_add_writes_what_add_a_machine_asks_for(self):
         """The app's Add a machine runs these: a node at home with its parts, a board, a standby."""
         path = os.path.join(self.tmp, "fleet.yaml")
@@ -4694,9 +4710,23 @@ class TestSetup(Base):
         self.assertEqual(hosts["lab"]["network"]["address"], "10.79.0.20/24")
         self.assertEqual((hosts["fig"]["target"], hosts["fig"]["armbian"]["board"]), ("armbian", "odroidm1"))
         self.assertNotIn("disk", hosts["fig"])                                    # an image on its card, nothing erased
-        self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8"}})
+        # its own disk and Boot SSH, as a master's block (the simulated network, 25 Dec 2026: none, so no install media; then
+        # media without Boot SSH, which waited at its console for the LUKS password). No Tang server at home here: SSH alone
+        self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8", "disk": "auto", "unlock": {"ssh": True}}})
+        g = config.Fleet.load(path).hosts["gate-b"]
+        self.assertEqual((g.standby_of, g.cfg.get("disk"), g.cfg["unlock"].get("ssh")), ("gate", "auto", True))
+        from kiwiserver import unlock
+        self.assertTrue(unlock.takes_password(g))        # its boot system takes the LUKS password: Unlock disk offers a real way
         rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.9")
         self.assertIn("already a machine called gate-b", err)
+        # with Tang servers at home: they open it too, as the master's block has them (setup.master_unlock)
+        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n"
+                    "    master:\n      vpn-server: { wg_host: 203.0.113.7 }\n"
+                    "  m1:\n    role: node\n    network: { dhcp: false, address: 192.168.1.6/24, gateway: 192.168.1.1 }\n"
+                    "    node: { preset: minimal, modules: [mesh, tang], tang: { rings: { home: \"7500\" } } }\n")
+        self.assertIn(self.run_cli("add", path, "standby", "gate-c", "--address", "203.0.113.9")[0], (0, None))
+        self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"]["gate"]["standby"]["gate-c"]["unlock"],
+                         {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}})
 
     def test_a_take_over_gets_its_place_on_the_vpn_before_the_check(self):
         """Add a machine, It runs Debian already (the lab, 2 Dec 2026): adopt's check of the fleet
@@ -9074,6 +9104,20 @@ class TestAsleep(Base):
             h = json.loads(out)["hosts"][0]
             self.assertEqual((h["state"], bool(h["locked"])), (state, place is not None), h)
 
+    def test_one_that_opens_only_at_its_screen_may_wait_there(self):
+        """The lab proof of 26 Dec 2026: a machine without Tang servers and Boot SSH that did not answer was only "unreachable";
+        its disk opens only at its screen, so it may wait there (as Power on says it). Not for one with Boot SSH: that is asked."""
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "fig": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": [], "ssh": False}},
+            "kiwano": {"role": "bare", "target": "debian", "debian": {"encrypt": True}, "unlock": {"rings": []}}}})
+        with mock.patch.object(remote, "answering", lambda h: None), mock.patch.object(unlock, "boot_key_unknown", lambda h: None), \
+                mock.patch.object(unlock, "waiting_place", lambda h, tunnels=True: None):
+            rc, out, err = TestManage.run_cli(self, "status", f.path, "--porcelain")
+        got = {h["host"]: [p["text"] for p in h["problems"] if p["key"] == "unreachable"] for h in json.loads(out)["hosts"]}
+        self.assertEqual(len(got["fig"]), 1, got)
+        self.assertRegex(got["fig"][0], r"^unreachable: fig does not answer \(.*\); it may wait for its LUKS password at its screen$")
+        self.assertNotIn("LUKS password", " ".join(got["kiwano"]))
+
     def test_asleep_in_its_window_is_no_problem_in_the_status(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "fig": {"role": "bare", "asleep": {"from": "00:00", "until": "23:59"}}}})
@@ -11077,9 +11121,10 @@ class TestUnlock(Base):
         self.assertLess(argv.index("StrictHostKeyChecking=accept-new"), argv.index("BatchMode=yes"))
         os.remove(once)
         seen.clear()
+        now = iter(range(0, 10 ** 6, 10))       # (its other addresses are tried on until its time is over: none answers)
         with mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: addr == "192.168.2.61"), \
-                self.assertRaisesRegex(KiwiError, "not on record and there is no one-time LUKS password"):
-            unlock.type_key(h, runner=runner, sleep=lambda s: None, clock=lambda: 0.0)
+                self.assertRaisesRegex(KiwiError, "not on record answered, and nowhere else.*no one-time LUKS password"):
+            unlock.type_key(h, runner=runner, sleep=lambda s: None, clock=lambda: next(now))
         self.assertEqual(len(seen), 1)                  # the key on record went nowhere
 
     def test_no_ring_goes_to_an_initramfs_with_another_host_key(self):
@@ -11648,7 +11693,7 @@ class TestManage(Base):
         def read(p):
             with open(p) as fh:
                 return fh.read()
-        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None: pushed.append(m.name)):
+        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None, loaded=None: pushed.append(m.name)):
             f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
             rc, out, err = self.run_cli("enroll", f.path, "sh3")
             self.assertEqual(rc, 0, err)
@@ -11711,6 +11756,33 @@ class TestManage(Base):
                       "PresharedKey = %s\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n" % (("k" * 43 + "=",) * 3))
             rc, out, err = self.run_cli("list", f.path, "--porcelain")
             self.assertEqual({h["name"]: h["phase"] for h in json.loads(out)["hosts"]}["sh3"], "enroll", out + err)
+
+    def test_a_machine_keeps_its_names_until_its_place_on_the_second_master(self):
+        """The simulated network, 25 Dec 2026 (backlog 523, finding 14): a second master in use, its places not given yet
+        (masters --places): every machine with the mesh app was left out of the network's names (Renderer._scan), and the
+        second master's Pi-hole answered for the two masters alone. Its one address is the same there: its names stay."""
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "sh3": {"role": "node", "node": {"preset": "minimal", "modules": ["mesh", "reverse-proxy"]}}}})
+        conf = ("[Interface]\nPrivateKey = %s\nAddress = 10.8.0.5/16\n\n[Peer]\nPublicKey = %s\n"
+                "PresharedKey = %s\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n" % (("k" * 43 + "=",) * 3))
+        write(os.path.join(self.tmp, "secrets", "sh3.kiwi.conf"), conf)          # (the first master's place only)
+        for given in (False, True):
+            if given:
+                write(os.path.join(self.tmp, "secrets", "sh3.kiwi@gate-b.conf"), conf)
+            r = cli.Renderer(config.Fleet.load(f.path), self.roles, os.path.join(self.tmp, "out-%s" % given), None, self.ms)
+            self.assertIn(("10.8.0.5", "sh3.kiwi"), r.dns_records())
+            for m in ("gate", "gate-b"):
+                b = r.script(r.fleet.hosts[m])[1]
+                self.assertIn("\n10.8.0.5 sh3.kiwi\n", b.files["%s-pihole/names/kiwi.hosts" % b.prefix][0], (m, given))
+            if not given:       # its own render waits for its place there, and says so
+                with self.assertRaises(KiwiError) as e:
+                    r.script(r.fleet.hosts["sh3"])
+                self.assertIn("mesh.config_b", str(e.exception))
+            else:
+                r.script(r.fleet.hosts["sh3"])
+                self.assertTrue(str(r.fleet.hosts["sh3"].module_settings["mesh"]["config_b"]).endswith("sh3.kiwi@gate-b.conf"))
 
     def test_a_phone_on_two_masters_has_one_key_and_one_config(self):
         """docs/design/two-masters.md: a phone has one interface. The second master's wg-easy gets the key the
@@ -12267,7 +12339,7 @@ class TestManage(Base):
         # plain WireGuard: the master's peers in the network's data
         from kiwiserver import wgplain
         shutil.rmtree(d)
-        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None: None):
+        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None, loaded=None: None):
             f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
             self.assertEqual(self.run_cli("enroll", f.path, "desk")[0], 0)
             key = wgeasy.private_key(conf("desk"))
@@ -21653,7 +21725,7 @@ class TestWeb(WebBase):
             self.assertEqual((code, out["name"], out["qr"], cache), (200, "annas-phone", "", "no-store"))
             self.assertIn("[Interface]\nPrivateKey = \nAddress = 10.8.3.2/24\n", out["config"])
             self.assertTrue(out["dns_search"].startswith("~"))            # a split config: the network's names
-            self.assertEqual(util.read_text(os.path.join(ddir, "argv-enroll")), "annas-phone --split --public-key " + own)
+            self.assertEqual(util.read_text(os.path.join(ddir, "argv-enroll")), "annas-phone --split --public-key " + own + " --porcelain")
             self.assertIn("added the device annas-phone with the WireGuard key made on it", [e["what"] for e in self.c.audit_tail(5)])
             self.assertEqual(ask("POST", "/api/devices", "tok", {"name": "annas-phone", "public_key": own})[0], 409)
             # the Kiwi app follows its config as for any device
@@ -21662,7 +21734,7 @@ class TestWeb(WebBase):
             self.assertIn("PrivateKey = \n", out["config"])
             # without a key: as before, the master makes it
             code, out, _ = ask("POST", "/api/devices", "tok", {"name": "laptop", "public_key": None})
-            self.assertEqual((code, util.read_text(os.path.join(ddir, "argv-enroll"))), (200, "laptop"))
+            self.assertEqual((code, util.read_text(os.path.join(ddir, "argv-enroll"))), (200, "laptop --porcelain"))
         with self.assertRaisesRegex(KiwiError, "not a WireGuard public key"):
             self.c.add_device("tablet", public_key="nope")
         # the page: a device whose key is on the phone says so in one sentence, with no QR code and no file to take

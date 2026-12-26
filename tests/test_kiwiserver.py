@@ -11663,7 +11663,7 @@ class TestManage(Base):
         def read(p):
             with open(p) as fh:
                 return fh.read()
-        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None: pushed.append(m.name)):
+        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None, loaded=None: pushed.append(m.name)):
             f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
             rc, out, err = self.run_cli("enroll", f.path, "sh3")
             self.assertEqual(rc, 0, err)
@@ -12282,7 +12282,7 @@ class TestManage(Base):
         # plain WireGuard: the master's peers in the network's data
         from kiwiserver import wgplain
         shutil.rmtree(d)
-        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None: None):
+        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None, loaded=None: None):
             f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
             self.assertEqual(self.run_cli("enroll", f.path, "desk")[0], 0)
             key = wgeasy.private_key(conf("desk"))
@@ -21668,7 +21668,7 @@ class TestWeb(WebBase):
             self.assertEqual((code, out["name"], out["qr"], cache), (200, "annas-phone", "", "no-store"))
             self.assertIn("[Interface]\nPrivateKey = \nAddress = 10.8.3.2/24\n", out["config"])
             self.assertTrue(out["dns_search"].startswith("~"))            # a split config: the network's names
-            self.assertEqual(util.read_text(os.path.join(ddir, "argv-enroll")), "annas-phone --split --public-key " + own)
+            self.assertEqual(util.read_text(os.path.join(ddir, "argv-enroll")), "annas-phone --split --public-key " + own + " --porcelain")
             self.assertIn("added the device annas-phone with the WireGuard key made on it", [e["what"] for e in self.c.audit_tail(5)])
             self.assertEqual(ask("POST", "/api/devices", "tok", {"name": "annas-phone", "public_key": own})[0], 409)
             # the Kiwi app follows its config as for any device
@@ -21677,7 +21677,7 @@ class TestWeb(WebBase):
             self.assertIn("PrivateKey = \n", out["config"])
             # without a key: as before, the master makes it
             code, out, _ = ask("POST", "/api/devices", "tok", {"name": "laptop", "public_key": None})
-            self.assertEqual((code, util.read_text(os.path.join(ddir, "argv-enroll"))), (200, "laptop"))
+            self.assertEqual((code, util.read_text(os.path.join(ddir, "argv-enroll"))), (200, "laptop --porcelain"))
         with self.assertRaisesRegex(KiwiError, "not a WireGuard public key"):
             self.c.add_device("tablet", public_key="nope")
         # the page: a device whose key is on the phone says so in one sentence, with no QR code and no file to take

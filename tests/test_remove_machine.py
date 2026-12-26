@@ -26,7 +26,7 @@ class RemoveBase(Base):
         super().setUp()
         self.on, self.silent = {}, set()            # {master: the wg0.conf it runs with}, the ones that do not answer
 
-        def push(host, tgt, runner=None):
+        def push(host, tgt, runner=None, loaded=None):
             if host.name in self.silent:
                 raise KiwiError("%s is not reached" % host.name)
             self.on[host.name] = util.read_text(wgplain.conf_path(host.fleet, host.name))

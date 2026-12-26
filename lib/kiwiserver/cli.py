@@ -8693,12 +8693,13 @@ def one_time_places(fleet, h, tgt, now=None):
             util.warn("%s: the end of the one-time VPN key %s is not set (%s)" % (h.name, name, e))
 
 
-def keep_identity(fleet, master, ssh=None):
+def keep_identity(fleet, master, ssh=None, loaded=None):
     """The master's WireGuard state into the fleet's copy, and on to its standbys: a device added
     or removed there is added or removed on them too (a removed key must not keep working). Plain WireGuard
-    (wgplain): the network's data is the state; its wg0.conf goes onto the master and its standbys at once."""
+    (wgplain): the network's data is the state; its wg0.conf goes onto the master and its standbys at once.
+    `loaded`: a dict that gets {master: whether its running VPN server has its peers now}."""
     if wgplain.plain(master):
-        wgplain.push_all(fleet, master, ssh)
+        wgplain.push_all(fleet, master, ssh, loaded=loaded)
         return
     if backupmod.keep_wireguard(master, remote.reach(master, ssh)) is None and fleet.standbys(master.name):
         # (the copy here is of before: a device removed since would be given to the standbys again)
@@ -8831,7 +8832,19 @@ def vpn_off_waiting(fleet, h, tgt):
 
 def cmd_enroll(args):
     """A WireGuard client on the master's wg-easy, by API: a node (its config
-    lands where the fleet file looks for it), a phone, a laptop, a router."""
+    lands where the fleet file looks for it), a phone, a laptop, a router. --porcelain: at the end a line of JSON,
+    {name, ready: {master: whether its running VPN server has the key now}} (else it has it within ten seconds, or, not
+    reached, with its next update): the control node answers a phone's join with it."""
+    if not getattr(args, "porcelain", False) or getattr(args, "ready", None) is not None:
+        return enroll_one(args)
+    args.porcelain, args.ready = False, {}
+    enroll_one(args)
+    if not args.remove:
+        print(json.dumps({"name": args.name, "ready": args.ready}))
+
+
+def enroll_one(args):
+    """cmd_enroll without its --porcelain line: on every master in use, or on --master."""
     fleet, roles, ms = load(args)
     every = fleet.masters()
     own = getattr(args, "public_key", None)
@@ -8864,7 +8877,7 @@ def cmd_enroll(args):
                 if apis:
                     one.api = apis.get(m.name)
                 try:
-                    cmd_enroll(one)
+                    enroll_one(one)
                     gone.append(m.name)
                 except KiwiError as e:
                     if "there is no device called" not in str(e):
@@ -8890,7 +8903,7 @@ def cmd_enroll(args):
                 one.address = _conf_address(fleet, stem if args.name in fleet.hosts else "devices/" + stem) or args.address
                 one.group = None
             one.every_master = True
-            cmd_enroll(one)
+            enroll_one(one)
             if device and key is None:
                 key = wgeasy.private_key(util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % args.name)))
         if device:
@@ -8913,6 +8926,9 @@ def cmd_enroll(args):
     vs = master.module_settings.get("vpn-server") or {}
     name = args.name
     host = fleet.hosts.get(name)
+    ready = getattr(args, "ready", None)
+    if ready is not None:
+        ready[master.name] = False
     if host is None and not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", name):
         raise KiwiError("%r is neither a machine of the network nor a device name (lowercase letters, digits and dashes)" % name)
     if host is None and name.endswith("-join") and not (args.remove or args.existing or getattr(args, "ends", None)):
@@ -9080,6 +9096,8 @@ def cmd_enroll(args):
         return
     text = through(enroll)
     give_back()
+    if ready is not None and not wgplain.plain(master):     # (wg-easy loads what its API is given at once)
+        ready[master.name] = True
     if own:
         # wg-easy 7 makes a client's keys itself and has no call for a public key alone: the phone's public key
         # goes into its state file, as the second master's copy of a key does (give_key), with no private key
@@ -9156,7 +9174,7 @@ def cmd_enroll(args):
         util.say("%s: %s ends automatically on %s at %s" % (master.name, name, master.name,
                                                         time.strftime("%H:%M UTC", time.gmtime(args.ends))))
     try:                                 # the new peer is part of what a rebuilt master needs
-        keep_identity(fleet, master, args.ssh)
+        keep_identity(fleet, master, args.ssh, loaded=ready)
     except KiwiError as e:
         util.warn("%s: its WireGuard state in the network data was not refreshed: %s" % (master.name, e))
     if getattr(args, "ends", None) and not host:
@@ -14800,7 +14818,7 @@ COMMON = {
     "cache": "adopt apply build desktop netboot ram-watch render take-in update",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
                  "take-in toolchain update",
-    "porcelain": "access ai apply backups ca control delete-network desktop device disks doctor firmware history list logins masters modules "
+    "porcelain": "access ai apply backups ca control delete-network desktop device disks doctor enroll firmware history list logins masters modules "
                  "move mtu nbde netboot network notify onion parts power preview recovery remove renumber roles rotate runbook "
                  "secrets show sources status targets toolchain unlock update validate vps warm-standby",
     "verbose": "modules roles",     # (and where --toolchain means something: the build tools' command lines)

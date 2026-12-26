@@ -16,7 +16,8 @@
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network
 #
 # VMHOST (default lemlab, ~/kiwi-dev/LEM-LAB.md: ssh `lemlab` is root in the VM host's container) needs virsh, qemu-img and
-# xorriso, and Debian's cloud image in /mnt/nvme_2tb/share/virt/kiwi-lab/debian-13.qcow2 (lab-vm.sh downloads it). PREFIX
+# xorriso, and Debian's cloud image in /mnt/nvme_2tb/share/virt/kiwi-lab/debian-13.qcow2 (lab-vm.sh downloads it); another
+# VM host (VMHOST=sh3: virsh as its user) is asked for room itself before each new VM (room: ROOM_GB, ROOM_LOAD). PREFIX
 # (default u458) names the VMs, the network (PREFIX-net, 10.85.0.0/24, NAT) and the folder on the VM host. The network's folder
 # is in RAM here (KIWI_LAB_DIR, default $XDG_RUNTIME_DIR/PREFIX-lab), keys as plain files, nothing in this computer's keyring.
 # The LUKS password and the console password are test values (LAB_PASSWORD).
@@ -89,11 +90,23 @@ XML
 $V net-define $D/net.xml >/dev/null && $V net-start $NET >/dev/null" || { say "FAIL the network $NET"; return 1; }
     fi
 }
+room() {        # GB: room for a VM of that memory on VMHOST: lemonaide's lab by its limits (lemroom.sh); another VM host by
+    # ROOM_GB of memory available (default 10) and a load under ROOM_LOAD (default 16), waited for up to 30 minutes
+    [ "$VMHOST" = lemlab ] && { ~/kiwi-dev/tools/lemroom.sh 2 "$1" >/dev/null; return; }
+    local i r
+    for i in $(seq 60); do
+        r=$(host "awk '/^MemAvailable/ { print int(\$2 / 1048576) }' /proc/meminfo; cut -d' ' -f1 /proc/loadavg" | tr '\n' ' ')
+        set -- "$1" $r
+        [ "${2:-0}" -ge "${ROOM_GB:-10}" ] && awk -v l="${3:-99}" -v m="${ROOM_LOAD:-16}" 'BEGIN { exit !(l < m) }' && return 0
+        [ "$i" = 1 ] && say "$VMHOST: ${2:-?} GB available, load ${3:-?}: waiting for ${ROOM_GB:-10} GB and a load under ${ROOM_LOAD:-16}"
+        sleep 30
+    done; return 1
+}
 vm_make() {      # NAME ADDRESS MEMORY-MB [EXTRA-DISK-GB]
     local name=$1 addr=$2 mem=$3 extra=${4:-}
     host "$V dominfo $P-$name" >/dev/null 2>&1 && return 0
     ssh-keygen -q -R "$addr" -f "$L/secrets/known_hosts" >/dev/null 2>&1      # (a new machine at that address)
-    ~/kiwi-dev/tools/lemroom.sh 2 $(( (mem + 1023) / 1024 )) >/dev/null || { say "FAIL no room for $P-$name on $VMHOST"; return 1; }
+    room $(( (mem + 1023) / 1024 )) || { say "FAIL no room for $P-$name on $VMHOST"; return 1; }
     host "set -e; cd $D
         cp --reflink=auto /mnt/nvme_2tb/share/virt/kiwi-lab/debian-13.qcow2 $name.qcow2 && qemu-img resize -q $name.qcow2 12G
         ${extra:+qemu-img create -q -f qcow2 $name-luks.qcow2 ${extra}G}

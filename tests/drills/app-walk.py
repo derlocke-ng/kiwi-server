@@ -80,6 +80,18 @@ def settled(least=350, limit=8000):
     yield 200
 
 
+def rules_read(win, limit=60000):
+    """Until Access rules on show has read the rules: its two commands (`kiwi-server access`, `onion`) took longer than
+    settled's 8 s on a loaded runner, and the walk found the spinner (26 Dec 2026). Its build sets `rules` (classic: `who`)."""
+    waited = 0
+    while not any(hasattr(win.area_bins["access"].get_child(), x) for x in ("rules", "who")):
+        if waited >= limit:
+            raise RuntimeError("Access rules: the rules were not read in %d s" % (limit // 1000))
+        yield 200
+        waited += 200
+    yield 200
+
+
 def close_dialogs(win):
     for _ in range(4):
         d = win.get_visible_dialog()
@@ -479,6 +491,7 @@ def script(win):
         at("Access rules: a change, and the window's bar")
         win.select_scope(":access")
         yield from settled(900)
+        yield from rules_read(win)
         area = win.area_bins["access"].get_child()
         switches = [x for x in walk(area) if isinstance(x, Adw.SwitchRow)]
         own = [x for x in walk(area) if isinstance(x, Gtk.Button) and x.get_label() == "Save" and x.get_visible()]
@@ -510,6 +523,7 @@ def script(win):
         if win.area_dirty or win.changes.get_visible() or win.area_bins["access"].get_child() is area:
             raise RuntimeError("Discard left the changed access rules, or the bar")
         at("Access rules: saved from the bar")      # the real command writes the rule into the network's file
+        yield from rules_read(win)
         first = [x for x in walk(win.area_bins["access"].get_child()) if isinstance(x, Adw.SwitchRow)][0]
         want = not first.get_active()
         first.set_active(want)
@@ -521,6 +535,7 @@ def script(win):
         yield from settled(1500)
         if "access" in win.area_dirty or win.current_scope != ":access":
             raise RuntimeError("after saving the access rules: still not saved, or one is at %r" % win.current_scope)
+        yield from rules_read(win)
         again = [x for x in walk(win.area_bins["access"].get_child()) if isinstance(x, Adw.SwitchRow)]
         if not again or again[0].get_active() != want:
             raise RuntimeError("the access rule that was saved is not what the page shows afterwards")

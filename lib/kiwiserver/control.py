@@ -11498,9 +11498,6 @@ class Control:
         self.looking = not only
         path = os.path.join(self.run, "status.json")
         try:
-            before = self.status() or {}
-            rows = {h.get("host"): h for h in before.get("hosts") or [] if h.get("host")}
-            order, seen, tail = list(rows), [], []
             # A look does not wait for a job (docs/design/ui.md, step 3): it asks the machines the
             # job leaves alone, and keeps what it knew of the others. Only a job on every machine
             # makes it wait, as before. The store is safe with two commands at once (Store.sync).
@@ -11527,6 +11524,11 @@ class Control:
                     wait.acquire()
                     kept = set()
             try:
+                # what was known, and what this look found, read and written within its turn: a look before it that was
+                # slow to write never puts its older answer over this one (test_a_look_that_ends_late_leaves_the_newer_one)
+                before = self.status() or {}
+                rows = {h.get("host"): h for h in before.get("hosts") or [] if h.get("host")}
+                order, seen, tail = list(rows), [], []
                 p = subprocess.Popen(list(self.kiwi) + ["status", self.fleet_path, "--porcelain", "--stream",
                                                          "--reports", self.reports_dir] + asked,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
@@ -11560,21 +11562,21 @@ class Control:
                 p.wait()
                 p.stdout.close()
                 p.stderr.close()
+                if seen:                    # the machines of this look, in the fleet's order; one that left is gone
+                    data = {"hosts": [rows[n] for n in order if n in seen or n in kept]}
+                elif kept and before.get("hosts"):
+                    return before           # nothing could be asked beside the job: what was known stays
+                else:
+                    try:                    # all at once (a kiwi-server before --stream), or nothing that can be read
+                        data = json.loads("".join(tail))
+                        if not isinstance(data, dict) or not isinstance(data.get("hosts"), list):
+                            raise ValueError
+                    except ValueError:
+                        data = {"hosts": [], "error": str(util.failed(err or "".join(tail), "no output", 500))}
+                data["time"] = (before.get("time") or self.clock()) if only else self.clock()
+                self._put(path, json.dumps(data))
             finally:
                 wait.release()
-            if seen:                        # the machines of this look, in the fleet's order; one that left is gone
-                data = {"hosts": [rows[n] for n in order if n in seen or n in kept]}
-            elif kept and before.get("hosts"):
-                return before               # nothing could be asked beside the job: what was known stays
-            else:
-                try:                        # all at once (a kiwi-server before --stream), or nothing that can be read
-                    data = json.loads("".join(tail))
-                    if not isinstance(data, dict) or not isinstance(data.get("hosts"), list):
-                        raise ValueError
-                except ValueError:
-                    data = {"hosts": [], "error": str(util.failed(err or "".join(tail), "no output", 500))}
-            data["time"] = (before.get("time") or self.clock()) if only else self.clock()
-            self._put(path, json.dumps(data))
             try:
                 if not only:
                     self.fleet_info(fresh=True)

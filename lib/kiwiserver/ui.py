@@ -1355,7 +1355,7 @@ def machine_overview(m, first=""):
             tiles.append({"value": "%d %%" % (used * 100), "label": "CPU", "level": "warn" if used > .9 else None})
         if (f.get("memory") or {}).get("total"):
             used = 1 - f["memory"]["available"] / f["memory"]["total"]
-            tiles.append({"value": "%d %%" % (used * 100), "label": "memory", "level": "warn" if used > .9 else None})
+            tiles.append({"value": "%d %%" % (used * 100), "label": "RAM", "level": "warn" if used > .9 else None})
         disks = [(d["used"] / d["size"], d["mount"]) for d in f.get("disks") or [] if d.get("size")]
         if disks:
             used, mount = max(disks)
@@ -1744,7 +1744,10 @@ def home_json(net, picture=None):
     waits = by.get("unlock-waits") or {}
     every = (waits.get("buttons") or [None])[0]
     problems = []
+    waiting = {m["name"] for m in net["machines"] if machtable.state(m) == "unlock"}      # in "waiting", as home() leaves them out
     for host, p in numbers(net["machines"])["attention"]:
+        if host in waiting:
+            continue
         problems.append({"machine": host, "level": p.get("level") or "warn", "key": p.get("key") or "",
                          "text": in_words(p, "page"), "hint": p.get("hint") or "",
                          "target": p.get("target") or "", "actions": p.get("actions") or [],

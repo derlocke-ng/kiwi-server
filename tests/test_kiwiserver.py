@@ -20297,7 +20297,7 @@ class TestWeb(WebBase):
                       "Network map", 'stub up" data-h=', 'stub off" data-h='):                                # the picture
             self.assertIn(words, body)
         there = self.ask("/machines")[1]
-        for words in ('title="Memory 88 %: 7.0 GB of 8.0 GB in use"', 'class="fill bad" style="width:95%"',             # a machine's meters
+        for words in ('title="RAM 88 %: 7.0 GB of 8.0 GB in use"', 'class="fill bad" style="width:95%"',             # a machine's meters
                       '<span class="sm">control node</span> <span class="sm">gateway</span> <span class="sm">backup server</span>',
                       '<td class="w2">Node</td>'):
             self.assertIn(words, there)

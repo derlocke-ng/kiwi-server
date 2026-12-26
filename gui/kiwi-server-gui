@@ -10606,7 +10606,7 @@ class Window(Adw.ApplicationWindow):
         if f.get("load") and f.get("cpus"):
             bars.append(("CPU", min(1, f["load"][0] / f["cpus"])))
         if (f.get("memory") or {}).get("total"):
-            bars.append(("Memory", 1 - f["memory"]["available"] / f["memory"]["total"]))
+            bars.append(("RAM", 1 - f["memory"]["available"] / f["memory"]["total"]))
         disks = [d["used"] / d["size"] for d in f.get("disks") or [] if d.get("size")]
         if disks:
             bars.append(("The fullest disk", max(disks)))
@@ -12817,7 +12817,7 @@ class Window(Adw.ApplicationWindow):
                 tiles.append(tile("%d %%" % (used * 100), "CPU", "warn" if used > .9 else None))
             if (f.get("memory") or {}).get("total"):
                 used = 1 - f["memory"]["available"] / f["memory"]["total"]
-                tiles.append(tile("%d %%" % (used * 100), "memory", "warn" if used > .9 else None))
+                tiles.append(tile("%d %%" % (used * 100), "RAM", "warn" if used > .9 else None))
             disks = [(d["used"] / d["size"], d["mount"]) for d in f.get("disks") or [] if d.get("size")]
             if disks:
                 used, mount = max(disks)
@@ -13068,7 +13068,7 @@ class Window(Adw.ApplicationWindow):
         m = f.get("memory") or {}
         if m.get("total"):
             used = m["total"] - m["available"]
-            g.add(meter_row("Memory", used / m["total"], "%s of %s in use" % (size(used), size(m["total"]))))
+            g.add(meter_row("RAM", used / m["total"], "%s of %s in use" % (size(used), size(m["total"]))))
         for d in f["disks"]:
             g.add(meter_row("Disk %s" % d["mount"], d["used"] / d["size"] if d["size"] else 0,
                             "%s of %s in use" % (size(d["used"]), size(d["size"]))))

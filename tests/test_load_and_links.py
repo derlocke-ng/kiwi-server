@@ -148,6 +148,20 @@ class ForKiwi(unittest.TestCase):
         self.assertEqual((len(one["waiting"]), one["waiting_all"]), (1, None))
         self.assertEqual(ui.home_json(made_up_net(checked=1))["waiting"], [])
 
+    def test_a_waiting_machine_is_not_a_problem_too(self):
+        # one fact once: the page lists a machine that waits for unlock under Waiting for unlock, not under Problems
+        net = made_up_net(checked=1)
+        machine(net, "lime").update(table_state="unlock", locked=True)
+        self.assertIn("lime", [h for h, _ in ui.numbers(net["machines"])["attention"]])     # it has a problem to leave out
+        got = ui.home_json(net)
+        self.assertEqual([w["machine"] for w in got["waiting"]], ["lime"])
+        self.assertNotIn("lime", [p["machine"] for p in got["problems"]])
+        page = {x.get("key"): x for x in ui.home(net)["parts"] if x.get("key")}
+        self.assertEqual(sorted({p["machine"] for p in got["problems"]}),
+                         sorted({r.get("machine") or r["title"] for r in (page.get("problems") or {}).get("rows") or []}))
+        machine(net, "lime").update(table_state="ok", locked=False)
+        self.assertEqual(ui.home_json(net)["waiting"], [])
+
     def test_each_fact_of_the_network_card_says_where_it_is_set(self):
         got = {f["label"]: f["to"] for f in ui.home_json(made_up_net(checked=1))["facts"]}
         self.assertEqual(got["Domain"], "/settings?section=base:Machine")

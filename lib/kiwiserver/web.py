@@ -2557,7 +2557,7 @@ def bars(facts):
     mem = facts.get("memory") or {}
     if mem.get("total"):
         used = mem["total"] - (mem.get("available") or 0)
-        row("Memory", 100 * used / mem["total"], 85, 95, "%s of %s in use" % (size(used), size(mem["total"])))
+        row("RAM", 100 * used / mem["total"], 85, 95, "%s of %s in use" % (size(used), size(mem["total"])))
     disks = [d for d in facts.get("disks") or [] if d.get("size")]
     if disks:
         d = max(disks, key=lambda d: d["used"] / d["size"])

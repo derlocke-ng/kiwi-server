@@ -2243,6 +2243,7 @@ class TestArmbian(Base):
         self.assertIn("trap 'dev_back \"$before\"' EXIT", prepare)
         build = armbian_build.BUILD % {"c": armbian_build.CONTAINER, "args": "BOARD=x"}
         self.assertLess(build.index("before=$(dev_keep)"), build.index("./compile.sh build"))
+        self.assertIn("nice -n 15 ./compile.sh build", build)          # the builder goes on serving meanwhile
         self.assertLess(build.index("rc=$?\ndev_back"), build.rindex("exit $rc"))
         for script in (prepare, build):
             self.assertEqual(subprocess.run(["bash", "-n"], input=script.encode()).returncode, 0)

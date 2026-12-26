@@ -110,7 +110,8 @@ BUILD = r'''
 set -u
 c=%(c)s
 ''' + GUARD + r'''before=$(dev_keep)
-docker exec "$c" bash -c 'cd /armbian && CRYPTROOT_PASSPHRASE="$(cat /secret/pass)" ./compile.sh build %(args)s; rc=$?; rm -f /secret/pass; exit $rc'
+# at a low priority: the builder is a machine of the network and goes on serving (a kernel build took its 16 cores, sh3, 26 Dec 2026)
+docker exec "$c" bash -c 'cd /armbian && CRYPTROOT_PASSPHRASE="$(cat /secret/pass)" nice -n 15 ./compile.sh build %(args)s; rc=$?; rm -f /secret/pass; exit $rc'
 rc=$?
 dev_back "$before"
 exit $rc

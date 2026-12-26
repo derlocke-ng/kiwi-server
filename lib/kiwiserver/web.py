@@ -6797,6 +6797,9 @@ def make_app(control: Control):
             say["ok"] = "Done. It is loaded, and its machine loads it after every start."
         if j["action"] in ("build", "desk-build"):
             say["ok"] = "Done. Go back: the machine's page has the install media and says what to do with them."
+            made = control.media(j["hosts"][0]) if j["action"] == "build" and len(j["hosts"]) == 1 else None
+            if made and thin.name_of(made[0]).endswith((".img", ".img.xz")):     # a board's disk image (backlog 539)
+                say["ok"] = "Done. Go back: its page has Image ready, with Download and what follows."
         if j["action"] == "setup":
             say["ok"] = "Done. Go back for the next step."
         if j["action"] == "remove-erase" and j.get("kept"):        # (wipe.not_erased: the machine is out, and not called erased)

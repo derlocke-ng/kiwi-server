@@ -25133,7 +25133,7 @@ class TestFirstRunPage(StoreBase):
         status, page, _c = self.ask("/machines/add?kind=board&way=image", cookie=cookie)
         self.assertIn("Accept unencrypted SD", page)
         # encrypted by default (backlog 539): the machine that builds it, or that none can; who unlocks it; gateway and DNS
-        for words in ("Built on", "No machine can", "Encrypted (LUKS). At boot:", 'name="dns"', 'name="gateway"', "orangepi4-lts"):
+        for words in ("Built on", "No machine can", "Off: encrypted (LUKS), unlocked by", 'name="dns"', 'name="gateway"', "orangepi4-lts"):
             self.assertIn(words, page)
         self.assertIsNone(re.search(r"kiwi-server (add|device|build|next|enroll)", page))
         argv = self.c.argv("adopt-debian", ["quince"], "odroid@192.168.1.32", "", False)
@@ -25147,7 +25147,7 @@ class TestFirstRunPage(StoreBase):
                                                          "address": "192.168.1.34"}, cookie=cookie)
         self.assertTrue(where.startswith("/machines/add?kind=board&way=image&answer="), where)
         self.assertIn("Which machine builds its encrypted image?", self.ask(where, cookie=cookie)[1])
-        can = {"builders": [{"value": "mango", "label": "mango", "sub": "8 GB memory, 90 GB free"}], "unlock": "Tang on mango",
+        can = {"builders": [{"value": "mango", "label": "mango", "sub": "8 GB RAM · 90 GB free"}], "unlock": "Tang on mango",
                "gateway": "192.168.1.1", "dns": ""}
         with mock.patch.object(self.c, "board_context", lambda: can):
             status, where, _c = self.ask("/machines/board", {"csrf": csrf, "board": "odroidm1", "name": "medlar", "preset": "minimal",

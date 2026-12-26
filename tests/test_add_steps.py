@@ -117,8 +117,8 @@ class BoardTest(unittest.TestCase):
         got = addflow.builders(self.HOSTS, self.SAID, "damson")
         # a master (its provider reads its disk), one not set up, one in RAM, the control node without the room: none of them
         self.assertEqual([b["value"] for b in got], ["quince", "lime"])
-        self.assertEqual(got[0]["sub"], "16 GB memory, 120 GB free")
-        self.assertEqual(got[1]["sub"], "4 GB memory, 31 GB free")            # (4 GB of memory shows as 3.7 GiB)
+        self.assertEqual(got[0]["sub"], "16 GB RAM · 120 GB free")
+        self.assertEqual(got[1]["sub"], "4 GB RAM · 31 GB free")            # (4 GB RAM shows as 3.7 GiB)
         roomy = dict(self.SAID, damson=facts(8, 200))
         self.assertEqual([b["value"] for b in addflow.builders(self.HOSTS, roomy, "damson")], ["quince", "lime", "damson"])
         self.assertEqual(addflow.builders(self.HOSTS, {}, "damson"), [])          # nothing reported: nobody
@@ -131,26 +131,27 @@ class BoardTest(unittest.TestCase):
         ctx = addflow.board_context(self.HOSTS, self.SAID, data, "damson")
         self.assertEqual((ctx["unlock"], ctx["gateway"], ctx["dns"]), ("Tang on lime", "192.168.2.1", "192.168.2.20"))
         self.assertEqual(addflow.board_context(self.HOSTS, self.SAID, {"hosts": {}}, "damson")["unlock"],
-                         "damson sends its LUKS password")       # no Tang server at home: Boot SSH from the control node
+                         "damson")       # no Tang server at home: Boot SSH from the control node
         fresh = [dict(h, phase="build") for h in self.HOSTS]           # nothing installed yet: nobody unlocks it but a person
-        self.assertEqual(addflow.board_context(fresh, self.SAID, data, "damson")["unlock"], "you unlock it in Kiwi")
+        self.assertEqual(addflow.board_context(fresh, self.SAID, data, "damson")["unlock"], "you in Kiwi")
         flds = {f["name"]: f for f in addflow.fields("board", "", PRESETS, board=ctx)}
         self.assertIn("orangepi4-lts", flds["board"]["suggestions"])
         self.assertEqual((flds["gateway"]["default"], flds["dns"]["default"]), ("192.168.2.1", "192.168.2.20"))
         self.assertEqual(flds["builder"]["default"], "quince")
         self.assertEqual([c["value"] for c in flds["builder"]["choices"]], ["quince", "lime"])
-        self.assertEqual(flds["builder"]["sub"], "Encrypted (LUKS). At boot: Tang on lime")
+        self.assertEqual(flds["plain"]["sub"], "Off: encrypted (LUKS), unlocked by Tang on lime")     # the disk's, on its switch
+        self.assertNotIn("sub", flds["builder"])                    # (Built on says only what builds it)
         self.assertIs(flds["plain"]["default"], False)            # the switch for Armbian's own image stays, off
         self.assertIn("Off: encrypted (LUKS)", flds["plain"]["info"])
         self.assertNotIn("not set up", flds["plain"]["info"])      # (the default was a dead end, F1)
         # nobody can: said in the field, nothing to pick
         none = {f["name"]: f for f in addflow.fields("board", "", PRESETS, board=dict(ctx, builders=[]))}
-        self.assertEqual(none["builder"]["choices"], [{"value": "", "label": "No machine can", "sub": "One needs 4 GB memory and 30 GB free"}])
+        self.assertEqual(none["builder"]["choices"], [{"value": "", "label": "No machine can", "sub": "One needs 4 GB RAM and 30 GB free"}])
         # drawn the same on the page and in Kiwi Server
         place = ui.add_machine_place("board", addflow.way("board", "image"), fields=addflow.fields("board", "", PRESETS, board=ctx),
                                      catalogue=CATALOGUE)
         got = fields_of(place)
-        self.assertEqual(got["builder"]["sub"], "Encrypted (LUKS). At boot: Tang on lime")
+        self.assertEqual((got["plain"]["sub"], got["builder"]["sub"]), ("Off: encrypted (LUKS), unlocked by Tang on lime", ""))
         self.assertEqual([o["value"] for o in got["builder"]["field"]["options"]], ["quince", "lime"])
 
     def test_its_command_names_the_builder_and_dns(self):

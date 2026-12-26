@@ -109,7 +109,7 @@ PLAIN_DISK = ("On: accepted. Whoever takes the disk can read its passwords and k
 PLAIN_CARD = ("On: Armbian's own image, not encrypted. Whoever takes the SD card can read its passwords and keys. Off: "
               "encrypted (LUKS).")
 # what a machine needs to build a board's encrypted image (Armbian's build framework in a container): measured on sh3,
-# 26 Dec 2026, its folder took 24 GB with its cache after one board; memory as Armbian asks
+# 26 Dec 2026, its folder took 24 GB with its cache after one board; RAM as Armbian asks
 BUILD_MEMORY_GB, BUILD_DISK_GB = 4, 30
 STATIC = "A free address in your LAN, like 192.168.1.30. Empty: DHCP."
 
@@ -173,8 +173,8 @@ def builders(hosts, said, control=""):
         mem = int((f.get("memory") or {}).get("total") or 0) / 1048576.0          # kB, as /proc/meminfo
         disk = next((d for d in f.get("disks") or [] if d.get("mount") == "/var"), None) or next(iter(f.get("disks") or []), None)
         free = (int(disk.get("size") or 0) - int(disk.get("used") or 0)) >> 20 if disk else 0      # kB, as df -k
-        if mem >= BUILD_MEMORY_GB - 0.5 and free >= BUILD_DISK_GB:          # (4 GB of memory shows as 3.7 GiB)
-            out.append({"value": h["name"], "label": h["name"], "sub": "%d GB memory, %d GB free" % (round(mem), free),
+        if mem >= BUILD_MEMORY_GB - 0.5 and free >= BUILD_DISK_GB:          # (4 GB RAM shows as 3.7 GiB)
+            out.append({"value": h["name"], "label": h["name"], "sub": "%d GB RAM · %d GB free" % (round(mem), free),
                         "free": free, "control": h["name"] == control})
     out.sort(key=lambda b: (b.pop("control"), -b.pop("free")))
     return out
@@ -187,8 +187,8 @@ def board_context(hosts, said, data, control=""):
     from . import setup
     running = {h.get("name") for h in hosts or [] if h.get("phase") == "applied"}     # (one not installed unlocks nothing yet)
     at_home = [m for m in dict.fromkeys(setup.rings_at_home(data or {}).values()) if m in running]
-    unlock = ("Tang on %s" % " or ".join(at_home) if at_home else "%s sends its LUKS password" % control if control in running
-              else "you unlock it in Kiwi")
+    # who unlocks it at boot, said on the encryption switch's row as "unlocked by …" (who, not how)
+    unlock = ("Tang on %s" % " or ".join(at_home) if at_home else control if control in running else "you in Kiwi")
     gw = next((h for h in hosts or [] if "gateway" in (h.get("modules") or []) and "/" in str(h.get("address") or "")
                and h.get("role") != "master"), None)
     return {"builders": builders(hosts, said, control), "unlock": unlock, "gateway": setup.router_on_record(data or {}),
@@ -246,7 +246,7 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
         # disk unlocked as Disk unlock says; Armbian's own image only with the tick (backlog 539)
         b = board or {}
         made = b.get("builders") or [{"value": "", "label": "No machine can",
-                                      "sub": "One needs %d GB memory and %d GB free" % (BUILD_MEMORY_GB, BUILD_DISK_GB)}]
+                                      "sub": "One needs %d GB RAM and %d GB free" % (BUILD_MEMORY_GB, BUILD_DISK_GB)}]
         gateway = b.get("gateway") or (router if router and router != "?" else "")
         return [_f("board", "Board", required=True, placeholder="orangepi4-lts", help="Its name at Armbian, like orangepi4-lts.",
                    suggestions=list(BOARDS))] + picker() + [
@@ -257,10 +257,11 @@ def fields(form, router="", presets=(), groups=(), default_group="", provider=No
                    help="Filled in with the site's gateway: it answers your network's names. Empty: the default gateway."),
                 name,
                 _f("builder", "Built on", "choice", default=made[0]["value"], choices=made,
-                   sub="Encrypted (LUKS). At boot: %s" % (b.get("unlock") or "you unlock it in Kiwi"),
-                   help="The machine that builds its encrypted image, in a container. It needs %d GB memory and %d GB free."
+                   help="The machine that builds its encrypted image, in a container. It needs %d GB RAM and %d GB free."
                    % (BUILD_MEMORY_GB, BUILD_DISK_GB)),
-                _f("plain", "Accept unencrypted SD", "check", default=False, info=PLAIN_CARD), at_boot_field()]
+                # (what its disk gets and how it unlocks: this switch's, not the builder's)
+                _f("plain", "Accept unencrypted SD", "check", default=False, info=PLAIN_CARD,
+                   sub="Off: encrypted (LUKS), unlocked by %s" % (b.get("unlock") or "you in Kiwi")), at_boot_field()]
     if form == "router":
         from . import addone
         return [_f("name", "Name", required=True, default="router"),

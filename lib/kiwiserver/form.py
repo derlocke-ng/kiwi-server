@@ -237,7 +237,7 @@ BASE_GROUPS = [
         dict(path=("armbian", "encrypt"), type="bool", label="LUKS encryption", default=False,
              help="Its image built encrypted on the machine below; unlocked by its Tang servers (NBDE) or its LUKS password."),
         dict(path=("armbian", "builder"), type="string", label="Built on", default="",
-             help="The machine of the network that builds its encrypted image: 4 GB memory, 30 GB free. Needs LUKS encryption."),
+             help="The machine of the network that builds its encrypted image: 4 GB RAM, 30 GB free. Needs LUKS encryption."),
     ]),
     ("CoreOS (advanced)", [
         dict(path=("coreos", "stream"), type="string", label="Stream", default="stable", help="Fedora CoreOS' update stream: stable, testing or next"),

@@ -244,13 +244,13 @@ class TestProvisionApi(StoreBase):
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "OdroidM1",
                                                                "address": "192.168.1.34", "name": "medlar", "preset": "minimal"})
         self.assertEqual((st, list(out["wrong"])), (400, ["builder"]), out)
-        self.assertIn("None of this network has 4 GB of memory and 30 GB free yet", out["error"])
+        self.assertIn("None of this network has 4 GB RAM and 30 GB free yet", out["error"])
         st, made, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "OdroidM1", "plain": True,
                                                                 "address": "192.168.1.34", "name": "medlar", "preset": "minimal"})
         self.assertEqual((st, made["name"]), (200, "medlar"), made)
         self.assertEqual((self.hosts()["medlar"]["target"], self.hosts()["medlar"]["armbian"]), ("armbian", {"board": "odroidm1"}))
         node = next(n for n, h in self.hosts().items() if h.get("role") == "node" and n != "medlar")
-        can = {"builders": [{"value": node, "label": node, "sub": "8 GB memory, 90 GB free"}], "unlock": "Tang on %s" % node,
+        can = {"builders": [{"value": node, "label": node, "sub": "8 GB RAM · 90 GB free"}], "unlock": "Tang on %s" % node,
                "gateway": "192.168.1.1", "dns": "192.168.1.30"}
         with mock.patch.object(self.c, "board_context", lambda: can):
             st, got, _h = self.call("GET", "/api/machines/add")
@@ -447,7 +447,7 @@ class TestProvisionApi(StoreBase):
         page and for Kiwi (with its token, size and sum), and the three lines; nothing written to a card."""
         self.network()
         node = next(n for n, h in self.hosts().items() if h.get("role") == "node")
-        can = {"builders": [{"value": node, "label": node, "sub": "8 GB memory, 90 GB free"}], "unlock": "Tang on %s" % node,
+        can = {"builders": [{"value": node, "label": node, "sub": "8 GB RAM · 90 GB free"}], "unlock": "Tang on %s" % node,
                "gateway": "192.168.1.1", "dns": ""}
         with mock.patch.object(self.c, "board_context", lambda: can):
             st, made, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "orangepi4-lts",
@@ -491,6 +491,11 @@ class TestProvisionApi(StoreBase):
         st, part, headers = self.call("GET", act["download"], headers={"Range": "bytes=1000-"}, raw=True)    # resumed
         self.assertEqual((st, part, headers["Content-Length"]), (206, data[1000:], str(len(data) - 1000)))
         self.assertIsNone(self.call("POST", "/api/act", {"do": "media-file:nobody"})[1].get("download"))
+        # Remove image removes: the act media-drop of its Install media, not a page to open
+        drop = next(a for a in step["actions"] if a["label"] == "Remove image")
+        st, act, _h = self.call("POST", "/api/act", {"do": "media-drop:loquat", "here": "/hosts/loquat/install-media"})
+        self.assertEqual((drop["do"], drop["post"], drop["fields"]), ("media-drop:loquat", act["post"], act["fields"]), drop)
+        self.assertNotIn("href", drop)
         # the page: the same place
         st, page, _c = self.page("/hosts/loquat")
         for words in ("Image ready", "loquat.img.xz", sha, 'href="/hosts/loquat/media"', "Remove image") + tuple(addflow.board_steps(node)):

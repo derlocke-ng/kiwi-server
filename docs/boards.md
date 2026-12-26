@@ -23,10 +23,11 @@ On the control page or in Kiwi Server:
    default gateway and DNS server (filled in with your network's router and the
    site's gateway machine), and its name.
 2. **Built on**: the machine that builds the image. The form lists the machines
-   that are set up, are not a master and have 4 GB of memory and 30 GB free, as
+   that are set up, are not a master and have 4 GB RAM and 30 GB free, as
    they last reported; the control node's machine last. *No machine can* says
-   that none has the room yet. The line above it says who unlocks the disk at
-   boot: the site's Tang servers, or the control node over Boot SSH.
+   that none has the room yet. The line under **Accept unencrypted SD** says
+   what the disk gets and who unlocks it at boot: the site's Tang servers, the
+   control node over Boot SSH, or you in Kiwi.
 3. **Add machine**. On its page: **Connect to VPN**, then **Build image**. The
    build takes some minutes.
 4. **Image ready** shows the file (`NAME.img.xz`), its size and its SHA-256, and

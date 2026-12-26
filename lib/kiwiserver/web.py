@@ -7423,7 +7423,8 @@ def make_app(control: Control):
     def step_json(m, busy=None):
         """A machine's card under "Still to set up" (the STEP macro) as JSON, branch by branch as the macro
         has them: its sentences as plain text (one line per paragraph), each button as the job POST /api/jobs
-        takes for what the card's form posts to /run, or as a page to open. None: a machine with no card.
+        takes for what the card's form posts to /run, or as a page to open, or as {do, post, fields} the act of a place
+        (/api/act's), or a file to download (file_act). None: a machine with no card.
         `media`: its install media as GET /api/machines/{name}/media?info=1 gives them (the SHA-256 once it was
         taken: a build takes it); `busy`: control.building(), when asked for many cards."""
         name, ph, p = m["name"], m["phase"], m["provider"]
@@ -7498,7 +7499,9 @@ def make_app(control: Control):
                               + addflow.board_steps(m.get("builder")))
             acts = [dict(file_act("/api/machines/%s/media" % name, im.get("file") or name, im.get("size"), im.get("sha256"),
                                   page="/hosts/%s/media" % name), label="Download", do="media-file:%s" % name),
-                    {"label": "Remove image", "href": "/hosts/%s" % name}, setup]
+                    # (removes it: the act media-drop:NAME of its Install media, POSTed with the token as /api/act gives it)
+                    {"label": "Remove image", "do": "media-drop:%s" % name, "post": "/hosts/%s/media/drop" % name,
+                     "fields": {"back": "media"}}, setup]
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
             master = m["role"] == "master"

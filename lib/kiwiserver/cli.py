@@ -9790,9 +9790,8 @@ def _render_or_build(args, build):
                 _drop_made(media_dir_for(args, fleet), h.name)      # (these are a person's: they stay)
                 o = r.build(h, cache_dir_for(args))
                 util.say("%s: %s (%d MB)" % (h.name, o.iso, thin.size(thin.find(o.iso) or o.iso) >> 20))
-                if luks.uses_one_time_key(h):
-                    util.say(util.do("%s: at its first start its disk waits for its LUKS password: Set up gives it" % h.name,
-                                     "%s: at its first boot the disk asks for the one-time LUKS password in %s" % (h.name, luks.once_file(h))))
+                if luks.uses_one_time_key(h) and not (h.target == "armbian" and util.from_an_app()):   # (a board's: its build said it)
+                    util.say("%s: at its first boot the disk asks for the one-time LUKS password in %s" % (h.name, luks.once_file(h)))
             else:
                 o, produced = r.render(h)
                 util.say("%s: %s" % (h.name, ", ".join(os.path.basename(p) for p in produced)))

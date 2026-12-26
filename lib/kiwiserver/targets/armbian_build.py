@@ -268,8 +268,8 @@ def image(host, out_img):
     os.replace(out_img + ".part", out_img)
     size = os.path.getsize(out_img)
     util.say("%s: its disk image is ready, %s (%d MB, SHA-256 %s)" % (host.name, os.path.basename(out_img), size >> 20, digest.hexdigest()))
-    util.say(util.do("%s: write it to its SD card with any image writer, put the card into the board and power it on. Its first "
-                     "start waits for its LUKS password: Unlock disk on its page gives it" % host.name,
+    from .. import addflow          # (the lines Image ready shows after it, built once: addflow.BOARD_STEPS)
+    util.say(util.do("%s: %s" % (host.name, " ".join(addflow.BOARD_STEPS)),
                      "%s: write it to its SD card (balenaEtcher, or xzcat %s | sudo dd of=/dev/sdX bs=4M conv=fsync); at its first "
                      "start its initramfs asks for the LUKS password in %s: kiwi-server unlock <network> %s --manual, then "
                      "kiwi-server next <network> %s sets it up" % (host.name, os.path.basename(out_img), luks.once_file(host),

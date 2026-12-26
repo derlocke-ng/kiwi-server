@@ -84,7 +84,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         raise KiwiError("which board? Its name at dl.armbian.com, like odroidm1 or rockpi-e")
     builder = (builder or "").strip().lower()
     if target == "armbian" and not accept_plain and not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", builder):
-        raise KiwiError("Which machine builds its encrypted image? One with 4 GB of memory and 30 GB free, set up; or "
+        raise KiwiError("Which machine builds its encrypted image? One with 4 GB RAM and 30 GB free, set up; or "
                         "accept an unencrypted SD card.")
     data = yaml.safe_load(util.read_text(path)) or {}
     taken = set(data.get("hosts") or {})

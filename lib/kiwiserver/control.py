@@ -7923,12 +7923,12 @@ class Control:
         if target == "armbian" and not accept_plain:
             can = [b["value"] for b in self.board_context()["builders"]]
             if not builder:
-                raise KiwiError("Which machine builds its encrypted image? None of this network has %d GB of memory and %d GB "
+                raise KiwiError("Which machine builds its encrypted image? None of this network has %d GB RAM and %d GB "
                                 "free yet: accept an unencrypted SD card, or add such a machine first." % (
                                     addflow.BUILD_MEMORY_GB, addflow.BUILD_DISK_GB) if not can else
                                 "Which machine builds its encrypted image? %s can." % " or ".join(can))
             if builder not in can:
-                raise KiwiError("%s cannot build its encrypted image: it needs %d GB of memory and %d GB free, as it last "
+                raise KiwiError("%s cannot build its encrypted image: it needs %d GB RAM and %d GB free, as it last "
                                 "reported.%s" % (builder, addflow.BUILD_MEMORY_GB, addflow.BUILD_DISK_GB,
                                                  " %s can." % " or ".join(can) if can else ""))
         with self.lock:

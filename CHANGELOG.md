@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.440.0 — 2.440.0: a phone's key is on the masters before its join is answered
+
+- Fixed: a phone's own WireGuard key is on each master before its join is answered (it took 10 to 15 s after, because each master loaded a changed config only every 10 s); the answer of POST /api/devices says per master whether it has it (`masters: [{name, ready}]`), and a join with a master off no longer waits 15 s for it (kiwi-modules 0.237.0, vpn-server 1.17.0).
+- Fixed: a Pi-hole no longer loses the network's names when an apply moves them between its names file and the zone's view (kiwi-stack 0.9.97).
+- Fixed: with a second master in use, machines without their place on it yet keep their names on every Pi-hole.
+- Fixed: two applies of one machine at once: the first one's end no longer removes the second one's role script (kiwi-stack 0.9.97).
+- Fixed: a standby master added with Add gets install media with Boot SSH (and the Tang servers at home), as a master does.
+- Fixed: the first admin account is made when the Accounts app comes later, also when the first-run answers had no Accounts.
+- Fixed: `desktop set` on a controller finds a desktop the control node enrolled since the last sync.
+- Fixed: a machine's name that no DNS server answers no longer holds a command for minutes: after 3 s its addresses are tried.
+- Fixed: App naming's help no longer shows another network's name as its example.
+- Tests: the app's walk waits until Access rules has read its rules; a failed wait of the quiet watch's test says whether the watch still runs; a drill that measures a join in a simulated network with two masters.
+
 ## 2.439.0 — 2.439.0: Review for sign-ups, settings set where shown, Kiwi Server as a Flatpak
 
 - New: Accounts: a sign-up request has one button, Review; it opens the request (who, their words, when, what Accept makes) with Deny and Accept inside.

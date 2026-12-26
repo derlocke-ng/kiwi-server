@@ -203,6 +203,10 @@ out (`KS_WAY_BACK`).
 **Remove and erase** erases the key slots of the data disks too, by the LUKS UUIDs in the role's table. A
 data disk that was not there keeps its keys, also one that was taken out of the settings before
 (`NAME.data`), and so does a LUKS disk that no settings name. The machine's LUKS passwords are set aside then, not deleted.
+A data disk that keeps its keys is named wherever the erase is said: the machine is not called erased then, and Delete network
+names it at its end and again after a cut. A rented server is different: its hosting provider formats every disk the server has
+there, a LUKS disk that no settings name and a disk in the clear too; until that is done, a data disk that kept its keys is named. When a machine cannot read its list of mounts or of
+block devices, nothing is erased: an unread list is no empty one.
 
 ## Open while building
 

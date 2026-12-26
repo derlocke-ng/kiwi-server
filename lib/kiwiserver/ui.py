@@ -303,9 +303,10 @@ def job_ended(what, ok, said=""):
     """How a job ended, in one line, from what it was said to do ("Backing up papaya…"): done, or failed and why, its last
     `error:` or else its last line."""
     what = str(what or "").rstrip("…. ") or "The job"
-    if ok:
-        return what + ": done"
     lines = [x.strip() for x in str(said or "").splitlines() if x.strip()]
+    if ok:          # (a machine removed whose data disk was not erased: wipe.not_erased, never "done")
+        kept = next((x[x.index("Not erased: data disk "):] for x in reversed(lines) if "Not erased: data disk " in x), "")
+        return what + (": " + kept if kept else ": done")
     why = jobsummary.reason(lines) or jobsummary.plain(lines[-1] if lines else "")
     return what + ": failed" + (": " + why if why else "")
 
@@ -2741,7 +2742,9 @@ ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it is told to power
 ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
 ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies…"
 ERASE_DONE = "Its disks are erased already. Remove takes it out of the network."
+ERASE_KEPT = "Erased already, except the data disks below: they may still open with its LUKS key. Remove takes it out of the network."
 ERASE_PART = "Its disks are erased. Its server snapshots at the provider can still hold them: erase it again."
+ERASE_PART_KEPT = "Erased, except the data disks below. Its server at the provider is not: erase it again."
 ERASE_LOST = "The data below is only on this machine now. Back it up first, or give it up."
 
 
@@ -2771,6 +2774,11 @@ def disk_rows(q):
     return out
 
 
+def kept_rows(kept, host=""):
+    """The data disks that an erase did not take (wipe.kept), as rows; `host`: the machine's name before each one."""
+    return [row(("%s: " % host if host else "") + d["disk"], d["why"][:1].upper() + d["why"][1:]) for d in kept]
+
+
 def erase_fields(q):
     """Remove and erase's fields, on the page and in Kiwi Server: what is lost for good, each ticked, and its name typed."""
     return [{"kind": "check", "name": "lose:" + x["what"], "label": "Lose " + lost_label(x["what"], q), "hint": x["why"], "value": "",
@@ -2792,9 +2800,11 @@ def remove_place(q):
     if q["can"]:
         parts += [{"kind": "note", "text": t, "links": []} for t in ["Cannot be erased: %s." % q["can"]] + q["instead"]]
     if q["erased"]:
-        parts.append({"kind": "note", "text": ERASE_DONE, "links": []})
+        parts.append({"kind": "note", "text": ERASE_KEPT if q.get("kept") else ERASE_DONE, "links": []})
     if q.get("part") and not q["can"]:
-        parts.append({"kind": "note", "text": ERASE_PART, "links": []})
+        parts.append({"kind": "note", "text": ERASE_PART_KEPT if q.get("kept") else ERASE_PART, "links": []})
+    if q.get("kept"):
+        parts.append(group("Not erased", kept_rows(q["kept"])))
     if disk_rows(q):
         parts.append(group("Disks", [row(a, b) for a, b in disk_rows(q)]))
     if q["others"]:
@@ -2832,14 +2842,19 @@ DELETE_KEY_SKIP = "Without it, the network backup stays unchecked."
 DELETE_KEY_WRONG, DELETE_KEY_WRONG_TITLE = "Not this network's key. Nothing was erased.", "Wrong recovery key"
 DELETE_KEY_CHECKED, DELETE_KEY_NOT = "Checked: it opens the network backup", "Not checked"
 DELETE_OUTSIDE = "Backups outside the network need its secrets: keep a network backup."
-DELETE_STATES = {"waits": "Waiting", "begins": "Being erased…", "done": "Erased", "left": "Not erased", "unsure": "Not confirmed", "stays": "Left as it is, with its data"}
+DELETE_STATES = {"waits": "Waiting", "begins": "Being erased…", "done": "Erased", "left": "Not erased", "unsure": "Not confirmed", "stays": "Left as it is, with its data",
+                 "kept": "Erased, except a data disk"}
 
 
-def _stays_rows(q, leave=()):
-    """What is still readable or in one piece somewhere when the network is gone: (machine and disk, why)."""
+def _stays_rows(q, leave=(), kept=None):
+    """What is still readable or in one piece somewhere when the network is gone: (machine and disk, why). `kept`: {machine: the data
+    disks its erase did not take} (wipe.kept, the deletion's record); they stand in for what the look said of that machine's data disks."""
+    kept = dict({r["host"]: r["kept"] for r in q["rows"] if r.get("kept")}, **(kept or {}))
     rows = [row(r["host"], DELETE_STATES["unsure" if r.get("unsure") else "stays"]) for r in q["rows"] if r["host"] in leave]
-    return rows + [row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
-                   for (a, b), d in zip(disk_rows(r), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"]
+    rows += [row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
+             for (a, b), d in zip(disk_rows(r), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"
+             and not (r["host"] in kept and (d["what"] in ("missing", "twice") or d["what"] == "other" and d["dev"] in [x["disk"] for x in kept[r["host"]]]))]
+    return rows + [x for n, disks in kept.items() if n not in leave for x in kept_rows(disks, n)]
 
 
 def delete_place(q):
@@ -2849,6 +2864,8 @@ def delete_place(q):
     place = {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
     if began.get("done"):
         parts.append({"kind": "note", "text": "This network is deleted. Its folder is still on this controller.", "links": []})
+        if began.get("kept"):
+            parts.append(group("Not erased", [x for n, disks in sorted(began["kept"].items()) for x in kept_rows(disks, n)]))
         return place
     if began:
         parts.append({"kind": "banner", "title": "Deletion not finished", "level": "warn", "button": button("Keep the rest", "keep-rest:", ask=[
@@ -2862,7 +2879,7 @@ def delete_place(q):
 
     def line(r):
         if r["erased"]:
-            return DELETE_STATES["done"]
+            return DELETE_STATES["kept" if r.get("kept") else "done"]
         if r["why"]:
             return r["why"]
         n = sum(1 for d in r["disks"] if d["fate"] == "goes")
@@ -2878,8 +2895,9 @@ def delete_place(q):
     parts.append({"kind": "note", "text": DELETE_OWN, "links": []})
     if q["outside"]:
         parts.append({"kind": "note", "text": DELETE_OUTSIDE, "links": []})
-    if _stays_rows(q):
-        parts.append(group("Not erased", _stays_rows(q)))
+    stays = _stays_rows(q, kept=began.get("kept"))        # (with the ones that went before a cut)
+    if stays:
+        parts.append(group("Not erased", stays))
     if q["desktops"]:
         parts.append(group("Desktops", [row(n, "Opens with its LUKS password alone: note it first") for n in q["desktops"]]))
     stops = [r for r in q["rows"] if r["why"]]
@@ -2908,27 +2926,34 @@ def delete_key_place(q, said=""):
     return {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
 
 
-def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=False):
-    """The same window while it runs and when it has ended. `states`: {machine: begins, done, left}; `ended`: "" (it runs), "done", "stopped"
-    (`said`: why); `kept`: the file of the network backup, `opened`: whether the recovery key opened it."""
-    left = {r["host"]: ("unsure" if r.get("unsure") else "stays") if r["host"] in leave else "done" if r["erased"] else "waits" for r in q["rows"]}
+def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=False, stayed=None):
+    """The same window while it runs and when it has ended. `states`: {machine: begins, done, kept, left}; `ended`: "" (it runs), "done", "stopped"
+    (`said`: why); `kept`: the file of the network backup, `opened`: whether the recovery key opened it; `stayed`: {machine: the data disks
+    its erase did not take} (the deletion's record, wipe.kept)."""
+    stayed = stayed or {}
+    left = {r["host"]: ("unsure" if r.get("unsure") else "stays") if r["host"] in leave else ("kept" if r.get("kept") else "done") if r["erased"] else "waits"
+            for r in q["rows"]}
     now = {n: states.get(n, s) for n, s in left.items()}
     if ended == "stopped":
         now = {n: {"waits": "left", "begins": "unsure"}.get(s, s) for n, s in now.items()}
-    parts = [group("Machines", [row(n, DELETE_STATES[s], dot={"done": "ok", "left": "bad", "unsure": "bad", "begins": "warn"}.get(s, "dim")) for n, s in now.items()])]
+    now = {n: "kept" if s == "done" and stayed.get(n) else s for n, s in now.items()}
+    parts = [group("Machines", [row(n, DELETE_STATES[s], dot={"done": "ok", "left": "bad", "unsure": "bad", "begins": "warn", "kept": "warn"}.get(s, "dim"))
+                                for n, s in now.items()])]
     place = {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
     if not ended:
         parts.append({"kind": "note", "text": "This window can be closed. Delete network goes on where it stopped.", "links": []})
         return place
     if ended == "stopped":
         parts.insert(0, {"kind": "note", "text": "Stopped: %s" % said if said else "Stopped.", "links": []})
+        if stayed:
+            parts.append(group("Not erased", [x for n, disks in sorted(stayed.items()) for x in kept_rows(disks, n)]))
         parts.append({"kind": "note", "text": "The machines that are left still work. Delete network goes on from here.", "links": []})
         return place
     parts.insert(0, {"kind": "note", "text": "%s is deleted." % q["name"], "links": []})
     key = row("Recovery key", DELETE_KEY_CHECKED if opened else DELETE_KEY_NOT, dot="ok" if opened else "warn")
     parts.append(group("Left", ([row("Network backup", kept, info=DELETE_OPENED if opened else DELETE_KEPT), key] if kept else []) +
                        [row("Network folder", q["folder"])] +
-                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave) +
+                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave, stayed) +
                        [row(n, "Rented: cancel it at its hosting provider") for n in q["rented"]]))
     return place
 

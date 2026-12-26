@@ -1066,7 +1066,8 @@ HINTS = {
     "swap-plain": "Put its swap on the encrypted disk, use zram, or turn swap off; or mute this warning.",
     "erased": "Its disks have no LUKS keys any more. It is still in the network: Remove takes it out.",
     "erase-sent": "It was told to erase its disks, and did not confirm it.",
-    "erase-part": "Its disks are erased. Its server snapshots at the provider can still hold them as they were.",
+    "erase-part": "Its provider's part of the erase is not done: its server snapshots there can still hold its disks as they were.",
+    "erase-kept": "Its system disk has no LUKS keys any more. A data disk of it may still have them: erase that disk yourself. Remove takes it out.",
     "rings-bind": "Apply it: the control node binds its disk with its LUKS password. Until then it opens with the Tang "
                   "servers it is bound to now.",
 }
@@ -1139,6 +1140,7 @@ ACTIONS = {
     "erased": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "erase-sent": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "erase-part": [{"label": "Remove…", "do": "machine:remove:{host}"}],
+    "erase-kept": [{"label": "Remove…", "do": "machine:remove:{host}"}],
     "rebuilt": [_UNLOCK, _RINGS, _BREAKS],
     "role-failed": [{"label": "Apply", "run": "apply"}],
     "rings-bind": [{"label": "Apply", "run": "apply"}],
@@ -1239,6 +1241,7 @@ WORDS = {
     "erased": ("Erased", "Remove it to finish"),        # (wipe.shown: an erase that was cut off)
     "erase-sent": ("Erase not confirmed", "Erase it again"),
     "erase-part": ("Erase not finished", "Erase it again"),
+    "erase-kept": ("Disk not erased", "Erase it yourself, then remove it"),
     "rebuilt": ("Being installed", ""),             # (lifecycle.story's own words)
 }
 

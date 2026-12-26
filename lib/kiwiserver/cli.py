@@ -2011,6 +2011,8 @@ def cmd_remove(args):
     part = erase is None and was.get("step") == wipe.PART and not remote.answering(h)       # (its server at the provider was not)
     if (erased or part) and erase is None:
         rest = list(was.get("rest") or []) + ([wipe.PART_STAYS] if part else [])
+    # (its data disks that the erase did not take: it is not called erased then, and a Delete network that goes on names them)
+    stayed = list((wipe.record(fleet_state(fleet), h) if erase is not None else was).get("kept") or []) if erased or part else []
     # who still counts on it: said, not changed (their settings are the owner's)
     # (a standby master has its master's host name: what is kept under that is the master's, and stays)
     for x in others if not h.standby_of else []:
@@ -2072,6 +2074,12 @@ def cmd_remove(args):
             (state.get(key) or {}).pop(name, None)
         partmove.forget_moves(state, name)
         partstandby.forget_machine(state, name)
+        if stayed:
+            state.setdefault(wipe.KEPT, {})[name] = {"at": int(time.time()), "disks": stayed}
+        elif name in (state.get(wipe.KEPT) or {}):
+            state[wipe.KEPT].pop(name)
+            if not state[wipe.KEPT]:
+                state.pop(wipe.KEPT)
     try:
         change_state(fleet, forget)
     except OSError:
@@ -2091,10 +2099,13 @@ def cmd_remove(args):
         util.warn("%s does not answer: it takes the key of %s's unlock tunnel until its next Apply" % (m, name))
     for x in rest:
         util.warn("%s: %s" % (name, x))
-    if erased:
+    if erased and stayed:
+        util.say("%s is out of %s. %s" % (name, shown_path(fleet.path), wipe.not_erased(stayed)))
+    elif erased:
         util.say("%s is erased and out of %s" % (name, shown_path(fleet.path)))
     elif part:
-        util.say("%s is out of %s. Delete or reinstall its server at its hosting provider" % (name, shown_path(fleet.path)))
+        util.say("%s is out of %s. Delete or reinstall its server at its hosting provider%s" % (name, shown_path(fleet.path),
+                                                                                              ". " + wipe.not_erased(stayed) if stayed else ""))
     else:
         util.say("%s is out of %s. The machine itself still has what it had: wipe it, or power it off" % (name, shown_path(fleet.path)))
     if is_master(h):            # (they take its key, and the other master its link, until they have their new files)
@@ -9724,6 +9735,7 @@ def auto_backup(fleet):
         util.warn("network backup: %s" % said)
     when = time.time()
     name = backupmod.archive_name(fleet, when)
+    boot = BootCopies(fleet, data, when)
     for h in fleet.select(targets):
         try:
             backupmod.store_remote(data, backupmod.ssh_target(h), name, int(cfg.get("keep") or 10))
@@ -9732,6 +9744,9 @@ def auto_backup(fleet):
             copy_login(fleet, h, backupmod.ssh_target(h))
         except KiwiError as e:
             util.warn("network backup to %s failed: %s" % (h.name, e))
+            continue
+        if stored:
+            boot.put(h)
     if stored:
         for h, e in offsite_copies(fleet, data, when):
             util.warn("network backup for the offsite copy of %s failed: %s" % (h.name, e))
@@ -9762,6 +9777,56 @@ def offsite_copies(fleet, data, when, ssh=None):
         except KiwiError as e:
             failed.append((h, e))
     return failed
+
+
+class BootCopies:
+    """The network backup on the boot partition of each machine that just got it (backup.store_boot; docs/design/
+    emergency-recovery.md, piece 3). Never a failed backup: what did not work there is a warning, a machine without a boot
+    partition of its own says nothing."""
+    SAID = {"full": "its boot partition has too little room left for the system's updates",
+            "read-only": "its boot partition could not be written",
+            "busy": "another network backup was being written there",
+            "changed": "it came cut short or changed",
+            "too-large": "it is larger than a boot partition takes (%d MB)" % (backupmod.BOOT_MOST >> 20),
+            "failed": "it could not be written there"}
+
+    def __init__(self, fleet, data, when):
+        self.fleet, self.data, self.name, self.wrapped = fleet, data, backupmod.offsite_name(when), None
+
+    def put(self, h, ssh=None):
+        try:
+            if self.wrapped is None:
+                self.wrapped = backupmod.for_offsite(self.fleet, self.data)
+            word, kept = backupmod.store_boot(self.wrapped, backupmod.ssh_target(h, ssh), self.name)
+        except (KiwiError, OSError) as e:
+            why = (str(e).splitlines() or [""])[-1][:160]
+            util.warn("%s: the network backup is not on its boot partition: %s%s" % (h.name, self.SAID["failed"], ": " + why if why else ""))
+            return "failed"
+        if word == "kept":
+            util.say("%s: the network backup on its boot partition too (%s)" % (h.name, kept))
+        elif word != "none":
+            util.warn("%s: the network backup is not on its boot partition: %s%s" % (h.name, self.SAID[word],
+                                                                                   "; it keeps the one of %s" % kept if kept else ""))
+        if word in ("kept", "full", "none"):        # (what it holds now; a machine that leaves keeps it: boot_copy_of)
+            self.note(h.name, kept, word == "full")
+        return word
+
+    def note(self, name, kept, full=False):
+        def do(state):
+            boot = state.setdefault("copy", {}).setdefault("boot", {})
+            if kept or full or name in boot:        # (full: it may have had one that another controller noted)
+                boot[name] = {"at": int(time.time()), "name": kept}
+        try:
+            change_state(self.fleet, do)
+        except OSError as e:
+            util.warn("which network backup %s keeps on its boot partition is not noted (%s)" % (name, e))
+
+
+def boot_copy_of(state, name):
+    """The network backup a machine keeps on its boot partition, by the network's record: its name (its time), or "". It
+    stays there when the machine leaves the network: encrypted for the store's keys of that day, and as old as that."""
+    rec = (((state or {}).get("copy") or {}).get("boot") or {}).get(name) or {}
+    return (rec.get("name") or "") if isinstance(rec, dict) else ""
 
 
 def copy_login(fleet, h, tgt):
@@ -9814,6 +9879,7 @@ def cmd_backup(args):
         util.say("%s (%d files, %d KB)" % (backupmod.store_local(data, args.local, name), n, len(data) >> 10))
         recoverymod.record_copy(fleet, local=args.local, data=data)
     failed = []
+    boot = BootCopies(fleet, data, when) if backupmod.has_store(fleet) else None
     for h in hosts:                         # a machine that is off does not keep the others from their copy
         try:
             kept = backupmod.store_remote(data, backupmod.ssh_target(h, args.ssh), name, int(cfg.get("keep") or 10))
@@ -9825,6 +9891,9 @@ def cmd_backup(args):
                 raise
             failed.append(h.name)
             util.warn("%s: not stored: %s" % (h.name, e))
+            continue
+        if boot:
+            boot.put(h, args.ssh)
     if hosts and backupmod.has_store(fleet):
         for h, e in offsite_copies(fleet, data, when, {hosts[0].name: args.ssh} if args.ssh else None):
             failed.append("the offsite copy of %s" % h.name)

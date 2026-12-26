@@ -3219,7 +3219,7 @@ def disk_rows(q):
              "missing": "Not attached: stays as it is", "twice": "Two devices have its LUKS id: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
     out = []
     for d in q["disks"]:
-        sub = ("Not known: %s does not answer" % q.get("host") if d["what"] == "unknown" else
+        sub = (("Not known: %s does not answer" if not q.get("answers") else ERASE_UNREAD) % q.get("host") if d["what"] == "unknown" else
                "Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
                "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else
                "Former data disk: stays as it is" if d.get("former") else words[d["what"]])
@@ -3230,9 +3230,13 @@ def disk_rows(q):
     return out
 
 
+# (a machine that answers whose disks could not be listed: wipe.fates "unknown" with an answer)
+ERASE_UNREAD = "Not known: %s's disks could not be listed"
+
+
 def kept_rows(kept, host=""):
-    """The data disks that an erase did not take (wipe.kept), as rows; `host`: the machine's name before each one."""
-    return [row(("%s: " % host if host else "") + d["disk"], d["why"][:1].upper() + d["why"][1:]) for d in kept]
+    """The data disks that an erase did not take (wipe.kept), as rows (disk_row); `host`: the machine's name before each one."""
+    return [disk_row(("%s: " % host if host else "") + d["disk"], d["why"][:1].upper() + d["why"][1:]) for d in kept]
 
 
 def erase_fields(q):
@@ -3315,6 +3319,12 @@ def _stays_rows(q, leave=(), kept=None):
     return rows + [x for n, disks in kept.items() if n not in leave for x in kept_rows(disks, n)]
 
 
+def _copies_of(q):
+    """{machine: "stays" or "unknown"} of the machines erased already whose network backup stays on the boot partition (netdelete.look's
+    rows, from the erase's record)."""
+    return {r["host"]: r["copy"] for r in q["rows"] if r["erased"] and r.get("copy")}
+
+
 def delete_place(q):
     """Delete network, Kiwi Server's window (netdelete.look; {"name", "asking"} while the machines are asked): what goes, which machines
     stop it, what is nowhere else, what stays; then a network backup or none, and the network's name. `began`: an earlier run was cut off."""
@@ -3324,6 +3334,8 @@ def delete_place(q):
         parts.append({"kind": "note", "text": "This network is deleted. Its folder is still on this controller.", "links": []})
         if began.get("kept"):
             parts.append(group("Not erased", [x for n, disks in sorted(began["kept"].items()) for x in kept_rows(disks, n)]))
+        if copy_rows(began.get("copies")):
+            parts.append(group("Left", copy_rows(began["copies"])))
         return place
     if began:
         parts.append({"kind": "banner", "title": "Deletion not finished", "level": "warn", "button": button("Keep the rest", "keep-rest:", ask=[
@@ -3353,7 +3365,7 @@ def delete_place(q):
     parts.append({"kind": "note", "text": DELETE_OWN, "links": []})
     if q["outside"]:
         parts.append({"kind": "note", "text": DELETE_OUTSIDE, "links": []})
-    stays = _stays_rows(q, kept=began.get("kept"))        # (with the ones that went before a cut)
+    stays = _stays_rows(q, kept=began.get("kept")) + copy_rows(dict(_copies_of(q), **(began.get("copies") or {})))   # (with the ones that went before a cut)
     if stays:
         parts.append(group("Not erased", stays))
     if q["desktops"]:
@@ -3401,7 +3413,7 @@ def disk_row(title, sub):
     part, as such ids are shortened, and the whole of it is behind the ⓘ."""
     if len(title) <= TEXT_LIMITS["title"]:
         return row(title, sub)
-    short = re.sub(r"\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", r"\1", title)
+    short = re.sub(r"\b([0-9a-fA-F]{8})-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", r"\1", title)
     return row(short, sub, info=title) if short != title else row(title, sub)
 
 
@@ -3427,13 +3439,15 @@ def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=Fals
         parts.insert(0, {"kind": "note", "text": "Stopped: %s" % said if said else "Stopped.", "links": []})
         if stayed:
             parts.append(group("Not erased", [x for n, disks in sorted(stayed.items()) for x in kept_rows(disks, n)]))
+        if copy_rows(dict(_copies_of(q), **(copies or {}))):
+            parts.append(group("Left", copy_rows(dict(_copies_of(q), **(copies or {})))))
         parts.append({"kind": "note", "text": "The machines that are left still work. Delete network goes on from here.", "links": []})
         return place
     parts.insert(0, {"kind": "note", "text": "%s is deleted." % q["name"], "links": []})
     key = row("Recovery key", DELETE_KEY_CHECKED if opened else DELETE_KEY_NOT, dot="ok" if opened else "warn")
     parts.append(group("Left", ([row("Network backup", kept, info=DELETE_OPENED if opened else DELETE_KEPT), key] if kept else []) +
                        [row("Network folder", q["folder"])] +
-                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave, stayed) + copy_rows(copies) +
+                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave, stayed) + copy_rows(dict(_copies_of(q), **(copies or {}))) +
                        [row(n, "Rented: cancel it at its hosting provider") for n in q["rented"]]))
     return place
 

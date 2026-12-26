@@ -252,12 +252,12 @@ boot_copy() {
     set -f; set -- $(findmnt -n -r -o FSTYPE,VFS-OPTIONS,FS-OPTIONS,FSROOT --mountpoint "$B" 2>/dev/null | tail -n 1); set +f
     case "${1:-}" in @FS@) ;; *) echo "copy unseen"; return ;; esac
     [ "${4:-}" = / ] || { echo "copy unseen"; return; }
+    if command -v flock >/dev/null 2>&1; then           # (before the folder is looked at: a writer may be making the first one)
+        command exec 8> @WORK@/kiwi-boot-copy.lock && flock -w @WAIT@ 8 || { echo "copy unsure"; return; }
+    fi
     [ -e "$F" ] || [ -L "$F" ] || { echo "copy none"; return; }
     [ -d "$F" ] && [ ! -L "$F" ] || { echo "copy unseen"; return; }
     mountpoint -q "$F" 2>/dev/null; [ $? = 32 ] || { echo "copy unseen"; return; }
-    if command -v flock >/dev/null 2>&1; then
-        command exec 8> @WORK@/kiwi-boot-copy.lock && flock -w @WAIT@ 8 || { echo "copy unsure"; return; }
-    fi
     ours() { for p in @OURS@; do [ -f "$p" ] && [ ! -L "$p" ] && return 0; done; return 1; }
     ours || { echo "copy none"; return; }
     case ",${3:-}," in *,ro,*) echo "copy stays"; return ;; esac        # (the file system itself is read-only: nothing is written)
@@ -695,7 +695,7 @@ def fates(found, provider=False, had=()):
                  **({"former": True} if d["uuid"] and d["uuid"] in had and d["uuid"] not in kiwis else {})) for d in found["other"]]
     out += [{"dev": d["dev"], "at": d["at"], "size": d["size"], "fate": READABLE, "what": "plain"} for d in found["plain"]]
     out += [{"dev": d, "at": "", "size": "", "fate": READABLE, "what": "boot"} for d in found["boot"]]
-    return [dict(d, fate=GOES) if provider and d["what"] not in ("missing", "unknown") else d for d in out]
+    return [dict(d, fate=GOES) if provider and d["what"] != "missing" else d for d in out]
 
 
 def shown_as(fleet, host, seen):

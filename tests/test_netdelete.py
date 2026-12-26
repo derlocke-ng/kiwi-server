@@ -663,6 +663,29 @@ class TestDeleteNetwork(Base):
         self.assertIn("fig: Not erased: data disk /mnt/data", out[out.index("is deleted"):])      # (fig went in the run that was cut off)
         self.assertIn("quince: Not erased: data disk /mnt/data", out[out.index("is deleted"):])
 
+    def test_a_network_backup_that_stays_is_named_after_a_cut_and_when_the_window_opens_again(self):
+        """Review of #1275: the last one erased before a cut said its copy stays in the erase's record only. The run after it, the
+        window opened again, its stopped end and its end once done left the row out."""
+        path = self.net()
+        with mock.patch.object(wipe, "erase", side_effect=[{"gone": ["1111-22"], "left": [], "unsure": []},
+                                                           {"gone": ["1111-22"], "left": [], "unsure": []}, KeyboardInterrupt]):
+            self.assertEqual(self.cli(path, "--no-backup", "--name", "orchard")[0], 130)
+        fleet = cli.config.Fleet.load(path)
+        wipe.note(fleet, fleet.hosts["quince"], wipe.ERASED, copy="stays")      # (erased, cut before the deletion took it)
+        self.down.add("quince")
+        q = json.loads(self.cli(path, "--porcelain")[1])
+        stays = ("quince", ui.DELETE_COPIES["stays"])
+        self.assertIn(stays, [(r["title"], r["sub"]) for p in ui.delete_place(q)["parts"] if p.get("title") == "Not erased" for r in p["rows"]])
+        stopped = ui.delete_progress(q, {}, ended="stopped")
+        self.assertIn(stays, [(r["title"], r["sub"]) for p in stopped["parts"] if p.get("title") == "Left" for r in p["rows"]])
+        rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("quince: " + wipe.COPY_STAYS, out[out.index("is deleted"):])
+        rec = cli.fleet_state(cli.config.Fleet.load(path))["delete"]
+        self.assertEqual(rec["copies"], {"quince": "stays"})
+        again = ui.delete_place({"name": "orchard", "began": rec})
+        self.assertIn(stays, [(r["title"], r["sub"]) for p in again["parts"] if p.get("title") == "Left" for r in p["rows"]])
+
     def test_a_deletion_not_finished_names_the_disks_of_the_ones_gone(self):
         """An outside review of the hardening, 26 Dec 2026: opened again after a cut, the window left out the ones removed before it, and
         Keep the rest took their record without a word."""

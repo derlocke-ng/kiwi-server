@@ -9896,7 +9896,7 @@ class BootCopies:
             "busy": "another network backup was being written there",
             "changed": "it came cut short or changed",
             "too-large": "it is larger than a boot partition takes (%d MB)" % (backupmod.BOOT_MOST >> 20),
-            "failed": "it could not be written there"}
+            "unseen": "no boot partition is mounted at /boot", "failed": "it could not be written there"}
 
     def __init__(self, fleet, data, when):
         self.fleet, self.data, self.name, self.wrapped = fleet, data, backupmod.offsite_name(when), None
@@ -9912,10 +9912,17 @@ class BootCopies:
             return "failed"
         if word == "kept":
             util.say("%s: the network backup on its boot partition too (%s)" % (h.name, kept))
+        elif word == "writable":
+            util.warn("%s: %sits boot partition stays writable: it could not be made read-only again. The next network backup tries "
+                      "again, and so does a restart" % (h.name, "the network backup is on it (%s), but " % kept if kept else ""))
+        elif word == "unseen":
+            if boot_copy_of(fleet_state(self.fleet), h.name):
+                util.warn("%s: the network backup is not on its boot partition: %s" % (h.name, self.SAID[word]))
         elif word != "none":
             util.warn("%s: the network backup is not on its boot partition: %s%s" % (h.name, self.SAID[word],
                                                                                    "; it keeps the one of %s" % kept if kept else ""))
-        if word in ("kept", "full", "none"):        # (what it holds now; a machine that leaves keeps it: boot_copy_of)
+        # (what it holds now; a machine that leaves keeps it: boot_copy_of. Unseen: what it held stays on record, it can be there)
+        if word in ("kept", "full", "none") or word == "writable" and kept:
             self.note(h.name, kept, word == "full")
         return word
 

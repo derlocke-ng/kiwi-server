@@ -61,7 +61,9 @@ file system too. For the moment of the write that file system is made writable,
 as before, for every mount of it that has no read-only flag of its own; `/boot`
 keeps its own. It is read-only again afterwards, also when the copy does not fit
 or the write fails or is stopped; one stopped outright is put back by the next
-backup. A file system read-only after an error is not written. What does not work there is a warning in the
+backup or a restart. Where it cannot be made read-only again (a file open for
+writing there), the backup's output says so. A file system read-only after an
+error is not written. What does not work there is a warning in the
 backup's output, never a failed backup. A machine that leaves the network keeps
 its last one, encrypted, but as old as that day: `remove` names it. *Remove and
 erase* deletes it before the disks lose their keys.

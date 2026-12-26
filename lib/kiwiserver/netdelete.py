@@ -222,7 +222,8 @@ def look(fleet, roles, ms, say=None, near_kept=None):
     offsite = {x: n for n, q in asked.items() for x in q["offsite"]}
     # (one erased already says again what its erase did not take: wipe.kept)
     rows = [_row(h, asked[h.name], end, offsite) if h.name in asked else
-            {"host": h.name, "why": "", "disks": [], "lost": [], "end": h in end, "erased": True, "kept": list(wipe.record(state, h).get("kept") or [])}
+            {"host": h.name, "why": "", "disks": [], "lost": [], "end": h in end, "erased": True, "kept": list(wipe.record(state, h).get("kept") or []),
+             "copy": str(wipe.record(state, h).get("copy") or "")}
             for h in first + end]
     desktops = sorted(n for n, b in clientagent.names(fleet).items() if (b.get("unlock") or {}).get("rings"))
     return {"name": federation.network_name(fleet.dir, fleet.defaults.get("domain")) or os.path.basename(fleet.dir), "rows": rows,
@@ -755,9 +756,9 @@ def _run(args):
         for x, disks in _removed(fleet).items():
             util.tell(("erase-kept:" if disks else "erase-done:") + x)
     removed()
-    for r in rows:
-        if r.get("kept"):
-            _kept(fleet, r["host"], r["kept"])
+    for r in rows:                              # (the erase's record of one erased before a cut: its disks, and its network backup)
+        if r.get("kept") or r.get("copy"):
+            _kept(fleet, r["host"], r.get("kept") or [], r.get("copy") or None)
     own = ["backups-of-" + x for x in fleet.hosts] + ["backups-before-move", "network-backup", *ITS_OWN]          # (ui.DELETE_OWN)
     alone = {}
     for r in [r for r in rows if not r["end"] and r["host"] not in leave]:

@@ -236,8 +236,18 @@ partition", "Network backup: not known whether deleted"); the machine itself rea
 copy lifts a read-only `/boot` the same way, under the same lock. One mounted `ro` (the file system's own flag too: fstab's `ro` on
 Debian and Armbian) still gets its copy, as before: that flag is lifted for the write and put back on every way out (the end, a copy
 that does not fit, a failure, a signal; a run killed outright leaves a mark in `/run`, and the next run puts it back first). Before,
-it stayed lifted after the write. The writer removes only its own plain files there, by the same names as the deletion; a folder,
-a link or another file with such a name stays, and a folder that is a link or a mount point is not written. The deletion leaves the copy on such a file system and names it. Lab VMs, 26 Dec 2026, Fedora CoreOS
+it stayed lifted after the write. A signal ends the write at once (it runs in the background, the shell waits for it and its trap
+ends it). The mark names the file system (its device number): only that one is put back, and only while `/boot` is still
+read-only for its mount and writable in itself; a `/boot` someone made writable meanwhile stays so. A flag that cannot be put back
+(a file open for writing there) is said as such, and a copy written is noted all the same. The writer removes only its own plain
+files there, by the same names as the deletion, each found by the shell's pattern and removed there (no list of names); a folder,
+a link or another file with such a name stays, and a folder that is a link or a mount point (or where `mountpoint` is missing) is
+not written. The new copy is moved into place with `mv -n` (`RENAME_NOREPLACE`): a link, a folder or on vfat a name that differs
+in case only is not replaced, and nothing is written then. The old copy goes only once the new one is there, read back and
+compared; room is looked at before the write, so a new copy that is whole stays, also when the system took room meanwhile, and the
+next run gives the room back. Nothing mounted at `/boot` keeps the network's record of the copy there (it can be on that
+partition). A holder of the lock that is stuck: a writer says busy after a minute, the deletion goes on and names the copy as not
+known whether deleted; it takes the lock before it looks at the folder, so a first copy being written is waited for. The deletion leaves the copy on such a file system and names it. Lab VMs, 26 Dec 2026, Fedora CoreOS
 45 and Debian 13: two writers, and a writer and the deletion, wait for each other; too little room for a new one leaves the old one
 whole; `/boot` was never writable from outside.
 

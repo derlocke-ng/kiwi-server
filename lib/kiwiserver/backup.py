@@ -929,7 +929,8 @@ def from_offsite(data, identity):
 # there stay free. ostree (CoreOS, uCore) drops its rollback's boot files to make room for a new deployment, and its /boot is
 # that full by design: 34 MB of 350 free with two deployments (Fedora CoreOS 45, the drill, 26 Dec 2026), so BOOT_ROOM_OSTREE.
 # The room is counted for what stays: a new copy is written before the old one goes (there is always one), and for that
-# moment it may take the old one's size of the room; if the system took room meanwhile, ours goes.
+# moment it may take the old one's size of the room. The room is looked at before the write: once a new one is whole there, it
+# stays, the only one left, also when the system took room meanwhile; the next run gives the room back (full).
 
 BOOT = "/boot"
 BOOT_FOLDER = "kiwi-network-backup"     # on the boot partition, at its top
@@ -944,77 +945,99 @@ BOOT_FS = ("ext2", "ext3", "ext4", "xfs", "vfat")
 AGE_HEAD = b"age-encryption.org/v1"
 
 # Run as `sh PUT BOOT FILE` with the boot partition writable, the lock held. Says one word: kept NAME, full [NAME],
-# failed. Of ours there it keeps the newest whole one (an age file of at most BOOT_MOST, not dated after tomorrow); any other
-# plain file with such a name goes. Only those: by their names (YYYYMMDDTHHMMSSZ.age, .incoming.XXXXXX, as wipe.BOOT_COPY
-# deletes them), never a folder, a link or what else is there; a folder that is a link or a mount point is not written.
-# One that comes late does not replace a newer one.
+# failed. Of ours there it keeps the newest whole one (an age file of at most BOOT_MOST, not dated after tomorrow); the others
+# go once a new one is whole there, read back and compared, never before. Only those: plain files by their names
+# (YYYYMMDDTHHMMSSZ.age, .incoming.XXXXXX, as wipe.BOOT_COPY deletes them), each found by the shell's own pattern and removed
+# right there (never a list of names: a name can hold a newline); never a folder, a link or what else is there. The folder is
+# not written when it is a link or a mount point (mountpoint answers 32 for "not one"; anything else is not known), checked
+# again right before the write; the new one is moved into place with mv -n (renameat2 RENAME_NOREPLACE), so it replaces
+# nothing: a link, a folder, or on vfat a name that differs only in case stays, and the copy is not written. Sizes are counted
+# in the file system's blocks. One that comes late does not replace a newer one. Not covered: root's own processes changing the
+# folder between a check and the write (it is root's, 0700, on root's /boot). Full is said only when none of ours is left.
 _BOOT_PUT = r"""set -u
 b=$1; src=$2; f=$b/@FOLDER@; n=@NAME@; size=@SIZE@; room=@ROOM@
 fail() { echo failed; exit 0; }
 free() { k=$(df -P -k "$b" | awk 'NR == 2 { print $4 }') && [ "$k" -ge 0 ] 2>/dev/null && echo $(( k * 1024 )); }
-ours() { for p in "$f"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.age "$f"/.incoming.??????; do
-    [ -f "$p" ] && [ ! -L "$p" ] && printf '%s\n' "$p"; done; }
-drop() { while IFS= read -r p; do rm -f -- "$p"; done; }
-full() { ours | drop; rmdir "$f" 2>/dev/null; sync -f "$b"; echo full; exit 0; }
-[ -L "$f" ] && fail
-[ ! -e "$f" ] || [ -d "$f" ] || fail
-if [ -d "$f" ] && command -v mountpoint > /dev/null; then mountpoint -q "$f"; [ $? = 32 ] || fail; fi
+plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+safe() { [ ! -L "$f" ] && { [ ! -e "$f" ] || { [ -d "$f" ] && { mountpoint -q "$f"; [ $? = 32 ]; }; }; }; }
+whole() { plain "$1" && k=$(wc -c < "$1") && [ "$k" -gt 0 ] && [ "$k" -le @MOST@ ] && [ "$(head -c 21 "$1")" = age-encryption.org/v1 ]; }
+blocks() { echo $(( ($1 + bs - 1) / bs * bs )); }
+newest() { have=; old=0; for p in "$f"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.age; do
+    x=${p##*/}; ! expr "$x" \> "$lim" > /dev/null && whole "$p" && { have=$x; old=$k; }; done; }
+drop() { r=0; for p in "$f"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.age "$f"/.incoming.??????; do
+    [ "$p" != "$f/${1:-/}" ] && plain "$p" || continue; rm -f -- "$p" || r=1; done; return $r; }
+full() { drop; r=$?; rmdir "$f" 2>/dev/null; sync -f "$b" || r=1; [ $r = 0 ] && { echo full; exit 0; }
+    newest; [ -n "$have" ] && { echo "full $have"; exit 0; }; fail; }
+safe || fail
+bs=$(stat -f -c %S "$b" 2>/dev/null); [ "$bs" -gt 0 ] 2>/dev/null || bs=65536
 if [ -e @MARK@ ] && [ -d "$b/ostree" ]; then room=@OSTREE@
 else s=$(find "$b" -xdev -type f ! -path "$f/*" -printf '%s\n') || fail
     big=$(printf '%s\n' 0 $s | sort -n | tail -n 1); room=$(( room + big )); fi
 lim=$(date -u -d tomorrow +%Y%m%dT%H%M%SZ) || fail
 have=; old=0
-if [ -d "$f" ]; then
-    ours | grep '/[.]incoming[.]' | drop
-    for x in $(ls -1 "$f" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | sort -r); do
-        p=$f/$x
-        if [ -z "$have" ] && [ -f "$p" ] && [ ! -L "$p" ] && ! expr "$x" \> "$lim" > /dev/null && k=$(wc -c < "$p") \
-                && [ "$k" -gt 0 ] && [ "$k" -le @MOST@ ] && [ "$(head -c 21 "$p")" = age-encryption.org/v1 ]; then have=$x; old=$k
-        elif [ -f "$p" ] && [ ! -L "$p" ]; then rm -f -- "$p"; fi
-    done
-fi
+[ ! -d "$f" ] || newest
 fr=$(free) || fail
-if [ -n "$have" ] && ! expr "$n" \> "$have" > /dev/null; then [ "$fr" -ge "$room" ] || full; echo "kept $have"; exit 0; fi
-if [ $(( fr + old - size )) -lt "$room" ]; then [ -n "$have" ] && [ "$fr" -ge "$room" ] && { echo "full $have"; exit 0; }; full; fi
+if [ -n "$have" ] && ! expr "$n" \> "$have" > /dev/null; then [ "$fr" -ge "$room" ] || full; drop "$have"; echo "kept $have"; exit 0; fi
+if [ $(( fr + $(blocks "$old") - $(blocks "$size") )) -lt "$room" ]; then
+    [ -n "$have" ] && [ "$fr" -ge "$room" ] && { drop "$have"; echo "full $have"; exit 0; }; full; fi
 install -d -m 0700 "$f" 2>/dev/null || fail
+safe && [ -d "$f" ] || fail
 t=$(mktemp "$f/.incoming.XXXXXX") || fail
-{ cat "$src" > "$t" && sync "$t" && mv -fT "$t" "$f/$n" && sync -f "$f"; } || { rm -f "$t"; fail; }
-[ -z "$have" ] || { rm -f -- "$f/$have"; sync -f "$f"; }
-fr=$(free) && [ "$fr" -ge "$room" ] || full
+if cat "$src" > "$t" && sync "$t" && [ "$(sha256sum < "$t" | cut -c1-64)" = @SUM@ ]; then mv -n -T "$t" "$f/$n" 2>/dev/null; fi
+if [ -e "$t" ] || [ -L "$t" ]; then rm -f -- "$t"; fail; fi
+sync -f "$f" && plain "$f/$n" && [ "$(sha256sum < "$f/$n" | cut -c1-64)" = @SUM@ ] || fail
+drop "$n"; sync -f "$f"
 echo "kept $n"
 """
 
-# The whole of it, as root on the machine; the copy on stdin. Says one word: kept NAME, none, full [NAME], read-only, busy,
-# changed, failed. Always exit 0: a word is the answer, a failed ssh is the only error. Its work folder in /run is made under
-# the lock, so one that a killed run left is removed by the next. The mount on top at /boot counts (findmnt lists the bottom
-# one first); a whole partition only (FSROOT /, not a folder bound there). Read-only: its own mount's flag (VFS-OPTIONS) is
-# what a private namespace lifts, for that mount alone (a bind remount, as wipe.BOOT_COPY's deletion does it): the file system
-# and every other mount stay as they are. Both read-only (mounted `ro`, as fstab's ro does it on Debian and Armbian): the file
-# system's own flag is lifted in the namespace for the write (a plain remount, as before; for that moment the file system is
-# writable through every mount of it without a read-only flag of its own, /boot keeps its own), and put back on every way
-# out: the write's end, a copy that does not fit, a failure, a signal (the trap). The mark in /run says it is lifted, so a run
-# killed outright is put back by the next one, under the lock, before anything else. Read-only beneath a writable mount (the
-# file system after an error), or mounted once more without that flag of its own, is not written.
+# The whole of it, as root on the machine; the copy on stdin. Says one word: kept NAME, none, unseen, full [NAME], read-only,
+# busy, changed, failed; "writable" after it when a lifted read-only flag could not be put back. Always exit 0: a word is the
+# answer, a failed ssh is the only error. The copy is read in before the lock is taken (its holder waits for nobody's network);
+# a work folder in /run that a killed run left is removed by the next, ten minutes on. No mount at /boot is "unseen" (one that is
+# not mounted now can hold one), a mount there that is no partition of its own "none". The mount on top at /boot counts
+# (findmnt lists the bottom one first); a whole partition only (FSROOT /, not a folder bound there). Read-only: its own mount's
+# flag (VFS-OPTIONS) is what a private namespace lifts, for that mount alone (a bind remount, as wipe.BOOT_COPY's deletion does
+# it): the file system and every other mount stay as they are. Both read-only (mounted `ro`, as fstab's ro does it on Debian and
+# Armbian): the file system's own flag is lifted in the namespace for the write (a plain remount, as before; for that moment the
+# file system is writable through every mount of it without a read-only flag of its own, /boot keeps its own), and put back on
+# every way out: the write's end, a copy that does not fit, a failure, a signal. The write runs in the background and the shell
+# waits for it, so that a signal is taken at once: the trap ends the write (timeout passes it on to the write's process group)
+# and puts the flag back. Before the lift a mark in /run names the file system (MAJ:MIN); a run killed outright (SIGKILL) leaves
+# it, and the next run puts the flag back first, under the lock. Put back only what this lifted: the mount at /boot is still
+# that file system, read-only for its mount (nobody made it writable meanwhile) and writable in itself; else the mark goes and
+# nothing is remounted. A mark that names nothing is dropped. Not covered: a mount of it made meanwhile elsewhere (findmnt is
+# asked right before the remount). Read-only beneath a writable mount (the file system after an error), or mounted once more
+# without that flag of its own, is not written.
 _BOOT_SCRIPT = r"""set -u
-b=@BOOT@
-command -v findmnt > /dev/null && command -v flock > /dev/null || { cat > /dev/null; echo failed; exit 0; }
-exec 9> @WORK@/kiwi-boot-copy.lock
-flock -w 60 9 || { cat > /dev/null; echo busy; exit 0; }
-lifted=@WORK@/kiwi-boot-copy-lifted
+b=@BOOT@; lifted=@WORK@/kiwi-boot-copy-lifted; pid=; tried=
+command -v findmnt > /dev/null && command -v flock > /dev/null && command -v mountpoint > /dev/null || { cat > /dev/null; echo failed; exit 0; }
 back() {
-    [ -e "$lifted" ] || return 0
-    for _t in 1 2 3 4 5; do mount -o remount,ro "$(cat "$lifted")" 2>/dev/null && { rm -f "$lifted"; return 0; }; sleep 1; done
+    [ -e "$lifted" ] || [ -L "$lifted" ] || return 0
+    d=$(head -c 32 "$lifted" 2>/dev/null) || d=
+    case "$d" in *[!0-9:]*|'') rm -f "$lifted"; return 0 ;; esac
+    for _t in 1 2 3 4 5; do
+        set -f; set -- $(findmnt -n -r -o MAJ:MIN,VFS-OPTIONS,FS-OPTIONS --mountpoint "$b" 2>/dev/null | tail -n 1); set +f
+        if [ "${1:-}" != "$d" ]; then rm -f "$lifted"; return 0; fi
+        case ",${2:-},${3:-}," in *,ro,*,rw,*) ;; *) rm -f "$lifted"; return 0 ;; esac
+        mount -o remount,ro "$b" 2>/dev/null && { rm -f "$lifted"; return 0; }
+        sleep 1
+    done
     return 1
 }
-back || { cat > /dev/null; echo failed; exit 0; }
-rm -rf @WORK@/kiwi-boot-copy.??????
+stop() { trap '' HUP INT TERM PIPE; [ -z "$pid" ] || { kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; }; exit 1; }
 w=$(mktemp -d @WORK@/kiwi-boot-copy.XXXXXX) || { cat > /dev/null; echo failed; exit 0; }
-trap 'back || echo failed; rm -rf "$w"' EXIT
-trap 'exit 1' HUP INT TERM PIPE
-cat > "$w/in" || { echo failed; exit 0; }
+trap 'trap "" PIPE; [ -n "$tried" ] || back || echo writable; rm -rf "$w"' EXIT
+trap stop HUP INT TERM PIPE
+timeout 30 cat > "$w/in" || { echo failed; exit 0; }
+exec 9> @WORK@/kiwi-boot-copy.lock
+flock -w 60 9 || { echo busy; exit 0; }
+back || { tried=1; echo failed; echo writable; exit 0; }
+find @WORK@ -maxdepth 1 -name 'kiwi-boot-copy.??????' -type d -mmin +10 -exec rm -rf {} + 2>/dev/null
+[ @SIZE@ -gt 0 ] || { echo too-large; exit 0; }
 if [ "$(wc -c < "$w/in")" -ne @SIZE@ ] || [ "$(sha256sum < "$w/in" | cut -c1-64)" != @SUM@ ]; then echo changed; exit 0; fi
 set -f; set -- $(findmnt -n -r -o FSTYPE,VFS-OPTIONS,FS-OPTIONS,FSROOT,MAJ:MIN --mountpoint "$b" | tail -n 1); set +f
-case "${1:-}" in @FS@) ;; *) echo none; exit 0 ;; esac
+[ -n "${1:-}" ] || { echo unseen; exit 0; }
+case "$1" in @FS@) ;; *) echo none; exit 0 ;; esac
 [ "${4:-}" = / ] || { echo none; exit 0; }
 cat > "$w/put.sh" <<'KIWI_EOF' || { echo failed; exit 0; }
 @PUT@KIWI_EOF
@@ -1022,15 +1045,18 @@ case ",${2:-}," in
     *,ro,*) findmnt -n -r -o MAJ:MIN,VFS-OPTIONS | awk -v d="${5:-}" '$1 == d && ("," $2 ",") !~ /,ro,/ { x = 1 } END { exit x }' \
                 || { echo read-only; exit 0; }
             case ",${3:-}," in
-                *,ro,*) printf '%s\n' "$b" > "$lifted" || { echo failed; exit 0; }
+                *,ro,*) case "${5:-}" in *[!0-9:]*|'') echo failed; exit 0 ;; esac
+                        printf '%s\n' "$5" > "$lifted.new" && mv -f "$lifted.new" "$lifted" || { rm -f "$lifted.new"; echo failed; exit 0; }
                         lift="remount,rw" ;;
                 *) lift="remount,bind,rw" ;;
             esac
             timeout -k 5 @PUTTIME@ unshare -m --propagation private sh -c 'mount -o "$4" "$1" 2>/dev/null || { echo read-only; exit 0; }; sh "$2" "$1" "$3"' \
-                _ "$b" "$w/put.sh" "$w/in" "$lift" || echo failed
-            back || echo failed ;;
+                _ "$b" "$w/put.sh" "$w/in" "$lift" &
+            pid=$!; wait "$pid" || echo failed; pid=
+            tried=1; back || echo writable ;;
     *) case ",${3:-}," in *,ro,*) echo read-only; exit 0 ;; esac
-       timeout -k 5 @PUTTIME@ sh "$w/put.sh" "$b" "$w/in" || echo failed ;;
+       timeout -k 5 @PUTTIME@ sh "$w/put.sh" "$b" "$w/in" &
+       pid=$!; wait "$pid" || echo failed; pid= ;;
 esac
 """
 
@@ -1040,6 +1066,7 @@ def boot_script(data, name):
     if not OFFSITE_NAME.fullmatch(name):
         raise KiwiError("not a name of a network backup for a boot partition: %r" % name)
     put = (_BOOT_PUT.replace("@FOLDER@", BOOT_FOLDER).replace("@NAME@", name).replace("@SIZE@", str(len(data)))
+           .replace("@SUM@", hashlib.sha256(data).hexdigest())
            .replace("@ROOM@", str(int(BOOT_ROOM))).replace("@OSTREE@", str(int(BOOT_ROOM_OSTREE)))
            .replace("@MARK@", shlex.quote(BOOT_OSTREE_MARK)).replace("@MOST@", str(int(BOOT_MOST))))
     return (_BOOT_SCRIPT.replace("@PUT@", put).replace("@BOOT@", shlex.quote(BOOT)).replace("@WORK@", shlex.quote(BOOT_WORK))
@@ -1049,15 +1076,29 @@ def boot_script(data, name):
 
 def store_boot(data, target, name, runner=subprocess.run):
     """The network backup for the boot partition (for_offsite) onto the machine's: (word, name). The word: kept, none (no boot
-    partition of its own), full (too little room for the system's updates: none is kept, or the one there that is named),
-    read-only, busy, changed, failed, too-large. A KiwiError only when the machine did not answer."""
-    if len(data) > BOOT_MOST:
-        return "too-large", ""
-    out = remote.run(target, boot_script(data, name), data, runner, timeout=BOOT_TIMEOUT).decode(errors="replace").split()
+    partition of its own), unseen (nothing mounted at /boot: what it held before is not known), full (too little room for the
+    system's updates: none is kept, or the one there that is named), read-only, busy, changed, failed, too-large; writable: the
+    read-only flag it lifted could not be put back (name: the one it holds now, where that is known). A KiwiError only when the
+    machine did not answer. One too large to send is not sent, and the machine is asked all the same: a flag that a killed run
+    left lifted is put back."""
+    big = len(data) > BOOT_MOST
+    try:
+        out = remote.run(target, boot_script(b"" if big else data, name), b"" if big else data, runner,
+                         timeout=BOOT_TIMEOUT).decode(errors="replace").split()
+    except KiwiError:
+        if big:
+            return "too-large", ""
+        raise
+    writable = out[-1:] == ["writable"]
+    out = out[:-1] if writable else out
     if out[-2:-1] in (["kept"], ["full"]) and OFFSITE_NAME.fullmatch(out[-1]):
-        return out[-2], out[-1]             # (full NAME: a newer one did not fit, the one there stays)
-    word = out[-1] if out else "failed"
-    return (word if word in ("none", "full", "read-only", "busy", "changed") else "failed"), ""
+        word, kept = out[-2], out[-1]       # (full NAME: a newer one did not fit, the one there stays)
+    else:
+        word = out[-1] if out else "failed"
+        word, kept = (word if word in ("none", "unseen", "full", "read-only", "busy", "changed", "too-large") else "failed"), ""
+    if big and word != "failed":
+        word = "too-large"
+    return ("writable", kept) if writable else (word, kept)
 
 
 def boot_newest(mounted):

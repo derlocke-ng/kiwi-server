@@ -60,7 +60,9 @@ LIMIT = 64 * 1024
 # switch's file names the nodes; every name is asked inside WireGuard (docs/design/pc-at-home.md)
 # 57: without kiwi-killswitch, IPv6 beside a VPN that carries the Internet is refused by policy rules, not by routes: they are gone
 # with the connection also after NetworkManager was restarted
-VERSION = 58        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 59: a master by a DNS name is followed to a new address, both masters: while it is silent its name is asked through the other
+# master, else outside the VPN, and its connection is made anew from the last profile (backlog 478)
+VERSION = 59        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -2154,9 +2156,10 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     mkdir -m 0700 "$wst" 2>/dev/null
     ( flock -w 30 7 || say "its VPN waited 30 s for Auto-connect's watch, and is set up all the same"; vpn_part "$p" ) 7>"$wst/lock"
 }
-vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one for each master, and the kill switch's file with them.
-    # `again`: from what it kept of its last profile, inside a look (conns_again)
-    local p=$1 again=${2:-} con vpn vpnb conb mode search tmp on own first sum ep eph epp epi made='' madeb='' upa='' upb=''
+vpn_part() {    # PROFILE [again [LETTERS]]: its VPN as NetworkManager connections, one for each master, and the kill switch's file with them.
+    # `again`: from what it kept of its last profile, inside a look (conns_again); LETTERS: these masters' connections are made anew at
+    # the address follow found, all else as it was
+    local p=$1 again=${2:-} anew=${3:-} rec recb con vpn vpnb conb mode search tmp on own first sum ep eph epp epi made='' madeb='' upa='' upb=''
     con=$(sed -n 's/^connection //p' "$p"); vpn=$(sed -n 's/^vpn //p' "$p"); vpnb=$(sed -n 's/^vpn_b //p' "$p"); conb=$con-b
     rm -f "$st/v6.none"
     # what makes its connections, kept for conns_again. Root's only, on the computer's own disk: NetworkManager keeps the
@@ -2170,11 +2173,11 @@ vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one fo
     # switch to know the master (kiwi-killswitch's docs/network-masters.md; backlog 196, 18 Dec 2026)
     auto_of "$p"
     if [ -z "$vpnb" ] && [ -f "$st/vpn-b.sum" ] && [ -n "$con" ]; then
-        nmcli connection delete "$conb" >/dev/null 2>&1; rm -f "$st/vpn-b.sum" "$st/vpn-b.made"; say "its VPN connection $conb is gone: the profile has none"
+        nmcli connection delete "$conb" >/dev/null 2>&1; rm -f "$st/vpn-b.sum" "$st/vpn-b.made" "$st/vpn-b.endpoint"; say "its VPN connection $conb is gone: the profile has none"
         [ "$(cat "$st/exit" 2>/dev/null)" = b ] && rm -f "$st/exit"
     fi
     if [ -z "$vpn" ] && [ -f "$st/vpn.sum" ] && [ -n "$con" ]; then      # none (any more): a connection this agent made goes
-        nmcli connection delete "$con" >/dev/null 2>&1; rm -f "$st/vpn.sum" "$st/vpn.made"; say "its VPN connection $con is gone: the profile has none"
+        nmcli connection delete "$con" >/dev/null 2>&1; rm -f "$st/vpn.sum" "$st/vpn.made" "$st/vpn.endpoint"; say "its VPN connection $con is gone: the profile has none"
     fi
     killswitch
     [ -n "$vpn" ] || return 0
@@ -2191,7 +2194,7 @@ vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one fo
         [ "$first" = full ] || echo none > "$st/exit"
     fi
     sum=$(printf '%%s%%s' "$vpn" v2 | sha256sum | cut -d' ' -f1)
-    if [ "$sum" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] || ! nmcli -t -f NAME connection show | grep -qx "$con"; then
+    if [ "$sum" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] || [ "${anew//[!a]/}" = a ] || ! nmcli -t -f NAME connection show | grep -qx "$con"; then
         tmp=$(mktemp -d /run/kiwi-client.XXXXXX) || return 1       # nmcli names the connection after the file; in memory only
         printf '%%s' "$vpn" | base64 -d > "$tmp/$con.conf" && chmod 0600 "$tmp/$con.conf"
         every_way "$tmp/$con.conf"
@@ -2199,24 +2202,26 @@ vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one fo
         # still up. With every name asked through the VPN, a connection made anew while the tunnel was down could
         # not ask for it and stayed without its master (lab, 7 Dec 2026). The name is asked again with every report
         ep=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$tmp/$con.conf" | head -n 1 | tr -d ' ')
-        eph=${ep%%%%:*}; epp=${ep##*:}
+        eph=${ep%%%%:*}; epp=${ep##*:}; rec=
+        # (what it dials, kept once the connection is made: "NAME ADDRESS", "NAME -" while the name gives none, for follow)
         case $eph in
+            \[*) ;;                                                     # (an IPv6 address)
             ""|*[!0-9.]*)
-                epi=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}')
+                epi=; [ -z "$eph" ] || epi=$(master_ip a "$eph")
                 # (the name gives none now, with every name asked through the VPN that is being made: its address of before)
-                [ -n "$epi" ] || epi=$(awk -v n="$eph" '$1 == n {print $2; exit}' "$st/vpn.endpoint" 2>/dev/null)
+                [ -n "$epi" ] || epi=$(awk -v n="$eph" '$1 == n && $2 != "-" {print $2; exit}' "$st/vpn.endpoint" 2>/dev/null)
                 if [ -n "$eph" ] && [ -n "$epi" ]; then
                     sed -i "s|^\([[:space:]]*Endpoint[[:space:]]*=[[:space:]]*\).*|\1$epi:$epp|" "$tmp/$con.conf"
-                    printf '%%s %%s\n' "$eph" "$epi" > "$st/vpn.endpoint"
+                    rec="$eph $epi"
                 elif [ -n "$eph" ]; then
-                    say "its master's name $eph has no address now: the connection asks for it itself"; rm -f "$st/vpn.endpoint"
+                    say "its master's name $eph has no address now: the connection asks for it itself"; rec="$eph -"
                 fi ;;
-            *) rm -f "$st/vpn.endpoint" ;;
         esac
         if ! con_swap "$con" "$tmp/$con.conf"; then
             say "its VPN connection could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"; return 1
         fi
         rm -rf "$tmp"
+        if [ -n "$rec" ]; then printf '%%s\n' "$rec" > "$st/vpn.endpoint"; else rm -f "$st/vpn.endpoint"; fi
         # another first connection (its group's exit changed, the order of its masters with it): the Internet goes
         # through it, not through the one that was the second while the first did not answer (agent 18)
         [ "$sum" != "$(cat "$st/vpn.sum" 2>/dev/null)" ] && [ "$(cat "$st/exit" 2>/dev/null)" = b ] && rm -f "$st/exit"
@@ -2234,27 +2239,28 @@ vpn_part() {    # PROFILE [again]: its VPN as NetworkManager connections, one fo
     # gone, the other answers, and its answers lead through it
     if [ -n "$vpnb" ]; then
         sum=$(printf '%%s%%s%%s' "$vpnb" "$mode" v2 | sha256sum | cut -d' ' -f1)
-        if [ "$sum" != "$(cat "$st/vpn-b.sum" 2>/dev/null)" ] || ! nmcli -t -f NAME connection show | grep -qx "$conb"; then
+        if [ "$sum" != "$(cat "$st/vpn-b.sum" 2>/dev/null)" ] || [ "${anew//[!b]/}" = b ] || ! nmcli -t -f NAME connection show | grep -qx "$conb"; then
             tmp=$(mktemp -d /run/kiwi-client.XXXXXX) || return 1
             printf '%%s' "$vpnb" | base64 -d > "$tmp/$conb.conf" && chmod 0600 "$tmp/$conb.conf"
             every_way "$tmp/$conb.conf"
             ep=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$tmp/$conb.conf" | head -n 1 | tr -d ' ')
-            eph=${ep%%%%:*}; epp=${ep##*:}
+            eph=${ep%%%%:*}; epp=${ep##*:}; recb=
             case $eph in
+                \[*) ;;
                 ""|*[!0-9.]*)
-                    epi=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}')
-                    [ -n "$epi" ] || epi=$(awk -v n="$eph" '$1 == n {print $2; exit}' "$st/vpn-b.endpoint" 2>/dev/null)
+                    epi=; [ -z "$eph" ] || epi=$(master_ip b "$eph")
+                    [ -n "$epi" ] || epi=$(awk -v n="$eph" '$1 == n && $2 != "-" {print $2; exit}' "$st/vpn-b.endpoint" 2>/dev/null)
                     if [ -n "$eph" ] && [ -n "$epi" ]; then
                         sed -i "s|^\([[:space:]]*Endpoint[[:space:]]*=[[:space:]]*\).*|\1$epi:$epp|" "$tmp/$conb.conf"
-                        printf '%%s %%s\n' "$eph" "$epi" > "$st/vpn-b.endpoint"
-                    fi ;;
-                *) rm -f "$st/vpn-b.endpoint" ;;
+                        recb="$eph $epi"
+                    elif [ -n "$eph" ]; then recb="$eph -"; fi ;;
             esac
             if ! con_swap "$conb" "$tmp/$conb.conf"; then
                 say "its VPN connection $conb could not be made: $(tr '\n' ' ' < "$err" | cut -c1-160)"; rm -rf "$tmp"
                 : > "$st/vpn.ready"; killswitch; return 1       # (the first one is there: it is protected now, and a better file comes through that one)
             fi
             rm -rf "$tmp"
+            if [ -n "$recb" ]; then printf '%%s\n' "$recb" > "$st/vpn-b.endpoint"; else rm -f "$st/vpn-b.endpoint"; fi
             echo "$sum" > "$st/vpn-b.sum"
             say "its VPN connection $conb is made"; madeb=1
         fi
@@ -2456,6 +2462,108 @@ orders() {      # the control node's answer: lines "order ID WHAT - AT SIGNATURE
     done < "$1"
     if [ -f "$st/done" ]; then tail -n 200 "$st/done" > "$st/done.new" && mv -f "$st/done.new" "$st/done"; fi
 }
+# (before the watch starts below: its looks make a connection anew too, conns_again, and found no master_ip there)
+declare -A FOUND=() LEFT=()     # by a master's letter: the address follow found for it just now, and the one it leaves
+master_ip() {   # LETTER NAME: the address its master's connection is made with: the one follow found, else the system resolver's first
+    if [ -n "${FOUND[$1]:-}" ]; then echo "${FOUND[$1]}"; return 0; fi
+    name_ips "$2" | cut -d' ' -f1
+}
+v4s() {         # (stdin, an answer a line, the address first) the IPv4 addresses a computer may dial, sorted: never 0/8, 127/8, multicast
+    LC_ALL=C awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {split($1, o, ".")
+        if (o[1] > 0 && o[1] != 127 && o[1] < 224 && o[2] < 256 && o[3] < 256 && o[4] < 256) print $1}' | LC_ALL=C sort -u
+}
+name_ips() {    # NAME: its IPv4 addresses, a space after each, as the system's resolver gives them: through the VPN, where every name goes.
+    # None when the lookup failed or took longer than 6 s: what it printed until then is not taken
+    local got
+    got=$(LC_ALL=C timeout 6 getent ahostsv4 "$1" 2>/dev/null) || return 0
+    printf '%%s\n' "$got" | v4s | tr '\n' ' '
+}
+name_on() {     # NAME CARD...: the same, as the DNS servers of each card give them, the first card that has servers of its own and gives
+    # any (systemd-resolved; a card without its own would be answered by the system's, which are the VPN's)
+    local c got
+    command -v resolvectl >/dev/null 2>&1 || return 0
+    for c in "${@:2}"; do
+        LC_ALL=C timeout 3 resolvectl dns "$c" 2>/dev/null | grep -q ': *[0-9a-f]' || continue
+        got=$(LC_ALL=C timeout 6 resolvectl query -4 --legend=no -i "$c" "$1" 2>/dev/null) || continue
+        got=$(printf '%%s\n' "$got" | awk -v n="$1:" '$1 == n {$1 = ""} {print}' | v4s | tr '\n' ' ')
+        [ -z "$got" ] || { echo "$got"; return 0; }
+    done
+}
+cards_out() {   # CARDS: the cards with a default route that are none of the masters' connections, by the kernel's routes
+    local d to _g _f _r _u _m mask _x
+    CARDS=
+    while read -r d to _g _f _r _u _m mask _x; do
+        case $d in Iface|"${MC[a]:-}"|"${MC[b]:-}") continue ;; esac
+        [ "$to$mask" = 0000000000000000 ] || continue
+        case " $CARDS " in *" $d "*) ;; *) CARDS="$CARDS${CARDS:+ }$d" ;; esac
+    done 2>/dev/null < /proc/net/route
+}
+peer_key() {    # CONNECTION: the WireGuard key of its master as NetworkManager has it now (wg_next may have turned it), or nothing
+    local kf; kf=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$1" '$1 == n {print $2; exit}')
+    [ -n "$kf" ] && [ -f "$kf" ] && sed -n 's/^\[wireguard-peer\.\([A-Za-z0-9+/=]*\)\]$/\1/p' "$kf" | head -n 1
+}
+follow() {      # a master by a DNS name (one at home, whose line gets a new address) is followed to its new address (backlog 478).
+    # One that answers through its connection: its name as the VPN gives it; one of several addresses of the name is no move then.
+    # One that has been silent since the report before (a minute; two lost pings alone are no silence): every name goes into a tunnel
+    # that ends at its address of before, so the name is asked through the other master's connection, else at the DNS servers of
+    # the cards outside the VPN, and only then; with the kill switch armed not there (it drops them). A silent master whose name still
+    # gives its address of before goes to another address the name gives. An address it left is not taken again for ten minutes: two
+    # answers by turns move it once. The connection is made anew from the last profile, without the control node, which may be
+    # reachable only through it, under the watch's lock (else the next report), as it was but for its master's address: which master
+    # carries the Internet stays the looks' choice, and a key that wg_next turned stays turned. Not at home, and not in own or off,
+    # where the connections are its person's
+    local l o f eph epi all via again= now since pick x t left key
+    local -A WAS=() KEY=()
+    [ -s "$st/vpn.profile" ] && command -v nmcli >/dev/null 2>&1 || return 0
+    [ ! -s "$wst/home" ] || return 0        # (at home the masters are sent nothing: their silence says nothing)
+    # (the kill switch's status as it is, read here without ks_seen, whose notes are the report's)
+    local STAT=${STAT:-}; [ -n "$STAT" ] || [ ! -x /usr/local/sbin/kiwi-killswitchd ] || STAT=$(ks_status)
+    case $(mode_of) in full|network) ;; *) return 0 ;; esac
+    masters_read; unset ACTIVE; now=$(date +%%s)
+    for l in a b; do
+        f=$st/vpn.endpoint; o=b; t=$st/vpn-$l
+        if [ "$l" = b ]; then f=$st/vpn-b.endpoint o=a; [ -n "${MN[b]:-}" ] || continue; fi
+        read -r eph epi 2>/dev/null < "$f" && [ -n "$eph" ] && [ -n "$epi" ] || continue
+        if ! [[ ${MA[$l]:-} =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || ! active "${MC[$l]}" \
+                || ping -n -q -c 2 -W 2 -I "${MC[$l]}" "${MA[$l]}" >/dev/null 2>&1; then
+            rm -f "$t.silent"; all=$(name_ips "$eph"); since=
+        else
+            line since "$t.silent"
+            case $since in ""|*[!0-9]*) echo "$now" > "$t.silent"; continue ;; esac
+            [ $((now - since)) -ge 50 ] || continue
+            via=; [ -n "${MN[$o]:-}" ] && active "${MC[$o]}" && via=${MC[$o]}
+            CARDS=; [ "$(printf '%%s\n' "$STAT" | ks_key armed | tr 'A-Z' 'a-z')" = true ] || cards_out
+            # shellcheck disable=SC2086 # (cards, a space between)
+            all=$(name_on "$eph" $via $CARDS)
+        fi
+        [ -n "$all" ] || continue
+        case " $all " in *" $epi "*) [ -n "$since" ] || continue ;; esac
+        left=$(awk -v t="$now" '$2 > t - 600 {print $1}' "$t.left" 2>/dev/null | tr '\n' ' ')
+        pick=; for x in $all; do case " $left $epi " in *" $x "*) ;; *) pick=$x; break ;; esac; done
+        [ -n "$pick" ] || continue
+        say "its master $eph is at $pick now (was $epi): its VPN connection ${MC[$l]} is made anew"
+        FOUND[$l]=$pick; WAS[$l]=$epi; KEY[$l]=$(peer_key "${MC[$l]}"); again="$again$l"
+    done
+    [ -n "$again" ] || return 0
+    mkdir -m 0700 "$wst" 2>/dev/null
+    ( flock -w "${KIWI_FOLLOW_WAIT:-30}" 7 || { say "its VPN waits for Auto-connect's watch: its master's new address is set with the next report"; exit 1; }
+      [ ! -s "$wst/home" ] || exit 1          # (at home since the look above: the node carries it)
+      vpn_part "$st/vpn.profile" again "$again" || exit 1
+      for l in a b; do
+          case $again in *$l*) ;; *) continue ;; esac
+          printf '%%s %%s\n' "${WAS[$l]}" "$now" >> "$st/vpn-$l.left"; tail -n 8 "$st/vpn-$l.left" > "$st/vpn-$l.left.new" && mv -f "$st/vpn-$l.left.new" "$st/vpn-$l.left"
+          rm -f "$st/vpn-$l.silent"
+          # (the key wg_next turned to: the profile's other one, as its announcement says)
+          key=$(peer_key "${MC[$l]}")
+          if [ -n "${KEY[$l]}" ] && [ "$key" != "${KEY[$l]}" ] && awk -v l="$l" -v k="${KEY[$l]}" -v o="$key" '$1 == l && (($3 == o && $4 == k) || ($3 == k && $4 == o)) {f = 1} END {exit !f}' "$st/vpn-next" 2>/dev/null; then
+              x=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="${MC[$l]}" '$1 == n {print $2; exit}')
+              sed -i "s|^\[wireguard-peer\.$key\]\$|[wireguard-peer.${KEY[$l]}]|" "$x" && nmcli connection reload >/dev/null 2>&1 && conn_keep "${MC[$l]}" "$l"
+              nmcli connection up "${MC[$l]}" >/dev/null 2>&1 || true
+          fi
+      done
+      ks_look ) 7>"$wst/lock"
+    FOUND=()
+}
 if [ "${1:-}" = watch ]; then watch; exit 0; fi
 if [ "${1:-}" = forget ]; then forget; exit 0; fi          # its watch stopped (ExecStopPost): nothing it checked counts any more
 if [ "${1:-}" = look ]; then look "${2:-}"; cat /run/kiwi-client/connect 2>/dev/null; exit 0; fi       # one look now, and what it found
@@ -2601,6 +2709,8 @@ ks_job() {      # a managed computer with the network's file and no kiwi-killswi
     systemd-run --quiet --collect --unit=kiwi-client-killswitch "$0" ks-install >/dev/null 2>&1
 }
 wg_next
+# (not when this report brought a new profile: that one is applied below)
+[ "$out" = 200 ] && w=$(sed -n 's/^profile //p' "$resp" | head -n 1) && [ -n "$w" ] && [ "$w" != "$(cat "$st/profile.sum" 2>/dev/null)" ] || follow
 # with Auto-connect its watch looks within seconds; this minute's look only when the watch does not run (Auto-connect off)
 systemctl is-active -q kiwi-client-watch.service 2>/dev/null || look
 joined_over_vpn
@@ -2613,10 +2723,6 @@ if [ "$out" = 200 ]; then
     elif [ -s "$st/unlock.slot" ] && [ -s "$st/unlock.json" ] && [ -z "$(find "$st/unlock.tried" -mmin -5 2>/dev/null)" ] \
             && [ "$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)" != "$(cat "$st/unlock.sum" 2>/dev/null)" ]; then
         unlocked "$(cat "$st/unlock.json")"      # a new policy that waited for its rings
-    elif [ -s "$st/vpn.endpoint" ] && read -r eph epi < "$st/vpn.endpoint" \
-            && now_ip=$(getent ahostsv4 "$eph" 2>/dev/null | awk 'NR == 1 {print $1}') && [ -n "$now_ip" ] && [ "$now_ip" != "$epi" ]; then
-        say "its master $eph is at $now_ip now (was $epi): its VPN connection is made anew"
-        rm -f "$st/vpn.sum" "$st/profile.sum"; profile
     elif [ -s "$st/agent.want" ] && [ "$(tr -cd '0-9' < "$st/agent.want")" -gt "$VERSION" ] 2>/dev/null; then
         renew "$(tr -cd '0-9' < "$st/agent.want")"
     elif [ -s "$st/disk.key" ] && [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] \

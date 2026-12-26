@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace as NS
 from unittest import mock
@@ -454,8 +455,11 @@ case "$*" in
       x=$(sed -n 's/^ipv6.never-default //p' "T/v6.${*: -1}" 2>/dev/null); echo "${x:-no}"
       sed -n 's/^ipv6.routing-rules //p' "T/v6.${*: -1}" 2>/dev/null | sed 's/:/\\\\:/g' ;;
   "-t -f NAME connection show") cat T/conns 2>/dev/null ;;
+  "-t -f NAME,FILENAME connection show") for c in $(awk '!s[$0]++' T/conns 2>/dev/null); do echo "$c:T/nmfiles/$c"; done ;;
   "-t -f NAME connection show --active") cat T/active 2>/dev/null ;;
-  "connection import type wireguard file "*) f=${*: -1}; b=$(basename "$f" .conf); cp "$f" "T/imported.$b"; echo "$b" >> T/conns
+  "connection import type wireguard file "*) f=${*: -1}; b=$(basename "$f" .conf)
+      [ -e T/import-fails ] && { rm -f T/import-fails; echo "Error: failed to import" >&2; exit 1; }     # (once)
+      cp "$f" "T/imported.$b"; echo "$b" >> T/conns
       rm -f "T/nd.$b" "T/ac.$b" "T/v6.$b"; mkdir -p T/nmfiles     # (its file, as NetworkManager writes a WireGuard connection)
       { echo "[connection]"; echo "id=$b"; echo "[wireguard]"; sed -n 's/^PrivateKey = /private-key=/p' "$f"
         echo "[wireguard-peer.$(sed -n 's/^PublicKey = //p' "$f")]"; sed -n 's/^Endpoint = /endpoint=/p; s/^PresharedKey = /preshared-key=/p' "$f"
@@ -596,6 +600,27 @@ class Harness(unittest.TestCase):
     def there(self, p):
         return os.path.exists(os.path.join(self.t, p))
 
+    def named(self, **names):
+        """The masters' configs with a name as their server (CONF_A's address: `a`, CONF_B's: `b`), each name answered by the
+        system's resolver (through the VPN) with T/ip.NAME, and outside it by resolvectl on a card with T/out.CARD.NAME; every
+        question to resolvectl is written down (T/resolved)."""
+        f = network_folder(two=self.two)
+        for path, was in (("desk.conf", "203.0.113.10"), ("desk@crumble-b.conf", "192.168.2.70")):
+            path = os.path.join(f.dir, "secrets", "devices", path)
+            if os.path.exists(path):
+                with open(path) as fh:
+                    text = fh.read()
+                with open(path, "w") as fh:
+                    fh.write(text.replace(was, names["a" if was == "203.0.113.10" else "b"]))
+        self.w("bin/getent", '#!/bin/bash\n[ "$1" = ahostsv4 ] && [ -s T/ip."$2" ] && sed "s/$/ STREAM $2/" T/ip."$2"\nexit 0\n'
+               .replace("T/", self.t + "/"), 0o755)
+        # (`resolvectl dns CARD`: its own DNS servers, none with T/nodns.CARD; T/resolve-fails: the query's exit status)
+        self.w("bin/resolvectl", '#!/bin/bash\nif [ "$1" = dns ]; then [ -e "T/nodns.$2" ] && echo "Link 2 ($2):" || echo "Link 2 ($2): 192.0.2.53"; exit 0; fi\n'
+               'echo "$*" >> T/resolved\nc=; for x; do [ "$p" = -i ] && c=$x; p=$x; done\n'
+               '[ -s "T/out.$c.${*: -1}" ] && sed "1s/^/${*: -1}: /; 2,\\$s/^/          /" "T/out.$c.${*: -1}"\nexit "$(cat T/resolve-fails 2>/dev/null || echo 0)"\n'
+               .replace("T/", self.t + "/"), 0o755)
+        self.give(clientagent.profile(f, "desk"))
+
     def lan(self, gateway, mac="52:54:00:04:d7:23"):
         """The kernel's own word on the LAN (/proc/net/route, /proc/net/arp), beside what `ip` says (at_home): no router with ""."""
         rows = "enp1s0\t00000000\t%s\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" % "".join(
@@ -615,6 +640,12 @@ class Harness(unittest.TestCase):
         r = subprocess.run([os.path.join(self.t, "bin", "kiwi-client-agent"), *args], env=self.env(),
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def quiet_run(self, *args):
+        """run_agent, and nothing on stderr (a function that is not there says so only there)."""
+        r = subprocess.run([os.path.join(self.t, "bin", "kiwi-client-agent"), *args], env=self.env(), capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
         return r.stdout
 
     def apply(self, fresh=False):
@@ -1037,6 +1068,147 @@ class TestTheAgent(Harness):
         self.look(1000)
         for f in ("imported.kiwi-home", "imported.kiwi-home-b"):
             self.assertIn("Endpoint = 203.0.113.9:51820", self.read(f), f)
+
+    def test_a_look_makes_a_connection_anew_at_the_names_address_of_now(self):
+        """A look of the watch makes a lost connection anew (conns_again) with its master's name asked now: the functions that
+        ask it were defined only after the watch had started, and a look took the address of before."""
+        self.named(a="vpn.test", b="vpn-b.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.w("ip.vpn-b.test", "198.51.100.4\n")
+        self.apply()
+        self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported.kiwi-home"))
+        self.w("ip.vpn.test", "203.0.113.44\n")
+        self.w("conns", ""), self.w("active", "")
+        for f in ("imported.kiwi-home", "imported.kiwi-home-b"):
+            os.remove(os.path.join(self.t, f))
+        self.w("now", "1000\n"), self.w("nm", "")
+        self.quiet_run("look")
+        self.assertIn("Endpoint = 203.0.113.44:51820", self.read("imported.kiwi-home"))
+
+    def moved_while_silent(self, a="203.0.113.20", b=None):
+        """The first master is silent since the report before, and its name gives `a` through the second one's connection (`b`: the
+        second one's name gives that now, through the VPN). Two reports."""
+        self.w("silent", "10.10.0.1\n")
+        self.w("out.kiwi-home-b.vpn.test", a + "\n")
+        if b:
+            self.w("ip.vpn-b.test", b + "\n")
+        for now in (5000, 5060):
+            self.w("now", "%d\n" % now)
+            self.quiet_run()
+
+    def test_a_new_address_of_the_first_master_leaves_the_internet_with_the_second(self):
+        """Review of #1233, 4: the first master's connection made anew for its address alone is no other first master: the Internet
+        stays where the looks put it (through the second while the first is silent)."""
+        self.named(a="vpn.test", b="vpn-b.test")
+        self.w("ip.vpn.test", "203.0.113.9\n"), self.w("ip.vpn-b.test", "198.51.100.4\n")
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("state/exit", "b\n"), self.w("state/prefer", "b\n")
+        self.w("nm", "")
+        self.moved_while_silent()
+        self.assertIn("Endpoint = 203.0.113.20:51820", self.read("imported.kiwi-home"))
+        self.assertEqual((self.read("state/exit"), self.read("state/prefer")), ("b\n", "b\n"))
+        self.assertNotIn("connection modify kiwi-home ipv4.never-default no", self.read("nm"))         # (the first one takes no Internet)
+
+    def test_two_masters_of_one_name_each_get_their_own_answer(self):
+        """Review of #1233, 10: both masters at one name (one home line), each made anew with what was found for it: the first, silent,
+        through the second; the second by the VPN's resolver."""
+        self.named(a="vpn.test", b="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.apply()
+        self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported.kiwi-home-b"))
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("ip.vpn.test", "198.51.100.30\n")
+        self.w("silent", "10.10.0.1\n"), self.w("out.kiwi-home-b.vpn.test", "203.0.113.20\n")
+        for now in (4940, 5000, 5060):
+            self.w("now", "%d\n" % now)
+            self.quiet_run()
+            self.assertNotIn("198.51.100.30", self.read("imported.kiwi-home"))      # (never the second one's answer)
+        self.assertIn("Endpoint = 203.0.113.20:51820", self.read("imported.kiwi-home"))
+        self.assertIn("Endpoint = 198.51.100.30:51820", self.read("imported.kiwi-home-b"))
+
+    def test_nothing_is_made_anew_while_the_watch_holds_its_lock(self):
+        """Review of #1233, 3: without the watch's lock nothing is changed (the next report tries again), and nothing is made anew
+        once the computer is at home."""
+        self.named(a="vpn.test", b="vpn-b.test")
+        self.w("ip.vpn.test", "203.0.113.9\n"), self.w("ip.vpn-b.test", "198.51.100.4\n")
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        os.makedirs(os.path.join(self.t, "run", "kiwi-client-watch"), exist_ok=True)
+        lock = os.path.join(self.t, "run", "kiwi-client-watch", "lock")
+        held = subprocess.Popen(["flock", lock, "sleep", "20"])
+        try:
+            time.sleep(0.5)
+            self.w("ip.vpn-b.test", "198.51.100.8\n")
+            r = subprocess.run([os.path.join(self.t, "bin", "kiwi-client-agent")], env=self.env(KIWI_FOLLOW_WAIT="1"),
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+        finally:
+            held.kill(), held.wait()
+        self.assertIn("Endpoint = 198.51.100.4:51820", self.read("imported.kiwi-home-b"))
+        self.assertEqual((self.read("state/vpn-b.endpoint"), self.read("nm").count("connection import")), ("vpn-b.test 198.51.100.4\n", 2))
+        self.assertTrue(self.read("state/vpn-b.sum"))
+        self.quiet_run()
+        self.assertIn("Endpoint = 198.51.100.8:51820", self.read("imported.kiwi-home-b"))
+
+    def test_a_turned_master_key_stays_turned(self):
+        """Review of #1233, 13: wg_next turned the connection to the master's announced key; made anew for a new address from the
+        last profile (the key of before), it keeps the turned one."""
+        new = "N" * 43 + "="
+        self.named(a="vpn.test", b="vpn-b.test")
+        self.w("ip.vpn.test", "203.0.113.9\n"), self.w("ip.vpn-b.test", "198.51.100.4\n")
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("nmfiles/kiwi-home", self.read("nmfiles/kiwi-home").replace("[wireguard-peer.y]", "[wireguard-peer.%s]" % new))
+        self.w("state/vpn-next", "a 10.10.0.1 y %s\n" % new)
+        self.moved_while_silent()
+        self.assertIn("Endpoint = 203.0.113.20:51820", self.read("imported.kiwi-home"))
+        self.assertIn("[wireguard-peer.%s]" % new, self.read("nmfiles/kiwi-home"))
+
+    def test_own_and_off_leave_the_connections_alone(self):
+        """Review of #1233, 11: in own and off the connections are its person's: no master's new address changes them."""
+        self.named(a="vpn.test", b="vpn-b.test")
+        self.w("ip.vpn.test", "203.0.113.9\n"), self.w("ip.vpn-b.test", "198.51.100.4\n")
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        for mode in ("own", "off"):
+            self.w("ks-status", FULL.replace("= full", "= " + mode))
+            self.w("ip.vpn-b.test", "198.51.100.%d\n" % (8 if mode == "own" else 9))
+            self.quiet_run()
+        self.assertEqual(self.read("nm").count("connection import"), 2)
+
+    def test_both_masters_names_are_followed(self):
+        """Backlog 478: the second master's name is followed as the first one's. One that answers: its name as the VPN gives it.
+        One that is silent while the other answers: asked through the other one's tunnel (every name inside WireGuard, as the
+        kill switch wants it), and not at the LAN's resolver."""
+        self.named(a="vpn.test", b="vpn-b.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.w("ip.vpn-b.test", "198.51.100.4\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.assertIn("Endpoint = 198.51.100.4:51820", self.read("imported.kiwi-home-b"))
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        self.w("ip.vpn-b.test", "198.51.100.8\n")                              # the second one's name has a new address
+        self.quiet_run()
+        self.assertIn("Endpoint = 198.51.100.8:51820", self.read("imported.kiwi-home-b"))
+        self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported.kiwi-home"))
+        self.assertIn("its master vpn-b.test is at 198.51.100.8 now (was 198.51.100.4): its VPN connection kiwi-home-b is made anew",
+                      self.read("logged"))
+        self.assertEqual(self.read("resolved"), "")
+        # the first one moved and is silent; the system's resolver still has its address of before
+        self.w("silent", "10.10.0.1\n")
+        self.w("out.kiwi-home-b.vpn.test", "203.0.113.20\n")
+        self.w("out.enp1s0.vpn.test", "192.0.2.1\n")
+        self.w("now", "5000\n")
+        self.quiet_run()                                                        # (silent once: nobody asked yet)
+        self.assertEqual(self.read("resolved"), "")
+        self.w("now", "5060\n")
+        self.quiet_run()
+        self.assertIn("Endpoint = 203.0.113.20:51820", self.read("imported.kiwi-home"))
+        self.assertIn("Endpoint = 198.51.100.8:51820", self.read("imported.kiwi-home-b"))       # (the other one as it was)
+        self.assertIn("-i kiwi-home-b vpn.test", self.read("resolved"))
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.20\n")
+        self.assertNotIn("enp1s0", self.read("resolved"))
 
     def test_the_watch_moves_the_internet_within_seconds_of_a_master_going_silent(self):
         """An echo every 2 s, counted from when the look before began, and three without an answer: the other master has the
@@ -2344,6 +2516,120 @@ class TestOneMaster(Harness):
         self.look(1003)
         self.assertEqual((self.read("active"), self.read("ac.kiwi-home"), self.read("state/exit"), self.nd()[0]),
                          ("kiwi-home\n", "yes\n", "", "no"))
+
+    def silent_at(self, *nows):
+        for now in nows:
+            self.w("now", "%d\n" % now)
+            self.quiet_run()
+
+    def test_an_import_that_was_refused_is_tried_again(self):
+        """Review of #1233, 1: NetworkManager refused the connection made anew once: what it dials stays the address of before, and
+        the next report tries again with the same answer."""
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.w("active", "kiwi-home\n"), self.w("silent", "10.10.0.1\n"), self.w("served", "")
+        self.w("out.enp1s0.vpn.test", "203.0.113.77\n")
+        self.w("import-fails", "")
+        self.silent_at(5000, 5060)
+        self.assertEqual((self.read("state/vpn.endpoint"), self.there("import-fails")), ("vpn.test 203.0.113.9\n", False))
+        self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported.kiwi-home"))
+        self.silent_at(5120)
+        self.assertIn("Endpoint = 203.0.113.77:51820", self.read("imported.kiwi-home"))
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.77\n")
+
+    def test_a_lookup_that_failed_gives_no_address(self):
+        """Review of #1233, 7: what a resolver printed before it failed or timed out is not taken, nor a word that is no address, nor
+        a card without DNS servers of its own."""
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.w("active", "kiwi-home\n"), self.w("silent", "10.10.0.1\n"), self.w("served", "")
+        self.w("out.enp1s0.vpn.test", "203.0.113.77\n")
+        self.w("resolve-fails", "124\n")
+        self.silent_at(5000, 5060)
+        self.w("resolve-fails", "0\n")
+        self.w("out.enp1s0.vpn.test", "203.0.113.300\n127.0.0.1\n")
+        self.silent_at(5120)
+        self.w("out.enp1s0.vpn.test", "203.0.113.77\n"), self.w("nodns.enp1s0", "")
+        self.silent_at(5180)
+        self.assertEqual(self.read("nm").count("connection import"), 1)
+        os.remove(os.path.join(self.t, "nodns.enp1s0"))
+        self.silent_at(5240)
+        self.assertIn("Endpoint = 203.0.113.77:51820", self.read("imported.kiwi-home"))
+
+    def test_with_the_kill_switch_armed_nothing_is_asked_outside_the_vpn(self):
+        """Review of #1233, 5 and 8: an armed kill switch drops every lookup outside the VPN on purpose: the agent asks none there."""
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.w("ks-status", FULL + "armed = true\n")
+        self.w("active", "kiwi-home\n"), self.w("silent", "10.10.0.1\n"), self.w("served", "")
+        self.w("out.enp1s0.vpn.test", "203.0.113.77\n")
+        self.silent_at(5000, 5060, 5120)
+        self.assertEqual((self.read("resolved"), self.read("nm").count("connection import")), ("", 1))
+
+    def test_a_name_without_an_address_at_first_is_followed(self):
+        """Review of #1233, 9: the name gave no address when the connection was made (NetworkManager was left to ask it): follow
+        knows the name all the same, and makes it anew at the first address the name gives."""
+        self.named(a="vpn.test")
+        self.apply()
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test -\n")
+        self.assertIn("Endpoint = vpn.test:51820", self.read("imported.kiwi-home"))
+        self.w("active", "kiwi-home\n"), self.w("ip.vpn.test", "203.0.113.9\n")
+        self.quiet_run()
+        self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported.kiwi-home"))
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.9\n")
+
+    def test_the_only_master_at_a_new_address_is_asked_for_outside_its_silent_tunnel(self):
+        """Backlog 478: the only master by a DNS name (a home line's address), and the line got a new one. Its tunnel ends at the
+        old address, every name goes into it, and no report gets through: the name is asked outside the VPN, at the DNS servers
+        of the card with the default route, and its connection is made anew from the last profile. Outside only while it is
+        silent: the name is not told to a LAN's resolver while the VPN answers."""
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported.kiwi-home"))
+        self.w("active", "kiwi-home\n")
+        self.quiet_run()                                                        # it answers: nothing asked outside, nothing anew
+        self.assertEqual((self.read("resolved"), self.read("nm").count("connection import")), ("", 1))
+        os.remove(os.path.join(self.t, "ip.vpn.test"))                          # the line's new address: the tunnel ends nowhere
+        self.w("silent", "10.10.0.1\n")
+        self.w("served", "")                                                    # (no report gets through)
+        self.w("out.enp1s0.vpn.test", "203.0.113.77\n")
+        self.w("now", "5000\n")
+        self.quiet_run()                                                        # two lost pings are no silence yet
+        self.assertEqual((self.read("resolved"), self.read("nm").count("connection import")), ("", 1))
+        self.w("now", "5060\n")
+        self.quiet_run()
+        self.assertIn("Endpoint = 203.0.113.77:51820", self.read("imported.kiwi-home"))
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.77\n")
+        self.assertIn("-4 --legend=no -i enp1s0 vpn.test", self.read("resolved"))
+        self.assertIn("its master vpn.test is at 203.0.113.77 now (was 203.0.113.9): its VPN connection kiwi-home is made anew",
+                      self.read("logged"))
+        # there: once, not with every minute while it is still silent (the name says the same)
+        for now in (5120, 5180):
+            self.w("now", "%d\n" % now)
+            self.quiet_run()
+        self.assertEqual(self.read("nm").count("connection import"), 2)
+        # still silent, and the name gives another address beside it: that one is tried
+        self.w("out.enp1s0.vpn.test", "203.0.113.5\n203.0.113.77\n")
+        self.w("now", "5240\n")
+        self.quiet_run()
+        self.assertIn("Endpoint = 203.0.113.5:51820", self.read("imported.kiwi-home"))
+        # an address it left within ten minutes is not taken again: two answers by turns move it once
+        self.w("out.enp1s0.vpn.test", "203.0.113.77\n203.0.113.9\n")
+        for now in (5300, 5360, 5420):
+            self.w("now", "%d\n" % now)
+            self.quiet_run()
+        self.assertEqual(self.read("nm").count("connection import"), 3)
+        self.w("now", "5900\n")                                                # (.77 was left at 5240: ten minutes later)
+        self.quiet_run()
+        self.assertIn("Endpoint = 203.0.113.77:51820", self.read("imported.kiwi-home"))
 
     def test_the_watch_looks_without_a_second_master(self):
         self.apply()

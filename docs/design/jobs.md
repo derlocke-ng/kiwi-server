@@ -14,10 +14,14 @@ What stays as it is:
   (`SIDE_BY_SIDE`, the lock per machine). Every other job has the control node alone. `unlock`, `wake` and `vps-restart`
   run beside everything (`FREE`).
 - **What waits for a job, and what does not** (backlog 547, 26 December 2026). A change of the network's data waits for the
-  jobs that run. A change no job reads goes beside them and waits only for another change: a controller that joins, its key
-  for the boot systems, its watch token. Nothing on the page's event loop waits for a job: a route that may wait does so in
-  a thread (`tests/test_control_answers.py`). Before, one watch token asked while a job ran held every request, `/healthz`
-  and the agents' reports too, until the job ended.
+  jobs that run, a join and its yes too, as before. Nothing waits on the page's one event loop: a route whose work may wait
+  for the lock, or runs a command, does that in one of the page's threads (`in_a_thread` in web.py; `tests/loopwalk.py`
+  follows every route through the helpers it calls and finds any that would not). At most `Gate.WAITERS` (16) of the page's
+  requests wait for the lock at once, of its 40 threads: one more is answered 503 at once ("A job is running: try again in
+  a moment."), so that `/healthz` (on the loop, in no thread), the agents' reports and the reads always have threads. One
+  machine's reports go one after the other. The watch token has a lock of its own. Before, one watch token asked while a job
+  ran held every request until the job ended. A join or a controller's key beside a running job is a design of its own
+  (branch `joins-beside-jobs`): it changes who writes the network's files and the secret store at the same time.
 - Several machines in one job (`MANY`), Retry and Skip (`AGAIN`), Stop, the limit of an hour without a word.
 - The applies that wait for a machine that is off (`waiting.json`), and the network's update that follows the control
   node's own (`selfupdate.py`).

@@ -156,8 +156,7 @@ class TestJoinWaits(StoreBase):
 
     def test_an_erased_account_ends_its_invites_after_the_jobs_lock(self):
         """An erase job ends the account's logins and invites as it ends, after its lock: under it, it waited for the join
-        lock, which a yes held while it waited for that job's lock (the order is the join lock first). Since backlog 547 the
-        yes goes beside the job and waits for no job's lock; the job's end still takes the join lock after its own."""
+        lock, which a yes held while it waited for that job's lock (the order is the join lock first)."""
         import time
         with mock.patch.object(self.c, "account_role", lambda *_a, **_k: "admin"), mock.patch.object(self.c, "roles_tick", lambda **_k: None):
             code = self.c.new_invite("https://control.test", "account:anna", {"as": "pixel"}).split("#join=", 1)[1]
@@ -170,7 +169,7 @@ class TestJoinWaits(StoreBase):
             time.sleep(0.05)
         got = []
         yes = threading.Thread(target=lambda: got.append(self.c.answer_join(name, True, "tablet")), daemon=True)
-        yes.start()                                     # (under the join lock, beside the job)
+        yes.start()                                     # (it waits for the job's lock, under the join lock)
         yes.join(15)
         for _i in range(300):
             if self.c.job(jid)["state"] not in ("waiting", "running"):
@@ -179,11 +178,7 @@ class TestJoinWaits(StoreBase):
         self.assertFalse(yes.is_alive(), "the yes never ended")
         self.assertEqual(self.c.job(jid)["state"], "ok")
         self.assertEqual(got, [name])
-        for _i in range(300):                           # its logins end with the job, right after it says ok
-            if "account:anna" in self.c._ended:
-                break
-            time.sleep(0.05)
-        self.assertIn("account:anna", self.c._ended)
+        self.assertIn("account:anna", self.c._ended)    # its logins ended with the job
 
     def test_two_yeses_at_once_let_one_in(self):
         """Two controllers allow the two requests of one code in the same moment: one gets in, the other is refused."""

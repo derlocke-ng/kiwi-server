@@ -1,9 +1,8 @@
 """The control node answers while a job runs (backlog 547, 26 Dec 2026). On a test network nothing was answered for the two
 minutes of a boot-keys job: the phone that had set its key asked for a watch token at once, and that route waited for the
 network's lock on the page's one event loop, so every request after it waited too (/healthz, the agents' reports, the
-page). A join waited for the lock in a thread of its own: four minutes for an apply, while its phone gave up after one. Three
-phones that joined made three boot-keys jobs, one after the other."""
-import ast
+page). What waits for the lock waits in one of the page's threads now, and only so many at once (control.Gate.WAITERS).
+A join still waits for a running job, as before; a phone whose answer did not arrive gets it again with the same code and key."""
 import contextlib
 import io
 import json
@@ -19,80 +18,157 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import config, machineagent as agent, store, ui  # noqa: E402
-from test_job_queue import QueueBase  # noqa: E402
+from kiwiserver import config, control as controlmod, machineagent as agent, store, ui, util  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
+import loopwalk  # noqa: E402
+from test_job_queue import HOSTS, QueueBase  # noqa: E402
 from test_kiwiserver import _have_web, eventually, have  # noqa: E402
 
-LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "kiwiserver")
 KEYS = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEIQczXkVx9" + c for c in "qrst"]
 
 
-def waits_for_the_lock():
-    """The Control methods that can wait for the network's lock (self.lock), through the methods of Control they call."""
-    tree = ast.parse(open(os.path.join(LIB, "control.py")).read())
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Control")
-    methods = {f.name: f for f in cls.body if isinstance(f, ast.FunctionDef)}
-
-    def is_lock(e):
-        return isinstance(e, ast.Attribute) and e.attr == "lock" and isinstance(e.value, ast.Name) and e.value.id == "self"
-    takes, calls = set(), {}
-    for name, f in methods.items():
-        calls[name] = set()
-        for n in ast.walk(f):
-            if isinstance(n, ast.withitem) and is_lock(n.context_expr):
-                takes.add(name)
-            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and is_lock(n.func.value):
-                quick = any(k.arg == "blocking" and isinstance(k.value, ast.Constant) and k.value.value is False for k in n.keywords)
-                if n.func.attr in ("acquire", "anyway", "beside", "whole", "machines") and not quick:
-                    takes.add(name)
-            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) \
-                    and n.func.value.id == "self" and n.func.attr in methods:
-                calls[name].add(n.func.attr)
-    found, more = set(takes), True
-    while more:
-        more = False
-        for name, c in calls.items():
-            if name not in found and c & found:
-                found.add(name)
-                more = True
-    return found
-
-
-def on_the_loop(fn, names):
-    """(line, method) of each call `control.NAME(...)` an async route makes itself, not through run_in_threadpool."""
-    out = []
-
-    def walk(node):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and node is not fn:
-            return                          # (runs elsewhere: in a thread, or as a stream's own steps)
-        if isinstance(node, ast.Call):
-            f = node.func
-            if isinstance(f, ast.Name) and f.id == "run_in_threadpool":
-                for a in list(node.args[1:]) + [k.value for k in node.keywords]:
-                    walk(a)
-                return
-            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "control" and f.attr in names:
-                out.append((node.lineno, f.attr))
-        for c in ast.iter_child_nodes(node):
-            walk(c)
-    for s in fn.body:
-        walk(s)
-    return out
-
-
 class TestNothingWaitsOnTheLoop(unittest.TestCase):
-    def test_no_async_route_waits_for_the_networks_lock(self):
-        """What can wait for a job runs in a thread: on the event loop it holds up every request until the job ends."""
-        slow = waits_for_the_lock()
-        self.assertTrue({"start", "set_unlock_key", "remove_computer"} <= slow, sorted(slow))     # (the walk finds them)
-        tree = ast.parse(open(os.path.join(LIB, "web.py")).read())
-        found = ["web.py:%d %s: control.%s" % (ln, fn.name, m) for fn in ast.walk(tree) if isinstance(fn, ast.AsyncFunctionDef)
-                 for ln, m in on_the_loop(fn, slow)]
-        self.assertEqual(found, [])
+    def test_no_route_waits_on_the_event_loop(self):
+        """Every route, middleware and handler, through every helper it calls: none waits for the lock or runs a command on
+        the loop. (The walk before this one looked at `control.NAME(...)` in the routes alone, and missed desk_install_put
+        and accounts_act.)"""
+        walk = loopwalk.Walk()
+        self.assertGreater(len(walk.routes), 300)
+        self.assertEqual(walk.faults(), [])
+
+    def test_the_walk_follows_helpers_and_threads(self):
+        web = '''
+def make_app(control):
+    def helper(name):
+        control.set_x(name)
+
+    def reads():
+        return control.fleet()
+
+    @app.post("/a")
+    async def on_loop(request):
+        reads()
+        return helper("a")
+
+    @app.post("/b")
+    @in_a_thread
+    async def threaded(request):
+        return helper("b")
+
+    @app.post("/c")
+    async def given(request):
+        return await run_in_threadpool(helper, "c")
+
+    @app.post("/d")
+    async def command(request):
+        return control.accounts()
+
+    @app.middleware("http")
+    async def middle(request, call_next):
+        return await call_next(request)
+'''
+        ctl = '''
+import subprocess as sp
+class Control:
+    def set_x(self, name):
+        self._save(name)
+
+    def _save(self, name):
+        with self.lock:
+            pass
+
+    def fleet(self):
+        return {}
+
+    def accounts(self):
+        return sp.run(["kanidm"])
+'''
+        walk = loopwalk.Walk(sources={"web": web, "control": ctl})
+        faults = walk.faults()
+        self.assertEqual([f.split(" via")[0] for f in faults], ["web.py:12 on_loop: lock", "web.py:25 command: command"])
+        self.assertIn("helper -> set_x -> _save -> control:8", faults[0])
+        self.assertEqual(walk.waiting(), ["given", "on_loop", "threaded"])
 
     def test_a_watch_token_waits_for_no_job(self):
-        self.assertNotIn("watch_token", waits_for_the_lock())
-        self.assertNotIn("watch_drop", waits_for_the_lock())
+        walk = loopwalk.Walk()
+        for name in ("watch_token", "watch_drop"):
+            self.assertNotIn("lock", walk.reaches(walk.fns["control.Control"][name][0]), name)
+
+
+class TestTheLine(unittest.TestCase):
+    """Gate.WAITERS: the page's requests that wait for the lock, at most so many at once; a job's own thread always waits."""
+
+    def setUp(self):
+        self.gate = controlmod.Gate()
+        self.gate.WAITERS = 2
+        self.gate.acquire()                     # (a job holds it)
+        self.addCleanup(lambda: self.gate.locked() and self.gate.release())
+
+    def waiter(self, out, asks=True, timeout=None):
+        def run():
+            controlmod.ASKS.set(asks)
+            try:
+                got = self.gate.acquire(timeout=timeout)
+                out.append(got)
+                if got:
+                    self.gate.release()
+            except util.Busy:
+                out.append("busy")
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t
+
+    def test_one_more_request_is_refused_at_once_and_a_job_waits(self):
+        out = []
+        ts = [self.waiter(out) for _i in range(2)]
+        eventually(lambda: self.gate._asks, lambda n: n == 2)
+        t0 = time.monotonic()
+        self.waiter(out).join(5)
+        self.assertEqual(out, ["busy"])
+        self.assertLess(time.monotonic() - t0, 2)
+        self.waiter(out, timeout=30).join(5)         # (where it gave a time: False, as when the time is up)
+        self.assertEqual(out, ["busy", False])
+        job = self.waiter(out, asks=False)            # a job's thread: never in line
+        time.sleep(0.2)
+        self.assertTrue(job.is_alive())
+        self.gate.release()
+        for t in ts + [job]:
+            t.join(5)
+        self.assertEqual(out[2:], [True, True, True])
+        self.assertEqual(self.gate._asks, 0)
+
+    def test_a_thread_a_request_starts_is_not_in_line(self):
+        """What a request sets going in a thread of its own (a job, a follow-up) does not carry the request's mark."""
+        got = []
+        controlmod.ASKS.set(True)
+        self.addCleanup(controlmod.ASKS.set, False)
+        t = threading.Thread(target=lambda: got.append(controlmod.ASKS.get()), daemon=True)
+        t.start()
+        t.join(5)
+        self.assertEqual(got, [False])
+
+    def test_a_request_behind_one_that_waits_counts_too(self):
+        """Control.join's lock: one join waits for the job under it, the next ones wait for it, in the same line."""
+        lock, out = threading.Lock(), []
+        lock.acquire()
+
+        def behind():
+            controlmod.ASKS.set(True)
+            try:
+                with self.gate.turn(lock):
+                    out.append("in")
+            except util.Busy:
+                out.append("busy")
+        ts = [threading.Thread(target=behind, daemon=True) for _i in range(3)]
+        for t in ts:
+            t.start()
+        eventually(lambda: list(out), lambda o: o == ["busy"])
+        self.assertEqual(self.gate._asks, 2)
+        lock.release()
+        for t in ts:
+            t.join(5)
+        self.assertEqual(sorted(out), ["busy", "in", "in"])
+        self.assertEqual(self.gate._asks, 0)
 
 
 @unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
@@ -102,6 +178,8 @@ class TestAnswersWhileAJobRuns(QueueBase):
         self.tokens = {}
         real = self.c.controller
         self.enterContext(mock.patch.object(self.c, "controller", lambda t: self.tokens.get(t) or real(t)))
+        # (the page's list of machines, as GET /api/home reads it)
+        self.c.fleet_info = lambda *a, **k: {"hosts": [{"name": n, "hostname": n, "role": "bare", "phase": "applied"} for n in HOSTS]}
 
     def call(self, method, path, body=None, headers=None, timeout=4):
         """(status, seconds, the answer); status "timeout" when nothing came within `timeout` seconds."""
@@ -119,107 +197,203 @@ class TestAnswersWhileAJobRuns(QueueBase):
             return "timeout", time.monotonic() - t, b""
 
     def joined(self, name="pixel"):
-        """A phone joins as a controller: (its name, its key), and its token counts from now on."""
+        """A phone joins as a controller: (its name, its key, the code), and its token counts from now on."""
         code = self.c.new_invite("http://x", user="admin").split("#join=")[1]
         _secret, public = store.keygen(pq=self.c.store.pq())
-        st, took, got = self.call("POST", "/api/join", {"code": code, "name": name, "key": public, "client": "kiwi-app"})
+        st, _took, got = self.call("POST", "/api/join", {"code": code, "name": name, "key": public, "client": "kiwi-app"})
         self.assertEqual(st, 200, got)
         self.tokens["tok-" + name] = name
-        return json.loads(got)["name"], public, code, took
+        return json.loads(got)["name"], public, code
 
-    def report(self):
+    def report(self, host="a"):
         fleet = config.Fleet.load(self.f.path)
         now, boot, body = str(int(time.time())), "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9", b"uptime=100\n"
-        sign = agent.signature(agent.key(fleet, fleet.hosts["a"]), "a", now, boot, body)
-        return self.call("POST", "/api/report", body, {"X-Kiwi-Host": "a", "X-Kiwi-Time": now, "X-Kiwi-Boot": boot,
+        sign = agent.signature(agent.key(fleet, fleet.hosts[host]), host, now, boot, body)
+        return self.call("POST", "/api/report", body, {"X-Kiwi-Host": host, "X-Kiwi-Time": now, "X-Kiwi-Boot": boot,
                                                          "X-Kiwi-Orders": "1", "X-Kiwi-Sign": sign})
+
+    def quick(self, name):
+        """/healthz, a report, GET /api/home and the bar: each 200, and at once."""
+        auth = {"Authorization": "Bearer tok-" + name}
+        for what, (st, took, _b) in (("health", self.call("GET", "/healthz")), ("report", self.report()),
+                                     ("home", self.call("GET", "/api/home", headers=auth)),
+                                     ("bar", self.call("GET", "/api/applying", headers=auth))):
+            self.assertEqual(st, 200, what)
+            self.assertLess(took, 3, what)
 
     def test_everything_is_answered_while_a_job_runs(self):
         """Kiwi asks for its watch token right after its key, while the boot-keys job that key started runs. The same with an
         apply. Before: nothing was answered until the job ended."""
-        name, _public, _code, _took = self.joined()
+        name, _public, _code = self.joined()
         for action, hosts, tag in (("boot-keys", [], "unlock"), ("apply", ["a"], "apply-a")):
             jid = self.c.start(action, hosts, user="control")
             self.began(*([] if action == "boot-keys" else ["unlock"]), tag)
-            got = {}
-            t = threading.Thread(target=lambda: got.update(watch=self.call("POST", "/api/watch", {}, {"Authorization": "Bearer tok-" + name})))
-            t.start()
-            time.sleep(0.3)
-            for what, (st, took, _b) in (("health", self.call("GET", "/healthz")), ("report", self.report()),
-                                         ("bar", self.call("GET", "/api/applying", headers={"Authorization": "Bearer tok-" + name}))):
-                self.assertEqual(st, 200, (action, what))
-                self.assertLess(took, 3, (action, what))
-            t.join(5)
-            self.assertEqual(got["watch"][0], 200, action)          # the watch token itself waits for no job
+            st, took, _b = self.call("POST", "/api/watch", {}, {"Authorization": "Bearer tok-" + name})
+            self.assertEqual(st, 200, action)                           # the watch token itself waits for no job
+            self.assertLess(took, 3)
+            self.quick(name)
             self.assertEqual(self.state(jid), "running")
             self.let(tag)
             self.ended(jid)
 
-    def test_a_join_is_answered_while_an_apply_runs_and_once_more_when_its_answer_was_lost(self):
+    def test_many_wait_for_the_lock_and_the_rest_is_answered(self):
+        """While a job runs, the requests that wait for the lock wait in the page's threads, Gate.WAITERS of them; one more is
+        answered 503 at once. /healthz, the reports and the reads go on (before: the page's 40 threads filled up)."""
+        self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): []))
+        name, _public, _code = self.joined()
+        self.assertEqual(self.c.set_unlock_key(name, KEYS[0]), "")          # (no boot system: no job)
         jid = self.c.start("apply", ["a"], user="admin")
         self.began("apply-a")
-        for roles in (False, True):         # (its key joins the store; or, once roles count, the controllers' record alone)
-            if roles:
-                with self.c.lock.beside():          # (the test's own change: the job holds the lock until the test lets it go)
-                    self.c._whose_put(lambda got: got.update(roles=True))
-            self.assertEqual(self.c.roles_on(), roles)
-            name, public, code, took = self.joined("pixel-%d" % roles)
-            self.assertLess(took, 3)
-            self.assertIn(name, dict(self.c.controllers()))
-            self.assertEqual(self.c.invites_out(), [])                              # used: gone from the list
-            self.assertEqual(self.state(jid), "running")                            # it went on beside the join
-            # the answer did not reach the phone: the same code with the same key gets it again; another key nothing
-            st, _t, got = self.call("POST", "/api/join", {"code": code, "name": name, "key": public, "client": "kiwi-app"})
-            self.assertEqual((st, json.loads(got)), (200, {"name": name}))
-            _s, other = store.keygen(pq=self.c.store.pq())
-            self.assertEqual(self.call("POST", "/api/join", {"code": code, "name": name, "key": other})[0], 403)
-            self.assertEqual([n for n, _k in self.c.controllers()].count(name), 1)
-            self.assertEqual(self.c._join_tries, {})        # (with no invite out, nothing to wait for before the next one)
+        n, got = self.c.lock.WAITERS + 4, []
+        ts = [threading.Thread(target=lambda: got.append(self.call("POST", "/api/unlock/key", {"public": KEYS[0]},
+                                                                    {"Authorization": "Bearer tok-" + name}, timeout=60)),
+                               daemon=True) for _i in range(n)]
+        for t in ts:
+            t.start()
+        busy = eventually(lambda: [g for g in got if g[0] == 503], lambda b: len(b) == 4, seconds=20)
+        self.assertEqual(self.c.lock._asks, self.c.lock.WAITERS)
+        self.assertTrue(all(took < 3 and json.loads(b)["busy"] for _s, took, b in busy), busy)
+        self.assertEqual(json.loads(busy[0][2])["error"], "A job is running: try again in a moment.")
+        self.quick(name)
         self.let("apply-a")
         self.ended(jid)
-        self.assertTrue({"pixel-0", "pixel-1"} <= set(dict(self.c.controllers())))       # still in after the job saved
+        for t in ts:
+            t.join(30)
+        self.assertEqual(sorted(g[0] for g in got), [200] * self.c.lock.WAITERS + [503] * 4)
+        self.assertEqual(self.c.lock._asks, 0)
 
-    def test_keys_close_together_make_one_job(self):
-        """Three phones joined, three jobs ran one after the other. A job that has not begun takes every key set before it begins."""
-        self.c.BOOT_KEYS_GATHER = 2
-        self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): [1]))
-        names = [self.joined(n)[0] for n in ("p1", "p2", "p3")]
-        first = self.c.set_unlock_key(names[0], KEYS[0])
-        self.assertEqual(self.c.set_unlock_key(names[1], KEYS[1]), first)          # within its moment: the same job
-        self.assertEqual(eventually(lambda: self.c.job(first).get("waits"), bool), "a few seconds for more keys")
-        self.began("unlock")                                                        # it began: what comes now is the next one's
-        second = self.c.set_unlock_key(names[2], KEYS[2])
-        self.assertNotEqual(second, first)
-        self.assertEqual(self.c.set_unlock_key(names[0], None), second)
-        self.let("unlock")
-        self.ended(first)
-        self.ended(second)
-        self.assertEqual(sorted(j["id"] for j in self.c.jobs() if j["action"] == "boot-keys"), sorted([first, second]))
+    def test_one_machines_reports_keep_their_order(self):
+        """They run in threads: the second of one machine begins when the first has ended; another machine's goes beside."""
+        log, first = [], threading.Event()
+        real = self.c.report
 
-    def test_a_key_is_answered_while_its_job_runs(self):
+        def report(name, when, boot, sign, body):
+            n = len([x for x in log if x[0] == "in"]) + 1
+            log.append(("in", name, n))
+            if n == 1:
+                first.wait(20)
+            why = real(name, when, boot, sign, body)
+            log.append(("out", name, n))
+            return why
+        self.enterContext(mock.patch.object(self.c, "report", report))
+        got = []
+        one = threading.Thread(target=lambda: got.append(self.report()[0]), daemon=True)
+        one.start()
+        eventually(lambda: list(log), lambda x: x == [("in", "a", 1)])
+        two = threading.Thread(target=lambda: got.append(self.report()[0]), daemon=True)
+        two.start()
+        other = next((h for h in config.Fleet.load(self.f.path).hosts if h != "a"), None)
+        if other:                                               # another machine: beside it
+            self.assertEqual(self.report(other)[0], 200)
+        time.sleep(0.3)
+        self.assertEqual([x for x in log if x[1] == "a"], [("in", "a", 1)])
+        first.set()
+        one.join(10)
+        two.join(10)
+        self.assertEqual(got, [200, 200])
+        self.assertEqual([x[0] for x in log if x[1] == "a"], ["in", "out", "in", "out"])
+
+    def test_a_join_waits_for_the_job_as_before_and_its_second_try_gets_its_answer(self):
+        """A join waits for a running job (that it may not is a design of its own: branch joins-beside-jobs). The phone gave
+        up and tried again with the same code and key: it gets its name, and there is one controller."""
+        viewer, _p, _c = self.joined("viewer")
+        jid = self.c.start("apply", ["a"], user="admin")
+        self.began("apply-a")
+        code = self.c.new_invite("http://x", user="admin").split("#join=")[1]
+        _s, public = store.keygen(pq=self.c.store.pq())
+        body = {"code": code, "name": "pixel", "key": public, "client": "kiwi-app"}
+        self.assertEqual(self.call("POST", "/api/join", body, timeout=1)[0], "timeout")      # (it waits for the job)
+        got = []
+        again = threading.Thread(target=lambda: got.append(self.call("POST", "/api/join", body, timeout=30)), daemon=True)
+        again.start()
+        self.quick(viewer)
+        self.let("apply-a")
+        self.ended(jid)
+        again.join(30)
+        self.assertEqual((got[0][0], json.loads(got[0][2])), (200, {"name": "pixel"}))
+        self.assertEqual([n for n, _k in self.c.controllers()].count("pixel"), 1)
+        self.assertIn("asked again with its used controller invite", util.read_text(os.path.join(self.c.dir, "audit.jsonl")))
+
+    def test_a_used_invite_answers_its_own_key_alone(self):
+        name, public, code = self.joined()
+        self.assertEqual(self.c.join(code, name, public, address="10.0.0.9"), name)             # the same key: its name
+        _s, other = store.keygen(pq=self.c.store.pq())
+        self.assertIsNone(self.c.join(code, name, other, address="10.0.0.9"))                 # another: a wrong code
+        self.assertIn("10.0.0.9", self.c._join_tries)
+        self.assertIsNone(self.c.join(code, name, public, address="10.0.0.9"))                # (checked after the wait)
+        self.c._join_tries.clear()
+        self.c.remove(name)
+        self.assertIsNone(self.c.join(code, name, public, address="10.0.0.8"))                # removed: nothing
+        self.c._join_tries.clear()
+        again, public2, code2 = self.joined(name)                   # the name again, with another key
+        self.assertEqual(again, name)
+        self.assertIsNone(self.c.join(code, name, public, address="10.0.0.7"))                # the old key: nothing
+        self.c._join_tries.clear()
+        self.assertEqual(self.c.join(code2, name, public2, address="10.0.0.7"), name)
+
+    def test_a_used_invite_that_waits_for_a_yes_says_so_again(self):
+        """Kiwi's ask: the second try of a join that waits for a yes gets what the first got, waits and the fingerprint."""
+        self.c.join_approval = True
+        code = self.c.new_invite("http://x", user="admin").split("#join=")[1]
+        _s, public = store.keygen(pq=self.c.store.pq())
+        body = {"code": code, "name": "tablet", "key": public, "client": "kiwi-app"}
+        st, _t, first = self.call("POST", "/api/join", body)
+        self.assertEqual(st, 200)
+        first = json.loads(first)
+        self.assertTrue(first["waits"])
+        st, _t, again = self.call("POST", "/api/join", body)
+        self.assertEqual((st, json.loads(again)), (200, first))
+        self.assertEqual(len(self.c.joining()), 1)                  # no second request beside it
+        self.c.answer_join("tablet", True, "admin", first["fingerprint"])
+        st, _t, after = self.call("POST", "/api/join", body)
+        self.assertEqual((st, json.loads(after)), (200, {"name": "tablet"}))
+        code2 = self.c.new_invite("http://x", user="admin").split("#join=")[1]
+        _s, public2 = store.keygen(pq=self.c.store.pq())
+        self.assertEqual(self.c.join(code2, "slate", public2), "slate")
+        self.c.answer_join("slate", False, "admin")
+        self.assertIsNone(self.c.join(code2, "slate", public2))                                # refused: nothing
+
+    def test_a_removed_controllers_watch_token_is_gone(self):
+        name, _public, _code = self.joined()
+        tok = self.c.watch_token(name)
+        self.assertEqual(self.c.watch_of(tok), name)
+        self.c.remove(name)
+        self.assertNotIn(name, json.loads(util.read_text(os.path.join(self.c.dir, "watch.json"))))
+        with self.assertRaises(KiwiError):
+            self.c.watch_token(name)
+
+    def test_a_key_whose_job_did_not_start_is_said_and_asked_again(self):
         self.enterContext(mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): [1]))
-        self.c.BOOT_KEYS_GATHER = 0
-        names = [self.joined(n)[0] for n in ("p1", "p2")]
-        first = self.c.set_unlock_key(names[0], KEYS[0])
+        name, _public, _code = self.joined()
+        real = self.c.start
+        with mock.patch.object(self.c, "start", mock.Mock(side_effect=KiwiError("another master holds the network"))):
+            st, _t, got = self.call("POST", "/api/unlock/key", {"public": KEYS[0]}, {"Authorization": "Bearer tok-" + name})
+        self.assertEqual(st, 503)
+        self.assertIn("the key is saved", json.loads(got)["error"])
+        with mock.patch.object(self.c, "start", side_effect=real) as start:
+            st, _t, got = self.call("POST", "/api/unlock/key", {"public": KEYS[0]}, {"Authorization": "Bearer tok-" + name})
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(got)["job"])                     # the same key again: the job it did not get
+        self.assertEqual(start.call_args[0][0], "boot-keys")
         self.began("unlock")
-        st, took, got = self.call("POST", "/api/unlock/key", {"public": KEYS[1]}, {"Authorization": "Bearer tok-" + names[1]})
-        self.assertEqual(st, 200, got)
-        self.assertLess(took, 3)
-        second = json.loads(got)["job"]
-        self.assertNotEqual(second, first)                                          # (it waits: the first read the keys)
         self.let("unlock")
-        self.ended(first)
-        self.ended(second)
+        self.ended(json.loads(got)["job"])
 
-    def test_an_agent_that_hangs_up_is_one_line_and_no_traceback(self):
+    def test_an_asker_that_hangs_up_is_one_line_and_no_traceback(self):
         err = io.StringIO()
+        port = int(self.url.rsplit(":", 1)[1])
         with contextlib.redirect_stderr(err), self.assertNoLogs("uvicorn.error", level="ERROR"):
-            with socket.create_connection(("127.0.0.1", int(self.url.rsplit(":", 1)[1]))) as s:
-                s.sendall(b"POST /api/report HTTP/1.1\r\nHost: x\r\nContent-Length: 500\r\nX-Kiwi-Host: a\r\n\r\npart of it")
-                time.sleep(0.3)
-            said = eventually(err.getvalue, lambda x: "hung up" in x, seconds=10)
-        self.assertEqual([ln for ln in said.splitlines() if "hung up" in ln],
-                         ["warning: control: POST /api/report: the asker hung up before its request was read"])
+            for line in (b"POST /api/report", b"PUT /api/devices/x%0awarning:%20made%20up"):
+                with socket.create_connection(("127.0.0.1", port)) as s:
+                    s.sendall(line + b" HTTP/1.1\r\nHost: x\r\nContent-Length: 500\r\nX-Kiwi-Host: a\r\n\r\npart of it")
+                    time.sleep(0.3)
+            said = eventually(err.getvalue, lambda x: x.count("hung up") >= 2, seconds=10)
+        lines = [ln for ln in said.splitlines() if "hung up" in ln or "made up" in ln]
+        self.assertEqual(lines[0], "warning: control: POST /api/report: the asker hung up before its request was read")
+        # (the asker's path: one line, without control characters, whatever it sent)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertRegex(lines[1], r"^warning: control: PUT /api/devices/x.?warning: made up: the asker hung up before its request was read$")
+        self.assertTrue(lines[1].isprintable())
         self.assertNotIn("Traceback", said)
 
 

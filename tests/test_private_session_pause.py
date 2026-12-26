@@ -51,14 +51,23 @@ class PrivateSessionPauseTest(unittest.TestCase):
     def check_pause(self, name="catatonit", suffix="", status=0, send_signal=None,
                     should_exit=True, exe_name=None, ignore_term=False):
         with tempfile.TemporaryDirectory() as tmp:
-            # Linux sets comm to the symlink name, while exe points to its target.
-            target = shutil.which("sleep")
+            command = Path(tmp) / name
             if exe_name:
-                target = shutil.copy(target, Path(tmp) / exe_name)
+                # the program's own name counts here: a copy of sleep under that name, reached by a
+                # link (Linux sets comm to the link's name, while exe points to its target)
+                target = shutil.copy(shutil.which("sleep"), Path(tmp) / exe_name)
                 if not os.access(target, os.X_OK):
                     self.skipTest("the temporary directory does not allow executables")
-            command = Path(tmp) / name
-            command.symlink_to(target)
+                command.symlink_to(target)
+                if subprocess.run([command, "0"], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL).returncode:
+                    self.skipTest("sleep is one program for many names here: it does not run under another name")
+            else:
+                # a script: its file name is the process's comm on every system. (A link to sleep is
+                # not: where sleep is one program for many names, as on Ubuntu 26.04, it ends at
+                # once under a name it does not know, and a test of what survives proves nothing.)
+                command.write_text(f"#!{sys.executable}\nimport sys, time\ntime.sleep(float(sys.argv[1]))\n")
+                command.chmod(0o755)
             args = [SCRIPT, sys.executable, "-c", WRAPPED_COMMAND, command, suffix,
                     str(status), "ignore" if ignore_term else "default"]
             # (a shell cannot trap a signal that was ignored when it started: a test run from a
@@ -75,7 +84,7 @@ class PrivateSessionPauseTest(unittest.TestCase):
                 try:
                     self.assertEqual(Path(f"/proc/{pid}/comm").read_text(), name + "\n")
                     self.assertEqual(Path(f"/proc/{pid}/environ").read_bytes(), b"")
-                    self.assertFalse(exited.poll(0))
+                    self.assertFalse(exited.poll(200), "the stand-in ended by itself")
                     if send_signal:
                         session.send_signal(send_signal)
                     session.communicate(timeout=30)

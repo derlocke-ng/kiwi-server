@@ -531,9 +531,70 @@ FLATPAK_INFO = "/.flatpak-info"         # what Flatpak puts into every sandbox i
 
 
 def in_flatpak():
-    """Does this run as Kiwi Server's Flatpak (packaging/flatpak/)? There it reaches neither this computer's
-    NetworkManager nor sudo nor podman: what needs them says so, and how to get it (docs/install.md)."""
+    """Does this run as Kiwi Server's Flatpak (packaging/flatpak/)? What it does on this computer itself (nmcli,
+    systemctl --user, podman, certutil, a root step) then runs on the computer through flatpak-spawn --host
+    (on_host), the same command lines as installed (docs/install.md)."""
     return os.path.isfile(FLATPAK_INFO)
+
+
+def flatpak_id():
+    return os.environ.get("FLATPAK_ID") or "eu.kiwinetwork.KiwiServer"
+
+
+def on_host(argv, env=None):
+    """A command for this computer itself: as it is when installed; in the Flatpak through flatpak-spawn --host, as
+    this person, with the computer's own programs (the permission org.freedesktop.Flatpak). --watch-bus: it ends
+    with the process that started it. `env`: variables the command needs (the host does not take this one's)."""
+    if not in_flatpak():
+        return list(argv)
+    return (["flatpak-spawn", "--host", "--watch-bus"] + ["--env=%s=%s" % kv for kv in sorted((env or {}).items())]
+            + list(argv))
+
+
+_HOST_FOUND = {}
+
+
+def host_which(name):
+    """The path of a program on this computer (which, in the Flatpak asked of the computer), or None."""
+    if not in_flatpak():
+        return which(name)
+    if name not in _HOST_FOUND:
+        try:
+            r = subprocess.run(on_host(["sh", "-c", 'command -v "$1"', "sh", name]), capture_output=True, text=True,
+                               timeout=20)
+            _HOST_FOUND[name] = r.stdout.strip() if r.returncode == 0 and r.stdout.strip().startswith("/") else None
+        except (OSError, subprocess.TimeoutExpired):
+            _HOST_FOUND[name] = None
+    return _HOST_FOUND[name]
+
+
+def as_root(argv):
+    """A command as root on this computer: sudo asks on the terminal; in the Flatpak pkexec, the computer's own
+    password dialog."""
+    return on_host(["pkexec"] + list(argv)) if in_flatpak() else ["sudo"] + list(argv)
+
+
+def ram_dir():
+    """This person's folder in memory for what lives longer than one process (an open secret store) or what a command
+    on the computer reads: in the Flatpak its app folder there, which the computer and every start of the app share."""
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    if base and in_flatpak() and os.path.isdir(os.path.join(base, "app", flatpak_id())):
+        return os.path.join(base, "app", flatpak_id())
+    return base or "/dev/shm"
+
+
+def self_command():
+    """kiwi-server as this computer starts it (a user unit's ExecStart): in the Flatpak through flatpak run."""
+    if in_flatpak():
+        return ["flatpak", "run", "--command=kiwi-server", flatpak_id()]
+    return [which("kiwi-server") or os.path.abspath(sys.argv[0])]
+
+
+def user_units():
+    """This computer's folder of user units (systemctl --user): in the Flatpak its own ~/.config, not the app's."""
+    if in_flatpak():
+        return os.path.expanduser("~/.config/systemd/user")
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "systemd", "user")
 
 
 def which(name):

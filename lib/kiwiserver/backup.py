@@ -987,11 +987,11 @@ def _prune_unit(fleet_path):
 
 
 def _user_units():
-    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "systemd", "user")
+    return util.user_units()
 
 
 def _systemctl_user(*args):
-    return subprocess.run(["systemctl", "--user"] + list(args), capture_output=True, text=True)
+    return subprocess.run(util.on_host(["systemctl", "--user"] + list(args)), capture_output=True, text=True)
 
 
 def prune_timer(fleet_path, every, systemctl=_systemctl_user):
@@ -1005,11 +1005,11 @@ def prune_timer(fleet_path, every, systemctl=_systemctl_user):
         systemctl("daemon-reload")
         util.say("no timer prunes %s any more" % fleet_path)
         return
-    cli = shutil.which("kiwi-server") or os.path.abspath(sys.argv[0])
+    cli = " ".join(shlex.quote(c) for c in util.self_command())      # (the Flatpak: flatpak run)
     os.makedirs(d, exist_ok=True)
     util.write_bytes(os.path.join(d, unit + ".service"), (
         "[Unit]\nDescription=Kiwi Network: old snapshots off the backup servers of %s\n\n"
-        "[Service]\nType=oneshot\nExecStart=%s prune %s\n" % (fleet_path, shlex.quote(cli), shlex.quote(fleet_path))).encode(), 0o644)
+        "[Service]\nType=oneshot\nExecStart=%s prune %s\n" % (fleet_path, cli, shlex.quote(fleet_path))).encode(), 0o644)
     util.write_bytes(os.path.join(d, unit + ".timer"), (
         "[Unit]\nDescription=Kiwi Network: prune the backup servers of %s every %s\n\n"
         "[Timer]\nOnCalendar=%s\nRandomizedDelaySec=1h\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"

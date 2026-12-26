@@ -18,9 +18,9 @@ from . import util
 from .util import KiwiError
 
 
-# Kiwi Server as a Flatpak (util.in_flatpak): its sandbox has no nmcli and no way to this computer's NetworkManager
-FLATPAK_IMPORT = ("Kiwi Server as a Flatpak cannot set up this computer's VPN: import %s into its network settings "
-                  "as a WireGuard VPN, or connect with Kiwi Server installed on the computer (docs/install.md)")
+def _ram():
+    d = util.ram_dir()
+    return d if os.path.isdir(d) else tempfile.gettempdir()
 
 
 def connection_name(domain):
@@ -29,7 +29,7 @@ def connection_name(domain):
 
 
 def _nm(*argv, check=True, runner=subprocess.run):
-    r = runner(["nmcli"] + list(argv), capture_output=True, text=True)
+    r = runner(util.on_host(["nmcli"] + list(argv)), capture_output=True, text=True)      # (the Flatpak: the computer's nmcli)
     if check and r.returncode != 0:
         said = ((r.stderr or r.stdout).strip().splitlines() or ["nmcli failed"])[-1]
         if "nsufficient privileges" in said:        # a login over SSH, or a session that is not at the screen
@@ -40,8 +40,8 @@ def _nm(*argv, check=True, runner=subprocess.run):
 
 
 def have_networkmanager():
-    return bool(shutil.which("nmcli")) and subprocess.run(["nmcli", "-t", "-f", "RUNNING", "general"],
-                                                          capture_output=True, text=True).stdout.strip() == "running"
+    return bool(util.host_which("nmcli")) and subprocess.run(util.on_host(["nmcli", "-t", "-f", "RUNNING", "general"]),
+                                                             capture_output=True, text=True).stdout.strip() == "running"
 
 
 def exists(domain, runner=subprocess.run):
@@ -56,8 +56,8 @@ def up(conf_path, domain, runner=subprocess.run, names=()):
     the master): asked there too, or this computer reaches them at the public address and counts as
     the Internet (the relay refused the hub's posts, 18 Nov 2026)."""
     name = connection_name(domain)
-    base = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
-    tmp = tempfile.mkdtemp(prefix="kiwi-connect-", dir=base)        # nmcli names the connection after the file
+    # nmcli names the connection after the file; in memory, where the computer's nmcli reads it too (util.ram_dir)
+    tmp = tempfile.mkdtemp(prefix="kiwi-connect-", dir=_ram())
     try:
         path = os.path.join(tmp, name + ".conf")
         util.write_bytes(path, util.read_bytes(conf_path), 0o600)
@@ -108,8 +108,7 @@ def trust(ca_pem, domain, tc, home=None):
     how, why = tc.how("certutil")
     if how is None:
         return [], why
-    base = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
-    tmp = tempfile.mkdtemp(prefix="kiwi-ca-", dir=base)     # the certificate alone: its key lies beside the original
+    tmp = tempfile.mkdtemp(prefix="kiwi-ca-", dir=_ram())     # the certificate alone: its key lies beside the original
     took = []
     try:
         pem = os.path.join(tmp, "ca.pem")

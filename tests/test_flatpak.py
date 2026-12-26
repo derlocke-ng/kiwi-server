@@ -1,9 +1,12 @@
-"""Kiwi Server as a Flatpak (packaging/flatpak/): what its sandbox cannot do is said, and how to get it, not tried and
-failed with a program's error (backlog 140)."""
+"""Kiwi Server as a Flatpak (packaging/flatpak/) does what the installed app does on this computer (backlog 140): the
+same command lines, run on the computer through flatpak-spawn --host (util.on_host), and a USB stick written through
+UDisks2. Stand-ins: a flatpak-spawn that runs what it is given here, the computer's programs as scripts that write
+down how they were called, and a UDisks2 bus of made-up drives."""
 import contextlib
 import io
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -11,42 +14,72 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kiwiserver import cli, setup, toolchain, util  # noqa: E402
+from kiwiserver import backup, cli, connect, setup, stick, store, toolchain, unlock, util  # noqa: E402
 from test_first_use import answers  # noqa: E402
 
+APP = "eu.kiwinetwork.KiwiServer"
 
-class InFlatpak(unittest.TestCase):
+# flatpak-spawn --host [--watch-bus] [--env=V=X]... CMD...: here, the command with those variables and the computer's
+# programs (HOST_BIN) first on its PATH, and its call written down
+SPAWN = """#!/bin/sh
+echo "flatpak-spawn $*" >> "$KIWI_TEST_LOG"
+[ "$1" = --host ] || exit 64
+shift
+while :; do
+    case $1 in
+        --watch-bus) shift ;;
+        --env=*) export "${1#--env=}"; shift ;;
+        *) break ;;
+    esac
+done
+PATH=$HOST_BIN:$PATH exec "$@"
+"""
+
+
+class Sandbox(unittest.TestCase):
+    """As inside the Flatpak: its /.flatpak-info, its app folder in XDG_RUNTIME_DIR, and the computer's programs in a
+    folder of their own that only flatpak-spawn reaches; util.which does not see them."""
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-flatpak-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.info = os.path.join(self.tmp, ".flatpak-info")
-
-    def sandbox(self):
-        """As inside the Flatpak: the file it puts there (FLATPAK_INFO points at it in each test)."""
         with open(self.info, "w") as f:
-            f.write("[Application]\nname=eu.kiwinetwork.KiwiServer\n")
+            f.write("[Application]\nname=%s\n" % APP)
+        self.app_bin, self.host_bin = os.path.join(self.tmp, "app-bin"), os.path.join(self.tmp, "host-bin")
+        os.makedirs(self.app_bin)
+        os.makedirs(self.host_bin)
+        self.run_dir = os.path.join(self.tmp, "run")
+        os.makedirs(os.path.join(self.run_dir, "app", APP))
+        self.log = os.path.join(self.tmp, "calls.log")
+        open(self.log, "w").close()
+        self.tool("flatpak-spawn", SPAWN, where=self.app_bin)
+        self.tool("pkexec", 'exec "$@"')
+        util._HOST_FOUND.clear()
+        self.addCleanup(util._HOST_FOUND.clear)
+        env = {"PATH": self.app_bin + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"), "KIWI_TEST_LOG": self.log,
+               "HOST_BIN": self.host_bin, "FLATPAK_ID": APP, "XDG_RUNTIME_DIR": self.run_dir, "HOME": self.tmp}
+        real = util.which
 
-    def test_known_by_the_file_flatpak_puts_into_its_sandbox(self):
-        with mock.patch.object(util, "FLATPAK_INFO", self.info):
-            self.assertFalse(util.in_flatpak())
-            self.sandbox()
-            self.assertTrue(util.in_flatpak())
+        def in_sandbox(name):       # the computer's programs are not in it (this machine's own of that name neither)
+            if os.path.isfile(os.path.join(self.host_bin, name)) or name.startswith("kiwi-made-up"):
+                return None
+            return real(name)
+        for p in (mock.patch.object(util, "FLATPAK_INFO", self.info), mock.patch.dict(os.environ, env),
+                  mock.patch.object(util, "which", in_sandbox)):
+            p.start()
+            self.addCleanup(p.stop)
 
-    def test_a_missing_tool_says_the_flatpak_not_podman(self):
-        self.sandbox()
-        with mock.patch.object(util, "FLATPAK_INFO", self.info), mock.patch.object(util, "which", lambda name: None):
-            tc = toolchain.Toolchain()
-            how, why = tc.how("butane")
-            self.assertIsNone(how)
-            self.assertEqual(why, "butane is not part of Kiwi Server as a Flatpak: the network's control node makes install media")
-            self.assertEqual(tc.how("certutil")[1], "certutil is not part of Kiwi Server as a Flatpak")
-            self.assertFalse(tc.image_missing("butane"))       # (the app's offer to build the image: not in a Flatpak)
-            with self.assertRaises(util.KiwiError) as e:
-                tc.build_image(os.path.join(self.tmp, "container"))
-            self.assertIn("cannot build the toolchain image", str(e.exception))
-        # outside it, as before
-        with mock.patch.object(util, "FLATPAK_INFO", self.info + ".none"), mock.patch.object(util, "which", lambda name: None):
-            self.assertEqual(toolchain.Toolchain().how("butane")[1], "butane is not installed and neither podman nor docker is available")
+    def tool(self, name, body, where=None):
+        path = os.path.join(where or self.host_bin, name)
+        with open(path, "w") as f:
+            f.write(body if body.startswith("#!") else '#!/bin/sh\necho "%s $*" >> "$KIWI_TEST_LOG"\n%s\n' % (name, body))
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        return path
+
+    def calls(self):
+        with open(self.log) as f:
+            return f.read().splitlines()
 
     def network(self):
         data, _made = setup.make(answers(("papaya", "cloud")), self.tmp)
@@ -54,34 +87,274 @@ class InFlatpak(unittest.TestCase):
         setup.write(path, data)
         return path
 
-    def test_connect_says_how_to_import_the_vpn(self):
-        path = self.network()
-        self.sandbox()
-        out = io.StringIO()
-        with mock.patch.object(util, "FLATPAK_INFO", self.info), mock.patch.object(cli, "main", lambda argv: 0), \
-                mock.patch("kiwiserver.connect.have_networkmanager", lambda: False), \
-                mock.patch("kiwiserver.connect.up", side_effect=AssertionError("no NetworkManager from a sandbox")), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            cli.cmd_connect(cli.build_parser().parse_args(["connect", path, "--name", "laptop", "--no-trust"]))
-            cli.cmd_connect(cli.build_parser().parse_args(["connect", path, "--name", "laptop", "--remove"]))
-        said = out.getvalue()
-        self.assertIn("Kiwi Server as a Flatpak cannot set up this computer's VPN: import ", said)
-        self.assertIn("laptop.conf into its network settings as a WireGuard VPN", said)
-        self.assertIn("remove its WireGuard VPN of this network in its network settings yourself", said)
-        self.assertNotIn("has no NetworkManager", said)
 
-    def test_kiwi_agent_onto_this_computer_takes_its_invite_code(self):
+class Helpers(Sandbox):
+    def test_known_by_the_file_flatpak_puts_into_its_sandbox(self):
+        self.assertTrue(util.in_flatpak())
+        with mock.patch.object(util, "FLATPAK_INFO", self.info + ".none"):
+            self.assertFalse(util.in_flatpak())
+            self.assertEqual(util.on_host(["nmcli", "general"]), ["nmcli", "general"])
+            self.assertEqual(util.as_root(["sh"]), ["sudo", "sh"])
+
+    def test_commands_for_this_computer_run_on_it(self):
+        self.assertEqual(util.on_host(["nmcli", "general"], env={"LC_ALL": "C"}),
+                         ["flatpak-spawn", "--host", "--watch-bus", "--env=LC_ALL=C", "nmcli", "general"])
+        self.assertEqual(util.as_root(["sh"]), ["flatpak-spawn", "--host", "--watch-bus", "pkexec", "sh"])
+        self.assertEqual(util.self_command(), ["flatpak", "run", "--command=kiwi-server", APP])
+        self.assertEqual(util.user_units(), os.path.join(self.tmp, ".config", "systemd", "user"))
+        self.assertEqual(util.ram_dir(), os.path.join(self.run_dir, "app", APP))
+        self.tool("nmcli", "true")
+        self.assertEqual(util.host_which("nmcli"), os.path.join(self.host_bin, "nmcli"))
+        self.assertIsNone(util.host_which("kiwi-no-such-program"))
+
+
+class ConnectThisComputer(Sandbox):
+    """Connect this controller: the computer's nmcli, the WireGuard file where it reads it."""
+
+    def test_the_vpn_is_set_up_by_the_computers_nmcli(self):
+        seen = os.path.join(self.tmp, "seen.conf")
+        self.tool("nmcli", """case "$*" in
+    "-t -f RUNNING general") echo running ;;
+    "connection import type wireguard file "*) cp "$6" %s ;;
+esac""" % seen)
+        conf = os.path.join(self.tmp, "laptop.conf")
+        with open(conf, "w") as f:
+            f.write("[Interface]\nPrivateKey = made-up\n")
+        self.assertTrue(connect.have_networkmanager())
+        self.assertEqual(connect.up(conf, "home", names=["cloud.example.org"]), "kiwi-home")
+        self.assertTrue(connect.down("home"))
+        with open(seen) as f:
+            self.assertIn("PrivateKey = made-up", f.read())         # nmcli on the computer read the file
+        nm = [c for c in self.calls() if c.startswith("nmcli ")]
+        made = [c for c in nm if c.startswith("nmcli connection import type wireguard file ")]
+        self.assertTrue(made and made[0].split()[-1].startswith(os.path.join(self.run_dir, "app", APP, "kiwi-connect-")), made)
+        self.assertIn("nmcli connection modify kiwi-home ipv4.dns-search ~home,~cloud.example.org ipv4.never-default yes "
+                      "ipv6.method disabled connection.autoconnect yes", nm)
+        self.assertIn("nmcli connection up kiwi-home", nm)
+        self.assertEqual(nm[-1], "nmcli connection delete kiwi-home")
+        spawned = [c for c in self.calls() if c.startswith("flatpak-spawn")]
+        self.assertTrue(spawned and all(c.startswith("flatpak-spawn --host --watch-bus ") for c in spawned))
+        self.assertFalse([f for f in os.listdir(os.path.join(self.run_dir, "app", APP)) if f.startswith("kiwi-connect-")])
+
+    def test_browsers_trust_the_network_by_the_computers_certutil(self):
+        self.tool("certutil", "true")
+        nss = os.path.join(self.tmp, ".pki", "nssdb")
+        os.makedirs(nss)
+        open(os.path.join(nss, "cert9.db"), "w").close()
+        ca = os.path.join(self.tmp, "kiwiCA.pem")
+        with open(ca, "w") as f:
+            f.write("-----BEGIN CERTIFICATE-----\n")
+        took, why = connect.trust(ca, "home", toolchain.Toolchain(), home=self.tmp)
+        self.assertEqual((took, why), ([nss], ""))
+        cu = [c for c in self.calls() if c.startswith("certutil ")]
+        self.assertEqual(len(cu), 1)
+        self.assertIn("-d sql:%s -A -t C,, -n Kiwi network (home) -i %s/kiwi-ca-" % (nss, os.path.join(self.run_dir, "app", APP)), cu[0])
+
+
+class KiwiAgentHere(Sandbox):
+    """Kiwi Agent and its kill switch onto this computer: the control node's script, as root through pkexec."""
+
+    def test_the_agent_script_runs_as_root_through_pkexec(self):
         path = self.network()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["desktop", "add", path, "laptop"]) or 0, 0)
-        self.sandbox()
-        with mock.patch.object(util, "FLATPAK_INFO", self.info), \
-                mock.patch("subprocess.run", side_effect=AssertionError("no sudo in a sandbox")):
-            with self.assertRaises(util.Worded) as e:
-                cli.cmd_client(cli.build_parser().parse_args(["desktop", "install", path, "laptop", "--here"]))
-        self.assertIn("kiwi-server desktop invite", e.exception.cli)
-        self.assertIn("--code gives the code to type into Kiwi Agent here", e.exception.cli)
-        self.assertNotIn("kiwi-server", e.exception.page)
+        ran = os.path.join(self.tmp, "ran")
+        out = io.StringIO()
+        with mock.patch("kiwiserver.controlsync.remote_of", lambda d: "https://control.home"), \
+                mock.patch("kiwiserver.controlsync.client_script_api", lambda d, n: "echo agent-for-%s > %s\n" % (n, ran)), \
+                mock.patch.object(cli.agentmod, "url", lambda f, ms: "https://control.home"), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            cli.cmd_client(cli.build_parser().parse_args(["desktop", "install", path, "laptop", "--here"]))
+        with open(ran) as f:
+            self.assertEqual(f.read(), "agent-for-laptop\n")
+        self.assertIn("flatpak-spawn --host --watch-bus pkexec sh", self.calls())
+        self.assertIn("pkexec sh", self.calls())
+        self.assertIn("laptop's kiwi-client-agent reports to https://control.home", out.getvalue())
+
+
+class BuildTools(Sandbox):
+    """The build tools: those of install media in the Flatpak itself; the rest the computer's, or in the toolchain
+    image with the computer's podman."""
+
+    def test_its_own_tools_then_the_computers(self):
+        self.tool("butane", "true", where=self.app_bin)
+        self.tool("certutil", "true")
+        tc = toolchain.Toolchain()
+        self.assertEqual(tc.how("butane"), ("native", ""))
+        self.assertEqual(tc.argv_for(["butane", "--strict"]), ["butane", "--strict"])
+        self.assertEqual(tc.how("certutil"), ("host", ""))
+        self.assertEqual(tc.argv_for(["certutil", "-L"]), ["flatpak-spawn", "--host", "--watch-bus", "certutil", "-L"])
+
+    def test_the_toolchain_image_with_the_computers_podman(self):
+        self.tool("podman", 'case $1 in image) exit 0 ;; build) test -f "$5" || exit 3 ;; esac')
+        tc = toolchain.Toolchain()
+        self.assertEqual(tc.runtime(), "podman")
+        self.assertEqual(tc.how("kiwi-made-up-tool"), ("container", ""))
+        argv = tc.argv_for(["kiwi-made-up-tool", "-version"], mounts=[self.tmp])
+        self.assertEqual(argv[:5], ["flatpak-spawn", "--host", "--watch-bus", "podman", "run"])
+        self.assertEqual(argv[-3:], [toolchain.IMAGE, "kiwi-made-up-tool", "-version"])
+        # its build: the Dockerfile copied where the computer's podman sees it (the app's /app it does not)
+        app = os.path.join(self.tmp, "app-share", "container")
+        os.makedirs(app)
+        with open(os.path.join(app, "Dockerfile"), "w") as f:
+            f.write("FROM scratch\n")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            tc.build_image(app)
+        built = [c for c in self.calls() if c.startswith("podman build")][0].split()
+        self.assertTrue(built[5].startswith(os.path.join(self.tmp, "kiwi-toolchain-")), built)
+        self.assertFalse(os.path.exists(built[6]))         # and the copy is gone again
+
+
+class OperatorTang(Sandbox):
+    def test_the_operators_tang_server_runs_in_the_computers_podman(self):
+        calls = []
+
+        def run(argv, capture_output=True):
+            calls.append(argv)
+            if "tang-show-keys" in argv:
+                return mock.Mock(returncode=0, stdout=b"OPTHUMB\n", stderr=b"")
+            return mock.Mock(returncode=0, stdout=b'{"payload":"op"}\n' if "curl" in argv else b"", stderr=b"")
+        fleet = mock.Mock(resolve_path=lambda p: os.path.join(self.tmp, p))
+        ring = unlock.OperatorRing(fleet, run=run)
+        with mock.patch.object(unlock.remote, "free_port", lambda: 5555), \
+                mock.patch.object(unlock.remote, "_answers", lambda a, p=22, timeout=2: True), \
+                mock.patch.object(unlock.atexit, "register"):
+            self.assertEqual(ring.start(), 5555)
+        self.assertEqual(ring.thumbprint(), "OPTHUMB")
+        ring.stop()
+        prefix = ["flatpak-spawn", "--host", "--watch-bus", "podman"]
+        self.assertTrue(calls and all(c[:4] == prefix for c in calls), calls)
+        started = [c for c in calls if "-d" in c][0]
+        self.assertEqual(started[4:9], ["run", "-d", "--name", "kiwi-tang-operator-5555", "-p"])
+        self.assertIn("127.0.0.1:5555:7500", started)
+
+
+class StoreClosesItself(Sandbox):
+    """The secret store closes with the screen lock and after its time: the computer's systemd, which starts the
+    Flatpak; the open store where every start of the app and the computer find it."""
+
+    def test_the_open_store_lies_in_the_apps_folder_in_memory(self):
+        st = store.Store(os.path.join(self.tmp, "net"))
+        with mock.patch.object(store.Store, "store_id", lambda s: "abc"), mock.patch.dict(os.environ, {"KIWI_STORE_RAM": ""}):
+            self.assertEqual(st._home_runtime(), os.path.join(self.run_dir, "app", APP, "kiwi-server-abc"))
+            os.makedirs(st._home_runtime())
+            with open(os.path.join(st._home_runtime(), "fleet-dir"), "w") as f:
+                f.write(os.path.join(self.tmp, "net") + "\n")
+        self.assertEqual(store.open_stores(), [os.path.join(self.tmp, "net")])
+        self.assertEqual(store._cached_key("abc"), os.path.join(self.run_dir, "app", APP, "kiwi-server-abc", "this-key"))
+
+    def test_the_screen_watcher_is_a_unit_of_the_computer(self):
+        self.tool("systemctl", "true")
+        calls = []
+        self.assertTrue(store.screen_watcher(True, runner=lambda argv, **kw: calls.append(argv) or mock.Mock(returncode=0)))
+        with open(os.path.join(self.tmp, ".config", "systemd", "user", store.SCREEN_UNIT)) as f:
+            self.assertIn("ExecStart=flatpak run --command=kiwi-server %s secrets screen-watch -" % APP, f.read())
+        self.assertEqual(calls[-1], util.on_host(["systemctl", "--user", "enable", "--now", store.SCREEN_UNIT]))
+        # and it watches the computer's own session bus
+        with mock.patch.object(store.subprocess, "Popen") as popen:
+            popen.return_value.stdout = iter(())
+            store.watch_screen(on_lock=list)
+        self.assertEqual(popen.call_args[0][0][:5], ["flatpak-spawn", "--host", "--watch-bus", "dbus-monitor", "--session"])
+
+    def test_the_store_closes_after_its_time_by_the_computers_timer(self):
+        self.tool("systemctl", "true")
+        self.tool("systemd-run", "true")
+        st = mock.Mock(store_id=lambda: "abc", _locks_at_file=lambda: os.path.join(self.tmp, "locks-at"))
+        fleet = os.path.join(self.tmp, "net", "fleet.yaml")
+        self.assertTrue(store.schedule_lock(st, fleet, "30m"))
+        self.assertIn("systemd-run --user --quiet --unit kiwi-lock-abc --on-active 30m flatpak run --command=kiwi-server %s "
+                      "secrets lock %s" % (APP, fleet), self.calls())
+        self.assertIn("systemctl --user stop kiwi-lock-abc.timer", self.calls())
+
+    def test_the_prune_timer_starts_the_flatpak(self):
+        calls = []
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            backup.prune_timer("/home/a/net/fleet.yaml", "week", systemctl=lambda *a: calls.append(a) or mock.Mock(returncode=0))
+        unit = backup._prune_unit("/home/a/net/fleet.yaml")
+        with open(os.path.join(self.tmp, ".config", "systemd", "user", unit + ".service")) as f:
+            self.assertIn("ExecStart=flatpak run --command=kiwi-server %s prune /home/a/net/fleet.yaml" % APP, f.read())
+        with mock.patch.object(backup.subprocess, "run") as run:
+            backup._systemctl_user("daemon-reload")
+        self.assertEqual(run.call_args[0][0], util.on_host(["systemctl", "--user", "daemon-reload"]))
+
+
+class Drives:
+    """A stand-in for UDisks2: a USB stick (sdb, a mounted partition on it), the computer's own disk (nvme0n1)."""
+
+    def __init__(self, target, size=64 * 2 ** 20):
+        B = "/org/freedesktop/UDisks2/block_devices/"
+        D = "/org/freedesktop/UDisks2/drives/"
+        self.target, self.unmounted, self.opened = target, [], []
+        self.tree = {
+            B + "sdb": {stick.BLOCK: {"Device": b"/dev/sdb\0", "PreferredDevice": b"/dev/sdb\0", "Symlinks": [],
+                                      "Drive": D + "stick", "Size": size, "HintSystem": False}},
+            B + "sdb1": {stick.BLOCK: {"Device": b"/dev/sdb1\0", "Drive": D + "stick", "Size": size},
+                         stick.PART: {}, stick.FS: {"MountPoints": [b"/run/media/a/STICK\0"]}},
+            D + "stick": {stick.DRIVE: {"ConnectionBus": "usb", "Removable": True}},
+            B + "nvme0n1": {stick.BLOCK: {"Device": b"/dev/nvme0n1\0", "Drive": D + "disk", "Size": 2 ** 40,
+                                          "HintSystem": True}},
+            D + "disk": {stick.DRIVE: {"ConnectionBus": "", "Removable": False}},
+        }
+
+    def objects(self):
+        return self.tree
+
+    def unmount(self, path):
+        self.unmounted.append(path)
+
+    def open_for_writing(self, path):
+        self.opened.append(path)
+        return os.open(self.target, os.O_WRONLY)
+
+
+class WriteAStick(unittest.TestCase):
+    """A USB stick written through UDisks2 (polkit asks there), in place of sudo dd."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="kiwi-stick-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.image = os.path.join(self.tmp, "papaya.iso")
+        with open(self.image, "wb") as f:
+            f.write(os.urandom(9 * 2 ** 20 + 7))
+        self.target = os.path.join(self.tmp, "stick")
+        open(self.target, "wb").close()
+
+    def test_the_image_is_written_whole_after_its_partitions_are_unmounted(self):
+        bus, said = Drives(self.target), []
+        self.assertEqual(stick.write(self.image, "/dev/sdb", bus=bus, progress=lambda d, t: said.append(d * 100 // t)),
+                         9 * 2 ** 20 + 7)
+        with open(self.image, "rb") as a, open(self.target, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        self.assertEqual(bus.unmounted, ["/org/freedesktop/UDisks2/block_devices/sdb1"])
+        self.assertEqual(bus.opened, ["/org/freedesktop/UDisks2/block_devices/sdb"])
+        self.assertEqual(said[-1], 100)
+
+    def test_only_a_whole_usb_stick_that_holds_it(self):
+        for device, why in (("/dev/nvme0n1", "/dev/nvme0n1 is not a USB stick"), ("/dev/sdb1", "/dev/sdb1 is a partition"),
+                            ("/dev/sdz", "/dev/sdz: no such drive")):
+            bus = Drives(self.target)
+            with self.assertRaises(util.KiwiError) as e:
+                stick.write(self.image, device, bus=bus)
+            self.assertIn(why, str(e.exception))
+            self.assertEqual(bus.opened, [])
+        with self.assertRaises(util.KiwiError) as e:
+            stick.write(self.image, "/dev/sdb", bus=Drives(self.target, size=2 ** 20))
+        self.assertIn("/dev/sdb holds 1 MB, the file has 9 MB", str(e.exception))
+
+    def test_the_command_asks_first_and_lists_the_sticks(self):
+        out = io.StringIO()
+        with mock.patch.object(stick, "usb_sticks", lambda: [("/dev/sdb", "16G SanDisk")]), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(out):
+            cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image]))
+            self.assertIn("USB sticks plugged in right now: /dev/sdb (16G SanDisk)", out.getvalue())
+            with mock.patch.object(sys.stdin, "isatty", lambda: False), self.assertRaises(util.KiwiError) as e:
+                cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
+            self.assertIn("erases everything on /dev/sdb: run this in a terminal, or with --yes", str(e.exception))
+            with mock.patch.object(stick, "Bus", lambda: Drives(self.target)):
+                cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb", "--yes"]))
+        self.assertIn("papaya.iso is on /dev/sdb (9 MB): take the stick out and start the machine from it", out.getvalue())
+        with open(self.image, "rb") as a, open(self.target, "rb") as b:
+            self.assertEqual(a.read(), b.read())
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ import urllib.parse
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
-from . import machineagent as agentmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
+from . import machineagent as agentmod, stick as stickmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import careful as carefulmod, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from . import osimage as osimagemod, renew as renewmod, selfunlock
@@ -270,7 +270,7 @@ def host_readme(host, o, bundle=None):
         L += ["%s.img" % host.name,
               "    The board's Armbian (%s) with the first boot written in. Flash it to the SD card" % host.cfg["armbian"].get("board"),
               "    or the eMMC and boot: it makes the local admin user with the network's SSH keys, then the role runs.",
-              "        sudo dd if=%s.img of=/dev/sdX bs=4M status=progress oflag=sync" % host.name, "",
+              "        kiwi-server stick %s.img /dev/sdX" % host.name, "",
               "On the board:",
               "    journalctl -u kiwi-adopt -u kiwi-role -f   follow the first boot", ""]
         return "\n".join(L)
@@ -288,7 +288,7 @@ def host_readme(host, o, bundle=None):
     L += ["%s.iso" % host.name,
           "    Boot it and walk away: it installs to %s WITHOUT ASKING, reboots, and" % disk,
           "    the role runs on first boot. Write it with:",
-          "        sudo dd if=%s.iso of=/dev/sdX bs=4M status=progress oflag=sync" % host.name, "",
+          "        kiwi-server stick %s.iso /dev/sdX" % host.name, "",
           "On the machine:",
           "    journalctl -u kiwi-role -f            follow the first boot",
           "    cat /var/lib/kiwi-server/role.done    when it finished",
@@ -2355,20 +2355,6 @@ def cmd_list(args):
         print("    next: %s" % r["next"])
 
 
-def usb_sticks():
-    """[(device, size and model)] of the USB drives plugged in right now."""
-    try:
-        r = subprocess.run(["lsblk", "-dnpo", "NAME,TRAN,RM,SIZE,MODEL"], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    out = []
-    for line in r.stdout.splitlines():
-        f = line.split(None, 4)
-        if len(f) >= 4 and f[1] == "usb":
-            out.append((f[0], " ".join(f[3:])))
-    return out
-
-
 STARTS_IN = 300         # seconds a machine that was given its disk's key has to start its system
 
 
@@ -2586,16 +2572,16 @@ def cmd_next(args):
     elif is_master(h):
         util.say("a rented server: upload the file as an ISO at your hosting provider and start the server from it")
     else:
-        sticks = usb_sticks()
+        sticks = stickmod.usb_sticks()
         dev = sticks[0][0] if len(sticks) == 1 else "/dev/sdX"
         util.say("write it to a USB stick (everything on the stick is erased):")
-        print("    sudo dd if=%s of=%s bs=4M status=progress conv=fsync" % (iso, dev))
+        print("    kiwi-server stick %s %s" % (shown_path(iso), dev))
         if len(sticks) == 1:
             util.say("the USB stick plugged in right now is %s (%s)" % sticks[0])
         elif sticks:
             util.say("USB drives plugged in right now: %s" % ", ".join("%s (%s)" % s for s in sticks))
         else:
-            util.say("no USB stick is plugged in right now; lsblk shows its name once it is")
+            util.say("no USB stick is plugged in right now; kiwi-server stick %s names it once it is" % shown_path(iso))
         util.say("then start %s from the USB stick. EVERYTHING ON THAT MACHINE'S DISK IS ERASED." % h.name)
     util.say("the machine installs itself; %s. Then run this again" % after)
     if not tgt:
@@ -9388,17 +9374,12 @@ def cmd_client(args):
     if args.action == "install":
         if bool(args.here) == bool(args.ssh):
             raise KiwiError("where? --here for this computer, or --ssh USER@ADDRESS for another")
-        if args.here and util.in_flatpak():     # no sudo in the sandbox, and no way out of it to this computer's root
-            raise util.Worded("Kiwi Server as a Flatpak cannot put Kiwi Agent onto this computer: kiwi-server desktop invite %s %s "
-                              "--code gives the code to type into Kiwi Agent here" % (typed_path(args.fleet), name),
-                              "Kiwi Server as a Flatpak cannot put Kiwi Agent onto this computer: type the desktop's invite "
-                              "code into Kiwi Agent here")
         if not controlsync.remote_of(fleet.dir):
             raise util.NamedError("not-joined", "the control node enrols the desktop: join it as a controller first (kiwi-server control join %s "
                                   "LINK)" % typed_path(args.fleet), page=NOT_JOINED % "the control node enrols the desktop")
         script = controlsync.client_script_api(fleet.dir, name).encode()       # on stdin: a one-time key is in it
-        if args.here:       # sudo asks for this computer's password on the terminal, if it does
-            r = subprocess.run(["sudo", "sh"], input=script)
+        if args.here:       # sudo asks for this computer's password on the terminal (the Flatpak: pkexec, its dialog)
+            r = subprocess.run(util.as_root(["sh"]), input=script)
             if r.returncode != 0:
                 raise KiwiError("kiwi-client-agent was not put in place (exit %d)" % r.returncode)
         else:
@@ -9482,9 +9463,6 @@ def cmd_connect(args):
     if args.remove:
         if connectmod.have_networkmanager() and connectmod.down(domain):
             util.say("the connection %s is gone from this computer" % connectmod.connection_name(domain))
-        elif util.in_flatpak():
-            util.say("Kiwi Server as a Flatpak cannot change this computer's VPN: remove its WireGuard VPN of this network "
-                     "in its network settings yourself")
         rc = main(["enroll", path, name, "--remove"] + (["--ssh", args.ssh] if args.ssh else []))
         if rc:
             raise SystemExit(rc)
@@ -9510,9 +9488,7 @@ def cmd_connect(args):
             raise SystemExit(rc)
     tls = fleet.defaults.get("tls") or {}
     ca = os.path.join(fleet.resolve_path(tls.get("ca_dir") or "secrets/ca"), "kiwiCA.pem")
-    if util.in_flatpak():       # the computer has its NetworkManager: the sandbox does not reach it
-        util.say(connectmod.FLATPAK_IMPORT % shown_path(conf))
-    elif not connectmod.have_networkmanager():
+    if not connectmod.have_networkmanager():
         util.say("this computer has no NetworkManager: import %s into its WireGuard program yourself" % shown_path(conf))
     else:
         # the network's public names lead to their machines on the VPN as well (its DNS says so)
@@ -13825,6 +13801,33 @@ def cmd_toolchain(args):
         print("  %-17s %s" % (t, h or "MISSING — " + w))
 
 
+def cmd_stick(args):
+    """Install media onto a USB stick through UDisks2 (stick.py): the computer's password dialog asks where it wants
+    to, in the installed app and in the Flatpak; no sudo dd."""
+    if not os.path.isfile(args.file):
+        raise KiwiError("%s: no such file" % args.file)
+    sticks = stickmod.usb_sticks()
+    if not args.device:
+        if sticks:
+            util.say("USB sticks plugged in right now: %s" % ", ".join("%s (%s)" % s for s in sticks))
+            util.say("kiwi-server stick %s %s writes it there" % (shown_path(args.file), sticks[0][0]))
+        else:
+            util.say("no USB stick is plugged in right now")
+        return
+    what = dict(sticks).get(args.device, "")
+    if not args.yes:
+        if not sys.stdin.isatty():      # erasing a stick is never taken for granted
+            raise KiwiError("writing %s erases everything on %s: run this in a terminal, or with --yes" % (args.file, args.device))
+        if input("Write %s to %s%s? EVERYTHING ON IT IS ERASED. [y/N]: " % (
+                os.path.basename(args.file), args.device, " (%s)" % what if what else "")).strip().lower() not in ("y", "yes"):
+            util.say("nothing written")
+            return
+    written = stickmod.write(args.file, args.device,
+                             progress=lambda done, total: util.say("%d %% written" % (done * 100 // total)))
+    util.say("%s is on %s (%d MB): take the stick out and start the machine from it" % (
+        os.path.basename(args.file), args.device, written // 10 ** 6))
+
+
 def cmd_doctor(args):
     checks = []
 
@@ -14354,6 +14357,8 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 module sources: modules from other repositories, pinned to a commit
   kiwi-server targets                           coreos, ucore, debian, armbian, coreos-ram: the operating systems
   kiwi-server toolchain [status|build]          the build tools: butane / coreos-installer / xorriso, native or container
+  kiwi-server stick <file> [device] [--yes]     install media onto a USB stick (everything on it is erased);
+                                                without a device: the USB sticks plugged in now
   kiwi-server doctor                            is everything here?
 
 The same commands by what they act on (the names above keep working; kiwi-server <noun> lists its own):
@@ -15122,6 +15127,9 @@ def build_parser():
     s.add_argument("file", nargs="?", metavar="fleet file", help="use: the network's fleet file, or its folder")
     sub("targets", cmd_targets)
     sub("toolchain", cmd_toolchain).add_argument("action", nargs="?", choices=("status", "build"))
+    s = sub("stick", cmd_stick); s.add_argument("file", help="the install media: an .iso or .img file")
+    s.add_argument("device", nargs="?", help="the USB stick, as /dev/sdX (without: the sticks plugged in now)")
+    s.add_argument("--yes", action="store_true", help="write without asking first")
     sub("doctor", cmd_doctor)
     sub("version", cmd_version)
     s = sub("helper", cmd_agent, aliases=["agent"])

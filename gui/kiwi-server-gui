@@ -9423,7 +9423,8 @@ class Window(Adw.ApplicationWindow):
             on_done = self.doc.get(h, ("install", "on_done")) or self.doc.get("defaults", ("install", "on_done")) or "poweroff"
             how = ("wait until it has rebooted by itself" if on_done == "reboot" else
                    "wait until it turns itself off. Take the install media out and power it on again")
-            return ("Start the %s from the install media and %s. Then press the button." % ("server" if master else "machine", how),
+            return ("%s the %s from the install media and %s. Then press the button." % (
+                "Start" if master else "Write them to a USB stick (Write stick), start", "server" if master else "machine", how),
                     "Set up", lambda: self.confirm_apply(h))
         if phase == "bare":
             return ("No role yet: choose its role in its settings (gateway node or a server). Then it "
@@ -9435,6 +9436,45 @@ class Window(Adw.ApplicationWindow):
             why = why[len(h) + 2:]
         return ("Its settings are not complete yet: %s." % why.rstrip("."), "Open settings",
                 lambda: self.open_settings(h, ""))
+
+    def media_file(self, h):
+        """Its install media on this computer (output/NAME/NAME.iso, .img of a board), or None."""
+        for ext in (".iso", ".img"):
+            f = os.path.join(self.doc.dir, "output", h, h + ext)
+            if os.path.isfile(f):
+                return f
+        return None
+
+    def add_stick(self, row, h):
+        """Write stick beside a machine's next step while it waits for its install (`kiwi-server stick`: UDisks2,
+        the computer's password dialog where it asks)."""
+        media = self.media_file(h) if self.phase_of(h) == "install" and self.group_of(h) != "Masters" else None
+        if media:
+            b = Gtk.Button(label="Write stick…", valign=Gtk.Align.CENTER)
+            b.connect("clicked", lambda *_: self.write_stick(h, media))
+            row.add_suffix(b)
+
+    def write_stick(self, h, media):
+        from kiwiserver import stick as stickmod
+        sticks = stickmod.usb_sticks()
+        if not sticks:
+            self.toast("No USB stick is plugged in", "warning")
+            return
+        dlg = Adw.AlertDialog(heading="Write USB stick?", body="%s's install media onto the stick. Everything on it is "
+                              "erased." % h)
+        pick = Gtk.DropDown.new_from_strings(["%s (%s)" % s for s in sticks])
+        dlg.set_extra_child(pick)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Write")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def resp(_d, r):
+            if r == "go":
+                dev = sticks[pick.get_selected()][0]
+                self.spawn(["stick", media, dev, "--yes"], "Writing %s's install media to %s…" % (h, dev))
+        dlg.connect("response", resp)
+        dlg.present(self)
 
     def guide_group(self, fresh):
         """Getting started: one machine after the other, the master first; one sentence and one
@@ -9451,6 +9491,7 @@ class Window(Adw.ApplicationWindow):
                 b.add_css_class("suggested-action")
             b.connect("clicked", lambda _b, a=action: a())
             row.add_suffix(b)
+            self.add_stick(row, h)
             g.add(row)
         return g
 
@@ -12368,6 +12409,7 @@ class Window(Adw.ApplicationWindow):
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
             row.add_suffix(b)
+            self.add_stick(row, name)
             g.add(row)
             return g
 
@@ -12627,6 +12669,7 @@ class Window(Adw.ApplicationWindow):
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
             row.add_suffix(b)
+            self.add_stick(row, name)
             g.add(row)
             parts.append(g)
         if problems:

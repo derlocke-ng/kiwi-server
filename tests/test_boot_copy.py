@@ -25,7 +25,9 @@ STUBS = {
                'case " $* " in *" -r "*) printf \'%s\\n\' "$t" ;; *) printf \'%s\\n\' "$t" | awk \'{ l[NR] = $0; if (length($1) > w) w = length($1) }'
                ' END { for (i = 1; i <= NR; i++) { split(l[i], a, " "); printf "%-" w "s %s\\n", a[1], substr(l[i], length(a[1]) + 2) } }\' ;; esac\n',
     "unshare": '#!/bin/sh\necho "unshare $1 $2 $3" >> "$FAKE_LOG"\nshift 3\nexec "$@"\n',
-    "mount": '#!/bin/sh\necho "mount $*" >> "$FAKE_LOG"\n[ -z "${FAKE_RO:-}" ]\n',
+    # FAKE_RO: no mount works; FAKE_NO_BACK: remount,ro does not (a file open for writing there, EBUSY)
+    "mount": '#!/bin/sh\necho "mount $*" >> "$FAKE_LOG"\ncase "$*" in *remount,ro*) [ -z "${FAKE_NO_BACK:-}" ] || exit 32 ;; esac\n'
+             '[ -z "${FAKE_RO:-}" ]\n',
     # FAKE_DF_K: KB free without our folder's files (FAKE_TAKEN_K fewer once FAKE_TAKEN_ON is there: the system took it)
     "df": '#!/bin/sh\ncase " ${FAKE_FAIL:-} " in *" df "*) exit 1 ;; esac\n[ -n "${FAKE_DF_K:-}" ] || exec "$REAL_DF" "$@"\n'
           'eval b=\\${$#}\nu=$("$REAL_FIND" "$b/kiwi-network-backup" -type f -printf \'%s\\n\' 2>/dev/null | awk \'{ s += $1 } END { print int(s / 1024) }\')\n'
@@ -196,20 +198,79 @@ class TestOnTheMachine(unittest.TestCase):
         self.assertEqual(m.store(COPY, BOOT_ROOM_OSTREE=1, BOOT_ROOM=1), ("full", ""))
 
     def test_a_read_only_boot_partition_is_written_in_a_namespace_of_its_own(self):
-        m = Machine(self.tmp, "ext4 ro,relatime ro,seclabel / 8:1")
+        """Its mount's own flag is lifted there alone (a bind remount, as wipe.BOOT_COPY's deletion does it): a plain remount,rw made
+        the file system writable for every mount of it (backlog 516; the lab, 26 Dec 2026, on Fedora CoreOS 45 and Debian 13)."""
+        m = Machine(self.tmp, "ext4 ro,relatime rw,seclabel / 8:1")             # (Fedora CoreOS: read-only for its mount)
         self.assertEqual(m.store(COPY), ("kept", NAME))
-        self.assertEqual(m.said().splitlines(), ["unshare -m --propagation private", "mount -o remount,rw " + m.boot])
-        m = Machine(os.path.join(self.tmp, "2"), "ext4 ro,relatime ro / 8:1", ro=True)   # it cannot be written: nothing is
+        self.assertEqual(m.said().splitlines(), ["unshare -m --propagation private", "mount -o remount,bind,rw " + m.boot])
+        m = Machine(os.path.join(self.tmp, "2"), "ext4 ro,relatime rw / 8:1", ro=True)   # it cannot be lifted: nothing is written
         self.assertEqual(m.store(COPY), ("read-only", ""))
         self.assertIsNone(m.folder())
 
+    RO = "ext4 ro,relatime ro / 8:1"            # (mounted ro, as fstab's ro does it on Debian: the file system's own flag too)
+
+    def lifted(self, m):
+        return os.path.exists(os.path.join(m.work, "kiwi-boot-copy-lifted"))
+
+    def test_a_file_system_read_only_itself_is_written_and_read_only_again(self):
+        """A machine that got its copy keeps getting it (backlog 516): its file system's flag is lifted for the write, as before, and
+        put back after it. Before, it stayed writable (the lab, 26 Dec 2026: "ro,relatime ro" -> "ro,relatime rw" on Debian 13)."""
+        for opts in (self.RO, "vfat ro,relatime ro,fmask=0022 / 8:1"):
+            m = Machine(os.path.join(self.tmp, opts.split()[0]), opts)
+            self.assertEqual(m.store(COPY), ("kept", NAME), opts)
+            self.assertEqual(m.said().splitlines(), ["unshare -m --propagation private", "mount -o remount,rw " + m.boot,
+                                                     "mount -o remount,ro " + m.boot], opts)
+            self.assertFalse(self.lifted(m))
+
+    def test_a_copy_that_does_not_fit_or_fails_puts_it_back_too(self):
+        m = Machine(self.tmp, self.RO, FAKE_DF_K="4000")
+        self.assertEqual(m.store(COPY, BOOT_ROOM=4000 << 10), ("full", ""))
+        self.assertEqual(m.said().splitlines()[-1], "mount -o remount,ro " + m.boot)
+        m = Machine(os.path.join(self.tmp, "2"), self.RO, FAKE_FAIL="sync")
+        self.assertEqual(m.store(COPY), ("failed", ""))
+        self.assertEqual(m.said().splitlines()[-1], "mount -o remount,ro " + m.boot)
+        self.assertFalse(self.lifted(m))
+
+    def test_a_signal_half_way_puts_it_back(self):
+        m = Machine(self.tmp, self.RO, FAKE_SLOW="30")
+        with mock.patch.object(backup, "BOOT", m.boot), mock.patch.object(backup, "BOOT_WORK", m.work):
+            script = backup.boot_script(COPY, NAME)
+        p = subprocess.Popen(["sh", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=m.env, start_new_session=True)
+        p.stdin.write(COPY)
+        p.stdin.close()
+        for _i in range(100):
+            if "remount,rw" in m.said():
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
+        os.killpg(p.pid, 15)            # (TERM to all of it, as a stopped service gets it)
+        p.wait(timeout=30)
+        p.stdout.close()
+        self.assertEqual(m.said().splitlines()[-1], "mount -o remount,ro " + m.boot)
+        self.assertFalse(self.lifted(m))
+
+    def test_a_run_killed_outright_is_put_back_by_the_next_one_first(self):
+        m = Machine(self.tmp, self.RO)
+        write(os.path.join(m.work, "kiwi-boot-copy-lifted"), m.boot + "\n")      # (what a killed one left: its mark)
+        self.assertEqual(m.store(COPY), ("kept", NAME))
+        self.assertEqual(m.said().splitlines()[0], "mount -o remount,ro " + m.boot)
+        self.assertFalse(self.lifted(m))
+        m = Machine(os.path.join(self.tmp, "2"), "ext4 rw,relatime rw / 8:1", FAKE_NO_BACK="1")
+        write(os.path.join(m.work, "kiwi-boot-copy-lifted"), m.boot + "\n")
+        self.assertEqual((m.store(COPY), m.folder()), (("failed", ""), None))       # (not put back: nothing is written, the mark stays)
+        self.assertTrue(self.lifted(m))
+
+    def test_one_that_cannot_be_put_back_is_no_copy_kept(self):
+        m = Machine(self.tmp, self.RO, FAKE_NO_BACK="1")
+        self.assertEqual(m.store(COPY), ("failed", ""))
+        self.assertTrue(self.lifted(m))                 # (the next run tries again first)
+
     def test_read_only_beneath_a_writable_mount_is_left_so(self):
-        # the file system read-only under a mount that is not (ext4 after an error, errors=remount-ro): a remount would make
-        # it writable for everybody
+        # the file system read-only under a mount that is not (ext4 after an error, errors=remount-ro): lifting that is for everybody
         m = Machine(self.tmp, "ext4 rw,relatime ro,seclabel / 8:1")
         self.assertEqual((m.store(COPY), m.said(), m.folder()), (("read-only", ""), "", None))
-        # mounted once more elsewhere without ro of its own: that one would become writable
-        m = Machine(os.path.join(self.tmp, "2"), "ext4 ro,relatime ro / 8:1", FAKE_ALL="8:1 ro,relatime\n8:1 rw,relatime")
+        # mounted once more elsewhere without ro of its own: left as it is
+        m = Machine(os.path.join(self.tmp, "2"), "ext4 ro,relatime rw / 8:1", FAKE_ALL="8:1 ro,relatime\n8:1 rw,relatime")
         self.assertEqual((m.store(COPY), m.said(), m.folder()), (("read-only", ""), "", None))
 
     def test_what_a_run_cut_off_left_in_run_goes(self):

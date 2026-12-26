@@ -22,7 +22,7 @@ SHOTS = runpy.run_path(os.path.join(HERE, "app-shots.py"), run_name="app_shots")
 gui, shot, settled, walk = SHOTS["gui"], SHOTS["shot"], SHOTS["settled"], SHOTS["walk"]
 Adw, Gtk, GLib = SHOTS["Adw"], SHOTS["Gtk"], SHOTS["GLib"]
 FLEET, OUT = SHOTS["FLEET"], SHOTS["OUT"]
-STATES = ["01-asking", "02-normal", "03-only-here", "04-silent", "05-not-possible"]
+STATES = ["01-asking", "02-normal", "03-only-here", "04-silent", "05-not-possible", "06-silent-record"]
 NOW, SENT = {"answer": None}, []
 
 
@@ -74,7 +74,7 @@ def script(win):
         win.remove_host_dialog()
         yield 1500
         dlg = win.get_visible_dialog()
-        yield from shot("%d-app-%s" % (n, state[3:]), win)
+        yield from shot("%d-app-%s" % (n if n < 16 else n + 1, state[3:]), win)          # (16 is 03's, ticked and typed)
         print(state, "| Remove and erase can be pressed:", erases(dlg), flush=True)
         if state == "03-only-here":
             for w in walk(dlg):
@@ -100,6 +100,7 @@ def script(win):
         dlg.force_close()
         yield 700
     # what it sends: Remove and erase, ticked and typed, and nothing before
+    NOW["answer"] = answer("03-only-here")
     win.select_scope("medlar")
     yield from settled()
     dlg = win.remove_host_dialog()

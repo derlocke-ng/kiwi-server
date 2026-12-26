@@ -14295,7 +14295,7 @@ class Window(Adw.ApplicationWindow):
                 rec = began() or {}
                 again.set_sensitive(True)
                 draw(uimod.delete_progress(q, states, leave, "done" if rec.get("done") else "stopped", rec.get("backup") or "", self._said_last,
-                                           bool(rec.get("opened")), rec.get("kept") or {}))
+                                           bool(rec.get("opened")), rec.get("kept") or {}, rec.get("copies") or {}))
                 self.open_path(path, sync=False)
             # (the recovery key on its stdin, never among the arguments: `spawn` logs those)
             secret = held[0] if held else None

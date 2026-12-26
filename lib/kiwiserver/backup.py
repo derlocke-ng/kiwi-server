@@ -982,16 +982,28 @@ echo "kept $n"
 # changed, failed. Always exit 0: a word is the answer, a failed ssh is the only error. Its work folder in /run is made under
 # the lock, so one that a killed run left is removed by the next. The mount on top at /boot counts (findmnt lists the bottom
 # one first); a whole partition only (FSROOT /, not a folder bound there). Read-only: its own mount's flag (VFS-OPTIONS) is
-# what a private namespace may lift; read-only beneath a writable mount (the file system after an error), or mounted once
-# more without that flag of its own, is left as it is: a remount would make it writable for everybody.
+# what a private namespace lifts, for that mount alone (a bind remount, as wipe.BOOT_COPY's deletion does it): the file system
+# and every other mount stay as they are. Both read-only (mounted `ro`, as fstab's ro does it on Debian and Armbian): the file
+# system's own flag is lifted in the namespace for the write (a plain remount, as before; for that moment the file system is
+# writable through every mount of it without a read-only flag of its own, /boot keeps its own), and put back on every way
+# out: the write's end, a copy that does not fit, a failure, a signal (the trap). The mark in /run says it is lifted, so a run
+# killed outright is put back by the next one, under the lock, before anything else. Read-only beneath a writable mount (the
+# file system after an error), or mounted once more without that flag of its own, is not written.
 _BOOT_SCRIPT = r"""set -u
 b=@BOOT@
 command -v findmnt > /dev/null && command -v flock > /dev/null || { cat > /dev/null; echo failed; exit 0; }
 exec 9> @WORK@/kiwi-boot-copy.lock
 flock -w 60 9 || { cat > /dev/null; echo busy; exit 0; }
+lifted=@WORK@/kiwi-boot-copy-lifted
+back() {
+    [ -e "$lifted" ] || return 0
+    for _t in 1 2 3 4 5; do mount -o remount,ro "$(cat "$lifted")" 2>/dev/null && { rm -f "$lifted"; return 0; }; sleep 1; done
+    return 1
+}
+back || { cat > /dev/null; echo failed; exit 0; }
 rm -rf @WORK@/kiwi-boot-copy.??????
 w=$(mktemp -d @WORK@/kiwi-boot-copy.XXXXXX) || { cat > /dev/null; echo failed; exit 0; }
-trap 'rm -rf "$w"' EXIT
+trap 'back || echo failed; rm -rf "$w"' EXIT
 trap 'exit 1' HUP INT TERM PIPE
 cat > "$w/in" || { echo failed; exit 0; }
 if [ "$(wc -c < "$w/in")" -ne @SIZE@ ] || [ "$(sha256sum < "$w/in" | cut -c1-64)" != @SUM@ ]; then echo changed; exit 0; fi
@@ -1003,8 +1015,14 @@ cat > "$w/put.sh" <<'KIWI_EOF' || { echo failed; exit 0; }
 case ",${2:-}," in
     *,ro,*) findmnt -n -r -o MAJ:MIN,VFS-OPTIONS | awk -v d="${5:-}" '$1 == d && ("," $2 ",") !~ /,ro,/ { x = 1 } END { exit x }' \
                 || { echo read-only; exit 0; }
-            timeout -k 5 @PUTTIME@ unshare -m --propagation private sh -c 'mount -o remount,rw "$1" 2>/dev/null || { echo read-only; exit 0; }; sh "$2" "$1" "$3"' \
-                _ "$b" "$w/put.sh" "$w/in" || echo failed ;;
+            case ",${3:-}," in
+                *,ro,*) printf '%s\n' "$b" > "$lifted" || { echo failed; exit 0; }
+                        lift="remount,rw" ;;
+                *) lift="remount,bind,rw" ;;
+            esac
+            timeout -k 5 @PUTTIME@ unshare -m --propagation private sh -c 'mount -o "$4" "$1" 2>/dev/null || { echo read-only; exit 0; }; sh "$2" "$1" "$3"' \
+                _ "$b" "$w/put.sh" "$w/in" "$lift" || echo failed
+            back || echo failed ;;
     *) case ",${3:-}," in *,ro,*) echo read-only; exit 0 ;; esac
        timeout -k 5 @PUTTIME@ sh "$w/put.sh" "$b" "$w/in" || echo failed ;;
 esac

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Remove… of a machine, with Remove and erase (kiwiserver.wipe), on the control page with the made-up network, saved as
 HTML for pictures (tests/drills/add-shots.sh): while the machines are asked, a machine with nothing that is only on it, one
-with data to give up and others that count on it, one that does not answer, one whose system disk is not encrypted. The
+with data to give up and others that count on it, one that does not answer, one whose system disk is not encrypted, one that does not
+answer with a data disk its record names (NAME.data). The
 words are the ones of wipe.question; what the machines would say is made up here. Beside each, what `kiwi-server remove
 NETWORK NAME --erase --dry-run --porcelain` answers then (NN-NAME.json): Kiwi Server's pictures draw the same
 (erase-app-shots.py).
@@ -57,7 +58,16 @@ def states(path):
             ("normal", asked("quince", {}, **fresh)),
             ("only-here", asked("medlar", {"other": [usb], "plain": [{"dev": "/dev/sdc1", "size": "58.2G", "at": "/mnt/usb"}]})),
             ("silent", asked("quince")),
-            ("not-possible", asked("quince", {"system": [], "open": [{"dev": "/dev/nvme0n1p4", "at": "/"}]}, **fresh))]
+            ("not-possible", asked("quince", {"system": [], "open": [{"dev": "/dev/nvme0n1p4", "at": "/"}]}, **fresh)),
+            ("silent-record", recorded(asked))]
+
+
+def recorded(asked):
+    """quince does not answer, and its record names a data disk its LUKS password opened (NAME.data, made up here)."""
+    from unittest import mock
+    from kiwiserver import wipe
+    with mock.patch.object(wipe.luks, "data_ids", lambda h: ["4f3a9c2e-7b1d-4e6a-9c8b-2d5e0f1a3b7c"] if h.name == "quince" else []):
+        return asked("quince")
 
 
 def main():

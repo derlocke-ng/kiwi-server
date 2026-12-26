@@ -2582,7 +2582,7 @@ CARD_NONE = "No card found"
 CARD_NONE_LINE = "Put it into a card reader of a machine."
 CARD_ASK_DESC = "%s. Everything on it is erased."
 CARD_ASK_INFO = "A drive that is not plainly an SD card is written only with its name typed, never by one click."
-CARD_INFO = "Read back after the write. One cut off leaves no partition table."
+CARD_INFO = "Read back after the write. A write that is cut off leaves no partition table."
 
 
 def card_refused(d):

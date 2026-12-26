@@ -122,6 +122,12 @@ class TestTheRow(us.Controls):
                 mock.patch.object(unlock, "controller_keys", lambda fleet: {"phone": "ssh-ed25519 AAAAphone phone"}):
             self.assertNotIn("from=", unlock.authorized_lines(us.network(self).hosts["fig"])[1])
 
+    def test_boot_ssh_off_says_a_tunnels_tang_servers_go_with_it(self):
+        """Finding 12: a machine whose Tang servers come by tunnel (its openers use Boot SSH) was told only about its password."""
+        m = picture_row(target="coreos", tunnel=True)
+        ask = ui.boot_ssh_controls(m, True, 1)["switch"]["ask"]
+        self.assertEqual(ask[1], "Its Tang servers reach lychee over Boot SSH: it then waits at its screen. Apply makes it so.")
+
     def test_two_of_three_is_said_so(self):
         """Finding 15: two required out of three was "all" in the Boot SSH row."""
         m = picture_row(threshold=2, rings=[{"ring": r, "server": s, "path": "the LAN"} for r, s in

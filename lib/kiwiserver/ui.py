@@ -2513,6 +2513,8 @@ def boot_ssh_controls(m, tang, n):
     sw = {"on": on, "do": unlockset.do("ssh", "off" if on else "on", name), "tip": "Boot SSH"}
     if on:
         sw["ask"] = ["Turn off Boot SSH?", (
+            # (a machine whose Tang servers come by tunnel: its openers bring them over Boot SSH, unlock._initramfs_ssh)
+            "Its Tang servers reach %s over Boot SSH: it then waits at its screen." % name if m.get("tunnel") else
             "Unlock disk can no longer send %s its LUKS password: it waits for it at its screen." % name if not tang else
             "If Tang is silent, %s can no longer send its LUKS password." % (m.get("refill") or "Unlock disk") if n == 1 else
             "Its LUKS password can no longer be sent over the network.") + " Apply makes it so.", "Turn off"]

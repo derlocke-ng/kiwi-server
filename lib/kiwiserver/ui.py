@@ -2580,7 +2580,8 @@ def board_image_parts(name, media, builder="", job=""):
 WRITE_CARD = "Write card…"
 CARD_NONE = "No card found"
 CARD_NONE_LINE = "Put it into a card reader of a machine."
-CARD_ASK_INFO = "Not plainly an SD card: %s. Type its name to write it. Everything on it is erased."
+CARD_ASK_DESC = "%s. Everything on it is erased."
+CARD_ASK_INFO = "A drive that is not plainly an SD card is written only with its name typed, never by one click."
 CARD_INFO = "Read back after the write. One cut off leaves no partition table."
 
 
@@ -2592,7 +2593,7 @@ def card_rows(board, on, drives):
         parts = d.get("parts") or []
         line = d["refused"] or "%s · %s" % (d["model"], "%d partition%s" % (len(parts), "" if len(parts) == 1 else "s") if parts else "empty")
         out.append(row(what, line[:60], mark=("drive", d["name"]),
-                       icon=["action-unavailable-symbolic", "dim", d["refused"]] if d["refused"] else None,
+                       icon=["process-stop-symbolic", "dim", d["refused"]] if d["refused"] else None,
                        go=None if d["refused"] else "card-drive:%s:%s:%s" % (board, on, d["id"])))
     return out
 
@@ -2629,7 +2630,8 @@ def card_drive_place(board, on, d, image):
     if d["refused"]:
         parts.append({"kind": "note", "text": "Not written: %s." % d["refused"], "links": []})
     elif d["ask"]:
-        parts.append({"kind": "form", "title": "Write", "do": do, "key": "card", "complete": True, "info": CARD_ASK_INFO % d["ask"].lower(),
+        parts.append({"kind": "form", "title": "Write", "do": do, "key": "card", "complete": True, "desc": CARD_ASK_DESC % d["ask"],
+                      "info": CARD_ASK_INFO,
                       "fields": [{"name": "typed", "label": "Type %s" % d["name"], "required": True, "pattern": re.escape(d["name"])}],
                       "submit": button("Write", do, "destructive")})
     else:

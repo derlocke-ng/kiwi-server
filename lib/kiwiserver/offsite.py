@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-from . import backup as backupmod, util
+from . import backup as backupmod, remote, util
 from .util import KiwiError
 
 FOLDER = "network"                  # in the offsite folder, beside the copy of the store
@@ -54,8 +54,26 @@ def _context(ca):
     return ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
 
 
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    """A redirect keeps the login only to the same origin (scheme, host, port), and goes to HTTPS only: urllib's own carries the
+    Authorization header to wherever the answer points."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+        a, b = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(new.full_url)
+        if b.scheme != "https":
+            raise urllib.error.HTTPError(newurl, code, "a redirect away from HTTPS is not followed", headers, fp)
+        if (a.scheme, a.hostname, a.port or 443) != (b.scheme, b.hostname, b.port or 443):
+            for k in [k for k in new.headers if k.lower() == "authorization"]:
+                del new.headers[k]
+            new.unredirected_hdrs.pop("Authorization", None)
+        return new
+
+
 def _open(req, ctx):                # (a test puts its own here)
-    return urllib.request.urlopen(req, timeout=TIMEOUT, context=ctx)
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _Redirect())
+    return opener.open(req, timeout=TIMEOUT)
 
 
 def _dav(method, url, user, password, ca=None, headers=None, body=None):
@@ -130,16 +148,14 @@ def _sftp(url, user, password, host_key, commands, into, runner=subprocess.run):
     user = login(user)
     work = tempfile.mkdtemp(prefix="kiwi-offsite-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
     try:
-        known, secret, ask = (os.path.join(work, n) for n in ("known_hosts", "pass", "ask"))
+        known = os.path.join(work, "known_hosts")
         # the confirmed one, under the name ssh looks for: its type and key, from a line of host_keys or as "TYPE KEY"
         line = "%s %s" % (_entry(host, port), " ".join(host_key.split()[-2:]))
         util.write_text(known, line + "\n", 0o600)
-        util.write_text(secret, password, 0o600)
-        util.write_text(ask, "#!/bin/sh\ncat %s\n" % secret, 0o700)
         argv = ["sftp", "-q", "-P", str(port), "-o", "UserKnownHostsFile=" + known, "-o", "StrictHostKeyChecking=yes",
                 "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "PubkeyAuthentication=no",
                 "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=20", "-o", "BatchMode=no", "-b", "-", "--", "%s@%s" % (user, host)]
-        env = dict(os.environ, SSH_ASKPASS=ask, SSH_ASKPASS_REQUIRE="force", DISPLAY=os.environ.get("DISPLAY") or ":0")
+        env = remote.askpass_env(password, work)        # (the launcher reads it: RAM folders are mounted noexec here and there)
         r = runner(argv, input="".join(c + "\n" for c in commands(path, into)), capture_output=True, text=True, env=env, timeout=TIMEOUT * 5)
         said = (r.stderr or "") + (r.stdout or "")
         if r.returncode != 0:

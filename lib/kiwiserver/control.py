@@ -1323,10 +1323,11 @@ class Control:
         self.audit(user, "downloaded a network backup")
         return name, data
 
-    def network_copy_sent(self):
-        """The one just made went out to the browser to its end (web.network_copy): Recovery counts it from now."""
+    def network_copy_sent(self, data=None):
+        """The one just made went out to the browser to its end (web.network_copy): Recovery counts it from now, with the
+        recovery key that one opens with (`data`: it was made before a new key that may have come while it went out)."""
         from . import config, recovery
-        recovery.record_copy(config.Fleet.load(self.fleet_path), fetched=True)
+        recovery.record_copy(config.Fleet.load(self.fleet_path), fetched=True, data=data)
 
     def incident_report(self, since, until, lang="de", user="admin"):
         """(file name, Markdown) of an incident report for [since, until] from the audit log (incident.py)."""

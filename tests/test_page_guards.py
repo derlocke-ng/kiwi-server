@@ -148,11 +148,12 @@ class WhatAStrangerMaySend(WebBase):
             self.assertFalse(noted.called)                                          # made: nobody has it yet
             req = urllib.request.Request(self.url + "/backups/network.tar", headers={"Cookie": self.cookie})
             with urllib.request.urlopen(req) as r:
-                self.assertTrue(r.read())
+                got = r.read()
+            self.assertTrue(got)
             end = time.time() + 10
             while not noted.called and time.time() < end:
                 time.sleep(0.05)
-            self.assertEqual(noted.call_args.kwargs, {"fetched": True})
+            self.assertEqual(noted.call_args.kwargs, {"fetched": True, "data": got})      # (its key is read from what went out)
             # one that hangs up after the first bytes has no copy
             noted.reset_mock()
             host, port = self.url[7:].split(":")

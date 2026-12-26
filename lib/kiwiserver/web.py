@@ -8463,7 +8463,7 @@ def make_app(control: Control):
         async def pieces():         # a download counts for Recovery once all of it went out: one that breaks off ends here
             for i in range(0, len(data), 65536):
                 yield data[i:i + 65536]
-            await run_in_threadpool(control.network_copy_sent)
+            await run_in_threadpool(control.network_copy_sent, data)
         return StreamingResponse(pieces(), media_type="application/x-tar", headers={
             "Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store",
             "Content-Length": str(len(data)), "X-Accel-Buffering": "no"})       # (nginx would take it all at once)

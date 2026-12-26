@@ -15840,7 +15840,7 @@ peers=4 3
         state, problems, notes = facts.assess(facts.parse(base + ok + un, local_now=now))
         self.assertEqual((state, problems), ("ok", []))
         self.assertIn("restore test of cloud not run: no room in /var/tmp to restore its database part", notes)
-        self.assertIn("restore last tested 60 minutes ago", notes)
+        self.assertIn("restore last tested 2 days ago", notes)          # (the last test that ran)
         # whether its timer is set up, and a turn it missed for a backup that ran
         f = facts.parse(base + "backup_test_on=yes\nbackup_test_missed=%d waited\n" % (now - 7200), local_now=now)
         self.assertEqual((f["backup"]["test_on"], f["backup"]["test_missed"]), (True, {"age": 7200, "how": "waited"}))
@@ -18267,6 +18267,29 @@ class TestControl(StoreBase):
         subprocess.run([store._tool("age"), "-e", "-R", r2, "-o", st.file], input=store.snapshot(tree), check=True)
         self.assertEqual(c.reload_if_pushed(), "locked")
         self.assertTrue(c.locked())
+
+    def test_a_network_backup_after_a_push_is_of_the_pushed_store(self):
+        """A controller pushed a newer store while this node's is open: no network backup of a store this node did not take
+        (create_copy alone refuses it), and the node's own network backup takes the pushed one first (its Gate, as every job
+        does with reload_if_pushed), so it is made, of the pushed store, now and after."""
+        self.init()
+        c = self.control()
+        c.set_password(self.PW)
+        c.login(self.PW)
+        st = store.Store.for_fleet(self.f.path)
+        c.network_copy("admin")
+        tree = os.path.join(self.tmp, "elsewhere")
+        store.extract(store.snapshot(self.secrets), tree)
+        write(os.path.join(tree, "new.conf"), "pushed")
+        subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file], input=store.snapshot(tree), check=True)
+        with self.assertRaisesRegex(KiwiError, "no network backup was made"):
+            backup.create_copy(config.Fleet.load(c.fleet_path))
+        _name, data = c.network_copy("admin")
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")         # taken
+        self.assertEqual(backup.read_copy(data)[1][store.FILE], util.read_bytes(st.file))
+        self.assertIsNone(c.reload_if_pushed())
+        c.network_copy("admin")                         # (and the next one)
+        backup.create_copy(config.Fleet.load(c.fleet_path))
 
     def test_a_copy_comes_back_on_a_node_with_a_new_password_and_no_keyring_way(self):
         recovery = self.init()                      # a network made on a computer: desktop, recovery

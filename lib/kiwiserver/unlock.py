@@ -1104,6 +1104,8 @@ def unbind_rings(host, tgt):
                       "here to check before they go" % host.name)
         return False
     out = remote.run(tgt, UNBIND_SCRIPT, data=key.encode()).decode(errors="replace")
+    from . import tangkeys
+    tangkeys.applied_now(host.fleet, host.name, None)
     gone = [ln for ln in out.splitlines() if ln.startswith("unbound ")]
     if gone:
         util.say("%s: it names no Tang server any more: %d Clevis binding(s) removed; its disk unlocks with its LUKS password"
@@ -1509,6 +1511,8 @@ def bind(host, tgt, servers, force=False):
     if not coreos and b"updated" in remote.run(tgt, PREPARE_DEBIAN, (_ip_setting(host) + "\n" + iface + "\n").encode()):
         util.say("%s: the initramfs now brings up the network at boot" % host.name)
     changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers)
+    from . import tangkeys          # (the Tang servers it was bound to before answer for it no longer: tangkeys.allowed)
+    tangkeys.applied_now(host.fleet, host.name, tangkeys.binding(host.cfg["unlock"]))
     if coreos and b"updated" in remote.run(tgt, BOOT_NETWORK_COREOS, ("\n".join(boot_network_kargs(host)) + "\n").encode()):
         util.say("%s: its boot brings up the network for its Tang servers from the next boot on" % host.name)
     # (CoreOS too: one that stood alone first opened with its password only, and never rebooted for updates again once it

@@ -2093,7 +2093,8 @@ class TestAdopt(Base):
         self.assertNotIn("resize", did)
         # an apply runs it for a board, and says so when it grew
         said, ran = [], []
-        h = types.SimpleNamespace(name="lime", target="armbian", cfg={"unlock": {"rings": ["house"]}})
+        h = types.SimpleNamespace(name="lime", target="armbian", cfg={"unlock": {"rings": ["house"]}},
+                                  fleet=types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.tmp, rel)))
         with mock.patch.object(remote, "run", lambda tgt, script, data=b"": ran.append(script) or (b"grown 53405\n" if script == unlock.GROW_SCRIPT else b"")), \
                 mock.patch.object(unlock, "_rebind", lambda *a, **k: False), mock.patch.object(unlock.luks, "current_key", lambda h: "k"), \
                 mock.patch.object(unlock, "tree", lambda *a: {}), mock.patch.object(unlock, "forwarded", lambda h: False), \

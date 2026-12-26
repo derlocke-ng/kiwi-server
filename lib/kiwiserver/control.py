@@ -8154,6 +8154,16 @@ class Control:
                 for k, v in took.items():
                     pins.setdefault(k, v)
             secret = any("password" in k or "secret" in k or "token" in k or k.endswith("_key") for k in keys)
+            if any(k == "unlock" or k.startswith("unlock.") for k in keys):
+                # its disk stays bound to the Tang servers it names now until it is bound anew: noted before the file
+                # changes (tangkeys.allowed keeps them answering for it meanwhile)
+                from . import tangkeys
+                try:
+                    was = config.Fleet.load(self.fleet_path)
+                except KiwiError:           # (a file that does not load: nothing named that a disk could be bound to)
+                    was = None
+                if was is not None:
+                    tangkeys.keep_applied(was)
             done = False
             try:
                 util.write_text(path, text, 0o600)
@@ -9493,6 +9503,58 @@ class Control:
                 return None
             return jid
         return None
+
+    def applied_tick(self):
+        """A machine whose own agent bound its disk to the Tang servers its settings name (its report: the Tang URLs its disk
+        is bound to, and no "waits"): that is its binding on record now, and the Tang servers it was bound to before no longer
+        answer for it (tangkeys.allowed). An apply's bind notes it itself (unlock.bind). The machines whose record changed."""
+        import types
+        from . import tangkeys
+        if self.locked():
+            return []
+        here = types.SimpleNamespace(resolve_path=lambda rel: os.path.join(self.fleet_dir, rel))
+        kept = tangkeys.applied(here)
+        if not kept:
+            return []
+        rows = {h.get("host"): h.get("facts") or {} for h in (self.status() or {}).get("hosts") or []}
+        changed = []
+        for name, (want, urls) in sorted(self._wants().items()):
+            seen = rows.get(name) or {}
+            if name not in kept or kept[name] == want or seen.get("tang_urls") is None:
+                continue
+            if set(seen["tang_urls"]) == set(urls) and not str(seen.get("rings_bind") or "").startswith("waits "):
+                tangkeys.applied_now(here, name, want)
+                changed.append(name)
+        if changed:
+            self._settle_tang()
+        return changed
+
+    def _wants(self):
+        """{machine: (the binding its settings name, [its Tang URLs])} for those with a binding on record; kept while the
+        fleet's files stay. Not one whose Tang URL cannot be said (a forwarded one, its own): an apply's bind notes those."""
+        from . import cli, config, roles as rolesmod, tangkeys, unlock
+
+        def read():
+            fleet, roles = config.Fleet.load(self.fleet_path), rolesmod.discover()
+            kept = tangkeys.applied(fleet)
+            if not kept:
+                return {}
+            ms = cli.modset(fleet)
+            servers = unlock.ring_servers(fleet, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms) if h.role in roles else None)
+            out = {}
+            for h in fleet.hosts.values():
+                if h.name not in kept:
+                    continue
+                want = tangkeys.binding(h.cfg.get("unlock"))
+                try:
+                    urls = [unlock.url(h, r, *servers[r]) for r in want["rings"] if not isinstance(servers[r][0], unlock.OperatorRing)
+                            and servers[r][0] is not h]
+                except (KeyError, KiwiError):
+                    continue
+                if len(urls) == len(want["rings"]):
+                    out[h.name] = (want, urls)
+            return out
+        return self._read_once("wants", read)
 
     def _binds(self):
         """{machine: ([the Tang URLs its disk is to be bound to], [where each answers: [(address, port)]], does its own agent
@@ -12389,6 +12451,10 @@ class Control:
                     self.bind_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end
                     util.warn("control: the master's Tang server: %s" % e)
+                try:                            # a disk its agent bound anew: the Tang servers before let it go
+                    self.applied_tick()
+                except Exception as e:      # noqa: BLE001 -- said, never the timer's end
+                    util.warn("control: the Tang servers a disk was bound to: %s" % e)
                 try:                            # a second master in use on its way back to a standby master: its next step
                     self.standby_tick()
                 except Exception as e:      # noqa: BLE001 -- said, never the timer's end

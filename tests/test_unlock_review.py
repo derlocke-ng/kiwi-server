@@ -4,6 +4,7 @@ script, the planned restart, the control node's own Unlock disk beside other job
 way on the control node's LAN."""
 import os
 import shutil
+import sys
 import unittest
 from unittest import mock
 
@@ -261,6 +262,96 @@ class TestTheControlNode(t.Base):
             unlock.type_key(h, tunnels=False, ways=[])
         src = util.read_text(os.path.join(ROOT, "lib", "kiwiserver", "cli.py"))
         self.assertIn("unlock.type_key(h, tunnels=False, ways=unlock.lan_ways(h, agentmod.control_host(h.fleet))", src)
+
+
+class TestTheBindingStaysUntilItIsBoundAnew(us.Controls):
+    """Save changes a machine's settings, not its disk: the Tang servers its disk is bound to answer for it until it is bound
+    anew (tangkeys.allowed, the binding on record in tangkeys.APPLIED)."""
+    HOME, INFRA = "http://192.168.2.40:7500", "http://192.168.2.30:7500"
+
+    def control(self, f, rows=()):
+        from kiwiserver import control as controlmod
+        c = controlmod.Control(f.path, kiwi_cmd=[sys.executable, "-c", "pass"], run_dir=os.path.join(self.tmp, "ram"))
+        self.settled = []
+        for name, value in (("locked", lambda: False), ("_problems", lambda: []), ("save_fleet", lambda: None),
+                            ("fleet_info", lambda **_k: {}), ("audit", lambda *a, **k: None),
+                            ("_settle_tang", lambda: self.settled.append(1)), ("status", lambda: {"hosts": list(rows)})):
+            p = mock.patch.object(c, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return c
+
+    def lists(self, f):
+        """{Tang server: whom it may always answer for}, as `unlock --settle` tells them (a start of the control node: all
+        read from its files)."""
+        f = config.Fleet.load(f.path)
+        said = {}
+        with mock.patch.object(tangkeys, "ask", lambda s, r, cmd, names, minutes=0, number=None: said.__setitem__(r, sorted(names))):
+            self.assertEqual(tangkeys.settle(f, {"infra": (f.hosts["papaya"], 7500), "home": (f.hosts["lime"], 7500)}), {})
+        return said
+
+    def test_after_save_its_old_tang_server_answers_until_its_report_says_it_is_bound_anew(self):
+        f = us.network(self)                                # lychee is bound to infra (papaya)
+        self.assertEqual(self.lists(f), {"infra": ["fig", "lychee"], "home": []})
+        c = self.control(f)
+        c.save_settings("lychee", {("unlock", "rings"): ["home"]})          # its only Tang server swapped, nothing applied
+        self.assertEqual(self.shown(config.Fleet.load(f.path), "lychee", "rings"), ["home"])
+        self.assertEqual(self.settled, [1])
+        # a restart now, of the control node and of lychee: infra still answers for it, home already does
+        self.assertEqual(self.lists(f), {"infra": ["fig", "lychee"], "home": ["lychee"]})
+        # its report: its agent could not bind it yet: nothing changes
+        waits = {"host": "lychee", "facts": {"tang_urls": [self.INFRA], "rings_bind": "waits none of the Tang servers answers"}}
+        self.assertEqual(self.control(f, [waits]).applied_tick(), [])
+        self.assertEqual(self.lists(f)["infra"], ["fig", "lychee"])
+        # its report: bound to home now: infra lets it go
+        done = {"host": "lychee", "facts": {"tang_urls": [self.HOME], "rings_bind": "bound 1798000000"}}
+        c = self.control(f, [done])
+        self.assertEqual(c.applied_tick(), ["lychee"])
+        self.assertEqual(self.settled, [1])
+        self.assertEqual(self.lists(f), {"infra": ["fig"], "home": ["lychee"]})
+        self.assertEqual(c.applied_tick(), [])              # (once)
+
+    def test_a_second_save_before_the_bind_keeps_the_binding_its_disk_has(self):
+        f = us.network(self)
+        c = self.control(f)
+        c.save_settings("lychee", {("unlock", "rings"): ["infra", "home"]})
+        c.save_settings("lychee", {("unlock", "rings"): ["home"]})
+        self.assertEqual(tangkeys.applied(config.Fleet.load(f.path))["lychee"], {"rings": ["infra"], "threshold": 1})
+        self.assertEqual(self.lists(f)["infra"], ["fig", "lychee"])
+        # Unlock disk asks every Tang server its disk or its settings name
+        asked = []
+        with mock.patch.object(tangkeys, "ask", lambda s, r, cmd, names, minutes=0, number=None: asked.append(r)):
+            g = config.Fleet.load(f.path)
+            tangkeys.let(g, {"infra": (g.hosts["papaya"], 7500), "home": (g.hosts["lime"], 7500)}, ["lychee"], 5)
+        self.assertEqual(sorted(asked), ["home", "infra"])
+
+    def test_an_applys_bind_is_the_binding_on_record(self):
+        f = us.network(self)
+        self.control(f).save_settings("lychee", {("unlock", "rings"): ["home"]})
+        g = config.Fleet.load(f.path)
+        with mock.patch.object(unlock, "tree", lambda host, servers: {"pin": "tang"}), \
+                mock.patch.object(unlock.luks, "current_key", lambda host: "k"), \
+                mock.patch.object(unlock.remote, "run", lambda *a, **k: b""), \
+                mock.patch.object(unlock, "_rebind", lambda *a, **k: True), \
+                mock.patch.object(unlock, "leash_script", lambda *a: ""), \
+                mock.patch.object(unlock, "data_disks", lambda *a, **k: {}), \
+                mock.patch.object(unlock, "_initramfs_ssh", lambda *a: None):
+            unlock.bind(g.hosts["lychee"], object(), {})
+        self.assertEqual(tangkeys.applied(g)["lychee"], {"rings": ["home"], "threshold": 1})
+        self.assertEqual(self.lists(f), {"infra": ["fig"], "home": ["lychee"]})
+        # no Tang server any more, and its bindings removed: none on record
+        with mock.patch.object(unlock, "wanted", lambda h: False), mock.patch.object(unlock.luks, "current_key", lambda h: "k"), \
+                mock.patch.object(unlock.remote, "run", lambda *a, **k: b"unbound /dev/vda5 1\n"):
+            unlock.unbind_rings(g.hosts["lychee"], object())
+        self.assertNotIn("lychee", tangkeys.applied(g))
+
+    def test_a_machine_removed_leaves_no_binding_on_record(self):
+        f = us.network(self)
+        self.control(f).save_settings("lychee", {("unlock", "rings"): ["home"]})
+        g = config.Fleet.load(f.path)
+        with mock.patch.object(tangkeys, "ask", lambda *a, **k: ""):
+            tangkeys.forget_machine(g, {"infra": (g.hosts["papaya"], 7500)}, "lychee")
+        self.assertNotIn("lychee", tangkeys.applied(g))
 
 
 if __name__ == "__main__":

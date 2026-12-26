@@ -32,6 +32,7 @@ PEER_FILE = "/var/lib/kiwi-tang-lists/lists"   # ...those lists, as the control 
 SANE = 10 ** 15                                # a list's number is milliseconds since 1970 at most: a Tang server saying more is not believed
 LISTS = "secrets/tang_lists.json"              # {"MACHINE/TANG SERVER": [number, [names]]}: the lists as the control node numbered them
 GONE = "secrets/tang_gone.json"                # {"MACHINE/TANG SERVER": [names]}: keys of removed machines it still has (it was away)
+APPLIED = "secrets/tang_bound.json"            # {MACHINE: {"rings": [...], "threshold": N}}: what its disk was bound to last
 
 # in the Tang server's container (sh -s -- COMMAND ARG...). Never set -x: it handles private keys. The folder in memory is
 # written out everywhere: nothing here deletes by a name that could be empty
@@ -407,6 +408,7 @@ def forget_machine(fleet, servers, name):
     machine stolen and removed never opens again, and a new one of its name gets keys of its own. A Tang server that is away
     is noted (GONE) and loses them before it makes a key for that name again (advs), or with the next `settle`.
     {(Tang server, its machine): why it was not reached}."""
+    applied_now(fleet, name, None)
     with _LOCK:
         known = _gone(fleet)
         for r, s in servers_of(servers):
@@ -451,25 +453,73 @@ def acts(fleet, unlock):
     return "planned" if got == "automatic" and paused(fleet) else got
 
 
-def blocks(fleet):
-    """{name: its `unlock` settings} of every machine and every PC whose disk is bound to Tang servers."""
+def blocks(fleet, every=False):
+    """{name: its `unlock` settings} of every machine and every PC whose settings name Tang servers. `every`: the others too."""
     out = {h.name: h.cfg.get("unlock") or {} for h in fleet.hosts.values()}
     for n, b in ((getattr(fleet, "raw", None) or {}).get("clients") or {}).items():
         if isinstance(b, dict) and isinstance(b.get("unlock"), dict):
             out.setdefault(str(n), b["unlock"])
-    return {n: u for n, u in out.items() if u.get("rings")}
+    return {n: u for n, u in out.items() if every or u.get("rings")}
+
+
+def binding(unlock):
+    """{rings, threshold} of an `unlock` block: the binding it names."""
+    rings = [str(r) for r in (unlock or {}).get("rings") or []]
+    return {"rings": rings, "threshold": int((unlock or {}).get("threshold") or 1) if rings else 0}
+
+
+def applied(fleet):
+    """{machine: the binding its disk got last}, for those that have one on record (`keep_applied`, `applied_now`)."""
+    return {n: binding(b) for n, b in unlock_json(fleet, APPLIED).items() if isinstance(b, dict)}
+
+
+def keep_applied(fleet):
+    """Before its settings change: each machine with no binding on record is bound to what its settings name now. Its disk
+    stays bound so until it is bound anew, and its Tang servers answer for it meanwhile (the next restart opens it)."""
+    with _LOCK:
+        known = unlock_json(fleet, APPLIED)
+        more = {h.name: binding(h.cfg.get("unlock")) for h in fleet.hosts.values()
+                if h.name not in known and binding(h.cfg.get("unlock"))["rings"]}
+        if more:
+            known.update(more)
+            util.write_text(fleet.resolve_path(APPLIED), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
+
+
+def applied_now(fleet, name, got):
+    """Its disk is bound to `got` ({rings, threshold}) now: a bind that worked. None: to no Tang server, or it left."""
+    with _LOCK:
+        known = unlock_json(fleet, APPLIED)
+        if got and got.get("rings"):
+            if known.get(name) == binding(got):
+                return
+            known[name] = binding(got)
+        elif known.pop(name, None) is None:
+            return
+        util.write_text(fleet.resolve_path(APPLIED), json.dumps(known, indent=1, sort_keys=True) + "\n", 0o600)
+
+
+def _named(fleet):
+    """{name: (its `unlock` settings, [the Tang servers they name, and those its disk is still bound to])}."""
+    out, kept = {}, applied(fleet)
+    for n, u in blocks(fleet, every=True).items():
+        rings = [str(r) for r in u.get("rings") or []]
+        rings += [r for r in (kept.get(n) or {}).get("rings") or [] if r not in rings]
+        if rings:
+            out[n] = (u, rings)
+    return out
 
 
 def bound(fleet, ring):
-    """The machines and PCs bound to this Tang server."""
-    return sorted(n for n, u in blocks(fleet).items() if ring in [str(r) for r in u["rings"]])
+    """The machines and PCs bound to this Tang server: by their settings, or by their disk until it is bound anew."""
+    return sorted(n for n, (_u, rings) in _named(fleet).items() if ring in rings)
 
 
 def allowed(fleet, ring, stopped=False):
-    """Those it may always answer for. `stopped`: a person switched this Tang server off: nobody."""
+    """Those it may always answer for. `stopped`: a person switched this Tang server off: nobody. One whose settings no longer
+    name it stays while its disk is bound to it: a restart between Save and the next bind opens it as before."""
     if stopped:
         return []
-    return [n for n, u in sorted(blocks(fleet).items()) if ring in [str(r) for r in u["rings"]] and acts(fleet, u) == "automatic"]
+    return [n for n, (u, rings) in sorted(_named(fleet).items()) if ring in rings and acts(fleet, u) == "automatic"]
 
 
 def servers_of(servers, only=None):

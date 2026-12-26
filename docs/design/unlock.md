@@ -80,6 +80,11 @@ link to the machine's key in the container's **memory**, under a hidden name: a 
 - **For some minutes**: the key is put there, and a timer on the Tang server's machine takes it away. A power cut takes it too.
 - **Always**: after a start of the Tang server's machine the keys of `may` are put there, and only those: machines whose At
   boot acts as Automatic. What is paused, On demand or open for minutes is never on that list.
+- **A machine's disk is bound to its old Tang servers until it is bound anew.** Save changes its settings, not its disk:
+  the control node keeps the binding last applied to each machine (`secrets/tang_bound.json`, noted before a Save of Disk
+  unlock settings) and a Tang server's list keeps the machine while its settings or that binding name it. The record changes
+  when a bind worked: an apply's bind, or the machine's report that its agent bound the disk to the Tang URLs its settings
+  name. PCs bind with the LUKS password the network keeps and are not on that record yet.
 - **The list is numbered and signed.** The control node numbers each Tang server's list and signs it with the key of that
   Tang server's machine, the one it signs the machine's pieces with. A Tang server never takes a list with a lower number
   than the one it has. The lists come with every answer to its machine's report, and at once over SSH after a change.

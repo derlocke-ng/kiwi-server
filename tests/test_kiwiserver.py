@@ -4671,6 +4671,22 @@ class TestSetup(Base):
                 rc = e.code
         return rc, out.getvalue(), err.getvalue()
 
+    def test_the_first_admin_waits_for_the_accounts_app_added_later(self):
+        """The simulated network, 26 Dec 2026 (backlog 523, finding 18): the questions' Apps without Accounts, the admin
+        account named; Accounts added later on a machine, and the first admin had no account. The control node makes it once
+        the app answers (control.first_admin_tick): the name is kept for that also when no machine has the app yet."""
+        for apps, name in ((["cloud", "vault"], "alex"), (None, "anna")):
+            d = os.path.join(self.tmp, name)
+            os.makedirs(d)
+            answers = os.path.join(d, "answers.json")
+            nodes = [dict(n, apps=apps) if apps and n["preset"] == "cloud" else n for n in self.ANSWERS["nodes"]]
+            write(answers, json.dumps(dict(self.ANSWERS, nodes=nodes, admin_account=name)))
+            rc, _o, err = self.run_cli("init", os.path.join(d, "fleet.yaml"), "--answers", answers, "--no-store")
+            self.assertEqual(rc, 0, err)
+            hosts = yaml.safe_load(util.read_text(os.path.join(d, "fleet.yaml")))["hosts"]
+            self.assertEqual(any("accounts" in ((h.get("node") or {}).get("modules") or []) for h in hosts.values()), apps is None)
+            self.assertEqual(util.read_text(os.path.join(d, "secrets", "accounts", "first-admin")), name + "\n")
+
     def test_add_writes_what_add_a_machine_asks_for(self):
         """The app's Add a machine runs these: a node at home with its parts, a board, a standby."""
         path = os.path.join(self.tmp, "fleet.yaml")
@@ -4694,9 +4710,23 @@ class TestSetup(Base):
         self.assertEqual(hosts["lab"]["network"]["address"], "10.79.0.20/24")
         self.assertEqual((hosts["fig"]["target"], hosts["fig"]["armbian"]["board"]), ("armbian", "odroidm1"))
         self.assertNotIn("disk", hosts["fig"])                                    # an image on its card, nothing erased
-        self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8"}})
+        # its own disk and Boot SSH, as a master's block (the simulated network, 25 Dec 2026: none, so no install media; then
+        # media without Boot SSH, which waited at its console for the LUKS password). No Tang server at home here: SSH alone
+        self.assertEqual(hosts["gate"]["standby"], {"gate-b": {"endpoint": "203.0.113.8", "disk": "auto", "unlock": {"ssh": True}}})
+        g = config.Fleet.load(path).hosts["gate-b"]
+        self.assertEqual((g.standby_of, g.cfg.get("disk"), g.cfg["unlock"].get("ssh")), ("gate", "auto", True))
+        from kiwiserver import unlock
+        self.assertTrue(unlock.takes_password(g))        # its boot system takes the LUKS password: Unlock disk offers a real way
         rc, _o, err = self.run_cli("add", path, "standby", "gate-b", "--address", "203.0.113.9")
         self.assertIn("already a machine called gate-b", err)
+        # with Tang servers at home: they open it too, as the master's block has them (setup.master_unlock)
+        write(path, "defaults:\n  domain: home\nhosts:\n  gate:\n    role: master\n    target: debian\n"
+                    "    master:\n      vpn-server: { wg_host: 203.0.113.7 }\n"
+                    "  m1:\n    role: node\n    network: { dhcp: false, address: 192.168.1.6/24, gateway: 192.168.1.1 }\n"
+                    "    node: { preset: minimal, modules: [mesh, tang], tang: { rings: { home: \"7500\" } } }\n")
+        self.assertIn(self.run_cli("add", path, "standby", "gate-c", "--address", "203.0.113.9")[0], (0, None))
+        self.assertEqual(yaml.safe_load(util.read_text(path))["hosts"]["gate"]["standby"]["gate-c"]["unlock"],
+                         {"ssh": True, "rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}})
 
     def test_a_take_over_gets_its_place_on_the_vpn_before_the_check(self):
         """Add a machine, It runs Debian already (the lab, 2 Dec 2026): adopt's check of the fleet
@@ -11711,6 +11741,33 @@ class TestManage(Base):
                       "PresharedKey = %s\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n" % (("k" * 43 + "=",) * 3))
             rc, out, err = self.run_cli("list", f.path, "--porcelain")
             self.assertEqual({h["name"]: h["phase"] for h in json.loads(out)["hosts"]}["sh3"], "enroll", out + err)
+
+    def test_a_machine_keeps_its_names_until_its_place_on_the_second_master(self):
+        """The simulated network, 25 Dec 2026 (backlog 523, finding 14): a second master in use, its places not given yet
+        (masters --places): every machine with the mesh app was left out of the network's names (Renderer._scan), and the
+        second master's Pi-hole answered for the two masters alone. Its one address is the same there: its names stay."""
+        f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")},
+                                  "sh3": {"role": "node", "node": {"preset": "minimal", "modules": ["mesh", "reverse-proxy"]}}}})
+        conf = ("[Interface]\nPrivateKey = %s\nAddress = 10.8.0.5/16\n\n[Peer]\nPublicKey = %s\n"
+                "PresharedKey = %s\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n" % (("k" * 43 + "=",) * 3))
+        write(os.path.join(self.tmp, "secrets", "sh3.kiwi.conf"), conf)          # (the first master's place only)
+        for given in (False, True):
+            if given:
+                write(os.path.join(self.tmp, "secrets", "sh3.kiwi@gate-b.conf"), conf)
+            r = cli.Renderer(config.Fleet.load(f.path), self.roles, os.path.join(self.tmp, "out-%s" % given), None, self.ms)
+            self.assertIn(("10.8.0.5", "sh3.kiwi"), r.dns_records())
+            for m in ("gate", "gate-b"):
+                b = r.script(r.fleet.hosts[m])[1]
+                self.assertIn("\n10.8.0.5 sh3.kiwi\n", b.files["%s-pihole/names/kiwi.hosts" % b.prefix][0], (m, given))
+            if not given:       # its own render waits for its place there, and says so
+                with self.assertRaises(KiwiError) as e:
+                    r.script(r.fleet.hosts["sh3"])
+                self.assertIn("mesh.config_b", str(e.exception))
+            else:
+                r.script(r.fleet.hosts["sh3"])
+                self.assertTrue(str(r.fleet.hosts["sh3"].module_settings["mesh"]["config_b"]).endswith("sh3.kiwi@gate-b.conf"))
 
     def test_a_phone_on_two_masters_has_one_key_and_one_config(self):
         """docs/design/two-masters.md: a phone has one interface. The second master's wg-easy gets the key the

@@ -827,7 +827,7 @@ class TestRemoveAndErase(Base):
 
     def test_a_disk_named_by_its_whole_luks_uuid_fits_its_row(self):
         got = ui.disk_row("LUKS UUID 9b2c4e1a-5d3f-4a8e-b6c7-0e1f2a3b4c5d", "Not known: quince does not answer")
-        self.assertEqual((len(got["title"]), got["info"]), (ui.TEXT_LIMITS["title"], "LUKS UUID 9b2c4e1a-5d3f-4a8e-b6c7-0e1f2a3b4c5d"))
+        self.assertEqual((got["title"], got["info"]), ("LUKS UUID 9b2c4e1a", "LUKS UUID 9b2c4e1a-5d3f-4a8e-b6c7-0e1f2a3b4c5d"))
         self.assertEqual(ui.disk_row("/dev/sdb1", "x"), ui.row("/dev/sdb1", "x"))
 
     def test_a_silent_rented_server_s_disk_from_its_record_is_not_called_formatted(self):

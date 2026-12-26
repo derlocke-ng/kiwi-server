@@ -3397,10 +3397,12 @@ def copy_rows(copies):
 
 
 def disk_row(title, sub):
-    """A row of disk_rows: a title longer than a row's (a LUKS UUID, a long path) is cut, and the whole of it is behind the ⓘ."""
+    """A row of disk_rows. A disk named by its whole LUKS UUID is longer than a row's title: there it is named by the UUID's first
+    part, as such ids are shortened, and the whole of it is behind the ⓘ."""
     if len(title) <= TEXT_LIMITS["title"]:
         return row(title, sub)
-    return row(title[:TEXT_LIMITS["title"] - 1] + "…", sub, info=title)
+    short = re.sub(r"\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", r"\1", title)
+    return row(short, sub, info=title) if short != title else row(title, sub)
 
 
 def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=False, stayed=None, copies=None):

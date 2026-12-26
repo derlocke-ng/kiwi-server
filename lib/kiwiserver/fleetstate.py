@@ -257,7 +257,7 @@ def hand_over(fleet_dir, theirs):
             steps.append(["set", ["copy", "hosts", name], t])
     for name, rec in (copy_here.get("boot") or {}).items():          # (the network backup on a machine's boot partition)
         there = (copy_there.get("boot") or {}).get(name)
-        if isinstance(rec, dict) and rec.get("at", 0) > ((there.get("at") or 0) if isinstance(there, dict) else 0):
+        if isinstance(rec, dict) and (rec.get("at") or 0) > ((there.get("at") or 0) if isinstance(there, dict) else 0):
             steps.append(["set", ["copy", "boot", name], rec])
     for key in ("local", "fetched"):
         here, there = copy_here.get(key), copy_there.get(key)

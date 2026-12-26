@@ -9734,7 +9734,7 @@ def auto_backup(fleet):
             util.warn("network backup to %s failed: %s" % (h.name, e))
             continue
         if stored:
-            boot.put(h, backupmod.ssh_target(h))
+            boot.put(h)
     if stored:
         for h, e in offsite_copies(fleet, data, when):
             util.warn("network backup for the offsite copy of %s failed: %s" % (h.name, e))
@@ -9781,11 +9781,11 @@ class BootCopies:
     def __init__(self, fleet, data, when):
         self.fleet, self.data, self.name, self.wrapped = fleet, data, backupmod.offsite_name(when), None
 
-    def put(self, h, tgt):
+    def put(self, h, ssh=None):
         try:
             if self.wrapped is None:
                 self.wrapped = backupmod.for_offsite(self.fleet, self.data)
-            word, kept = backupmod.store_boot(self.wrapped, tgt, self.name)
+            word, kept = backupmod.store_boot(self.wrapped, backupmod.ssh_target(h, ssh), self.name)
         except (KiwiError, OSError) as e:
             why = (str(e).splitlines() or [""])[-1][:160]
             util.warn("%s: the network backup is not on its boot partition: %s%s" % (h.name, self.SAID["failed"], ": " + why if why else ""))
@@ -9793,15 +9793,16 @@ class BootCopies:
         if word == "kept":
             util.say("%s: the network backup on its boot partition too (%s)" % (h.name, kept))
         elif word != "none":
-            util.warn("%s: the network backup is not on its boot partition: %s" % (h.name, self.SAID[word]))
+            util.warn("%s: the network backup is not on its boot partition: %s%s" % (h.name, self.SAID[word],
+                                                                                   "; it keeps the one of %s" % kept if kept else ""))
         if word in ("kept", "full", "none"):        # (what it holds now; a machine that leaves keeps it: boot_copy_of)
-            self.note(h.name, kept)
+            self.note(h.name, kept, word == "full")
         return word
 
-    def note(self, name, kept):
+    def note(self, name, kept, full=False):
         def do(state):
             boot = state.setdefault("copy", {}).setdefault("boot", {})
-            if kept or name in boot:
+            if kept or full or name in boot:        # (full: it may have had one that another controller noted)
                 boot[name] = {"at": int(time.time()), "name": kept}
         try:
             change_state(self.fleet, do)
@@ -9880,7 +9881,7 @@ def cmd_backup(args):
             util.warn("%s: not stored: %s" % (h.name, e))
             continue
         if boot:
-            boot.put(h, backupmod.ssh_target(h, args.ssh))
+            boot.put(h, args.ssh)
     if hosts and backupmod.has_store(fleet):
         for h, e in offsite_copies(fleet, data, when, {hosts[0].name: args.ssh} if args.ssh else None):
             failed.append("the offsite copy of %s" % h.name)

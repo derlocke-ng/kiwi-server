@@ -49,11 +49,13 @@ one in `/boot/kiwi-network-backup/` (`20261226T030000Z.age`), where the boot
 partition is not encrypted. It is the same file an offsite host gets: whole,
 encrypted with `age` for the secret store's keys. The recovery key or a
 controller's key opens it, and two parts of the emergency recovery once there
-are parts; nothing on the machine does. One is kept, of at most 4 MB. None where
+are parts; nothing on the boot partition does. One is kept, of at most 4 MB: the
+newest, and a new one is written before the one before it goes. None where
 `/boot` is no partition of its own, and none where the system would have too
 little room left for its next update: 64 MB beside its largest file there on
 Debian, 16 MB on Fedora CoreOS, whose updates make room by dropping the older
-deployment. A read-only `/boot`, as on Fedora CoreOS, stays read-only. What does not work there is a warning in the
+deployment. A read-only `/boot`, as on Fedora CoreOS, stays read-only; one that
+the system made read-only itself is not written. What does not work there is a warning in the
 backup's output, never a failed backup. A machine that leaves the network keeps
 its last one, also after *Remove and erase*: encrypted, but as old as that day.
 

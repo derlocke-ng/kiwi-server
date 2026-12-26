@@ -13,7 +13,9 @@ ssh around it is the drill's own (a key of its own, through the VM host).
 Checked on CoreOS: /boot read-only before and after for everybody else, also when the write is killed half way; one copy,
 root's only; too little room keeps none; two updates staged by rpm-ostree and written to /boot at the next shutdown
 (ostree-finalize-staged) go through with the copy there, and boot, the second on a /boot with two deployments; the copy read back opens with two of the parts.
-On Debian: nothing written without a boot partition of its own; on the stand-in: written, read-only handled, full handled.
+On Debian: nothing written without a boot partition of its own; on an ext4 stand-in: written, one that comes late leaves the
+newer one, read-only by mount(2) handled and read-only for everybody else after it, a file system that is read-only beneath a
+writable mount or mounted twice left alone, the biggest file's room; on a vfat stand-in: written and read back.
 
     PATH=~/kiwi-dev/lem-lab/bin:$PATH python3 tests/drills/boot-copy-vm.py lemlab WORKDIR [--keep]
 
@@ -179,6 +181,7 @@ with open(os.path.join(WORK, "known_hosts"), "w"):     # (new VMs, new host keys
 run = tempfile.mkdtemp(prefix="kiwi-boot-drill-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
 os.environ["XDG_RUNTIME_DIR"] = run
 core, deb = Vm("core", "core"), Vm("deb", "root")
+slow = None
 try:
     fleet, recovery, made = network()
     data = backup.create_copy(fleet)
@@ -225,6 +228,14 @@ try:
     n3 = backup.offsite_name(time.time() - 20)
     check("CoreOS: the next one is kept, the half-written one is gone",
           core.store(wrapped, n3) == ("kept", n3) and core.sh("ls -a /boot/%s" % backup.BOOT_FOLDER).split()[2:] == [n3])
+    left = core.sh("ls -a /run | grep kiwi-boot-copy; true").split()
+    check("CoreOS: ...and what the killed one left in /run (%s)" % " ".join(left), left == ["kiwi-boot-copy.lock"])
+    dev = core.sh("findmnt -n -r -o SOURCE --mountpoint /boot").strip()
+    where = core.sh("findmnt -n -r -o TARGET,VFS-OPTIONS -S %s" % shlex.quote(dev)).strip().splitlines()
+    say("CoreOS: its boot partition %s is mounted at: %s" % (dev, "; ".join(where)))
+    older = backup.offsite_name(time.time() - 25)
+    check("CoreOS: an older one that comes late leaves the newer one",
+          core.store(wrapped, older) == ("kept", n3) and core.sh("ls -a /boot/%s" % backup.BOOT_FOLDER).split()[2:] == [n3])
 
     def boot_free():
         return int(core.sh("df -P -k /boot | awk 'NR == 2 {print $4}'")) * 1024
@@ -234,7 +245,7 @@ try:
     say("CoreOS: %d MB free on /boot, its biggest file %d MB; an ostree /boot keeps %d MB free"
         % (free >> 20, big >> 20, backup.BOOT_ROOM_OSTREE >> 20))
     check("CoreOS: with too little room none is kept", core.store(wrapped, n3, BOOT_ROOM_OSTREE=free + (1 << 20)) == ("full", "")
-          and core.sh("ls -a /boot/%s" % backup.BOOT_FOLDER).split()[2:] == [])
+          and core.sh("ls -a /boot/%s 2>/dev/null; true" % backup.BOOT_FOLDER).split()[2:] == [])
     n4 = backup.offsite_name(time.time() - 10)
     check("CoreOS: kept again", core.store(wrapped, n4) == ("kept", n4))
 
@@ -264,16 +275,17 @@ try:
               bool(staged) and now.get("checksum") == staged[0].get("checksum"))
         fin = core.sh("journalctl -b -1 -u ostree-finalize-staged.service -o cat --no-pager | tail -n 8")
         check("CoreOS, update %d: ostree-finalize-staged wrote /boot at the shutdown: %s" % (turn, fin.strip().splitlines()[-1:]),
-              "fail" not in fin.lower() and "error" not in fin.lower())
+              fin.strip() != "" and "fail" not in fin.lower() and "error" not in fin.lower())
         ro, refused, opts = core.ro_for_others()
         check("CoreOS, update %d: /boot read-only for everybody else (%s)" % (turn, opts), ro and refused)
         check("CoreOS, update %d: the copy is still there" % turn, core.sh("ls /boot/%s" % backup.BOOT_FOLDER).split() == [n5])
-        free = boot_free()
-        say("CoreOS, update %d: %d MB free on /boot now, %s" % (turn, free >> 20,
+        say("CoreOS, update %d: %d MB free on /boot now, %s" % (turn, boot_free() >> 20,
             core.sh("ls /boot/ostree | wc -l").strip() + " deployments' boot folders"))
         n6 = backup.offsite_name(time.time() + 1)
-        check("CoreOS, update %d: the next one is kept on it (more than %d MB free)" % (turn, backup.BOOT_ROOM_OSTREE >> 20),
-              core.store(wrapped, n6) == ("kept", n6) and free >= backup.BOOT_ROOM_OSTREE)
+        kept = core.store(wrapped, n6)
+        free = boot_free()
+        check("CoreOS, update %d: the next one is kept on it, %d MB free after it (at least %d)" % (turn, free >> 20, backup.BOOT_ROOM_OSTREE >> 20),
+              kept == ("kept", n6) and free >= backup.BOOT_ROOM_OSTREE)
         time.sleep(2)
     r = subprocess.run(ssh_argv(core.addr, core.user) + ["sudo cat /boot/%s/%s" % (backup.BOOT_FOLDER, n6)], capture_output=True, timeout=60)
     check("CoreOS: read back, it is the same file and opens with parts 2 and 3", r.stdout == wrapped and opens_with_parts(r.stdout, made, data))
@@ -281,19 +293,63 @@ try:
     # ---- Debian
     check("Debian (cloud image, no boot partition of its own): nothing written",
           deb.store(wrapped, n1) == ("none", "") and deb.sh("ls /boot/%s 2>/dev/null; true" % backup.BOOT_FOLDER).strip() == "")
-    deb.sh("truncate -s 96M /root/boot.img && mkfs.ext4 -q -F /root/boot.img && mkdir -p /mnt/kiwi-boot && mount -o loop /root/boot.img /mnt/kiwi-boot")
+    def refused(at):
+        return deb.sh("touch %s/kiwi-drill-probe 2>/dev/null && { rm -f %s/kiwi-drill-probe; echo written; } || echo refused" % (at, at)).strip() == "refused"
+
+    def flags(at):
+        return deb.sh("findmnt -n -r -o VFS-OPTIONS,FS-OPTIONS --mountpoint %s" % at).strip()
+
+    def listed(at):
+        return deb.sh("ls -a %s/%s 2>/dev/null; true" % (at, backup.BOOT_FOLDER)).split()[2:]
+
+    # mount(2) with MS_RDONLY, as util-linux before its new mount API does it (Debian 12): the mount's own flag and the file
+    # system's both read-only
+    mount2 = ("python3 -c 'import ctypes, sys; l = ctypes.CDLL(None, use_errno=True); "
+              "sys.exit(l.mount(sys.argv[1].encode(), sys.argv[2].encode(), b\"ext4\", int(sys.argv[3]), None) and ctypes.get_errno())'")
+    dev = deb.sh("truncate -s 160M /root/boot.img && mkfs.ext4 -q -F /root/boot.img && mkdir -p /mnt/kiwi-boot /mnt/kiwi-boot2 "
+                 "&& losetup -f --show /root/boot.img").strip()
+    deb.sh("mount %s /mnt/kiwi-boot" % dev)
     on = {"BOOT": "/mnt/kiwi-boot"}
     check("Debian stand-in: kept", deb.store(wrapped, n1, **on) == ("kept", n1))
-    deb.sh("mount -o remount,ro /mnt/kiwi-boot")
-    check("Debian stand-in, read-only: kept", deb.store(wrapped, n2, **on) == ("kept", n2))
-    opts = deb.sh("findmnt -n -o OPTIONS --mountpoint /mnt/kiwi-boot").strip()
-    check("Debian stand-in: read-only for everybody else after it (%s)" % opts, ",ro," in "," + opts + ",")
-    check("Debian stand-in: one copy", deb.sh("ls -a /mnt/kiwi-boot/%s" % backup.BOOT_FOLDER).split()[2:] == [n2])
-    check("Debian stand-in: 96 MB with a 40 MB file in it leaves less than 64 MB: none kept",
-          deb.sh("mount -o remount,rw /mnt/kiwi-boot && head -c 40M /dev/zero > /mnt/kiwi-boot/initrd.img && echo done").strip() == "done"
-          and deb.store(wrapped, n3, **on) == ("full", "") and deb.sh("ls -a /mnt/kiwi-boot/%s" % backup.BOOT_FOLDER).split()[2:] == [])
-    deb.sh("umount /mnt/kiwi-boot; rm -f /root/boot.img")
+    check("Debian stand-in: an older one that comes late leaves the newer one",
+          deb.store(wrapped, backup.offsite_name(time.time() - 3600), **on) == ("kept", n1) and listed("/mnt/kiwi-boot") == [n1])
+    deb.sh("umount /mnt/kiwi-boot && %s %s /mnt/kiwi-boot 1" % (mount2, dev))
+    say("Debian stand-in, read-only by mount(2): %s" % flags("/mnt/kiwi-boot"))
+    check("Debian stand-in, read-only by mount(2): kept", deb.store(wrapped, n2, **on) == ("kept", n2))
+    check("Debian stand-in: read-only for everybody else after it (%s)" % flags("/mnt/kiwi-boot"), refused("/mnt/kiwi-boot"))
+    check("Debian stand-in: one copy", listed("/mnt/kiwi-boot") == [n2])
+    # the same file system at a second place without a read-only flag of its own (mount --bind, then remount,ro of the first)
+    deb.sh("umount /mnt/kiwi-boot && mount %s /mnt/kiwi-boot && mount --bind /mnt/kiwi-boot /mnt/kiwi-boot2 "
+           "&& %s none /mnt/kiwi-boot 33" % (dev, mount2))                   # (MS_REMOUNT | MS_RDONLY)
+    say("Debian stand-in, mounted twice: %s / %s" % (flags("/mnt/kiwi-boot"), flags("/mnt/kiwi-boot2")))
+    check("Debian stand-in, read-only and mounted once more without ro: not written, both stay read-only",
+          deb.store(wrapped, n3, **on) == ("read-only", "") and refused("/mnt/kiwi-boot") and refused("/mnt/kiwi-boot2"))
+    check("Debian stand-in, read-only beneath a writable mount: not written, it stays read-only",
+          deb.store(wrapped, n3, BOOT="/mnt/kiwi-boot2") == ("read-only", "") and refused("/mnt/kiwi-boot2"))
+    deb.sh("umount /mnt/kiwi-boot2 && mount -o remount,rw /mnt/kiwi-boot")
+    check("Debian stand-in: 160 MB with a 60 MB file in it keeps less than 64 MB beside it: none kept",
+          deb.sh("head -c 60M /dev/zero > /mnt/kiwi-boot/initrd.img && echo done").strip() == "done"
+          and deb.store(wrapped, n3, **on) == ("full", "") and listed("/mnt/kiwi-boot") == [])
+    deb.sh("umount /mnt/kiwi-boot; losetup -d %s; rm -f /root/boot.img" % dev)
+
+    # vfat: its modes are the mount's (fmask, dmask)
+    if deb.sh("command -v mkfs.vfat || true").strip() == "":
+        img = os.path.join(run, "vfat.img")
+        subprocess.run(["mkfs.vfat", "-C", img, str(24 << 10)], check=True, capture_output=True)
+        deb.sh("gzip -dc > /root/vfat.img", data=subprocess.run(["gzip", "-c", img], check=True, capture_output=True).stdout)
+    else:
+        deb.sh("rm -f /root/vfat.img && mkfs.vfat -C /root/vfat.img %d >/dev/null" % (24 << 10))
+    deb.sh("mkdir -p /mnt/kiwi-vfat && mount -o loop /root/vfat.img /mnt/kiwi-vfat")
+    say("Debian vfat stand-in: %s; install -d -m 0700 there: %s" % (flags("/mnt/kiwi-vfat"), deb.sh(
+        "install -d -m 0700 /mnt/kiwi-vfat/probe 2>&1 && echo allowed; rm -rf /mnt/kiwi-vfat/probe; true").strip().splitlines()[-1:]))
+    v = {"BOOT": "/mnt/kiwi-vfat", "BOOT_ROOM": 1 << 20}
+    check("Debian vfat stand-in: kept", deb.store(wrapped, n4, **v) == ("kept", n4) and listed("/mnt/kiwi-vfat") == [n4])
+    r = subprocess.run(ssh_argv(deb.addr, deb.user) + ["cat /mnt/kiwi-vfat/%s/%s" % (backup.BOOT_FOLDER, n4)], capture_output=True, timeout=60)
+    check("Debian vfat stand-in: read back, the same file", r.stdout == wrapped)
+    deb.sh("umount /mnt/kiwi-vfat; rm -f /root/vfat.img")
 finally:
+    if slow and slow.poll() is None:
+        slow.kill()                     # (its ssh holds a session of the VM host's: a run cut off left it)
     if not KEEP:
         remove_vms()
         say("the VMs and %s on %s are removed" % (D, VMHOST))

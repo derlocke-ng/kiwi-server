@@ -1400,7 +1400,7 @@ class Control:
                 os.symlink(os.path.join(ram, name), path)
                 self._saved[name] = hashlib.sha256(data).hexdigest()
                 self._age[name] = util.sha256_file(path + ".age")
-        except KiwiError:
+        except (KiwiError, OSError):            # (OSError: a full RAM; the store does not stay open behind a failed login)
             if was_locked:              # (open already: reload_if_pushed closes it)
                 for name in self._saved:
                     with contextlib.suppress(FileNotFoundError):
@@ -1803,6 +1803,8 @@ class Control:
             raise util.NamedError("store-locked", "the secret store is closed: log in")
         salt = pysecrets.token_hex(16)
         public = storemod.public_of(self._password_key(password, salt))
+        nxt = self.salt_file + ".next"          # first: a cut after the store took the new key finds its salt (_salt_for)
+        util.write_text(nxt, salt + "\n", 0o600)
         with self.answers.steady():
             self.answers.write_for(public)
             # (in one step: a store without a key for the control node is written to the disk in no moment)
@@ -1811,13 +1813,29 @@ class Control:
             else:
                 self.store.add("control", public)
             self.answers.write_for()
-        util.write_text(self.salt_file, salt + "\n", 0o600)
+        util.settle(nxt, self.salt_file)
         self._note_copy_login(password)
 
     def _password_key(self, password, salt=None):
         """The age key a password makes with the salt: of the store's kind, so that age takes it."""
-        salt = salt or util.read_text(self.salt_file).strip()
+        salt = salt or self._salt_for(password)
         return storemod.password_identity(password.strip(), salt, pq=self.store.pq())
+
+    def _salt_for(self, password):
+        """The salt of the password whose key opens the store. A change of the password cut off after the store took its key
+        left that salt in salt.next (set_password): it is the one from then on."""
+        salt = util.read_text(self.salt_file).strip()
+        nxt = self.salt_file + ".next"
+        if not os.path.isfile(nxt):
+            return salt
+        new = util.read_text(nxt).strip()
+        control = self._control_key()
+        if control and storemod.public_of(storemod.password_identity(password.strip(), new, pq=self.store.pq())) == control:
+            util.settle(nxt, self.salt_file)
+            return new
+        if control and storemod.public_of(storemod.password_identity(password.strip(), salt, pq=self.store.pq())) == control:
+            os.remove(nxt)                  # (cut before the store took it: the old one counts)
+        return salt
 
     def _note_copy_login(self, password):
         """The key with which a new machine fetches the network backup comes from the recovery key and this password
@@ -1845,6 +1863,7 @@ class Control:
             raise KiwiError("the current password is not right")
         self._identity = self._password_key(old)
         with self.lock:
+            util.write_text(self._keys_note, "", 0o600)
             self.set_password(new)
             self._identity = self._password_key(new)
             self._for_the_keys_now()
@@ -1880,6 +1899,7 @@ class Control:
         with self.lock.anyway():
             if self.locked() or self._pushed():
                 self._open(recovery)
+            util.write_text(self._keys_note, "", 0o600)
             self.set_password(new)
             self._identity = self._password_key(new)
             self._for_the_keys_now()
@@ -2044,6 +2064,7 @@ class Control:
             util.write_text(self._keys_note, "", 0o600)
             self.store.take_recovery(public, copy_key)
             failed = None                   # (from here on the new one is in place: whatever fails, both are kept)
+            self._note_copy_login(password)     # (the key that fetches a network backup comes from the new copy key too)
             try:
                 self.audit(user, "a new recovery key", address=address)
                 self.cred_reset().proved(user)
@@ -4286,6 +4307,7 @@ class Control:
             raise KiwiError("the secret store is closed: log in")
         with self.lock:
             if name in dict(self.store.ways()):
+                util.write_text(self._keys_note, "", 0o600)     # (a cut before the fleet files follow: the next opening does it)
                 self.store.remove(name)
                 self._for_the_keys_now()
             elif name not in dict(self.controllers()):

@@ -650,7 +650,7 @@ def _line(prefix, text):
 def put(tgt, data, path, mode="0600", runner=subprocess.run):
     """A file onto the machine, written as root, atomically."""
     q = shlex.quote(path)
-    script = ("set -e; install -d -m 0700 \"$(dirname %s)\"; cat > %s.tmp; chmod %s %s.tmp; mv -f %s.tmp %s"
+    script = ("set -e; umask 077; install -d -m 0700 \"$(dirname %s)\"; cat > %s.tmp; chmod %s %s.tmp; mv -f %s.tmp %s"
               % (q, q, shlex.quote(mode), q, q, q))
     run(tgt, script, data, runner)
 

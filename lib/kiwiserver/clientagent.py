@@ -65,7 +65,7 @@ LIMIT = 64 * 1024
 # 60: with the kill switch armed, a master's new address that the kill switch found (kiwi-killswitch 0.8.0, network_master_found) is
 # taken; its file names each master's server (backlog 517 a). One wrong answer for a silent master's name no longer keeps the right
 # address shut for ten minutes, and a key that wg_next turned stays turned there too
-VERSION = 60        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+VERSION = 61        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -191,7 +191,7 @@ st=/var/lib/kiwi-client; mkdir -p -m 0700 "$st" 2>/dev/null
 ks_needs() { if [ "$(cat "$st/kind" 2>/dev/null)" = managed ]; then echo "$KS_MANAGED"; else echo "$KS_NEEDS"; fi; }
 ks_new() { local n; n=$(ks_needs); [ -n "$1" ] && [ "$(printf '%%s\n%%s\n' "$n" "$1" | sort -V | head -n 1)" = "$n" ]; }      # VERSION: new enough
 # With the kill switch in full, the control node's LAN address is not reached (the LAN is closed): its VPN address is, at home too
-''' + machineagent.WAYS.strip("\n").replace("%", "%%") + r'''
+''' + machineagent.WAYS.strip("\n").replace("%", "%%") + "\n" + machineagent.HMAC.strip("\n").replace("%", "%%") + r'''
 luks() {        # the LUKS disk the system starts from (under /sysroot on Fedora Atomic, else /), and once bound the one with
     # its UUID: not the first one lsblk lists, which may be a stick or a second encrypted disk (the outside review of
     # 20 Dec 2026, L1: its slot was unbound on whatever disk came first)
@@ -2658,7 +2658,7 @@ send() {        # its report: the answer's code
 }
 first() {       # the first contact, with its public half ($pub), signed with the one-time key its enrolment code brought: the answer's code
     curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%%{http_code}' -X POST -H "Content-Type: text/plain" \
-        -H "X-Kiwi-Client: $NAME" -H "X-Kiwi-Sign: $(printf 'client-first-key\n%%s\n%%s' "$NAME" "$pub" | openssl dgst -sha256 -hmac "$(cat "$d/first")" -r 2>/dev/null | cut -d' ' -f1)" \
+        -H "X-Kiwi-Client: $NAME" -H "X-Kiwi-Sign: $(printf 'client-first-key\n%%s\n%%s' "$NAME" "$pub" | hmac "$d/first")" \
         --data-binary "$pub" "$URL/api/client/first-key" 2>"$err"
 }
 enrolled() {    # does it have a signing key the control node knows? An enrolment code brought a one-time key ($d/first): a new

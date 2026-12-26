@@ -433,6 +433,10 @@ def extract(data, target):
             if m.isdir():
                 os.makedirs(dest, mode=0o700, exist_ok=True)
             elif m.issym():
+                # (also one that points out of it and nothing comes after: util._write follows links, a later write would go there)
+                to = os.path.realpath(os.path.join(os.path.dirname(dest), m.linkname))
+                if os.path.isabs(m.linkname) or os.path.commonpath([root, to]) != root:
+                    raise KiwiError("the secret store holds a path that leaves it through a link: %s" % m.name)
                 os.symlink(m.linkname, dest)
             elif m.isreg():
                 os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
@@ -797,7 +801,7 @@ class Store:
         if not self.is_open():
             raise util.NamedError("store-locked", "the secret store is closed: kiwi-server secrets open first (this controller's key opens it)",
                                   page=util.STORE_CLOSED)
-        if secret:                  # made before and kept already (the app shows it, then hands it back)
+        if secret is not None:      # made before and kept already (the app shows it, then hands it back); an empty one is none
             if not is_identity(secret):
                 raise KiwiError("that is not an age secret key")
             if is_pq(secret) != self.pq():
@@ -1323,7 +1327,10 @@ class Store:
                 self._write_copy_keys(copy, copy_key, dict(ways).get("recovery", ""))
                 for name, data in (inside or {}).items():
                     util.write_bytes(os.path.join(copy, name), data, 0o600)
-                data, text = snapshot(copy), self._next_text(ways, self.store_id())
+                text = self._next_text(ways, self.store_id())
+                self._folder_keys(copy, text)       # (as _reencrypt: a key that left knows no signing key made from now on)
+                signs = util.read_bytes(os.path.join(copy, FOLDER_KEYS)) if os.path.isfile(os.path.join(copy, FOLDER_KEYS)) else None
+                data = snapshot(copy)
                 util.write_text(listed, text)
                 blob = encrypt_bytes(listed, data, " the secret store")
                 util.write_bytes(made, blob, 0o600)
@@ -1344,6 +1351,8 @@ class Store:
             self._write_copy_keys(self._tree(), copy_key, dict(ways).get("recovery", ""))
             for name, b in (inside or {}).items():
                 util.write_bytes(os.path.join(self._tree(), name), b, 0o600)
+            if signs is not None:
+                util.write_bytes(os.path.join(self._tree(), FOLDER_KEYS), signs, 0o600)
             util.write_text(self._digest_file(), hashlib.sha256(data).hexdigest())
             self._remember_file()
             self._changed()
@@ -1507,14 +1516,18 @@ class Store:
         """The store decrypted into a directory of its own for one process: the shared link, and
         a session that opens or locks the store meanwhile, are not touched. Returns a handle for
         save_private."""
+        with open(self.file, "rb") as f:        # before it is decrypted: one saved in between is newer than the copy
+            on_disk = hashlib.sha256(f.read()).hexdigest()
         data = self._decrypt(identity)
         base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"
         d = tempfile.mkdtemp(prefix="kiwi-private-", dir=base)
-        tree = os.path.join(d, "secrets")
-        extract(data, tree)
-        with open(self.file, "rb") as f:
-            on_disk = hashlib.sha256(f.read()).hexdigest()
-        return {"dir": d, "tree": tree, "digest": hashlib.sha256(snapshot(tree)).hexdigest(), "file": on_disk}
+        try:
+            tree = os.path.join(d, "secrets")
+            extract(data, tree)
+            return {"dir": d, "tree": tree, "digest": hashlib.sha256(snapshot(tree)).hexdigest(), "file": on_disk}
+        except BaseException:
+            shutil.rmtree(d, ignore_errors=True)
+            raise
 
     def save_private(self, copy):
         """What the process changed in its copy into the store, unless the file changed under it;
@@ -1523,10 +1536,11 @@ class Store:
             data = snapshot(copy["tree"])
             if hashlib.sha256(data).hexdigest() == copy["digest"]:
                 return False
-            with open(self.file, "rb") as f:
-                if hashlib.sha256(f.read()).hexdigest() != copy["file"]:
-                    raise KiwiError("%s changed on disk meanwhile: this run's changes are not saved" % self.file)
-            self._encrypt(data)
+            with self.alone():          # (a session that opened it meanwhile writes under this lock too)
+                with open(self.file, "rb") as f:
+                    if hashlib.sha256(f.read()).hexdigest() != copy["file"]:
+                        raise KiwiError("%s changed on disk meanwhile: this run's changes are not saved" % self.file)
+                self._encrypt(data)
             return True
         finally:
             shutil.rmtree(copy["dir"], ignore_errors=True)
@@ -1540,11 +1554,15 @@ class Store:
             shutil.rmtree(old, ignore_errors=True)
         shutil.rmtree(self._home_runtime(), ignore_errors=True)
         os.makedirs(self._home_runtime(), mode=0o700)
-        extract(data, self._tree())
-        with open(self._digest_file(), "w") as f:
-            f.write(hashlib.sha256(snapshot(self._tree())).hexdigest())
-        with open(os.path.join(self.runtime(), "fleet-dir"), "w") as f:    # whose it is: lock_all saves it first
-            f.write(self.dir)
+        try:
+            extract(data, os.path.join(self._home_runtime(), "secrets"))
+            with open(os.path.join(self._home_runtime(), "digest"), "w") as f:
+                f.write(hashlib.sha256(snapshot(os.path.join(self._home_runtime(), "secrets"))).hexdigest())
+            with open(os.path.join(self._home_runtime(), "fleet-dir"), "w") as f:    # whose it is: lock_all saves it first
+                f.write(self.dir)
+        except BaseException:           # (a full RAM, say: no half of the secrets stays there)
+            shutil.rmtree(self._home_runtime(), ignore_errors=True)
+            raise
 
     def init(self, combined=False):
         """secrets/ into the store. Returns (recovery key, whether the keyring took the desktop key).
@@ -1585,14 +1603,14 @@ class Store:
     def unlock(self, identity):
         from . import answers
         self.recover_move()
+        if os.path.exists(self.link) and not os.path.islink(self.link):     # (asked before anything is decrypted into RAM)
+            raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
         data, pairs = self._decrypt(identity), answers.Answers(self)
         had = pairs._state()
         self._open(data)
         self._remember_file()
         if os.path.islink(self.link):
             os.remove(self.link)
-        elif os.path.exists(self.link):
-            raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
         os.symlink(self._tree(), self.link)
         pairs.opened(identity, had)             # (they lie behind the link)
         if public_of(identity) in [k for _n, k in self.ways()]:     # (another one, an old password say: whoever opened it decides)

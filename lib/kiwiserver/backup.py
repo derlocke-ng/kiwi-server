@@ -66,12 +66,23 @@ EXCLUDE_SUFFIXES = (".iso", ".tmp", ".part")
 def _openssl(args, data, passphrase):
     if "\0" in passphrase:         # (no variable carries one: no network backup was ever made with it)
         raise KiwiError("a backup passphrase holds no NUL character")
-    env = {**os.environ, "KIWI_BACKUP_PASS": passphrase}
+    if "\n" in passphrase or "\r" in passphrase or len(passphrase.encode()) > 1000:
+        # (openssl reads its first line from the pipe, 1023 bytes at most: it would take another one)
+        raise KiwiError("a backup passphrase is one line of 1000 characters at most")
+    # on a pipe of its own, as pieces._openssl: in no process's environment and on no command line
+    rfd, wfd = os.pipe()
     try:
-        r = subprocess.run(["openssl", "enc"] + args + ["-pass", "env:KIWI_BACKUP_PASS"],
-                           input=data, capture_output=True, env=env)
+        os.write(wfd, passphrase.encode() + b"\n")
+        os.close(wfd)
+        wfd = None
+        r = subprocess.run(["openssl", "enc"] + args + ["-pass", "fd:%d" % rfd],
+                           input=data, capture_output=True, pass_fds=(rfd,))
     except FileNotFoundError:
         raise KiwiError("openssl is required for network backups")
+    finally:
+        os.close(rfd)
+        if wfd is not None:
+            os.close(wfd)
     if r.returncode != 0:
         lines = (r.stderr or b"").decode(errors="replace").strip().splitlines() or ["failed"]
         raise KiwiError("openssl: %s" % lines[-1])
@@ -86,7 +97,7 @@ def decrypt(data, passphrase):
     try:
         return _openssl(["-d"] + ENC_ARGS, data, passphrase)
     except KiwiError as e:
-        if "openssl is required" in str(e) or "NUL" in str(e):
+        if "openssl is required" in str(e) or "NUL" in str(e) or "one line" in str(e):
             raise
         raise util.NamedError("passphrase-wrong", "the backup passphrase does not open this network backup")
 
@@ -1154,10 +1165,10 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
     # (a master back from plain WireGuard: its peers are the network's data, wg-easy's file there may be older)
     was_plain = shlex.quote(_wireguard_file(host)[:-len(".json")] + ".conf")
     script = ('grep -q "^# The VPN server of" %s 2>/dev/null || { [ -s %s ] && { echo present; exit 0; }; }\n'
-              'mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new && mv %s.new %s\necho restored'
+              'mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new && mv %s.new %s\necho restored'
               % (was_plain, f, f, f, f, f))
     if getattr(host, "standby_of", None):       # a standby: the master's peers, whenever they changed
-        script = ('mkdir -p "$(dirname %s)"\numask 027\ncat > %s.new\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
+        script = ('mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
                   'mv %s.new %s\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
                   'echo restored' % (f, f, f, f, f, f, f))
     if os.path.isfile(path):
@@ -1207,7 +1218,7 @@ def _put_keys(host, tgt, state, changes, runner):
         c["privateKey"], c["publicKey"] = private, public
         c["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
     q, qc = shlex.quote(f), shlex.quote(conf)
-    script = 'cat > %s.new\nchmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new\nmv %s.new %s\n' % (q, q, q, q, q, q)
+    script = 'umask 077\ncat > %s.new\nchmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new\nmv %s.new %s\n' % (q, q, q, q, q, q)
     if odd:
         live = "false"
     elif not lines:

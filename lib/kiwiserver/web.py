@@ -8106,6 +8106,8 @@ def make_app(control: Control):
             return devices_page(request, error="There is no device called %s." % name)
         if wgeasy.own_key(config):              # QR code and download: its key is on the phone, the config here has none
             return devices_page(request, own=wgeasy.OWN_KEY % name)
+        if what != "add":                       # (its keys are in it: whoever sees it is named, as over /api/devices/NAME)
+            control.audit(u, "VPN configuration shown", device=name, address=address(request))
         if what == "download":          # the file itself, as a download: works in every browser, no script
             safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name) or "device"
             return Response(config, media_type="text/plain; charset=utf-8", headers={
@@ -9234,6 +9236,8 @@ def make_app(control: Control):
         master. safe true: the masters say that its tunnel comes from its own place, or from the address allowed once. Else
         `why`, a sentence without an address, and nothing may be sent there. ?master=NAME: the master the controller's VPN goes
         through, asked alone; without it all have to answer. It asks them live, up to a minute."""
+        if not bearer(request) and not user(request):      # (it asks the masters live: for who is logged in only)
+            return JSONResponse({"error": "who?"}, status_code=401)
         master = request.query_params.get("master") or ""
         if not HOST.fullmatch(name or "") or (master and not HOST.fullmatch(master)):
             return JSONResponse({"error": "not a machine's name"}, status_code=400)

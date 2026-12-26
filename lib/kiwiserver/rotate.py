@@ -1214,7 +1214,7 @@ def _master_put(h, tgt, private, public, runner):
     st = backupmod.wireguard_state(h, tgt, runner)
     st["server"]["privateKey"], st["server"]["publicKey"] = private, public
     f = shlex.quote(backupmod._wireguard_file(h))
-    script = ('cat > %s.new && { chmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new; } && mv %s.new %s\n'
+    script = ('umask 077\ncat > %s.new && { chmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new; } && mv %s.new %s\n'
               'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
               'echo given' % (f, f, f, f, f, f))
     out = remote.run(tgt, script, (json.dumps(st, indent=2) + "\n").encode(), runner=runner)

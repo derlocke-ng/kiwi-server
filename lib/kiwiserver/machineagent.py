@@ -61,6 +61,25 @@ by() {          # SEND: a function that asks $URL with "${lan_opt[@]}" and print
 }
 '''
 
+# HMAC-SHA256 (RFC 2104) of stdin with the key in file $1, in hex, as `openssl dgst -sha256 -hmac "$(cat FILE)"` gives it, with
+# the key on no command line: bash's own printf, and pipes into od and sha256sum. The message is read once, as it comes
+HMAC = r'''
+hmac() {
+    local k h i x ip='' op='' iv=''
+    k=$(cat "$1" 2>/dev/null) && [ -n "$k" ] || return 1
+    h=$(printf '%s' "$k" | od -An -v -tx1 | tr -d ' \n')
+    [ "${#h}" -le 128 ] || h=$(printf '%s' "$k" | sha256sum | cut -c1-64)
+    while [ "${#h}" -lt 128 ]; do h=${h}00; done
+    for ((i = 0; i < 128; i += 2)); do
+        printf -v x '\\x%02x' $((16#${h:i:2} ^ 0x36)); ip+=$x
+        printf -v x '\\x%02x' $((16#${h:i:2} ^ 0x5c)); op+=$x
+    done
+    h=$({ printf '%b' "$ip"; cat; } | sha256sum | cut -c1-64)
+    for ((i = 0; i < 64; i += 2)); do iv+="\\x${h:i:2}"; done
+    { printf '%b' "$op"; printf '%b' "$iv"; } | sha256sum | cut -c1-64
+}
+'''
+
 SCRIPT = r'''#!/bin/bash
 # kiwi-server: this machine's machine agent (docs/design/scale.md). Every minute it tells the control node
 # how this machine is: what the control node used to log in for. Signed with a key of this
@@ -70,8 +89,8 @@ SCRIPT = r'''#!/bin/bash
 d=${KIWI_AGENT_DIR:-/etc/kiwi-server/agent}
 . "$d/conf" || exit 0
 st=${KIWI_AGENT_STATE:-/var/lib/kiwi-server/agent}; mkdir -p -m 0700 "$st" 2>/dev/null
-''' + WAYS.strip("\n") + "\n" + atrest.OWN_DISKS + r'''body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
-sig() { openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1; }
+''' + WAYS.strip("\n") + "\n" + HMAC.strip("\n") + "\n" + atrest.OWN_DISKS + r'''body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
+sig() { hmac "$d/key"; }
 # from install media: a key of the media's own (media-key, media-id), good for this once. The control node answers it
 # with the machine's own key, sealed and signed with the media's; the media's key goes, and a second use of the same
 # media is refused there and said (docs/design/engine.md, "A new machine"; the security scan of 20 Dec 2026)
@@ -79,7 +98,7 @@ first_key() {
     [ -s "$d/media-key" ] && [ -s "$d/media-id" ] || return 1
     local now boot id sign out at s sealed rest
     now=$(date +%s); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); id=$(cat "$d/media-id")
-    sign=$(printf 'first-key\n%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$id" | openssl dgst -sha256 -hmac "$(cat "$d/media-key")" -r 2>/dev/null | cut -d' ' -f1)
+    sign=$(printf 'first-key\n%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$id" | hmac "$d/media-key")
     [ -n "$sign" ] || return 1
     fk_send() {
         curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%{http_code}' -X POST \
@@ -89,7 +108,7 @@ first_key() {
     by fk_send
     if [ "$out" != 200 ]; then logger -t kiwi-agent "its own key: the control node said $out $(head -c 200 "$resp" 2>/dev/null)"; return 1; fi
     read -r _ at s sealed rest < <(grep '^kiwi-key ' "$resp" | head -n 1)
-    if [ -z "$sealed" ] || [ "$(printf 'kiwi-key\n%s\n%s\n%s' "$NAME" "$at" "$sealed" | openssl dgst -sha256 -hmac "$(cat "$d/media-key")" -r 2>/dev/null | cut -d' ' -f1)" != "$s" ]; then
+    if [ -z "$sealed" ] || [ "$(printf 'kiwi-key\n%s\n%s\n%s' "$NAME" "$at" "$sealed" | hmac "$d/media-key")" != "$s" ]; then
         logger -t kiwi-agent "its own key: the answer is not signed by the control node"; return 1
     fi
     (umask 077; printf '%s' "$sealed" | base64 -d 2>/dev/null \
@@ -834,7 +853,7 @@ else
 fi
 now=$(date +%s); asked=$(cut -d. -f1 /proc/uptime); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
-sign=$(printf '%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$sum" | openssl dgst -sha256 -hmac "$(cat "$d/key")" -r 2>/dev/null | cut -d' ' -f1)
+sign=$(printf '%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$sum" | hmac "$d/key")
 send() {
     curl -sS "${lan_opt[@]}" --max-time "$wait" --cacert "$d/ca.pem" -o "$resp" -D "$head" -w '%{http_code}' -X POST \
         -H "Content-Type: text/plain" -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" \

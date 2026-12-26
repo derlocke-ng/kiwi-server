@@ -346,8 +346,8 @@ install media. The machine dials the first master; with the key on both, the lin
 masters carries it to a control node behind the second.
 The key is in a group that reaches nothing and has no Internet through the VPN, or else in
 `kiwi-join`; with a control node and neither group, the control node makes `kiwi-join` first,
-as for the first phone code. The install media wait until the masters and the control node's
-machine have the rules of the key's group, also of one changed a moment ago: they take them
+as for the first phone code. The install media wait until the masters have the rules of the
+key's group, also of one changed a moment ago: they take them
 within minutes without an apply, and the job says what it waits for. A computer that joined the
 control node has the media made there, where the key gets an address that is free on the
 masters. From a computer the control node does not know, the media are made as before and it

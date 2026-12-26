@@ -3340,6 +3340,27 @@ def make_app(control: Control):
             return out
         drawn = dict(place, parts=slots(uimod.for_side(place.get("parts") or [], ("page", "controller"))))
         where = here(request, None)
+        known, act = {}, []
+
+        def way(do):
+            if not act:             # (the page's net once, and only for a place with buttons)
+                act.append(page_act(page_net()[0], where, role(request)))
+            if do not in known:
+                known[do] = act[0](do)
+            return known[do]
+
+        def offered(x):
+            """The place without the buttons and menu entries the page has no way for (Kiwi Server's own: Render every
+            machine, Make all media…), as the page leaves them out; one the role may not use stays, with a null act."""
+            if isinstance(x, dict):
+                return {k: [offered(e) for e in v if not (isinstance(e, dict) and isinstance(e.get("do"), str) and e["do"]
+                                                         and way(e["do"]) is None and e["do"] not in act[0].refused
+                                                         and e["do"] not in PAGE_ONLY and not PAGE_ONLY_DO.match(e["do"]))]
+                        if k in ("buttons", "menu") and isinstance(v, list) else offered(v) for k, v in x.items()}
+            if isinstance(x, list):
+                return [offered(v) for v in x]
+            return x
+        drawn = offered(drawn)
         # what each button of it does, as the page's ctx.act answers it: none of them needs a round trip (/api/act
         # stays for one that is not here); null where the page leaves it out
         dos = set()
@@ -3355,9 +3376,8 @@ def make_app(control: Control):
                 for v in x:
                     collect(v)
         collect(drawn)
-        act = page_act(page_net()[0], where, role(request)) if dos else None
         answer = {"place": drawn, "said": plain(kw.get("say")), "here": where,
-                  "acts": {d: (None if d in PAGE_ONLY or PAGE_ONLY_DO.match(d) else act(d)) for d in sorted(dos)} if act else {}}
+                  "acts": {d: (None if d in PAGE_ONLY or PAGE_ONLY_DO.match(d) else way(d)) for d in sorted(dos)}}
         if once:
             answer["shown_once"] = once
         error = plain(kw.get("error"))
@@ -6386,6 +6406,9 @@ def make_app(control: Control):
         except KiwiError as e:
             got, error = {"disks": [], "mounts": []}, str(e)
         set_up = [m[0] for m in got.get("mounts") or []]
+        if wants_json(request):         # (a controller draws it as a place: the page keeps its own template, the same buttons)
+            return page("disks.html", request, "/machines", error=error, place=uimod.disks_place(
+                name, dict(got, drives=got.get("drives") or []), added=came(request).get("disk") or "", free_info=datadisk.FREE_INFO))
         return page("disks.html", request, "/machines", name=name, disks=got.get("disks") or [], set_up=set_up, error=error,
                     drives=[d for d in got.get("drives") or [] if d.get("is") != "usb"], added=came(request).get("disk"),
                     free_info=datadisk.FREE_INFO)
@@ -6403,6 +6426,8 @@ def make_app(control: Control):
         d = next((x for x in got.get("drives") or [] if disk and disk == x.get("type_name") and x.get("ways")), None)
         if d is None:
             return went(request, "/hosts/%s/disks" % name, error="This disk cannot be used for data now.")
+        if wants_json(request):
+            return page("disk-use.html", request, "/machines", place=uimod.disk_use_place(name, d))
         return page("disk-use.html", request, "/machines", name=name, d=d, said=d.get("lines") or {})
 
     @app.post("/hosts/{name}/disks/use")
@@ -9497,6 +9522,21 @@ def make_app(control: Control):
     ACT_FILES = re.compile(r"/backups/network\.tar|/federation/card\.yaml|/federation/[^/?]+/ca\.pem|/(hosts|desktops)/[^/?]+/media"
                            r"|/compliance/incident\.md")
 
+    def file_act(get, name, size, sha256, page=""):
+        """A file a controller downloads, the one shape for every such file (a board's image now; documents for an audit, a
+        network backup later): {download: the path to GET with its token, which answers with Content-Length and takes Range
+        (a phone goes on where a download broke off), name, size (bytes), sha256 (hex)}; `page`: the same file for the page's
+        login, as its href (the browser saves it as `name`)."""
+        return dict({"download": get, "name": name, "size": int(size or 0), "sha256": sha256 or ""}, **({"href": page} if page else {}))
+
+    def ca_file_act(link):
+        """Devices' and Rotate keys' Download of the network's CA certificate (/api/client/ca, public): file_act, or None
+        before there is a CA."""
+        ca = control.client_ca()
+        if not ca:
+            return None
+        return file_act("/api/client/ca?download=1", "kiwiCA.pem", len(ca), hashlib.sha256(ca).hexdigest(), page=link)
+
     def act_type(got):
         """A button's `type`, for a controller that draws it: `page` a place to show, `download` a file, `copy` text, `job` a form
         whose answer is a job, `form` one whose answer is a place to show (or a job: its Location says). `confirm` beside any
@@ -9531,6 +9571,8 @@ def make_app(control: Control):
                     return {"href": "/hosts/%s/settings%s" % (bits[1], "?" + keep if keep else "")}
                 if bits == ["settings"]:
                     return {"href": "/settings%s" % ("?" + keep if keep else "")}
+                if where == "/api/client/ca":       # a file, not a place: Kiwi downloads it (type download)
+                    return ca_file_act(do)
                 return {"href": do}
             verb, _c, rest = do.partition(":")
             if verb == "copy":
@@ -9555,6 +9597,11 @@ def make_app(control: Control):
                 return {"post": "/hosts/%s/remove" % machine, "fields": {"seen": seen}}
             if verb == "luks-new-save":
                 return {"post": "/hosts/%s/luks-new" % host}
+            if verb == "data-disk":         # data-disk:LINE:MACHINE, a filesystem not mounted: its line into Data disks (Disks)
+                return {"post": "/hosts/%s/disks" % host, "fields": {"line": rest.rsplit(":", 1)[0]}}
+            if verb == "disk-use":          # disk-use:WAY:MARK:DISK:MACHINE (DISK quoted): Use for data…'s form, the mark of what it showed
+                way, mark, disk = (rest.split(":") + ["", "", ""])[:3]
+                return {"post": "/hosts/%s/disks/use" % host, "fields": {"disk": urllib.parse.unquote(disk), "how": way, "mark": mark}}
             if verb == "machine":
                 key = rest.split(":")[0]
                 if key == "rebuild":

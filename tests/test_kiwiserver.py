@@ -18129,6 +18129,29 @@ class TestControl(StoreBase):
         self.assertEqual(c.reload_if_pushed(), "locked")
         self.assertTrue(c.locked())
 
+    def test_a_network_backup_after_a_push_is_of_the_pushed_store(self):
+        """A controller pushed a newer store while this node's is open: no network backup of a store this node did not take
+        (create_copy alone refuses it), and the node's own network backup takes the pushed one first (its Gate, as every job
+        does with reload_if_pushed), so it is made, of the pushed store, now and after."""
+        self.init()
+        c = self.control()
+        c.set_password(self.PW)
+        c.login(self.PW)
+        st = store.Store.for_fleet(self.f.path)
+        c.network_copy("admin")
+        tree = os.path.join(self.tmp, "elsewhere")
+        store.extract(store.snapshot(self.secrets), tree)
+        write(os.path.join(tree, "new.conf"), "pushed")
+        subprocess.run([store._tool("age"), "-e", "-R", st.recipients, "-o", st.file], input=store.snapshot(tree), check=True)
+        with self.assertRaisesRegex(KiwiError, "no network backup was made"):
+            backup.create_copy(config.Fleet.load(c.fleet_path))
+        _name, data = c.network_copy("admin")
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "new.conf")), "pushed")         # taken
+        self.assertEqual(backup.read_copy(data)[1][store.FILE], util.read_bytes(st.file))
+        self.assertIsNone(c.reload_if_pushed())
+        c.network_copy("admin")                         # (and the next one)
+        backup.create_copy(config.Fleet.load(c.fleet_path))
+
     def test_a_copy_comes_back_on_a_node_with_a_new_password_and_no_keyring_way(self):
         recovery = self.init()                      # a network made on a computer: desktop, recovery
         write(os.path.join(self.tmp, "federation.yaml"), "# no partners yet\n{}\n")

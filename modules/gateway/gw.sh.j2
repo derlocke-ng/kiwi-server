@@ -59,6 +59,8 @@ endpoints() {   # "IP PORT" of each master's WireGuard endpoint this machine kno
         sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' {{ docker_dir }}/{{ container_prefix }}-vpn-client/wg0*.conf 2>/dev/null
 {% if mesh %}
         wg show all endpoints 2>/dev/null | awk '$1 ~ /^kiwi-mesh-[ab]$/ { print $3 }'
+        # (and where its tunnel went before it tried a master's LAN address: a LAN host still dials the master there)
+        cat "${KIWI_MESH_KEPT:-/run/kiwi-mesh/public}".a "${KIWI_MESH_KEPT:-/run/kiwi-mesh/public}".b 2>/dev/null
 {% endif %}
     } | sed -n 's/^\([0-9]\{1,3\}\(\.[0-9]\{1,3\}\)\{3\}\):\([0-9]\{1,5\}\)$/\1 \3/p' | sort -u
 }

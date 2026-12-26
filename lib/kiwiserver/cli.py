@@ -1534,8 +1534,9 @@ def warn_master_at_lan(h):
         return
     other = next(m.name for m in every if m is not h)
     msg = ("its public endpoint %s (vpn-server.wg_host) is a LAN address: machines at other sites and phones on mobile data reach "
-           "it only through %s, and lose the VPN when %s is down. Give it an address the Internet reaches, with UDP %d forwarded "
-           "to it" % (lan, other, other, port))
+           "it only through %s, and lose the VPN when %s is down. Set vpn-server.wg_host to the line's public address or a dynamic "
+           "DNS name, and forward UDP %d on the router to %s. The machines at its own site go on dialling it at %s, also where the "
+           "router does not send its own public address back into the LAN" % (lan, other, other, port, lan, lan))
     if msg not in h.warnings:
         h.warnings.append(msg)
 

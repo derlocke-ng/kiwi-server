@@ -9238,15 +9238,15 @@ class Control:
         return out
 
     def near_text(self, name):
-        """The piece of `name`'s neighbours now (near.py): the machines that report from the same site, each with its
-        WireGuard public key, the pair's pre-shared key, its VPN address and where it listens in the LAN; and the desktops
-        there. "" without one."""
-        from . import near
+        """The piece of `name`'s neighbours now (near.py): the masters in use that stand at its site, at their LAN addresses;
+        the machines that report from the same site, each with its WireGuard public key, the pair's pre-shared key, its VPN
+        address and where it listens in the LAN; and the desktops there. "" without one."""
+        from . import cli, near
         fleet, groups, lan_groups = self._near_data()
         if groups is None:
             return ""
         told = near.fresh(self.reports_dir, self.clock(), list(fleet.hosts))
-        lines = near.neighbours(fleet, told, name, groups, lan_groups)
+        lines = near.masters_here(fleet, told, name, cli.masters_seen(fleet)) + near.neighbours(fleet, told, name, groups, lan_groups)
         try:
             lines = near.with_desks(fleet, told, name, lines, self._near_desks(fleet), groups, lan_groups, self._near_rules(),
                                     self._near_phones(fleet))
@@ -9340,15 +9340,17 @@ class Control:
 
     def near_line(self, name):
         """The line that names a machine its neighbours, `near SUM AT SIGNATURE`, signed with its key as the names line is
-        (near.py; docs/design/one-address.md). SUM `-`: none, and the machine drops the ones it had. None for a machine
-        whose mesh app listens for nobody (its report names no port): nothing is said to it. What the line names is kept
-        until the machine fetched it: another machine's report in between must not change it under its checksum."""
+        (near.py; docs/design/one-address.md). SUM `-`: none, and the machine drops the ones it had. A machine whose mesh
+        app listens for nobody (its report names no port) has no neighbours, but is told a master that stands at its site
+        (near.masters_here; it is dialled in the LAN with direct connections off too), and `-` once there is none: it moved,
+        or the master did. What the line names is kept until the machine fetched it: another machine's report in between
+        must not change it under its checksum."""
         from . import near
         if self.locked():
             return None
         fleet, _groups, _lan = self._near_data()
         got = self._fresh_said(name)
-        if name not in fleet.hosts or not got or not got["port"]:
+        if name not in fleet.hosts or not got:
             return None
         key = self._agent_keys().get(name)
         if not key:

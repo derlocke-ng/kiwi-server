@@ -183,6 +183,8 @@ class TestMasters(Base):
         self.assertEqual(len(said), 1, f.hosts["crumble-b"].warnings)
         self.assertIn("192.168.2.70 (vpn-server.wg_host) is a LAN address: machines at other sites", said[0])
         self.assertIn("only through crumble", said[0])
+        self.assertIn("forward UDP 51820 on the router to 192.168.2.70. The machines at its own site go on dialling it at 192.168.2.70", said[0])
+        self.assertNotIn("hairpin", said[0].lower())
         lines = "applied=2026-12-18T10:00:00\nos=Debian\nclock=yes\n"
         with mock.patch.object(cli.remote, "answering", lambda h: "core@" + h.name), \
                 mock.patch.object(cli.remote, "run", lambda *a, **k: (facts.MARK + "\n" + lines + "master_away=10.10.0.2 20\n").encode()):

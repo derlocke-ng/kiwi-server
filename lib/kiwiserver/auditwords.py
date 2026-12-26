@@ -69,6 +69,7 @@ WORDS = (
     (r"made a controller invite(?: for (.+))?", "Controller invite made", "For {0}"),
     (r"withdrew the controller invite(?: for (.+))?", "Controller invite withdrawn", "For {0}"),
     (r"joined as controller with a controller invite", "Joined as controller", "With an invite"),
+    (r"asked again with its used controller invite", "Join answered again", "Same invite and key"),
     (r"asks to manage the network", "{host} asks to join", ""),
     (r"asks to manage the network, with a controller invite that was used already", "{host} asks to join", "With a used invite"),
     (r"join request not answered", "Join request expired", "Of {host}"),

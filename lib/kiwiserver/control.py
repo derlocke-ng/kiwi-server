@@ -214,6 +214,9 @@ OWN_USERS = ("admin", "control", "recovery", storemod.EMERGENCY, "scim", "starte
 
 # the account that is logged in at a shared controller, as it says with a request (web.py, bearer): for that request only
 SAID_PERSON = contextvars.ContextVar("said_person", default="")
+# a request of the page's (web.py sets it): it waits for the lock in one of the page's threads, and so does not wait in line
+# behind Gate.WAITERS others (backlog 547). A job's own thread never has it: a job always waits for its turn
+ASKS = contextvars.ContextVar("asks", default=False)
 # (user, person): what `user` does in this block is done for `person`, whoever that controller is now (an offboarding's
 # removals and jobs: they come from the control node's loop, hours after the person who began it asked)
 DONE_FOR = contextvars.ContextVar("done_for", default=None)
@@ -314,7 +317,14 @@ class Gate:
     `with gate:` is also the one place that decides whether a change may begin and whether it is done (24 Dec 2026: a device
     added while a controller's push waited to be opened stood in the audit log, and was gone after the next login). `begins`
     puts what lies on the disk under it, or raises: then nothing is changed. `ends` has it on the disk, or raises: then
-    it is not said as done. `with gate.anyway():` is for what changes nothing that has to be saved, and for what opens the store."""
+    it is not said as done. `with gate.anyway():` is for what changes nothing that has to be saved, and for what opens the store.
+
+    The page's requests that wait for it wait in the page's threads, which /healthz, the agents' reports and every read need
+    too: at most WAITERS of them wait at once (backlog 547, 26 Dec 2026: a request that waited on the event loop held every
+    other one for the two minutes of a job). One more is refused at once with Busy (web.py answers it 503), or gets False
+    where it gave a `timeout`. A job's own thread is never refused."""
+
+    WAITERS = 16                # of the page's 40 threads (anyio's default): the other 24 are always there for the rest
 
     def __init__(self, begins=lambda: None, ends=lambda: None):
         self._begins, self._ends = begins, ends
@@ -322,13 +332,32 @@ class Gate:
         self._alone = False         # held alone
         self._asking = 0            # waiting to hold it alone: no new job starts, so they get their turn
         self._at_work = {}          # a job's token -> its machines
+        self._asks = 0              # the page's requests that wait now (ASKS): for it, or in turn() behind one that does
+
+    def _in_line(self):
+        """Under self._c, before a wait: one more request of the page's waits now, or Busy when WAITERS already do."""
+        if not ASKS.get():
+            return False
+        if self._asks >= self.WAITERS:
+            raise util.Busy()
+        self._asks += 1
+        return True
 
     def acquire(self, blocking=True, timeout=None):
         """Alone; False when not `blocking` and taken, or still taken after `timeout` seconds."""
         with self._c:
             if not blocking and (self._alone or self._at_work):
                 return False
+            if not (self._alone or self._at_work):
+                self._alone = True
+                return True
             end = None if timeout is None else time.monotonic() + timeout
+            try:
+                lined = self._in_line()
+            except util.Busy:
+                if timeout is not None:
+                    return False
+                raise
             self._asking += 1
             try:
                 while self._alone or self._at_work:
@@ -338,9 +367,27 @@ class Gate:
                     self._c.wait(left)
             finally:
                 self._asking -= 1
+                self._asks -= lined
                 self._c.notify_all()        # (a job that waited for this one to stop asking)
             self._alone = True
             return True
+
+    @contextlib.contextmanager
+    def turn(self, lock):
+        """`lock` (a threading.Lock), waited for in the same line as the gate: a request behind one that waits for a job
+        (Control.join's lock) counts as waiting too."""
+        if not lock.acquire(blocking=False):
+            with self._c:
+                lined = self._in_line()
+            try:
+                lock.acquire()
+            finally:
+                with self._c:
+                    self._asks -= lined
+        try:
+            yield
+        finally:
+            lock.release()
 
     def release(self):
         with self._c:
@@ -379,8 +426,13 @@ class Gate:
     def machines(self, names):
         names, token = set(names), object()
         with self._c:
-            while self._alone or self._asking or any(names & w for w in self._at_work.values()):
-                self._c.wait()
+            if self._alone or self._asking or any(names & w for w in self._at_work.values()):
+                lined = self._in_line()
+                try:
+                    while self._alone or self._asking or any(names & w for w in self._at_work.values()):
+                        self._c.wait()
+                finally:
+                    self._asks -= lined
             self._at_work[token] = names
         try:
             yield
@@ -503,6 +555,8 @@ class Control:
         self.clock = clock
         self._no_ones, self._over_ids, self._ids = set(), set(), {}     # (_nobodys, persons_over, _persons_ids)
         self._allowing = threading.Lock()     # one run at a time tells the masters who may allow an address (allow_follow)
+        self._boot_keys_due = False           # a boot-keys job that did not start (set_unlock_key): the next key asks again
+        self._watch_lock = threading.Lock()   # watch.json (watch_token): no job reads it, so nothing waits for one
         self.lock = Gate(self._change_begins, self._change_ends)       # alone for what changes the fleet; jobs on different machines side by side
         self._ending = threading.Lock()       # what a job does when it ends, one job at a time
         self._working = {}                    # a running job's id -> its machines, or EVERY
@@ -568,6 +622,7 @@ class Control:
         self._age = {}                        # name -> sha256 of its encrypted file on disk, as this process left it
         self._arming = threading.Lock()       # see arm_auto
         self._joins = {}                      # the invites that are out: sha256 of the code -> {id, expires, made, by, meta}
+        self._joins_used = {}                 # ...and the used ones, for their time: sha256 of the code -> {name, key, expires}
         # a new controller waits for a yes from a device that is in (docs/design/controllers.md): off until a Kiwi that
         # understands `waits` is out; then on for every join
         self.join_approval = os.environ.get("KIWI_JOIN_APPROVAL") == "1"
@@ -3375,11 +3430,13 @@ class Control:
 
     def watch_token(self, controller):
         """A new watch token for this controller (the one before it is replaced): only its sum is kept here."""
-        key = dict(self.controllers()).get(controller)
-        if key is None:
-            raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
         tok = pysecrets.token_urlsafe(32)
-        with self.lock.anyway():
+        with self._watch_lock:          # (never the network's lock: a phone asks right after its key, while that job runs)
+            # its key read under this lock: a removal drops the token after the key is gone (remove), so one made in
+            # between is dropped with it, and one asked after it finds no controller
+            key = dict(self.controllers()).get(controller)
+            if key is None or controller in self.barred()[0]:
+                raise util.NamedError("no-such-controller", "no such controller: %s" % controller)
             got = self._watch_load()
             got[controller] = {"sum": hashlib.sha256(tok.encode()).hexdigest(),
                                "key": hashlib.sha256(str(key).encode()).hexdigest(), "made": int(time.time())}
@@ -3388,7 +3445,7 @@ class Control:
         return tok
 
     def watch_drop(self, controller):
-        with self.lock.anyway():
+        with self._watch_lock:
             got = self._watch_load()
             if got.pop(controller, None) is None:
                 return False
@@ -4181,14 +4238,15 @@ class Control:
         page by someone logged in, works once and for fifteen minutes. Returns the name it got
         (a taken one gets a number), or None. A wrong code costs its source a wait before its next try is looked
         at (2, 4, 8 … seconds, up to fifteen minutes); the invites stay, whoever sends wrong codes."""
-        with self._join_lock:
+        with self.lock.turn(self._join_lock):     # (in line: it may wait behind one that waits for a job)
             return self._join(code, name, key, address, client)
 
     def _join(self, code, name, key, address, client):
         now = self.clock()
         self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
+        self._joins_used = {h: j for h, j in self._joins_used.items() if j["expires"] >= now}
         self._join_tries = {a: t for a, t in self._join_tries.items() if t["until"] > now - self.JOIN_BACKOFF}
-        if not (self._joins or (self.join_approval and self._waiting)) or self.locked():
+        if not (self._joins or self._joins_used or (self.join_approval and self._waiting)) or self.locked():
             return None
         tried = self._join_tries.get(address)
         if tried and tried["until"] > now:          # too soon after a wrong code from there: not even looked at
@@ -4196,6 +4254,15 @@ class Control:
             return None
         h = hashlib.sha256((code or "").strip().encode()).hexdigest()
         hit = next((k for k in list(self._joins) if hmac.compare_digest(k, h)), None)
+        again = None if hit else self._join_again(h, key)
+        if again:
+            # a used code with the key it was used with: the answer that did not reach the device (it gave up waiting behind
+            # a job, or its connection broke), and nothing else: never a second controller (backlog 547)
+            self._join_tries.pop(address, None)
+            self.audit(again, "asked again with its used controller invite", address=address)
+            return again
+        if not (self._joins or (self.join_approval and self._waiting)):
+            return None                             # (a used code with another key, and no invite out: as before)
         if hit is None and self.join_approval:
             # the same code a second time while its first join waits: a second request beside it, both marked (the
             # one clear sign of a code somebody else has)
@@ -4229,8 +4296,11 @@ class Control:
             if invite is None:                      # (withdrawn this moment)
                 return None
             self._join_tries.pop(address, None)
-            return self._join_wait({"invite": invite.get("id"), "expires": invite["expires"], "meta": meta,
-                                    "by": invite.get("by"), "person": invite.get("person")}, h, name, key, address, client)
+            asked = self._join_wait({"invite": invite.get("id"), "expires": invite["expires"], "meta": meta,
+                                     "by": invite.get("by"), "person": invite.get("person")}, h, name, key, address, client)
+            if asked:
+                self._joins_used[hit] = {"name": asked, "key": key, "expires": invite["expires"]}
+            return asked
         name = inside[0] if inside else name
         base, n = name, 2
         while not inside and (name in taken or name in OWN_USERS):      # (admin: the page's login in the audit log; it gets a number too)
@@ -4249,10 +4319,26 @@ class Control:
             # not let in, or not saved: its code counts on, and for this key alone once that is in
             self._joins[hit] = dict(invite, **({"in": (name, key)} if key in dict(self.controllers()).values() else {}))
             raise
+        self._joins_used[hit] = {"name": name, "key": key, "expires": invite["expires"]}
         self.audit(name, "joined as controller with a controller invite", address=address)
         if meta.get("bootstrap"):               # a phone: its one-time VPN key goes an hour from now
             self._phone_code_put(meta["bootstrap"], until=self.clock() + 3600, joined=name)
         return name
+
+    def _join_again(self, code, key):
+        """The name a used invite gave this key, while that still holds: a controller with this key, or its request that waits
+        for a yes with it (then the answer is that it waits, as the first one was). None for anything else: another key, a
+        controller that was removed or is being offboarded, a name another key has now, a request refused or gone."""
+        used = next((j for h, j in self._joins_used.items() if hmac.compare_digest(h, code)), None)
+        if used is None or not hmac.compare_digest(used["key"].encode(), (key or "").encode()):
+            return None
+        name = used["name"]
+        if name in self.barred()[0]:
+            return None
+        if dict(self.controllers()).get(name) == key:
+            return name
+        w = self._waiting.get(name)
+        return name if w is not None and w["key"] == key else None
 
     # ---- a new controller waits for a yes (docs/design/controllers.md, "A device that is in says yes") -------------
     def _join_wait(self, first, code, name, key, address, client, same=()):
@@ -4311,7 +4397,7 @@ class Control:
         """A controller says yes or no to a request. Yes: the key joins the secret store, as a join did before; the other
         requests with the same code are refused. `fingerprint`: of the key that was shown there; for another one nothing is done.
         Returns the name."""
-        with self._join_lock:
+        with self.lock.turn(self._join_lock):     # (in line: it may wait behind one that waits for a job)
             return self._answer_join(name, allow, user, fingerprint)
 
     def _answer_join(self, name, allow, user, fingerprint):
@@ -4375,6 +4461,11 @@ class Control:
             self._whose_put(lambda got: got["controllers"].pop(name, None))      # (another of this name is asked about anew)
         self.audit(user, "removed controller %s: it gets nothing new; what it saw before it knows (Recovery plan: "
                          "Controller lost)" % name)
+        self._joins_used = {h: j for h, j in self._joins_used.items() if j["name"] != name}     # (its invite answers no more)
+        with self._watch_lock:          # its watch token: gone from watch.json, not only refused (watch_of)
+            got = self._watch_load()
+            if got.pop(name, None) is not None:
+                util.write_text(self._watch_file(), json.dumps(got, sort_keys=True), 0o600)
         try:                            # its SSH key leaves every boot system too (the unlock kit)
             self.set_unlock_key(name, None, user=user)
         except (KiwiError, OSError, ValueError) as e:
@@ -5560,6 +5651,7 @@ class Control:
     PUSHED_WAIT = 300       # seconds a job waits for the lock to take a copy pushed over SSH
 
     def _run(self, meta, argv, secret=None):
+        ASKS.set(False)                 # (a job waits for its turn, never refused as a request is: Gate.WAITERS)
         # a copy pushed over SSH since this node opened its own is the one the job works with: the job
         # waits for what holds the node (the look after a login, lab 8 Dec 2026), and never runs on the old one
         refuse, free = None, meta["action"] in self.FREE and bool(meta.get("hosts"))
@@ -7133,17 +7225,23 @@ class Control:
             changed = unlock.set_controller_key(config.Fleet.load(self.fleet_path), name, public)
             if changed:
                 self.store.sync()
-        if not changed:
+        if not changed and not self._boot_keys_due:
             return ""
-        self.audit(user or name, "unlock key of the controller %s %s" % (name, "removed" if public is None else "set"))
-        self._allow_soon()
+        if changed:
+            self.audit(user or name, "unlock key of the controller %s %s" % (name, "removed" if public is None else "set"))
+            self._allow_soon()
         if not cli.boot_systems(config.Fleet.load(self.fleet_path)):
             return ""                   # (no boot system to write it to: each machine's first apply does)
         try:
-            return self.start("boot-keys", user="control")
-        except KiwiError as e:          # (said; the next apply of each machine writes them too)
+            jid = self.start("boot-keys", user="control")
+        except KiwiError as e:
+            # saved, and not written yet: said so, never as done; the same key again asks for the job once more
+            self._boot_keys_due = True
             util.warn("control: the boot systems' SSH keys were not written at once: %s" % e)
-            return ""
+            raise util.NamedError("boot-keys-not-started", "the key is saved; writing it into the boot systems did not "
+                                  "start: %s. Send it again, or each machine's next apply writes it" % e)
+        self._boot_keys_due = False
+        return jid
 
     ALLOW_AGAIN = 60        # a master that did not answer is asked again after so many seconds
 

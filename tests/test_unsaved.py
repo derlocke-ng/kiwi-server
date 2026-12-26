@@ -321,7 +321,10 @@ class Restarted(WebBase):
         status, got = self.call("POST", "/api/join", {"code": code, "name": "fig", "key": key})
         self.assertEqual((status, got.get("name")), (200, "fig"))
         self.assertEqual([n for n, _k in self.c.controllers() if n.startswith("fig")], ["fig"])
-        self.assertEqual(self.call("POST", "/api/join", {"code": code, "name": "fig", "key": key})[0], 403)      # (used now)
+        # used now: the same key once more gets its answer again (one that did not reach it: backlog 547), and nothing else
+        self.assertEqual(self.call("POST", "/api/join", {"code": code, "name": "fig", "key": key})[1], {"name": "fig"})
+        self.assertEqual(self.call("POST", "/api/join", {"code": code, "name": "fig", "key": other})[0], 403)
+        self.assertEqual([n for n, _k in self.c.controllers() if n.startswith("fig")], ["fig"])
 
     def test_a_login_that_comes_in_while_the_store_closes_brings_no_key_back(self):
         """Lock, between the check of the password and the place of its key."""

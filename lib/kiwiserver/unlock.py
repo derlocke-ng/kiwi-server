@@ -134,7 +134,7 @@ boot_images() {
     has() {     # 0: read whole, with the mark of now, and the board's copy is that image; 1 no mark, 2 unread, 3 the copy
         lsinitramfs "$i" > "$t/list" 2>/dev/null </dev/null || return 2
         grep -qxF "etc/kiwi-boot/$now" "$t/list" || return 1
-        [ -z "$uboot" ] || { [ -f "$u" ] && [ "$(stat -c %s "$u")" = "$(( $(stat -c %s "$i") + 64 ))" ] && tail -c +65 "$u" | cmp -s - "$i"; } || return 3
+        [ -z "$uboot" ] || { [ -f "$u" ] && [ "$(stat -c %s "$u")" = "$(( $(stat -c %s "$i") + 64 ))" ] && [ "$(tail -c +65 "$u" | sha256sum)" = "$(sha256sum < "$i")" ]; } || return 3
     }
     note() { awk -v v="$1" '$1 != v' @SEEN@ > @SEEN@.new; echo "$1 $2" >> @SEEN@.new; mv -f @SEEN@.new @SEEN@; }
     back() {    # Armbian: /boot/uInitrd to the image of the kernel it starts, after another one's was made

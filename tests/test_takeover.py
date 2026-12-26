@@ -690,7 +690,7 @@ class TestEveryFile(unittest.TestCase):
     decides, and writes it down: here, or there with the reason."""
     GOES = {"answers.age",        # what signs the answers to the desktops: they know no other
             "revisions", "audit.jsonl", "password.json", "scim.json", "controller-kinds.json", "controller-persons.json", "media-keys.json", "moved.json",
-            "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "first-admin.json",
+            "phone-codes.json", "rotation-steps.json", "agents-seen.json", "waiting.json", "acks.json", "join-group.json", "access-changed.json", "first-admin.json",
             "watch.json", "ca.pem", "kiwi-phones.json", "moves.json", "restored.json", "salt",
              "pieces", "offboard.json", "roles.json", "keys-change",
              "opened.json",        # who unlocked each machine at its last start: known after a takeover too

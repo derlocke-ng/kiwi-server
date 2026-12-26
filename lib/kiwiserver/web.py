@@ -7039,7 +7039,8 @@ def make_app(control: Control):
 
     def hosts_error(hosts):
         if not isinstance(hosts, list) or len(hosts) > HOSTS_MOST:      # (cut to 50 without a word until 20 Dec 2026)
-            return JSONResponse({"error": "hosts is a list of machine names, %d at most" % HOSTS_MOST}, status_code=400)
+            return "hosts is a list of machine names, %d at most" % HOSTS_MOST
+        return ""
 
     @app.post("/api/jobs")
     async def api_jobs(request: Request):
@@ -7059,7 +7060,7 @@ def make_app(control: Control):
         hosts = body.get("hosts") or []
         error = hosts_error(hosts)
         if error:
-            return error
+            return JSONResponse({"error": error}, status_code=400)
         hosts = [str(h) for h in hosts]
         if action not in ACTIONS:
             return JSONResponse({"error": "unknown action"}, status_code=400)
@@ -9526,7 +9527,7 @@ def make_app(control: Control):
                 raise KiwiError("which machines?")
             error = hosts_error(names)
             if error:
-                return error
+                raise KiwiError(error)
             jid = control.start("unlock", names, user=u)
         except KiwiError as e:
             return went(request, "/unlock", error=e)

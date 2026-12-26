@@ -193,9 +193,12 @@ class TestTheRoutes(tk.WebBase):
             self.assertEqual(self.ask("/unlock/all", {"csrf": token, "hosts": ",".join(names)}), (303, "/jobs/j1"))
             self.assertEqual(start.call_args[0], ("unlock", names))
             many = names + ["extra"]
-            status, body = self.ask("/unlock/all", {"csrf": token, "hosts": ",".join(many)})
-            self.assertEqual(status, 400)
-            self.assertEqual((status, json.loads(body)), self.api({"action": "unlock", "hosts": many}))
+            status, where = self.ask("/unlock/all", {"csrf": token, "hosts": ",".join(many)})
+            self.assertEqual(status, 303)
+            self.assertTrue(where.startswith("/unlock?answer="), where)
+            code, got = self.api({"action": "unlock", "hosts": many})
+            self.assertEqual(code, 400)
+            self.assertIn('<p class="banner bad" role="alert">%s</p>' % got["error"].capitalize(), self.ask(where)[1])
             start.assert_called_once()
 
     def test_the_page_and_the_api_start_what_was_asked_or_nothing(self):

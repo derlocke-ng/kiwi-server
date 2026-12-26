@@ -226,6 +226,8 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "at_boot": listed.get("at_boot") or "",           # its At boot (docs/design/unlock.md), for a machine that waits
             "opened": said.get("opened") if isinstance(said.get("opened"), dict) else None,       # (the control node's: opened_row)
             "firmware": None, "last_seen": last_seen or 0, "wol": bool(listed.get("wol")),
+            # whether Power on can wake it, as it last said (`list`'s wake: wake.able); None: network.wol alone says it
+            "wake": listed.get("wake") if isinstance(listed.get("wake"), dict) else None,
             "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
             "luks_disk": bool(listed.get("luks_disk")), "luks_waits": bool(listed.get("luks_waits")),    # New LUKS password…
             "opens": listed.get("opens") or "",                   # how its disk opens at boot (cli.disk_opens)
@@ -1172,6 +1174,39 @@ def standby_place(name, rep):
     return {"key": "standby-use", "title": "Use as standby", "sub": name, "back": {"to": "/hosts/%s" % name, "label": name}, "parts": parts}
 
 
+# ---- Power on (Wake-on-LAN; backlog 459: a job that ended 'ok' while nothing woke) ----
+def wake_of(m):
+    """Power on as the machine last said it can be woken: {can, why, line, info, go} (wake.able, `list`'s wake). A side
+    without that word goes by network.wol, as before."""
+    w = m.get("wake")
+    return w if isinstance(w, dict) else {"can": bool(m.get("wol")), "why": "", "line": "", "info": "", "go": ""}
+
+
+def power_on_rows(m):
+    """Power on's row where it cannot wake the machine, or it is not known: why, in one line, and the row leads to where
+    that is set (Settings, LAN), with Wake-on-LAN as its button. None where it simply wakes (its Power on stands beside)."""
+    w = wake_of(m)
+    if not w.get("line"):
+        return []
+    go = settings_at(m["name"], w["go"]) if w.get("go") else None
+    return [row("Power on", w.get("line") or "", info=w.get("info") or "", go=go,
+                buttons=[button("Wake-on-LAN", go, "flat")] if go else [])]
+
+
+def power_on_ended(name, step, ok):
+    """How Power on ended, for the job page, Kiwi Server's word after it and Kiwi: (line, next button or None). It is on,
+    on and waiting for unlock (Unlock disk next), or did not come up and why: never "done" for a packet alone."""
+    step = step or {}
+    if step.get("next") == "unlock":
+        return "%s is on and waits for unlock." % name, button("Unlock disk", "run:unlock:%s" % name, "suggested")
+    if ok and step.get("said") == "is on":
+        return "%s is on." % name, None
+    why = str(step.get("error") or "").strip()
+    end = "" if why.endswith(".") else "."
+    return ("%s %s%s" % (name, why, end) if why.startswith("did not") else "%s was %s%s" % (name, why, end) if why.startswith("not woken")
+            else "%s did not come up%s." % (name, ": " + why if why else "")), None
+
+
 NEW_ADDRESS = {"new-address": "new address", "new-addresses": "several addresses", "elsewhere": "unknown address"}    # (bootrelay.dials)
 
 
@@ -1198,7 +1233,7 @@ def machine_banner(m, now=None):
                 "button": button("Boot key…", "machine:boot-key:%s" % name, "suggested")}
     if m["answered"] and not m["ok"] and m["state"] not in machtable.RESTS + ("new",):
         seen = " · seen %s ago" % short(now - m["last_seen"]) if m["last_seen"] else ""
-        if m["wol"]:            # (Power on: another machine of its LAN wakes it; the glossary's word, 527)
+        if wake_of(m)["can"]:   # (Power on: another machine of its LAN wakes it; the glossary's word, 527)
             return {"kind": "banner", "title": "Unreachable%s" % seen,
                     "level": "bad", "button": button("Power on", "run:wake:%s" % name, "suggested")}
         return {"kind": "banner", "title": "Unreachable%s" % seen, "level": "bad",
@@ -1356,6 +1391,8 @@ def machine_overview(m, first=""):
     banner = machine_banner(m)
     if banner:
         parts.append(banner)
+    if banner and banner["button"]["do"] in ("run:wake:%s" % name, "check:%s" % name) and power_on_rows(m):
+        parts.append(group("", power_on_rows(m)))       # unreachable: why Power on cannot wake it, under its banner
     # the banner says it, with Unlock disk: not a second time under Problems (docs/design/look.md, one fact once)
     shown = {"locked"} if banner and m["locked"] else set()
     problems = [p for p in m["problems"] if p.get("key") not in shown]
@@ -1377,10 +1414,13 @@ def machine_overview(m, first=""):
         # suspended by its window: the row leads to where Suspend from/until are set, and without Wake-on-LAN to where
         # that is switched on (514 step 2). Off on demand has no field (on_demand): it stays as it is
         slept = m["state"] == "asleep" and why.get("title") == "Suspended"
+        # Power on only where it can wake it, as it last said; else its own row says why and leads to Wake-on-LAN (459)
+        can = wake_of(m)["can"]
         parts.append(group("", [row(word(m["state"]), why.get("line") or "", info=why.get("info") or "",
                                     go=settings_at(name, "base:Machine") if slept else None,
-                                    buttons=[button("Power on", "run:wake:%s" % name, "suggested")] if m["wol"] else
-                                    [button("Wake-on-LAN", settings_at(name, "base:LAN"), "flat")] if slept else [])]))
+                                    buttons=[button("Power on", "run:wake:%s" % name, "suggested")] if can else
+                                    [button("Wake-on-LAN", settings_at(name, "base:LAN"), "flat")] if slept and not power_on_rows(m) else [])]
+                           + power_on_rows(m)))
     if m["answered"] and not m["ok"] and "resolve" in m["output"]:
         parts.append(group("Address", [row("Its name does not resolve from here", "No other address of it is on record",
                                            info="Applied once over its IP address, Kiwi Server remembers that address.",

@@ -12908,8 +12908,9 @@ class Window(Adw.ApplicationWindow):
             parts.append(g)
         if live and live.get("locked"):
             parts.append(self.locked_group(name))
-        elif live and not live["ok"] and (self.doc.get(name, ("network", "wol")) or self.doc.get("defaults", ("network", "wol"))):
-            parts.append(self.wake_group(name))
+        elif live and not live["ok"] and uimod.wake_of(dict(self.status.get(name) or {}, wol=bool(
+                self.doc.get(name, ("network", "wol")) or self.doc.get("defaults", ("network", "wol")))))["can"]:
+            parts.append(self.wake_group(name))     # (only where it can wake it, as it last said: wake.able)
         if f:                               # how full it is, at a glance
             tiles = [tile(" ".join(duration(f["uptime"]).split(" ")[:2]), "uptime")] if f.get("uptime") else []
             if f.get("load") and f.get("cpus"):
@@ -14787,6 +14788,8 @@ class Window(Adw.ApplicationWindow):
             self.set_up_in_a_minute(args)       # still starting: once more in a minute (three times at most)
         elif rc != 0 and args[:1] in (["build"], ["next"]) and told(said, said, "tools-missing", "kiwi-server toolchain build"):
             self.offer_tools(list(args))        # the tools for install media are missing: offered here, not in Help
+        elif args[:1] == ["wake"] and len(args) > 2:
+            self.power_on_ended(args[2], rc, said)
         else:
             if args[:1] == ["next"] and len(args) > 2:
                 getattr(self, "_setup_tries", {}).pop(args[2], None)
@@ -14811,6 +14814,22 @@ class Window(Adw.ApplicationWindow):
             if rc == 0:
                 self.spawn(media, "Making install media…")
         return False
+
+    def power_on_ended(self, name, rc, said):
+        """How Power on went, as the job page says it (ui.power_on_ended): it is on, it waits for unlock with Unlock disk
+        on its word, or it did not come up and why (backlog 459: never "done" for a packet alone)."""
+        try:
+            step = next(iter(jobsummary.summarize([name], str(said).splitlines(), "ok" if rc == 0 else "failed")["steps"]), None)
+        except Exception:  # noqa: BLE001  (the word says less; the job is over)
+            step = None
+        line, nxt = uimod.power_on_ended(name, step, rc == 0)
+        level = "bad" if rc != 0 else "warn" if nxt else "ok"
+        if not nxt:
+            return self.toast(line, level)
+        t = Adw.Toast(title=line, use_markup=False, button_label=nxt["label"], timeout=0)
+        t.connect("button-clicked", lambda *_: self.spawn(["unlock", self.doc.path, name], "%s: Unlock disk…" % name))
+        self.toasts.add_toast(t)
+        self.remember(line, level)
 
     def jobbar_job(self, state):
         """This window's job as ui.applying's job: its machines' steps read from what it said so far (jobsummary)."""

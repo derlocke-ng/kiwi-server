@@ -553,6 +553,47 @@ class PlacesTest(unittest.TestCase):
         acts = [r.get("go") for p in ui.machine_overview(m) if p["kind"] == "group" and p.get("title") == "Actions" for r in p["rows"]]
         self.assertIn("firmware-now:%s" % m["name"], acts)
 
+    def test_power_on_says_why_it_cannot_wake_a_machine(self):
+        """Backlog 459: Power on lied (the job ended 'ok', its card said Wake-on: d). Where the machine said it cannot be
+        woken, no Power on: its row says why in one line and leads to where it is set; never said: it tries, and says so.
+        Page and Kiwi Server draw the same rows."""
+        net = made_up_net(checked=1)
+        off = {"can": False, "why": "off", "line": "Wake-on-LAN is off", "info": "Switch it on in its settings, LAN.", "go": "base:LAN"}
+        m = dict(net["machines"][0], state="asleep", wol=True, wake=off, notes=["suspended until 07:00"],
+                 details=[{"title": "Suspended", "line": "Until 07:00", "info": ""}])
+        rows = [r for p in ui.machine_overview(m) if p["kind"] == "group" for r in p["rows"]]
+        does = [b["do"] for r in rows for b in r.get("buttons") or []]
+        self.assertNotIn("run:wake:%s" % m["name"], does)
+        r = next(r for r in rows if r["title"] == "Power on")
+        self.assertEqual((r["sub"], r["go"]), ("Wake-on-LAN is off", "/hosts/%s?tab=settings&section=base:LAN" % m["name"]))
+        self.assertEqual([b["label"] for b in r["buttons"]], ["Wake-on-LAN"])
+        self.assertEqual(does.count(r["go"]), 1)                    # (the link once, not on the Suspended row as well)
+        # unreachable: Check now on its banner, and the same row under it
+        down = dict(m, state="down", answered=True, ok=False, locked=False, provider="", problems=[], last_seen=0)
+        parts = ui.machine_overview(down)
+        self.assertEqual(parts[0]["button"]["do"], "check:%s" % m["name"])
+        self.assertEqual(parts[1]["rows"][0]["sub"], "Wake-on-LAN is off")
+        # never said: Power on tries, and its row says it is not known
+        unknown = {"can": True, "why": "unknown", "line": "Not known yet if its card wakes", "info": "", "go": ""}
+        parts = ui.machine_overview(dict(down, wake=unknown))
+        self.assertEqual((parts[0]["button"]["do"], parts[1]["rows"][0]["sub"]), ("run:wake:%s" % m["name"], "Not known yet if its card wakes"))
+        # it wakes: Power on, nothing more; a side without the word goes by network.wol, as before
+        self.assertEqual(len([p for p in ui.machine_overview(dict(down, wake={"can": True, "line": ""})) if p["kind"] == "group" and not p["title"]
+                              and any(r["title"] == "Power on" for r in p["rows"])]), 0)
+        self.assertEqual(ui.machine_banner(dict(down, wake=None))["button"]["do"], "run:wake:%s" % m["name"])
+        self.assertIn("Wake-on-LAN is off", str(uihtml.draw(ui.machine_overview(down), SheetCtx())))
+
+    def test_power_on_ends_with_how_the_machine_came_up(self):
+        """Backlog 459: is on, waits for unlock with Unlock disk next, or did not come up and why; never "done"."""
+        self.assertEqual(ui.power_on_ended("fig", {"state": "ok", "said": "is on"}, True), ("fig is on.", None))
+        line, nxt = ui.power_on_ended("fig", {"state": "ok", "said": "waits for unlock", "next": "unlock"}, True)
+        self.assertEqual((line, nxt["label"], nxt["do"]), ("fig is on and waits for unlock.", "Unlock disk", "run:unlock:fig"))
+        self.assertEqual(ui.power_on_ended("fig", {"state": "failed", "error": "did not come up within 5 minutes: no answer"}, False),
+                         ("fig did not come up within 5 minutes: no answer.", None))
+        self.assertEqual(ui.power_on_ended("fig", {"state": "failed", "error": "not woken: Wake-on-LAN is off"}, False)[0],
+                         "fig was not woken: Wake-on-LAN is off.")
+        self.assertEqual(ui.power_on_ended("fig", None, False)[0], "fig did not come up.")
+
     def test_what_is_kept_out_of_a_machines_log_is_in_its_details(self):
         """The owner, 18 Dec 2026: "silence both, but make that visible". A machine's Details (the page and Kiwi Server
         alike) has a row for each message kiwi-stack keeps out of its log: the program, since when, the message and that it

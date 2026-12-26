@@ -9224,6 +9224,94 @@ class TestWake(Base):
         wakemod.after_apply(f.hosts["papaya"], "core@papaya", runner=lambda t, s, d=None: b"")
         self.assertNotIn("papaya", wakemod.known(f))                     # nothing learned: nothing kept
 
+    def test_power_on_goes_by_what_the_card_said(self):
+        """Backlog 459: on a laptop whose card said `Wake-on: d` (network.wol not set) the job ended 'ok' and nothing woke.
+        Power on goes by what the machine last said of its card (an apply's LEARN, or its report's `wol`) and the setting."""
+        self.assertEqual(wakemod.parse("eno1 02:00:00:00:00:41 192.168.2.41/24\nwolcan pumbg\nwol d\n"),
+                         {"card": "eno1", "mac": "02:00:00:00:00:41", "address": "192.168.2.41/24", "supports": "pumbg", "wol": "d"})
+        self.assertTrue(wakemod.parse("wlp2s0 02:00:00:00:00:42 192.168.2.42/24\nwifi\n")["wifi"])
+        self.assertIn("Supports Wake-on", wakemod.LEARN)
+        f = self.lan_fleet()
+        papaya, fig = f.hosts["papaya"], f.hosts["fig"]          # network.wol off and on
+        cases = [(papaya, {}, False, "off", "base:LAN"),           # the laptop: never said, Wake-on-LAN not set
+                 (papaya, {"wol": "d", "supports": "pumbg"}, False, "off", "base:LAN"),
+                 (fig, {"wol": "d", "supports": "pumbg"}, False, "off", "base:LAN"),     # set, and its card still says off
+                 (fig, {"wol": "d", "supports": "d"}, False, "cannot", ""),
+                 (fig, {"wifi": True}, False, "wifi", ""),
+                 (fig, {}, True, "unknown", ""),                    # set, never said: tried, and said so
+                 (fig, {"wol": "g", "supports": "pumbg"}, True, "", ""),
+                 (papaya, {"wol": "g"}, True, "", "")]              # not set, but its card wakes: it can
+        for host, seen, can, why, go in cases:
+            got = wakemod.able(host, seen)
+            self.assertEqual((got["can"], got["why"], got["go"]), (can, why, go), (host.name, seen))
+            self.assertLessEqual(len(got["line"]), 50)
+            self.assertLessEqual(len(got["info"]), 140)
+        self.assertEqual(wakemod.able(papaya, {})["line"], "Wake-on-LAN is off")
+        self.assertEqual(wakemod.able(fig, {"wol": "d"})["line"], "Wake-on-LAN is off at its card")
+        self.assertEqual(wakemod.able(fig, {})["line"], "Not known yet if its card wakes")
+        # its report says it: kept beside what its apply learned; nothing written where no store folder is
+        wakemod.remember(f, "fig", {"card": "eth0", "mac": "02:00:00:00:00:40", "address": "192.168.2.40/24", "wol": "g"})
+        wakemod.heard(f, "fig", "d pumbg")
+        self.assertEqual({k: wakemod.known(f)["fig"][k] for k in ("mac", "wol", "supports")}, {"mac": "02:00:00:00:00:40", "wol": "d", "supports": "pumbg"})
+        wakemod.heard(f, "fig", "wifi")
+        self.assertEqual((wakemod.known(f)["fig"].get("wifi"), wakemod.known(f)["fig"].get("wol")), (True, None))
+        self.assertEqual(facts.parse("wol=d pumbg\n")["wol"], "d pumbg")
+        self.assertIn('kv wol "$wo"', facts.PROBE)
+        # `list` hands it every side (page, Kiwi Server, Kiwi): Power on as it last said
+        rc, out, err = TestManage.run_cli(self, "list", f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        rows = {h["name"]: h for h in json.loads(out)["hosts"]}
+        self.assertEqual((rows["fig"]["wake"]["can"], rows["fig"]["wake"]["why"]), (False, "wifi"))
+        self.assertEqual((rows["papaya"]["wake"]["can"], rows["papaya"]["wake"]["go"]), (False, "base:LAN"))
+
+    def test_power_on_sends_nothing_into_nothing_and_waits_until_it_answers(self):
+        """Backlog 459: no packet where it cannot wake; none to one that answers already; after the packet it waits for the
+        machine and says is on, waits for unlock (after Unlock it too only once its time is over), or did not come up and why."""
+        f = self.lan_fleet()
+        sent = []
+
+        def run(tgt, script, data=None):
+            sent.append(tgt)
+            return b"sent on eth0\n"
+        wakemod.remember(f, "fig", {"card": "eth0", "mac": "02:00:00:00:00:40", "address": "192.168.2.40/24", "wol": "d", "supports": "pumbg"})
+        with self.assertRaises(KiwiError) as e:
+            wakemod.power_on(f, f.hosts["fig"], look=lambda h: None, reach=lambda h: "core@" + h.name, runner=run)
+        self.assertIn("fig: not woken: its network card has Wake-on-LAN off (Wake-on: d at its last report)", str(e.exception))
+        self.assertEqual(sent, [])
+        wakemod.heard(f, "fig", "g pumbg")
+        self.assertEqual(wakemod.power_on(f, f.hosts["fig"], look=lambda h: "on", reach=lambda h: "core@" + h.name, runner=run), "already")
+        self.assertEqual(sent, [])
+
+        class Clock:
+            t = 0.0
+
+            def __call__(self):
+                return self.t
+
+            def sleep(self, s):
+                self.t += s
+        answers = iter([None, None, None, "on"])
+        c = Clock()
+        self.assertEqual(wakemod.power_on(f, f.hosts["fig"], look=lambda h: next(answers, "on") if sent else None,
+                                          reach=lambda h: "core@" + h.name, runner=run, clock=c, sleep=c.sleep), "on")
+        self.assertEqual((sent, c.t), (["core@papaya"], 30))
+        # it waits for unlock: at once without Unlock it too; with it, once its grace is over
+        c = Clock()
+        self.assertEqual(wakemod.power_on(f, f.hosts["fig"], look=lambda h: "waits" if len(sent) > 1 else None,
+                                          reach=lambda h: "core@" + h.name, runner=run, clock=c, sleep=c.sleep), "waits")
+        self.assertEqual(c.t, 0)
+        c = Clock()
+        self.assertEqual(wakemod.power_on(f, f.hosts["fig"], look=lambda h: "waits" if len(sent) > 2 else None, before=lambda: ["fig"],
+                                          reach=lambda h: "core@" + h.name, runner=run, clock=c, sleep=c.sleep), "waits")
+        self.assertEqual(c.t, wakemod.GRACE)
+        # nothing answers: not "done", but why it may not have come up
+        c = Clock()
+        with self.assertRaises(KiwiError) as e:
+            wakemod.power_on(f, f.hosts["fig"], look=lambda h: None, reach=lambda h: "core@" + h.name, runner=run, clock=c, sleep=c.sleep)
+        self.assertIn("fig: did not come up within 5 minutes: Wake-on-LAN may be off in its firmware (BIOS/UEFI), or it has no power",
+                      str(e.exception))
+        self.assertEqual(c.t, wakemod.WAIT)
+
     def test_a_machine_of_its_lan_sends_it(self):
         f = self.lan_fleet()
         wakemod.remember(f, "fig", {"card": "eth0", "mac": "02:00:00:00:00:40", "address": "192.168.2.40/24"})
@@ -19874,6 +19962,19 @@ class TestWeb(WebBase):
         body = self.ask("/hosts/fig")[1]
         self.assertIn("Asleep until 02:30", body)
         self.assertIn("Power on", body)
+        # its card said it does not wake (backlog 459): no Power on, but why, and the way to where it is set
+        off = {"can": False, "why": "off", "line": "Wake-on-LAN is off at its card", "info": "", "go": "base:LAN"}
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps({"hosts": [
+            {"name": "fig", "hostname": "fig.home", "role": "node", "modules": [], "sites": [], "next": "", "wol": True, "wake": off}]}))
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
+            {"host": "fig", "state": "bad", "problems": [gone], "notes": [], "facts": {}}]}))
+        self.c._gen += 1
+        for look in ("shared", "classic"):
+            body = self.ask("/hosts/fig?look=" + look)[1]
+            self.assertNotIn('<input type="hidden" name="action" value="wake">', body)
+            self.assertNotIn('value="run:wake:fig"', body)
+            self.assertIn("Wake-on-LAN is off at its card", body, look)
+            self.assertIn("/hosts/fig/settings?section=base:LAN", body, look)
 
     def test_changes_not_applied_yet_are_applied_with_one_button(self):
         """Save & apply, and the Home card (after OpenWrt): a change reaches other machines too."""
@@ -27951,6 +28052,32 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("Its best MTU is 1380. Write it sets it for %s and its master" % a, body)
         self.assertIn('<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="%s"><button class="primary">Write MTU</button>' % a, body)
         self.assertEqual(self.c.argv("mtu-write", [a])[-2:], [a, "--write"])
+
+    def test_power_on_ends_with_how_the_machine_came_up(self):
+        """Backlog 459: the job wake ended 'ok' and nothing woke. Its page says is on, or waits for unlock with Unlock disk
+        as its next step, or did not come up and why; its summary (the JSON Kiwi reads) says the same."""
+        cookie, _csrf = self.made()
+        a = sorted(self.data()["hosts"])[0]
+        self.c.kiwi = [sys.executable, "-c", "import sys\n"
+                       "print(':: ' + sys.argv[3] + ': packet sent from x (02:00:00:00:00:40, sent on eth0)')\n"
+                       "print(':: ' + sys.argv[3] + ': is on and waits for unlock: Unlock disk')"]
+        jid = self.c.start("wake", [a], user="anna")
+        eventually(lambda: self.c.job(jid)["state"] not in ("waiting", "running"))
+        step = self.c.job(jid)["summary"]["steps"][0]
+        self.assertEqual((step["name"], step["said"], step["next"]), (a, "waits for unlock", "unlock"))
+        body = self.ask("/jobs/" + jid, cookie=cookie)[1]
+        self.assertIn("%s is on and waits for unlock." % a, body)
+        self.assertNotIn("Done.</p>", body)
+        self.assertIn('<input type="hidden" name="action" value="unlock"><input type="hidden" name="host" value="%s"><button class="primary">Unlock disk</button>' % a, body)
+        self.c.kiwi = [sys.executable, "-c", "import sys\n"
+                       "print(':: ' + sys.argv[3] + ': packet sent from x (02:00:00:00:00:40, sent on eth0)')\n"
+                       "print('error: ' + sys.argv[3] + ': did not come up within 5 minutes: Wake-on-LAN may be off in its firmware "
+                       "(BIOS/UEFI), or it has no power', file=sys.stderr)\nsys.exit(1)"]
+        jid = self.c.start("wake", [a], user="anna")
+        eventually(lambda: self.c.job(jid)["state"] not in ("waiting", "running"))
+        body = self.ask("/jobs/" + jid, cookie=cookie)[1]
+        self.assertIn("%s did not come up within 5 minutes: Wake-on-LAN may be off in its firmware (BIOS/UEFI), or it has no power." % a, body)
+        self.assertNotIn("Unlock disk</button>", body)
 
     def test_a_job_whose_state_cannot_be_written_still_ends(self):
         """The review of 13 Dec 2026: on a full RAM disk the job's state file could not be written, the job's thread

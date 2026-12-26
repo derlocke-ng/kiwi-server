@@ -26,12 +26,15 @@ SYSTEM_MOUNTS = re.compile(r"/(boot|efi|usr|var|etc|home|opt|srv|sysroot|root)?(
 
 
 def usb_sticks():
-    """[(device, size and model)] of the USB drives plugged in right now (the computer's lsblk)."""
+    """[(device, size and model)] of the USB drives plugged in right now (the computer's lsblk); None where they could
+    not be listed (no lsblk, no answer): that is not the same as none plugged in."""
     try:
         r = subprocess.run(util.on_host(["lsblk", "-dnpo", "NAME,TRAN,RM,SIZE,MODEL"]), capture_output=True, text=True,
                            timeout=10)
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return None
+    if r.returncode != 0:
+        return None
     out = []
     for line in r.stdout.splitlines():
         f = line.split(None, 4)
@@ -155,8 +158,18 @@ def pin(objects, device):
     return b.get("Drive"), stable, _text(b.get("Device")) or device
 
 
-def stable_names(devices, bus=None):
-    """{/dev/sdX: its stable name} of these devices, as UDisks2 has them now; {} where it cannot say."""
+def not_removable(objects, device):
+    """'500 GB Samsung T7' (its size and model) of a drive the system does not call removable (a USB disk), or ''."""
+    _path, b, drive = _drive_of(objects, device)
+    if drive.get("Removable") or drive.get("MediaRemovable"):
+        return ""
+    model = " ".join(x for x in (drive.get("Vendor"), drive.get("Model")) if x and x.strip()) or "no model name"
+    return "%d GB %s" % (round(int(b.get("Size") or 0) / 10 ** 9), model)
+
+
+def about(devices, bus=None):
+    """{/dev/sdX: (its stable name, its not_removable line)} of these devices, as UDisks2 has them now; {} where it
+    cannot say."""
     try:
         objects = (bus or Bus()).objects()
     except KiwiError:
@@ -164,7 +177,7 @@ def stable_names(devices, bus=None):
     out = {}
     for d in devices:
         try:
-            out[d] = pin(objects, d)[1]
+            out[d] = (pin(objects, d)[1], not_removable(objects, d))
         except KiwiError:
             pass
     return out

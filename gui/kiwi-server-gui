@@ -9459,18 +9459,28 @@ class Window(Adw.ApplicationWindow):
 
         def work():
             sticks = stickmod.usb_sticks()
-            # each stick by its own name (/dev/disk/by-id/…): one plugged in under its /dev/sdX while this asks is not it
-            stable = stickmod.stable_names([d for d, _ in sticks]) if sticks else {}
-            GLib.idle_add(lambda: (self.ask_stick(h, media, sticks, stable), False)[1])
+            # each stick by its own name (/dev/disk/by-id/…): one plugged in under its /dev/sdX while this asks is not it;
+            # and the size and model of a drive the system does not call removable (a USB disk)
+            about = stickmod.about([d for d, _ in sticks]) if sticks else {}
+            GLib.idle_add(lambda: (self.ask_stick(h, media, sticks, about), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
-    def ask_stick(self, h, media, sticks, stable):
+    def ask_stick(self, h, media, sticks, about):
+        if sticks is None:
+            self.toast("The USB sticks could not be listed", "warning")
+            return
         if not sticks:
             self.toast("No USB stick is plugged in", "warning")
             return
-        dlg = Adw.AlertDialog(heading="Write USB stick?", body="%s's install media onto the stick. Everything on it is "
-                              "erased." % h)
+        body = "%s's install media onto the stick. Everything on it is erased." % h
+        dlg = Adw.AlertDialog(heading="Write USB stick?", body=body)
         pick = Gtk.DropDown.new_from_strings(["%s (%s)" % s for s in sticks])
+
+        def picked(*_):
+            fixed = about.get(sticks[pick.get_selected()][0], ("", ""))[1]
+            dlg.set_body(body + ("\nThis drive is not removable: %s." % fixed if fixed else ""))
+        pick.connect("notify::selected", picked)
+        picked()
         dlg.set_extra_child(pick)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Write")
@@ -9480,7 +9490,7 @@ class Window(Adw.ApplicationWindow):
         def resp(_d, r):
             if r == "go":
                 dev = sticks[pick.get_selected()][0]
-                self.spawn(["stick", media, stable.get(dev, dev), "--erase"], "Writing %s's install media to %s…" % (h, dev))
+                self.spawn(["stick", media, about.get(dev, (dev,))[0], "--erase"], "Writing %s's install media to %s…" % (h, dev))
         dlg.connect("response", resp)
         dlg.present(self)
 

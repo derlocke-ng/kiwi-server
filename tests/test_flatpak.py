@@ -473,11 +473,11 @@ class WriteAStick(unittest.TestCase):
         self.assertEqual(bus.opened, [])
         # the app: the stick by its own name, which the drive after it under /dev/sdb does not have
         bus = Drives(self.target)
-        names = stick.stable_names(["/dev/sdb"], bus=bus)
-        self.assertEqual(names, {"/dev/sdb": "/dev/disk/by-id/usb-Made_Up_Stick_0001-0:0"})
+        stable = stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"][0]
+        self.assertEqual(stable, "/dev/disk/by-id/usb-Made_Up_Stick_0001-0:0")
         bus.another_stick(Removable=True)
         with self.assertRaises(util.KiwiError) as e:
-            stick.write(self.image, names["/dev/sdb"], bus=bus)
+            stick.write(self.image, stable, bus=bus)
         self.assertIn("no such drive", str(e.exception))
         self.assertEqual(bus.opened, [])
 
@@ -501,6 +501,39 @@ class WriteAStick(unittest.TestCase):
         self.assertEqual(media_file(win, "papaya"), os.path.join(out, "papaya.img"))
         win.doc.get = lambda h, path: None
         self.assertEqual(media_file(win, "papaya"), os.path.join(out, "papaya.iso"))
+
+    def test_sticks_not_listed_are_not_no_sticks(self):
+        with mock.patch.object(stick.subprocess, "run", side_effect=OSError("no lsblk")):
+            self.assertIsNone(stick.usb_sticks())
+        with mock.patch.object(stick.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="")):
+            self.assertIsNone(stick.usb_sticks())
+        with mock.patch.object(stick.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")):
+            self.assertEqual(stick.usb_sticks(), [])
+        out = io.StringIO()
+        with mock.patch.object(stick, "usb_sticks", lambda: None), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image]))
+        self.assertIn("the USB sticks could not be listed", out.getvalue())
+        self.assertNotIn("no USB stick is plugged in", out.getvalue())
+
+    def test_a_drive_that_is_not_removable_is_named_in_the_question(self):
+        # a USB disk stays writable; the question says its size and model
+        bus = Drives(self.target)
+        bus.tree[Drives.D + "stick"][stick.DRIVE].update(Removable=False, Vendor="Made Up", Model="Portable SSD")
+        bus.tree[Drives.B + "sdb"][stick.BLOCK]["Size"] = 500 * 10 ** 9
+        self.assertEqual(stick.about(["/dev/sdb"], bus=bus),
+                         {"/dev/sdb": ("/dev/disk/by-id/usb-Made_Up_Stick_0001-0:0", "500 GB Made Up Portable SSD")})
+        out, asked = io.StringIO(), []
+        with mock.patch.object(stick, "usb_sticks", lambda: [("/dev/sdb", "465.8G Portable SSD")]), \
+                mock.patch.object(stick, "Bus", lambda: bus), mock.patch.object(sys.stdin, "isatty", lambda: True), \
+                mock.patch("builtins.input", lambda q: asked.append(q) or "n"), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(out):
+            cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
+        self.assertIn("/dev/sdb is not removable: 500 GB Made Up Portable SSD", out.getvalue())
+        self.assertEqual(asked, ["Write papaya.iso to /dev/sdb (465.8G Portable SSD)? EVERYTHING ON IT IS ERASED. [y/N]: "])
+        self.assertIn("nothing written", out.getvalue())
+        self.assertEqual(bus.opened, [])
+        # a stick the system calls removable: no such line
+        self.assertEqual(stick.about(["/dev/sdb"], bus=Drives(self.target))["/dev/sdb"][1], "")
 
     def test_udisks_says_why(self):
         class Error(Exception):

@@ -2573,10 +2573,12 @@ def cmd_next(args):
         util.say("a rented server: upload the file as an ISO at your hosting provider and start the server from it")
     else:
         sticks = stickmod.usb_sticks()
-        dev = sticks[0][0] if len(sticks) == 1 else "/dev/sdX"
+        dev = sticks[0][0] if sticks and len(sticks) == 1 else "/dev/sdX"
         util.say("write it to a USB stick (everything on the stick is erased):")
         print("    kiwi-server stick %s %s" % (shown_path(iso), dev))
-        if len(sticks) == 1:
+        if sticks is None:
+            util.say("the USB sticks could not be listed")
+        elif len(sticks) == 1:
             util.say("the USB stick plugged in right now is %s (%s)" % sticks[0])
         elif sticks:
             util.say("USB drives plugged in right now: %s" % ", ".join("%s (%s)" % s for s in sticks))
@@ -13811,6 +13813,8 @@ def cmd_stick(args):
         if sticks:
             util.say("USB sticks plugged in right now: %s" % ", ".join("%s (%s)" % s for s in sticks))
             util.say("kiwi-server stick %s %s writes it there" % (shown_path(args.file), sticks[0][0]))
+        elif sticks is None:
+            util.say("the USB sticks could not be listed")
         else:
             util.say("no USB stick is plugged in right now")
         return
@@ -13821,8 +13825,11 @@ def cmd_stick(args):
     objects = bus.objects()
     stickmod.check(objects, args.device, os.path.getsize(args.file))
     drive, _stable, shown = stickmod.pin(objects, args.device)
-    what = dict(sticks).get(shown, "")
+    what = dict(sticks or ()).get(shown, "")
     if not args.erase:
+        fixed = stickmod.not_removable(objects, args.device)
+        if fixed:
+            util.say("%s is not removable: %s" % (shown, fixed))
         if input("Write %s to %s%s? EVERYTHING ON IT IS ERASED. [y/N]: " % (
                 os.path.basename(args.file), shown, " (%s)" % what if what else "")).strip().lower() not in ("y", "yes"):
             util.say("nothing written")

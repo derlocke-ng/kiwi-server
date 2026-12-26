@@ -1152,40 +1152,54 @@ class TestAnAddressNotKnown(Tunnel):
         me = getpass.getuser()
         for n in ("hk", "k"):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(self.d, n)], check=True)
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
         key = " ".join(read(os.path.join(self.d, "k.pub")).split()[:2])
-        write(os.path.join(self.d, "conf"), "HostKey %s/hk\nPidFile none\nListenAddress 127.0.0.1\nPort %d\nStrictModes no\n%s" % (
-            self.d, port, bootrelay.MATCH.replace("@LISTEN@", "127.0.0.1").replace("User kiwi-relay", "User " + me)
+        write(self.path("conf"), "HostKey %s/hk\nStrictModes no\n%s" % (
+            self.d, bootrelay.MATCH.replace("@LISTEN@", "127.0.0.2").replace("User kiwi-relay", "User " + me)
             .replace("/etc/ssh/kiwi-relay", self.d)))
-        full = 'restrict,port-forwarding,permitlisten="127.0.0.1:61009" %s kiwi-relay-damson' % key
         stamp = lambda s: time.strftime("%Y%m%d%H%M%S", time.localtime(time.time() + s))      # noqa: E731
 
-        def dial(*lines):
-            write(os.path.join(self.d, "authorized_keys"), "\n".join(lines + ("restrict %s kiwi-relay-damson" % key,)) + "\n")
-            with open(os.path.join(self.d, "log"), "w") as log:
-                sshd = subprocess.Popen([shutil.which("sshd"), "-D", "-e", "-f", os.path.join(self.d, "conf")], stderr=log)
+        def dial(where):
+            # Give sshd the connection itself (-i): the listener is ready before ssh starts. The same port on a second
+            # loopback address for the tunnel: while we hold the first, no other copy of the test gets that number.
+            with socket.socket() as s, open(self.path("log"), "w") as log, open(self.path("ssh"), "w") as err:
+                s.bind(("127.0.0.1", 0))
+                s.listen(1)
+                s.settimeout(30)
+                port = s.getsockname()[1]
+                listen = "127.0.0.2:%d" % port
+                full = 'restrict,port-forwarding,permitlisten="%s" %s kiwi-relay-damson' % (listen, key)
+                write(self.path("authorized_keys"), where + full + "\nrestrict %s kiwi-relay-damson\n" % key)
+                ssh = subprocess.Popen(["ssh", "-F", "none", "-i", self.path("k"), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                                        "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes", "-o",
+                                        "ExitOnForwardFailure=yes", "-N", "-p", str(port), "-R", listen + ":127.0.0.1:9", me + "@127.0.0.1"], stderr=err)
                 try:
-                    time.sleep(1)
-                    subprocess.run(["ssh", "-F", "none", "-i", os.path.join(self.d, "k"), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
-                                    "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes", "-o",
-                                    "ExitOnForwardFailure=yes", "-N", "-p", str(port), "-R", "127.0.0.1:61009:127.0.0.1:9", me + "@127.0.0.1"],
-                                   capture_output=True, timeout=4)
-                    out = "refused"
-                except subprocess.TimeoutExpired:
-                    out = "open"
+                    with s.accept()[0] as conn:
+                        sshd = subprocess.Popen([shutil.which("sshd"), "-i", "-e", "-f", self.path("conf")], stdin=conn, stdout=conn, stderr=log)
+                    try:
+                        end = time.monotonic() + 30
+                        while ssh.poll() is None:
+                            try:
+                                with socket.create_connection(("127.0.0.2", port), timeout=1):
+                                    return "open", read(self.path("log"))
+                            except ConnectionRefusedError:
+                                pass
+                            if time.monotonic() >= end:
+                                self.fail("no answer to the forward: " + read(self.path("ssh"))[-500:])
+                            time.sleep(0.05)
+                    finally:
+                        sshd.terminate()
+                        sshd.wait()
                 finally:
-                    sshd.terminate()
-                    sshd.wait()
-            return out, read(os.path.join(self.d, "log"))
-        got, log = dial('from="198.51.100.7",' + full)
+                    ssh.terminate()
+                    ssh.wait()
+            return read(self.path("ssh")), read(self.path("log"))
+        got, log = dial('from="198.51.100.7",')
         if "Accepted publickey" not in log:
             self.skipTest("this sshd takes no key for %s: %s" % (me, log[-200:]))
-        self.assertEqual(got, "refused")
+        self.assertIn("remote port forwarding failed", got)
         self.assertRegex(log, r"(?m)^Accepted publickey for \S+ from 127\.0\.0\.1 port \d+ ssh2: ED25519 SHA256:[A-Za-z0-9+/]{43}\r?$")
-        self.assertEqual(dial('from="127.0.0.1",expiry-time="%s",%s' % (stamp(60), full))[0], "open")
-        self.assertEqual(dial('from="127.0.0.1",expiry-time="%s",%s' % (stamp(-5), full))[0], "refused")      # sshd ends it itself
+        self.assertEqual(dial('from="127.0.0.1",expiry-time="%s",' % stamp(60))[0], "open")
+        self.assertIn("remote port forwarding failed", dial('from="127.0.0.1",expiry-time="%s",' % stamp(-5))[0])      # sshd ends it itself
 
 
 @unittest.skipUnless(have("mawk"), "mawk not installed")

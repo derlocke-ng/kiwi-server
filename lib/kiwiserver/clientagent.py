@@ -66,7 +66,8 @@ LIMIT = 64 * 1024
 # taken; its file names each master's server (backlog 517 a). One wrong answer for a silent master's name no longer keeps the right
 # address shut for ten minutes, and a key that wg_next turned stays turned there too
 # 61: the keys' HMACs by kiwi_hmac (unitsh.HMAC), never on a command line (hardening)
-VERSION = 61        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 62: the watch stays awake when the bus goes just as a round ends
+VERSION = 62        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)
@@ -1978,7 +1979,7 @@ watch() {       # the watch (kiwi-client-watch.service): a whole look at once wh
     # again 30 s after their last start. With two masters the echo to the master in use in between, 2 s after the last turn
     # began (still). The kill switch's status is read when it signals, not with every look (ks_now). What was checked
     # before it ran counts not
-    local w rc n how= what born= last=0 t0 left every
+    local w rc n how= what born= last=0 t0 left every i
     MISS= SAME= ASK= BUS_GONE= LOST= CONN_FILES=() WHOLE_AT=0 DOWN= LOOKED= AGAIN_DUE=
     forget
     while :; do
@@ -2014,18 +2015,19 @@ watch() {       # the watch (kiwi-client-watch.service): a whole look at once wh
         printf -v n '%%d.%%03d' $((left / 1000)) $((left %% 1000))
         w=${EV[0]:-}
         if [ -z "$w" ]; then sleep "$n"; continue; fi
-        read -r -t "$n" -u "$w" what 2>/dev/null; rc=$?
-        if [ "$rc" = 0 ]; then
-            n=0
-            while :; do                         # (the rest of what came at once)
-                case $what in ks) KS_NEW=1 ;; ks-gone) KS_LISTENS= BUS_GONE=1 ;; ks-none) KS_LISTENS= ;; esac
-                [ "$n" -lt 50 ] && read -r -t 0.5 -u "$w" what 2>/dev/null || break
-                n=$((n + 1))
-            done
+        for ((i=0; i<=50; i++)); do             # (the rest of what came at once)
+            what=
+            read -r -t "$n" -u "$w" what 2>/dev/null; rc=$?
+            if [ "$rc" != 0 ] && [ -z "$what" ]; then
+                if [ "$i" = 0 ] && [ "$rc" -le 128 ]; then sleep 3; fi     # (the monitors are gone: started again)
+                break
+            fi
+            # A timeout can take part of a word. Either piece may be all we see of ks-gone: follow the bus anew.
+            case $rc:$what in 0:nm) ;; 0:ks) KS_NEW=1 ;; 0:ks-none) KS_LISTENS= ;; *) KS_LISTENS= BUS_GONE=1 ;; esac
             how= SAME=
-        elif [ "$rc" -le 128 ]; then
-            sleep 3                             # (the monitors are gone: started again)
-        fi
+            [ "$rc" = 0 ] || break
+            n=0.5
+        done
     done
 }
 disksum() { printf 'kiwi-disk\n%%s' "$(cat "$1")" | sha256sum | cut -c1-16; }     # FILE: what its report says of it

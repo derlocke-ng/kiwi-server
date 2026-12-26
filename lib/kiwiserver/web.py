@@ -6816,9 +6816,10 @@ def make_app(control: Control):
         woke = None
         if j["action"] == "wake" and len(j["hosts"]) == 1 and j.get("state") in ("ok", "failed"):
             # how it came up, never "Done." for a packet alone; waiting for unlock: Unlock disk next (backlog 459)
-            step = next(iter((j.get("summary") or {}).get("steps") or []), None)
+            step = next(iter((j.get("summary") or {}).get("steps") or []), None) or {}
             line, nxt = uimod.power_on_ended(j["hosts"][0], step, j["state"] == "ok")
-            say[j["state"]] = line
+            if step.get("said") or str(step.get("error") or "").startswith(("did not", "not woken")):
+                say[j["state"]] = line          # (another failure, before its packet: as every job says it)
             if nxt:
                 woke = {"host": j["hosts"][0], "label": nxt["label"], "do": nxt["do"]}
         if j["action"] in ("build", "desk-build"):

@@ -5282,7 +5282,7 @@ class Control:
             if action in ("erase", "export"):   # the account's name and the parts chosen: nothing more of the person
                 more = {"name": at.strip(), "chosen": [k for k in module.strip().split(",") if k]}
             self.audit(user, action, hosts=list(hosts), job=jid, **more)
-        if self._summed(meta) and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
+        if self._summed(meta) and action != "wake" and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
             # it applies this node's own machine: the job ends with this node's restart. Kept on disk now, so that
             # afterwards it says "restarted" (with why), not "no such job" (kiwi2, 13 Dec 2026)
             meta["restarts_control"] = True
@@ -8418,7 +8418,7 @@ class Control:
             self._unwritten[meta["id"]] = json.loads(json.dumps(meta))
             util.warn("control: job %s: its state could not be written (%s): kept in memory" % (meta["id"], e.strerror or e))
 
-    SUMMED = ("apply", "update", "self-update", "setup", "remove", "remove-erase")      # the jobs whose log says how each machine went
+    SUMMED = ("apply", "update", "self-update", "setup", "remove", "remove-erase", "wake")      # the jobs whose log says how each machine went
 
     def _summed(self, meta):
         """Does this job's log say how each of its machines went? Also a restart of several."""

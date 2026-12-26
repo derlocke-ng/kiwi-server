@@ -21,6 +21,11 @@ _STOPPED = re.compile(r"^([a-z0-9-]+) (failed|is applied, and|is back from its r
                       re.I)
 _FAILED_LIST = re.compile(r"failed: ([a-z0-9, -]+)\s*$")
 
+# Power on (wake.power_on, backlog 459): its packet out, then how it came up, or why not
+_WOKE_SENT = re.compile(r"^([a-z0-9-]+): packet sent from ")
+_WOKE = re.compile(r"^([a-z0-9-]+): is on( already)?( and waits for unlock)?(?:$|:)")
+_WOKE_NOT = re.compile(r"^([a-z0-9-]+): ((?:not woken|did not come up)\b.*)$")
+
 # (the book of waiting applies reads these: control._note_applied)
 _APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)")
 
@@ -32,7 +37,8 @@ def counts(line):
     restarted, skipped, the stop), the ones the book of waiting applies reads (applied), and a command's words as JSON
     (a move's record, what an erase or an export did)."""
     text = _PREFIX.sub("", line.strip())
-    return line.startswith('{"') or any(p.match(text) for p in (_ORDER, _SENDING, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED))
+    return line.startswith('{"') or any(p.match(text) for p in (_ORDER, _SENDING, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED,
+                                                                 _WOKE_SENT, _WOKE, _WOKE_NOT))
 
 
 class Kept:
@@ -115,6 +121,19 @@ def summarize(hosts, lines, state="running"):
         m = _OK.match(line)
         if m:
             at(m.group(1)).update(state="ok", step="")
+            continue
+        m = _WOKE_SENT.match(line)
+        if m:
+            at(m.group(1)).update(state="running", step="starting")
+            continue
+        m = _WOKE.match(line)
+        if m:           # (said: how it is; next: what it waits for, Unlock disk)
+            at(m.group(1)).update(state="ok", step="", said="waits for unlock" if m.group(3) else "is on",
+                                  **({"next": "unlock"} if m.group(3) else {}))
+            continue
+        m = _WOKE_NOT.match(line)
+        if m:
+            at(m.group(1)).update(state="failed", step="", error=_one_line(m.group(2)))
             continue
         m = _KEPT.match(line)
         if m:

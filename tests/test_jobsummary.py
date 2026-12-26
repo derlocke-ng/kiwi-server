@@ -81,5 +81,26 @@ class SummaryTest(unittest.TestCase):
                          [("lime", "skipped", "asleep: it gets its update when it is back"), ("papaya", "ok", "")])
 
 
+    def test_power_on_says_how_the_machine_came_up(self):
+        """Backlog 459: Power on ended 'ok' for a packet alone. Its step says is on, waits for unlock (Unlock disk next), or
+        did not come up and why; a refusal is a failure with its reason, not a machine "not reached"."""
+        sent = ":: fig: packet sent from papaya (02:00:00:00:00:40, sent on eth0)"
+        got = jobsummary.summarize(["fig"], [sent, ":: fig: waiting for it to answer (up to 5 minutes)"])
+        self.assertEqual([(s["state"], s["step"]) for s in got["steps"]], [("running", "starting")])
+        got = jobsummary.summarize(["fig"], [sent, ":: fig: is on"], "ok")["steps"][0]
+        self.assertEqual((got["state"], got["said"], got.get("next")), ("ok", "is on", None))
+        got = jobsummary.summarize(["fig"], [sent, ":: fig: is on and waits for unlock: Unlock disk"], "ok")["steps"][0]
+        self.assertEqual((got["state"], got["said"], got.get("next")), ("ok", "waits for unlock", "unlock"))
+        got = jobsummary.summarize(["fig"], [":: fig: is on already: no packet sent"], "ok")["steps"][0]
+        self.assertEqual((got["state"], got["said"]), ("ok", "is on"))
+        got = jobsummary.summarize(["fig"], [sent, "error: fig: did not come up within 5 minutes: Wake-on-LAN may be off in "
+                                             "its firmware (BIOS/UEFI), or it has no power"], "failed")["steps"][0]
+        self.assertEqual((got["state"], got["error"]), ("failed", "did not come up within 5 minutes: Wake-on-LAN may be off in its "
+                                                                  "firmware (BIOS/UEFI), or it has no power"))
+        got = jobsummary.summarize(["fig"], ["error: fig: not woken: Wake-on-LAN is off"], "failed")["steps"][0]
+        self.assertEqual((got["state"], got["error"]), ("failed", "not woken: Wake-on-LAN is off"))
+        self.assertTrue(jobsummary.counts(":: fig: is on"))
+
+
 if __name__ == "__main__":
     unittest.main()

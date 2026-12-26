@@ -1130,7 +1130,7 @@ is named first.</span></p>
 <button>Remove {{ m.name }}</button></form>
 <p><a href="/hosts/{{ m.name }}/remove#erase">Remove and erase…</a></p></div></details>
 {% endmacro %}{% macro overview_extras() %}{% if m.state in ["asleep", "restarting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
-{% if m.wol %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
+{% if (m.wake.can if m.wake else m.wol) %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
 {% if m.phase == "applied" and m.output and "resolve" in m.output %}<div class="card"><p><span class="dot bad"></span>Its name
 does not resolve from here, and no other address of it is on record. <span class="muted">Applied once over its IP address, the
@@ -1162,16 +1162,17 @@ control node remembers that address.</span></p>
 {% for b in m.bars %}<div class="stat"><span class="lbl">{{ b.label }}</span><b class="{{ b.level }}">{{ b.pct }}<small> %</small></b>
 <span class="cap">{{ b.more }}</span></div>{% endfor %}</div>{% endif %}
 {% if m.state in ["asleep", "restarting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
-{% if m.wol %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
+{% if (m.wake.can if m.wake else m.wol) %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
 {#- its problems as Kiwi Server's: one boxed list, a row each with its dot, what is wrong, what to do, and the buttons right -#}
 {% if m.problems %}<h2>Problems</h2><div class="list">{% for p in m.problems %}<div class="row"><span class="dot {{ p.level }}"></span>
 {% set tip = p.hint or hint(p.text) %}<span class="rt">{{ p.text }}{% if tip %}<small>{{ tip }}</small>{% endif %}
-{% if m.wol and p.key == "unreachable" %}<small>Another machine of its LAN sends it the wake-up signal (Wake-on-LAN).</small>{% endif %}</span>
+{% if (m.wake.can if m.wake else m.wol) and p.key == "unreachable" %}<small>Another machine of its LAN sends it the wake-up signal (Wake-on-LAN).</small>{% endif %}
+{% if m.wake and m.wake.line and p.key == "unreachable" %}<small>Power on: {% if m.wake.go %}<a href="/hosts/{{ m.name }}/settings?section={{ m.wake.go }}">{{ m.wake.line }}</a>{% else %}{{ m.wake.line }}{% endif %}</small>{% endif %}</span>
 <span class="ra">{% from "acts.html" import acts with context %}{{ acts(m, p, tok) }}
 {% if p.level == "warn" and p.key in quietable %}<form class="inline" method="post" action="/hosts/{{ m.name }}/quiet">{{ tok }}
 <input type="hidden" name="key" value="{{ p.key }}"><button title="It stays as a note here; Muted warnings in its settings bring it back">Mute</button></form>{% endif %}
-{% if m.wol and p.key == "unreachable" %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
+{% if (m.wake.can if m.wake else m.wol) and p.key == "unreachable" %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Power on</button></form>{% endif %}</span></div>{% endfor %}</div>{% endif %}
 {% if m.phase == "applied" and m.output and "resolve" in m.output %}<div class="card"><p><span class="dot bad"></span>Its name
 does not resolve from here, and no other address of it is on record. <span class="muted">Applied once over its IP address, the
@@ -1363,12 +1364,14 @@ while, and when it is OK again. What everyone on your network sees without a log
 {#- each machine: how it went, why one failed, who is left (jobsummary.py); the full log behind it -#}
 {% set sm = job.summary or {} %}{% set steps = sm.steps or [] %}
 {% if steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
-<span class="rt"><b>{{ x.name }}</b><small>{{ {'ok': 'done', 'failed': 'failed', 'skipped': 'skipped', 'left': 'not reached', 'running': x.step or 'working', 'waiting': 'waiting'}.get(x.state, x.state) }}{% if x.error %}: {{ x.error }}{% endif %}{% if x.unlocked %} · unlocked by {{ x.unlocked.by }}{% endif %}</small></span></div>{% endfor %}</div>
+<span class="rt"><b>{{ x.name }}</b><small>{{ x.said if x.said else {'ok': 'done', 'failed': 'failed', 'skipped': 'skipped', 'left': 'not reached', 'running': x.step or 'working', 'waiting': 'waiting'}.get(x.state, x.state) }}{% if x.error %}: {{ x.error }}{% endif %}{% if x.unlocked %} · unlocked by {{ x.unlocked.by }}{% endif %}</small></span></div>{% endfor %}</div>
 {% endif %}
 {% if retry %}<div class="actions">
 <form class="inline" method="post" action="/jobs/{{ job.id }}/again"{% if retry.ask %} onsubmit="return confirm({{ retry.ask | tojson | forceescape }})"{% endif %}>{{ tok }}<button class="primary">Retry</button></form>
 {% if retry.skip %}<form class="inline" method="post" action="/jobs/{{ job.id }}/again">{{ tok }}<input type="hidden" name="skip" value="1"><button>Skip {{ steps | selectattr("state", "equalto", "failed") | map(attribute="name") | join(", ") }}</button></form>{% endif %}
 </div>{% endif %}
+{#- Power on that came up waiting for unlock: Unlock disk is its next step (backlog 459) -#}
+{% if woke and woke.do %}<div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="unlock"><input type="hidden" name="host" value="{{ woke.host }}"><button class="primary">{{ woke.label }}</button></form></div>{% endif %}
 {% if write_mtu %}<div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="mtu-write"><input type="hidden" name="host" value="{{ job.hosts[0] }}"><button class="primary">Write MTU</button></form></div>{% endif %}
 {% if may_log %}<p id="open" class="card" style="display:none">Open this page to go on: <a id="openlink" target="_blank" rel="noopener"></a></p>
 <details {% if (job.state == 'failed' and not steps) or job.action == 'service' %}open{% endif %}><summary>Log</summary><pre id="log"></pre>
@@ -2824,7 +2827,7 @@ def wants_json(request):
 # what the page hands ui.machine of a machine's listing, as the app hands it all of `list`'s (a key missing here is a
 # field the page shows empty while the app shows it: At boot on the Overview, 25 Dec 2026)
 LISTED = ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip",
-          "applied", "wol", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "keep_ready",
+          "applied", "wol", "wake", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "keep_ready",
           "standby", "address", "at_boot")
 
 
@@ -3522,6 +3525,7 @@ def make_app(control: Control):
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
+                        "wake": h.get("wake") if isinstance(h.get("wake"), dict) else None,       # (Power on as it last said: wake.able)
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
                         "at_boot": h.get("at_boot") or "",
                         "luks_disk": bool(h.get("luks_disk")), "luks_waits": bool(h.get("luks_waits")),
@@ -6809,6 +6813,15 @@ def make_app(control: Control):
             say["ok"] = "Done. Apply %s and its master to use it." % (j["hosts"][0] if j["hosts"] else "it")
         if j["action"] == "ai-load":
             say["ok"] = "Done. It is loaded, and its machine loads it after every start."
+        woke = None
+        if j["action"] == "wake" and len(j["hosts"]) == 1 and j.get("state") in ("ok", "failed"):
+            # how it came up, never "Done." for a packet alone; waiting for unlock: Unlock disk next (backlog 459)
+            step = next(iter((j.get("summary") or {}).get("steps") or []), None) or {}
+            line, nxt = uimod.power_on_ended(j["hosts"][0], step, j["state"] == "ok")
+            if step.get("said") or str(step.get("error") or "").startswith(("did not", "not woken")):
+                say[j["state"]] = line          # (another failure, before its packet: as every job says it)
+            if nxt:
+                woke = {"host": j["hosts"][0], "label": nxt["label"], "do": nxt["do"]}
         if j["action"] in ("build", "desk-build"):
             say["ok"] = "Done. Go back: the machine's page has the install media and says what to do with them."
         if j["action"] == "setup":
@@ -6827,7 +6840,7 @@ def make_app(control: Control):
                 else "/accounts" if j["action"] == "erase"
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
-        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu,
+        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke,
                     retry=retry, may_log=may_log)
 
     def may_retry(request, j):

@@ -862,8 +862,16 @@ hosts:
 - `kiwi-server wake fleet.yaml fig` has another machine of its LAN send the signal:
   one at the same site with an address in the same subnet, or the one named with
   `--via`. The site is the one the machine reports from, once the control node has seen
-  it there. On the control page and in Kiwi Server, a machine with `wol: true` that is
-  unreachable or suspended has **Power on**.
+  it there. On the control page and in Kiwi Server, a machine that is unreachable or
+  suspended has **Power on** where it can be woken.
+- Each report of a machine says what its network interface wakes on (`ethtool`'s
+  `Wake-on`). Power on sends nothing where the machine said it cannot be woken:
+  Wake-on-LAN off (in its settings or at its network interface), a network interface
+  without it, or Wi-Fi. Its row says why, and leads to its settings (LAN). A machine
+  that never said is tried, and its row says that it is not known.
+- After the packet, Power on waits up to 5 minutes for the machine to answer. It ends
+  with *is on*, with *is on and waits for unlock* (then **Unlock disk**), or with *did
+  not come up* and the likely reason. A machine that answers already is sent nothing.
 
 The signal goes to the machine's IP address through a neighbour entry that names its MAC
 address for that moment: no broadcast is needed. `tests/drills/wake-netns.py` shows that the

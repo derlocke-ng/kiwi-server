@@ -66,6 +66,13 @@ gw=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" && $
 ld=$(ip -4 route show default table main 2>/dev/null | awk '$1 == "default" {for (i = 2; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
 la=$([ -n "$ld" ] && ip -4 -o address show dev "$ld" scope global 2>/dev/null | awk '{sub("/.*", "", $4); print $4; exit}')
 case $la in 10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) kv lan "$la" ;; esac
+# that card's Wake-on-LAN, as ethtool says it: what it wakes on now and what it can (Power on, wake.able); Wi-Fi: wifi
+if [ -n "$ld" ] && [ -d "/sys/class/net/$ld/wireless" ]; then
+    kv wol wifi
+elif [ -n "$ld" ] && command -v ethtool >/dev/null 2>&1; then
+    wo=$(ethtool "$ld" 2>/dev/null | awk '/^[[:space:]]*Supports Wake-on:/ {s = $3} /^[[:space:]]*Wake-on:/ {w = $2} END {if (w != "") print w, s}')
+    [ -n "$wo" ] && kv wol "$wo"
+fi
 gm=$([ -n "$gw" ] && ip neigh show "$gw" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
 if [ -r /etc/kiwi-server/agent/salt ]; then
     [ -n "$gm" ] && kv place "$(printf '%s\n%s' "$(cat /etc/kiwi-server/agent/salt)" "$gm" | sha256sum | cut -c1-16)"
@@ -879,6 +886,7 @@ def parse(data, local_now=None):
         **({"masters_link": masters_link} if masters_link else {}),
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
         "lan": _private(raw.get("lan", "")),    # its address on its LAN, a private one (cli.lan_seen)
+        "wol": raw.get("wol", "")[:40],         # that card's Wake-on-LAN: "g pumbg" (now, supported), "wifi" (wake.heard)
         "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
         # (and its router's card unsummed, from a machine without the agent: place_from_raw sums it and drops it)
         **({"gwmac": raw["gwmac"][:17]} if raw.get("gwmac") else {}),

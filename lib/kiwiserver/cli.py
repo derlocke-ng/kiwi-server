@@ -2240,6 +2240,7 @@ def cmd_list(args):
     masters = masters_seen(fleet)   # two masters in use: each with its range (docs/design/two-masters.md)
     own_ip = {x["name"]: x["address"] for x in masters} if len(masters) > 1 else {}
     changing = mastersmod.changing(fleet)
+    cards = wakemod.known(fleet)    # what each said of its network card: whether Power on can wake it (wake.able)
     for h in fleet.hosts.values():
         errs = h.validate(roles)
         if not errs:
@@ -2274,6 +2275,8 @@ def cmd_list(args):
                      "modules": list(h.modules), "disk": h.cfg.get("disk"),
                      "address": h.cfg["network"].get("address") if not h.cfg["network"].get("dhcp", True) else "dhcp",
                      "wol": bool(h.cfg["network"].get("wol")),      # Wake-on-LAN on: a Wake button while it is off
+                     # ...and whether Power on can wake it, as it last said ({can, why, line, info, go, cli}: backlog 459)
+                     "wake": wakemod.able(h, cards.get(h.name)),
                      # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
                      # the Reboot and Power off questions say on every surface (power.words)
                      "opens": disk_opens(fleet, h), "unlock_ssh": unlock.takes_password(h),
@@ -8383,6 +8386,7 @@ def cmd_status(args):
         # a report's time is the one it came at, up to a minute ago: measured against now, every clock
         # looked a minute late ("the clock is -38 s off", the control page, 20 Nov 2026)
         measured = facts.parse(data, local_now=came)
+        wakemod.heard(fleet, h.name, measured.get("wol"))      # its card's Wake-on-LAN, for Power on (wake.able)
         if measured.get("gwmac"):       # no agent here: where it stands, summed with the network's salt on this side
             from . import clientagent
             try:
@@ -12981,11 +12985,16 @@ def cmd_wake(args):
     unlocks = not getattr(args, "no_unlock", False)
     fleet, roles, ms = load(args, need_roles=unlocks)
     host = fleet.select([args.host])[0]
-    if unlocks:                         # Unlock it too: its Tang servers answer for it while it starts (docs/design/unlock.md)
-        unlock_too(fleet, roles, ms, [host])
-    wakemod.wake(fleet, host, mac=args.mac, address=args.address, via=args.via)
-    mark_off(fleet, host.name, False)
-    util.say("%s: it takes a minute or two to start; kiwi-server status %s shows when it answers" % (host.name, typed_path(args.fleet)))
+    # Unlock it too: its Tang servers answer for it while it starts (docs/design/unlock.md); only once a packet goes out
+    before = (lambda: unlock_too(fleet, roles, ms, [host])) if unlocks else None
+    # it waits until the machine answers and says how it came up, never "done" for a packet alone (backlog 459)
+    got = wakemod.power_on(fleet, host, mac=args.mac, address=args.address, via=args.via, before=before)
+    if got not in ("already", "already-waits"):
+        mark_off(fleet, host.name, False)
+    unlock_it = util.do("Unlock disk", "kiwi-server unlock %s %s" % (typed_path(args.fleet), host.name))
+    util.say({"on": "%s: is on" % host.name, "already": "%s: is on already: no packet sent" % host.name,
+              "waits": "%s: is on and waits for unlock: %s" % (host.name, unlock_it),
+              "already-waits": "%s: is on already and waits for unlock: %s" % (host.name, unlock_it)}[got])
 
 
 def netboot_hours(text):

@@ -79,6 +79,9 @@ modules:
         CARGO_HOME: /run/build/coreos-installer/cargo
     build-commands:
       - mkdir -p .cargo && printf '[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n' > .cargo/config.toml
+      # the vendor archive leaves out files for other systems (Windows) and keeps their checksums: cargo checks the
+      # archive's own sha256 above, not each file
+      - find vendor -name .cargo-checksum.json -exec sed -i 's/"files":{[^}]*}/"files":{}/' {} +
       - cargo build --release --offline
       - install -Dm755 target/release/coreos-installer /app/bin/coreos-installer
       - install -Dm644 LICENSE /app/share/licenses/coreos-installer/LICENSE

@@ -6603,7 +6603,7 @@ def renew_boot_ssh(h, tgt, servers):
 
 
 def tang_away(h, tgt, servers, e):
-    """An apply whose Clevis binding was not made or checked, as not every Tang server of the machine answered (`e`)."""
+    """An apply where binding the disk or updating Boot SSH failed."""
     # its rings are not there yet (the machine that serves them comes later): the disk
     # keeps the key for its screen until an apply after they answer
     try:
@@ -6611,10 +6611,11 @@ def tang_away(h, tgt, servers, e):
     except KiwiError:
         bound = []
     if bound:
-        # bound before, and a ring is only away now (22 Nov 2026: lychee off, and lime and papaya
+        # Keep a binding even when a ring is away (22 Nov 2026: lychee off, and lime and papaya
         # were put to "its key only" for good): the binding stays as it is
-        util.warn("%s: not all of its Tang servers answered (%s): its disk's Clevis binding stays as it was; the next "
-                  "apply checks it again" % (h.name, str(e).splitlines()[-1][:120]))
+        why = "its Boot SSH was not updated" if isinstance(e, unlock.BootSSHFailed) else "not all of its Tang servers answered"
+        util.warn("%s: %s (%s): its disk's Clevis binding stays as it was; the next "
+                  "apply checks it again" % (h.name, why, str(e).splitlines()[-1][:120]))
     else:
         util.warn("%s: its disk has no Clevis binding to its Tang servers yet: %s. It unlocks with its LUKS password until an apply "
                   "after they answer" % (h.name, e))

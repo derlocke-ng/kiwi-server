@@ -184,6 +184,20 @@ class TestTheRoutes(tk.WebBase):
             with e:
                 return e.code, json.loads(e.read())
 
+    def test_unlock_all_takes_as_many_machines_as_the_api(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        token = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines")[1]).group(1)
+        names = ["m%d" % i for i in range(HOSTS_MOST)]
+        with mock.patch.object(self.c, "start", return_value="j1") as start, \
+                mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
+            self.assertEqual(self.ask("/unlock/all", {"csrf": token, "hosts": ",".join(names)}), (303, "/jobs/j1"))
+            self.assertEqual(start.call_args[0], ("unlock", names))
+            many = names + ["extra"]
+            status, body = self.ask("/unlock/all", {"csrf": token, "hosts": ",".join(many)})
+            self.assertEqual(status, 400)
+            self.assertEqual((status, json.loads(body)), self.api({"action": "unlock", "hosts": many}))
+            start.assert_called_once()
+
     def test_the_page_and_the_api_start_what_was_asked_or_nothing(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         name = sorted(self.f.hosts)[0]

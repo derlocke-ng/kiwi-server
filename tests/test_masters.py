@@ -621,6 +621,61 @@ class TestMasters(Base):
         rc, _out, err = self.run_cli("masters", f.path, "crumble-b", "--places", "--in-use")
         self.assertNotEqual(rc, 0)
 
+    # ---- the VPN peers each master still has ---------------------------------------------------------------------------
+    def test_validate_names_a_removed_machine_only_on_the_master_that_kept_it(self):
+        _before, path = self.two()
+        f = config.Fleet.load(path)
+        first = wgplain.Peers(f, f.hosts["crumble"])
+        first.delete(first.client("papaya.kiwi")["id"])
+        data = yaml.safe_load(util.read_text(path))
+        del data["hosts"]["papaya"]                  # its old configs are still here, even the second master's
+        write(path, yaml.safe_dump(data, sort_keys=False))
+        f = config.Fleet.load(path)
+        had = self.secrets()
+        self.assertEqual(masters.unknown_peers(f, "crumble"), [])
+        self.assertEqual(masters.unknown_peers(f, "crumble-b"), ["papaya.kiwi"])
+        rc, out, err = self.run_cli("validate", path, "--porcelain")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual([w for w in json.loads(out)["warnings"] if "VPN peer" in w],
+                         ["crumble-b: papaya.kiwi is a VPN peer that belongs to nothing in the network"])
+        self.assertEqual(self.secrets(), had)
+
+    def test_the_machines_desktops_devices_and_linked_networks_are_known(self):
+        _before, path = self.two("crumble-b", more=lambda t: t + "clients:\n  desk1: {}\n")
+        write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump({
+            "pear": {"endpoint": "vpn.pear.example", "public_key": wg_key(3), "mesh": "10.30.0.0/16"},
+            "fig": {"endpoint": "vpn.fig.example", "public_key": wg_key(4), "mesh": "10.40.0.0/16", "exit": True}}))
+        f = config.Fleet.load(path)
+        for m in f.masters():
+            peers = wgplain.Peers(f, m)
+            for name in ("desk1", "pear", "fig"):   # the desktop is known even before it gets its config
+                peers.create(name)
+            if m.name == "crumble-b":               # a device added on the second master alone
+                phone = peers.create("clara")
+                write(f.resolve_path("secrets/devices/clara@crumble-b.conf"), peers.configuration(phone["id"]))
+            self.assertEqual(masters.unknown_peers(f, m.name), [], m.name)
+
+    def test_the_masters_their_link_and_the_one_time_peers_are_left_out(self):
+        _before, path = self.two(more=lambda t: t + "clients:\n  desk1: {}\n")
+        f = config.Fleet.load(path)
+        link, _psk = self.of_link(f, "crumble")
+        peers = wgplain.Peers(f, f.hosts["crumble"])
+        for name in ("crumble", link["name"], "crumble.kiwi", "crumble-b.kiwi", "join-papaya", "join-desk1", "clara-join", "gone"):
+            peers.create(name)
+        self.assertEqual(masters.unknown_peers(f, "crumble"), ["gone"])
+
+    def test_two_keys_during_a_rotation_belong_to_one_peer(self):
+        _before, path = self.two()
+        f = config.Fleet.load(path)
+        peers = wgplain.Peers(f, f.hosts["crumble"])
+        peers.next_key("papaya.kiwi", wg_key(5))
+        self.assertIn("# Next = ", self.secret("wg-easy/crumble.conf"))
+        self.resolved(f, "crumble-b")
+        rotate.wireguard(f, "crumble-b", say=lambda text: None)
+        self.assertEqual(self.of_link(f, "crumble")[0]["next_key"], rotate.wireguard_under_way(f)["crumble-b"]["new"])
+        for m in f.masters():
+            self.assertEqual(masters.unknown_peers(f, m.name), [], m.name)
+
     # ---- the way back (backlog 204) ---------------------------------------------------------------------------------------
     EVERY = ("papaya.kiwi", "anna", "bert")
 

@@ -1560,6 +1560,15 @@ def warn_provider_key_shared(h):
         h.warnings.append(msg)
 
 
+def warn_unknown_peers(h):
+    if h.role != "master" or h.standby_of:
+        return
+    for name in mastersmod.unknown_peers(h.fleet, h.name):
+        msg = "%s is a VPN peer that belongs to nothing in the network" % name
+        if msg not in h.warnings:
+            h.warnings.append(msg)
+
+
 NOT_KNOWN_HERE = ("unknown setting", "unknown key", "unknown module")
 
 
@@ -1582,6 +1591,7 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
         warn_gateway_on_one(h)
         warn_master_at_lan(h)
         warn_provider_key_shared(h)
+        warn_unknown_peers(h)
     if errs and any(k in e for e in errs for k in NOT_KNOWN_HERE):
         # a setting or module this release does not know: most often the fleet was saved by a newer
         # one (another computer, the control node), and the cure is an update, not an edit of the file

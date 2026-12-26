@@ -3529,7 +3529,13 @@ class Control:
 
     def withdraw_invites_of(self, who, person=""):
         """The invites this user or controller made that are still out, and the ones `person` made wherever: void. So are the
-        requests that wait with one of them (join_approval): no yes lets them in, and their code makes no request beside them."""
+        requests that wait with one of them (join_approval): no yes lets them in, and their code makes no request beside them.
+        Under the join lock: an Allow or a join in the same moment comes before or after it, never in between. (So never
+        called under self.lock, which comes after it.)"""
+        with self._join_lock:
+            self._withdraw_invites_of(who, person)
+
+    def _withdraw_invites_of(self, who, person):
         for j in [j for j in list(self._joins.values()) if j.get("by") == who or (person and j.get("person") == person)]:
             with contextlib.suppress(util.NamedError):      # (used or withdrawn in this moment)
                 self.withdraw_invite(j["id"], "control")
@@ -5545,6 +5551,7 @@ class Control:
         mine = self._machines_of(meta)
         if meta["id"] in self._stopped:         # stopped while it waited for another job: not begun at all
             refuse = "stopped by %s before it began" % self._stopped[meta["id"]]
+        erased = ""             # an account the job erased: its logins and invites end after the lock
         # its turn in the queue, then the lock (which what changes the network's data holds too); one stopped while it
         # waited takes neither and ends at once
         with self._turn(meta), \
@@ -5658,7 +5665,7 @@ class Control:
                         said = self._erase_said(meta)
                         if any(re.split("[:@]", k)[0] == "accounts" for k in said.get("erased") or []):     # (deleted with it)
                             self._nobodys(c for c, (p, _e) in self._persons_kept().items() if p == said["name"])
-                            self.role_note(said["name"])
+                            erased = said["name"]
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
@@ -5689,6 +5696,9 @@ class Control:
         if meta["action"] == "erase":
             with contextlib.suppress(OSError, ValueError, KiwiError):
                 self._nobodys_put()
+            if erased:      # (outside the job's lock: the invites it made end under the join lock, which comes before it)
+                with contextlib.suppress(OSError, ValueError, KiwiError):
+                    self.role_note(erased)
         said = kept.get("summary") or {}
         why = {k: v for k, v in (("error", said.get("stopped")), ("left", said.get("left"))) if v}
         if meta["action"] in CHANGES:           # how it ended, in the log that outlives a restart (a machine's History)
@@ -10177,6 +10187,12 @@ class Control:
             if left != held:
                 util.write_text(self._invites_path(), json.dumps(left) + "\n", 0o600)
 
+    @staticmethod
+    def _seed_of_codes(fleet):
+        """What an enrolment code is made with: the seed of now. A code from before a rotation of the service secrets is good
+        for nothing (a stick in a drawer enrols no desktop after it), however it ends; "" for a network without a seed."""
+        return fleet.seed_id() if fleet.has_seed() else ""
+
     def client_invite(self, name, user="admin", hours=None, both=False, media=False):
         """The command a person runs on the computer, once, within a day (`hours`: up to two weeks,
         for install media that lies around a while): it fetches the agent with a one-time key from this
@@ -10199,12 +10215,13 @@ class Control:
                 held = json.loads(util.read_text(self._invites_path()))
             except (OSError, ValueError):
                 held = {}
-            now = int(self.clock())
-            held = {k: v for k, v in held.items() if v.get("until", 0) > now and (v.get("name"), bool(v.get("media"))) != (name, media)}
+            now, seed = int(self.clock()), self._seed_of_codes(fleet)
+            held = {k: v for k, v in held.items() if v.get("until", 0) > now and v.get("seed") == seed
+                    and (v.get("name"), bool(v.get("media"))) != (name, media)}
             hours = max(1, min(int(hours or self.INVITE_HOURS), 14 * 24))
             held[hashlib.sha256(clientagent.plain_code(code).encode()).hexdigest()] = {
                 "name": name, "until": now + hours * 3600, **({"media": True} if media else {}), "id": clientagent.code_id(code),
-                "mac": clientagent.code_mac(code, util.read_bytes(ca))}
+                "mac": clientagent.code_mac(code, util.read_bytes(ca)), "seed": seed}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
         self.audit(user, "made the enrolment code of the desktop %s (one use, %d hours)" % (name, hours))
         if not (self._client_keys().get(name) or {}).get("public"):
@@ -10226,15 +10243,19 @@ class Control:
             except (OSError, ValueError):
                 return None
         got = next((v for v in held.values() if hmac.compare_digest(str(v.get("id") or ""), code_id)), None)
-        ca = self.client_ca()
+        ca = self.client_ca(got) if got else None
         if not got or got.get("until", 0) < self.clock() or not ca or not got.get("mac"):
             return None
         return ca, got["mac"]
 
-    def client_ca(self):
-        """The network's CA certificate (public): the start of a join by link, checked against its sum."""
+    def client_ca(self, code=None):
+        """The network's CA certificate (public): the start of a join by link, checked against its sum. With `code` (its
+        entry in client-invites.json) None when that code is from before a rotation of the service secrets."""
         from . import config
-        path = config.Fleet.load(self.fleet_path).resolve_path("secrets/ca/kiwiCA.pem")
+        fleet = config.Fleet.load(self.fleet_path)
+        if code is not None and code.get("seed") != self._seed_of_codes(fleet):
+            return None
+        path = fleet.resolve_path("secrets/ca/kiwiCA.pem")
         return util.read_bytes(path) if os.path.isfile(path) else None
 
     def client_join(self, code):
@@ -10247,22 +10268,25 @@ class Control:
         self._can_change()          # (before the code is spent)
         code = clientagent.plain_code(code) or code     # however it was typed
         digest = hashlib.sha256(code.encode()).hexdigest()
+        fleet = config.Fleet.load(self.fleet_path)
+        seed = self._seed_of_codes(fleet)
         with self._orders_lock:
             try:
                 held = json.loads(util.read_text(self._invites_path()))
             except (OSError, ValueError):
                 return None
             got = held.pop(digest, None)
-            if got and got.get("until", 0) >= self.clock():
+            if got and (got.get("until", 0) < self.clock() or got.get("seed") != seed):
+                got = None
+            if got:
                 # it is in now: a second code of it, on a stick say, would only let somebody else in. (Only a code that
                 # is still good spends the others: an old one spent the good code on the stick with it, the outside
                 # review of 20 Dec 2026, L3)
                 held = {k: v for k, v in held.items() if v.get("name") != got.get("name")}
             util.write_text(self._invites_path(), json.dumps(held) + "\n", 0o600)
-        if not got or got.get("until", 0) < self.clock():
+        if not got:
             return None
         name = got["name"]
-        fleet = config.Fleet.load(self.fleet_path)
         if name not in clientagent.names(fleet):
             return None
         self.audit("control", "the desktop %s fetched Kiwi Agent" % name)

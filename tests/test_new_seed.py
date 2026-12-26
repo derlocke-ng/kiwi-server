@@ -363,6 +363,16 @@ class TestDesktop(StoreBase):
         self.assertEqual(self.public_kept(), "")
         self.assertNotEqual(clientagent.disk_password(self.fleet_now(), NAME), password)
 
+    def test_a_new_seed_ends_the_enrolment_codes_that_are_out(self):
+        """A code made before a rotation of the service secrets, on a stick in a drawer say, enrolled a desktop after it."""
+        code = self.c.client_invite(NAME, both=True)[2].rsplit("/", 1)[1]
+        self.rotate()
+        self.assertIsNone(self.c.client_code_ca(clientagent.code_id(code)))
+        with self.assertRaises(urllib.error.HTTPError) as got:
+            urllib.request.urlopen(self.url + "/api/client/join/" + code, timeout=20).close()
+        self.assertEqual(got.exception.code, 410)
+        self.assertTrue(self.script())          # (one made after it is good)
+
     def test_a_desktop_whose_disk_never_had_the_networks_password(self):
         """Encrypted by its person, or not at all: its profile counts as applied, nothing waits."""
         for lsblk, theirs in (("echo '/dev/vda3 crypto_LUKS'\n", "their-own-words"), ("exit 0\n", "")):

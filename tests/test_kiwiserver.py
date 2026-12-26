@@ -8888,6 +8888,14 @@ class TestJoinOverVpn(Base):
             f.hosts["nashi"].modules = list(h.modules or []) + ["control"]
             joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
             self.assertEqual(made, ["join-nashi", "10.9.2.3"])
+            # no group that reaches nothing, but the phones' one-time keys' group: in that one (it reached everything)
+            made.clear()
+            os.remove(joinmod.path(f, h))
+            gate.module_settings["vpn-server"]["groups"].pop("pentest")
+            gate.module_settings["vpn-server"]["groups"]["kiwi-join"] = {"subnet": "10.9.5.0/24", "reach": ["control.nashi"],
+                                                                          "peers": False, "internet": False}
+            joinmod.make(f, gate, "pw", "10.9.0.0/16", h, api="http://x")
+            self.assertEqual(made, ["join-nashi", "10.9.5.2"])
             self.assertEqual(joinmod.joined_at(f, h), "10.9.0.77")
             joinmod.drop(f, f.hosts["gate"], "pw", h, api="http://x")
         self.assertEqual(gone, ["c1"])

@@ -797,7 +797,7 @@ class PlacesTest(unittest.TestCase):
                                      "line": "", "place": ""}])
         place = ui.machines(net)
         t = place["parts"][0]
-        self.assertEqual([c[1] for c in t["cols"]], ["", "MACHINE", "STATE", "APPS", "LOAD", "BACKUP", "APPLIED"])
+        self.assertEqual([c[1] for c in t["cols"]], ["", "MACHINE", "STATE", "APPS", "CPU RAM DISK", "BACKUP", "APPLIED"])
         self.assertEqual(t["counts"][0]["label"], "%d machines" % len(net["machines"]))
         self.assertEqual(t["groups"][0]["title"], "Masters")          # the masters a group of their own, on top
         rows = {r["name"]: r for g in t["groups"] for r in g["rows"]}
@@ -1728,7 +1728,7 @@ class PlacesTest(unittest.TestCase):
         net = made_up_net()
         medlar = ui.machine_place(net, "medlar")
         self.assertEqual(medlar["parts"][0]["kind"], "banner")
-        self.assertIn(medlar["parts"][0]["button"]["label"], ("Check now", "Wake"))
+        self.assertIn(medlar["parts"][0]["button"]["label"], ("Check now", "Power on"))
         acts = next(p for p in medlar["parts"] if p.get("title") == "Actions")
         self.assertTrue(next(r for r in acts["rows"] if r["title"] == "Preview").get("off"))
         self.assertNotIn("Settings", [r["title"] for r in acts["rows"]])          # (its tab)

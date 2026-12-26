@@ -514,6 +514,7 @@ class Control:
         self._erase_lock, self._erase_asks = threading.Lock(), {}       # {machine: what erase_asked was told, and when}
         self._boots = {}                      # machine -> the boot its last report came from
         self._restart_news = {}               # machine -> {boot, at, since}: back from a restart nobody planned, not told yet
+        self._restart_told = {}               # machine -> {host, at, how, told}: the last such restart told (restarted())
         self._opened = None                   # who opened each machine's disk at its last start (opened)
         self._self_asked = {}                 # machine -> its maintenance window's last question for Self-unlock, when, which window
         self._self_on = {}                    # machine -> the last job that turns Self-unlock on there: one at a time
@@ -11637,6 +11638,7 @@ class Control:
         for x in news:          # (told once: never again for that restart, also not when this node restarts: it is not kept)
             if (self._restart_news.get(x["host"]) or {}).get("boot") == x["boot"]:
                 del self._restart_news[x["host"]]
+            self._restart_told[x["host"]] = {"host": x["host"], "at": x["at"], "how": x["how"], "told": self.clock()}
         for way in said.get("sent") or []:
             self.audit("control", ("told by %s: %s" % (way["channel"], "; ".join(e["text"] for e in said.get("events") or [])[:300]))
                        if way["ok"] else "could not tell by %s: %s" % (way["channel"], way["why"]))
@@ -11659,6 +11661,17 @@ class Control:
                 continue
             out.append({"host": name, "boot": r["boot"], "at": r["at"], "how": how or ""})
         return out
+
+    RESTART_TOLD_KEEP = 86400   # seconds a restart nobody planned stays in restarted() after it was told
+
+    def restarted(self):
+        """[{host, at, how}] of the machines back from a restart nobody planned and unlocked without a person, as the
+        message after a look told them (tell, _restarts_due), for a day after: a closed Kiwi asks /api/watch and says each
+        once by host and `at` (527). `at`: when it started; `how`: who opened its disk (bootopen: tang, tpm, ...; "" not
+        known). Not kept beyond a restart of this node, as the message's news is not."""
+        now = self.clock()
+        return [{k: x[k] for k in ("host", "at", "how")} for _n, x in sorted(self._restart_told.items())
+                if now - x["told"] < self.RESTART_TOLD_KEEP]
 
     def write_public(self):
         """What the public pages' own container may show (KIWI_PUBLIC_DIR, mounted there read-only):

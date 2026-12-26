@@ -20297,7 +20297,7 @@ class TestWeb(WebBase):
                       "Network map", 'stub up" data-h=', 'stub off" data-h='):                                # the picture
             self.assertIn(words, body)
         there = self.ask("/machines")[1]
-        for words in ('title="Memory 88 %: 7.0 GB of 8.0 GB in use"', 'class="fill bad" style="width:95%"',             # a machine's meters
+        for words in ('title="RAM 88 %: 7.0 GB of 8.0 GB in use"', 'class="fill bad" style="width:95%"',             # a machine's meters
                       '<span class="sm">control node</span> <span class="sm">gateway</span> <span class="sm">backup server</span>',
                       '<td class="w2">Node</td>'):
             self.assertIn(words, there)
@@ -20531,6 +20531,30 @@ class TestWeb(WebBase):
             self.assertEqual(post("/api/hosts/nobody/quiet", {"key": "disk-plain"})[0], 404)
             self.assertEqual(len(saved), 1)
         self.assertNotIn("disk-plain", json.dumps((self.c.status() or {})["hosts"][0]["problems"]))   # gone from the pages
+
+    def test_a_muted_warning_comes_back_with_unmute(self):
+        """514 step 2: the note of a muted warning has Unmute, the key out of the machine's setting `quiet` again, from the
+        page and from Kiwi ({key, on: false})."""
+        from kiwiserver import form as formmod
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.wait_look()
+        info = {"hosts": [{"name": "a", "hostname": "a.home", "role": "node", "phase": "applied", "modules": [], "sites": []}]}
+        util.write_text(os.path.join(self.c.run, "fleet.json"), json.dumps(info))
+        note = {"title": "Muted: Disk not encrypted", "line": "", "info": "", "quiet": "disk-plain"}
+        util.write_text(os.path.join(self.c.run, "status.json"), json.dumps({"time": time.time(), "hosts": [
+            {"host": "a", "ok": True, "state": "ok", "problems": [], "notes": [], "details": [note], "facts": {}}]}))
+        with mock.patch.dict(os.environ, {"KIWI_UI": "shared"}):           # (the shared look: kiwiserver.ui's rows)
+            body = self.ask("/hosts/a")[1]
+        self.assertIn('action="/hosts/a/unquiet"', body)
+        tok = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        saved, had = [], formmod.Doc.get
+        with mock.patch.object(self.c, "save_settings", lambda host, changes, user="admin": saved.append((host, changes)) or ["quiet"]), \
+                mock.patch.object(formmod.Doc, "get", lambda d, host, path, *a: ["disk-plain", "clock"] if path == ("quiet",) else had(d, host, path, *a)):
+            self.assertEqual(self.ask("/hosts/a/unquiet", {"key": "disk-plain", "csrf": tok})[0], 303)
+            self.assertEqual(saved, [("a", {("quiet",): ["clock"]})])
+            self.assertEqual(self.ask("/hosts/a/unquiet", {"key": "disk-plain"})[0], 303)       # no form of this session
+            self.assertEqual(len(saved), 1)
+        self.assertEqual((self.c.status() or {})["hosts"][0]["details"], [])        # its note goes at once
 
     def test_a_machine_without_a_backup_is_one_row_until_somebody_says_no(self):
         """Overview's Not backed up: to Backups, and Not needed in its ⋮, from the page and from Kiwi."""
@@ -21961,7 +21985,7 @@ if args[0] == "enroll":
         self.assertIn("annas-pixel: QR code", body)
         self.assertIn(addone.KIWI_JOIN, body)
         link = html.unescape(re.search(r'<pre id="pl">([^<]+)</pre>', body).group(1))
-        app = html.unescape(re.search(r'<a class="btn primary" id="kiwi-open" href="([^"]+)">Open in Kiwi app</a>', body).group(1))
+        app = html.unescape(re.search(r'<a class="btn primary" id="kiwi-open" href="([^"]+)">Open in Kiwi</a>', body).group(1))
         self.assertEqual(app, "kiwi://" + link.split("://", 1)[1])     # the QR's text, the scheme kiwi://
         # a browser on Android: Kiwi's package named, so no other app takes the code; the part after the # as `f`
         app = addone.app_link(link, android=True)
@@ -22303,6 +22327,8 @@ if args[0] == "enroll":
             code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"updates.enabled": False}})
             self.assertEqual(code, 200, out)
             self.assertIsNone(out["job"])
+            # what the page says after Save, the same sentence (ui.saved_said: 527, for Kiwi)
+            self.assertIn(out["said"], ("a takes it within a minute", "Saved. Apply brings it to a.", "Saved. The machine gets it at setup."))
             self.assertEqual(saved[-1][0::2], ("a", "phone"))                      # in the controller's name
             self.assertIn("enabled: false", util.read_text(self.c.fleet_path))
             code, out = api("POST", "/api/settings", "tok", {"host": "a", "set": {"updates.enabled": False}})
@@ -22324,6 +22350,7 @@ if args[0] == "enroll":
             self.assertEqual(code, 200, out)
             rings = yaml.safe_load(util.read_text(self.c.fleet_path))["hosts"]["a"]["unlock"]["rings"]
             self.assertEqual(rings, ["away", "home"])
+            self.assertIn(out["said"], ("Saved. Apply brings it to a.", "Saved. The machine gets it at setup."))    # (only an apply carries it out)
             code, out = api("POST", "/api/settings", "tok", {"host": "a", "values": {"unlock.rings": {"x": 1}}})
             self.assertEqual((code, list(out["wrong"])), (400, ["unlock.rings"]))
             code, out = api("GET", "/api/settings", "tok")                         # the defaults

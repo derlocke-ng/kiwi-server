@@ -3112,17 +3112,19 @@ def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
     crypt, clevis, updates, agent, exit, exit_via, exit_gateway, auto_connect, killswitch, network_mode, network_choice, ca, wg, next}."""
     out = {"vpn": []}
-    # (no control characters: what it says is printed as it came, in a terminal too, and an escape sequence would act there)
-    for line in re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", "", text or "").splitlines():
+
+    def plain(v):               # free text without control characters: it is printed as it came, in a terminal too
+        return re.sub(r"[\x00-\x1f\x7f-\x9f]", "", v)
+    for line in (text or "").splitlines():
         k, _sp, v = line.partition(" ")
         v = v.strip()
         if k == "vpn":
-            link, _sp, addr = v.partition(" ")
+            link, _sp, addr = plain(v).partition(" ")
             out["vpn"].append({"link": link[:32], "address": addr[:64]})
         elif k in ("uptime", "crypt", "clevis") and v.isdigit():
             out[k] = int(v)
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust", "joined"):
-            out[k] = v[:200]
+            out[k] = plain(v)[:200]
         elif k == "exit" and v in ("a", "b"):      # two masters: the one that carries its Internet now
             out[k] = v
         elif k == "exit_gateway" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .:()-]{0,79}", v):     # or the node at home (agent 55)

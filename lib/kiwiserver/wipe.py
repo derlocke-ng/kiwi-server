@@ -252,12 +252,12 @@ boot_copy() {
     set -f; set -- $(findmnt -n -r -o FSTYPE,VFS-OPTIONS,FS-OPTIONS,FSROOT --mountpoint "$B" 2>/dev/null | tail -n 1); set +f
     case "${1:-}" in @FS@) ;; *) echo "copy unseen"; return ;; esac
     [ "${4:-}" = / ] || { echo "copy unseen"; return; }
+    if command -v flock >/dev/null 2>&1; then           # (before the folder is looked at: a writer may be making the first one)
+        command exec 8> @WORK@/kiwi-boot-copy.lock && flock -w @WAIT@ 8 || { echo "copy unsure"; return; }
+    fi
     [ -e "$F" ] || [ -L "$F" ] || { echo "copy none"; return; }
     [ -d "$F" ] && [ ! -L "$F" ] || { echo "copy unseen"; return; }
     mountpoint -q "$F" 2>/dev/null; [ $? = 32 ] || { echo "copy unseen"; return; }
-    if command -v flock >/dev/null 2>&1; then
-        command exec 8> @WORK@/kiwi-boot-copy.lock && flock -w @WAIT@ 8 || { echo "copy unsure"; return; }
-    fi
     ours() { for p in @OURS@; do [ -f "$p" ] && [ ! -L "$p" ] && return 0; done; return 1; }
     ours || { echo "copy none"; return; }
     case ",${3:-}," in *,ro,*) echo "copy stays"; return ;; esac        # (the file system itself is read-only: nothing is written)
@@ -680,9 +680,10 @@ GOES, STAYS, READABLE = "goes", "stays", "readable"        # a disk's fate: noth
 def fates(found, provider=False, had=()):
     """[{"dev", "at", "size", "fate", "what"}]: every disk the machine named, and what an erase does to it. `had`: the LUKS UUIDs that
     its LUKS password opened (luks.data_ids), as kept says them: one that is not attached ("missing", by its LUKS UUID), one that is
-    attached and in no settings any more ("other", "former")."""
+    attached and in no settings any more ("other", "former"). A machine that does not answer (`found` None): those, as the record names
+    them ("unknown": not known what is attached)."""
     if found is None:
-        return []
+        return [{"dev": "LUKS UUID " + x, "at": "", "size": "", "fate": STAYS, "what": "unknown"} for x in had]
     kiwis = {d["uuid"] for d in found["system"] + found["data"]} | set(found.get("sought") or [])   # (one with such an id beside them: a copy, or a path)
     there = kiwis | {d["uuid"] for d in found["other"] if d["uuid"]}
     out = [{"dev": d["dev"], "at": "/", "size": "", "fate": GOES, "what": "system"} for d in found["system"]]
@@ -732,8 +733,10 @@ def question(fleet, roles, ms, name, seen, last=False):
     h = fleet.hosts[name]
     apps = [m for m in h.modules if recovery.keeps_data(ms.get(m))]
     rec = {} if seen["tgt"] else record(fleet_state(fleet), h, seen["server"])
+    # (one erased already that does not answer: its record says which of them its erase left, "kept")
+    had = [] if seen["found"] is None and rec.get("step") in (ERASED, PART) else luks.data_ids(h)
     return dict(stands_against(fleet, ms, h, seen, last), **{
-        "host": name, "disks": fates(seen["found"], seen["server"] is not None, luks.data_ids(h)), "boot_copy": boot_copy(fleet, h),
+        "host": name, "disks": fates(seen["found"], seen["server"] is not None, had), "boot_copy": boot_copy(fleet, h),
         "others": others(fleet, roles, ms, name), "lost": lost, "rented": seen["server"] is not None, "answers": bool(seen["tgt"]),
         "provider": provider_rows(seen["server"]), "apps": apps, "opens": opens(h), "erased": rec.get("step") == ERASED,
         "outside": outside(fleet, h, apps, seen["snaps"]), "offsite": sorted(seen["offsite"]),

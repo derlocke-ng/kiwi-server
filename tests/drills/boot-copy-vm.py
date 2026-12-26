@@ -14,7 +14,7 @@ Checked on CoreOS: /boot read-only before and after for everybody else, also whe
 root's only; too little room keeps none; two updates staged by rpm-ostree and written to /boot at the next shutdown
 (ostree-finalize-staged) go through with the copy there, and boot, the second on a /boot with two deployments; the copy read back opens with two of the parts.
 On Debian: nothing written without a boot partition of its own; on an ext4 stand-in: written, one that comes late leaves the
-newer one, read-only by mount(2) handled and read-only for everybody else after it, a file system that is read-only beneath a
+newer one, read-only by mount(2) handled (its file system read-only again after it) and read-only for everybody else after it, a file system that is read-only beneath a
 writable mount or mounted twice left alone, the biggest file's room; on a vfat stand-in: written and read back.
 
     PATH=~/kiwi-dev/lem-lab/bin:$PATH python3 tests/drills/boot-copy-vm.py lemlab WORKDIR [--keep]
@@ -229,7 +229,8 @@ try:
     check("CoreOS: the next one is kept, the half-written one is gone",
           core.store(wrapped, n3) == ("kept", n3) and core.sh("ls -a /boot/%s" % backup.BOOT_FOLDER).split()[2:] == [n3])
     left = core.sh("ls -a /run | grep kiwi-boot-copy; true").split()
-    check("CoreOS: ...and what the killed one left in /run (%s)" % " ".join(left), left == ["kiwi-boot-copy.lock"])
+    # (a work folder goes ten minutes on: one younger can be a writer's that waits for the lock)
+    check("CoreOS: ...and what the killed one left in /run (%s)" % " ".join(left), "kiwi-boot-copy.lock" in left and "kiwi-boot-copy-lifted" not in left)
     dev = core.sh("findmnt -n -r -o SOURCE --mountpoint /boot").strip()
     where = core.sh("findmnt -n -r -o TARGET,VFS-OPTIONS -S %s" % shlex.quote(dev)).strip().splitlines()
     say("CoreOS: its boot partition %s is mounted at: %s" % (dev, "; ".join(where)))
@@ -291,8 +292,8 @@ try:
     check("CoreOS: read back, it is the same file and opens with parts 2 and 3", r.stdout == wrapped and opens_with_parts(r.stdout, made, data))
 
     # ---- Debian
-    check("Debian (cloud image, no boot partition of its own): nothing written",
-          deb.store(wrapped, n1) == ("none", "") and deb.sh("ls /boot/%s 2>/dev/null; true" % backup.BOOT_FOLDER).strip() == "")
+    check("Debian (cloud image, no boot partition of its own, nothing mounted at /boot): nothing written",
+          deb.store(wrapped, n1) == ("unseen", "") and deb.sh("ls /boot/%s 2>/dev/null; true" % backup.BOOT_FOLDER).strip() == "")
     def refused(at):
         return deb.sh("touch %s/kiwi-drill-probe 2>/dev/null && { rm -f %s/kiwi-drill-probe; echo written; } || echo refused" % (at, at)).strip() == "refused"
 
@@ -316,6 +317,7 @@ try:
     deb.sh("umount /mnt/kiwi-boot && %s %s /mnt/kiwi-boot 1" % (mount2, dev))
     say("Debian stand-in, read-only by mount(2): %s" % flags("/mnt/kiwi-boot"))
     check("Debian stand-in, read-only by mount(2): kept", deb.store(wrapped, n2, **on) == ("kept", n2))
+    check("Debian stand-in: its file system read-only again (%s)" % flags("/mnt/kiwi-boot"), flags("/mnt/kiwi-boot").split()[-1].split(",")[0] == "ro")
     check("Debian stand-in: read-only for everybody else after it (%s)" % flags("/mnt/kiwi-boot"), refused("/mnt/kiwi-boot"))
     check("Debian stand-in: one copy", listed("/mnt/kiwi-boot") == [n2])
     # the same file system at a second place without a read-only flag of its own (mount --bind, then remount,ro of the first)

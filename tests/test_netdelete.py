@@ -663,6 +663,29 @@ class TestDeleteNetwork(Base):
         self.assertIn("fig: Not erased: data disk /mnt/data", out[out.index("is deleted"):])      # (fig went in the run that was cut off)
         self.assertIn("quince: Not erased: data disk /mnt/data", out[out.index("is deleted"):])
 
+    def test_a_network_backup_that_stays_is_named_after_a_cut_and_when_the_window_opens_again(self):
+        """Review of #1275: the last one erased before a cut said its copy stays in the erase's record only. The run after it, the
+        window opened again, its stopped end and its end once done left the row out."""
+        path = self.net()
+        with mock.patch.object(wipe, "erase", side_effect=[{"gone": ["1111-22"], "left": [], "unsure": []},
+                                                           {"gone": ["1111-22"], "left": [], "unsure": []}, KeyboardInterrupt]):
+            self.assertEqual(self.cli(path, "--no-backup", "--name", "orchard")[0], 130)
+        fleet = cli.config.Fleet.load(path)
+        wipe.note(fleet, fleet.hosts["quince"], wipe.ERASED, copy="stays")      # (erased, cut before the deletion took it)
+        self.down.add("quince")
+        q = json.loads(self.cli(path, "--porcelain")[1])
+        stays = ("quince", ui.DELETE_COPIES["stays"])
+        self.assertIn(stays, [(r["title"], r["sub"]) for p in ui.delete_place(q)["parts"] if p.get("title") == "Not erased" for r in p["rows"]])
+        stopped = ui.delete_progress(q, {}, ended="stopped")
+        self.assertIn(stays, [(r["title"], r["sub"]) for p in stopped["parts"] if p.get("title") == "Left" for r in p["rows"]])
+        rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("quince: " + wipe.COPY_STAYS, out[out.index("is deleted"):])
+        rec = cli.fleet_state(cli.config.Fleet.load(path))["delete"]
+        self.assertEqual(rec["copies"], {"quince": "stays"})
+        again = ui.delete_place({"name": "orchard", "began": rec})
+        self.assertIn(stays, [(r["title"], r["sub"]) for p in again["parts"] if p.get("title") == "Left" for r in p["rows"]])
+
     def test_a_deletion_not_finished_names_the_disks_of_the_ones_gone(self):
         """An outside review of the hardening, 26 Dec 2026: opened again after a cut, the window left out the ones removed before it, and
         Keep the rest took their record without a word."""
@@ -839,6 +862,49 @@ class TestDeleteNetwork(Base):
         self.assertIn("fig: " + wipe.COPY_STAYS, end)              # (removed by `remove`, through wipe.KEPT)
         self.assertIn("quince: " + wipe.COPY_STAYS, end)           # (the last one, erased here)
         self.assertNotIn("plum: ", end)
+
+    def test_a_network_backup_that_stays_on_a_boot_partition_has_a_row_of_its_own_in_left(self):
+        """Backlog 516: the end text named it, the window's group Left did not. Its machine still reads Erased: its disks were."""
+        path = self.net()
+        fleet = cli.config.Fleet.load(path)
+        cli.change_state(fleet, lambda s: s.setdefault("copy", {}).setdefault("boot", {}).update(
+            {n: {"at": 1, "name": "20261226T030000Z.age"} for n in ("fig", "quince")}))
+        q = json.loads(self.cli(path, "--porcelain")[1])
+
+        def erase(host, tgt, found, mark, options=()):
+            self.gone.append(host.name)
+            return {"gone": ["1111-22"], "left": [], "unsure": [], "copy": {"fig": "stays", "quince": "unsure"}.get(host.name, "gone")}
+        with mock.patch.object(wipe, "erase", erase):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual(rc, 0, out)
+        rec = cli.fleet_state(cli.config.Fleet.load(path))["delete"]
+        self.assertEqual(rec["copies"], {"fig": "stays", "quince": "unknown"})
+        end = ui.delete_progress(q, {n: "done" for n in ("fig", "plum", "quince")}, ended="done", stayed=rec.get("kept"), copies=rec["copies"])
+        groups = {p["title"]: p["rows"] for p in end["parts"] if p.get("kind") == "group"}
+        self.assertEqual([(r["title"], r["sub"]) for r in groups["Machines"]], [(n, "Erased") for n in ("fig", "plum", "quince")])
+        left = [(r["title"], r["sub"], r.get("info")) for r in groups["Left"]]
+        self.assertIn(("fig", "Network backup stays on its boot partition", ui.DELETE_COPIES_INFO["stays"]), left)
+        self.assertIn(("quince", "Network backup: not known whether deleted", ui.DELETE_COPIES_INFO["unknown"]), left)
+        for info in ui.DELETE_COPIES_INFO.values():         # (where backup.py puts it)
+            self.assertIn(" %s/%s. " % (backup.BOOT, backup.BOOT_FOLDER), info)
+        self.assertNotIn("plum", [r[0] for r in left])
+        before = next(p for p in ui.delete_progress(q, {}, ended="done", stayed=rec.get("kept"))["parts"] if p.get("title") == "Left")
+        self.assertNotIn("fig", [r["title"] for r in before["rows"]])          # (without the record: as it was)
+
+    def test_a_silent_machine_s_data_disk_known_from_its_record_is_shown_before_the_erase(self):
+        """Backlog 516: a data disk known only from NAME.data of a machine that does not answer had no row before the erase."""
+        from kiwiserver import luks
+        path = self.net()
+        luks.note_data(cli.config.Fleet.load(path).hosts["fig"], ["44444444-dddd"])
+        self.down.add("fig")
+        q = json.loads(self.cli(path, "--porcelain")[1])
+        place = ui.delete_place(q)
+        rows = [(r["title"], r["sub"]) for p in place["parts"] if p.get("title") == "Not erased" for r in p["rows"]]
+        self.assertEqual(rows, [("fig: LUKS UUID 44444444-dddd", "Not known: fig does not answer")])
+        rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("LUKS UUID 44444444-dddd: Not known: fig does not answer", out)
+        self.assertEqual(self.gone, [])
 
     def test_a_note_written_again_in_the_same_second_is_this_removals(self):
         """Review of #1268: the power went after Remove noted the data disk its erase left, before the machine was out of the file. The run

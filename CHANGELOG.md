@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.442.1 — 2.442.1: a board's image builds on a Podman machine
+
+- Fixed: a board's image builds on a machine that runs Podman and also has Docker installed (uCore). Before, the build ended at once with "failed to connect to the docker API". The builder takes the container runtime the machine's stack runs under, if it answers; else the one that answers.
+
 ## 2.442.0 — 2.442.0: installs over the VPN finish again, a board's image to download, the control node answers during jobs
 
 - Fixed: an install over the VPN finishes without a hand on the machine again. With two masters the one-time VPN key is on both, so a control node behind the second master reaches the machine. Install media made right after the key's group was made or changed wait until the masters have its rules, and say so, where they asked for applies before. A one-time key that cannot be taken off a master that does not answer is said and taken off at that master's next apply. (kiwi-stack 0.9.98, kiwi-modules 0.238.0 with mesh 0.10.2)

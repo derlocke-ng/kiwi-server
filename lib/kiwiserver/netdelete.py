@@ -556,16 +556,76 @@ def _removed(fleet):
     return out
 
 
+def unheard_of(fleet, state):
+    """The machines whose removal by the control node did not come back to this copy by the end (the last master is gone, so no sync
+    brings it): [names]. Its job ended well, so it was erased there; what of its data disks it did not take is on record at the control node
+    only, unless its erase is on record here too (a removal after it). So those are kept with the deletion as not known (wipe.UNKNOWN)."""
+    from . import config, luks
+    names = sorted(n for n in (state.get("delete") or {}).get("removing") or {} if n in fleet.hosts)
+    for n in names:
+        h = fleet.hosts[n]
+        if wipe.record(state, h).get("step") == wipe.ERASED:
+            continue
+        disks = [{"disk": at, "why": wipe.UNKNOWN} for _d, at, _f, _e in config.mounts_of(h.cfg)] or wipe.kept(None, had=luks.data_ids(h))
+        if disks:
+            _kept(fleet, n, disks)
+    return names
+
+
 def vpn_gone(fleet, roles, state):
     """Is the last master erased? Then nothing joins the network any more, and nothing reaches its control node over the VPN."""
     end = order(fleet, roles)[1]
     return any(not wipe.never(h) and wipe.record(state, h).get("step") == wipe.ERASED for h in end)
 
 
+HOLDER = {"window": "Kiwi Server's window", "line": "the command line", "rest": "Keep the rest"}
+
+
+@contextlib.contextmanager
+def one_run(args):
+    """One Delete network of a network at a time on this controller, from the command line and from Kiwi Server's window alike: a
+    second one is refused before it asks anything, and says which one runs. Two at once would each erase the machines, and each write
+    the deletion's record (`delete`) as its own. A look (--porcelain, --dry-run) changes nothing and waits for none."""
+    import fcntl
+    network = os.path.dirname(os.path.realpath(args.fleet))
+    if args.porcelain or args.dry_run or not os.path.isdir(network):
+        yield                           # (no such network: load says it)
+        return
+    folder = os.path.join(network, "output", ".changes", "delete-network")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(folder, ".kiwi-lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise KiwiError("Delete network of this network runs already on this controller%s: nothing was done. Wait for its end, "
+                            "or stop that one" % _holder(os.pread(fd, 4096, 0))) from None
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, json.dumps({"pid": os.getpid(), "since": int(time.time()),
+                                  "from": "rest" if args.keep_rest else "window" if args.shown else "line"}).encode(), 0)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _holder(said):
+    """Which run holds the lock (one_run), as words: " (Kiwi Server's window, process 4242, since 12:05)", or ""."""
+    try:
+        w = json.loads(said.decode())
+        return " (%s, process %d, since %s)" % (HOLDER[w["from"]], int(w["pid"]), time.strftime("%H:%M", time.localtime(int(w["since"]))))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return ""
+
+
 def run(args):
-    from . import cli, ui
     if os.environ.get("KIWI_CONTROL_HOST"):
         raise KiwiError("a network is deleted from a controller: this control node goes with it")
+    with one_run(args):
+        return _run(args)
+
+
+def _run(args):
+    from . import cli, ui
     # (first of all, before the network is loaded: recovery_key says why)
     key = "" if args.dry_run or args.porcelain or args.keep_rest else recovery_key(args)
     fleet, roles, ms = cli.load(args)
@@ -741,12 +801,17 @@ def run(args):
     state = wipe.fleet_state(fleet)
     told = [n for n in fleet.hosts if n in leave and wipe.record(state, fleet.hosts[n]).get("step") in (wipe.SENT, wipe.PART)]
     left = [n for n in fleet.hosts if n in leave and n not in told]
+    unheard = unheard_of(fleet, state)
     cli.change_state(fleet, lambda state: state.setdefault("delete", {}).__setitem__("done", int(time.time())))
     synced = _synced(fleet.dir)
     stayed = (wipe.fleet_state(fleet).get("delete") or {}).get("kept") or {}
-    say("the network %s is deleted%s.%s%s Its folder on this controller stays: %s%s. Delete it there and on your other controllers"
+    for n in unheard:
+        util.tell(("erase-kept:" if stayed.get(n) else "erase-done:") + n)
+    say("the network %s is deleted%s.%s%s%s Its folder on this controller stays: %s%s. Delete it there and on your other controllers"
         % (name, ", without %s" % ", ".join(left) if left else "", " The erase of %s is not confirmed: told to erase, %s not answered since."
                                                                       % (", ".join(told), "it has" if len(told) == 1 else "they have") if told else "",
+           " The removal of %s by the control node did not come back here: %s still in this copy's fleet file." % (
+               ", ".join(unheard), "it is" if len(unheard) == 1 else "they are") if unheard else "",
            "".join(" %s: %s." % (n, wipe.not_erased(d)) for n, d in sorted(stayed.items())),
            cli.shown_path(fleet.dir), ", and its copy in the synced folder %s" % synced if synced else ""))
     began = wipe.fleet_state(fleet).get("delete") or {}

@@ -721,6 +721,58 @@ class TestDeleteNetwork(Base):
         self.assertEqual((rc, raced), (0, [1]), out)
         self.assertIn("sorbet: Not erased: data disk /mnt/data", out)
 
+    def test_a_second_run_at_once_is_refused_and_says_which_one_runs(self):
+        """Backlog 516: nothing stopped two runs of one network at once (the command line and Kiwi Server's window, for one)."""
+        import fcntl
+        path, seen = self.net(), []
+        folder = os.path.join(self.net_dir, "output", ".changes", "delete-network")
+        os.makedirs(folder)
+        fd = os.open(os.path.join(folder, ".kiwi-lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.write(fd, json.dumps({"pid": 4242, "since": int(time.time()), "from": "window"}).encode())
+        for words in (["--no-backup", "--name", "orchard"], ["--keep-rest"]):
+            rc, out = self.cli(path, *words)
+            self.assertEqual((rc, self.gone), (1, []), out)
+            self.assertIn("Delete network of this network runs already on this controller (Kiwi Server's window, process 4242, since ", out)
+        self.assertIn("rows", json.loads(self.cli(path, "--porcelain")[1]))         # (a look waits for none)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        look = netdelete.look
+
+        def looked(*a, **k):            # (what the run that holds it says of itself)
+            with open(os.path.join(folder, ".kiwi-lock")) as fh:
+                seen.append(json.load(fh))
+            return look(*a, **k)
+        with mock.patch.object(netdelete, "look", looked):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, sorted(self.gone)), (0, ["fig", "plum", "quince"]), out)
+        self.assertEqual((seen[0]["pid"], seen[0]["from"]), (os.getpid(), "line"))
+
+    def test_a_removal_by_the_control_node_that_never_came_back_is_named_at_the_end(self):
+        """Backlog 516: after the last master went, no sync brings it, and the end said nothing of it."""
+        path, way, said = self.net(), ("core@192.168.2.77", ("-o", "HostKeyAlias=quince.home")), []
+        util.write_text(path, util.read_text(path).replace("fig: {}", "fig: {mounts: ['LABEL=data /mnt/data']}"))
+        self.ending(way)
+        self.joined(["fig", "plum", "quince"])
+        fleet = cli.config.Fleet.load(path)
+        cli.change_state(fleet, lambda s: s.__setitem__("delete", {"at": 1, "near": {"quince": [way[0], list(way[1])]}}))
+        wipe.note(fleet, fleet.hosts["plum"], wipe.ERASED)          # (a run before was cut after the last master went)
+        self.down |= {"plum", "quince"}
+
+        def forward(fleet, action, hosts, part, at=""):         # (done there; what it changed never comes here)
+            self.gone.append(hosts[0])
+            return True
+        with mock.patch.object(cli, "forward_to_control", forward), mock.patch.object(remote, "speaks_ssh", lambda a, p=22, timeout=4: True), \
+                mock.patch.object(util, "tell", lambda name, kind="note": said.append(name)):
+            rc, out = self.cli(path, "--no-backup", "--name", "orchard")
+        self.assertEqual((rc, self.gone), (0, ["fig", "quince"]), out)
+        end = out[out.index("is deleted"):]
+        self.assertIn("The removal of fig by the control node did not come back here: it is still in this copy's fleet file.", end)
+        self.assertIn("fig: Not erased: data disk /mnt/data (not known whether it is erased).", end)
+        self.assertIn("erase-kept:fig", said)
+        rec = cli.fleet_state(cli.config.Fleet.load(path))["delete"]
+        self.assertEqual(rec["kept"]["fig"], [{"disk": "/mnt/data", "why": wipe.UNKNOWN}])
+
     def forwarded(self, path, back=True):
         """Its removals are the control node's jobs: erased there, fig's data disk kept its keys, and the control node's clock is 5 s
         behind this one's. `back`: what a job changed comes here with it; else with the next sync."""

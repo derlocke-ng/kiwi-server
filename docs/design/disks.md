@@ -212,7 +212,15 @@ data disk that was not there keeps its keys, also one that was taken out of the 
 A data disk that keeps its keys is named wherever the erase is said: the machine is not called erased then, and Delete network
 names it at its end and again after a cut. A rented server is different: its hosting provider formats every disk the server has
 there, a LUKS disk that no settings name and a disk in the clear too; until that is done, a data disk that kept its keys is named. When a machine cannot read its list of mounts or of
-block devices, nothing is erased: an unread list is no empty one.
+block devices, nothing is erased: an unread list is no empty one. The same for LVM's lists (`lvs`, `pvs`): they exit 0 with no volume
+group, with one whose volume is missing and with a copy of one (Debian 13 and Fedora CoreOS 45 on lab VMs, 26 Dec 2026), so another
+exit stops the look. Two devices with a data disk's LUKS UUID, none of them open, are a copy of it or one disk on two paths
+(multipath): the look does not tell which, so neither is erased, and the words name both cases. A data disk known only from `NAME.data` is shown before
+the erase too: attached, as a former data disk; away, by its LUKS UUID.
+
+**The network backup on the boot partition** (`/boot/kiwi-network-backup`) is deleted before the first key slot goes; a read-only
+`/boot` is written in a mount namespace of its own, only where that mount alone is read-only. One that could not be deleted is
+named. Remove alone leaves it there and names it, on every surface.
 
 ## Open while building
 

@@ -11,7 +11,8 @@ What is erased is gone for good, so:
   one it is, of which network (Fleet.machine_mark): a name or an address can lead to another one;
 - only the disks that Kiwi knows go: what `/` stands on, down to the bottom, and the data disks of its settings, by the LUKS id
   that Kiwi wrote for each. Another LUKS disk is named and stays. A machine with a system disk in the clear is never erased here;
-- its data disks go first, the system's disk last: power cut in between, the machine still starts and the same command goes on.
+- the network backup on its boot partition goes before the first key slot (that partition stays readable), then its data disks, the
+  system's disk last: power cut in between, the machine still starts and the same command goes on.
   A data disk that keeps its keys is said wherever the erase is, and the machine is not called erased then (`kept`);
 - what was sent and what was answered is on record (the network's state, `erase`) before the next step: a run that is cut
   off leaves a machine that works, or one that says "Erased" or "Erase not confirmed", and the same command goes on.
@@ -187,11 +188,14 @@ EOF
         on_system "/dev/$n" || continue
         name=$(cat "$b/dm/name" 2>/dev/null); echo "also /dev/${name:+mapper/}${name:-$n}"
     done
-    # and the ones that are not active, which no device says: LVM lists them, each with the volumes it is on ("/dev/dm-0(0),/dev/dm-1(5)")
-    ! command -v lvs >/dev/null 2>&1 || lvs --noheadings --separator '|' -o lv_active,vg_name,lv_name,devices 2>/dev/null |
+    # and the ones that are not active, which no device says: LVM lists them, each with the volumes it is on ("/dev/dm-0(0),/dev/dm-1(5)").
+    # (lvs and pvs exit 0 with no volume group, with one whose volume is missing, and with a copy of one: Debian 13 and Fedora CoreOS 45
+    # on lab VMs, 26 Dec 2026. So another exit is a list that could not be read)
+    lvs_said=; ! command -v lvs >/dev/null 2>&1 || lvs_said=$(lvs --noheadings --separator '|' -o lv_active,vg_name,lv_name,devices 2>/dev/null) || echo "unread lvs"
+    [ -z "$lvs_said" ] || printf '%s\n' "$lvs_said" |
         while IFS='|' read -r on vg lv devs; do
             [ -z "$(echo "$on" | tr -d ' ')" ] || continue
-            case $devs in */dev/*) ;; *) devs=$(pvs --noheadings -o pv_name -S vg_name="$vg" 2>/dev/null) ;; esac      # (a thin one: its pool's group)
+            case $devs in */dev/*) ;; *) devs=$(pvs --noheadings -o pv_name -S vg_name="$vg" 2>/dev/null) || echo "unread pvs" ;; esac      # (a thin one: its pool's group)
             for d in $(echo "$devs" | tr ',' ' '); do
                 d=${d%(*}
                 case $d in /dev/*) ;; *) continue ;; esac
@@ -217,6 +221,7 @@ echo looked
 # found before the first one goes. A closed connection does not stop it (the signals are left out), and it answers before the
 # machine powers off.
 #   gone UUID | left UUID (it has the slots it had) | unsure UUID (fewer, or its header does not read) | absent UUID | off
+#   copy gone | copy stays       its network backup on the boot partition (backup.BOOT_FOLDER), where it had one
 ERASE = _WHOSE + r'''
 trap '' HUP INT TERM PIPE
 list=$(cat)
@@ -226,6 +231,18 @@ while read -r _kind u d; do
 done <<EOF
 $list
 EOF
+# The network backup on its boot partition goes before the first key slot: it is the network's, and that partition stays readable. A
+# read-only /boot is written in a mount namespace of its own, only where that mount alone is read-only (as backup.py writes it there)
+c=@COPY@
+if [ -d "$c" ] || [ -L "$c" ]; then
+    set -f; set -- $(findmnt -n -r -o VFS-OPTIONS,FS-OPTIONS --mountpoint @BOOT@ 2>/dev/null | tail -n 1); set +f
+    case ",${1:-}," in
+        *,ro,*) case ",${2:-}," in *,ro,*) ;; *) unshare -m --propagation private sh -c \
+                    'mount -o remount,rw "$1" && rm -rf --one-file-system -- "$2" && sync -f "$1"' _ @BOOT@ "$c" </dev/null >/dev/null 2>&1 ;; esac ;;
+        *) rm -rf --one-file-system -- "$c" </dev/null >/dev/null 2>&1; sync ;;
+    esac
+    if [ -e "$c" ] || [ -L "$c" ]; then echo "copy stays"; else echo "copy gone"; fi
+fi
 while read -r kind u d; do
     [ -n "$d" ] || continue
     # (the ones before it took their time: a disk that was unplugged leaves its name to another one)
@@ -247,6 +264,7 @@ systemd-run --quiet --collect --on-active=5 --timer-property=AccuracySec=1s syst
     || { ( sleep 5; systemctl poweroff ) </dev/null >/dev/null 2>&1 & }
 echo off
 '''
+ERASE = ERASE.replace("@COPY@", backup.BOOT + "/" + backup.BOOT_FOLDER).replace("@BOOT@", backup.BOOT)
 
 # What a backup server holds, asked there: "repo CLIENT SNAPSHOTS SECONDS-SINCE-THE-NEWEST" (-1: none)
 STORE = r'''[ ! -r /etc/kiwi-server/stack.env ] || . /etc/kiwi-server/stack.env
@@ -584,6 +602,12 @@ def fleet_state(fleet):
     return cli.fleet_state(fleet)
 
 
+def boot_copy(fleet, host):
+    """The network backup on its boot partition, by the network's record (cli.boot_copy_of): its name, or ""."""
+    from . import cli
+    return cli.boot_copy_of(fleet_state(fleet), host.name)
+
+
 def refuse_unnamed(name, lost, named):
     """The person named what is lost for good, or nothing is erased."""
     left = "; ".join("%s (%s)" % (x["what"], x["why"]) for x in lost if x["what"] not in named)
@@ -612,15 +636,20 @@ def opens(host):
 GOES, STAYS, READABLE = "goes", "stays", "readable"        # a disk's fate: nothing opens it any more | as it is | in the clear, as it is
 
 
-def fates(found, provider=False):
-    """[{"dev", "at", "size", "fate", "what"}]: every disk the machine named, and what an erase does to it."""
+def fates(found, provider=False, had=()):
+    """[{"dev", "at", "size", "fate", "what"}]: every disk the machine named, and what an erase does to it. `had`: the LUKS UUIDs that
+    its LUKS password opened (luks.data_ids), as kept says them: one that is not attached ("missing", by its LUKS UUID), one that is
+    attached and in no settings any more ("other", "former")."""
     if found is None:
         return []
+    there = {d["uuid"] for d in found["system"] + found["data"]} | set(found.get("sought") or []) | {d["uuid"] for d in found["other"] if d["uuid"]}
     out = [{"dev": d["dev"], "at": "/", "size": "", "fate": GOES, "what": "system"} for d in found["system"]]
     out += [{"dev": d["dev"], "at": d["at"], "size": "", "fate": READABLE, "what": "system"} for d in found["open"]]
     out += [{"dev": d["dev"], "at": d["at"], "size": "", "fate": GOES, "what": "data"} for d in found["data"]]
     out += [{"dev": "", "at": at, "size": "", "fate": STAYS, "what": w} for w in ("missing", "twice") for at in found[w]]
-    out += [{"dev": d["dev"], "at": d["at"], "size": d["size"], "fate": STAYS, "what": "other"} for d in found["other"]]
+    out += [{"dev": "LUKS UUID " + x, "at": "", "size": "", "fate": STAYS, "what": "missing"} for x in had if x not in there]
+    out += [dict({"dev": d["dev"], "at": d["at"], "size": d["size"], "fate": STAYS, "what": "other"}, **({"former": True} if d["uuid"] and d["uuid"] in had else {}))
+            for d in found["other"]]
     out += [{"dev": d["dev"], "at": d["at"], "size": d["size"], "fate": READABLE, "what": "plain"} for d in found["plain"]]
     out += [{"dev": d, "at": "", "size": "", "fate": READABLE, "what": "boot"} for d in found["boot"]]
     return [dict(d, fate=GOES) if provider and d["what"] != "missing" else d for d in out]
@@ -655,13 +684,14 @@ def question(fleet, roles, ms, name, seen, last=False):
     """What a person is asked before, on every surface: stands_against's, and {"host", "disks": fates, "others", "lost": only_here,
     "rented": its provider formats its disks ("server": what it is called there, "provider": provider_rows), "answers", "apps" and "opens": what stays on its disk if it
     is not erased, and how that disk opens, "erased": it was, and is still in the network ("kept": its data disks that were not: kept), "part": all but its provider's part, "seen":
-    shown_as, "outside": its apps with a copy that is on no machine of this network, "offsite": whose backups are in its offsite copy}."""
+    shown_as, "outside": its apps with a copy that is on no machine of this network, "offsite": whose backups are in its offsite copy,
+    "boot_copy": the network backup on its boot partition (boot_copy), which Remove alone leaves there}."""
     lost = only_here(fleet, roles, ms, name, seen)              # (it resolves the machine's settings)
     h = fleet.hosts[name]
     apps = [m for m in h.modules if recovery.keeps_data(ms.get(m))]
     rec = {} if seen["tgt"] else record(fleet_state(fleet), h, seen["server"])
     return dict(stands_against(fleet, ms, h, seen, last), **{
-        "host": name, "disks": fates(seen["found"], seen["server"] is not None),
+        "host": name, "disks": fates(seen["found"], seen["server"] is not None, luks.data_ids(h)), "boot_copy": boot_copy(fleet, h),
         "others": others(fleet, roles, ms, name), "lost": lost, "rented": seen["server"] is not None, "answers": bool(seen["tgt"]),
         "provider": provider_rows(seen["server"]), "apps": apps, "opens": opens(h), "erased": rec.get("step") == ERASED,
         "outside": outside(fleet, h, apps, seen["snaps"]), "offsite": sorted(seen["offsite"]),
@@ -783,8 +813,8 @@ def instead(host, why_not=""):
 
 
 def erase(host, tgt, found, mark, options=()):
-    """The LUKS key slots of its disks, the system's last, then it powers off: {"gone", "left", "unsure": [uuid]}. Nothing is raised
-    when nothing was erased for sure."""
+    """The LUKS key slots of its disks, the system's last, then it powers off: {"gone", "left", "unsure": [uuid], "copy": what became of the
+    network backup on its boot partition, "gone", "stays" or "" (none there)}. Nothing is raised when nothing was erased for sure."""
     disks = [("data", d) for d in found["data"]] + [("system", d) for d in found["system"]]
     system = {d["uuid"] for d in found["system"]}
     lines = mark + "\n" + "".join("%s\t%s\t%s\n" % (k, d["uuid"], d["dev"]) for k, d in disks)
@@ -795,11 +825,14 @@ def erase(host, tgt, found, mark, options=()):
     rows = [w for w in (line.split() for line in said) if w and (len(w) == 2 or w[0] not in ("gone", "left", "absent", "unsure"))]
     gone, left = [w[1] for w in rows if w[0] == "gone"], [w[1] for w in rows if w[0] == "left"]
     absent, unsure = [w[1] for w in rows if w[0] == "absent"], [w[1] for w in rows if w[0] == "unsure"]
-    off = ["off"] in rows
+    off, copy = ["off"] in rows, next((w[1] for w in rows if w[0] == "copy" and w[1:] in (["gone"], ["stays"])), "")
     # (the data disks go first: one that kept its keys, then silence, says nothing of the system disk)
     if not off and (absent or (system & set(left) and not gone and not unsure)):
-        raise Nothing("%s: %s. Nothing was erased, it works as before" % (
-            host.name, "a disk it named is not there any more" if absent else "cryptsetup did not drop the LUKS keys of its system disk"))
+        e = Nothing("%s: %s. Nothing was erased, it works as before%s" % (
+            host.name, "a disk it named is not there any more" if absent else "cryptsetup did not drop the LUKS keys of its system disk",
+            ". " + COPY_GONE if copy == "gone" else ""))
+        e.copy = copy
+        raise e
     if not off and system & set(unsure):        # (its header does not read, or has fewer keys: no word that it starts again)
         raise KiwiError("%s: whether its system disk still opens is not known, its LUKS header does not say" % host.name)
     if not off and system & set(left):          # (more than one disk can hold the system: the first is gone, this one is not)
@@ -810,7 +843,7 @@ def erase(host, tgt, found, mark, options=()):
     silent = [d["dev"] for _k, d in disks if d["uuid"] not in gone + left + unsure]
     if silent:
         raise KiwiError("%s did not say whether the LUKS keys of %s are gone" % (host.name, ", ".join(silent)))
-    return {"gone": gone, "left": left, "unsure": unsure}
+    return {"gone": gone, "left": left, "unsure": unsure, "copy": copy}
 
 
 class Nothing(KiwiError):
@@ -856,6 +889,10 @@ def _put_back(fleet, name, before):
 BY_HAND = "overwrite its disk from a Linux live system, or install over it"
 BOOT_STAYS = ("Its boot partition stays readable (%s): the kernel, and its boot system's SSH host key and tunnel key, which the masters "
               "refuse once it is removed. No data and no LUKS key.")
+BOOT_NO_DATA = " No data and no LUKS key."
+COPY_GONE = "Its network backup on the boot partition was deleted: the next network backup puts one there again"
+COPY_STAYS = ("Not deleted: the network backup on its boot partition (%s/%s), encrypted for the secret store's keys. Delete it yourself."
+              % (backup.BOOT, backup.BOOT_FOLDER))
 
 
 def stays(host, ms):
@@ -955,10 +992,10 @@ def client_of(fleet, host):
     return netcup.Netcup(token, os.environ.get("KIWI_NETCUP_API") or netcup.BASE), ""
 
 
-def remains(found, rented=False, why_not="", had=()):
+def remains(found, rented=False, why_not="", had=(), copy=""):
     """What an erase leaves readable or in one piece somewhere, in sentences. The provider formats every disk it has. `had`: the LUKS
     UUIDs of the data disks that its LUKS password opened (luks.data_ids): one that is not there now is in a drawer somewhere, whether
-    its settings still name it or not."""
+    its settings still name it or not. `copy`: "stays" where the network backup on its boot partition could not be deleted (erase)."""
     out = ["Its server snapshots at the provider, if it has any, stay: %s. Delete them there." % why_not] if why_not else []
     if found is None:
         return out + ["Not known whether it is erased: the data disk with LUKS UUID %s, which was this machine's." % x for x in had]
@@ -967,12 +1004,17 @@ def remains(found, rented=False, why_not="", had=()):
     out += ["Not erased: the data disk with LUKS UUID %s, which was this machine's." % x for x in had if x not in there]
     out += ["Not attached, so not erased: the data disk at %s." % x for x in found["missing"]]
     if not rented:
-        out += ["Not erased: the data disk at %s. Two disks have its LUKS id, one is a copy." % x for x in found["twice"]]
+        out += ["Not erased: the data disk at %s. %s." % (x, TWICE) for x in found["twice"]]
     if not rented:
         out += ["Not set up by Kiwi, so not touched: the LUKS disk %s%s." % (d["dev"], " at " + d["at"] if d["at"] else "") for d in found["other"]]
         out += ["Not encrypted, so still readable: %s%s. Erase it yourself." % (d["dev"], " (%s)" % d["at"] if d["at"] else "") for d in found["plain"]]
-        out += [BOOT_STAYS % ", ".join(found["boot"])] if found["boot"] else []
+        stays = BOOT_STAYS % ", ".join(found["boot"])
+        out += ([stays.replace(BOOT_NO_DATA, ""), COPY_STAYS] if copy == "stays" else [stays]) if found["boot"] else []
     return out
+
+
+# (a copy of the disk, or the same disk on two paths, multipath: the look does not tell them apart)
+TWICE = "Two devices have its LUKS id: a copy of it, or one disk on two paths"
 
 
 AWAY, UNKNOWN = "not attached, so not erased", "not known whether it is erased"       # (kept: what no provider's format reaches)
@@ -990,7 +1032,7 @@ def kept(found, got=None, rented=False, had=()):
     out = [{"disk": x, "why": AWAY} for x in found["missing"]]
     out += [{"disk": "LUKS UUID " + x, "why": AWAY} for x in had if x not in there and x not in other]
     out += [{"disk": other[x]["dev"], "why": "not in its settings any more, so not erased"} for x in had if x not in there and x in other]
-    out += [{"disk": x, "why": "two disks have its LUKS id: both stay"} for x in found["twice"]]
+    out += [{"disk": x, "why": "two devices have its LUKS id, so not erased"} for x in found["twice"]]
     out += [{"disk": d["at"] or d["dev"], "why": "still opens with its LUKS key" if d["uuid"] in got["left"] else
              "not known whether its LUKS keys are gone"} for d in found["data"] if got and d["uuid"] in got["left"] + got["unsure"]]
     return formatted(out) if rented else out
@@ -1053,6 +1095,8 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=Fals
         try:
             got = erase(host, tgt, found, mark, options)
         except Nothing as e:
+            if getattr(e, "copy", "") == "gone":
+                cli.change_state(fleet, lambda state: ((state.get("copy") or {}).get("boot") or {}).pop(name, None))
             if was.get("step") == SENT and had != slots:        # (nothing now: an earlier one took some, and that stands)
                 raise KiwiError("%s. An earlier erase of it was not confirmed: whether it starts again is not known" % (
                     str(e).replace("Nothing was erased, it works as before", "Nothing more was erased").rstrip(".")))
@@ -1069,12 +1113,13 @@ def run(fleet, ms, host, ssh=None, say=util.say, asked="", options=(), last=Fals
             say("%s did not confirm that its disks are erased: its provider formats them" % name)
         else:
             if server is None:          # (else its provider formats them next)
+                rest = remains(found, False, seen["why_not"], luks.data_ids(host), got.get("copy") or "")
                 rest += ["Still opens with its LUKS key: the data disk at %s. Erase it yourself." % (d["at"] or d["dev"])
                          for d in found["data"] if d["uuid"] in got["left"]]
                 rest += ["Not known whether its LUKS keys are gone: the data disk at %s. Erase it yourself." % (d["at"] or d["dev"])
                          for d in found["data"] if d["uuid"] in got["unsure"]]
             left = kept(found, got, False, luks.data_ids(host))
-            note(fleet, host, ERASED if server is None else PART, server, rest=rest, kept=left, boot=boot)
+            note(fleet, host, ERASED if server is None else PART, server, rest=rest, kept=left, boot=boot, copy=got.get("copy") or "")
             done = True
             say("%s: the LUKS keys of %s are gone, it was told to power off" % (name, util.count(len(got["gone"]), "disk"))
                 if got["gone"] else "%s runs in RAM: it was told to power off" % name)

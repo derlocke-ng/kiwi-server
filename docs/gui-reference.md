@@ -85,9 +85,15 @@ terminal.
 
 ## Overview
 
-It counts machines, services and problems, and says how old the oldest last
-backup is. A click on a number goes where it comes from: the Machines table
-with the machines that are Unreachable or have a Warning, Services, Backups.
+Its first line says how the network is; a click on it opens the Machines table with the machines it counts
+(critical, unreachable, waiting for unlock, with a warning). Under it stand the machines that wait for unlock and
+*Problems*, then the counts as chips: machines reachable, containers running, how old the oldest last backup is,
+devices. A click on a chip goes where it comes from: the Machines table, Services, Backups. Under *Network* the
+domain, the VPN subnet and the masters each lead to where they are set.
+
+While a job of this window runs, a bar under the header bar says what it does and how far it is (*Applying ·
+6 of 9 · 1 failed*); **Open job** shows its output. One that failed stays red until it is opened. After a Save,
+while the machines fetch the change, the bar shows how many have it.
 The *Network map* draws the network as a family tree. The masters stand on
 top: this network's master, its standby master beside it (dashed) and every
 network linked to it (dotted, named with its master). Under them the machines

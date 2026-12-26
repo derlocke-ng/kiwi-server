@@ -13,6 +13,9 @@ The pages in the page's own look (KIWI_UI=shared, as a control node serves them)
 former templates (the tests' default, which drew a machine's problems without their buttons: #761, 14 Dec 2026).
 -e KIWI_SHOTS_NET=first_run (or media_made): the pages of a network just made, nothing installed (tests/networks.py).
 -e KIWI_SHOTS_DOWN=papaya: that machine restarts, as anna asked, and does not answer.
+-e KIWI_SHOTS_JOB=running|failed: an apply of every machine runs (6 of 9 through, kumquat failed), or ended so (the bar, 521 A).
+-e KIWI_SHOTS_FOLLOW=N: every machine fetches a saved change itself, N of them have not got it yet.
+-e KIWI_SHOTS_CHANGE=FIELD: the page as after a person changed that setting (a switch turned), for the Settings foot.
 post:/refresh?back=/machines: the form sent as the page's button sends it, and the page it leads to, with its answer on top.
 """
 import json
@@ -64,6 +67,10 @@ def made_up_settings(self, host=None):
     return {"host": host, "groups": formmod.groups(schema, schema.get("targets") or {}, doc, host)}
 def write(out, n, path, code, body):
     name = "%02d-%s.html" % (n, re.sub(r"[^a-z0-9]+", "-", path.lower()).strip("-") or "home")
+    field = os.environ.get("KIWI_SHOTS_CHANGE")
+    if field:                   # (as a person's click would: the switch turned, and the form told)
+        body = body.replace("</body>", "<script>(function(){var e=document.querySelector('[name=\"f:%s\"][type=checkbox]');"
+                                       "if(e){e.checked=!e.checked;e.dispatchEvent(new Event('change',{bubbles:true}))}})()</script></body>" % field)
     with open(os.path.join(out, name), "w") as fh:
         fh.write(body)
     print("wrote %s (%d)" % (name, code), flush=True)
@@ -116,6 +123,20 @@ def main():
     for d, text in madeup.devices():
         with open(os.path.join(case.f.dir, "secrets", "devices", d + ".conf"), "w") as fh:
             fh.write(text)
+    names = [h["name"] for h in listed["hosts"]]
+    if os.environ.get("KIWI_SHOTS_JOB"):                    # (an apply of every machine, made up: the bar)
+        ended = os.environ["KIWI_SHOTS_JOB"] != "running"
+        states = ["ok"] * 5 + ["failed"] + (["ok"] * 3 if ended else ["running", "waiting", "waiting"])
+        made = {"id": "20261226-023605-apply", "action": "apply", "hosts": names, "user": "anna", "state": "failed" if ended else "running",
+                "started": time.time() - 300, "ended": time.time() - 30 if ended else None,
+                "summary": {"steps": [{"name": n, "state": x, "step": "", "error": "its disk is full" if x == "failed" else ""}
+                                      for n, x in zip(names, states)], "stopped": "", "left": []}}
+        case.c.jobs = lambda n=20: [made]
+        case.c.job = lambda jid: made if jid == made["id"] else None
+    if os.environ.get("KIWI_SHOTS_FOLLOW"):                 # (a saved change: the machines fetch it, so many not yet)
+        behind = int(os.environ["KIWI_SHOTS_FOLLOW"])
+        case.c.engine = lambda: {n: {"state": "follows" if i < behind else "current", "held": [], "window": "", "whole": True}
+                                 for i, n in enumerate(names)}
     if os.environ.get("KIWI_SHOTS_HELD"):                   # (lychee: a restart that waits for its maintenance window)
         case.c.engine = lambda: {"lychee": {"state": "held", "held": ["reverse-proxy"], "window": "Sunday from 03:30", "whole": True}}
     with open(case.c.health_file, "w") as fh:                # what the status checks would have kept

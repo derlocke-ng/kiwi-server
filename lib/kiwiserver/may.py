@@ -184,7 +184,7 @@ ROUTES.update(_routes(
     "GET:/api/hosts/{name}/netboot GET:/api/machines/{name}/netboot GET:/api/hosts/{name}/snapshots",
     "GET:/api/machines/{name}/snapshots GET:/api/clients GET:/api/desktops GET:/api/desktops/{name}/install",
     "GET:/api/desktops/{name}/settings GET:/api/devices GET:/api/devices/{name}/seen GET:/api/access GET:/api/federation",
-    "GET:/api/jobs GET:/api/jobs/{jid} GET:/api/orders GET:/api/activity GET:/api/v1/activity",
+    "GET:/api/jobs GET:/api/jobs/{jid} GET:/api/applying GET:/api/orders GET:/api/activity GET:/api/v1/activity",
     "GET:/api/timeline GET:/api/v1/events GET:/api/unlock GET:/api/sshca GET:/api/control/where GET:/api/fleet/revision",
     # the spare control node: which machine it is and what it was sent (a controller asks here when the page is away)
     "GET:/api/spare",

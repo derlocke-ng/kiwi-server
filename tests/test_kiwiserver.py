@@ -19804,7 +19804,8 @@ class TestWeb(WebBase):
         self.assertEqual((out["shown"], out["filtered"], out["q"], [g["site"] for g in out["groups"]]), (2, True, "site:friend", ["friend"]))
         # Home and Services as the page shows them (ui.home_json, ui.services_json), the map's layout with its ways
         out = said["/api/home"][1]
-        self.assertEqual(out["banner"], {"text": "1 of 5 machines critical or unreachable", "level": "bad"})
+        self.assertEqual((out["banner"]["text"], out["banner"]["level"]), ("1 of 5 machines critical or unreachable", "bad"))
+        self.assertTrue(out["banner"]["to"].startswith("/machines?q=state:"))         # (the machines it counts, 521 B1)
         self.assertEqual(out["tiles"][0]["value"], "4/5")
         self.assertIn("/hosts/papaya", [b["to"] for b in out["map"]["boxes"]])
         self.assertEqual(said["/api/v1/services"][1]["empty"]["title"], "No services yet")

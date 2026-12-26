@@ -525,8 +525,8 @@ class TestPasswordsThatADiskMayNeed(test_kiwiserver.Base):
         with mock.patch.object(rotate, "ring", ring), mock.patch.object(remote, "run", run), mock.patch.object(remote, "reach", lambda h, *a: h.name), \
                 mock.patch.object(unlock, "tree", lambda *_a: TREE), mock.patch.object(unlock, "_rebind", lambda *_a, **_k: True), \
                 mock.patch.object(unlock, "ring_servers", lambda *_a: {"home": (f.hosts["y"], 7500)}), \
-                mock.patch.object(unlock, "_initramfs_ssh", lambda *_a: None), mock.patch.object(tangkeys, "let", lambda *_a, **_k: {}), \
-                mock.patch.object(tangkeys, "shut", lambda *_a, **_k: {}), mock.patch.object(util, "say", lambda *_a: None):
+                mock.patch.object(unlock, "_initramfs_ssh", lambda *_a: None), mock.patch.object(tangkeys, "lend", lambda *_a, **_k: None), \
+                mock.patch.object(tangkeys, "unlend", lambda *_a, **_k: {}), mock.patch.object(util, "say", lambda *_a: None):
             cli.main(["rotate", f.path, "ring", "home"])
         return ran, why
 
@@ -579,7 +579,7 @@ class TestSilentForTheMachine(Machine):
     """The Tang server answers, but not for this machine: its own key is out while its At boot says so (On demand, Planned
     restarts, the pause; tangkeys.py). Its data disks are bound to its own keys as its system disk is. Whether a disk is bound
     to the keys wanted is what its Clevis token says; a binding made anew is proven while its keys answer for minutes
-    (tangkeys.let, as unlock._rebind does), and only then."""
+    (tangkeys.lend, as unlock._rebind does), and only then."""
 
     def setUp(self):
         super().setUp()
@@ -592,10 +592,9 @@ class TestSilentForTheMachine(Machine):
         self.let_for = []
 
     def apply(self, tree, servers=None, anew=False):
-        def let(fleet, servers, names, minutes, person=True):
-            self.let_for.append((names, minutes, person))
+        def let(fleet, servers, names, minutes):
+            self.let_for.append((names, minutes))
             self.set(silent=False)
-            return {}
 
         def shut(fleet, servers, names):
             self.set(silent=True)
@@ -607,7 +606,7 @@ class TestSilentForTheMachine(Machine):
             return r.stdout.encode()
         with mock.patch.object(unlock, "data_rows", lambda _h: [(self.at, "tang")]), mock.patch.object(luks, "current_key", lambda _h: PW), \
                 mock.patch.object(luks, "earlier_keys", lambda _h: []), mock.patch.object(luks, "note_data", lambda *_a: None), \
-                mock.patch.object(remote, "run", run), mock.patch.object(tangkeys, "let", let), mock.patch.object(tangkeys, "shut", shut), \
+                mock.patch.object(remote, "run", run), mock.patch.object(tangkeys, "lend", let), mock.patch.object(tangkeys, "unlend", shut), \
                 mock.patch.object(util, "say", lambda *_a: None), mock.patch.object(util, "warn", lambda *_a: None):
             return unlock.data_disks(self.h, "core@x", tree, servers=servers, anew=anew)
 
@@ -629,7 +628,7 @@ class TestSilentForTheMachine(Machine):
         self.assertEqual(self.apply(keyed("after"), servers={}, anew=True), {self.at: "bound"})
         self.assertEqual(self.bound_to(), [unlock._exchange(adv("after"))])
         self.assertTrue(self.opens("a", PW))
-        self.assertEqual(self.let_for, [(["x"], 2, False)])                              # (not its emergency key)
+        self.assertEqual(self.let_for, [(["x"], 2)])                                     # (a proof's: never its emergency key)
         self.assertTrue(json.loads(util.read_text(self.state))["silent"])               # silent again after it
 
     def test_a_disk_that_missed_a_rotation_is_bound_to_the_keys_of_now(self):

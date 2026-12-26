@@ -5558,6 +5558,12 @@ class Control:
                         self.forget_waiting(*meta["hosts"])
                     except (OSError, ValueError) as e:
                         util.warn("control: the last status check still names %s: %s" % (", ".join(meta["hosts"]), e))
+                if meta["action"] == "remove-erase" and rc == 0 and meta["hosts"]:    # (a data disk it did not take: no "done", wipe.KEPT)
+                    from . import fleetstate, wipe
+                    with contextlib.suppress(OSError, ValueError):
+                        got = (fleetstate.read(self.fleet_dir).get(wipe.KEPT) or {}).get(meta["hosts"][0])
+                        if isinstance(got, dict) and got.get("disks"):
+                            meta["kept"] = list(got["disks"])
                 if meta["action"] in ("apply", "update"):
                     try:
                         self._note_applied(meta)
@@ -5619,6 +5625,7 @@ class Control:
                            **(why if meta["state"] == "failed" else {}),
                            **(self._erase_said(meta) if meta["action"] == "erase" else {}),
                            **(self._export_said(meta) if meta["action"] == "export" else {}),
+                           **({"kept": meta["kept"]} if meta.get("kept") else {}),
                            **({"netboot": meta["module"]} if meta["action"] == "netboot" and meta.get("module") else {}),
                            **({"part": meta["module"]} if meta["action"] == "old-data" and meta.get("module") else {}))
         try:

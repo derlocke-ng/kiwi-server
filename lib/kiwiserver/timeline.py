@@ -200,6 +200,10 @@ def _logged(e):
         what += " · %s" % e["allowed_address"]
     if a == "ssh login" and (e.get("count") or 1) > 1:
         what += " · %d times" % e["count"]
+    if a == "remove-erase" and e.get("kept"):          # (a data disk its erase did not take: never "Erased and removed")
+        from . import wipe
+        what, detail = "Removed · Disk not erased", wipe.not_erased(e["kept"])[:200]
+        info = detail + "."
     if a in ("erase", "export") and e.get("name"):      # whom: the account's name, nothing more of the person
         what += " · %s" % e["name"]
     # told later than it happened (an unlock while the control node itself was down): in its place by when it happened

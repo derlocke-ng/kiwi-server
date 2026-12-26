@@ -129,7 +129,7 @@ modules:
     build-commands:
       - ./configure --prefix=/app --disable-all-programs --enable-fdisks --enable-libfdisk --enable-libsmartcols
         --enable-libuuid --enable-libblkid --disable-shared --enable-static --disable-nls --disable-bash-completion
-        --without-systemd --without-python --without-readline --without-ncursesw --without-ncurses --without-tinfo
+        --without-systemd --without-python --without-readline
         --disable-makeinstall-chown --disable-makeinstall-setuid --disable-poman --disable-asciidoc
       - make -j$FLATPAK_BUILDER_N_JOBS sfdisk
       - install -Dm755 sfdisk /app/bin/sfdisk

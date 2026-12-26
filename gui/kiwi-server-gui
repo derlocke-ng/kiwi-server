@@ -2070,6 +2070,25 @@ def long_row(title, subtitle="", **kw):
     return row
 
 
+def said_label(pieces, go, **kw):
+    """A sentence of kiwiserver.ui (said_link, 514 step 3) as a label: the words that name a setting are its links, and
+    `go(do)` follows one (the window's ui_action), as the page's links do."""
+    esc = GLib.markup_escape_text
+    w = Gtk.Label(label="".join(esc(p) if isinstance(p, str) else '<a href="%s">%s</a>' % (esc(p["go"]), esc(p["words"]))
+                                for p in pieces), use_markup=True, wrap=True, xalign=0, **kw)
+    w.connect("activate-link", lambda _l, uri: (go(uri), True)[1])
+    return w
+
+
+def said_row(pieces, go, *ends):
+    """A row of one such sentence, its button(s) at the end (the Next step)."""
+    box = Gtk.Box(spacing=12, margin_top=10, margin_bottom=10, margin_start=12, margin_end=12)
+    box.append(said_label(pieces, go, hexpand=True, valign=Gtk.Align.CENTER))
+    for w in ends:
+        box.append(w)
+    return Adw.PreferencesRow(child=box, activatable=False)
+
+
 def shared_column(stack, widgets):
     """An area's place from kiwiserver.ui, in a Column of its own, in place of its spinner."""
     col = Column()
@@ -2357,15 +2376,11 @@ class RebuildDialog(Adw.Dialog):
         self.win, self.host = win, host
         st = win.status.get(host) or {}
         provider, role = st.get("provider") or "", st.get("role") or ""
-        if "backup" in (st.get("modules") or []):
-            data = "Once it is set up, it finds itself in its backups and restores its data, unless its Restore after rebuild is hold."
-        elif role == "master":
-            data = "It keeps no data of its own; its VPN comes back from the network backup, when there is one."
-        else:
-            data = "It has no backups: after the set-up it starts empty."
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
-        box.append(Gtk.Label(label="Install %s anew, under the same name. %s" % (host, data), wrap=True, xalign=0))
+        # (the page's Rebuild… sentence, its words that name a setting links there: 514 step 3)
+        box.append(said_label(["Install %s anew, under the same name. " % host] + uimod.rebuild_data_words(
+            host, st.get("modules") or [], role), self.follow))
         g = Adw.PreferencesGroup()
         self.address = None
         if provider:
@@ -2385,10 +2400,8 @@ class RebuildDialog(Adw.Dialog):
             g.add(row)
             on_done = (win.doc.get(host, ("install", "on_done")) or win.doc.get("defaults", ("install", "on_done"))
                        or "poweroff")
-            g.add(long_row("2. Start the machine from them", (
-                "Upload them as an ISO at your hosting provider, or write them to a USB stick. Its disk is erased; " +
-                ("it reboots by itself." if on_done == "reboot" else
-                 "it powers itself off: take the install media out and power it on again."))))
+            g.add(said_row(["2. Upload them as an ISO at your hosting provider, or write them to a USB stick. "] +
+                           uimod.install_done_words(host, on_done, "them"), self.follow))
             if st.get("address") == "dhcp" and role != "master":
                 self.address = Adw.EntryRow(title="IP address")
                 g.add(self.address)
@@ -2405,6 +2418,11 @@ class RebuildDialog(Adw.Dialog):
         b = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
         b.connect("clicked", lambda *_: then(*args))
         return b
+
+    def follow(self, do):
+        """A link of its sentences: the window goes there, and this dialog closes."""
+        self.close()
+        self.win.follow(do)
 
     def install(self, provider):
         dlg = Adw.AlertDialog(heading="Install %s at %s now?" % (self.host, provider),
@@ -4238,18 +4256,27 @@ class EraseDialog(Adw.Dialog):
         if anything:
             b = got.get("backups") or {}
             failing = ["%s on %s" % (r["label"], r["machine"]) for r in rows if r.get("error") and r.get("blocks")]
-            text = ("It deletes what the ticked apps keep of %s, and the account. This cannot be undone. %s "
-                    "The audit log keeps the account's name and what was done." % (
-                        self.name, "The backups keep it until they are pruned: %s (the backup settings)." % b["text"]
-                        if b.get("text") else "No backup holds it."))
+            # (the page's sentence: "the backup settings" leads to the backup server's, where its retention is set; 514)
+            text = (["It deletes what the ticked apps keep of %s, and the account. This cannot be undone. " % self.name]
+                    + uimod.kept_words(b) + [" The audit log keeps the account's name and what was done."])
             if failing:
-                text += " %s did not answer: the account stays until they do." % ", ".join(failing)
-            g2 = Adw.PreferencesGroup(description=text)
+                text.append(" %s did not answer: the account stays until they do." % ", ".join(failing))
+            said = Adw.PreferencesGroup()
+            said.add(said_label(text, self.follow, css_classes=["dim-label"]))
+            page.add(said)
+            g2 = Adw.PreferencesGroup()
             go = Adw.ButtonRow(title="Erase %s" % self.name, css_classes=["destructive-action"])
             go.connect("activated", lambda *_: self.confirm())
             g2.add(go)
             page.add(g2)
         self.tb.set_content(page)
+
+    def follow(self, do):
+        """A link of its sentence: the window goes there; this dialog closes, and Accounts where it is one too."""
+        self.close()
+        if self.area.area_dialog is not None:
+            self.area.close()
+        self.win.follow(do)
 
     def confirm(self):
         d = Adw.AlertDialog(heading="Erase %s?" % self.name,
@@ -9521,7 +9548,8 @@ class Window(Adw.ApplicationWindow):
         dlg.save(self, None, picked)
 
     def guide_step(self, h):
-        """(what to do, in a sentence; the button; what it does) for a machine that is not set up yet."""
+        """(what to do, in a sentence; the button; what it does) for a machine that is not set up yet. The sentence is
+        text, or a sentence of kiwiserver.ui with its links (a list)."""
         phase = self.phase_of(h)
         st0 = self.status.get(h) or {}
         if st0.get("target") == "armbian" and phase in ("build", "install"):
@@ -9547,16 +9575,12 @@ class Window(Adw.ApplicationWindow):
             return ("Make its install media: one file. " + (
                 "Your hosting provider starts the server from it (uploaded as an ISO), and it installs itself." if master else
                 "From a USB stick with it, the machine installs itself."), "Make install media", lambda: self.confirm_build(h))
-        if phase == "install":
+        if phase == "install":         # (the page's sentence, its After install a link: 514 step 3)
             on_done = self.doc.get(h, ("install", "on_done")) or self.doc.get("defaults", ("install", "on_done")) or "poweroff"
-            how = ("wait until it has rebooted by itself" if on_done == "reboot" else
-                   "wait until it turns itself off. Take the install media out and power it on again")
-            return ("Start the %s from the install media and %s. Then press the button." % ("server" if master else "machine", how),
+            return (uimod.install_done_words(h, on_done, "the install media") + [" When it is on again:"],
                     "Set up", lambda: self.confirm_apply(h))
         if phase == "bare":
-            return ("No role yet: choose its role in its settings (gateway node or a server). Then it "
-                    "is put on the VPN (Connect to VPN) and set up.", "Open settings",
-                    lambda: self.open_settings(h, ""))
+            return ["No role yet. "] + uimod.no_role_words(h), "Open settings", lambda: self.open_settings(h, "")
         errors = (self.status.get(h) or {}).get("errors") or []
         why = errors[0] if errors else "something is missing or wrong"
         if why.startswith(h + ": "):        # its own name only: "riseup: its API…" keeps who it is about
@@ -9573,7 +9597,8 @@ class Window(Adw.ApplicationWindow):
         order = {title: i for i, (_r, title) in enumerate(ROLE_GROUPS)}
         for i, h in enumerate(sorted(fresh, key=lambda x: order.get(self.group_of(x), len(order)))):
             text, label, action = self.guide_step(h)
-            row = Adw.ActionRow(use_markup=False, title="%d. %s" % (i + 1, h), subtitle=text, subtitle_lines=4)
+            row = Adw.ActionRow(use_markup=False, title="%d. %s" % (i + 1, h), subtitle=uimod.said_plain(text) if isinstance(text, list) else text,
+                                subtitle_lines=4)
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
             if i == 0:
                 b.add_css_class("suggested-action")
@@ -11616,6 +11641,12 @@ class Window(Adw.ApplicationWindow):
             return None
         return len(machtable.device_names(os.path.join(self.doc.dir, "secrets", "devices")))
 
+    def follow(self, do):
+        """A link of a shared sentence (said_label): where it leads, as a row's `go` does."""
+        then = self.ui_action(do)
+        if then is not None:
+            then()
+
     def ui_action(self, do, label="", entry=None):
         """What a `do` of kiwiserver.ui means here: a callable, or None where this window has no way for it. `entry`: the
         search entry of the place the `do` is in, for a filter's address ("/devices?q=group:family")."""
@@ -12226,6 +12257,10 @@ class Window(Adw.ApplicationWindow):
                 if b.get("tip"):
                     w.set_tooltip_text(b["tip"])
                 suffix(w)
+        if r.get("opens") and isinstance(row, Adw.ExpanderRow):    # (Review: a button that opens the row, as its arrow does)
+            w = Gtk.Button(label=r["opens"], valign=Gtk.Align.CENTER)
+            w.connect("clicked", lambda *_, row=row: row.set_expanded(not row.get_expanded()))
+            suffix(w)
         sw = r.get("switch")
         then = self.ui_action(sw["do"], r["title"]) if sw else None
         if then is not None:
@@ -12618,11 +12653,9 @@ class Window(Adw.ApplicationWindow):
                 return self.board_image_groups(name)          # Image ready, as the control page's
             text, label, action = self.guide_step(name)
             g = Adw.PreferencesGroup(title=p["title"])
-            row = Adw.ActionRow(use_markup=False, title=text, title_lines=4)
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
-            row.add_suffix(b)
-            g.add(row)
+            g.add(said_row(text if isinstance(text, list) else [text], self.follow, b))
             return g
 
         def details(_p):
@@ -12877,11 +12910,9 @@ class Window(Adw.ApplicationWindow):
         if state == "new":
             text, label, action = self.guide_step(name)
             g = Adw.PreferencesGroup(title="Next step")
-            row = Adw.ActionRow(use_markup=False, title=text, title_lines=4)
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
-            row.add_suffix(b)
-            g.add(row)
+            g.add(said_row(text if isinstance(text, list) else [text], self.follow, b))
             parts.append(g)
         if problems:
             parts.append(self.attention_group([(name, lv, t) for lv, t in problems], False))

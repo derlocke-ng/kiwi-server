@@ -854,6 +854,13 @@ def accounts(*argv, user="admin"):
         return {"code": "kiwi-6350-7b83-4a21"}
     if what in ("create", "link"):
         return {"name": argv[1], "link": "https://id.papaya.example/ui/reset?token=made-up-token"}
+    if what == "where":                     # Erase everywhere: what the apps keep of a person, and how long papaya's backups do
+        name = argv[1] if len(argv) > 1 else "carla"
+        return {"name": name, "backups": {"days": 56, "text": "up to 8 weeks", "at": "papaya"}, "parts": [
+            {"part": "cloud", "label": "Nextcloud", "machine": "papaya", "key": "cloud@papaya", "found": True, "what": "212 files, 1 calendar", "tick": True},
+            {"part": "immich", "label": "Immich", "machine": "papaya", "key": "immich@papaya", "found": True, "what": "86 photos", "tick": True},
+            {"part": "git", "label": "Forgejo", "machine": "medlar", "key": "git@medlar", "found": False, "what": ""},
+            {"part": "accounts", "label": "Accounts (Kanidm)", "machine": "papaya", "key": "accounts@papaya", "found": True, "what": "the account"}]}
     if what == "import":                    # the CSV as the real one reads it; anna, bert and carla are there already
         from kiwiserver import cli
         with open(argv[1], encoding="utf-8-sig") as f:

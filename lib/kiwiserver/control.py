@@ -566,7 +566,10 @@ class Control:
         # a new controller waits for a yes from a device that is in (docs/design/controllers.md): off until a Kiwi that
         # understands `waits` is out; then on for every join
         self.join_approval = os.environ.get("KIWI_JOIN_APPROVAL") == "1"
-        self._waiting = {}                    # name -> its join request: {key, fingerprint, invite, since, from, again, code, expires, meta, client}
+        self._waiting = {}                    # name -> its join request: {key, fingerprint, invite, since, from, again, code, expires, meta, client, by, person}
+        # one join or answer at a time: two at once used one invite twice (two requests of one code allowed in the same moment).
+        # Taken before self.lock, never under it
+        self._join_lock = threading.Lock()
         self._refused = {}                    # name -> until when a refused one is told so
         self._phone_lock = threading.Lock()   # phone-codes.json (a phone's one-time place on the VPN)
         self._own_lock = threading.Lock()       # one phone's own place at a time (add_own_device)
@@ -3525,10 +3528,18 @@ class Control:
         return {"id": j["id"], "for": (j.get("meta") or {}).get("as") or ""}
 
     def withdraw_invites_of(self, who, person=""):
-        """The invites this user or controller made that are still out, and the ones `person` made wherever: void."""
+        """The invites this user or controller made that are still out, and the ones `person` made wherever: void. So are the
+        requests that wait with one of them (join_approval): no yes lets them in, and their code makes no request beside them."""
         for j in [j for j in list(self._joins.values()) if j.get("by") == who or (person and j.get("person") == person)]:
             with contextlib.suppress(util.NamedError):      # (used or withdrawn in this moment)
                 self.withdraw_invite(j["id"], "control")
+        for w in [w for w in list(self._waiting.values()) if w.get("by") == who or (person and w.get("person") == person)]:
+            if self._waiting.pop(w["name"], None) is None:  # (answered in this moment)
+                continue
+            self._refused[w["name"]] = self.clock() + 900
+            self.audit("control", "refused %s, who asked to manage the network" % w["name"], host=w["name"], fingerprint=w["fingerprint"])
+            if w["meta"].get("bootstrap") and not any(o["code"] == w["code"] for o in self._waiting.values()):
+                self._phone_code_put(w["meta"]["bootstrap"], until=self.clock())        # its one-time VPN key ends
 
     def barred(self):
         """(controllers, accounts) of the people who are being offboarded (offboard.py): refused from the moment it began.
@@ -4159,6 +4170,10 @@ class Control:
         page by someone logged in, works once and for fifteen minutes. Returns the name it got
         (a taken one gets a number), or None. A wrong code costs its source a wait before its next try is looked
         at (2, 4, 8 … seconds, up to fifteen minutes); the invites stay, whoever sends wrong codes."""
+        with self._join_lock:
+            return self._join(code, name, key, address, client)
+
+    def _join(self, code, name, key, address, client):
         now = self.clock()
         self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
         self._join_tries = {a: t for a, t in self._join_tries.items() if t["until"] > now - self.JOIN_BACKOFF}
@@ -4199,15 +4214,19 @@ class Control:
         if key in taken.values() and not inside:
             return None
         if self.join_approval:
-            invite = self._joins.pop(hit)       # used: a second try with it waits beside this one
+            invite = self._joins.pop(hit, None)     # used: a second try with it waits beside this one
+            if invite is None:                      # (withdrawn this moment)
+                return None
             self._join_tries.pop(address, None)
-            return self._join_wait({"invite": invite.get("id"), "expires": invite["expires"], "meta": meta}, h, name, key,
-                                   address, client)
+            return self._join_wait({"invite": invite.get("id"), "expires": invite["expires"], "meta": meta,
+                                    "by": invite.get("by"), "person": invite.get("person")}, h, name, key, address, client)
         name = inside[0] if inside else name
         base, n = name, 2
         while not inside and (name in taken or name in OWN_USERS):      # (admin: the page's login in the audit log; it gets a number too)
             name, n = "%s-%d" % (base, n), n + 1
-        invite = self._joins.pop(hit)           # used
+        invite = self._joins.pop(hit, None)     # used
+        if invite is None:                      # (withdrawn this moment)
+            return None
         self._join_tries.pop(address, None)
         try:
             with self.lock:
@@ -4239,7 +4258,9 @@ class Control:
         self._refused.pop(name, None)           # (an earlier no to this name was another request's)
         self._waiting[name] = {"name": name, "key": key, "fingerprint": fp, "invite": first.get("invite"), "since": int(now),
                                "from": address, "again": bool(same), "code": code, "expires": first["expires"],
-                               "meta": dict(first.get("meta") or {}), "client": client}
+                               "meta": dict(first.get("meta") or {}), "client": client,
+                               # whose invite it came with: it ends with that person's invites (withdraw_invites_of)
+                               "by": first.get("by"), "person": first.get("person")}
         for w in same:
             w["again"] = True
         self.audit("?", "asks to manage the network%s" % (", with a controller invite that was used already" if same else ""),
@@ -4279,6 +4300,10 @@ class Control:
         """A controller says yes or no to a request. Yes: the key joins the secret store, as a join did before; the other
         requests with the same code are refused. `fingerprint`: of the key that was shown there; for another one nothing is done.
         Returns the name."""
+        with self._join_lock:
+            return self._answer_join(name, allow, user, fingerprint)
+
+    def _answer_join(self, name, allow, user, fingerprint):
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         self._waiting_sweep()
@@ -10110,6 +10135,7 @@ class Control:
         if name not in self._client_keys():
             raise KiwiError("no desktop called %s" % name)
         with self.lock:
+            self._codes_gone(name)      # (a stick in a drawer would enrol the next desktop of its name)
             r = subprocess.run(list(self.kiwi) + ["client", "remove", self.fleet_path, name], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
             self.save_fleet()
@@ -10166,6 +10192,17 @@ class Control:
 
     def _invites_path(self):
         return os.path.join(self.run, "client-invites.json")
+
+    def _codes_gone(self, name):
+        """The enrolment codes of a desktop that is removed: spent, by hand and on its install media alike."""
+        with self._orders_lock:
+            try:
+                held = json.loads(util.read_text(self._invites_path()))
+            except (OSError, ValueError):
+                return
+            left = {k: v for k, v in held.items() if not isinstance(v, dict) or v.get("name") != name}
+            if left != held:
+                util.write_text(self._invites_path(), json.dumps(left) + "\n", 0o600)
 
     def client_invite(self, name, user="admin", hours=None, both=False, media=False):
         """The command a person runs on the computer, once, within a day (`hours`: up to two weeks,

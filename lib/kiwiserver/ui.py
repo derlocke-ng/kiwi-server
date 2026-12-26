@@ -16,6 +16,7 @@ A place is plain data (dicts and lists, JSON as it is: the Kiwi app could draw i
            mark: (kind, name), what tests find the row by; lines: 0 shows title and subtitle whole)
            {…, icon: [name, level, tip]}  an icon before the words (level ok, warn, bad, dim: its colour)
            {…, expand: [rows]}  AdwExpanderRow: the row opens to the rows inside
+           {…, expand, opens: label}  and a button with that label at its end opens it (Review on a sign-up request)
            {…, property: True}  AdwActionRow.property: the title small and dimmed above its text
            {…, switch: {on, do, tip}}  a GtkSwitch at the end; `do` is what turning it does
            {…, choice: {value, options: [(value, label)], do}}  a drop-down that acts at once: `do` % the value chosen
@@ -284,6 +285,59 @@ def settings_at(name, section):
     """Where a machine's setting is set: its Settings tab at that section (base:SECTION, mod:MODULE, parts, role), as
     both sides open it (514: a row that states a setting leads there)."""
     return "/hosts/%s?tab=settings&section=%s" % (name, urllib.parse.quote(section, safe=":"))
+
+
+# ---- sentences that name a setting (514 step 3: "set where shown") ----
+# A sentence is built once for the page, Kiwi Server and Kiwi: its pieces, text and [words, go] where the words name a
+# setting or a place and lead there. Each side draws the words as its link; said_plain() is the sentence without them.
+def said_link(words, go):
+    return {"words": words, "go": go}
+
+
+def said_plain(pieces):
+    return "".join(p if isinstance(p, str) else p["words"] for p in pieces)
+
+
+def said_links(pieces):
+    """The words of a sentence that lead somewhere, [{words, go}] (Kiwi's /api/steps carries them beside the text)."""
+    return [dict(p) for p in pieces if not isinstance(p, str)]
+
+
+def install_done_words(name, on_done, start):
+    """Step 2 of an install, as the Next step and Rebuild say it: what the machine does once started from its media
+    (`start`: "them", "the USB stick"); what it does at the end is its setting After install (install.on_done)."""
+    at = settings_at(name, "base:Machine")
+    if on_done == "reboot":
+        return ["Start the machine from %s. It erases its disk, installs itself and " % start, said_link("reboots", at), "."]
+    out = "ISO or USB stick" if start == "them" else "USB stick" if start == "the USB stick" else "install media"
+    return ["Start the machine from %s. It erases its disk, installs itself and " % start, said_link("powers itself off", at),
+            ": take the %s out and power it on again." % out]
+
+
+def no_role_words(name):
+    """A machine with no role yet: where it gets one."""
+    return ["Set it in its settings, under ", said_link("Role", settings_at(name, "role")), "."]
+
+
+def rebuild_data_words(name, modules, role):
+    """What a machine installed anew gets back (Rebuild…): its backups unless Restore after rebuild (backup) is hold, a
+    master its VPN from the network's copy, else nothing (with no backups among its apps)."""
+    if "backup" in (modules or []):
+        return ["Then it restores its data automatically, unless its ", said_link("Restore after rebuild", settings_at(name, "mod:backup")),
+                " is hold."]
+    if role == "master":
+        return ["Its VPN state comes back from the network's copy (", said_link("Recovery plan", "/recovery"), ")."]
+    return [said_link("No backups", settings_at(name, "parts")), ": it starts empty."]
+
+
+def kept_words(b):
+    """Erase everywhere: how long the backups keep the person's data (erase.backups: {text, at}); `at` is the backup
+    server whose retention is meant, where it is set."""
+    if not (b or {}).get("text"):
+        return ["No backup holds it."]
+    words = "the backup settings"
+    return ["The backups keep it until they are pruned: %s (" % b["text"],
+            said_link(words, settings_at(b["at"], "mod:backup-server")) if b.get("at") else words, ")."]
 
 
 def tags(modules, facts=None):
@@ -4117,13 +4171,35 @@ def request_row(r, now, **kw):
     return row(r["name"], " · ".join(x for x in (why, when) if x), lines=0, info=more, **kw)
 
 
-def _requests(waiting, kind, now):
+# what Accept makes, by the kind of the sign-up page (signup.py make_account)
+REQUEST_GETS = {"": ("An account in Kanidm, no groups", "Sets the password with a reset link; no email."),
+                "xmpp": ("An XMPP address", "Its password is shown with the request code, once."),
+                "public": ("A public account in Kanidm", "No admin rights, no VPN, no desktop.")}
+
+
+def review_rows(r, kind, now):
+    """What a request unfolds to under Review (backlog 521 D, the owner, 26 Dec 2026: "click on review, then it pops down
+    and you click deny or accept ... better not that you accidentally accept someone"): who, their words whole, when,
+    what Accept makes; Deny and Accept at its foot, the only place they are."""
     tag = kind + ":" if kind else ""
-    rows = [request_row(r, now, mark=("request", r["name"]), pills=[({"xmpp": "XMPP", "public": "public"}[kind], "dim")] if kind else [],
-                        buttons=[button("Accept", "signup-accept:%s%s" % (tag, r["hint"]), "suggested"),
-                                 button("Deny", "signup-deny:%s%s" % (tag, r["hint"]),
-                                        ask=["Deny %s?" % r["name"], "They are told no when they come back with their request "
-                                                                     "code.", "Deny"])])
+    gets, how = REQUEST_GETS[kind]
+    at = r.get("at") or now
+    return [row("Name", r["name"], property=True, lines=0),
+            row("They wrote", " ".join(str(r.get("why") or "").split()) or "–", property=True, lines=0),
+            row("Asked", "%s · %s ago" % (util.at(at, "%d %b %H:%M"), short(now - at)), property=True, lines=0),
+            row("Request code", "…%s" % r["hint"], property=True, lines=0),       # (the group's ⓘ says what it is for)
+            row("Invite code", "Signed up without one", property=True, lines=0),
+            row("Gets", gets, property=True, lines=0, info=how),
+            row("", buttons=[button("Deny", "signup-deny:%s%s" % (tag, r["hint"]),
+                                    ask=["Deny %s?" % r["name"], "They are told no when they come back with their request code.", "Deny"]),
+                             button("Accept", "signup-accept:%s%s" % (tag, r["hint"]), "suggested")])]
+
+
+def _requests(waiting, kind, now):
+    """Accounts' Waiting for you: each request with ONE button, Review, which unfolds the row (`opens`: the label of the
+    button that opens an expander row, on each side; a controller without it opens the row when it is tapped)."""
+    rows = [dict(request_row(r, now, mark=("request", r["name"]), pills=[({"xmpp": "XMPP", "public": "public"}[kind], "dim")] if kind else []),
+                 info="", opens="Review", expand=review_rows(r, kind, now))
             for r in waiting]
     return rows or [row("Nobody is waiting", icon=["emblem-ok-symbolic", "dim", ""])]
 

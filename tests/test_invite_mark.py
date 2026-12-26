@@ -97,6 +97,24 @@ class TestInviteMark(unittest.TestCase):
             with self.assertRaisesRegex(KiwiError, "not the one this controller invite is from"):
                 self.join(mark)
 
+    def test_what_it_keeps_comes_over_the_checked_connection(self):
+        """Only the CA is checked in the first, unchecked answer: the store it names (which keyring entry the key goes to) and
+        the kind of key come again over the connection that trusts that CA."""
+        class Answers(FakeApi):
+            def call(self, method, path, body=None):
+                FakeApi.calls.append((method, path, body, self.verify))
+                if (method, path) == ("GET", "/api/ca"):
+                    return 200, {"ca": REAL, "store": "the-store" if self.verify else "another-network", "pq": not self.verify}
+                return 200, {"name": "laptop"}
+        asked, kinds = [], []
+        with mock.patch.object(controlsync, "Api", Answers), mock.patch.object(controlsync, "pull_api", lambda *a, **k: None), \
+                mock.patch.object(controlsync.storemod, "keyring_get", lambda store_id: asked.append(store_id)), \
+                mock.patch.object(controlsync.storemod, "keygen", lambda pq=False: kinds.append(pq) or ("SECRET", "age1public")):
+            self.join(util.ca_mark(REAL))
+        self.assertEqual((asked, kinds), (["the-store"], [False]))
+        remote = controlsync.json.loads(util.read_text(os.path.join(self.tmp, "laptop", controlsync.REMOTE)))
+        self.assertEqual(remote["store"], "the-store")
+
     def test_a_mark_that_is_no_mark_is_no_invite(self):
         for mark in ("", "z" * 32, sha(REAL) + "0"):
             with self.assertRaisesRegex(KiwiError, "that is not a controller invite"):

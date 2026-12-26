@@ -42,6 +42,14 @@ class TestClientIso(unittest.TestCase):
         with self.assertRaises(KiwiError):
             clientiso.kickstart("desk", clientiso.image("bluefin"), URL, CA, disk="/dev/sda; rm")
 
+    def test_a_wifi_that_would_end_its_file_is_refused(self):
+        """The Wi-Fi's name and password go into a here-document of %post, as root: a line of its end marker in them ran
+        what followed. The page refuses line breaks; a fleet file written by hand reached the kickstart as it was."""
+        for wifi in ({"ssid": "Home\nKIWI_EOF\ntouch /x", "password": "wifi-pass-1"}, {"ssid": "Home", "password": "pass\rword-1"},
+                     {"ssid": "Home", "password": "wifi-pass-1\nKIWI_EOF"}):
+            with self.assertRaisesRegex(KiwiError, "Wi-Fi"):
+                clientiso.kickstart("desk", clientiso.image("bluefin"), URL, CA, wifi=wifi)
+
     def test_it_joins_where_the_sites_dns_does_not_know_the_network(self):
         """A managed desktop behind a router that knows nothing of the network's names never joined (16 Dec 2026): the
         control node's static LAN address goes onto the media, and the join asks there when the name gives nothing."""

@@ -2586,7 +2586,7 @@ CARD_INFO = "Read back after the write. One cut off leaves no partition table."
 
 
 def card_refused(d):
-    """Why a drive is not written, as a line says it, and the place it is mounted at for its info (a line names no file)."""
+    """Why a drive is not written, as a line says it, and the place it is mounted at for its tooltip (a line names no file)."""
     why = d["refused"]
     return ("Mounted, in use", why) if why.startswith("Mounted at ") else (why, "")
 
@@ -2599,8 +2599,8 @@ def card_rows(board, on, drives):
         parts = d.get("parts") or []
         why, where = card_refused(d) if d["refused"] else ("", "")
         line = why or "%s · %s" % (d["model"], "%d partition%s" % (len(parts), "" if len(parts) == 1 else "s") if parts else "empty")
-        out.append(row(what, line[:60], mark=("drive", d["name"]), info=where,
-                       icon=["process-stop-symbolic", "dim", why] if why else None,
+        out.append(row(what, line[:60], mark=("drive", d["name"]),              # (where it is mounted: the icon's tooltip)
+                       icon=["process-stop-symbolic", "dim", where or why] if why else None,
                        go=None if d["refused"] else "card-drive:%s:%s:%s" % (board, on, d["id"])))
     return out
 

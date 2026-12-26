@@ -165,6 +165,16 @@ class TestTheProfile(unittest.TestCase):
         self.assertEqual((v2["modes"], v2["default"], v2["locked"]), (["full"], "full", True))     # a managed desktop's
         self.assertIsNone(clientagent.killswitch_masters("home", {}, []))
 
+    def test_each_master_by_a_name_is_named_to_the_kill_switch(self):
+        """Backlog 517 a: the kill switch looks a master's name up itself while no master has a session: `server`, the name its
+        connection dials, without the port; none for a master at an address."""
+        a = CONF_A.replace("203.0.113.10", "home.example.org")
+        v2 = clientagent.killswitch_masters("home", {}, [("crumble", "kiwi-home", a, "10.10.0.0/16"),
+                                                         ("crumble-b", "kiwi-home-b", CONF_B, "10.11.0.0/16")])
+        self.assertEqual([m.get("server") for m in v2["masters"]], ["home.example.org", None])
+        for bad in ("[2001:db8::1]", "-x.example.org", "a..b", "10.0.0.1"):
+            self.assertEqual(clientagent._conf_server(CONF_A.replace("203.0.113.10", bad)), "", bad)
+
     def test_what_a_managed_desktop_may_reach_on_the_lan(self):
         one = [("crumble", "kiwi-home", CONF_A, "10.10.0.0/16")]
         block = {"kind": "managed", "lan_allow": [{"name": "Printer", "address": "192.168.1.50"}, {"name": "Lab", "address": "10.20.0.0/24", "anywhere": True}]}
@@ -1150,6 +1160,29 @@ class TestTheAgent(Harness):
         self.assertTrue(self.read("state/vpn-b.sum"))
         self.quiet_run()
         self.assertIn("Endpoint = 198.51.100.8:51820", self.read("imported.kiwi-home-b"))
+
+    def test_off_set_while_it_waits_for_the_lock_leaves_the_connections_alone(self):
+        """The person sets off (or own) while follow waits for the watch's lock: once it has the lock, the connections are the
+        person's and nothing is made anew."""
+        self.named(a="vpn.test", b="vpn-b.test")
+        self.w("ip.vpn.test", "203.0.113.9\n"), self.w("ip.vpn-b.test", "198.51.100.4\n")
+        self.apply()
+        self.w("active", "kiwi-home\nkiwi-home-b\n")
+        os.makedirs(os.path.join(self.t, "run", "kiwi-client-watch"), exist_ok=True)
+        lock = os.path.join(self.t, "run", "kiwi-client-watch", "lock")
+        self.w("ks-off", FULL.replace("= full", "= off"))
+        self.w("pinged", "")
+        # (the lock is let go after follow asked its masters, and the mode is off by then)
+        held = subprocess.Popen(["flock", lock, "bash", "-c", 'for i in $(seq 100); do [ -s "$1/pinged" ] && break; sleep 0.1; done; '
+                                 'sleep 1; cp "$1/ks-off" "$1/ks-status"', "-", self.t])
+        try:
+            self.w("ip.vpn-b.test", "198.51.100.8\n")
+            r = subprocess.run([os.path.join(self.t, "bin", "kiwi-client-agent")], env=self.env(KIWI_FOLLOW_WAIT="20"),
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+        finally:
+            held.kill(), held.wait()
+        self.assertEqual((self.read("state/vpn-b.endpoint"), self.read("nm").count("connection import")), ("vpn-b.test 198.51.100.4\n", 2))
 
     def test_a_turned_master_key_stays_turned(self):
         """Review of #1233, 13: wg_next turned the connection to the master's announced key; made anew for a new address from the
@@ -2572,6 +2605,121 @@ class TestOneMaster(Harness):
         self.silent_at(5000, 5060, 5120)
         self.assertEqual((self.read("resolved"), self.read("nm").count("connection import")), ("", 1))
 
+    def test_the_address_the_kill_switch_found_is_taken(self):
+        """Backlog 517 a: with the kill switch armed the agent asks no name outside the VPN; the kill switch does, and says what it found
+        (network_master_found). The watch's look makes the connection anew at once, and so does a report; an answer that names the
+        address in use, or another master, changes nothing."""
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.w("active", "kiwi-home\n"), self.w("silent", "10.10.0.1\n"), self.w("served", "")
+        self.w("out.enp1s0.vpn.test", "203.0.113.5\n")
+        armed = FULL + "armed = true\n"
+        for found in ("crumble 203.0.113.9", "other 203.0.113.44, nobody 203.0.113.45", "crumble 300.1.2.3"):
+            self.w("ks-status", armed + "network_master_found = %s\n" % found)
+            self.w("now", "4000\n"), self.w("nm", "")
+            self.quiet_run("look")
+        self.assertEqual(self.read("imported.kiwi-home").count("203.0.113.9:51820"), 1)
+        self.w("ks-status", armed + "network_master_found = other 198.51.100.1, crumble 203.0.113.77\n")
+        self.w("now", "4015\n"), self.w("nm", "")
+        self.quiet_run("look")
+        self.assertIn("Endpoint = 203.0.113.77:51820", self.read("imported.kiwi-home"))
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.77\n")
+        self.assertIn("the kill switch found its master vpn.test at 203.0.113.77 (was 203.0.113.9)", self.read("logged"))
+        # a report finds it as well (the watch did not run), and asks nothing outside the VPN itself
+        self.w("ks-status", armed + "network_master_found = vpn.test 203.0.113.78\n")
+        self.silent_at(5000, 5060)
+        self.assertIn("Endpoint = 203.0.113.78:51820", self.read("imported.kiwi-home"))
+        self.assertEqual(self.read("resolved"), "")
+        self.assertEqual(self.policy()["masters"][0]["server"], "vpn.test")
+
+    def test_one_wrong_answer_does_not_shut_the_right_address_out(self):
+        """A captive portal answers every name with its own address while the master is silent: the connection moves there once, and
+        the next report that gets the right answer moves it back, although that address was left within ten minutes; it never
+        answered at the portal's. The ten minutes hold again for a master that answers."""
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.w("active", "kiwi-home\n"), self.w("silent", "10.10.0.1\n"), self.w("served", "")
+        self.w("out.enp1s0.vpn.test", "192.0.2.80\n")                         # (the portal's)
+        self.silent_at(5000, 5060)
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 192.0.2.80\n")
+        self.w("out.enp1s0.vpn.test", "203.0.113.9\n")
+        self.silent_at(5120)
+        self.assertIn("Endpoint = 203.0.113.9:51820", self.read("imported.kiwi-home"))
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.9\n")
+        # it answers there: the portal's address, left a minute ago, is not taken again from the VPN's answer
+        os.remove(os.path.join(self.t, "silent"))
+        self.w("ip.vpn.test", "192.0.2.80\n")
+        self.silent_at(5180, 5240)
+        self.assertEqual((self.read("state/vpn.endpoint"), self.read("nm").count("connection import")), ("vpn.test 203.0.113.9\n", 3))
+        # and once it answered there, the ten minutes hold while it is silent as well
+        self.w("silent", "10.10.0.1\n"), self.w("out.enp1s0.vpn.test", "192.0.2.80\n")
+        self.silent_at(5300, 5360)
+        self.assertEqual((self.read("state/vpn.endpoint"), self.read("nm").count("connection import")), ("vpn.test 203.0.113.9\n", 3))
+
+    def test_a_turned_master_key_stays_turned_at_the_address_the_kill_switch_found(self):
+        """wg_next turned the connection to the master's announced key; made anew at the address the kill switch found, from the last
+        profile (the key of before), it keeps the turned one, as with follow."""
+        new = "N" * 43 + "="
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.w("active", "kiwi-home\n"), self.w("silent", "10.10.0.1\n"), self.w("served", "")
+        self.w("ks-status", FULL + "armed = true\n")
+        self.w("state/vpn-next", "a 10.10.0.1 y %s\n" % new)
+        self.silent_at(3800, 3960)                                              # (150 s without an answer: wg_next turns it)
+        self.assertIn("[wireguard-peer.%s]" % new, self.read("nmfiles/kiwi-home"))
+        self.w("ks-status", FULL + "armed = true\nnetwork_master_found = crumble 203.0.113.77\n")
+        self.look(4000)
+        self.assertIn("Endpoint = 203.0.113.77:51820", self.read("imported.kiwi-home"))
+        self.assertIn("[wireguard-peer.%s]" % new, self.read("nmfiles/kiwi-home"))
+
+    def test_the_address_the_kill_switch_left_is_not_taken_again_at_once(self):
+        """Made anew at the address the kill switch found: the address it left counts as left for follow too, so a VPN answer that
+        still names it does not move the connection back while the master answers at the new one."""
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.w("active", "kiwi-home\n"), self.w("silent", "10.10.0.1\n"), self.w("served", "")
+        self.w("ks-status", FULL + "armed = true\nnetwork_master_found = crumble 203.0.113.77\n")
+        self.look(4000)
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.77\n")
+        os.remove(os.path.join(self.t, "silent"))                               # it answers there; the VPN's answer is late
+        self.w("ks-status", FULL + "armed = true\n")
+        self.silent_at(4060, 4120)
+        self.assertEqual((self.read("state/vpn.endpoint"), self.read("nm").count("connection import")), ("vpn.test 203.0.113.77\n", 1))
+
+    def test_silence_from_before_a_sleep_is_no_silence(self):
+        """One lost answer before the computer slept or was switched off, and a report an hour later: that is the first silent one,
+        not one after 50 s of silence (nothing asked outside the VPN yet)."""
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.w("active", "kiwi-home\n"), self.w("silent", "10.10.0.1\n"), self.w("served", "")
+        self.w("out.enp1s0.vpn.test", "203.0.113.77\n")
+        self.silent_at(5000, 8600)
+        self.assertEqual((self.read("resolved"), self.read("nm").count("connection import")), ("", 1))
+        self.silent_at(8660)
+        self.assertEqual(self.read("state/vpn.endpoint"), "vpn.test 203.0.113.77\n")
+
+    def test_at_home_nothing_is_asked_or_made_anew(self):
+        """At home the masters are sent nothing (the site's gateway node carries the VPN): their silence says nothing."""
+        self.named(a="vpn.test")
+        self.w("ip.vpn.test", "203.0.113.9\n")
+        self.lan("10.79.0.9")
+        self.apply()
+        self.w("active", "kiwi-home\n"), self.w("silent", "10.10.0.1\n"), self.w("served", "")
+        self.w("out.enp1s0.vpn.test", "203.0.113.77\n")
+        self.w("run/kiwi-client-watch/home", "node 10.79.0.30\n")
+        self.silent_at(5000, 5060, 5120)
+        self.assertEqual((self.read("resolved"), self.read("state/vpn.endpoint")), ("", "vpn.test 203.0.113.9\n"))
+
     def test_a_name_without_an_address_at_first_is_followed(self):
         """Review of #1233, 9: the name gave no address when the connection was made (NetworkManager was left to ask it): follow
         knows the name all the same, and makes it anew at the first address the name gives."""
@@ -2621,8 +2769,9 @@ class TestOneMaster(Harness):
         self.w("now", "5240\n")
         self.quiet_run()
         self.assertIn("Endpoint = 203.0.113.5:51820", self.read("imported.kiwi-home"))
-        # an address it left within ten minutes is not taken again: two answers by turns move it once
-        self.w("out.enp1s0.vpn.test", "203.0.113.77\n203.0.113.9\n")
+        # it answers there, and an address it left within ten minutes is not taken again: two answers by turns move it once
+        os.remove(os.path.join(self.t, "silent"))
+        self.w("ip.vpn.test", "203.0.113.77\n203.0.113.9\n")
         for now in (5300, 5360, 5420):
             self.w("now", "%d\n" % now)
             self.quiet_run()

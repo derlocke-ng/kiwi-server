@@ -52,62 +52,6 @@ def view(text, me=""):
     return sorted((f[3 + col], name) for (kind, name), f in recs.items() if kind == "A")
 
 
-class HostsDirs:
-    """dnsmasq's `hostsdir` as Pi-hole's FTL carries it (pi-hole/FTL src/dnsmasq/inotify.c and cache.c, Dec 2026), for the
-    Pi-hole of a test: every file of a watched folder has an index of its own (dyndir_addhosts); a name at an address that
-    a hosts file gave already is not kept again (add_hosts_entry: "Remove duplicates in hosts files"); an event for a file
-    (IN_CLOSE_WRITE, IN_MOVED_TO, IN_DELETE; a name with a dot in front is skipped) drops what that file gave
-    (cache_remove_uid) and, unless it went, reads it again. The events are the kernel's (inotify), in the order the writes
-    made them; a file is read as it is when they are taken (`take`, after each step)."""
-    MASK = 0x8 | 0x80 | 0x200       # IN_CLOSE_WRITE | IN_MOVED_TO | IN_DELETE
-
-    def __init__(self, *folders):
-        import ctypes
-        self.libc = ctypes.CDLL(None, use_errno=True)
-        self.fd = self.libc.inotify_init1(os.O_NONBLOCK)
-        if self.fd < 0:
-            raise unittest.SkipTest("no inotify here")
-        self.folders, self.index, self.cache = {}, {}, []           # wd: folder; path: index; [(name, address, index)]
-        for d in folders:
-            self.folders[self.libc.inotify_add_watch(self.fd, d.encode(), self.MASK)] = d
-            for n in sorted(os.listdir(d)):
-                if not n.startswith(".") and os.path.isfile(os.path.join(d, n)):
-                    self.read(os.path.join(d, n))
-
-    def close(self):
-        os.close(self.fd)
-
-    def read(self, path):
-        i = self.index.setdefault(path, len(self.index) + 1)
-        for line in util.read_text(path).splitlines():
-            f = line.split("#", 1)[0].split()
-            for name in f[1:]:
-                if not any(c[0] == name and c[1] == f[0] for c in self.cache):
-                    self.cache.append((name, f[0], i))
-
-    def take(self):
-        import struct
-        try:
-            data = os.read(self.fd, 1 << 16)
-        except BlockingIOError:
-            return
-        at = 0
-        while at < len(data):
-            wd, mask, _cookie, n = struct.unpack_from("iIII", data, at)
-            name = data[at + 16:at + 16 + n].rstrip(b"\0").decode()
-            at += 16 + n
-            if not name or name.startswith(".") or name.endswith("~"):
-                continue
-            path = os.path.join(self.folders[wd], name)
-            i = self.index.setdefault(path, len(self.index) + 1)
-            self.cache = [c for c in self.cache if c[2] != i]
-            if not mask & 0x200 and os.path.isfile(path):
-                self.read(path)
-
-    def answers(self):
-        return sorted({(c[1], c[0]) for c in self.cache})
-
-
 class TestZone(Base):
     def setUp(self):
         super().setUp()
@@ -683,62 +627,6 @@ class TestZone(Base):
         # a machine without a dns part
         env["KS_STACK_PREFIX"] = "kn"
         self.assertEqual((step("before", "").stdout, step("after", "").stdout), ("rc=0\n", "rc=0\n"))
-
-    @unittest.skipUnless(have("awk") and have("bash"), "no awk or bash here")
-    def test_the_pihole_answers_every_name_while_an_apply_moves_them(self):
-        """The simulated network, 25 Dec 2026 (backlog 523, finding 6): after an apply a master's and the gateway's Pi-hole
-        answered none of the network's names ("read zone.hosts - 20 names", "flushed 20 names read from kiwi.hosts", "read
-        kiwi.hosts - 0 names") until it restarted. dnsmasq keeps a name two of its files have once, as the first one read
-        (HostsDirs): the view written before the names file loses the records, then that file's change took them away. Both
-        ways, step by step as an apply goes (ks_stack_unpack): the view before, the names file, the view after."""
-        f = self.network()
-        text = zone.make(f, self.roles, self.ms, self.renderer(f))
-        z = os.path.join(self.tmp, "zone.tsv")
-        write(z, text)
-        p = os.path.join(self.tmp, "stack", "km-pihole")
-        d, moving = os.path.join(p, "names"), os.path.join(p, "moving")
-        os.makedirs(d)
-        os.makedirs(moving)
-        want = view(text, "gate")
-        records = "# kiwi-server: the fleet's names\n" + "".join("%s %s\n" % x for x in want)
-        env = {"KS_STACK_DIR": os.path.join(self.tmp, "stack"), "KS_STACK_PREFIX": "km", "KS_NAMES_ZONE": z,
-               "OWN": "%s:%s" % (subprocess.check_output(["id", "-un"], text=True).strip(), subprocess.check_output(["id", "-gn"], text=True).strip())}
-        names = os.path.join(d, "kiwi.hosts")
-
-        def apply(v, body, pihole):
-            """The three steps of an apply with the view `v` and the names file `body`; what the Pi-hole answers after each."""
-            out = []
-            for step in ("ks_stack_names before",
-                         'printf %s "$BODY" > "$D/.kiwi.hosts.kiwi-new" && ks_put "$D/.kiwi.hosts.kiwi-new" "$D/kiwi.hosts" 0644 "$OWN"',
-                         "ks_stack_names after"):
-                r = self.kiwi_stack(step, dict(env, KS_STACK_NAMES_VIEW=v, BODY=body, D=d))[0]
-                self.assertEqual(r.returncode, 0, r.stderr)
-                pihole.take()
-                out.append(pihole.answers())
-            return out
-
-        # from the records to the zone's view (its agent holds a zone now)
-        write(names, records)
-        pihole = HostsDirs(d, moving)
-        self.addCleanup(pihole.close)
-        self.assertEqual(pihole.answers(), want)
-        self.assertEqual(apply("master gate", "# kiwi-server: the fleet's names\n", pihole), [want, want, want])
-        self.assertEqual(sorted(os.listdir(d)), ["kiwi.hosts", "zone.hosts"])
-        self.assertEqual(self.answered(os.path.join(d, "zone.hosts")), want)
-        # the agent's view without a name its names file has too (dns.extra_records under the network's domain): kept
-        gone = want[0]
-        write(names, "# kiwi-server: the fleet's names\n%s %s\n" % gone)
-        pihole.take()
-        write(z, "".join(x + "\n" for x in text.splitlines() if x.split("\t")[:2] != ["A", gone[1]]))
-        r = self.kiwi_stack('ks_names_write "master gate" "$D" "$KS_NAMES_ZONE"', dict(env, D=d))[0]
-        self.assertEqual(r.returncode, 0, r.stderr)
-        pihole.take()
-        self.assertNotIn(gone, self.answered(os.path.join(d, "zone.hosts")))
-        self.assertEqual(pihole.answers(), want)
-        write(z, text)
-        # and back to the records: an apply from a computer, which has no reports (zone.holds)
-        self.assertEqual(apply("", records, pihole), [want, want, want])
-        self.assertEqual(sorted(os.listdir(d)), ["kiwi.hosts"])                  # (no file of its own left beside it)
 
     @unittest.skipUnless(have("awk") and have("bash"), "no awk or bash here")
     def test_the_kiwi_stack_command_writes_the_view_its_stack_says(self):

@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.438.0 — 2.438.0: Disk unlock with one setting and one button; a master at home; the applying bar
+
+- New: Disk unlock: one setting, At boot (Automatic, Planned restarts, On demand), for every machine and PC, asked in the first-run wizard and every Add; one button, Unlock disk (also Unlock all), on Overview, Machines, a machine's page and Disk unlock, in Kiwi and the CLI. Each machine has a key of its own on each Tang server, so a Tang server is silent for one machine without a change to its disk; Pause automatic unlock for the whole network; a Tang server's own switch; Rotate keys per machine. A machine's Tang servers, Required responses, Boot SSH, Allowed networks and Reboot on Tang loss are set in its row of Disk unlock too. Where Tang is silent the control node sends the LUKS password over Boot SSH on its LAN. A restart nobody planned sends a message.
+- Removed: the dedicated Tang server, At boot Manual, `unlock --window`, `unlock --automated`. A fleet file that still has `unlock.opens` or `unlock.switch` is refused: set At boot instead.
+- New: a master at home behind a router: the machines at its own site connect to it at its LAN address, everyone else at its public address or name. A machine with direct connections off stops using the LAN address once the master is no longer at its site (kiwi-modules 0.236.0, mesh 0.10.0).
+- New: desktops follow a master named by a DNS name to its new address, both masters, also while it is silent; with the kill switch armed the agent takes the address the kill switch found (kiwi-killswitch 0.8.0).
+- New: while a job runs, the control page and Kiwi Server show a bar on every page with how far it is, what failed and Open job; a failed one stays until opened.
+- New: each machine keeps the newest network backup on its boot partition too, encrypted as the offsite host gets it, so that the emergency recovery finds one when every disk is locked.
+- Changed: Overview shows problems first and the counts as chips, and its first line is never green while a disk waits for unlock; Domain, VPN subnet and the masters lead to where they are set. The Settings foot counts the changes and has Discard.
+- Fixed: after Save the page says what is true: the machines take most settings within a minute; only Disk unlock, Tang servers, a warm standby, the runbook and the SSH port wait for Update network.
+- Fixed: Remove and erase and Delete network say which data disk was not erased instead of calling the machine erased.
+- Fixed: texts and docs that said something untrue or named labels that changed.
+- Hardening after outside reviews: the secret store (how it opens, closes and changes its keys, how secrets reach machines, what the audit log records); backups and restores (network backups are stored one at a time and whole, restores do not write over other files, prune reaches every client and frees space each time, failed steps of a move or a standby copy are no longer counted as done); Disk unlock (a Tang server answers for a machine until its disk is bound anew).
+- Tests: a drill that builds a simulated network in the lab (two masters, a home with Tang).
+
 ## 2.437.0 — 2.437.0: first-run fixes; validate names VPN peers that belong to nothing
 
 - Fixed: first run: a machine with Backup server ticked takes the backups of the others, instead of the gateway.

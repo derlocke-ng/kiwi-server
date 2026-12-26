@@ -7,8 +7,9 @@
 # machine, Set up; then Add for what comes later.
 #
 #   tests/drills/sim-network.sh lab                 the lab: its networks, the home's router, the WebDAV stand-in, admin1
-#   tests/drills/sim-network.sh STAGE               one stage of the build (questions, master, vpn, home, second, mini,
-#                                                   backups, pcs, managed, dhcp, powercut), each again on a lab that stands
+#   tests/drills/sim-network.sh STAGE               one stage, in this order: code toolchain questions master vpn home dhcp
+#                                                   pcvm pcs (NAMES) second minivm mini switch backups accounts managed
+#                                                   powercut; each again on a lab that stands
 #   tests/drills/sim-network.sh stop|start          every VM shut down in order, its definition kept in the folder / started again
 #   tests/drills/sim-network.sh down                everything of it removed (the list printed first)
 #   tests/drills/sim-network.sh on NAME COMMAND     a command as root on one of its machines
@@ -17,7 +18,8 @@
 #
 # Lab on VMHOST (default lemlab: ~/kiwi-dev/LEM-LAB.md), files in /mnt/nvme_2tb/share/virt/sim, VMs sim-*, networks sim-out
 # (203.0.113.0/24, NAT: "the Internet", where the masters and the WebDAV stand-in are) and sim-home (10.86.0.0/24, isolated:
-# the home; its router, an OpenWrt VM, leads it out to sim-out with NAT; the VM host at .254 is the jump host only). Domain `sim`.
+# the home; its router, an OpenWrt VM, leads it out to sim-out with NAT; the VM host at .254 is the jump host only). Domain
+# `internal` (the questions' safe choice).
 # Lab secrets are test values: the lab's SSH key and the controller's keyring in RAM on the VM host (/dev/shm/sim) and on
 # admin1 (/run/sim), a copy in this computer's RAM ($XDG_RUNTIME_DIR/kiwi-sim) so that a start after the VM host's restart works.
 # Nothing is printed. Wake-on-LAN: a VM does not start from a magic packet; a listener on the home's bridge stands in for the
@@ -172,7 +174,8 @@ code() {        # this checkout on admin1
     (cd "$top" && tar c --exclude=__pycache__ bin lib modules roles data container kiwi.manifest VENDORED packaging examples) \
         | a1 'rm -rf /home/admin/kiwi && mkdir -p /home/admin/kiwi && tar x -C /home/admin/kiwi --no-same-owner && chown -R admin: /home/admin'; }
 
-keyring_out() { a1 'cd /run/sim 2>/dev/null && tar c keyring 2>/dev/null' > "$K/keyring.tar"; chmod 600 "$K/keyring.tar"; }   # its copy here, in RAM
+keyring_out() {  # its copy here, in RAM; kept as it was when admin1 does not answer or its keyring is empty (26 Dec: a stop lost it)
+    (umask 077; a1 'cd /run/sim 2>/dev/null && test -n "$(ls keyring)" && tar c keyring 2>/dev/null' > "$K/keyring.new") && [ -s "$K/keyring.new" ] && mv "$K/keyring.new" "$K/keyring.tar"; rm -f "$K/keyring.new"; }
 keyring_in() { [ -s "$K/keyring.tar" ] && a1 'mkdir -p /run/sim && cd /run/sim && tar x && chown -R admin: /run/sim' < "$K/keyring.tar"; true; }
 
 dav() {         # the outside provider: a WebDAV folder over HTTPS (rclone), its own CA; user and password in RAM on the VM host
@@ -356,6 +359,13 @@ t_accounts() {  # the Accounts app on sapote (ticked off in the questions by the
 dk() {          # METHOD PATH [JSON]: the control page's API as this controller (admin1) calls it; FETCH PATH FILE fetches a file
     a1 "cd /home/admin && runuser -u admin -- env XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus HOME=/home/admin PATH=/home/admin/bin:/usr/bin:/bin python3 /home/admin/bin/desk.py $(printf '%q ' "$@")"; }
 
+desk_luks() {   # NAME: a desktop's LUKS password, as the network keeps it (its page shows it to an admin), typed on its keyboard
+    local n=$1
+    typer
+    a1 "cd /home/admin/sim && runuser -u admin -- env XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus HOME=/home/admin PATH=/home/admin/bin:/usr/bin:/bin PYTHONPATH=/home/admin/kiwi/lib python3 -c 'import sys; from kiwiserver import config, clientagent; sys.stdout.write(clientagent.disk_password(config.Fleet.load(\"fleet.yaml\"), \"$n\"))'" \
+        | vh "umask 077; cat > $R/$n.luks; python3 $D/sim-type.py $N-$n $R/$n.luks; rm -f $R/$n.luks"
+}
+
 t_managed() {   # user3, the person's third PC, as a *Managed desktop*: added, its media made by the control node with the defaults its
     # Installation shows, fetched, installed with nobody at the keyboard (UEFI, Secure Boot, a TPM, as a PC has), joined by itself
     local n=user3 job st
@@ -397,9 +407,7 @@ PY
     # Bluefin Classic (the default) has no Clevis binding at the install: its first start asks for the LUKS password the network
     # keeps (the desktop's page shows it to an admin). Typed on its keyboard here as an admin would, never printed
     if ! wait_for 240 eval "k desktop list $F | grep -qE '^$n +on'"; then
-        typer
-        a1 "cd /home/admin/sim && runuser -u admin -- env XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus HOME=/home/admin PATH=/home/admin/bin:/usr/bin:/bin PYTHONPATH=/home/admin/kiwi/lib python3 -c 'import sys; from kiwiserver import config, clientagent; sys.stdout.write(clientagent.disk_password(config.Fleet.load(\"fleet.yaml\"), \"$n\"))'" \
-            | vh "umask 077; cat > $R/$n.luks; python3 $D/sim-type.py $N-$n $R/$n.luks; rm -f $R/$n.luks"
+        desk_luks $n
         say "    $n asked for its LUKS password at its first start: typed (the network keeps it)"
     fi
     wait_for 1200 eval "k desktop list $F | grep -qE '^$n +on'"; check $? "$n enrolled by itself and reports"
@@ -509,6 +517,7 @@ PY
 # ---- stop, start, down -------------------------------------------------------------------------------------------------------------
 t_stop() {      # shut down in order, at most five minutes each, then off; the definitions kept in the folder
     local n
+    keyring_out
     for n in $ORDER_DOWN; do
         vh "$V dominfo $N-$n" >/dev/null 2>&1 || continue
         vh "$V dumpxml --inactive $N-$n > $D/$n.xml"
@@ -516,7 +525,6 @@ t_stop() {      # shut down in order, at most five minutes each, then off; the d
         vh "$V shutdown $N-$n >/dev/null 2>&1"
         wait_for 300 is_off $n || { say "    $n did not shut down in five minutes: switched off"; vh "$V destroy $N-$n >/dev/null 2>&1"; }
     done
-    keyring_out 2>/dev/null
     vh "$V list --all | grep ' $N-'"; vh "! $V list --state-running --name | grep -q '^$N-'"; check $? "every VM of the lab is off"; }
 is_off() { [ "$(domstate $1)" = "shut off" ]; }
 t_start() {     # defined again from the folder if the container was made anew, then started: router, admin1, the servers
@@ -533,8 +541,14 @@ t_start() {     # defined again from the folder if the container was made anew, 
     wait_for 300 answers ${IP[sudachi]}; sleep 200; answers ${IP[loquat]} && answers ${IP[sapote]} && answers ${IP[pomelo]} || reopen "$LOGS/start.log"
     # parfait, the second master, has no Tang server: Disk unlock says "Manual: Unlock disk or LUKS password"
     wait_for 120 answers ${IP[pavlova]}; check $? "pavlova opens through its tunnel to loquat and sapote"
-    answers ${IP[parfait]} || { k unlock $F parfait >> "$LOGS/start.log" 2>&1 </dev/null; check $? "parfait: Unlock disk from admin1"; wait_for 180 answers ${IP[parfait]}; check $? "parfait runs"; }
+    # (26 Dec: `unlock parfait` said "its boot system has no SSH (unlock.ssh): type the LUKS password at its console", finding 27)
+    answers ${IP[parfait]} || { k unlock $F parfait >> "$LOGS/start.log" 2>&1 </dev/null || { typer
+        a1 "cat /home/admin/sim/secrets/luks/parfait.key" | vh "umask 077; cat > $R/parfait.luks; python3 $D/sim-type.py $N-parfait $R/parfait.luks; rm -f $R/parfait.luks"; }
+        wait_for 180 answers ${IP[parfait]}; check $? "parfait runs (its LUKS password typed at its console)"; }
     for n in $PCS; do vh "$V dominfo $N-$n" >/dev/null 2>&1 && start $n; done
+    # user3 (Bluefin Classic) asks for its LUKS password at every start, also with rings=home (finding 28)
+    if vh "$V dominfo $N-user3" >/dev/null 2>&1 && ! wait_for 240 eval "k desktop list $F | grep -qE '^user3 +on'"; then
+        desk_luks user3; wait_for 300 eval "k desktop list $F | grep -qE '^user3 +on'"; check $? "user3 reports again (its LUKS password typed)"; fi
     state "start: the lab runs again ($(who_runs pavlova parfait loquat sapote pomelo sudachi))"; }
 who_runs() {    # NAME...: "NAME runs" or "NAME waits" (no sshd on 22: its disk is not open), one line
     local n out=""; for n in "$@"; do if answers ${IP[$n]}; then out+="$n runs, "; else out+="$n waits, "; fi; done; echo "${out%, }"; }
@@ -549,7 +563,7 @@ reopen() {      # LOG: what a person does when the home waits at boot (the power
         typer; a1 "cat /home/admin/sim/secrets/luks/loquat.key" | vh "umask 077; cat > $R/loquat.luks; python3 $D/sim-type.py $N-loquat $R/loquat.luks; rm -f $R/loquat.luks"
         wait_for 180 answers ${IP[loquat]}; check $? "loquat opens with its LUKS password typed at its console (secrets/luks/loquat.key)"; fi
     wait_for 300 eval "lab admin1 \"curl -sS -m 10 -o /dev/null --cacert /home/admin/sim/control/ca.pem https://control.internal/\""; check $? "the control page answers"
-    say "    then: $(who_runs $servers)"
+    say "    then: $(who_runs loquat sapote pomelo sudachi)"
     for n in sapote pomelo; do answers ${IP[$n]} && continue
         dk POST /api/jobs "{\"action\": \"ring-window\", \"module\": \"sw-$n\"}" >> "$log" 2>&1; check $? "the control page starts sw-$n for a while"; done
     for n in sapote pomelo; do wait_for 300 answers ${IP[$n]}; check $? "$n opens by itself within the window"; done
@@ -596,7 +610,7 @@ case ${1:-} in
 on) shift; on "$@"; exit $? ;;
 kiwi) shift; k "$@"; exit $? ;;
 lab|stop|start|down|status) t=$1; shift; t_$t "$@" ;;
-*) declare -F "t_${1:-}" >/dev/null || { sed -n '9,18p' "$0"; exit 2; }; t=$1; shift; t_$t "$@" ;;
+*) declare -F "t_${1:-}" >/dev/null || { sed -n '9,19p' "$0"; exit 2; }; t=$1; shift; t_$t "$@" ;;
 esac
 [ $fails = 0 ]; exit
 }

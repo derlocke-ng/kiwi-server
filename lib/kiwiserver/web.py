@@ -3992,7 +3992,10 @@ def make_app(control: Control):
 
     @app.get("/setup/hoster/{handle}")
     def setup_hoster_state(handle: str):
-        s = control.hoster_state(handle) if control.fresh() else None
+        closed = first_run_closed()         # (as the app's route: also while this machine is taken into a network)
+        if closed:
+            return closed
+        s = control.hoster_state(handle)
         if s is None:
             return JSONResponse({"error": "no such sign-in"}, status_code=404)
         return JSONResponse(s, headers={"Cache-Control": "no-store"})

@@ -2269,7 +2269,7 @@ class TestArmbian(Base):
         ssh = [c for c, _i in calls if c[0] == "ssh"]
         self.assertTrue(ssh and all(c[:4] == ["ssh", "-o", "BatchMode=yes", "admin@papaya"] and c[-1].startswith("sudo sh -c ")
                                     for c in ssh), ssh[:2])
-        self.assertTrue(all(b"command -v docker || command -v podman" in i for c, i in calls if c[-1].endswith("'bash -s'")))
+        self.assertTrue(all(armbian_build.RUNTIME.encode() in i for c, i in calls if c[-1].endswith("'bash -s'")))    # (the runtime that runs: test_builder_engine)
         f.hosts["n2"].cfg["armbian"]["builder"] = "papaya"                  # a machine of the fleet by its name
         self.assertEqual(armbian_build.Builder(f.hosts["n2"]).name, "papaya")
         f.hosts["papaya"].cfg["node"]["modules"] = []

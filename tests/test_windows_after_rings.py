@@ -114,7 +114,7 @@ class TestWindowsAfterRings(unittest.TestCase):
     def test_without_rings_nothing_moves(self):
         f = self.fleet({"papaya": tang("home"), "plain": {},
                         "operator": opened_by("operator"),                  # a Tang server no machine runs (the operator's)
-                        "asks": {"unlock": {"rings": ["home"], "threshold": 1, "opens": "by-a-person"}},
+                        "asks": {"unlock": {"rings": ["home"], "threshold": 1, "at_boot": "on-demand"}},     # (no planned restart)
                         "off": opened_by("home", updates={"enabled": False})})
         for name in ("plain", "operator", "asks"):
             self.assertEqual(self.window(f, name), "Sun@03:30+90", name)
@@ -129,9 +129,9 @@ class TestWindowsAfterRings(unittest.TestCase):
         f = self.fleet({"papaya": tang("home", updates={"enabled": False}), "lime": opened_by("home")})
         self.assertEqual(self.window(f, "lime"), "Sun@03:30+90")
 
-    def test_its_switch_and_every_tang_servers_machine_count(self):
+    def test_every_tang_servers_machine_counts(self):
         f = self.fleet({"papaya": tang("home"), "medlar": tang("own", updates={"time": "05:30"}),
-                        "lime": {"unlock": {"rings": ["home"], "threshold": 1, "switch": "own"}}})
+                        "lime": {"unlock": {"rings": ["home", "own"], "threshold": 2}}})
         self.assertEqual(self.window(f, "lime"), "Sun@07:30+90")            # after medlar's, which starts after papaya's
         self.assertEqual(windows.why(windows.of(f.hosts["lime"])),
                          "After the maintenance windows of papaya and medlar: its Tang servers run there")

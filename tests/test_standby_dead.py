@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
 from kiwiserver import (auditwords, careful, cli, config, control as controlmod, facts, fleetstate, machineagent as agent, may,  # noqa: E402
-                        partmove, partstandby as ps, remote, ui, util)
+                        partmove, partstandby as ps, remote, ui, unitsh, util)
 from kiwiserver.util import KiwiError  # noqa: E402
 import test_kiwiserver as tk  # noqa: E402
 from test_kiwiserver import Base, write  # noqa: E402
@@ -1436,7 +1436,8 @@ class TestAgent(Base):
     def word(self, what, at=None, key=KEY, name="quince", waited=0):
         at = int(at or time.time())
         write(self.tmp + "/answer", "standby vault %s %d %s\n" % (what, at, agent.standby_signature(key, name, "vault", what, at)))
-        head = agent.HMAC + re.search(r"^sig\(\) \{.*\}$", agent.SCRIPT, re.M).group(0)
+        # (its sig with the HMAC it calls: the key never on a command line, unitsh.HMAC; as test_zone takes it)
+        head = unitsh.HMAC + "\n" + re.search(r"(?m)^sig\(\) \{.*\}", agent.SCRIPT).group(0)
         write(self.tmp + "/key", KEY)
         r = subprocess.run(["bash", "-c", "NAME=quince\nd=%s\n" % self.tmp + head + "\n" +
                             "asked=$(($(cut -d. -f1 /proc/uptime) - %d))\n" % waited + self.fn("standby_word") + "\nstandby_word %s/answer" % self.tmp],

@@ -61,25 +61,6 @@ by() {          # SEND: a function that asks $URL with "${lan_opt[@]}" and print
 }
 '''
 
-# HMAC-SHA256 (RFC 2104) of stdin with the key in file $1, in hex, as `openssl dgst -sha256 -hmac "$(cat FILE)"` gives it, with
-# the key on no command line: bash's own printf, and pipes into od and sha256sum. The message is read once, as it comes
-HMAC = r'''
-hmac() {
-    local k h i x ip='' op='' iv=''
-    k=$(cat "$1" 2>/dev/null) && [ -n "$k" ] || return 1
-    h=$(printf '%s' "$k" | od -An -v -tx1 | tr -d ' \n')
-    [ "${#h}" -le 128 ] || h=$(printf '%s' "$k" | sha256sum | cut -c1-64)
-    while [ "${#h}" -lt 128 ]; do h=${h}00; done
-    for ((i = 0; i < 128; i += 2)); do
-        printf -v x '\\x%02x' $((16#${h:i:2} ^ 0x36)); ip+=$x
-        printf -v x '\\x%02x' $((16#${h:i:2} ^ 0x5c)); op+=$x
-    done
-    h=$({ printf '%b' "$ip"; cat; } | sha256sum | cut -c1-64)
-    for ((i = 0; i < 64; i += 2)); do iv+="\\x${h:i:2}"; done
-    { printf '%b' "$op"; printf '%b' "$iv"; } | sha256sum | cut -c1-64
-}
-'''
-
 SCRIPT = r'''#!/bin/bash
 # kiwi-server: this machine's machine agent (docs/design/scale.md). Every minute it tells the control node
 # how this machine is: what the control node used to log in for. Signed with a key of this
@@ -89,8 +70,9 @@ SCRIPT = r'''#!/bin/bash
 d=${KIWI_AGENT_DIR:-/etc/kiwi-server/agent}
 . "$d/conf" || exit 0
 st=${KIWI_AGENT_STATE:-/var/lib/kiwi-server/agent}; mkdir -p -m 0700 "$st" 2>/dev/null
-''' + WAYS.strip("\n") + "\n" + HMAC.strip("\n") + "\n" + atrest.OWN_DISKS + r'''body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
-sig() { hmac "$d/key"; }
+''' + WAYS.strip("\n") + "\n" + atrest.OWN_DISKS + r'''body=$(mktemp) || exit 0; head=$(mktemp) || exit 0; resp=$(mktemp) || exit 0; trap 'rm -f "$body" "$head" "$resp"' EXIT
+''' + unitsh.HMAC.strip("\n") + r'''
+sig() { kiwi_hmac "$d/key" 2>/dev/null; }      # (the key never on a command line: unitsh.HMAC)
 # from install media: a key of the media's own (media-key, media-id), good for this once. The control node answers it
 # with the machine's own key, sealed and signed with the media's; the media's key goes, and a second use of the same
 # media is refused there and said (docs/design/engine.md, "A new machine"; the security scan of 20 Dec 2026)
@@ -98,7 +80,7 @@ first_key() {
     [ -s "$d/media-key" ] && [ -s "$d/media-id" ] || return 1
     local now boot id sign out at s sealed rest
     now=$(date +%s); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); id=$(cat "$d/media-id")
-    sign=$(printf 'first-key\n%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$id" | hmac "$d/media-key")
+    sign=$(printf 'first-key\n%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$id" | kiwi_hmac "$d/media-key" 2>/dev/null)
     [ -n "$sign" ] || return 1
     fk_send() {
         curl -sS "${lan_opt[@]}" --max-time 20 --cacert "$d/ca.pem" -o "$resp" -w '%{http_code}' -X POST \
@@ -108,7 +90,7 @@ first_key() {
     by fk_send
     if [ "$out" != 200 ]; then logger -t kiwi-agent "its own key: the control node said $out $(head -c 200 "$resp" 2>/dev/null)"; return 1; fi
     read -r _ at s sealed rest < <(grep '^kiwi-key ' "$resp" | head -n 1)
-    if [ -z "$sealed" ] || [ "$(printf 'kiwi-key\n%s\n%s\n%s' "$NAME" "$at" "$sealed" | hmac "$d/media-key")" != "$s" ]; then
+    if [ -z "$sealed" ] || [ "$(printf 'kiwi-key\n%s\n%s\n%s' "$NAME" "$at" "$sealed" | kiwi_hmac "$d/media-key" 2>/dev/null)" != "$s" ]; then
         logger -t kiwi-agent "its own key: the answer is not signed by the control node"; return 1
     fi
     (umask 077; printf '%s' "$sealed" | base64 -d 2>/dev/null \
@@ -295,8 +277,8 @@ ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), a
 # has (clevis luks pass: those Tang servers must answer), binds the new one (Clevis checks each Tang server's key against
 # the thumbprint named), then removes the old one. No LUKS password travels. What it could not do waits in $eng/rings
 # ("waits WHY"), which its report says; an apply from the control node binds it with the LUKS password on record
-ring_bind() {   # DEV FILE: DEV bound as FILE says. 0: it is (now, or was); 1: not, and why is in $ring_why
-    local dev=$1 f=$2 listing slots slot want_t want_u have_t have_u tmp fresh
+ring_bind() {   # DEV FILE SUM: DEV bound as FILE says; SUM keeps the tree it bound last. 0: it is (now, or was); 1: not, and why is in $ring_why
+    local dev=$1 f=$2 sum=$3 listing slots slot want_t want_u have_t have_u want_s have_s tmp fresh
     ring_why=; ring_bound=
     # (without Self-unlock's own slot, which goes with the next start: selfunlock.py)
     listing=$(clevis luks list -d "$dev" 2>/dev/null | grep -v '^[0-9]*: tpm2 ')
@@ -305,7 +287,14 @@ ring_bind() {   # DEV FILE: DEV bound as FILE says. 0: it is (now, or was); 1: n
     have_u=$(printf '%s\n' "$listing" | grep -o '"url":"[^"]*"' | sort -u | tr '\n' ' ')
     want_t=$(sed -n 's/.*"t":\([0-9]*\)}$/\1/p' "$f" | tail -n 1)          # (sorted keys: the outer threshold is last)
     want_u=$(grep -o '"url":"[^"]*"' "$f" | sort -u | tr '\n' ' ')
-    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ]; then return 0; fi
+    # the keys too (a machine's own key on each Tang server, tangkeys.py): the tree it bound last. One bound by an apply counts
+    # as this one the first time
+    want_s=$(tr -d '\n' < "$f" | sha256sum | cut -c1-32); have_s=$(cat "$sum" 2>/dev/null)
+    if [ "$(printf '%s' "$slots" | wc -w)" = 1 ] && [ "$have_t" = "$want_t" ] && [ "$have_u" = "$want_u" ] \
+            && { [ -z "$have_s" ] || [ "$have_s" = "$want_s" ]; }; then
+        [ -n "$have_s" ] || echo "$want_s" > "$sum"
+        return 0
+    fi
     apply_lock || { ring_why=busy; return 1; }      # an apply over SSH runs: it may bind it right now
     # (a new binding that did not give the disk's key went again: the next try waits 15 minutes, each writes to the LUKS header)
     ring_why="its new Tang servers do not give its key from this machine now"
@@ -335,6 +324,7 @@ ring_bind() {   # DEV FILE: DEV bound as FILE says. 0: it is (now, or was); 1: n
         rm -rf "$tmp"; touch "$eng/rings.tried"
         ring_why="its new Tang servers do not give its key from this machine now"; return 1
     fi
+    echo "$want_s" > "$sum"
     rm -rf "$tmp"                   # (the key was in /run, RAM, for these seconds only)
     rm -f "$eng/rings.tried"
     for slot in $slots; do
@@ -359,7 +349,7 @@ rings() {
         else echo "waits more than one disk has a Tang binding:$devs" > "$eng/rings"; fi
         return 0
     fi
-    if ring_bind "$1" "$f"; then
+    if ring_bind "$1" "$f" "$eng/rings.sum"; then
         if [ -n "$ring_bound" ]; then echo "bound $(date +%s)" > "$eng/rings"
         else [ "$(cut -d' ' -f1 "$eng/rings" 2>/dev/null)" = bound ] || echo ok > "$eng/rings"; fi
     else
@@ -373,7 +363,7 @@ rings() {
         [ "$way" = tang ] || continue
         dev=$(blkid -c /dev/null -U "$uuid" 2>/dev/null </dev/null) || continue
         clevis luks list -d "$dev" 2>/dev/null </dev/null | grep -q '^[0-9]*: sss ' || continue
-        ring_bind "$dev" "$f" </dev/null || { [ "$ring_why" = busy ] || logger -t kiwi-agent "its data disk at $at keeps its Tang binding: $ring_why"; }
+        ring_bind "$dev" "$f" "$eng/rings.$uuid.sum" </dev/null || { [ "$ring_why" = busy ] || logger -t kiwi-agent "its data disk at $at keeps its Tang binding: $ring_why"; }
     done < "$table"
 }
 engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW WINDOW SIGNATURE"
@@ -539,6 +529,14 @@ opener_take() {
         mkdir -p "$run" && echo "$at" > "$run/opener.new" && mv -f "$run/opener.new" "$run/opener"
         return 0
     done < "$1"
+}
+# ---- a machine that runs Tang servers: whom they may always answer for, the lines "tang MACHINE CONTAINER NUMBER NAMES SIGNATURE"
+# of the control node's answer; the script there checks each signature and number (tangkeys.py, HOST_SCRIPT's take)
+tang_take() {
+    grep -q '^tang ' "$1" 2>/dev/null || return 0
+    [ -x /usr/local/sbin/kiwi-tang-keys ] || return 0
+    /usr/local/sbin/kiwi-tang-keys take "$1" 2>&1 | head -n 5 | while read -r said; do logger -t kiwi-agent "Tang: $said"; done
+    return 0
 }
 # ---- netboot (docs/design/local-first.md, 2): on a machine with the netboot app the control node's answer
 # names the installers that wait for its LAN's machines (MAC=checksum; MAC=- one to drop). Each one it does
@@ -853,7 +851,7 @@ else
 fi
 now=$(date +%s); asked=$(cut -d. -f1 /proc/uptime); boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 sum=$(sha256sum "$body" | cut -d' ' -f1)
-sign=$(printf '%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$sum" | hmac "$d/key")
+sign=$(printf '%s\n%s\n%s\n%s' "$NAME" "$now" "$boot" "$sum" | sig)
 send() {
     curl -sS "${lan_opt[@]}" --max-time "$wait" --cacert "$d/ca.pem" -o "$resp" -D "$head" -w '%{http_code}' -X POST \
         -H "Content-Type: text/plain" -H "X-Kiwi-Host: $NAME" -H "X-Kiwi-Time: $now" -H "X-Kiwi-Boot: $boot" \
@@ -890,6 +888,7 @@ if [ "$out" = 200 ]; then
     engine "$resp"      # (a machine from its install media has no kiwi-stack yet: its first pieces bring the role)
     zone_view           # and its view of them, as its pieces say
     opener_take "$resp" # a machine whose disk the control node opens at boot: it is there for it
+    tang_take "$resp"   # its Tang servers: whom they answer for
     netboot "$resp"     # a netboot node: the installers that wait for its LAN's machines
     (ssh_cert) || true  # its SSH host certificate, as its pieces bring it
     (rings) || true     # its disk bound to the Tang servers its pieces name

@@ -17,15 +17,17 @@ keep working, and the docs write them as the code has them:
 | `/recovery`, `kiwi-server recovery` | Recovery plan |
 | `/unlock`, `kiwi-server nbde`, `kiwi-server unlock` without a machine | Disk unlock |
 | `/federation`, `kiwi-server federate` | Linked networks |
-| `unlock.opens: by-itself`, `by-a-person` | At boot: Automatic, Manual |
+| `unlock.at_boot: automatic`, `planned`, `on-demand` | At boot: Automatic, Planned restarts, On demand |
+| `unlock.minutes` | Unlock disk (min) |
+| `paused: true` under `defaults: unlock:` | Pause automatic unlock |
 | `unlock.rings`, `unlock.via` | Tang servers, Tang URLs |
 | `unlock.threshold`, `unlock.control_threshold` | Required responses |
-| `unlock.switch`, `kiwi-server ring` | Dedicated Tang server |
+| `tang.stopped`, `kiwi-server ring` | a Tang server's switch: off, it answers nobody |
 | `unlock.ssh`, `unlock.ssh_from` | Boot SSH, Allowed networks |
 | `unlock.leash` | Reboot on Tang loss |
 | `unlock.self: updates`, `unlock.self_hours` | Self-unlock for updates, Self-unlock limit |
 | `unlock.control` | Secret store: Tang servers |
-| `recovery:` in the fleet file | Runbook; `recovery.unlock` is Control node unlock |
+| `recovery:` in the fleet file | Runbook |
 
 Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too:
 "nbde", "defaults", "home", "audit log", "threshold", "leash", and "hostname" written in one word.
@@ -215,9 +217,11 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 |---|---|---|
 | Disk unlock | the area, and a machine's settings section, for how a disk is unlocked at boot | |
 | Network unlock (NBDE) | the automatic method. Network-bound disk encryption: each disk is bound with Clevis to Tang servers and unlocks at boot while they answer | [Red Hat NBDE](https://access.redhat.com/articles/6987053) |
-| At boot | a machine's setting: *Automatic* (network unlock) or *Manual* (its LUKS password, or Unlock disk) | [Red Hat](https://docs.redhat.com/en/documentation/Red_Hat_Enterprise_Linux/10/html/security_hardening/configuring-automated-unlocking-of-encrypted-volumes-by-using-policy-based-decryption) |
-| Tang server | one Tang instance; by its role a dedicated, emergency, health, control or controller Tang server | [Tang](https://github.com/latchset/tang) |
-| Dedicated Tang server | a Tang server for one machine alone: stopping it turns that machine's network unlock off | |
+| At boot | a machine's setting: *Automatic* (unlocked without a person after every restart), *Planned restarts* (after restarts Kiwi made), *On demand* (it waits for Unlock disk) | [Red Hat](https://docs.redhat.com/en/documentation/Red_Hat_Enterprise_Linux/10/html/security_hardening/configuring-automated-unlocking-of-encrypted-volumes-by-using-policy-based-decryption) |
+| Tang server | one Tang instance; each machine and PC has a key of its own on it, and it answers only for those it may | [Tang](https://github.com/latchset/tang) |
+| Pause automatic unlock | the network's one switch: while it is on, every Automatic machine acts as Planned restarts | |
+| Unlock disk | the button: its Tang servers answer for it for some minutes, or its LUKS password goes over Boot SSH | |
+| Emergency key | where more than one Tang server is required, a second key of the machine's own, any one enough, after Unlock disk only | |
 | Tang keys | a Tang server's own key pair; it never holds part of a disk's key | (same source) |
 | Clevis binding | a disk's link to Tang servers | [clevis-luks-bind(1)](https://github.com/latchset/clevis/blob/master/src/luks/clevis-luks-bind.1.adoc) |
 | Clevis policy | which Tang servers together unlock a disk | [clevis-encrypt-sss(1)](https://github.com/latchset/clevis/blob/master/src/pins/sss/clevis-encrypt-sss.1.adoc) |

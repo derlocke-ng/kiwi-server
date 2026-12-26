@@ -278,6 +278,8 @@ class TestApiForms(WebBase):
         self.assertEqual(answers("{}")[1], {"safe": False, "why": ""})         # an answer that does not say it is no yes
         self.assertEqual([answers("error: x", 1)[0], answers("not JSON")[0]], [409, 409])
         self.assertEqual(self.call("GET", "/api/unlock/nobody/tunnel")[0], 404)
+        # without a login or a token: nothing, not even whether there is such a machine
+        self.assertEqual([self.call("GET", p, token="")[0] for p in (path, "/api/unlock/nobody/tunnel")], [401, 401])
         self.assertEqual(self.call("GET", path + "?master=--porcelain")[0], 400)
         from kiwiserver import may
         self.assertEqual(may.takes("GET", "/api/unlock/{name}/tunnel"), "secrets")

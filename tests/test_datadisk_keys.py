@@ -52,7 +52,7 @@ class TestTheWay(test_kiwiserver.Base):
                           (enc, "file"),                                                        # encrypted, no Tang server
                           (dict(enc, encryption=False), ""),                                    # the machine says: not encrypted
                           (dict(enc, unlock={"rings": ["home"]}), "tang"),                      # it opens with Tang servers
-                          (dict(enc, unlock={"rings": ["home"], "opens": "by-a-person"}), "file"),      # automated unlocking off
+                          (dict(enc, unlock={"rings": ["home"], "at_boot": "on-demand"}), "tang"),      # its Tang servers silent for it
                           # a Tang server that somebody forwards to its boot system answers nothing once it runs
                           (dict(enc, unlock={"rings": ["home"], "via": {"home": "http://127.0.0.1:7500"}}), "file"),
                           (dict(enc, unlock={"rings": ["home"], "via": {"home": "http://203.0.113.9:7611"}}), "tang")):
@@ -109,7 +109,7 @@ class TestTheWay(test_kiwiserver.Base):
         self.assertLess(one.index("rc, tgt = remote.run_apart(tgt, times + run_role("), one.rindex("data_disk_keys(h, tgt)"))
         bind = util.read_text(unlock.__file__)
         bind = bind[bind.index("def bind(host, tgt, servers, force=False):"):bind.index("def data_way(host):")]
-        self.assertIn("data_disks(host, tgt, wanted_tree, anew=force)", bind)           # with the tree the system disk was bound to
+        self.assertIn("data_disks(host, tgt, wanted_tree, servers=servers, anew=force)", bind)     # with the tree the system disk was bound to
 
 
 @unittest.skipUnless(all(shutil.which(t) for t in ("sh", "bash", "awk", "base64", "realpath", "timeout")), "sh, bash or coreutils missing")

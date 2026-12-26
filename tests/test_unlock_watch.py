@@ -79,7 +79,7 @@ class PageNotifiesTest(WebBase):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         status, body = self.ask("/")
         self.assertIn('es.addEventListener("waiting"', body)
-        self.assertIn('" waits for unlock", {body: "Unlock disk"', body)
+        self.assertIn('" waits for unlock", {body: "Tap to unlock."', body)
         req = urllib.request.Request(self.url + "/api/v1/events", headers={"Cookie": self.cookie})
         with mock.patch.object(controlmod.Control, "waiting_since", lambda c, names, now=None: {"quince": 1766000000}):
             with urllib.request.urlopen(req, timeout=10) as r:

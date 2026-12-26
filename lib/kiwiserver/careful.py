@@ -337,18 +337,22 @@ def unlocks_itself(host, tgt, run=remote.run):
         return False
 
 
-def kept_from_restart(host, tgt=None, run=remote.run):
-    """Why an update must not restart this machine now, or "": its disk opens only when someone unlocks it, it waits
-    at boot for a Tang server forwarded to it, or the Tang servers that open it do not answer now. Its own maintenance
-    window does not restart it then either (unlock's key-only and rings-answer guards); the update restarted it past
-    them (kiwi2, 13 Dec 2026: Update network rebooted crumble-b, which waited at boot for its LUKS password)."""
+def kept_from_restart(host, tgt=None, run=remote.run, opened=False):
+    """Why an update must not restart this machine now, or "": its disk opens only when someone unlocks it (its At boot says
+    so, or it has its LUKS password only), it waits at boot for a Tang server forwarded to it, or the Tang servers that open it
+    do not answer now. Its own maintenance window does not restart it then either (unlock's key-only and rings-answer guards);
+    the update restarted it past them (kiwi2, 13 Dec 2026: Update network rebooted crumble-b, which waited at boot for its
+    LUKS password). `opened`: a person's "Unlock it too", or the control node before a planned restart, let its Tang servers
+    answer for it for this restart (unlock_disks), and the control node sends its LUKS password where it has no Tang."""
     from . import unlock
     # (forwarded() counts rings against the threshold, so a machine without any ring "waits for one": only where it has
     # rings. 2.347.1 asked it of every machine, and no machine without a Tang server was rebooted, unencrypted ones too)
     why = ""
     if unlock.wanted(host) and unlock.forwarded(host) and not unlock.opened_unasked(host):
         why = FORWARDED
-    elif unlock._way(host).startswith("by a person") and not (unlock.ssh_only(host) and unlock.opened_unasked(host)):
+    elif unlock.wanted(host) and unlock.waits_for_a_person(host) and not opened:
+        why = PERSON
+    elif unlock._way(host).startswith("by a person") and not (unlock.ssh_only(host) and (opened or unlock.opened_unasked(host))):
         why = PERSON
     if why and (tgt is None or not unlocks_itself(host, tgt, run)):     # (Self-unlock opens the system's disk; its others below)
         return why
@@ -541,12 +545,12 @@ def one_part(bad):
     return ":" in bad and not any(c.isspace() for c in bad)
 
 
-def _not_waited(host, run, reach):
+def _not_waited(host, run, reach, opened=False):
     """Why nobody waits until this machine is back from its reboot, or ""."""
     if host.target == "coreos-ram":
         return IN_RAM
     try:
-        why = kept_from_restart(host, reach(host), run=run)
+        why = kept_from_restart(host, reach(host), run=run, opened=opened)
     except KiwiError:
         return ""                       # (unreachable: its turn says so)
     return why if why in (PERSON, FORWARDED) else ""
@@ -603,7 +607,7 @@ def _opener_gone(host, tgt, gone, run=remote.run, reach=remote.reach, sleep=time
 
 
 def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.reach, sleep=time.sleep, holds=holds,
-           clock=time.monotonic):
+           clock=time.monotonic, opened=()):
     """The machines rebooted one after the other. Of two masters in use one goes only while the other is well (look), as in a
     careful apply. KiwiError at the first that is not back or not well (the ones after it are not touched), and at the end
     for those left out."""
@@ -611,7 +615,8 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
     from . import asleep, power
     reason = power.GOING_DOWN % "'restarted by kiwi-server power'"
     how = {"run": run, "sleep": sleep, "clock": clock}
-    todo = [(h, OWN if h.name == me else _not_waited(h, run, reach)) for h in order(fleet, roles, hosts, renderer, holds=holds, me=me)]
+    todo = [(h, OWN if h.name == me else _not_waited(h, run, reach, h.name in opened))
+            for h in order(fleet, roles, hosts, renderer, holds=holds, me=me)]
     todo.sort(key=lambda x: 2 if x[0].name == me else 1 if x[1] else 0)         # (stable: each group stays in its order)
     util.say("one after the other, each asked before the next: %s" % ", ".join(h.name for h, _why in todo))
     masters, gone, away, kept = fleet.masters(), {}, [], []
@@ -639,8 +644,9 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
         elif why and h.name != me:
             no = ""                     # (known: it waits, and the question before said so)
         else:
-            no = kept_from_restart(h, tgt, run=run) if unlocks_itself(h, tgt, run) else (
-                kept_from_restart(h) or _opener_gone(h, tgt, gone, reach=reach, **how) or kept_from_restart(h, tgt, run=run))
+            mine_ = h.name in opened
+            no = kept_from_restart(h, tgt, run=run, opened=mine_) if unlocks_itself(h, tgt, run) else (
+                kept_from_restart(h, opened=mine_) or _opener_gone(h, tgt, gone, reach=reach, **how) or kept_from_restart(h, tgt, run=run, opened=mine_))
             no = "" if h.name == me and no in (PERSON, FORWARDED) else no
         if no:
             kept.append(h.name)

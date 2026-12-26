@@ -4,8 +4,11 @@ findfs, wipefs, mkfs.*, findmnt, mount and systemctl, as one program (its first 
 ($FAKE_LUKS): {"disks": {DEVICE: {"uuid", "luks", "slots": {SLOT: sha256 of the key}, "clevis": {SLOT: {"cfg", "key"}},
 "fs", "open", "mounted", "content": bytes at its beginning that no tool knows, "size": its megabytes (1), "blocks": {MEGABYTE: bytes
 there that no tool knows}, "dump_fails": luksDump does}}, "tang": does a Tang server answer, "dead": [the URLs of those that do not],
-"busy": does something use what is mounted}. A key slot opens with the key whose sum it holds, as LUKS
+"busy": does something use what is mounted, "silent": a Tang server answers, but not for this machine's keys (its At boot)}.
+A binding keeps the tree it was made with ("tree"): luksDump lists it among the tokens, and `cryptsetup token export` gives
+its token as Clevis writes it (the advertisements in the JWE's protected header). A key slot opens with the key whose sum it holds, as LUKS
 does, so the tests see what really opens a disk after a script ran. Every call is a line of $FAKE_LUKS.log."""
+import base64
 import hashlib
 import json
 import os
@@ -63,13 +66,34 @@ def free_slot(d):
     return str(n)
 
 
+def b64(o):
+    return base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip("=")
+
+
+def jwe_head(cfg):
+    """The protected header of Clevis's sss JWE for this tree: each Tang server's URL and advertisement, nested as bound."""
+    pins = cfg.get("pins") or {}
+    inner = [b64({"alg": "ECDH-ES", "clevis": {"pin": "tang", "tang": {"url": p["url"], "adv": p.get("adv")}}}) + "..iv.ct.tag"
+             for p in pins.get("tang") or []]
+    subs = pins.get("sss") or []
+    inner += [b64(jwe_head(x)) + "..iv.ct.tag" for x in (subs if isinstance(subs, list) else [subs])]
+    return {"alg": "dir", "clevis": {"pin": "sss", "sss": {"t": cfg.get("t", 1), "jwe": inner}}}
+
+
 def cryptsetup(args, s):
     flags(args, "--batch-mode", "-q")
     opt(args, "--type")
     uuid = opt(args, "--uuid")
     kf = opt(args, "--key-file")
     test = flags(args, "--test-passphrase")
+    token = opt(args, "--token-id")
     cmd = args.pop(0)
+    if cmd == "token" and args[:1] == ["export"]:
+        d = disk(s, args[-1])
+        if token not in d["clevis"] or "tree" not in d["clevis"][token]:
+            return 1
+        print(json.dumps({"type": "clevis", "keyslots": [token], "jwe": {"protected": b64(jwe_head(d["clevis"][token]["tree"]))}}))
+        return 0
     if cmd == "luksFormat":
         d = disk(s, args[0])
         if s.get("cut") == "wipe":                      # (the power goes while the place of the header is overwritten)
@@ -126,6 +150,10 @@ def cryptsetup(args, s):
             return 1
         print(json.dumps({"slots": sorted(d["slots"]), "clevis": sorted(d["clevis"])}))
         print("Keyslots:" + "".join("\n  %s: luks2" % n for n in sorted(d["slots"])))
+        tokens = sorted(n for n, c in d["clevis"].items() if "tree" in c)
+        if tokens:
+            print("Tokens:" + "".join("\n  %s: clevis\n\tKeyslot:    %s" % (n, n) for n in tokens))
+            print("Digests:")
         return 0
     return 1
 
@@ -157,7 +185,7 @@ def clevis(args, s):
         n = free_slot(d)
         secret = "clevis-key-%s-%s" % (dev, n)
         d["slots"][n] = hashlib.sha256(secret.encode()).hexdigest()
-        d["clevis"][n] = {"cfg": json.dumps({"t": cfg["t"], "pins": shown(cfg)}, separators=(",", ":")), "key": secret}
+        d["clevis"][n] = {"cfg": json.dumps({"t": cfg["t"], "pins": shown(cfg)}, separators=(",", ":")), "key": secret, "tree": cfg}
         return 0
     if cmd == "unbind":
         if slot not in d["clevis"]:
@@ -168,6 +196,8 @@ def clevis(args, s):
     if cmd == "pass":
         if slot not in d["clevis"] or not s.get("tang") or d["clevis"][slot].get("old_keys"):      # (bound to Tang keys that are gone)
             return 2
+        if s.get("silent"):
+            return 2
         if any('"%s"' % u in d["clevis"][slot]["cfg"] for u in s.get("dead") or []):
             return 2
         if s.get("low_memory"):     # (cryptsetup's own warning, which Clevis lets through: tests/test_opens.py)
@@ -175,7 +205,7 @@ def clevis(args, s):
         sys.stdout.write(d["clevis"][slot]["key"])
         return 0
     if cmd == "unlock":
-        if not d.get("clevis") or not s.get("tang"):
+        if not d.get("clevis") or not s.get("tang") or s.get("silent"):
             return 2
         d["open"] = name
         open(os.path.join(os.environ.get("FAKE_MAPPER", "/nonexistent"), name), "w").close()

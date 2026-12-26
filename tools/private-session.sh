@@ -47,14 +47,33 @@ EOF
 inside() {      # PID: does it run with this throwaway folder? (never anything of the desktop)
     { tr '\0' '\n' < "/proc/$1/environ" | grep -qE "^XDG_RUNTIME_DIR=$rt(/.*)?$"; } 2>/dev/null
 }
+is_pause() {
+    local exe comm=
+    IFS= read -r -d '' exe < <(readlink -z "/proc/$1/exe" 2>/dev/null) || exe=
+    case "${exe##*/}" in catatonit|podman) return 0 ;; esac
+    IFS= read -r -d '' comm 2>/dev/null < "/proc/$1/comm" || :
+    [[ $comm == $'catatonit\n' || $comm == $'podman\n' ]]
+}
 cleanup() {
-    local d p m
+    local d p= m pause= pidfile="$rt/libpod/tmp/pause.pid"
+    # Podman's pause process has an empty environment. Only inspect the PID it left here.
+    # Require EOF before a NUL or 12 bytes (at most 10 digits and one optional newline).
+    if [ -f "$pidfile" ] && ! IFS= read -r -d '' -n 12 p 2>/dev/null < "$pidfile"; then
+        p=${p%$'\n'}
+        if [[ $p =~ ^[1-9][0-9]{0,9}$ && $p != 1 ]] && is_pause "$p"; then
+            pause=$p
+            kill "$pause" 2>/dev/null || :
+        fi
+    fi
     for d in /proc/[0-9]*; do
         p=${d#/proc/}
         [ "$p" = "$$" ] && continue
         inside "$p" && kill "$p" 2>/dev/null
     done
     sleep 1
+    if [ -n "$pause" ] && is_pause "$pause"; then
+        kill -9 "$pause" 2>/dev/null || :
+    fi
     for d in /proc/[0-9]*; do p=${d#/proc/}; [ "$p" != "$$" ] && inside "$p" && kill -9 "$p" 2>/dev/null; done
     # unmount only below the throwaway folder; the desktop's doc and gvfs are never touched
     while read -r _ m _; do

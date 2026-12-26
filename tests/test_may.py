@@ -88,6 +88,11 @@ class WordsTest(unittest.TestCase):
         self.assertEqual((may.job_needs("restore"), may.job_needs("vps-revert"), may.job_needs("rotate-luks")),
                          ("settings", "settings", "controllers"))
         self.assertIsNone(may.job_needs("no-such-job"))
+        # a reboot without "Unlock it too" is the safer act: whoever may reboot (the outside review of 25 Dec 2026, 6.2); with
+        # Self-unlock, or anything else named: an admin's
+        self.assertEqual([may.job_needs("reboot", at) for at in ("", "no-unlock", "self", "x")], ["jobs", "jobs", "settings", "settings"])
+        # Unlock all is Unlock disk for each machine it names: whoever may unlock
+        self.assertEqual((may.takes("POST", "/unlock/all"), may.job_needs("unlock")), ("jobs", "jobs"))
 
     def test_the_place_a_browser_is_shown(self):
         place = ui.refused_place("admin", "operator")

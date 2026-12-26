@@ -181,12 +181,14 @@ def app_window():
     later = []
     glib = types.SimpleNamespace(idle_add=lambda f, *a: f(*a), timeout_add=lambda _ms, f, *a: later.append((f, a)))
     env = {"subprocess": subprocess, "threading": threading, "json": json, "time": time, "GLib": glib, "cli_env": lambda: dict(os.environ),
-           "machtable": machtable, "uimod": types.SimpleNamespace(heard_down=ui.heard_down, in_words=lambda p, _w: p["text"], problem_words=lambda p, _w: [p["text"]])}
+           "machtable": machtable, "uimod": types.SimpleNamespace(heard_down=ui.heard_down, in_words=lambda p, _w: p["text"], problem_words=lambda p, _w: [p["text"]]),
+           "UnlockDialog": type("UnlockDialog", (), {})}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), path, "exec"), env)
     w = env["Window"]()
     w.generation, w.polling, w.live, w.checked, w.last_seen = 1, True, {}, None, {}
     w._last_live, w._drawing, w.said, w.drawn, w._control_said, w.emergencies, w.silent = None, False, [], [], 0, [], []
     w.b_refresh, w.down_banner, w.down, w.node_away = mock.Mock(), mock.Mock(), ({}, 0), False
+    w.area_bins = {}                # (Disk unlock's area is not drawn here)
     w.locked = lambda: False
     w.remember = lambda text, *_a: w.said.append(text)
     w.update_rows = w.notify_waits = lambda: None

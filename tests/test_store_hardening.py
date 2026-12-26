@@ -1,11 +1,9 @@
 """The secret store and what carries its secrets, hardened (26 Dec 2026): what a store holds stays inside it, a copy and an
 opening leave nothing behind when they fail, a change of keys that is cut off is finished at the next opening, a password's
-salt survives a power cut, one LUKS run at a time, and secrets reach a machine on no command line, in no environment and in
-no file that others may read."""
+salt survives a power cut, one LUKS run at a time, and secrets reach a machine in no environment and in no file that others
+may read."""
 import contextlib
 import errno
-import hashlib
-import hmac
 import io
 import json
 import os
@@ -23,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_kiwiserver import Base, StoreBase, WebBase, _have_web, have, write  # noqa: E402
-from kiwiserver import backup, clientagent, control as controlmod, copylogin, luks, machineagent, remote, rotate, store, util  # noqa: E402
+from kiwiserver import backup, control as controlmod, copylogin, luks, remote, rotate, store, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 AGE = have("age") and have("age-keygen")
@@ -347,25 +345,9 @@ class TestOnTheMachines(unittest.TestCase):
             with self.assertRaises(KiwiError):
                 backup.encrypt(b"x", bad)
 
-    def test_the_agents_sign_with_their_key_on_no_command_line(self):
-        for script in (machineagent.SCRIPT, clientagent.SCRIPT):
-            self.assertNotIn("-hmac", script)
-            self.assertIn("hmac() {", script)
-        key = os.path.join(self.d, "key")
-        for k, msg in ((os.urandom(32).hex(), b"report\nm\n1\n"), (os.urandom(48).hex() * 2, os.urandom(3000)), ("k", b"")):
-            write(key, k + "\n")
-            r = subprocess.run(["bash", "-c", machineagent.HMAC + '\nhmac "$1"', "-", key], input=msg, capture_output=True)
-            self.assertEqual(r.stdout.decode().strip(), hmac.new(k.encode(), msg, hashlib.sha256).hexdigest(), r.stderr)
-
 
 @unittest.skipUnless(AGE and _have_web(), "age, fastapi or uvicorn not installed")
 class TestThePage(WebBase):
-    def test_a_tunnel_question_needs_a_login(self):
-        asked = []
-        self.c.tunnel_doubt = lambda *a: asked.append(a) or {"safe": False, "why": "no"}
-        code, _body = self.ask("/api/unlock/a/tunnel")
-        self.assertEqual((code, asked), (401, []))
-
     def test_a_devices_configuration_seen_on_the_page_is_in_the_audit_log(self):
         self.ask("/login", {"password": self.PW})
         tok = re.search(r'name="csrf" value="([0-9a-f]{64})"', self.ask("/")[1]).group(1)

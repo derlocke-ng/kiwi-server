@@ -826,10 +826,19 @@ def offsite_hosts(fleet, set_up=None):
 
 
 def for_offsite(fleet, data):
-    """A network backup (create_copy) as its offsite host gets it: whole, encrypted once more for the secret store's keys.
-    Needs the public keys only."""
-    st = storemod.Store.for_fleet(fleet.path)
-    return storemod.encrypt_bytes(st.recipients, data, " the network backup for the offsite copy")
+    """A network backup (create_copy) as its offsite host gets it: whole, encrypted once more for the secret store's keys:
+    those it holds itself (its secrets.recipients), so the keys that open its store open it, also after a new recovery key
+    since it was made. Needs the public keys only."""
+    listed = read_copy(data)[1].get(storemod.RECIPIENTS)
+    if not listed:
+        raise KiwiError("this network backup names no keys to encrypt it for: it has no secret store")
+    tmp = tempfile.mkdtemp(prefix="kiwi-offsite-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
+    try:
+        keys = os.path.join(tmp, "recipients")
+        util.write_bytes(keys, listed, 0o600)
+        return storemod.encrypt_bytes(keys, data, " the network backup for the offsite copy")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def store_offsite(data, target, name, keep=OFFSITE_KEEP, runner=subprocess.run):
@@ -861,6 +870,152 @@ def from_offsite(data, identity):
     if kind(inner) != "store":
         raise util.NamedError("copy", "what the offsite host holds is no network backup")
     return inner
+
+
+# ---- the network backup on a machine's boot partition (backlog 365, piece 3) --------------------
+#
+# The network backups in REMOTE_DIR lie on the machine's encrypted disk: to open that disk one needs what is in them. So each
+# machine that gets a network backup keeps the newest one on its boot partition too, which is not encrypted: the same file as
+# its offsite host gets (for_offsite: whole, encrypted once more for the store's keys, the emergency key among them), named by
+# its time only. The stick of docs/design/emergency-recovery.md looks there ("What the stick does", step 2; boot_newest).
+# Nothing here may stop a machine from booting or updating: only where /boot is a partition of its own, only one copy, only
+# while the system keeps room for its next kernel, and a read-only /boot stays read-only for everybody else.
+# The room: apt (Debian, Armbian) writes a new kernel and initramfs beside the old ones, so BOOT_ROOM and the biggest file
+# there stay free. ostree (CoreOS, uCore) drops its rollback's boot files to make room for a new deployment, and its /boot is
+# that full by design: 34 MB of 350 free with two deployments (Fedora CoreOS 45, the drill, 26 Dec 2026), so BOOT_ROOM_OSTREE.
+# The room is counted for what stays: a new copy is written before the old one goes (there is always one), and for that
+# moment it may take the old one's size of the room; if the system took room meanwhile, ours goes.
+
+BOOT = "/boot"
+BOOT_FOLDER = "kiwi-network-backup"     # on the boot partition, at its top
+BOOT_MOST = 4 << 20                     # bytes of one copy there (a real network backup is tens to hundreds of KB)
+BOOT_ROOM = 64 << 20                    # free after it at least, beside the biggest file there
+BOOT_ROOM_OSTREE = 16 << 20             # ... on a boot partition of ostree's
+BOOT_OSTREE_MARK = "/run/ostree-booted"  # (the system runs on ostree: an ostree/ folder left on /boot is not enough)
+BOOT_WORK = "/run"                      # (tmpfs, root's: where it waits until it is checked, and the lock)
+BOOT_TIMEOUT = 120
+BOOT_PUT_TIMEOUT = 50                   # for the write itself, on the machine (after up to 60 s for the lock)
+BOOT_FS = ("ext2", "ext3", "ext4", "xfs", "vfat")
+AGE_HEAD = b"age-encryption.org/v1"
+
+# Run as `sh PUT BOOT FILE` with the boot partition writable, the lock held. Says one word: kept NAME, full [NAME],
+# failed. Of ours there it keeps the newest whole one (an age file of at most BOOT_MOST, not dated after tomorrow); anything
+# else with such a name goes. One that comes late does not replace a newer one.
+_BOOT_PUT = r"""set -u
+b=$1; src=$2; f=$b/@FOLDER@; n=@NAME@; size=@SIZE@; room=@ROOM@
+fail() { echo failed; exit 0; }
+free() { k=$(df -P -k "$b" | awk 'NR == 2 { print $4 }') && [ "$k" -ge 0 ] 2>/dev/null && echo $(( k * 1024 )); }
+full() { rm -rf -- "$f"/*.age "$f"/.incoming.*; rmdir "$f" 2>/dev/null; sync -f "$b"; echo full; exit 0; }
+[ -L "$f" ] && fail
+[ ! -e "$f" ] || [ -d "$f" ] || fail
+if [ -e @MARK@ ] && [ -d "$b/ostree" ]; then room=@OSTREE@
+else s=$(find "$b" -xdev -type f ! -path "$f/*" -printf '%s\n') || fail
+    big=$(printf '%s\n' 0 $s | sort -n | tail -n 1); room=$(( room + big )); fi
+lim=$(date -u -d tomorrow +%Y%m%dT%H%M%SZ) || fail
+have=; old=0
+if [ -d "$f" ]; then
+    rm -f -- "$f"/.incoming.*
+    for x in $(ls -1 "$f" | grep -E '^[0-9]{8}T[0-9]{6}Z[.]age$' | sort -r); do
+        p=$f/$x
+        if [ -z "$have" ] && [ -f "$p" ] && [ ! -L "$p" ] && ! expr "$x" \> "$lim" > /dev/null && k=$(wc -c < "$p") \
+                && [ "$k" -gt 0 ] && [ "$k" -le @MOST@ ] && [ "$(head -c 21 "$p")" = age-encryption.org/v1 ]; then have=$x; old=$k
+        else rm -rf --one-file-system -- "$p"; fi
+    done
+fi
+fr=$(free) || fail
+if [ -n "$have" ] && ! expr "$n" \> "$have" > /dev/null; then [ "$fr" -ge "$room" ] || full; echo "kept $have"; exit 0; fi
+if [ $(( fr + old - size )) -lt "$room" ]; then [ -n "$have" ] && [ "$fr" -ge "$room" ] && { echo "full $have"; exit 0; }; full; fi
+install -d -m 0700 "$f" 2>/dev/null || fail
+t=$(mktemp "$f/.incoming.XXXXXX") || fail
+{ cat "$src" > "$t" && sync "$t" && mv -fT "$t" "$f/$n" && sync -f "$f"; } || { rm -f "$t"; fail; }
+[ -z "$have" ] || { rm -f -- "$f/$have"; sync -f "$f"; }
+fr=$(free) && [ "$fr" -ge "$room" ] || full
+echo "kept $n"
+"""
+
+# The whole of it, as root on the machine; the copy on stdin. Says one word: kept NAME, none, full [NAME], read-only, busy,
+# changed, failed. Always exit 0: a word is the answer, a failed ssh is the only error. Its work folder in /run is made under
+# the lock, so one that a killed run left is removed by the next. The mount on top at /boot counts (findmnt lists the bottom
+# one first); a whole partition only (FSROOT /, not a folder bound there). Read-only: its own mount's flag (VFS-OPTIONS) is
+# what a private namespace may lift; read-only beneath a writable mount (the file system after an error), or mounted once
+# more without that flag of its own, is left as it is: a remount would make it writable for everybody.
+_BOOT_SCRIPT = r"""set -u
+b=@BOOT@
+command -v findmnt > /dev/null && command -v flock > /dev/null || { cat > /dev/null; echo failed; exit 0; }
+exec 9> @WORK@/kiwi-boot-copy.lock
+flock -w 60 9 || { cat > /dev/null; echo busy; exit 0; }
+rm -rf @WORK@/kiwi-boot-copy.??????
+w=$(mktemp -d @WORK@/kiwi-boot-copy.XXXXXX) || { cat > /dev/null; echo failed; exit 0; }
+trap 'rm -rf "$w"' EXIT
+trap 'exit 1' HUP INT TERM PIPE
+cat > "$w/in" || { echo failed; exit 0; }
+if [ "$(wc -c < "$w/in")" -ne @SIZE@ ] || [ "$(sha256sum < "$w/in" | cut -c1-64)" != @SUM@ ]; then echo changed; exit 0; fi
+set -f; set -- $(findmnt -n -r -o FSTYPE,VFS-OPTIONS,FS-OPTIONS,FSROOT,MAJ:MIN --mountpoint "$b" | tail -n 1); set +f
+case "${1:-}" in @FS@) ;; *) echo none; exit 0 ;; esac
+[ "${4:-}" = / ] || { echo none; exit 0; }
+cat > "$w/put.sh" <<'KIWI_EOF' || { echo failed; exit 0; }
+@PUT@KIWI_EOF
+case ",${2:-}," in
+    *,ro,*) findmnt -n -r -o MAJ:MIN,VFS-OPTIONS | awk -v d="${5:-}" '$1 == d && ("," $2 ",") !~ /,ro,/ { x = 1 } END { exit x }' \
+                || { echo read-only; exit 0; }
+            timeout -k 5 @PUTTIME@ unshare -m --propagation private sh -c 'mount -o remount,rw "$1" 2>/dev/null || { echo read-only; exit 0; }; sh "$2" "$1" "$3"' \
+                _ "$b" "$w/put.sh" "$w/in" || echo failed ;;
+    *) case ",${3:-}," in *,ro,*) echo read-only; exit 0 ;; esac
+       timeout -k 5 @PUTTIME@ sh "$w/put.sh" "$b" "$w/in" || echo failed ;;
+esac
+"""
+
+
+def boot_script(data, name):
+    """The shell script that puts `data` (for_offsite) on the boot partition as `name`."""
+    if not OFFSITE_NAME.fullmatch(name):
+        raise KiwiError("not a name of a network backup for a boot partition: %r" % name)
+    put = (_BOOT_PUT.replace("@FOLDER@", BOOT_FOLDER).replace("@NAME@", name).replace("@SIZE@", str(len(data)))
+           .replace("@ROOM@", str(int(BOOT_ROOM))).replace("@OSTREE@", str(int(BOOT_ROOM_OSTREE)))
+           .replace("@MARK@", shlex.quote(BOOT_OSTREE_MARK)).replace("@MOST@", str(int(BOOT_MOST))))
+    return (_BOOT_SCRIPT.replace("@PUT@", put).replace("@BOOT@", shlex.quote(BOOT)).replace("@WORK@", shlex.quote(BOOT_WORK))
+            .replace("@SIZE@", str(len(data))).replace("@SUM@", hashlib.sha256(data).hexdigest()).replace("@FS@", "|".join(BOOT_FS))
+            .replace("@PUTTIME@", str(int(BOOT_PUT_TIMEOUT))))
+
+
+def store_boot(data, target, name, runner=subprocess.run):
+    """The network backup for the boot partition (for_offsite) onto the machine's: (word, name). The word: kept, none (no boot
+    partition of its own), full (too little room for the system's updates: none is kept, or the one there that is named),
+    read-only, busy, changed, failed, too-large. A KiwiError only when the machine did not answer."""
+    if len(data) > BOOT_MOST:
+        return "too-large", ""
+    out = remote.run(target, boot_script(data, name), data, runner, timeout=BOOT_TIMEOUT).decode(errors="replace").split()
+    if out[-2:-1] in (["kept"], ["full"]) and OFFSITE_NAME.fullmatch(out[-1]):
+        return out[-2], out[-1]             # (full NAME: a newer one did not fit, the one there stays)
+    word = out[-1] if out else "failed"
+    return (word if word in ("none", "full", "read-only", "busy", "changed") else "failed"), ""
+
+
+def boot_newest(mounted):
+    """The newest network backup on a boot partition mounted at `mounted`: its path, or None. For the stick, which opens it
+    as one from an offsite host (from_offsite)."""
+    d = os.path.join(mounted, BOOT_FOLDER)
+    try:
+        if not stat.S_ISDIR(os.lstat(d).st_mode):
+            return None
+        names = sorted((n for n in os.listdir(d) if OFFSITE_NAME.fullmatch(n)), reverse=True)
+    except OSError:
+        return None
+    for n in names:                         # (a file only, never through a link, never waiting on one; an age file)
+        p = os.path.join(d, n)
+        try:
+            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and 0 < st.st_size <= BOOT_MOST and os.read(fd, len(AGE_HEAD)) == AGE_HEAD:
+                return p
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return None
 
 
 # ---- old snapshots of the machines' data (the backup and backup-server modules) ----------

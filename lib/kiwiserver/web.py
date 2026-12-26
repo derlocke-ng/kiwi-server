@@ -3380,9 +3380,8 @@ def make_app(control: Control):
     # pages a controller cannot draw (classic, a secret shown and typed back): null in its acts, so Kiwi leaves the row
     # out (Kiwi's session, 13 Dec 2026: a secret shown once is never a place)
     PAGE_ONLY = {"/controllers/recovery"}
-    # ...and the media file's own link: Kiwi (0.1.270) fetches install media itself at /api/machines/NAME/media, with
-    # its own download, and never follows the page's href. A machine's Install media and Inspect places it draws.
-    PAGE_ONLY_DO = re.compile(r"media-file:")
+    # (media-file:NAME was one: since backlog 539 its act is the download itself, file_act's shape, which Kiwi takes)
+    PAGE_ONLY_DO = re.compile(r"(?!)")
 
     def kw_once(kw):
         """What a page shows once, from what it was given (an enrolment code, a controller invite, a device's
@@ -7468,8 +7467,8 @@ def make_app(control: Control):
             title = addflow.IMAGE_READY
             text = "\n".join(["%s, %d MB, SHA-256 %s" % (im.get("file") or name, more["media_mb"], im.get("sha256") or "")]
                               + addflow.board_steps(m.get("builder")))
-            acts = [{"label": "Download", "href": "/hosts/%s/media" % name, "fetch": "/api/machines/%s/media" % name,
-                     "size": im.get("size") or 0, "sha256": im.get("sha256")},
+            acts = [dict(file_act("/api/machines/%s/media" % name, im.get("file") or name, im.get("size"), im.get("sha256"),
+                                  page="/hosts/%s/media" % name), label="Download", do="media-file:%s" % name),
                     {"label": "Remove image", "href": "/hosts/%s" % name}, setup]
         elif ph == "install" and m["media"]:
             more["media_mb"] = mb = int(round(m["media"] / 1048576))
@@ -9496,6 +9495,21 @@ def make_app(control: Control):
     ACT_FILES = re.compile(r"/backups/network\.tar|/federation/card\.yaml|/federation/[^/?]+/ca\.pem|/(hosts|desktops)/[^/?]+/media"
                            r"|/compliance/incident\.md")
 
+    def file_act(get, name, size, sha256, page=""):
+        """A file a controller downloads, the one shape for every such file (a board's image now; documents for an audit, a
+        network backup later): {download: the path to GET with its token, which answers with Content-Length and takes Range
+        (a phone goes on where a download broke off), name, size (bytes), sha256 (hex)}; `page`: the same file for the page's
+        login, as its href (the browser saves it as `name`)."""
+        return dict({"download": get, "name": name, "size": int(size or 0), "sha256": sha256 or ""}, **({"href": page} if page else {}))
+
+    def media_file_act(host):
+        """media-file:NAME, a machine's install media or a board's disk image (Image ready, backlog 539): file_act, or None while
+        there is none ready. Its sum as the build job's end took it (a place is never kept waiting for one; "" before)."""
+        m = control.media_state(host) if HOST.fullmatch(host or "") else {}
+        if m.get("state") != "ready":
+            return None
+        return file_act("/api/machines/%s/media" % host, m["file"], m["size"], m["sha256"], page="/hosts/%s/media" % host)
+
     def act_type(got):
         """A button's `type`, for a controller that draws it: `page` a place to show, `download` a file, `copy` text, `job` a form
         whose answer is a job, `form` one whose answer is a place to show (or a job: its Location says). `confirm` beside any
@@ -9703,7 +9717,7 @@ def make_app(control: Control):
                 "desk-save": {"post": "/desktops/%s/save" % host}, "desk-media": {"post": "/desktops/%s/media" % host},
                 "desk-media-drop": {"post": "/desktops/%s/media-drop" % host},
                 # a machine's install media (Install media): the file, fetched as its setup step does; removed from here
-                "media-file": {"href": "/hosts/%s/media" % host},
+                "media-file": media_file_act(host) if verb == "media-file" else None,
                 "media-drop": {"post": "/hosts/%s/media/drop" % host, "fields": {"back": "media"}},
                 "move-plan": {"get": "/hosts/%s/move" % host},
                 "switch": {"post": "/hosts/%s/switch" % host, "fields": {"part": rest.split(":")[0]}},

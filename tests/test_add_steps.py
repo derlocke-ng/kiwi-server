@@ -132,6 +132,8 @@ class BoardTest(unittest.TestCase):
         self.assertEqual((ctx["unlock"], ctx["gateway"], ctx["dns"]), ("Tang on lime", "192.168.2.1", "192.168.2.20"))
         self.assertEqual(addflow.board_context(self.HOSTS, self.SAID, {"hosts": {}}, "damson")["unlock"],
                          "damson sends its LUKS password")       # no Tang server at home: Boot SSH from the control node
+        fresh = [dict(h, phase="build") for h in self.HOSTS]           # nothing installed yet: nobody unlocks it but a person
+        self.assertEqual(addflow.board_context(fresh, self.SAID, data, "damson")["unlock"], "you unlock it in Kiwi")
         flds = {f["name"]: f for f in addflow.fields("board", "", PRESETS, board=ctx)}
         self.assertIn("orangepi4-lts", flds["board"]["suggestions"])
         self.assertEqual((flds["gateway"]["default"], flds["dns"]["default"]), ("192.168.2.1", "192.168.2.20"))

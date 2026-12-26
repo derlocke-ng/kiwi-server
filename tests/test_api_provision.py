@@ -473,14 +473,24 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(lines[0], "loquat.img.xz, 0 MB, SHA-256 %s" % sha)
         self.assertEqual(lines[1:], addflow.board_steps(node))
         down = step["actions"][0]
-        self.assertEqual((down["label"], down["fetch"], down["size"], down["sha256"]),
-                         ("Download", "/api/machines/loquat/media", len(data), sha))
+        shape = {"download": "/api/machines/loquat/media", "name": "loquat.img.xz", "size": len(data), "sha256": sha}
+        self.assertEqual({k: down[k] for k in shape}, shape)
+        self.assertEqual((down["label"], down["do"]), ("Download", "media-file:loquat"))
         self.assertEqual(step["actions"][-1]["job"], {"action": "setup", "hosts": ["loquat"], "only": True})
         self.assertNotIn("USB stick", step["text"])
-        st, body, headers = self.call("GET", down["fetch"], raw=True)        # what Kiwi fetches with its token
+        # the place's Download as an act (one shape for every file a controller downloads)
+        st, act, _h = self.call("POST", "/api/act", {"do": "media-file:loquat", "here": "/hosts/loquat/install-media"})
+        self.assertEqual((st, {k: act.get(k) for k in shape}, act.get("type")), (200, shape, "download"), act)
+        st, place, _h = self.call("GET", "/hosts/loquat/install-media", headers={"Accept": "application/json"})
+        self.assertEqual(place["acts"]["media-file:loquat"]["download"], shape["download"], place.get("acts"))
+        st, body, headers = self.call("GET", act["download"], raw=True)        # what Kiwi fetches with its token
         self.assertEqual((st, hashlib.sha256(body).hexdigest(), headers["X-Content-SHA256"]), (200, sha, sha))
+        self.assertEqual(headers["Content-Length"], str(len(data)))
         self.assertIn("loquat.img.xz", headers["Content-Disposition"])
         self.assertEqual(headers["Content-Type"], "application/x-xz")
+        st, part, headers = self.call("GET", act["download"], headers={"Range": "bytes=1000-"}, raw=True)    # resumed
+        self.assertEqual((st, part, headers["Content-Length"]), (206, data[1000:], str(len(data) - 1000)))
+        self.assertIsNone(self.call("POST", "/api/act", {"do": "media-file:nobody"})[1].get("download"))
         # the page: the same place
         st, page, _c = self.page("/hosts/loquat")
         for words in ("Image ready", "loquat.img.xz", sha, 'href="/hosts/loquat/media"', "Remove image") + tuple(addflow.board_steps(node)):

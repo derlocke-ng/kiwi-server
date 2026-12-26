@@ -9791,7 +9791,8 @@ def _render_or_build(args, build):
                 o = r.build(h, cache_dir_for(args))
                 util.say("%s: %s (%d MB)" % (h.name, o.iso, thin.size(thin.find(o.iso) or o.iso) >> 20))
                 if luks.uses_one_time_key(h):
-                    util.say("%s: at its first boot the disk asks for the one-time LUKS password in %s" % (h.name, luks.once_file(h)))
+                    util.say(util.do("%s: at its first start its disk waits for its LUKS password: Set up gives it" % h.name,
+                                     "%s: at its first boot the disk asks for the one-time LUKS password in %s" % (h.name, luks.once_file(h))))
             else:
                 o, produced = r.render(h)
                 util.say("%s: %s" % (h.name, ", ".join(os.path.basename(p) for p in produced)))
@@ -9807,7 +9808,7 @@ def _render_or_build(args, build):
     if build and any(h.target not in ("coreos-ram", "armbian") for h in hosts):
         util.say("done — this install media wipes its machine's disk on boot; label it")
     elif build and any(h.target == "armbian" for h in hosts):
-        util.say("done — flash the .img to the board's SD card or eMMC and boot it")
+        util.say("done — write the image to the board's SD card or eMMC with any image writer and start it")
     elif build:
         util.say("done — boot from it every time; kiwi-server ram-watch (or apply) applies the role after every boot")
     if not getattr(args, "no_backup", False):

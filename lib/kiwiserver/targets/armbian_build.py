@@ -110,8 +110,10 @@ BUILD = r'''
 set -u
 c=%(c)s
 ''' + GUARD + r'''before=$(dev_keep)
-# at a low priority: the builder is a machine of the network and goes on serving (a kernel build took its 16 cores, sh3, 26 Dec 2026)
-docker exec "$c" bash -c 'cd /armbian && CRYPTROOT_PASSPHRASE="$(cat /secret/pass)" nice -n 15 ./compile.sh build %(args)s; rc=$?; rm -f /secret/pass; exit $rc'
+# at a low priority: the builder is a machine of the network and goes on serving (a kernel build took its 16 cores, sh3, 26 Dec 2026).
+# The framework takes itself for being in a container (/.dockerenv) and looks for the builder's loop nodes in /tmp/dev, as its own
+# Docker mode mounts them: without, it removed /dev/loop0p2 as "stale" and gave up (its main of 26 Dec 2026). The same /dev there.
+docker exec "$c" bash -c 'mkdir -p /tmp/dev && { mountpoint -q /tmp/dev || mount --bind /dev /tmp/dev; } && cd /armbian && CRYPTROOT_PASSPHRASE="$(cat /secret/pass)" nice -n 15 ./compile.sh build %(args)s; rc=$?; rm -f /secret/pass; exit $rc'
 rc=$?
 dev_back "$before"
 exit $rc

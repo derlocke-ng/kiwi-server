@@ -185,9 +185,10 @@ def board_context(hosts, said, data, control=""):
     boot, in the words of Disk unlock (docs/design/unlock.md); `gateway`: the router the network's machines name; `dns`: the
     site's gateway machine, whose DNS answers the network's names and blocks ads ("" without one: its default gateway)."""
     from . import setup
-    at_home = list(dict.fromkeys(setup.rings_at_home(data or {}).values()))
-    unlock = ("Tang on %s" % " or ".join(at_home) if at_home else "%s sends its LUKS password" % control if control
-              else "You unlock it in Kiwi")
+    running = {h.get("name") for h in hosts or [] if h.get("phase") == "applied"}     # (one not installed unlocks nothing yet)
+    at_home = [m for m in dict.fromkeys(setup.rings_at_home(data or {}).values()) if m in running]
+    unlock = ("Tang on %s" % " or ".join(at_home) if at_home else "%s sends its LUKS password" % control if control in running
+              else "you unlock it in Kiwi")
     gw = next((h for h in hosts or [] if "gateway" in (h.get("modules") or []) and "/" in str(h.get("address") or "")
                and h.get("role") != "master"), None)
     return {"builders": builders(hosts, said, control), "unlock": unlock, "gateway": setup.router_on_record(data or {}),

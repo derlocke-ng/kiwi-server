@@ -11965,7 +11965,7 @@ class Control:
         if public_key and not group:
             group = self.own_group()
         argv = list(self.kiwi) + ["enroll", self.fleet_path, name] + (["--group", group] if group else []) + (["--split"] if split else []) \
-            + (["--public-key", public_key] if public_key else [])
+            + (["--public-key", public_key] if public_key else []) + ["--porcelain"]
         with self.lock:
             r = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._app_env())
             self.save_fleet()
@@ -11975,8 +11975,21 @@ class Control:
                 raise util.NamedError("master-not-set-up", "%s is not set up yet. Devices join the VPN once it runs."
                                       % " or ".join(h["name"] for h in masters))
             raise util.failed(r.stderr or r.stdout, "the master did not take the new device")
+        try:
+            got = json.loads(r.stdout.strip().splitlines()[-1]).get("ready")
+        except (ValueError, IndexError, AttributeError):
+            got = None
+        self._ready = dict(getattr(self, "_ready", {}), **{name: got if isinstance(got, dict) else {}})
         self.audit(user, "added the device %s%s" % (name, " with the WireGuard key made on it" if public_key else ""))
         return self.device_config(name)
+
+    def device_ready(self, name):
+        """[{name, ready}] for each master in the device's config, in its order: whether that master's running VPN server had
+        the device's key when it was added here (true), or gets it later (false: within ten seconds, or, not reached then, with
+        its next update). ready is null when that is not known (asked again after this control node started anew)."""
+        kept = getattr(self, "_ready", {}).get(name)
+        masters = (self.device_info(name) or {}).get("masters") or []
+        return [{"name": m["name"], "ready": kept.get(m["name"], False) if kept is not None else None} for m in masters if m.get("name")]
 
     def own_group(self):
         """The group of a controller's own phone when it names none: one that opens the control page (`devices`), which

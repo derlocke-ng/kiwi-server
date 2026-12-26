@@ -7,8 +7,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import types
 import unittest
+from unittest import mock
 
 from kiwiserver import backup, wgeasy, wgplain
 from kiwiserver.util import KiwiError
@@ -183,6 +185,75 @@ class WithoutWgEasyTest(unittest.TestCase):
         self.assertIn("FIG=", conf)
         self.assertNotIn(pub, conf)
 
+
+
+class PushLoadsTest(unittest.TestCase):
+    """A device that joins gets in at once: the master's run.sh loads the new wg0.conf when kiwi-server asks (USR1), and the
+    answer waits until each master has it (backlog 543: the masters took a phone's new key 10 to 15 s after the answer)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.conf = os.path.join(self.tmp, "wg0.conf")
+        with open(self.conf, "w") as fh:
+            fh.write("[Interface]\n\n# annas-phone (1-a)\n[Peer]\nPublicKey = A=\n")
+        # the container: `exec` reads what run.sh says it loaded; `kill` is run.sh loading it a moment later
+        self.podman = os.path.join(self.tmp, "podman")
+        with open(self.podman, "w") as fh:
+            fh.write('#!/bin/sh\nT=%s\necho "$*" >> $T/calls\ncase $1 in\n  exec) cat $T/loaded 2>/dev/null ;;\n'
+                     '  kill) (sleep 0.3; sha256sum < $T/wg0.conf | cut -c1-64 > $T/loaded) & ;;\nesac\n' % self.tmp)
+        os.chmod(self.podman, 0o755)
+
+    def loads(self, had):
+        if had is not None:
+            with open(os.path.join(self.tmp, "loaded"), "w") as fh:
+                fh.write(had + "\n")
+        began = time.time()
+        r = subprocess.run(["sh", "-c", wgplain.LOADED_SH.replace("@CONF@", self.conf)], capture_output=True, text=True,
+                           env=dict(os.environ, STACK_RUNTIME=self.podman))
+        calls = open(os.path.join(self.tmp, "calls")).read().split("\n") if os.path.exists(os.path.join(self.tmp, "calls")) else []
+        return r.stdout.strip(), [c.split(" ")[0] for c in calls if c], time.time() - began
+
+    def test_the_master_loads_it_now_and_the_push_waits_for_that(self):
+        said, calls, took = self.loads("an older one")
+        self.assertEqual(said, "loaded")
+        self.assertIn("kill", calls)
+        self.assertLess(took, 3)
+        self.assertIn("kill --signal USR1 km-vpn-server", open(os.path.join(self.tmp, "calls")).read())
+
+    def test_one_that_has_it_is_not_asked_again(self):
+        sha = subprocess.run(["sh", "-c", "sha256sum < %s | cut -c1-64" % self.conf], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(self.loads(sha)[:2], ("loaded", ["exec"]))
+
+    def test_a_vpn_server_that_says_nothing_is_not_waited_for(self):
+        """(a standby, whose VPN server does not run)"""
+        said, calls, took = self.loads(None)
+        self.assertEqual((said, calls), ("waits", ["exec"]))
+        self.assertLess(took, 1)
+
+    def test_the_answer_names_each_master_and_one_that_is_off_is_not_logged_in_to(self):
+        fleet = Fleet(self.tmp)
+        m, b = master(fleet), master(fleet, "gate-b")
+        for h in (m, b):
+            wgplain.Peers(fleet, h).create("annas-phone")
+        ran = []
+
+        def run(tgt, script, data=None, runner=None):
+            ran.append(tgt)
+            self.assertIn("kill --signal USR1", script)
+            return b"put\nloaded\n" if tgt == "core@gate" else b"same\nwaits\n"
+        loaded = {}
+        with mock.patch.object(wgplain.remote, "run", run), \
+                mock.patch.object(wgplain.remote, "answering", lambda h: "core@" + h.name):
+            self.assertEqual(wgplain.push_all(fleet, m, loaded=loaded), [])
+            self.assertEqual(wgplain.push_all(fleet, b, loaded=loaded), [])
+        self.assertEqual(loaded, {"gate": True, "gate-b": False})
+        ran.clear()
+        loaded.clear()
+        with mock.patch.object(wgplain.remote, "run", run), mock.patch.object(wgplain.remote, "answering", lambda h: None), \
+                mock.patch.object(wgplain.remote, "reach", lambda *a: self.fail("a login to a master that does not answer")):
+            self.assertEqual(wgplain.push_all(fleet, b, loaded=loaded), ["gate-b"])
+        self.assertEqual((ran, loaded), ([], {}))
 
 if __name__ == "__main__":
     unittest.main()

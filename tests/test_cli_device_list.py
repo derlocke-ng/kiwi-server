@@ -18,7 +18,7 @@ class TestDeviceList(test_kiwiserver.Base):
 
     def setUp(self):
         super().setUp()
-        push = mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None: None)     # (no master to send it to)
+        push = mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None, loaded=None: None)     # (no master to send it to)
         push.start()
         self.addCleanup(push.stop)
         self.f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})

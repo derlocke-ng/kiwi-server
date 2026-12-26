@@ -1090,7 +1090,7 @@ def give_places(fleet, args, master_name):
                          ("api", None), ("ssh", getattr(args, "ssh", None)), ("same_key", None)):
                 setattr(one, k, v)
             try:
-                cli.cmd_enroll(one)
+                cli.enroll_one(one)         # (the --porcelain of this command is its own answer)
                 done.append(name)
             except (KiwiError, OSError) as e:
                 failed.append({"name": name, "error": str(e).splitlines()[-1][:300] if str(e) else type(e).__name__})

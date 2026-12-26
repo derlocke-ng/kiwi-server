@@ -1528,16 +1528,16 @@ def disks_place(host, got, added="", free_info=""):
 
 def disk_use_place(host, d):
     """Use for data… of one disk (a drive of control.disks with its `ways`): what is on it, and a form for each way, with
-    what it does said first; Erase it takes the disk's name typed. Each sends the mark of what was shown (datadisk.py)."""
+    what it does under its title; Erase it takes the disk's name typed. Each sends the mark of what was shown (datadisk.py)."""
     name = d.get("type_name") or ""
     parts = [group("", [row("Name", name)]), {"kind": "note", "text": "On it: %s." % (d.get("what") or "nothing known"), "links": []}]
     for w in d.get("ways") or []:
         said = (d.get("lines") or {}).get(w) or {}
         do = "disk-use:%s:%s:%s:%s" % (w, d.get("mark") or "", urllib.parse.quote(name, safe=""), host)
         erase = w == "erase"
-        if said.get("text"):        # (what it does, said above its form: Kiwi Server's line under each choice)
-            parts.append({"kind": "note", "text": said["text"], "links": []})
-        parts.append({"kind": "form", "title": DISK_WAYS[w], "key": "use-" + w, "do": do,
+        # (what it does, as its form's line under the way's name, as the page's line under each choice: a note above
+        # the form read as the end of the way before it on a phone)
+        parts.append({"kind": "form", "title": DISK_WAYS[w], "desc": said.get("text") or "", "key": "use-" + w, "do": do,
                       "info": info_of(ERASE_UNDONE if erase else "", said.get("info") or ""),
                       "fields": [{"name": "typed", "label": "Its name", "hint": name, "required": True, "pattern": re.escape(name)}] if erase else [],
                       "submit": button("Use for data", do, "destructive" if erase else "suggested")})

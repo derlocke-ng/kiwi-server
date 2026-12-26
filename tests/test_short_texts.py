@@ -73,6 +73,7 @@ BANNED = (r"\bwho (may|can|sees|reaches|opens|connects|is allowed)\b", r"\bwhat 
           r"\byou would\b", r"\bplease\b", r"\bsimply\b", r"\bjust\b", r"\beasily\b", r"\bopens? whom\b", r"\bnot well\b",
           r"\bfor good\b", r"\bin a moment\b", r"\bthe people of the house\b")
 NORMS = r"(?:\s*(?:DSGVO|GDPR|NIS2|BSI|GoBD|DIN SPEC|TR-\d+)[^·]*(?:·|$))+$"       # a compliance row's references: not words
+MOUNT = r"(?<=mounted at )/[\w./-]*[\w-]"        # where a disk is mounted (a setting, /var/mnt/data): data, not words
 
 
 def data(place):
@@ -89,7 +90,7 @@ def tone(x, where, out, seen, is_data):
             if not isinstance(v, str) or not v.strip() or (key, v) in seen or is_data(v):
                 continue
             seen.add((key, v))
-            text = re.sub(NORMS, "", v).strip()
+            text = re.sub(MOUNT, "", re.sub(NORMS, "", v)).strip()
             why = [b for b in BANNED if re.search(b, text, re.I)]
             if len(text) > most:
                 why.append("%d > %d" % (len(text), most))
@@ -108,6 +109,17 @@ class ShortTextsTest(unittest.TestCase):
         for place, _sides in test_ui.places():
             tone(place, place.get("key") or place.get("title") or "?", out, seen, data(place))
         self.assertEqual(["%s %s: %s %s" % x for x in out], [])
+
+    def test_a_mount_path_is_data_and_the_words_around_it_count(self):
+        """Use for data…'s line names where the disk is mounted, a path of the machine's settings: only the words around it
+        are measured (a longer path is no longer sentence), and only a path after "mounted at"."""
+        def found(text):
+            out = []
+            tone({"desc": text}, "x", out, set(), lambda v: False)
+            return [why for _w, _k, _v, why in out]
+        self.assertEqual(found("Erased now. At the next apply: xfs, mounted at /var/mnt/a-much-longer-path/data2, not encrypted."), [])
+        self.assertEqual(found("Erased now. At the next apply: xfs with its new files, mounted at /mnt/data, not encrypted."), [["82 > 70"]])
+        self.assertEqual(found("Erased now. At the next apply: xfs, put at /var/mnt/a-much-longer-path, not encrypted."), [["86 > 70"]])
 
     def test_headlines_and_buttons_are_three_words_at_most(self):
         out, seen, known = [], set(), names()

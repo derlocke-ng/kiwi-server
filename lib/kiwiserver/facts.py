@@ -351,12 +351,6 @@ if [ -f /etc/kiwi-server/stack.env ]; then
     if "$rt" inspect "${STACK_PREFIX:-km}-vpn-server" >/dev/null 2>&1; then
         "$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg0 latest-handshakes 2>/dev/null |
             awk -v now="$(date +%s)" 'NF==2{t++; if ($2>0 && now-$2<=180) r++} END{print "peers=" t+0, r+0}'
-        # with two masters in use: the address the other one's link comes from, within three minutes of its last handshake. For a
-        # master at home behind its line's router that is the line's public address now (ddns.learnt)
-        { "$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg-masters latest-handshakes; echo -
-          "$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg-masters endpoints; } 2>/dev/null </dev/null |
-            awk -v now="$(date +%s)" '$1 == "-" {e = 1; next} !e && $2 > 0 && now - $2 <= 180 {fresh[$1] = 1; next}
-                e && ($1 in fresh) && $2 ~ /^[0-9.]+:[0-9]+$/ {sub(/:[0-9]+$/, "", $2); print "masters_from=" $2; exit}'
     fi
     # with two masters in use: no link to the other one, for how long, over which port, its name (kiwi-modules' masters.sh)
     sed -n 's/^down \([0-9][0-9]*\) \([0-9][0-9]*\) \([A-Za-z0-9-]*\)$/\1 \2 \3/p' "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/masters.state" 2>/dev/null | head -n 1 |

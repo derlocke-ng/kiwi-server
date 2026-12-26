@@ -36,8 +36,13 @@ names the master's LAN endpoint too, as the line `@master VPN-ADDRESS LAN-ADDRES
 
 - A node with the mesh app dials the LAN endpoint while the master answers there, also with direct connections off. After two
   misses it takes the public endpoint, and tries the LAN endpoint again after a minute, twice as long each time, up to a quarter
-  of an hour. A try without an answer is no miss of the master: no route moves to the other master on its account. An apply
-  leaves the tunnel at the LAN endpoint (kiwi-modules `modules/mesh/mesh.sh.j2`, `lan_ends`, `lan_switch`, `lan_back`).
+  of an hour. A try never costs the tunnel that works: the address it went to before is kept, also across a restart of the
+  watch and while the master's name cannot be looked up, and taken again after two misses; meanwhile the VPN goes through
+  the other master. A try without an answer is no miss of the master. A tunnel that works at the LAN endpoint stays while
+  the master answers there, also once the site file names it no more. An apply leaves the tunnel at the LAN endpoint
+  (kiwi-modules `modules/mesh/mesh.sh.j2`, `lan_ends`, `lan_switch`, `lan_back`).
+- The line goes when the machine or the master is at another site: the control node says `-` (no line) to a machine with
+  direct connections off too, and a line it has not said for an hour counts no more.
 - A desktop at home needs nothing of its own: every site has its gateway node, and at home a PC's VPN goes through it
   (pc-at-home.md), which dials the master at its LAN endpoint. A phone with Kiwi: in its own session (kiwi-app).
 - The plain WireGuard app on a phone has no such switch. At home it needs a router that sends the public address back into
@@ -51,12 +56,11 @@ Many home lines get a new address with every reconnect, on some lines every nigh
 
 **Who updates the name**, in this order:
 1. The router. Most home routers have a dynamic DNS client.
-2. The control node (`ddns.py`, `secrets/ddns.url`, built in 2.166.0 for a standby master). It learns the new address from the
-   other master in use: that one's report says where the home master's link comes from (`masters_from`, within three minutes
-   of its last handshake). Once a minute, for a master whose own report gives a LAN address and whose `wg_host` is a name, the
-   control node points the name there when it gives another address (`ddns.learnt`, `Control.home_name_tick`); the same address
-   is not pointed at again within ten minutes. Not for a master with standby masters: the failover points its name.
+2. The provider's own client on a machine at home, where the router has none.
 3. A fixed public address, where the line has one: nothing has to follow.
+
+The control node points a name only for the failover to a standby master (`ddns.py`, `secrets/ddns.url`, standby.md). For
+a master at home it does not follow the line's address: not built, see below.
 
 **What follows a name whose address changed** (step 1, read in the code; the fixes tested):
 
@@ -95,7 +99,7 @@ finds nothing (the master is only down), and an address left is not taken again 
 
 For a master: **Where does it stand?** At a hosting provider (as today), or at home behind a router. For "at home":
 1. Its LAN address, fixed or a DHCP reservation.
-2. How the world reaches the home: a dynamic DNS name (updated by the router, or by Kiwi with the provider's update address), or
+2. How the world reaches the home: a dynamic DNS name (updated by the router or the provider's client; Kiwi does not, see "Not built"), or
    a fixed public address.
 3. The forwarded UDP port (default 51820). The masters' link (51823) needs a forward only where neither master is reachable;
    linked networks need 51822.
@@ -120,9 +124,26 @@ On a router that Kiwi manages (OpenWrt) the router's setup sets the forward.
 1. Names are followed (backlog 478, 479): the machine agent, as above. The masters' link needed no change.
 2. Two endpoints (built): the signed site file names the LAN endpoint for the master's own site, from the master's own report;
    the mesh app's two-miss switch and way back; validate's warning for a `wg_host` that is a LAN address says to set the public
-   address or name and forward the port; the control node's dynamic DNS update. A desktop needs nothing of its own: every site
+   address or name and forward the port. A desktop needs nothing of its own: every site
    has its gateway node, and a PC at home goes through it (pc-at-home.md). The drill `tests/drills/master-at-home-netns.py`:
    outside dials the name, inside the LAN endpoint, the other master off, a silent LAN endpoint falls back to the public one, the
    home's address changes during the run; kiwi-modules `tests/netns/lan-endpoint.sh` for the switch alone.
 3. What a person sees: the first run's and Add's questions, the check of the forward, the rows on Settings and on the
    machine's page.
+
+## Not built: the control node updates the name of a master at home
+
+Built with step 2 and taken out again before its release (26 Dec 2026), because a wrong public record is worse than a
+stale one, and it was not proven end to end. The router or the provider's own client keeps the name, as above. What it did:
+the other master's report named the address the home master's link came from (`masters_from`, from `wg show wg-masters`),
+and once a minute the control node pointed the master's `wg_host` there when the name gave another address
+(`ddns.learnt`, `Control.home_name_tick`). Why that is not enough, for a step of its own with a design:
+
+- The address a link comes from is the line's outgoing address. Where the forward answers can be another one: a second
+  line, an outgoing VPN, a carrier's NAT. A new record has to be checked at the forwarded port before it is set.
+- WireGuard shows the endpoint of now beside the time of the last handshake; the two need not belong together. Only an
+  endpoint that a handshake came from counts.
+- `secrets/ddns.url` is one update address for the whole network, and many providers' addresses name one record. Each master
+  needs its own, and the one for the failover must never change another master's record.
+- A failed update, the times between two, and a restart of the control node need their rules.
+

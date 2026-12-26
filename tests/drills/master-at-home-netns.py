@@ -152,7 +152,7 @@ def main():
 
     print("== 5 the line's public address changes, the name follows")
     at("r1", "ip addr flush dev inet; ip addr add %s/24 dev inet" % LINE_LATER)
-    d.put("names", "%s %s\n" % (LINE_LATER, NAME), 0o644)
+    d.put("names", "%s %s\n" % (LINE_LATER, NAME), 0o644)          # (as the router's dynamic DNS client points it)
     under(until(lambda: d.goes("nashi") == LINE_LATER + ":51820", 40), 30, "nashi dials gate-b at the name's new address after, s")
     under(until(lambda: d.answers("nashi") == "yes", 10), 8, "and gate-b answers nashi there after, s")
     same(d.goes("lime"), HOME_LAN + ":51820", "lime stays at the LAN address")

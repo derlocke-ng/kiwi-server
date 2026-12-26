@@ -212,8 +212,10 @@ class TestNeighbours(AtSite):
         # alone at its site, or with nobody it may reach directly: told so ("-"), and it drops what it had
         self.assertEqual(c.near_line("papaya").split(" ")[1], "-")
         self.assertEqual(c.near_line("guest").split(" ")[1], "-")
-        # a machine whose mesh app listens for nobody, one that does not report, no such machine: nothing is said
-        for name in ("kumquat", "gate", "nobody"):
+        # a machine whose mesh app listens for nobody: none either (a master at its site would be named to it); one that does
+        # not report, no such machine: nothing is said
+        self.assertEqual(c.near_line("kumquat").split(" ")[1], "-")
+        for name in ("gate", "nobody"):
             self.assertIsNone(c.near_line(name), name)
         # fetched as a piece: a signed request; sealed with the machine's key, signed, and the checksum the line named
         when = str(int(time.time()))
@@ -284,7 +286,12 @@ class TestAMasterAtTheSite(AtSite):
                       papaya=report(OFFICE, port=0))
         self.assertEqual(c.near_line("lime").split(" ")[0], "near")
         self.assertEqual([x.split()[0] for x in c.near_text("lime").splitlines()], ["@master"])
-        self.assertIsNone(c.near_line("papaya"))            # (elsewhere: nothing to say, as before)
+        # elsewhere: none, said as none, so that a machine that was told one drops it (it moved, or the master did)
+        self.assertEqual(c.near_line("papaya").split(" ")[1], "-")
+        self.reported(lime=report(OFFICE, port=0))
+        self.assertEqual(c.near_line("lime").split(" ")[1], "-")
+        self.reported(lime=report(HOME, port=0), gate=report(HOME, port=0))
+        self.assertEqual(c.near_line("lime").split(" ")[1], "-")       # (the master says no LAN address any more)
 
     def test_the_piece_names_it_before_the_neighbours(self):
         c = self.control(self.f)

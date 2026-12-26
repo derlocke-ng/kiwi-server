@@ -6892,7 +6892,7 @@ def make_app(control: Control):
                     names = None
                 if names:
                     lines.append(names)
-                # a machine whose mesh app listens for the machines at its site: its neighbours (near.py)
+                # its neighbours and the masters at its site (near.py; `-`: none any more)
                 try:
                     near = await run_in_threadpool(control.near_line, h.get("x-kiwi-host") or "")
                 except (KiwiError, OSError, ValueError, KeyError):

@@ -1,6 +1,5 @@
 """The master's name at a dynamic DNS provider, pointed at its standby while it is gone
-(docs/design/standby.md, step 4), and at the new public address of its line when it stands at home
-behind a router (docs/design/master-at-home.md: learnt).
+(docs/design/standby.md, step 4).
 
 Phones and laptops have the master's address in their WireGuard config as `vpn-server.wg_host`.
 When that is a name at a dynamic DNS provider, the control node points it at the standby and back.
@@ -14,7 +13,6 @@ take one, e.g.
 """
 import base64
 import ipaddress
-import re
 import socket
 import urllib.parse
 import urllib.request
@@ -75,39 +73,3 @@ def point(fleet, name, address, opener=_open, resolve=socket.gethostbyname):
     if not 200 <= status < 300 or word.startswith(REFUSED):
         raise KiwiError("the dynamic DNS provider refused the change (%d %s)" % (status, word[:20]))
     return before
-
-
-def _public(text):
-    """The IPv4 address in `text` when the Internet routes it, else ""."""
-    try:
-        address = ipaddress.IPv4Address(str(text).strip())
-    except ValueError:
-        return ""
-    return str(address) if address.is_global else ""
-
-
-def learnt(fleet, said, masters, resolve=None):
-    """[(master, name, address)]: a master in use at home behind its line's router (its own report gives a LAN address,
-    `lan=`), dialled by a dynamic DNS name (vpn-server.wg_host), whose link the other master in use sees come from another
-    public address than the name gives now (`masters_from=` in that master's report: the line's new address). `said`:
-    {machine: its fresh report's text}; `masters`: cli.masters_seen. Not for a master with standby masters: the failover
-    points its name (cli recover)."""
-    def fact(name, key):
-        m = re.search(r"(?m)^%s=(\S+)$" % key, said.get(name) or "")
-        return m.group(1) if m else ""
-    out = []
-    for x in masters if len(masters) == 2 else []:
-        other = next(o["name"] for o in masters if o["name"] != x["name"])
-        name, h = x["wg_host"].strip(), fleet.hosts.get(x["name"])
-        if h is None or fleet.standbys(h.name) or not is_name(name) or not fact(x["name"], "lan"):
-            continue
-        address = _public(fact(other, "masters_from"))
-        if not address:
-            continue
-        try:
-            now = (resolve or socket.gethostbyname)(name)
-        except OSError:
-            now = ""
-        if now != address:
-            out.append((x["name"], name, address))
-    return out

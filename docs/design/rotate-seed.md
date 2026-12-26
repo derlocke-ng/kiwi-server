@@ -26,7 +26,7 @@ who uses an onion address. This page lists each of them with what happens to it.
 | The salt of the hardware and site checksums in the reports | on every machine and desktop | keeps its value: it is no key, and checksums made with two salts do not match |
 | The audit log's signatures | in the log | new lines are signed with the new key; the keys from before are kept to check the older lines, and none counts after a line signed with a later one |
 | Install media of a machine | on the media | their one-time key is refused: make new media |
-| Install media of a desktop | on the media | the enrolment code works until it ends (14 days at most), but the disk gets the LUKS password from before: make new media |
+| Enrolment codes of desktops, by hand and on install media | with the person, on the media | refused, as each was made with the seed from before: make a new one, or new media |
 | Network backups made before | where they are kept | hold the secrets from before: make a new one |
 
 Not from the seed, so unchanged: a desktop's signing key ([made on the desktop](clients.md#its-signing-key)),

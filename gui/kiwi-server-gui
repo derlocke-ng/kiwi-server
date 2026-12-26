@@ -8333,7 +8333,8 @@ class Window(Adw.ApplicationWindow):
                 "SSH keys: every machine gets a new SSH key, and the old one stops working when the last "
                 "machine has changed. Nothing reboots.\n\n"
                 "Service secrets: the passwords your apps use among themselves change, and each machine is updated. "
-                "Some containers restart for a moment. Database and admin passwords stay as they are for now.\n\n"
+                "Some containers restart for a moment. Database and admin passwords stay as they are for now. "
+                "Desktop enrolment codes that are out stop working.\n\n"
                 "A machine that is off waits until you do this again.")
         if control:
             name = (self.status.get(control) or {}).get("hostname") or control

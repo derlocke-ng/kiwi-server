@@ -34,12 +34,12 @@ t 1 may 1 lychee quince; t 2 may 1 lychee quince
 opens lychee && opens quince && shuts quince 2; check $? "Automatic: both open, the emergency key is silent"
 t 1 may 2 quince; opens lychee; check $? "lychee out on one Tang server only: the other one opens it"
 t 2 may 2 quince; shuts lychee && opens quince; check $? "out on both: lychee stays shut at once, quince opens"
-t 2 open lychee >/dev/null; opens lychee; check $? "Unlock disk: lychee opens"
+t 2 open 5 lychee >/dev/null; opens lychee; check $? "Unlock disk: lychee opens"
 t 2 may 3 quince; opens lychee; check $? "another machine's setting changes meanwhile: still open"
 t 2 close lychee; shuts lychee; check $? "its minutes are over: shut"
-t 1 open quince quince.now >/dev/null; podman stop -t 1 ktk-2 >/dev/null; shuts quince && opens quince 2; check $? "one of the two required is away: its emergency key opens it"
+t 1 open 5 quince quince.now >/dev/null; podman stop -t 1 ktk-2 >/dev/null; shuts quince && opens quince 2; check $? "one of the two required is away: its emergency key opens it"
 t 1 close quince; shuts quince 2; podman start ktk-2 >/dev/null; sleep 2; check $? "...for its minutes only"
-t 1 open lychee >/dev/null; podman kill ktk-1 >/dev/null; podman rm -f ktk-1 >/dev/null; up 1; sleep 3
+t 1 open 5 lychee >/dev/null; podman kill ktk-1 >/dev/null; podman rm -f ktk-1 >/dev/null; up 1; sleep 3
 shuts lychee; check $? "a power cut during the minutes: shut"
 podman stop -t 1 ktk-2 >/dev/null; t 1 may 4 lychee; podman rm -f ktk-1 >/dev/null; up 1; sleep 3
 shuts lychee; check $? "after a start it is silent"

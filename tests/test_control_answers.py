@@ -174,7 +174,7 @@ class TestAnswersWhileAJobRuns(QueueBase):
             _s, other = store.keygen(pq=self.c.store.pq())
             self.assertEqual(self.call("POST", "/api/join", {"code": code, "name": name, "key": other})[0], 403)
             self.assertEqual([n for n, _k in self.c.controllers()].count(name), 1)
-            self.c._join_tries.clear()          # (that wrong try costs this address a wait before its next one)
+            self.assertEqual(self.c._join_tries, {})        # (with no invite out, nothing to wait for before the next one)
         self.let("apply-a")
         self.ended(jid)
         self.assertTrue({"pixel-0", "pixel-1"} <= set(dict(self.c.controllers())))       # still in after the job saved

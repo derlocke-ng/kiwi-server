@@ -4241,13 +4241,20 @@ class Control:
         self._joins = {h: j for h, j in self._joins.items() if j["expires"] >= now}
         self._joins_used = {h: j for h, j in self._joins_used.items() if j["expires"] >= now}
         self._join_tries = {a: t for a, t in self._join_tries.items() if t["until"] > now - self.JOIN_BACKOFF}
-        if not (self._joins or self._joins_used or (self.join_approval and self._waiting)) or self.locked():
+        if self.locked():
+            return None
+        h = hashlib.sha256((code or "").strip().encode()).hexdigest()
+        # the same code and key again, after its join was made: the answer the device did not get (it gave up waiting, or its
+        # connection broke). Never a second controller; another key with that code is a wrong code, as before
+        again = next((j for k, j in self._joins_used.items() if hmac.compare_digest(k, h)), None)
+        if again and again["key"] == key and again["name"] in dict(self.controllers()):
+            return again["name"]
+        if not (self._joins or (self.join_approval and self._waiting)):
             return None
         tried = self._join_tries.get(address)
         if tried and tried["until"] > now:          # too soon after a wrong code from there: not even looked at
             self.audit("?", "join refused: too soon after a wrong controller invite", address=address)
             return None
-        h = hashlib.sha256((code or "").strip().encode()).hexdigest()
         hit = next((k for k in list(self._joins) if hmac.compare_digest(k, h)), None)
         if hit is None and self.join_approval:
             # the same code a second time while its first join waits: a second request beside it, both marked (the
@@ -4259,11 +4266,6 @@ class Control:
                     return None
                 return self._join_wait(same[0], h, name or same[0]["meta"].get("as") or "", key, address, client, same)
         if hit is None:
-            # the same code and key again, after its join was made: the answer the device did not get (it gave up waiting, or
-            # its connection broke), never a second controller and never a wrong code
-            again = next((j for k, j in self._joins_used.items() if hmac.compare_digest(k, h)), None)
-            if again and again["key"] == key and again["name"] in dict(self.controllers()):
-                return again["name"]
             n = (tried or {}).get("n", 0) + 1
             self._join_tries[address] = {"n": n, "until": now + min(self.JOIN_BACKOFF, 2 ** n)}
             self.audit("?", "join refused: wrong controller invite", address=address)

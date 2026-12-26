@@ -97,10 +97,12 @@ class Vm:
         mac = VMS[self.name][0]
         until = time.time() + minutes * 60
         while time.time() < until:
-            out = host("%s domifaddr kiwi-lab-365-%s --source lease 2>/dev/null | awk '/%s/ {print $4}'" % (V, self.name, mac), check_rc=False)
-            addr = out.strip().split("/")[0]
-            if addr:
-                self.addr = addr
+            # every lease of its MAC, newest first: Debian asks with a DUID of its machine id, so a new VM gets a new address
+            # while the leases of an earlier run's VM stay
+            out = host("%s net-dhcp-leases default --mac %s 2>/dev/null | awk '$5 ~ /\\// {print $1 \" \" $2, $5}' | sort -r"
+                       % (V, mac), check_rc=False)
+            for line in out.splitlines():
+                self.addr = line.split()[-1].split("/")[0]
                 try:
                     if self.sh("echo up", timeout=30).strip() == "up":
                         return True
@@ -172,6 +174,8 @@ os.makedirs(WORK, mode=0o700, exist_ok=True)
 os.chmod(WORK, 0o700)
 if not os.path.exists(os.path.join(WORK, "key")):
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi-lab-365", "-f", os.path.join(WORK, "key")], check=True)
+with open(os.path.join(WORK, "known_hosts"), "w"):     # (new VMs, new host keys: an address of the last run is no other machine's)
+    pass
 run = tempfile.mkdtemp(prefix="kiwi-boot-drill-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
 os.environ["XDG_RUNTIME_DIR"] = run
 core, deb = Vm("core", "core"), Vm("deb", "root")
@@ -236,17 +240,19 @@ try:
 
     # updates: staged now, written to /boot at the next shutdown (ostree-finalize-staged), twice: the second one comes to a
     # /boot that holds two deployments and the copy
-    first = [d for d in json.loads(core.sh("rpm-ostree status --json"))["deployments"] if d.get("booted")][0].get("version")
     for turn in (1, 2):
         say("CoreOS, update %d: rpm-ostree upgrade (downloads from Fedora)" % turn)
         up = core.sh("rpm-ostree upgrade 2>&1", timeout=1800, ok=(0, 77))
         staged = [d for d in json.loads(core.sh("rpm-ostree status --json"))["deployments"] if d.get("staged")]
         how = "upgrade to %s" % (staged[0].get("version") if staged else "?")
         if not staged and turn == 2:
-            say("CoreOS: no newer one (%s); the first version again, rpm-ostree deploy %s" % (up.strip().splitlines()[-1:], first))
-            core.sh("rpm-ostree deploy %s 2>&1" % shlex.quote(first), timeout=1800)
+            # no newer release: an initramfs made on the machine, which is a new deployment with boot files of its own as big
+            # as a release's (rpm-ostree initramfs --enable)
+            say("CoreOS: no newer one (%s); rpm-ostree initramfs --enable instead" % up.strip().splitlines()[-1:])
+            out = core.sh("rpm-ostree initramfs --enable 2>&1; echo \"exit $?\"", timeout=1800)
+            say("CoreOS: %s" % " / ".join(out.strip().splitlines()[-2:]))
             staged = [d for d in json.loads(core.sh("rpm-ostree status --json"))["deployments"] if d.get("staged")]
-            how = "deploy %s" % first
+            how = "its own initramfs"
         check("CoreOS, update %d: a new deployment waits for the next start (%s)" % (turn, how), bool(staged))
         n5 = backup.offsite_name(time.time())
         check("CoreOS, update %d: kept while it waits (%d MB free)" % (turn, boot_free() >> 20), core.store(wrapped, n5) == ("kept", n5))

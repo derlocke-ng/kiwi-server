@@ -98,6 +98,12 @@ row.ks-even { min-height: 58px; }
 .ks-thead label { font-size: .7em; font-weight: 700; opacity: .55; letter-spacing: .04em; }
 .ks-areabar { min-height: 0; background: none; box-shadow: none; }
 .ks-changes { background: alpha(@warning_color, .13); border-top: 1px solid alpha(@warning_color, .35); }
+banner.ks-jobbar > revealer > widget { background: alpha(@accent_bg_color, .16); color: @accent_color; }
+banner.ks-jobbar.bad > revealer > widget { background: alpha(@error_bg_color, .16); color: @error_color; }
+button.ks-chip { border-radius: 999px; padding: 4px 14px; font-weight: 400; }
+.ks-chip-value { font-weight: 700; font-feature-settings: "tnum"; }
+.ks-chip-value.warn { color: @warning_color; }
+.ks-chip-value.bad  { color: @error_color; }
 levelbar block.ks-ok   { background: @accent_bg_color; }
 levelbar block.ks-warn { background: @warning_bg_color; }
 levelbar block.ks-bad  { background: @error_bg_color; }
@@ -4881,7 +4887,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, machtable, partstandby, wgeasy  # noqa: E402
+from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, jobsummary, machtable, partstandby, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
 from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
@@ -5068,6 +5074,27 @@ def tile(value, label, kind=None, then=None, tip=None, on=False):
     b = Gtk.Button(child=box, css_classes=["card", "ks-tile-button"] + (["on"] if on else []), tooltip_text=tip)
     b.connect("clicked", lambda *_: then())
     return b
+
+
+def chip(value, label, kind=None, then=None, tip=None):
+    """A count as a chip (Overview, 521 B1): the number bold, its words beside it; a button where it leads somewhere."""
+    box = Gtk.Box(spacing=6)
+    box.append(Gtk.Label(label=value, css_classes=["ks-chip-value"] + ([kind] if kind else [])))
+    box.append(Gtk.Label(label=label))
+    b = Gtk.Button(child=box, css_classes=["ks-chip"], tooltip_text=tip, sensitive=then is not None)
+    if then:
+        b.connect("clicked", lambda *_: then())
+    return b
+
+
+def chip_line(children):
+    """Chips in a line that wraps (the page's .adw-chips)."""
+    box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=False, column_spacing=8, row_spacing=8,
+                      min_children_per_line=1, max_children_per_line=12)
+    for c in children:
+        box.append(c)
+        box.get_last_child().set_focusable(False)
+    return box
 
 
 def flow(children, most):
@@ -8033,6 +8060,12 @@ class Window(Adw.ApplicationWindow):
         # no Apply in the header: a machine's one Apply is in its Actions, suggested only when something is not
         # applied, "Apply again…" there and in this menu otherwise (the owner, 8 Dec 2026: "WHY ALWAYS APPLY?")
         content_tb.add_top_bar(self.content_hb)
+        # the bar of a running job (521 A, ui.applying): what runs, how far, what failed; Open job shows its output. Its
+        # own jobs; else the machines that fetch a saved change themselves while some have not got it yet
+        self.jobbar = Adw.Banner(revealed=False, use_markup=True, css_classes=["ks-jobbar"])
+        self.jobbar.connect("button-clicked", lambda *_: self.jobbar_open())
+        self._jobbar, self._jobbar_failed, self._job_lines = None, None, None
+        content_tb.add_top_bar(self.jobbar)
         self.content_page = Adw.NavigationPage(title="Overview", child=content_tb)
 
         self.split = Adw.NavigationSplitView(sidebar=self.side_page, content=self.content_page,
@@ -12136,6 +12169,10 @@ class Window(Adw.ApplicationWindow):
                 if p.get("info"):
                     line.append(info_button(p["info"]))
                 out.append(line)
+            elif p["kind"] == "tiles" and p.get("chips"):     # (Overview's counts, 521 B1)
+                out.append(chip_line([chip(t["value"], t["label"], t.get("level"),
+                                       (lambda then=self.ui_action(t["go"]): then and then()) if t.get("go") else None,
+                                       t.get("tip") or None) for t in p["tiles"]]))
             elif p["kind"] == "tiles":
                 out.append(flow([tile(t["value"], t["label"], t.get("level"),
                                       (lambda then=self.ui_action(t["go"]): then and then()) if t.get("go") else None,
@@ -13686,6 +13723,7 @@ class Window(Adw.ApplicationWindow):
         self._last_live = None
         self.show_down()
         self.update_rows()
+        self.update_jobbar()
         self.render_current()
         unlock = self.area_bins["unlock"].get_child() if "unlock" in self.area_bins else None
         if isinstance(unlock, UnlockDialog):
@@ -14478,11 +14516,21 @@ class Window(Adw.ApplicationWindow):
             self.toasts.add_toast(Adw.Toast(title="%s is still running. Press this again when it is done." % running,
                                             use_markup=False))
             return False
+        # what the bar says of it (521 A): an apply or an update by its machines, anything else by its words
+        if args[:1] == ["apply"]:
+            named = [a for a in args[2:] if not a.startswith("-")]
+            if "--changed" in args:
+                named += [h for h in (self.fleet_info or {}).get("changed") or [] if h not in named]
+            self._job_info = {"action": "update" if "--update" in args else "apply", "hosts": named, "msg": msg}
+        else:
+            self._job_info = {"action": "", "hosts": [], "msg": msg}
+        self._job_lines, self._jobbar_failed = [], None
         args = self.via_control_node(args) or args
         # several machines at once: the kiwi fills by the machine (each says ":: NAME: applied")
         many = [a for a in args[2:] if not a.startswith("-")] if args[:1] == ["apply"] else []
         self._job_steps = len(many) if len(many) > 1 else 0
         self.set_busy(True, msg)
+        GLib.timeout_add_seconds(1, self.jobbar_tick)
         # with the strip the output opens by its button, or when a job fails; and for Preview, whose
         # answer is the output ("Done" and nothing to read otherwise)
         if not self.jobs or args[:1] == ["plan"]:
@@ -14514,6 +14562,8 @@ class Window(Adw.ApplicationWindow):
                         sign_in_named = sign_in_named or name == "sign-in-page"    # its link is the next https line
                         continue
                     lines.append(line)
+                    if self._job_lines is not None:
+                        self._job_lines.append(line)
                     GLib.idle_add(self.append_log, line)
                     # a hoster's sign-in ("Open this page and sign in to netcup:" and its link on the next
                     # line): nobody reads the closed output, so the page is opened, as the wizard does
@@ -14574,7 +14624,10 @@ class Window(Adw.ApplicationWindow):
             if args[:1] == ["next"] and len(args) > 2:
                 getattr(self, "_setup_tries", {}).pop(args[2], None)
             ended = uimod.job_ended(what, rc == 0, said)
-            self.toast(ended, ("ok" if ended.endswith(": done") else "warn") if rc == 0 else "bad")
+            done = self.jobbar_end(rc == 0)
+            if rc == 0 and done:            # (an apply or an update: how many machines have it, 521 A)
+                ended = done
+            self.toast(ended, ("ok" if ended.endswith(": done") or ended == done else "warn") if rc == 0 else "bad")
         self.poll()
         for key in list(self.areas_stale):      # what a job changed under an area
             self.areas_stale.discard(key)
@@ -14590,6 +14643,79 @@ class Window(Adw.ApplicationWindow):
             self._media_after_tools = None
             if rc == 0:
                 self.spawn(media, "Making install media…")
+        return False
+
+    def jobbar_job(self, state):
+        """This window's job as ui.applying's job: its machines' steps read from what it said so far (jobsummary)."""
+        info, lines = getattr(self, "_job_info", None) or {}, list(self._job_lines or [])
+        if info.get("action") not in uimod.BAR_DOING:
+            return None
+        try:
+            summary = jobsummary.summarize(info["hosts"], lines, state)
+        except Exception:  # noqa: BLE001  (the bar says less, the job runs on)
+            summary = {"steps": []}
+        return {"id": "", "action": info["action"], "hosts": info["hosts"], "state": state, "summary": summary,
+                "ended": time.time() if state != "running" else None}
+
+    def jobbar_tick(self):
+        """Once a second while this window's job runs: the bar follows it."""
+        self.update_jobbar()
+        return bool(self.busy and self._job_lines is not None)
+
+    def jobbar_end(self, ok):
+        """This window's job ended: a failed one keeps its bar until Open job; one that went well has its toast
+        (ui.bar_ended), returned; "" where there is nothing to count."""
+        info = getattr(self, "_job_info", None) or {}
+        job = self.jobbar_job("ok" if ok else "failed")
+        self._job_lines = None
+        said = ""
+        if not ok:
+            b = uimod.bar_job(dict(job, id="")) if job else {
+                "level": "bad", "title": "%s: failed" % (info.get("msg") or "The job").rstrip("…. "), "count": "", "failed": ""}
+            self._jobbar_failed = dict(b, go="output", button="Open job")
+        elif job and uimod.bar_steps(job)[2]:
+            said = uimod.bar_ended(job)
+        self.update_jobbar()
+        return said
+
+    def jobbar_open(self):
+        """Open job: this window's job's output, or where the bar leads (the machines that follow: Overview)."""
+        b = self._jobbar or {}
+        if b.get("go") == "output":
+            self._jobbar_failed = None
+            self.b_log.set_active(True)
+            self.update_jobbar()
+        elif b.get("go"):
+            then = self.ui_action(b["go"])
+            if then:
+                then()
+
+    def update_jobbar(self):
+        """The bar under the header bar (ui.applying): this window's running job, else its failed one until opened, else
+        the machines that fetch a saved change themselves while some have not got it yet."""
+        b = None
+        if self.busy and self._job_lines is not None:
+            job = self.jobbar_job("running")
+            b = dict(uimod.bar_job(dict(job, id="")) if job else {
+                "level": "run", "title": (self._job_info.get("msg") or "Working").rstrip("…. "), "count": "", "failed": ""},
+                go="output", button="Open job")
+        elif self._jobbar_failed:
+            b = self._jobbar_failed
+        elif self.doc.path and not self.locked():
+            try:
+                b = uimod.applying((), {m["name"]: m["engine"] for m in self.ui_net()["machines"] if m.get("engine")})
+            except (KeyError, TypeError, ValueError):
+                b = None
+        self._jobbar = b
+        if not b:
+            self.jobbar.set_revealed(False)
+            return False
+        esc = GLib.markup_escape_text
+        self.jobbar.set_title("<b>%s</b>%s%s" % (esc(b["title"]), " · " + esc(b["count"]) if b.get("count") else "",
+                                                " · <b>%s</b>" % esc(b["failed"]) if b.get("failed") else ""))
+        self.jobbar.set_button_label(b["button"])
+        (self.jobbar.add_css_class if b["level"] == "bad" else self.jobbar.remove_css_class)("bad")
+        self.jobbar.set_revealed(True)
         return False
 
     def offer_tools(self, args):

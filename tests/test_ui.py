@@ -669,9 +669,11 @@ class PlacesTest(unittest.TestCase):
         place = ui.home(made_up_net(checked=1))
         # (quince is critical: Vaultwarden not well on its new image, the made-up network's kept note; backlog 109)
         self.assertEqual(place["parts"][0]["rows"][0]["title"], "2 of 9 machines critical or unreachable")    # the banner
-        tiles = place["parts"][1]["tiles"]
+        # the problems first, then the counts as chips; the machines with problems on the first line, which leads to them (521 B1)
+        tiles = next(p for p in place["parts"] if p["kind"] == "tiles")["tiles"]
         self.assertEqual([(t["value"], t["label"]) for t in tiles][:3],
-                         [("7/9", "machines reachable"), ("49/49", "containers running"), ("3", "1 critical · 2 with warnings")])
+                         [("7/9", "machines reachable"), ("49/49", "containers running"), ("3 d", "oldest backup: quince")])
+        self.assertEqual(place["parts"][0]["rows"][0]["go"], "/machines?q=state:bad+state:down+state:warn")
         # one count of the machines by state for every summary (the UX review of 8 Dec 2026): the banner, the tiles, the
         # sidebar's foot and the Machines table say the same numbers
         net = made_up_net(checked=1)
@@ -683,14 +685,14 @@ class PlacesTest(unittest.TestCase):
         # one that restarts as planned is no "8 of 9", and there are nine machines all the same
         net["machines"][0].update(table_state="restarting", ok=False)
         self.assertEqual((ui.counts(net)["total"], ui.sidebar(net)["counts"]["machines"]), (sum(side.values()) - 1, ("n", sum(side.values()))))
-        self.assertEqual(tiles[2]["value"], str(side.get("warnings", 0) + side.get("critical", 0)))
         groups = [p.get("title") for p in place["parts"] if p["kind"] == "group"]
-        self.assertEqual(groups, ["", "Not on VPN", "Not applied yet", "Incident", "Problems", "Network",
+        self.assertEqual(groups, ["", "Problems", "Not on VPN", "Not applied yet", "Incident", "Network",
                                   "Shortcuts"])
         # the devices on the VPN a tile, the services that do not answer a group (the page's notices said them)
         more = ui.home(made_up_net(checked=1, device_count=3, silent=[{"host": "papaya", "site": "cloud.papaya.example",
                                                                          "label": "Nextcloud", "since": 0}]))
-        self.assertIn(("3", "devices on your VPN"), [(t["value"], t["label"]) for t in more["parts"][1]["tiles"]])
+        self.assertIn(("3", "devices on your VPN"), [(t["value"], t["label"]) for p in more["parts"] if p["kind"] == "tiles"
+                                                     for t in p["tiles"]])
         down = next(p for p in more["parts"] if p.get("title") == "Services down")
         self.assertEqual([b["do"] for b in down["rows"][0]["buttons"]], ["/hosts/papaya"])
         self.assertEqual(more["parts"][0]["rows"][0]["title"], "2 of 9 machines critical or unreachable")
@@ -839,10 +841,11 @@ class PlacesTest(unittest.TestCase):
                                                              "label": "Nextcloud", "since": 0}])
         place, out = ui.home(net), ui.home_json(net, {"w": 340, "h": 10, "boxes": [], "lines": [], "zones": []})
         json.dumps(out)
-        self.assertEqual(out["banner"], {"text": place["parts"][0]["rows"][0]["title"], "level": "bad"})
+        self.assertEqual(out["banner"], {"text": place["parts"][0]["rows"][0]["title"], "level": "bad",
+                                         "to": "/machines?q=state:bad+state:down+state:warn"})
         self.assertEqual([(t["value"], t["words"], t["level"]) for t in out["tiles"]][:3],
                          [("7/9", "machines reachable", "bad"), ("49/49", "containers running", "plain"),
-                          ("3", "1 critical · 2 with warnings", "bad")])
+                          ("3 d", "oldest backup: quince", "bad")])
         self.assertTrue(out["tiles"][0]["to"].startswith("/machines?q=state:"))     # a tile's way: a page path, a filter in it
         self.assertIn(("3", "devices on your VPN", "/devices"), [(t["value"], t["words"], t["to"]) for t in out["tiles"]])
         self.assertNotIn("secret store", [t["words"] for t in out["tiles"]])         # open: nothing to do, no tile
@@ -1216,7 +1219,9 @@ class PlacesTest(unittest.TestCase):
         # (no form in the form: a button that posts elsewhere names its own form, after the settings' one)
         self.assertEqual((html.count("<form") - html.count('<form id="xf'), html.count('class="adw-settings"')), (1, 1))
         self.assertLess(html.index("</form>"), html.index('<form id="xf'))
-        self.assertLess(html.index('value="">Save</button>'), html.index('value="apply">Save and apply</button>'))  # Enter = Save
+        self.assertLess(html.index('value="" data-blue="save">Save</button>'),
+                        html.index('value="apply" data-blue="apply">Save and apply</button>'))  # Enter = Save
+        self.assertLess(html.index('type="reset" disabled>Discard</button>'), html.index('data-blue="save">Save</button>'))
         self.assertIn('name="f:network.dhcp"', html)
         self.assertIn('<input type="hidden" name="shown:node.modules" value="1">', html)
         self.assertIn('data-sec="mod:games" hidden', html)
@@ -1960,7 +1965,7 @@ class PlacesTest(unittest.TestCase):
             def slot(name, part):
                 return "<!--%s-->" % name
         html = str(uihtml.draw(ui.home(made_up_net())["parts"], Ctx()))
-        self.assertIn('class="adw-tiles"', html)
+        self.assertIn('class="adw-chips"', html)          # (Overview's counts as chips, 521 B1)
         self.assertIn('<h2 class="heading">Problems</h2>', html)
         self.assertNotIn("Not on VPN", html)        # Kiwi Server's own
         self.assertIn("<!--notices-->", html)

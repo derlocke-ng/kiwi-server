@@ -492,12 +492,12 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 {% if nav and not open_frame and tok %}<form method="post" action="/refresh">{{ tok }}<input type="hidden" name="back" value="{{ here or "/" }}"><button class="ib" title="Check now" aria-label="Check now">{{ icon("view-refresh-symbolic" if adw_look() else "refresh") }}</button></form>{% endif %}</div>
 <div class="hb-t"><div class="hb-h"><h1>{{ hbn.title }}</h1>{% if hb.info %}{{ info(hb.info) }}{% endif %}</div>{% if hb.sub %}<small{% if hb.tip %} title="{{ hb.tip }}"{% endif %}>{{ hb.sub }}</small>{% endif %}</div>
 <div class="hb-e">{% block acts %}{% endblock %}</div></header>{% endif %}{% endblock %}
-<main{% if adw %} class="adw-main"{% endif %}>{% if answer is defined and answer %}{% if answer.say %}<p class="banner ok" role="status">{{ answer.say }}</p>{% endif %}
+<main{% if adw %} class="adw-main"{% endif %}>{% if jobbar %}{% if adw %}<div class="adw-clamp">{{ jobbar }}</div>{% else %}{{ jobbar }}{% endif %}{% endif %}{% if answer is defined and answer %}{% if answer.say %}<p class="banner ok" role="status">{{ answer.say }}</p>{% endif %}
 {% if answer.error %}<p class="banner bad" role="alert">{{ answer.error }}</p>{% endif %}{% endif %}{% block main %}{% endblock %}</main></div>
 <nav class="bar">{{ links(navitems[:3], "") }}{% if not open_frame and sh.side %}<button type="button" class="adw-sidemore" data-side aria-controls="adw-side" aria-expanded="false">{{ icon("more") }}<span>More</span></button>
 {% elif navitems|length > 3 or not open_frame %}<details><summary>{{ icon("more") }}<span>More</span></summary>
 <div class="sheet">{{ links(navitems[3:], "nav") }}{% if not open_frame %}<form method="post" action="/logout">{{ tok }}<button>Log out</button></form>{% endif %}</div></details>{% endif %}</nav></div>
-{% else %}{{ self.hb() }}<main>{{ self.main() }}</main>{% endif %}{% if live or (nav and not open_frame and tok) %}""" + LIVE + """{% endif %}""" + MENUS_JS + APP_JS + uihtml.ROW_JS + """{% if adw %}""" + uihtml.ALERT + """{% endif %}</body></html>"""
+{% else %}{{ self.hb() }}<main>{{ self.main() }}</main>{% endif %}{% if live or (nav and not open_frame and tok) %}""" + LIVE + uihtml.BAR_JS + """{% endif %}""" + MENUS_JS + APP_JS + uihtml.ROW_JS + """{% if adw %}""" + uihtml.ALERT + """{% endif %}</body></html>"""
 
 STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
@@ -1311,14 +1311,15 @@ name="reset:{{ f.name }}" value="1"><span>From Network settings{% set as_all = y
 {% if wrong.get(f.name) %}<p class="bad">{{ wrong[f.name] }}</p>{% endif %}</div>{% endmacro %}
 {% if host %}{% from "tabs.html" import machine_tabs %}{{ machine_tabs(host, "settings") }}{% endif %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-{% if saved == "1" and host and running %}<p class="banner ok">Saved. Apply brings it to the machine.</p>
+{% if saved in ("1", "apply") and running and follow and saved != "apply" %}<p class="banner ok">Saved. {{ "It takes" if host else "The machines take" }} it within a minute.</p>
+{% elif saved in ("1", "apply") and host and running %}<p class="banner ok">Saved. Apply brings it to the machine.</p>
 <form method="post" action="/run" onsubmit="return confirm('Apply to {{ host }} now? Apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ host }}"><button class="primary">Apply</button></form>
-{% elif saved == "1" and host %}<p class="banner ok">Saved. The machine gets it when it is set up.</p>
-{% elif saved == "1" and running %}<p class="banner ok">Saved. Update network brings it to every machine.</p>
+{% elif saved in ("1", "apply") and host %}<p class="banner ok">Saved. The machine gets it when it is set up.</p>
+{% elif saved in ("1", "apply") and running %}<p class="banner ok">Saved. Update network brings it to every machine.</p>
 <form method="post" action="/run" onsubmit="return confirm('Update the network now? This takes a while; apps that changed restart for a moment.')">{{ tok }}
 <input type="hidden" name="action" value="update"><button class="primary">Update network</button></form>
-{% elif saved == "1" %}<p class="banner ok">Saved. Every machine gets it when it is set up.</p>
+{% elif saved in ("1", "apply") %}<p class="banner ok">Saved. Every machine gets it when it is set up.</p>
 {% elif saved %}<p class="banner warn">Nothing was changed.</p>{% elif warning %}<p class="banner warn">{{ warning[:1]|upper }}{{ warning[1:] }}</p>{% endif %}
 {% if groups %}<p class="muted">{% if host %}What you leave empty comes from Network settings; the grey text says what that is.
 {% else %}What a machine does not set for itself, it takes from here.{% endif %} Only what you change is saved.</p>
@@ -2418,7 +2419,7 @@ RESTORED_BANNER = ("{% if restored is not none %}<div class=\"banner warn\"><str
                    "{{ restored.made|day_time }}{% endif %}.</strong> The machines keep "
                    "what they run until the restored network is published: a network backup can be older than they are. "
                    "Check first whether an app was moved or a machine was added since that network backup."
-                   "{% if roles_off %} <strong>Roles are off in it: every controller is an admin.</strong> They are turned on under Controllers.{% endif %}"
+                   "{% if roles_off %} <strong>Roles are off in it: every controller is an admin.</strong> They are turned on under <a href=\"/controllers\">Controllers</a>.{% endif %}"
                    "<form method=\"post\" "
                    "action=\"/restored/publish\" onsubmit=\"return confirm('Publish the restored network? Every machine then "
                    "follows it, as after a change.')\" style=\"margin-top:8px\">{{ tok }}{% if restored.controllers %}<p>These controllers "
@@ -3277,6 +3278,9 @@ def make_app(control: Control):
             kw["mark"] = control.changes()
         # where the header bar's Check now comes back to: this page, or its area after a form was sent
         kw.setdefault("here", here(request, nav))
+        # the bar of a running job, on every page of the frame but the job's own (521 A)
+        if nav and not kw.get("open_frame") and template != "job.html" and request is not None and user(request):
+            kw["jobbar"] = markupsafe.Markup(uihtml.bar(applying_now()))
         frame =({"counts": {}, "total": 0, "domain": ""} if kw.get("open_frame") else shell_state()) if nav else None
         # what the role of who looks may not do is not offered: the areas, the + menu, then every form and link (lacks)
         who = role(request) if request is not None and nav else None
@@ -3421,6 +3425,15 @@ def make_app(control: Control):
         if not hosts or any(h.get("role") == "master" for h in hosts):
             return ""
         return next((h["name"] for h in hosts if "dns" in (h.get("modules") or [])), hosts[0]["name"])
+
+    def applying_now(watched=""):
+        """ui.applying from what this node knows: its newest jobs (the running one and the newest that ended, with their
+        summaries) and the machines that fetch a saved change themselves. `watched`: a job a page follows, read whole."""
+        listed = control.jobs(8)
+        pick = {j["id"] for j in (next((x for x in listed if x.get("state") in ("waiting", "running")), None),
+                                  next((x for x in listed if x.get("ended")), None)) if j} | ({watched} if watched else set())
+        full = {jid: control.job(jid) for jid in pick}
+        return uimod.applying([full.get(j["id"]) or j for j in listed], control.engine())
 
     def shell_state():
         """What every page's frame shows: how the machines are, and how many there are; Kiwi Server's sidebar
@@ -6193,7 +6206,7 @@ def make_app(control: Control):
         if not classic(request):
             return shared_settings(request, host, groups, typed, wrong, error, running, documents_error)
         return page("settings.html", request, "/machines" if host else "/settings", host=host, groups=groups, typed=typed or {}, wrong=wrong or {},
-                    error=error, touched=list(touched), running=running, saved=request.query_params.get("saved"),
+                    error=error, touched=list(touched), running=running, saved=request.query_params.get("saved"), follow=follows(running),
                     only=bool(host) and request.query_params.get("only") == "set",
                     open=[g["id"] for g in groups if any(f["name"] in touched for f in g["fields"])],
                     same="as inherited" if host else "the usual", documents_error=documents_error, warning=settings_warning(host))
@@ -6233,7 +6246,8 @@ def make_app(control: Control):
                 '<select class="adw-combo" name="lang" form="ksdocs"><option value="de" selected>Deutsch</option><option value="en">English'
                 '</option></select></span></label></div><div><button class="adw-btn pill" form="ksdocs">Download…</button></div>'
                 % (bad, markupsafe.escape(DOCUMENTS))))
-        said = [] if error else uimod.settings_saved(host, request.query_params.get("saved"), bool(running), settings_warning(host))
+        said = [] if error else uimod.settings_saved(host, request.query_params.get("saved"), bool(running), settings_warning(host),
+                                                    follows(running))
         if not groups:                      # (nothing could be read: what went wrong, and no empty form)
             place = dict(place, parts=[])
         ctx = PageCtx(request, net, {"documents": documents}, "/hosts/%s/settings" % host if host else "/settings")
@@ -6249,8 +6263,11 @@ def make_app(control: Control):
         return page("ui.html", request, "/machines" if host else "/settings", adw=True, place=dict(place, parts=said + place["parts"]),
                     body=body, error=error)
 
-    # settings whose effect only an apply carries out (cli.cmd_apply's steps after the role script), not the pieces
-    APPLY_ONLY = (("unlock",), ("keep_ready",), ("admin", "ssh_port"), ("runbook",), ("tang",))
+    def follows(names):
+        """Do these machines fetch a saved change themselves (their agent runs the whole role its pieces bring)? Then a
+        Save needs no apply for them (control.engine; ui.settings_saved says so)."""
+        whole = {n for n, e in control.engine().items() if e.get("whole")}
+        return bool(names) and all(n in whole for n in names)
 
     def settings_change(host, groups, typed, secrets, u, apply=False):
         """Values against the form's fields (form.changes): only what changed is written; with `apply`,
@@ -6259,7 +6276,8 @@ def make_app(control: Control):
         job, touched}."""
         changes, wrong = formmod.changes(groups, dict(typed, **secrets))
         done = {"saved": 0, "wrong": wrong, "error": "", "job": "",
-                "touched": set(wrong) | {".".join(path) for path in changes}}
+                "touched": set(wrong) | {".".join(path) for path in changes},
+                "only": [".".join(p) for p in changes if uimod.apply_only(p)]}
         if wrong:
             return done
         try:
@@ -6278,7 +6296,7 @@ def make_app(control: Control):
             # only an apply carries out (APPLY_ONLY: the Clevis binding to its Tang servers, a warm standby's
             # link, the runbook, the SSH port): until those come with the pieces (docs/design/engine.md, "The steps
             # that needed SSH"), a Tang server changed on the page would never be bound (recovery audit, 9 Dec 2026)
-            only = [".".join(p) for p in changes if any(tuple(p[:len(k)]) == k for k in APPLY_ONLY)]
+            only = done["only"]
             follow = set() if only else {n for n, e in control.engine().items() if e.get("whole")}
             todo = [n for n in dict.fromkeys(todo) if n in names and n not in follow]
             if todo:
@@ -6321,7 +6339,9 @@ def make_app(control: Control):
             return RedirectResponse("/jobs/" + done["job"], status_code=303)
         keys = done["saved"]
         where = "/hosts/%s/settings" % host if host else "/settings"
-        return went(request, where + "?saved=1", "Saved.", drawn=True) if keys else went(request, where, "Nothing was changed.")
+        # (?saved=apply: a setting only an apply carries out was among them: ui.settings_saved says what brings it)
+        return went(request, where + "?saved=%s" % ("apply" if done["only"] else "1"), "Saved.", drawn=True) if keys \
+            else went(request, where, "Nothing was changed.")
 
     async def settings_post(request, host):
         sent = await request.form()
@@ -8669,7 +8689,8 @@ def make_app(control: Control):
                 hidden = None
         grouped = {d for w in (a or {}).get("who") or [] for d in w["devices"]}
         loose = sorted(d for d in control.devices() if d not in grouped) if a else []
-        place = uimod.access(a, hidden, loose, unread, kw.get("saved") or "")
+        place = uimod.access(a, hidden, loose, unread, kw.get("saved") or "",
+                             follows([h["name"] for h in (control.fleet_info() or {}).get("hosts") or [] if h.get("phase") == "applied"]))
         ok = ["emblem-ok-symbolic", "ok", ""]
         said = []
         if kw.get("key"):               # a client authorization key, shown this once
@@ -10876,6 +10897,22 @@ def make_app(control: Control):
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(50)], "queue": control.queue()}
+
+    @app.get("/api/applying")
+    def api_applying(request: Request, job: str = ""):
+        """The bar of a running job as the page draws it (ui.applying, uihtml.bar): {html, bar, toast}. `job`: the one the
+        page showed; once it ended well, `toast` says so (ui.bar_ended) and the bar is gone, or it is the next one's. No
+        job: the machines that fetch a saved change, and a toast once all have it."""
+        if not (user(request) or bearer(request)):
+            return JSONResponse({"error": "log in"}, status_code=401)
+        b, toast = applying_now(job), ""
+        if job and (b or {}).get("job") != job:
+            j = control.job(job)
+            if j and j.get("state") == "ok" and not uimod.bar_steps(j)[1]:
+                toast = uimod.bar_ended(j)
+        elif not job and b is None and not any(e.get("state") == "follows" for e in control.engine().values()):
+            toast = "The machines took the change"
+        return {"html": uihtml.bar(b), "bar": b, "toast": toast}
 
     @app.get("/api/jobs/{jid}")
     def api_job(request: Request, jid: str):

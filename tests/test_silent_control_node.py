@@ -191,7 +191,7 @@ def app_window():
     w.area_bins = {}                # (Disk unlock's area is not drawn here)
     w.locked = lambda: False
     w.remember = lambda text, *_a: w.said.append(text)
-    w.update_rows = w.notify_waits = lambda: None
+    w.update_rows = w.notify_waits = w.update_jobbar = lambda: None
     w.render_current = lambda: w.drawn.append(sorted(w.live))
     return w, later
 

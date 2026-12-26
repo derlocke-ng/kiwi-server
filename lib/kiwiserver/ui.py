@@ -313,6 +313,79 @@ def job_ended(what, ok, said=""):
     return what + ": failed" + (": " + why if why else "")
 
 
+# ---- the applying bar (521 A): under the header bar of every place while a job runs, and the way to it ----
+# the owner, 26 Dec 2026, on the drawn pictures: "The discard save and then ... applying 7 of 12, 1 failed, open job ...
+# I like the applying bar ... that it gets blue"
+BAR_DOING = {"apply": "Applying", "update": "Updating", "self-update": "Updating", "setup": "Setting up",
+             "remove": "Removing", "remove-erase": "Removing"}
+BAR_DONE = {"apply": "Applied", "update": "Updated", "self-update": "Updated", "setup": "Set up",
+            "remove": "Removed", "remove-erase": "Removed"}
+BAR_KEEP = 86400            # seconds a failed job's bar stays unopened; then Activity has it
+
+
+def bar_steps(job):
+    """(done, failed, total, left) of a job whose log says how each machine went (jobsummary): done counts the ones
+    through, failed or not; `left` the ones skipped (unreachable, asleep) by name."""
+    steps = (job.get("summary") or {}).get("steps") or []
+    done = sum(1 for x in steps if x.get("state") in ("ok", "failed", "skipped", "left"))
+    return (done, sum(1 for x in steps if x.get("state") == "failed"), len(steps),
+            [x["name"] for x in steps if x.get("state") == "skipped"])
+
+
+def bar_job(job):
+    """A job as the bar says it while it runs, or once it failed."""
+    action, hosts = job.get("action") or "", job.get("hosts") or []
+    done, failed_n, total, _skipped = bar_steps(job)
+    running = job.get("state") in ("waiting", "running")
+    if action in BAR_DOING:
+        title = (BAR_DOING if running else BAR_DONE)[action]
+        count = "waiting" if job.get("state") == "waiting" else (
+            "%d of %d" % (done if running else done - failed_n, total)) if total else ""
+    else:
+        title = ("%s %s" % (timeline.DOING.get(action, capital(action)), ", ".join(hosts))).strip().rstrip(":") if running \
+            else timeline.FAILED.get(action) or "%s failed" % capital(action)
+        title = title if len(title) <= TEXT_LIMITS["title"] else title[:TEXT_LIMITS["title"] - 1] + "…"
+        count = "waiting" if job.get("state") == "waiting" else ""
+    return {"level": "run" if running else "bad", "title": title, "count": count,
+            "failed": "%d failed" % failed_n if failed_n else "", "fraction": (done / total) if total and running else None,
+            "go": "/jobs/%s" % job["id"], "button": "Open job", "job": job["id"]}
+
+
+def applying(jobs=(), engine=None, seen=(), now=None):
+    """The bar of a running job (`jobs`: the newest, newest first, each with its summary where it has one: control.job);
+    else, once the newest one failed, that one until it is opened (`seen`: the ids opened) or a day old; else the
+    machines that fetch a saved change themselves (`engine`: {machine: control.engine()'s state}) while some have not
+    got it yet. None: nothing runs. -> {level ("run", "bad"), title, count, failed, fraction, go, button, job}"""
+    now = now or time.time()
+    jobs = [j for j in jobs or () if j.get("id")]
+    run = next((j for j in jobs if j.get("state") in ("waiting", "running")), None)
+    if run:
+        return bar_job(run)
+    last = next((j for j in jobs if j.get("ended")), None)
+    if last and last["id"] not in seen and now - float(last.get("ended") or 0) < BAR_KEEP \
+            and (last.get("state") in ("failed", "stopped") or bar_steps(last)[1]):
+        return bar_job(last)
+    near = {n: e for n, e in (engine or {}).items() if e and not e.get("away")}
+    behind = [n for n, e in near.items() if e.get("state") == "follows"]
+    if behind:
+        return {"level": "run", "title": "Applying", "count": "%d of %d" % (len(near) - len(behind), len(near)),
+                "failed": "", "fraction": (len(near) - len(behind)) / len(near), "go": "/", "button": "Show", "job": ""}
+    return None
+
+
+def bar_ended(job):
+    """What the toast says when the bar's job ended well (the bar goes then): "Applied to 9 machines", with the ones
+    skipped (unreachable, asleep: the network applies them when they are back)."""
+    done, _f, total, skipped = bar_steps(job)
+    action = job.get("action") or ""
+    if action not in BAR_DONE or not total:
+        return job_ended(timeline.DOING.get(action, capital(action)), True)
+    said = {"apply": "Applied to %s"}.get(action, BAR_DONE[action] + " %s")
+    if skipped:
+        return (said % "%d of %d" % (total - len(skipped), total)) + " · %s when back" % facts.listed(skipped, 24)
+    return said % ("%d machines" % total if total > 1 else (job.get("hosts") or ["1 machine"])[0])
+
+
 def settings_problem(name):
     """A machine whose settings the network's file does not take: what is wrong stands at the setting itself."""
     return {"level": "bad", "key": "settings", "title": "Settings incomplete", "line": "It takes no changes until they are",
@@ -548,18 +621,14 @@ def home(net):
     def filtered(keys):             # a tile leads to the machines its number counts, in the table
         return "/machines" + ("?q=" + "+".join("state:%s" % k for k in keys) if keys else "")
     others = ", ".join("%d %s" % (x["n"], x["words"]) for x in c["list"] if x["key"] not in ("ok", "warn", "bad", "unlock"))
-    worry = [x for x in ("bad", "warn") if by.get(x)]
+    # the counts as chips under the problems (521 B1, the owner: the tiles were "big and chunky", "clunky on the
+    # smartphone"); the machines with problems are counted on the first line, which leads to them (summary)
     tiles = [
         {"value": "%d/%d" % (c["reachable"], c["total"]) if n["answers"] else "–", "label": "machines reachable",
          "level": "bad" if by.get("down") else None, "go": filtered(["down"] if by.get("down") else []),
          "tip": ("Not reachable now: " + others) if others else "The machines"},
         {"value": "%d/%d" % (n["running"], n["expected"]) if n["answers"] else "–", "label": "containers running",
-         "level": "bad" if n["running"] < n["expected"] else None, "go": "/services", "tip": "The services"},
-        {"value": str(by.get("bad", 0) + by.get("warn", 0)) if n["answers"] else "–",
-         "label": ("%d critical · %d with warnings" % (by["bad"], by["warn"]) if by.get("bad") and by.get("warn")
-                   else "critical" if by.get("bad") else "with warnings" if by.get("warn") else "warnings"),
-         "level": "bad" if by.get("bad") else "warn" if by.get("warn") else "ok" if n["answers"] else None,
-         "go": filtered(worry), "tip": "Machines with problems"}]
+         "level": "bad" if n["running"] < n["expected"] else None, "go": "/services", "tip": "The services"}]
     if n["backup"]:
         tiles.append({"value": n["backup"][0], "label": n["backup"][1], "level": n["backup"][2], "go": "/backups", "tip": "Backups"})
     if net.get("device_count") is not None:
@@ -570,8 +639,13 @@ def home(net):
         parts.append(group("", [failed(net["unsaved"]["title"], net["unsaved"]["text"])]))
     if (net.get("reset") or {}).get("state") in ("waiting", "ready"):
         parts.append(reset_part(net["reset"], net.get("side")))
-    parts += [dict(summary(net, n), key="summary"), {"kind": "tiles", "tiles": tiles, "most": len(tiles)}]
-    parts += waiting_part(net)
+    # what waits for a person first, then the counts (521 B1: "Only the problems maybe could move up")
+    waiting = {m["name"] for m in ms if machtable.state(m) == "unlock"}
+    attention = [(name, p) for name, p in n["attention"] if name not in waiting]     # (listed with its Unlock disk)
+    parts += [dict(summary(net, n), key="summary")] + waiting_part(net)
+    if attention:
+        parts.append(group("Problems", problem_rows(attention, True, {m["name"]: m.get("starts") for m in ms}), key="problems"))
+    parts.append({"kind": "tiles", "tiles": tiles, "most": len(tiles), "chips": True})
     two, carries = machtable.masters_now(machtable.masters_in_use(net.get("info") or {}), [] if locked else ms)
     if two:
         parts.append(group("Masters", [row(x["name"], " · ".join(w for w in (x.get("address") or x.get("mesh") or "", x["away_from"]) if w), pills=[(x["words"], x["level"] if x["level"] in ("ok", "warn", "bad") else "dim")],
@@ -625,14 +699,10 @@ def home(net):
         parts.append(group("Update", [row("Newest release unknown", "%s (%s). Update network stays on %s." % (
             "No answer for %s" % short(time.time() - rel["answered"]) if rel.get("answered") else "No answer since this page started",
             "ghcr.io, api.github.com", rel["running"]), dot="bad", lines=2)], key="release-unknown"))
-    if net.get("emergencies"):
+    if net.get("emergencies"):          # (the channels are set under Notifications: 514)
         parts.append(group("Incident", [incident_row(e) for e in net["emergencies"]],
-                           desc="Sent on every channel, every 15 minutes until acknowledged"))
-    # (a machine that waits for unlock is listed above with its button, not again here)
-    waiting = {m["name"] for m in ms if machtable.state(m) == "unlock"}
-    attention = [(name, p) for name, p in n["attention"] if name not in waiting]
-    if attention:
-        parts.append(group("Problems", problem_rows(attention, True, {m["name"]: m.get("starts") for m in ms}), key="problems"))
+                           desc="Sent on every channel, every 15 minutes until acknowledged",
+                           buttons=[button("Notifications", "/settings?section=base:Notifications", "flat")]))
     limits = (net.get("info") or {}).get("limits") or []        # (of the network, not of one machine: clientagent.killswitch_over)
     if limits:
         parts.append(group("Kill switch limits", [row(x["title"], x["line"], dot="warn", lines=0, info=x["info"]) for x in limits],
@@ -642,17 +712,21 @@ def home(net):
     parts.append({"kind": "slot", "name": "picture", "title": "Network map",
                   "desc": "Green: up. Grey: down or not installed. Dashed: remote site."})
     info, rows = net.get("info") or {}, []
+    # each row that says how a thing is set leads to where it is set (514, step 1); the domain and the VPN subnet only
+    # there, never in place: a change renames or re-addresses every machine
     if info.get("domain"):
-        rows.append(row("Domain", value="." + info["domain"], copy=True))
-    if info.get("mesh"):
-        rows.append(row("VPN subnet", value=info["mesh"], copy=True))
+        rows.append(row("Domain", value="." + info["domain"], copy=True, go="/settings?section=base:Machine"))
     master = next((m for m in ms if m["vpn_ip"] and m["vpn_ip"] == info.get("master_ip") and not m["standby_of"]), None)
+    if info.get("mesh"):                # (the master's Mesh subnet, its Role section: Network settings has no such field)
+        rows.append(row("VPN subnet", value=info["mesh"], copy=True,
+                        **({"go": "/hosts/%s?tab=settings&section=role" % master["name"]} if master else {})))
     if master:
-        rows.append(row("Master", value="%s, %s" % (master["name"], info["master_ip"]), copy=True))
+        rows.append(row("Master", value="%s, %s" % (master["name"], info["master_ip"]), copy=True, go="/hosts/%s" % master["name"]))
         standbys = [m for m in ms if m["standby_of"] == master["name"]]
         if standbys:
             rows.append(row("Standby master", value=", ".join("%s, %s" % (m["name"], m["address"].split("/")[0]) if m["address"]
-                                                            else m["name"] for m in standbys)))
+                                                            else m["name"] for m in standbys),
+                            go="/hosts/%s" % standbys[0]["name"]))
         peers = master["facts"].get("peers")
         if peers:
             rows.append(row("Tunnels", value="%d of %d connected" % (peers["recent"], peers["total"])))
@@ -736,14 +810,20 @@ def summary(net, n):
         text, level = "%d of %d machines critical or unreachable" % (bad, total), "bad"
     elif silent:
         text, level = "%d %s unreachable" % (len(silent), "service is" if len(silent) == 1 else "services are"), "bad"
-    elif warn:
-        text, level = "Everything runs; %d with %s" % (warn, "a warning" if warn == 1 else "warnings"), "warn"
+    elif warn or by.get("unlock"):
+        # what waits for a person, counted as Machines counts it: never green while one waits for its unlock (521: it said
+        # "Nothing is wrong. 1 waiting for unlock.", and "Everything runs" beside a machine whose disk is locked)
+        text, level = " · ".join("%d %s" % (by[k], one if by[k] == 1 else many) for k, one, many, _l in machtable.STATES
+                                 if k in ("unlock", "warn") and by.get(k)), "warn"
     elif by.get("ok", 0) == total and not by.get("restarting") and not by.get("off"):
         text, level = "All %d machines are OK" % total if total != 1 else "The machine is OK", "ok"
     else:                           # (nothing wrong, and some not answering for a reason: restarting, suspended, not installed …)
         text, level = "Nothing is wrong. %s." % ", ".join("%d %s" % (x["n"], x["words"]) for x in c["list"]).capitalize(), "ok"
     icon = {"ok": "emblem-ok-symbolic", "bad": "dialog-warning-symbolic", "warn": "dialog-warning-symbolic"}.get(level, "view-refresh-symbolic")
-    return group("", [row(text, sub, icon=[icon, level, ""], lines=0, mark=("summary", level))])
+    # (the link of the tile "with warnings" before, 521 B1: the machines this line counts, in the table)
+    worry = [k for k in ("bad", "down", "unlock", "warn") if by.get(k)] if level in ("bad", "warn") and (bad or not silent) else []
+    go = {"go": "/machines?q=" + "+".join("state:%s" % k for k in worry)} if worry else {}
+    return group("", [row(text, sub, icon=[icon, level, ""], lines=0, mark=("summary", level), **go)])
 
 
 def going(down, ending=None):
@@ -1635,7 +1715,7 @@ def home_json(net, picture=None):
                          "target": p.get("target") or "", "actions": p.get("actions") or [],
                          "buttons": [{k: b[k] for k in ("label", "do", "ask")} for b in problem_actions(host, p, every=True)]})
     return {"sub": place["sub"], "locked": bool(net.get("locked")),
-            "banner": {"text": first["title"], "level": first["mark"][1]},
+            "banner": {"text": first["title"], "level": first["mark"][1], "to": first.get("go")},
             "tiles": [{"value": t["value"], "words": t["label"], "level": t.get("level") or "plain", "to": t.get("go"),
                        "tip": t.get("tip") or ""} for t in tiles],
             "masters": [{"name": r["title"], "text": r["sub"], "words": r["pills"][0][0], "level": r["pills"][0][1]}
@@ -3674,15 +3754,17 @@ def reaches(w, m, o=None):
     return ", ".join((["its services, with Every app"] if apps and pages else []) + single) or "nothing"
 
 
-def access(rules, hidden=None, loose=(), error="", saved=""):
+def access(rules, hidden=None, loose=(), error="", saved="", follow=False):
     """Access rules as Kiwi Server has them: each group of the VPN, LAN group and linked network with what it reaches now,
     opening to a switch per machine and service; the onion services; a new group; one Save for all of it. `rules`:
     `access --porcelain` ({who, machines, masters}); `hidden`: `onion --porcelain` by "service.machine" (None: not
     read, then not shown and not touched); `loose`: devices in no group. The fields are named as the page's own form
     named them: access_changes() and onion_wanted() read them back, for both sides."""
     parts = []
-    if saved:
-        parts.append(group("", [row("Saved", "The machines get it with the next Apply", icon=["emblem-ok-symbolic", "ok", ""],
+    if saved:           # (follow: every machine fetches a saved change itself, as after a Save in Settings: settings_saved)
+        parts.append(group("", [row("Saved", "The machines take it within a minute", icon=["emblem-ok-symbolic", "ok", ""],
+                                    info=info_of(saved), lines=0) if follow else
+                                row("Saved", "The machines get it with the next Apply", icon=["emblem-ok-symbolic", "ok", ""],
                                     info=info_of(saved), lines=0,
                                     buttons=[button("Update network", "update-all", "suggested")])], where="page"))
     if error or not rules:
@@ -5400,17 +5482,33 @@ def page_warning(listed, installed=True):
     return re.sub(r" ?\((?:[a-z][a-z_-]*\.)+[a-z_]+[^()]*\)", "", util.without_command(said[0])).strip() if said else ""
 
 
-def settings_saved(host, saved, running, warning=""):
+# settings whose effect only an apply carries out (cli.cmd_apply's steps after the role script), not the pieces a machine
+# fetches itself: the Clevis binding to its Tang servers, a warm standby's link, the runbook, the SSH port
+# (docs/design/engine.md, "The steps that needed SSH"). Save and apply is the next step for them, Save for the rest.
+APPLY_ONLY = (("unlock",), ("keep_ready",), ("admin", "ssh_port"), ("runbook",), ("tang",))
+
+
+def apply_only(name):
+    """Does a setting (its dotted name, or its path) take effect only with an apply?"""
+    path = tuple(name.split(".")) if isinstance(name, str) else tuple(name)
+    return any(path[:len(k)] == k for k in APPLY_ONLY)
+
+
+def settings_saved(host, saved, running, warning="", follow=False):
     """What the page says after Save: saved, and what brings it to the machines; Apply is the call to action only then,
-    and only where a machine is set up (owner, 8 Dec 2026: Apply only when something waits). Else the machine's first
-    warning, as Kiwi Server's banner over its Settings says it (its maintenance window where a Tang server's machine
-    restarts, say)."""
-    if warning and saved != "1":
+    and only where a machine is set up (owner, 8 Dec 2026: Apply only when something waits). `follow`: the machine (for
+    Network settings: every machine set up) fetches a saved change itself, so nothing waits, unless `saved` is "apply":
+    a setting only an apply carries out (APPLY_ONLY; 521: "Saved. Update network brings it." stood after every
+    Save). Else the machine's first warning, as Kiwi Server's banner over its Settings says it (its maintenance window
+    where a Tang server's machine restarts, say)."""
+    if warning and saved not in ("1", "apply"):
         return [group("", [dict(failed("Check its settings", warning), icon=["dialog-warning-symbolic", "warn", ""])], where="page")]
-    if saved != "1":
+    if saved not in ("1", "apply"):
         return []
     ok = ["emblem-ok-symbolic", "ok", ""]
-    if host and running:
+    if running and follow and saved != "apply":
+        r = row("Saved", "%s takes it within a minute" % host if host else "The machines take it within a minute", icon=ok)
+    elif host and running:
         r = row("Saved. Apply brings it to %s." % host, icon=ok, buttons=[button("Apply", "apply:" + host, "suggested")])
     elif host:
         r = row("Saved. The machine gets it at setup.", icon=ok)

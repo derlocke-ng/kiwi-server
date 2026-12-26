@@ -1890,6 +1890,10 @@ def boot_ssh_off(host, tgt, images=None):
     return went
 
 
+class BootSSHFailed(KiwiError):
+    """The binding was made or checked before Boot SSH failed."""
+
+
 def bind(host, tgt, servers, force=False):
     """Bind the disk to the host's rings; what is already right stays as it is. `force`: bound
     again even so, to the rings' keys as they are now (a ring's keys were rotated)."""
@@ -1935,7 +1939,10 @@ def bind(host, tgt, servers, force=False):
         util.warn("%s: rpm-ostree did not say what its next boot holds: Clevis's time limits stay as they are. The next apply "
                   "asks again" % host.name)
     if host.cfg["unlock"].get("ssh"):
-        _initramfs_ssh(host, tgt, servers, said)
+        try:
+            _initramfs_ssh(host, tgt, servers, said)
+        except KiwiError as e:
+            raise BootSSHFailed(str(e)) from e
         if coreos:
             util.say("%s: SSH in the initramfs comes with the next boot" % host.name)
     try:        # its data disks: bound to the same keys, its LUKS password in a second key slot

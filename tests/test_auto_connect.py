@@ -2231,10 +2231,12 @@ class TestTheQuietWatch(Harness):
         """An event that was lost and shows in no file: the kill switch's status after its 5 minutes (here 8 s)."""
         self.looks_again("the slow look", lambda: None, KIWI_KS_POLL="8")
 
+    def bus_until_gone(self):
+        self.w("bin/busctl", "#!/bin/bash\necho busctl >> %s/bus-starts\nwhile [ ! -e %s/bus-gone ]; do /bin/sleep 0.2; done\n" % (self.t, self.t), 0o755)
+
     def test_an_event_source_that_dies_leaves_it_awake(self):
         """The bus alone, then NetworkManager's monitor: whole looks with every round until they are followed again."""
-        self.w("bin/busctl", "#!/bin/bash\necho busctl >> %s/bus-starts\nwhile [ ! -e %s/bus-gone ]; do /bin/sleep 0.2; done\n" % (self.t, self.t), 0o755)
-        import time
+        self.bus_until_gone()
 
         def then():
             def whole_nmcli():   # nmcli of a whole look, not the monitor restarted every 3 s (that alone would reach 6 in 20 s while resting)
@@ -2250,6 +2252,27 @@ class TestTheQuietWatch(Harness):
                 self.wait_for(lambda: self.read("bus-starts").count("busctl") > before)
                 self.assertGreater(self.read("bus-starts").count("busctl"), before, gone)
             self.quiet()                                                    # followed again: at rest again
+        self.watching(2, then, **self.FAST)
+
+    def test_the_bus_goes_as_a_round_ends(self):
+        """Bash's read -t can time out part way through ks-gone. Let it have the rest only after another round."""
+        self.bus_until_gone()
+        split = "printf ks-; touch %s/part; while [ ! -e %s/rest ]; do /bin/sleep 0.1; done; echo gone" % (self.t, self.t)
+        self.w("bin/kiwi-client-agent", self.script.replace("echo ks-gone", split), 0o755)
+
+        def then():
+            self.quiet()
+            self.w("bus-gone", "")
+            self.wait_for(lambda: self.there("part"))
+            self.assertTrue(self.there("part"))
+            self.w("started", "")
+            self.wait_for(lambda: self.started().count("stat") >= 2)
+            self.assertGreaterEqual(self.started().count("stat"), 2, self.said_by_watch("another round"))
+            self.w("rest", "")
+            self.wait_for(lambda: self.read("started").count("connection show --active") >= 2)
+            self.assertGreaterEqual(self.read("started").count("connection show --active"), 2, self.said_by_watch("bus-gone"))
+            self.wait_for(lambda: self.read("bus-starts").count("busctl") >= 2)
+            self.assertGreaterEqual(self.read("bus-starts").count("busctl"), 2)
         self.watching(2, then, **self.FAST)
 
     def test_a_changed_connection_wakes_it_at_once(self):

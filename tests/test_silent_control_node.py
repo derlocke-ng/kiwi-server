@@ -79,6 +79,21 @@ class TangServersAway(unittest.TestCase):
             cli.tang_away(h, "t", {"home": 1}, util.KiwiError("papaya: timed out"))
         return did, said
 
+    def test_a_bound_machine_says_which_step_failed(self):
+        h = types.SimpleNamespace(name="lemonaide", target="debian", cfg={"unlock": {"ssh": True, "rings": ["home"], "threshold": 1}})
+        for step, why in (("tree", "not all of its Tang servers answered"), ("_initramfs_ssh", "its Boot SSH was not updated")):
+            with self.subTest(step=step), mock.patch.object(unlock, "tree", return_value={}), \
+                    mock.patch.object(unlock.luks, "current_key", return_value="k"), mock.patch.object(unlock, "leash_script", return_value=""), \
+                    mock.patch.object(unlock, "_ip_setting", return_value=""), mock.patch.object(cli.remote, "run", return_value=b""), \
+                    mock.patch.object(unlock, "_rebind", return_value=True), mock.patch.object(unlock, "rings_bound", return_value=["2"]), \
+                    mock.patch.object(cli, "renew_boot_ssh"), mock.patch.object(cli.util, "warn") as warn, \
+                    mock.patch.object(unlock, step, side_effect=util.KiwiError("timed out")):
+                # Either step can time out. The words of the error alone cannot tell which one did.
+                with self.assertRaises(util.KiwiError) as caught:
+                    unlock.bind(h, "t", {})
+                cli.tang_away(h, "t", {}, caught.exception)
+                warn.assert_called_once_with("lemonaide: %s (timed out): its disk's Clevis binding stays as it was; the next apply checks it again" % why)
+
     def test_a_bound_machine_gets_its_boot_ssh(self):
         for target in ("ucore", "coreos", "debian", "armbian"):
             did, said = self.run_it(target, ["2"])

@@ -104,6 +104,16 @@ open("%(tmp)s/done", "w").close()
             self.assertLess(time.time(), end, why)
             time.sleep(0.02)
 
+    def what_was_done(self, err):
+        """The pauses and their ends of each container (ns), what the guard logged, which note of the read is left, the sender's words."""
+        def text(name):
+            with contextlib.suppress(OSError):
+                return open(os.path.join(self.tmp, name)).read()
+            return None
+        return "now %d; %s; logged %r; left %s; said %r" % (
+            time.time_ns(), "; ".join("%s %r, %r" % (x, text("is." + x), text("is.%s.log" % x)) for x in ("kn-db", "kn-web")),
+            text("logged"), sorted(x for x in os.listdir(self.tmp) if ".read." in x), err)
+
     def stood(self):
         """Seconds that the app stood still."""
         a, b = [int(x) for x in open(os.path.join(self.tmp, "is.kn-db.log")).read().split()][:2]       # (let go twice, at the end: once is enough)
@@ -122,7 +132,8 @@ open("%(tmp)s/done", "w").close()
     def test_the_other_side_is_gone(self):
         p = self.read("hangs")
         _out, err = p.communicate(timeout=20)
-        self.assertEqual((p.returncode, self.states()), (1, ["running", "running"]))
+        # (once in CI on 26 Dec 2026 kn-web was '' here, not reproduced in 45 runs: what each stand-in did and when, for the next time)
+        self.assertEqual((p.returncode, self.states()), (1, ["running", "running"]), self.what_was_done(err))
         self.assertLess(self.stood(), 7)
         self.assertIn("the copy was ended, the app goes on: nothing moved for 2 seconds", err)
         self.logged("the copy of kn-db kn-web for the warm standby was ended, the app goes on: nothing moved for 2 seconds")

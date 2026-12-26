@@ -5349,6 +5349,7 @@ def make_app(control: Control):
                 "default_gateway": router if router != "?" else "", "master": master}
 
     @app.post("/api/machines/add")
+    @in_a_thread
     async def api_add_machine(request: Request):
         """{kind, way, field: value…} -> {kind, name, machine, job, next}: what the page's form of that way does (a
         desktop: {kind, name, join_code}; a router: {kind: device, name, job}). 400 {error, wrong: {field: why}};
@@ -5362,6 +5363,7 @@ def make_app(control: Control):
         return await add_answer(request, str(body.get("kind") or ""), str(body.get("way") or ""), body, who)
 
     @app.post("/api/machines/take-in")
+    @in_a_thread
     async def api_take_in(request: Request):
         """{address, code, preset, modules, name, gateway} -> {machine, job, ...}: a machine the starter stick runs,
         adopted with the setup code on its screen (the page's "It runs the starter stick")."""
@@ -5374,6 +5376,7 @@ def make_app(control: Control):
         return await add_answer(request, "home", "stick", body, who)
 
     @app.post("/api/machines/adopt")
+    @in_a_thread
     async def api_adopt_machine(request: Request):
         """{kind: home, board or router, address, login, password, …} -> {kind, name, job, …}: a running machine
         adopted with its login's password, given once (the page's "It runs Debian already"), or an OpenWrt router
@@ -5389,6 +5392,7 @@ def make_app(control: Control):
         return await add_answer(request, kind, "openwrt" if kind == "router" else "debian", body, who)
 
     @app.post("/api/routers")
+    @in_a_thread
     async def api_router(request: Request):
         """{name, address, password, full} -> {kind: device, name, job}: an OpenWrt router onto the VPN, its script run
         on it by a job with its root password given once (the page's Router). `full`: true or yes for a full tunnel."""

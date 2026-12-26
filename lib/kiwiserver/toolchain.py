@@ -6,7 +6,12 @@ every tool call goes through here: a tool found on $PATH runs directly; one
 that is missing runs in the kiwi-server toolchain image (container/Dockerfile)
 with the directories it touches bind-mounted at the SAME paths, so command
 lines are identical either way.
+
+In the Flatpak the build tools are part of it (packaging/flatpak/); what it lacks (certutil) runs as this computer's
+own program, or in the toolchain image with this computer's podman, through util.on_host: the same command lines.
 """
+import shutil
+import tempfile
 import os
 import subprocess
 
@@ -30,9 +35,9 @@ class Toolchain:
     # ---- discovery ---------------------------------------------------------------
     def runtime(self):
         if self._runtime:
-            return self._runtime if util.which(self._runtime) else None
+            return self._runtime if util.host_which(self._runtime) else None
         for rt in ("podman", "docker"):
-            if util.which(rt):
+            if util.host_which(rt):
                 self._runtime = rt
                 return rt
         return None
@@ -43,16 +48,19 @@ class Toolchain:
             if not rt:
                 self._image_ok = False
             else:
-                r = subprocess.run([rt, "image", "exists", self.image] if rt == "podman"
-                                   else [rt, "image", "inspect", self.image],
+                r = subprocess.run(util.on_host([rt, "image", "exists", self.image] if rt == "podman"
+                                                else [rt, "image", "inspect", self.image]),
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 self._image_ok = r.returncode == 0
         return self._image_ok
 
     def how(self, tool):
-        """'native', 'container' or None (and why not, as the second item)."""
+        """'native', 'host' (the Flatpak: this computer's own program), 'container' or None (and why not, as the
+        second item)."""
         if self.mode != "container" and util.which(tool):
             return "native", ""
+        if self.mode != "container" and util.in_flatpak() and util.host_which(tool):
+            return "host", ""
         if self.mode == "native":
             return None, "%s is not installed" % tool
         rt = self.runtime()
@@ -80,6 +88,8 @@ class Toolchain:
             raise KiwiError(why)
         if how == "native":
             return list(argv)
+        if how == "host":
+            return util.on_host(argv)
         rt = self.runtime()
         cmd = [rt, "run", "--rm", "--pull=never"]
         if not relabel:         # a folder that is not ours to relabel (a browser's certificate store)
@@ -97,7 +107,7 @@ class Toolchain:
         if cwd:
             cmd += ["-w", os.path.abspath(cwd)]
         cmd.append(self.image)
-        return cmd + list(argv)
+        return util.on_host(cmd + list(argv))
 
     def run(self, argv, mounts=(), cwd=None, capture=False, check=True, stdin=None, relabel=True):
         cmd = self.argv_for(argv, mounts, cwd, relabel)
@@ -120,7 +130,16 @@ class Toolchain:
         if not os.path.isfile(df):
             raise KiwiError("Dockerfile not found: %s" % df)
         util.say("building %s with %s (butane, coreos-installer, xorriso, age)" % (self.image, rt))
-        r = subprocess.run([rt, "build", "-t", self.image, "-f", df, container_dir])
+        work = None
+        if util.in_flatpak():       # the computer's podman does not see the app's /app: a copy in the home folder
+            work = tempfile.mkdtemp(prefix="kiwi-toolchain-", dir=os.path.expanduser("~"))
+            container_dir = shutil.copytree(container_dir, os.path.join(work, "container"))
+            df = os.path.join(container_dir, "Dockerfile")
+        try:
+            r = subprocess.run(util.on_host([rt, "build", "-t", self.image, "-f", df, container_dir]))
+        finally:
+            if work:
+                shutil.rmtree(work, ignore_errors=True)
         if r.returncode != 0:
             raise KiwiError("container build failed")
         self._image_ok = True

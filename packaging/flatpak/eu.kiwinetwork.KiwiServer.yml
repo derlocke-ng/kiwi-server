@@ -4,6 +4,9 @@ id: eu.kiwinetwork.KiwiServer
 runtime: org.gnome.Platform
 runtime-version: "51"
 sdk: org.gnome.Sdk
+sdk-extensions:                 # butane (Go) and coreos-installer (Rust), built from their sources
+  - org.freedesktop.Sdk.Extension.golang
+  - org.freedesktop.Sdk.Extension.rust-stable
 command: kiwi-server-gui
 finish-args:
   - --share=network            # SSH to your machines, the control node's page, the hosting provider
@@ -13,9 +16,17 @@ finish-args:
   - --device=dri
   - --socket=ssh-auth          # the keys in your SSH agent
   - --talk-name=org.freedesktop.secrets     # the key of the secret store lies in the keyring
-  # a network's folder is where you put it (~/kiwi), and SSH reads ~/.ssh. The open secret store is not there: it is in the
-  # sandbox's own /run, in memory, and gone when the app ends
+  # a network's folder is where you put it (~/kiwi), and SSH reads ~/.ssh. The open secret store is not there: it is in
+  # this person's folder in memory ($XDG_RUNTIME_DIR/app/<id>, as an installed app's is in $XDG_RUNTIME_DIR), until the
+  # store is locked (its time, the screen lock) or the person logs out
   - --filesystem=home
+  # What it does on this computer itself runs on the computer, as this person, with the computer's own programs
+  # (flatpak-spawn --host: util.on_host): nmcli for Connect this controller, sudo's place by pkexec for Kiwi Agent and
+  # its kill switch, systemctl --user for the store's timers, podman for operator Tang and the toolchain image,
+  # certutil for the browsers. It is what an administration tool does: docs/install.md says it
+  - --talk-name=org.freedesktop.Flatpak
+  # install media onto a USB stick, as image writers do: UDisks2 opens it for writing, polkit asks (stick.py)
+  - --system-talk-name=org.freedesktop.UDisks2
 modules:
   - name: pyyaml
     buildsystem: simple
@@ -42,16 +53,125 @@ modules:
         only-arches: [aarch64]
         url: https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-arm64.tar.gz
         sha256: 2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436
+  # ---- the build tools of install media (toolchain.py TOOLS), from their sources: the runtime has none of them ----
+  - name: butane
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/golang/bin
+      env:
+        GOFLAGS: -mod=vendor
+        CGO_ENABLED: "0"
+        GOCACHE: /run/build/butane/go-cache
+        GOPATH: /run/build/butane/go
+        GOTOOLCHAIN: local
+    build-commands:
+      - go build -o /app/bin/butane -ldflags "-w -X github.com/coreos/butane/internal/version.Raw=v0.29.0" internal/main.go
+      - install -Dm644 LICENSE /app/share/licenses/butane/LICENSE
+    sources:
+      - type: git          # its Go modules are in the repository (vendor/)
+        url: https://github.com/coreos/butane.git
+        tag: v0.29.0
+        commit: 7effcdcd38477e6a2d445230f8b9eb5fb6ad8761
+  - name: coreos-installer
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/coreos-installer/cargo
+    build-commands:
+      - mkdir -p .cargo && printf '[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n' > .cargo/config.toml
+      # the vendor archive leaves out files for other systems (Windows) and keeps their checksums: cargo checks the
+      # archive's own sha256 above, not each file
+      - for f in vendor/*/.cargo-checksum.json; do sed -i 's/"files":{[^}]*}/"files":{}/' "$f"; done
+      - cargo build --release --offline
+      - install -Dm755 target/release/coreos-installer /app/bin/coreos-installer
+      - install -Dm644 LICENSE /app/share/licenses/coreos-installer/LICENSE
+    sources:
+      - type: git
+        url: https://github.com/coreos/coreos-installer.git
+        tag: v0.27.0
+        commit: 3167fb20a2c32f0b271fbdd7ffc216f3615cb1ba
+      - type: archive      # its crates, as the release publishes them for distributions
+        url: https://github.com/coreos/coreos-installer/releases/download/v0.27.0/coreos-installer-0.27.0-vendor.tar.gz
+        sha256: ae09eb00b524c5e175b0f5ec80113eac81348deb468d7c42bffa5326a278df15
+        dest: vendor
+  - name: xorriso
+    config-opts: [--disable-static, CFLAGS=-O2 -std=gnu17]
+    cleanup: [/share/info, /share/man]
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/xorriso/COPYING
+    sources:
+      - type: archive
+        url: https://ftp.gnu.org/gnu/xorriso/xorriso-1.5.8.pl02.tar.gz
+        sha256: b1455ecafbf0692ddafe1d71002a96f2ce2d77f4deae602678261ce033f97bc8
+  - name: cpio
+    config-opts: [--disable-nls, CFLAGS=-O2 -std=gnu17]
+    cleanup: [/share/info, /share/man, /libexec]
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/cpio/COPYING
+    sources:
+      - type: archive
+        url: https://ftp.gnu.org/gnu/cpio/cpio-2.15.tar.gz
+        sha256: efa50ef983137eefc0a02fdb51509d624b5e3295c980aa127ceee4183455499e
+  - name: e2fsprogs        # debugfs and e2fsck, its own libraries linked in
+    buildsystem: simple
+    build-commands:
+      - ./configure --prefix=/app --disable-nls --disable-fuse2fs --disable-uuidd --disable-libuuid --disable-libblkid
+        --disable-e2initrd-helper --without-libarchive --with-udev-rules-dir=no --with-systemd-unit-dir=no --with-crond-dir=no
+      - make -j$FLATPAK_BUILDER_N_JOBS
+      - install -Dm755 -t /app/bin debugfs/debugfs e2fsck/e2fsck
+      - install -Dm644 NOTICE /app/share/licenses/e2fsprogs/NOTICE
+    sources:
+      - type: archive
+        url: https://mirrors.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/e2fsprogs-1.47.4.tar.xz
+        sha256: fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b
+  - name: sfdisk           # of util-linux, sfdisk alone
+    buildsystem: simple
+    build-commands:
+      - ./configure --prefix=/app --disable-all-programs --enable-fdisks --enable-libfdisk --enable-libsmartcols
+        --enable-libuuid --enable-libblkid --disable-shared --enable-static --disable-nls --disable-bash-completion
+        --without-systemd --without-python --without-readline
+        --disable-makeinstall-chown --disable-makeinstall-setuid --disable-poman --disable-asciidoc
+      - make -j$FLATPAK_BUILDER_N_JOBS sfdisk
+      - install -Dm755 sfdisk /app/bin/sfdisk
+      - install -Dm644 COPYING /app/share/licenses/util-linux/COPYING
+    sources:
+      - type: archive
+        url: https://mirrors.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.4.tar.xz
+        sha256: fbd62a100ab7bb8746ba0661255c3c48185b1e9021507c624da01fbc696330ec
+  # module sources (kiwi-server sources) are git repositories pinned to a commit: the runtime has no git
+  - name: git
+    buildsystem: simple
+    build-commands:
+      - make -j$FLATPAK_BUILDER_N_JOBS prefix=/app NO_TCLTK=1 NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 INSTALL_SYMLINKS=1 install
+      - install -Dm644 COPYING /app/share/licenses/git/COPYING
+    cleanup:
+      - /bin/git-cvsserver
+      - /bin/git-shell
+      - /bin/scalar
+      - /share/gitweb
+    sources:
+      - type: archive
+        url: https://www.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz
+        sha256: f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
   - name: kiwi-server
     buildsystem: simple
     build-commands:
       - KIWI_SCOPE=user KIWI_PREFIX=/app XDG_DATA_HOME=/app/share KIWI_GUI=1 ./install.sh install
-      - install -Dm644 packaging/flatpak/eu.kiwinetwork.KiwiServer.metainfo.xml /app/share/metainfo/eu.kiwinetwork.KiwiServer.metainfo.xml
+      # the release it is, in its metainfo: what the Flatpak repository checks before it signs it (VERSION of kiwi.manifest)
+      - >-
+        sed -e "s|@VERSION@|$(sed -n 's/^VERSION=//p' kiwi.manifest | head -1)|" -e "s|@DATE@|$(date -u +%Y-%m-%d)|"
+        packaging/flatpak/eu.kiwinetwork.KiwiServer.metainfo.xml > metainfo.xml
+      - install -Dm644 metainfo.xml /app/share/metainfo/eu.kiwinetwork.KiwiServer.metainfo.xml
       - install -Dm644 LICENSE /app/share/licenses/kiwi-server/LICENSE
       # what it is for, asked in the sandbox it is built for: the command, the store's age, the app's libraries
       - python3 -c 'import yaml, jinja2, gi; gi.require_version("Adw", "1"); from gi.repository import Adw'
       - PATH=/app/bin:$PATH kiwi-server version
       - /app/bin/age --version
+      - /app/bin/git --version
+      - /app/bin/butane --version && /app/bin/coreos-installer --version && /app/bin/xorriso -version
+      - /app/bin/cpio --version && /app/bin/sfdisk --version && /app/bin/e2fsck -V && test -x /app/bin/debugfs
+      - grep -q 'release version="[0-9]*\.[0-9]*\.[0-9]*"' /app/share/metainfo/eu.kiwinetwork.KiwiServer.metainfo.xml
     sources:
       - type: dir
         path: ../..

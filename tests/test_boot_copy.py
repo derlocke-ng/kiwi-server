@@ -445,6 +445,32 @@ class TestOnTheMachine(unittest.TestCase):
         m = Machine(os.path.join(self.tmp, "2"), "ext4 ro,relatime rw / 8:1", FAKE_ALL="8:1 ro,relatime\n8:1 rw,relatime")
         self.assertEqual((m.store(COPY), m.said(), m.folder()), (("read-only", ""), "", None))
 
+    def test_the_lock_is_not_held_while_the_copy_comes_in(self):
+        """Review of #1275: the lock was taken before the copy was read from the network: a stalled link held it, and an erase gave up."""
+        import fcntl
+        m = Machine(self.tmp)
+        with mock.patch.object(backup, "BOOT", m.boot), mock.patch.object(backup, "BOOT_WORK", m.work):
+            script = backup.boot_script(COPY, NAME)
+        p = subprocess.Popen(["sh", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=m.env)
+        try:
+            for _i in range(50):
+                if [x for x in os.listdir(m.work) if x.startswith("kiwi-boot-copy.")]:
+                    break
+                time.sleep(0.1)
+            time.sleep(0.5)                 # (its copy half there: the link stalls)
+            p.stdin.write(COPY[:100])
+            p.stdin.flush()
+            with open(os.path.join(m.work, "kiwi-boot-copy.lock"), "a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)          # (free: BlockingIOError when it is held)
+                fcntl.flock(f, fcntl.LOCK_UN)
+            p.stdin.write(COPY[100:])
+            p.stdin.close()
+            self.assertEqual(p.stdout.read().split(), [b"kept", NAME.encode()])
+        finally:
+            p.kill() if p.poll() is None else None
+            p.wait(timeout=30)
+            p.stdout.close()
+
     def test_what_a_run_cut_off_left_in_run_goes(self):
         m = Machine(self.tmp)
         write(os.path.join(m.work, "kiwi-boot-copy.Ab12Cd", "in"), "killed")

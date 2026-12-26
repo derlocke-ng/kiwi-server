@@ -3040,7 +3040,7 @@ class TestNetboot(Base):
             os.chmod(os.path.join(fake, x), 0o755)
         S = agent.SCRIPT
         func = S[S.index("nb_exec()"):S.index('if [ "${1:-}" = last ]')]
-        sigdef = next(x for x in S.splitlines() if x.startswith("sig()"))
+        sigdef = agent.HMAC + next(x for x in S.splitlines() if x.startswith("sig()"))
 
         def installer(data):
             blob = pieces.seal(key, data)

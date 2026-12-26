@@ -187,8 +187,8 @@ class TestZone(Base):
         return c
 
     def agent_sig(self, key, text):
-        """The agent's own check (machineagent.SCRIPT's sig): an HMAC by openssl, with its key from a file."""
-        line = re.search(r"(?m)^sig\(\) \{.*\}$", agent.SCRIPT).group(0)
+        """The agent's own check (machineagent.SCRIPT's sig): an HMAC, with its key from a file."""
+        line = agent.HMAC + re.search(r"(?m)^sig\(\) \{.*\}$", agent.SCRIPT).group(0)
         d = os.path.join(self.tmp, "agent")
         write(os.path.join(d, "key"), key)
         return subprocess.run(["bash", "-c", 'd=%s\n%s\nsig' % (d, line)], input=text, capture_output=True, check=True).stdout.decode().strip()

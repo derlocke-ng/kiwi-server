@@ -1436,7 +1436,7 @@ class TestAgent(Base):
     def word(self, what, at=None, key=KEY, name="quince", waited=0):
         at = int(at or time.time())
         write(self.tmp + "/answer", "standby vault %s %d %s\n" % (what, at, agent.standby_signature(key, name, "vault", what, at)))
-        head = re.search(r"^sig\(\) \{.*\}$", agent.SCRIPT, re.M).group(0)
+        head = agent.HMAC + re.search(r"^sig\(\) \{.*\}$", agent.SCRIPT, re.M).group(0)
         write(self.tmp + "/key", KEY)
         r = subprocess.run(["bash", "-c", "NAME=quince\nd=%s\n" % self.tmp + head + "\n" +
                             "asked=$(($(cut -d. -f1 /proc/uptime) - %d))\n" % waited + self.fn("standby_word") + "\nstandby_word %s/answer" % self.tmp],

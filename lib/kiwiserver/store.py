@@ -20,7 +20,6 @@ import io
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -227,8 +226,9 @@ _IMAGE_AGE = {}         # (runtime, image) -> whether its age makes post-quantum
 
 
 def _box(program, rt, image):
-    return [rt, "run", "--rm", "-i", "--pull=never", "--network", "none", "--log-driver", "none",
-            "--entrypoint", program, image]
+    # (the Flatpak: the computer's podman, util.on_host, as Toolchain finds it)
+    return util.on_host([rt, "run", "--rm", "-i", "--pull=never", "--network", "none", "--log-driver", "none",
+                         "--entrypoint", program, image])
 
 
 def _container():
@@ -1803,19 +1803,20 @@ def screen_watcher(on=True, runner=subprocess.run):
         except OSError:
             pass
         return True
-    me = " ".join(shlex.quote(c) for c in util.self_command())
     text = ("[Unit]\nDescription=kiwi-server: close the secret stores when the screen locks\n\n"
-            "[Service]\nExecStart=%s secrets screen-watch -\nRestart=on-failure\nRestartSec=10\n\n"
-            "[Install]\nWantedBy=default.target\n" % me)
+            "[Service]\nExecStart=%s\nRestart=on-failure\nRestartSec=10\n\n"
+            "[Install]\nWantedBy=default.target\n" % util.unit_command(util.self_command() + ["secrets", "screen-watch", "-"]))
     try:
-        same = util.read_text(path) == text
+        same, before = util.read_text(path) == text, True
     except OSError:
-        same = False
+        same, before = False, False
     if not same:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         util.write_text(path, text, 0o644)
         runner(util.on_host(["systemctl", "--user", "daemon-reload"]), capture_output=True)
     r = runner(util.on_host(["systemctl", "--user", "enable", "--now", SCREEN_UNIT]), capture_output=True)
+    if r.returncode == 0 and before and not same:       # a watcher on the unit's old command (the installed app's) takes the new
+        r = runner(util.on_host(["systemctl", "--user", "restart", SCREEN_UNIT]), capture_output=True)
     return r.returncode == 0
 
 

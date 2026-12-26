@@ -85,15 +85,22 @@ def browser_stores(home=None):
     """The certificate stores of this user's browsers (NSS): Chromium and its kin share one,
     each Firefox profile has its own; Flatpak browsers keep theirs under ~/.var/app."""
     home = home or os.path.expanduser("~")
-    found = [os.path.join(home, ".pki", "nssdb")]
-    for pattern in (".mozilla/firefox/*", ".var/app/org.mozilla.firefox/.mozilla/firefox/*",
-                    "snap/firefox/common/.mozilla/firefox/*", ".librewolf/*",
-                    ".var/app/io.gitlab.librewolf-community/.librewolf/*"):
-        found += glob.glob(os.path.join(home, pattern))
+    patterns = [".pki/nssdb", ".mozilla/firefox/*", ".var/app/org.mozilla.firefox/.mozilla/firefox/*",
+                "snap/firefox/common/.mozilla/firefox/*", ".librewolf/*",
+                ".var/app/io.gitlab.librewolf-community/.librewolf/*"]
     # Flatpak browsers of the Chromium kind keep their own store. Only browsers: other apps
     # carry one too (Steam does), and they are not this network's business
-    for app in BROWSER_APPS:
-        found.append(os.path.join(home, ".var", "app", app, ".pki", "nssdb"))
+    patterns += [".var/app/%s/.pki/nssdb" % app for app in BROWSER_APPS]
+    if util.in_flatpak():
+        # the Flatpak does not see other apps' ~/.var/app (Flatpak hides them even with the whole home): asked of the
+        # computer, whose certutil takes them
+        r = subprocess.run(util.on_host(["sh", "-c", 'h=$1; shift; cd "$h" || exit 0; for p in "$@"; do for d in $p; do '
+                                         '[ -f "$d/cert9.db" ] && printf "%s\\n" "$h/$d"; done; done', "sh", home]
+                                        + patterns), capture_output=True, text=True)
+        return [line for line in r.stdout.splitlines() if line]
+    found = []
+    for pattern in patterns:
+        found += sorted(glob.glob(os.path.join(home, pattern)))
     return [d for d in found if os.path.isfile(os.path.join(d, "cert9.db"))]
 
 
@@ -125,7 +132,8 @@ def trust(ca_pem, domain, tc, home=None):
 
 def system_trust_command(ca_pem, domain):
     """The one command an administrator runs so every program on this computer trusts the network."""
-    if os.path.isdir("/etc/pki/ca-trust"):
+    # (the Flatpak: the computer's own trust store, not the runtime's /etc)
+    if util.host_which("update-ca-trust") if util.in_flatpak() else os.path.isdir("/etc/pki/ca-trust"):
         return "sudo trust anchor --store %s" % ca_pem
     return ("sudo cp %s /usr/local/share/ca-certificates/kiwi-%s.crt && sudo update-ca-certificates"
             % (ca_pem, domain.split(".")[0]))

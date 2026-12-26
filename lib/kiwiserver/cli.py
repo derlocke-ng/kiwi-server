@@ -9341,7 +9341,7 @@ def cmd_client(args):
                                  disk=inst["disk"], network=inst["network"], wifi=inst.get("wifi"), luks=luks, policy=policy,
                                  at=at, tunnel=tunnel)
         out = args.output or "%s-%s.iso" % (name, system)
-        work = tempfile.mkdtemp(prefix="kiwi-client-iso-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
+        work = tempfile.mkdtemp(prefix="kiwi-client-iso-", dir=util.ram_dir())     # (the Flatpak: where the computer's podman sees it)
         try:
             tc = make_tc(args)
             # Fedora's installer: the file named, or fetched here once (about 1.3 GB, into the cache)
@@ -13814,18 +13814,23 @@ def cmd_stick(args):
         else:
             util.say("no USB stick is plugged in right now")
         return
-    what = dict(sticks).get(args.device, "")
+    if not args.erase and not sys.stdin.isatty():      # erasing a stick is never taken for granted
+        raise KiwiError("writing %s erases everything on %s: run this in a terminal, or with --erase" % (args.file, args.device))
+    # the drive asked about is the drive written: another stick under that name later is refused (stick.pin)
+    bus = stickmod.Bus()
+    objects = bus.objects()
+    stickmod.check(objects, args.device, os.path.getsize(args.file))
+    drive, _stable, shown = stickmod.pin(objects, args.device)
+    what = dict(sticks).get(shown, "")
     if not args.erase:
-        if not sys.stdin.isatty():      # erasing a stick is never taken for granted
-            raise KiwiError("writing %s erases everything on %s: run this in a terminal, or with --erase" % (args.file, args.device))
         if input("Write %s to %s%s? EVERYTHING ON IT IS ERASED. [y/N]: " % (
-                os.path.basename(args.file), args.device, " (%s)" % what if what else "")).strip().lower() not in ("y", "yes"):
+                os.path.basename(args.file), shown, " (%s)" % what if what else "")).strip().lower() not in ("y", "yes"):
             util.say("nothing written")
             return
-    written = stickmod.write(args.file, args.device,
+    written = stickmod.write(args.file, args.device, bus=bus, drive=drive,
                              progress=lambda done, total: util.say("%d %% written" % (done * 100 // total)))
     util.say("%s is on %s (%d MB): take the stick out and start the machine from it" % (
-        os.path.basename(args.file), args.device, written // 10 ** 6))
+        os.path.basename(args.file), shown, written // 10 ** 6))
 
 
 def cmd_doctor(args):

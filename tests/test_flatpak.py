@@ -15,6 +15,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kiwiserver import backup, cli, connect, setup, stick, store, toolchain, unlock, util  # noqa: E402
+from kiwiserver.targets import ram  # noqa: E402
+from test_app_changes import window_part  # noqa: E402
 from test_first_use import answers  # noqa: E402
 
 APP = "eu.kiwinetwork.KiwiServer"
@@ -97,8 +99,7 @@ class Helpers(Sandbox):
             self.assertEqual(util.as_root(["sh"]), ["sudo", "sh"])
 
     def test_commands_for_this_computer_run_on_it(self):
-        self.assertEqual(util.on_host(["nmcli", "general"], env={"LC_ALL": "C"}),
-                         ["flatpak-spawn", "--host", "--watch-bus", "--env=LC_ALL=C", "nmcli", "general"])
+        self.assertEqual(util.on_host(["nmcli", "general"]), ["flatpak-spawn", "--host", "--watch-bus", "nmcli", "general"])
         self.assertEqual(util.as_root(["sh"]), ["flatpak-spawn", "--host", "--watch-bus", "pkexec", "sh"])
         self.assertEqual(util.self_command(), ["flatpak", "run", "--command=kiwi-server", APP])
         self.assertEqual(util.user_units(), os.path.join(self.tmp, ".config", "systemd", "user"))
@@ -149,6 +150,26 @@ esac""" % seen)
         cu = [c for c in self.calls() if c.startswith("certutil ")]
         self.assertEqual(len(cu), 1)
         self.assertIn("-d sql:%s -A -t C,, -n Kiwi network (home) -i %s/kiwi-ca-" % (nss, os.path.join(self.run_dir, "app", APP)), cu[0])
+
+
+    def test_the_browsers_of_other_flatpaks_are_found_on_the_computer(self):
+        # Flatpak hides other apps' ~/.var/app from this one, the whole home notwithstanding: Firefox's Flatpak store
+        # is found by asking the computer, as the installed app finds it
+        profile = os.path.join(self.tmp, ".var", "app", "org.mozilla.firefox", ".mozilla", "firefox", "abc.default")
+        os.makedirs(profile)
+        open(os.path.join(profile, "cert9.db"), "w").close()
+        real_glob = connect.glob.glob
+        with mock.patch.object(connect.glob, "glob", lambda p: [] if "/.var/app/" in p else real_glob(p)):
+            self.assertEqual(connect.browser_stores(self.tmp), [profile])
+        self.assertTrue([c for c in self.calls() if c.startswith("flatpak-spawn --host --watch-bus sh -c ")])
+
+    def test_the_command_for_all_programs_is_the_computers(self):
+        # the runtime's /etc says nothing of the computer's: a Fedora-like computer has update-ca-trust
+        computer = lambda name: shutil.which(name, path=self.host_bin)        # (this test machine's own are not it)
+        with mock.patch.object(util, "host_which", computer):
+            self.assertIn("update-ca-certificates", connect.system_trust_command("/c/ca.pem", "home.example"))
+            self.tool("update-ca-trust", "true")
+            self.assertEqual(connect.system_trust_command("/c/ca.pem", "home.example"), "sudo trust anchor --store /c/ca.pem")
 
 
 class KiwiAgentHere(Sandbox):
@@ -203,6 +224,10 @@ class BuildTools(Sandbox):
         built = [c for c in self.calls() if c.startswith("podman build")][0].split()
         self.assertTrue(built[5].startswith(os.path.join(self.tmp, "kiwi-toolchain-")), built)
         self.assertFalse(os.path.exists(built[6]))         # and the copy is gone again
+
+
+    def test_an_age_in_a_container_runs_in_the_computers_podman(self):
+        self.assertEqual(store._box("age", "podman", "img")[:5], ["flatpak-spawn", "--host", "--watch-bus", "podman", "run"])
 
 
 class OperatorTang(Sandbox):
@@ -278,16 +303,66 @@ class StoreClosesItself(Sandbox):
         self.assertEqual(run.call_args[0][0], util.on_host(["systemctl", "--user", "daemon-reload"]))
 
 
+class UnitFiles(Sandbox):
+    """What the computer's systemd starts: the folder's name as it is, on its line (systemd reads %, $, quotes and
+    backslashes itself: the quoting proven with systemd 257 in the test VM, 26 Dec 2026)."""
+    ODD = "/srv/net\nDescription=two\n%h $USER 'a' \\b/fleet.yaml"
+    QUOTED = '"/srv/net\\x0aDescription=two\\x0a%%h $$USER \'a\' \\\\b/fleet.yaml"'
+
+    def unit(self, name):
+        with open(os.path.join(self.tmp, ".config", "systemd", "user", name)) as f:
+            return f.read().splitlines()
+
+    def test_a_folder_name_stays_one_argument_on_one_line(self):
+        ok = mock.Mock(returncode=0)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            backup.prune_timer(self.ODD, "week", systemctl=lambda *a: ok)
+            ram.watch_timer(self.ODD, True, systemctl=lambda *a: ok)
+        me = "flatpak run --command=kiwi-server %s" % APP
+        for name, command in ((backup._prune_unit(self.ODD), "%s prune %s" % (me, self.QUOTED)),
+                              (ram._unit(self.ODD), "%s watch %s --once" % (me, self.QUOTED))):
+            for ext in (".service", ".timer"):
+                lines = self.unit(name + ext)
+                self.assertFalse([x for x in lines if x.startswith(("Description=two", "%h"))], lines)
+                self.assertIn("%%h", [x for x in lines if x.startswith("Description=")][0])
+            self.assertIn("ExecStart=" + command, self.unit(name + ".service"))
+
+    def test_plain_words_stay_plain(self):
+        self.assertEqual(util.unit_command(["/usr/bin/kiwi-server", "prune", "/home/a/net/fleet.yaml"]),
+                         "/usr/bin/kiwi-server prune /home/a/net/fleet.yaml")
+        self.assertEqual(util.unit_command(["a b", 'say "x"', "50%", "$HOME", "\\", "t\tab"]),
+                         '"a b" "say \\"x\\"" "50%%" "$$HOME" "\\\\" "t\\x09ab"')
+
+    def test_a_screen_watcher_of_the_other_app_is_restarted(self):
+        # the installed app's watcher runs; the Flatpak writes its own unit: the running watcher takes the new command
+        self.tool("systemctl", "true")
+        calls = []
+        runner = lambda argv, **kw: calls.append(argv[3:]) or mock.Mock(returncode=0)
+        d = os.path.join(self.tmp, ".config", "systemd", "user")
+        os.makedirs(d)
+        with open(os.path.join(d, store.SCREEN_UNIT), "w") as f:
+            f.write("[Service]\nExecStart=/usr/bin/kiwi-server secrets screen-watch -\n")
+        self.assertTrue(store.screen_watcher(True, runner=runner))
+        self.assertEqual(calls[-1], ["systemctl", "--user", "restart", store.SCREEN_UNIT])
+        calls.clear()
+        self.assertTrue(store.screen_watcher(True, runner=runner))         # the same unit again: left running
+        self.assertEqual(calls, [["systemctl", "--user", "enable", "--now", store.SCREEN_UNIT]])
+
+
 class Drives:
     """A stand-in for UDisks2: a USB stick (sdb, a mounted partition on it), the computer's own disk (nvme0n1)."""
 
+    B = "/org/freedesktop/UDisks2/block_devices/"
+    D = "/org/freedesktop/UDisks2/drives/"
+
     def __init__(self, target, size=64 * 2 ** 20):
-        B = "/org/freedesktop/UDisks2/block_devices/"
-        D = "/org/freedesktop/UDisks2/drives/"
+        B, D = self.B, self.D
         self.target, self.unmounted, self.opened = target, [], []
         self.tree = {
-            B + "sdb": {stick.BLOCK: {"Device": b"/dev/sdb\0", "PreferredDevice": b"/dev/sdb\0", "Symlinks": [],
-                                      "Drive": D + "stick", "Size": size, "HintSystem": False}},
+            B + "sdb": {stick.BLOCK: {"Device": b"/dev/sdb\0", "PreferredDevice": b"/dev/sdb\0", "Drive": D + "stick",
+                                      "Symlinks": [b"/dev/disk/by-id/usb-Made_Up_Stick_0001-0:0\0",
+                                                   b"/dev/disk/by-path/pci-0000:00:14.0-usb-0:1:1.0-scsi-0:0:0:0\0"],
+                                      "Size": size, "HintSystem": False}},
             B + "sdb1": {stick.BLOCK: {"Device": b"/dev/sdb1\0", "Drive": D + "stick", "Size": size},
                          stick.PART: {}, stick.FS: {"MountPoints": [b"/run/media/a/STICK\0"]}},
             D + "stick": {stick.DRIVE: {"ConnectionBus": "usb", "Removable": True}},
@@ -299,11 +374,18 @@ class Drives:
     def objects(self):
         return self.tree
 
+    def another_stick(self, **drive):
+        """The stick pulled, another drive plugged in under its name (/dev/sdb)."""
+        self.tree[self.B + "sdb"][stick.BLOCK].update(Drive=self.D + "other", Symlinks=[b"/dev/disk/by-id/usb-Other_9-0:0\0"])
+        self.tree[self.D + "other"] = {stick.DRIVE: dict({"ConnectionBus": "usb", "Removable": False}, **drive)}
+
     def unmount(self, path):
         self.unmounted.append(path)
 
     def open_for_writing(self, path):
         self.opened.append(path)
+        if getattr(self, "at_the_dialog", None):
+            self.at_the_dialog()
         return os.open(self.target, os.O_WRONLY)
 
 
@@ -341,6 +423,98 @@ class WriteAStick(unittest.TestCase):
             stick.write(self.image, "/dev/sdb", bus=Drives(self.target, size=2 ** 20))
         self.assertIn("/dev/sdb holds 1 MB, the file has 9 MB", str(e.exception))
 
+    def test_never_a_drive_the_computer_runs_from(self):
+        for mount in (b"/\0", b"/var/home\0", b"/boot/efi\0"):
+            bus = Drives(self.target)
+            bus.tree[Drives.B + "sdb1"][stick.FS]["MountPoints"] = [mount]
+            with self.assertRaises(util.KiwiError) as e:
+                stick.write(self.image, "/dev/sdb", bus=bus)
+            self.assertIn("/dev/sdb holds this computer's system (%s)" % mount.rstrip(b"\0").decode(), str(e.exception))
+            self.assertEqual((bus.unmounted, bus.opened), ([], []))
+        bus = Drives(self.target)
+        bus.tree[Drives.B + "sdb2"] = {stick.BLOCK: {"Device": b"/dev/sdb2\0", "Drive": Drives.D + "stick"},
+                                       stick.PART: {}, stick.SWAP: {"Active": True}}
+        with self.assertRaises(util.KiwiError):
+            stick.write(self.image, "/dev/sdb", bus=bus)
+        bus = Drives(self.target)                                     # a drive the system marks as its own
+        bus.tree[Drives.B + "sdb"][stick.BLOCK]["HintSystem"] = True
+        with self.assertRaises(util.KiwiError):
+            stick.write(self.image, "/dev/sdb", bus=bus)
+        self.assertEqual(bus.opened, [])
+
+    def test_an_empty_or_shrunk_file_is_no_written_stick(self):
+        empty = os.path.join(self.tmp, "empty.iso")
+        open(empty, "wb").close()
+        bus = Drives(self.target)
+        with self.assertRaises(util.KiwiError) as e:
+            stick.write(empty, "/dev/sdb", bus=bus)
+        self.assertIn("empty.iso is empty", str(e.exception))
+        self.assertEqual(bus.opened, [])
+        real = os.path.getsize                  # the file had more when the write began than it has now
+        with mock.patch.object(stick.os.path, "getsize", lambda p: real(p) + 2 ** 20 if p == self.image else real(p)):
+            with self.assertRaises(util.KiwiError) as e:
+                stick.write(self.image, "/dev/sdb", bus=Drives(self.target))
+        self.assertIn("changed while it was written (9 of 10 MB)", str(e.exception))
+
+    def test_the_drive_asked_about_is_the_drive_written(self):
+        # asked about /dev/sdb, then that stick pulled and another drive plugged in as /dev/sdb before the answer
+        bus = Drives(self.target)
+        out = io.StringIO()
+
+        def answer(_question):
+            bus.another_stick()
+            return "y"
+        with mock.patch.object(stick, "usb_sticks", lambda: [("/dev/sdb", "16G Made Up Stick")]), \
+                mock.patch.object(stick, "Bus", lambda: bus), mock.patch.object(sys.stdin, "isatty", lambda: True), \
+                mock.patch("builtins.input", answer), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            with self.assertRaises(util.KiwiError) as e:
+                cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
+        self.assertIn("another drive now than the one asked about", str(e.exception))
+        self.assertEqual(bus.opened, [])
+        # the app: the stick by its own name, which the drive after it under /dev/sdb does not have
+        bus = Drives(self.target)
+        names = stick.stable_names(["/dev/sdb"], bus=bus)
+        self.assertEqual(names, {"/dev/sdb": "/dev/disk/by-id/usb-Made_Up_Stick_0001-0:0"})
+        bus.another_stick(Removable=True)
+        with self.assertRaises(util.KiwiError) as e:
+            stick.write(self.image, names["/dev/sdb"], bus=bus)
+        self.assertIn("no such drive", str(e.exception))
+        self.assertEqual(bus.opened, [])
+
+    def test_a_stick_changed_at_the_password_dialog_is_not_written(self):
+        # changed while polkit's dialog asked for the password: UDisks2 opens the device under that name then
+        bus = Drives(self.target)
+        bus.at_the_dialog = bus.another_stick
+        with self.assertRaises(util.KiwiError) as e:
+            stick.write(self.image, "/dev/sdb", bus=bus)
+        self.assertIn("another drive now than the one asked about", str(e.exception))
+        self.assertEqual(os.path.getsize(self.target), 0)
+
+    def test_the_app_offers_the_media_of_the_machines_system_now(self):
+        # an ISO left from before the machine became a board: the board's image is the one to write
+        out = os.path.join(self.tmp, "output", "papaya")
+        os.makedirs(out)
+        for ext in (".iso", ".img"):
+            open(os.path.join(out, "papaya" + ext), "w").close()
+        media_file = window_part("media_file", {"os": os})
+        win = mock.Mock(doc=mock.Mock(dir=self.tmp, get=lambda h, path: "armbian" if h == "papaya" else None))
+        self.assertEqual(media_file(win, "papaya"), os.path.join(out, "papaya.img"))
+        win.doc.get = lambda h, path: None
+        self.assertEqual(media_file(win, "papaya"), os.path.join(out, "papaya.iso"))
+
+    def test_udisks_says_why(self):
+        class Error(Exception):
+            def __init__(self, message):
+                self.message = message
+        bus = stick.Bus.__new__(stick.Bus)
+        bus.Gio, bus.GLib, bus.conn = mock.Mock(), mock.Mock(Error=Error), mock.Mock()
+        bus.Gio.DBusError.get_remote_error.return_value = "org.freedesktop.UDisks2.Error.DeviceBusy"
+        bus.Gio.DBusError.strip_remote_error.return_value = True        # what Gio answers
+        bus.conn.call_sync.side_effect = Error("GDBus.Error:org.freedesktop.UDisks2.Error.DeviceBusy: Device /dev/sdb1 is busy")
+        with self.assertRaises(util.KiwiError) as e:
+            bus.unmount("/org/freedesktop/UDisks2/block_devices/sdb1")
+        self.assertEqual(str(e.exception), "UDisks2: Device /dev/sdb1 is busy")
+
     def test_the_bus_waits_for_the_person_at_the_dialog(self):
         # polkit's dialog waits for a password: the bus's own 25 s cut the first real write off (the trial, 26 Dec 2026)
         bus = stick.Bus.__new__(stick.Bus)
@@ -351,6 +525,11 @@ class WriteAStick(unittest.TestCase):
         self.assertEqual(bus.conn.call_sync.call_args[0][7], stick.A_PERSON)
         self.assertEqual(bus.conn.call_with_unix_fd_list_sync.call_args[0][7], stick.A_PERSON)
         self.assertGreater(stick.A_PERSON, 3600 * 1000)
+        # the list of drives asks nobody: a UDisks2 that does not answer is an error after a while, not a wait for good
+        bus.conn.call_sync.return_value = mock.Mock(unpack=lambda: ({},))
+        self.assertEqual(bus.objects(), {})
+        self.assertEqual(bus.conn.call_sync.call_args[0][7], stick.A_MOMENT)
+        self.assertLessEqual(stick.A_MOMENT, 60 * 1000)
 
     def test_the_command_asks_first_and_lists_the_sticks(self):
         out = io.StringIO()

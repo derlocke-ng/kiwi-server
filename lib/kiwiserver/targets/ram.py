@@ -11,9 +11,7 @@ import hashlib
 import json
 import os
 import shlex
-import shutil
 import subprocess
-import sys
 import time
 
 from .. import remote, sshca, util
@@ -272,14 +270,14 @@ def watch_timer(fleet_path, on, systemctl=None):
         systemctl("daemon-reload")
         util.say("nothing watches the RAM masters of %s any more" % fleet_path)
         return
-    cli = shutil.which("kiwi-server") or os.path.abspath(sys.argv[0])
     os.makedirs(d, exist_ok=True)
-    util.write_bytes(os.path.join(d, unit + ".service"), (
+    util.write_bytes(os.path.join(d, unit + ".service"), (     # (the Flatpak: flatpak run, util.self_command)
         "[Unit]\nDescription=Kiwi Network: the role to a RAM master of %s that booted\n\n"
-        "[Service]\nType=oneshot\nExecStart=%s watch %s --once\n" % (fleet_path, shlex.quote(cli), shlex.quote(fleet_path))).encode(), 0o644)
+        "[Service]\nType=oneshot\nExecStart=%s\n" % (util.unit_text(fleet_path),
+                                                      util.unit_command(util.self_command() + ["watch", fleet_path, "--once"]))).encode(), 0o644)
     util.write_bytes(os.path.join(d, unit + ".timer"), (
         "[Unit]\nDescription=Kiwi Network: watch the RAM masters of %s\n\n"
-        "[Timer]\nOnBootSec=1min\nOnUnitInactiveSec=1min\n\n[Install]\nWantedBy=timers.target\n" % fleet_path).encode(), 0o644)
+        "[Timer]\nOnBootSec=1min\nOnUnitInactiveSec=1min\n\n[Install]\nWantedBy=timers.target\n" % util.unit_text(fleet_path)).encode(), 0o644)
     systemctl("daemon-reload")
     r = systemctl("enable", "--now", unit + ".timer")
     if r.returncode != 0:

@@ -541,14 +541,13 @@ def flatpak_id():
     return os.environ.get("FLATPAK_ID") or "eu.kiwinetwork.KiwiServer"
 
 
-def on_host(argv, env=None):
+def on_host(argv):
     """A command for this computer itself: as it is when installed; in the Flatpak through flatpak-spawn --host, as
     this person, with the computer's own programs (the permission org.freedesktop.Flatpak). --watch-bus: it ends
-    with the process that started it. `env`: variables the command needs (the host does not take this one's)."""
+    with the process that started it. No variables go along (flatpak-spawn's --env would show them to ps)."""
     if not in_flatpak():
         return list(argv)
-    return (["flatpak-spawn", "--host", "--watch-bus"] + ["--env=%s=%s" % kv for kv in sorted((env or {}).items())]
-            + list(argv))
+    return ["flatpak-spawn", "--host", "--watch-bus"] + list(argv)
 
 
 _HOST_FOUND = {}
@@ -588,6 +587,34 @@ def self_command():
     if in_flatpak():
         return ["flatpak", "run", "--command=kiwi-server", flatpak_id()]
     return [which("kiwi-server") or os.path.abspath(sys.argv[0])]
+
+
+_UNIT_PLAIN = re.compile(r"[A-Za-z0-9_@+=:,./-]+")
+
+
+def unit_command(argv):
+    """argv as the value of a unit file's ExecStart=, quoted as systemd reads it: a folder's name with a line break,
+    a quote, a backslash, % (systemd's specifiers) or $ (its variables) stays that name and stays on its line."""
+    def word(a):
+        if _UNIT_PLAIN.fullmatch(a):
+            return a
+        out = []
+        for c in a:
+            if c in '\\"':
+                out.append("\\" + c)
+            elif c in "%$":
+                out.append(c + c)
+            elif ord(c) < 32 or ord(c) == 127:
+                out.append("\\x%02x" % ord(c))
+            else:
+                out.append(c)
+        return '"%s"' % "".join(out)
+    return " ".join(word(a) for a in argv)
+
+
+def unit_text(text):
+    """Text for a unit file's Description=: on one line, % not taken for a specifier."""
+    return "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in text).replace("%", "%%")
 
 
 def user_units():

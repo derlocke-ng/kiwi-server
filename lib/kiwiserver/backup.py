@@ -1005,15 +1005,15 @@ def prune_timer(fleet_path, every, systemctl=_systemctl_user):
         systemctl("daemon-reload")
         util.say("no timer prunes %s any more" % fleet_path)
         return
-    cli = " ".join(shlex.quote(c) for c in util.self_command())      # (the Flatpak: flatpak run)
     os.makedirs(d, exist_ok=True)
-    util.write_bytes(os.path.join(d, unit + ".service"), (
+    util.write_bytes(os.path.join(d, unit + ".service"), (     # (the Flatpak: flatpak run, util.self_command)
         "[Unit]\nDescription=Kiwi Network: old snapshots off the backup servers of %s\n\n"
-        "[Service]\nType=oneshot\nExecStart=%s prune %s\n" % (fleet_path, cli, shlex.quote(fleet_path))).encode(), 0o644)
+        "[Service]\nType=oneshot\nExecStart=%s\n" % (util.unit_text(fleet_path),
+                                                      util.unit_command(util.self_command() + ["prune", fleet_path]))).encode(), 0o644)
     util.write_bytes(os.path.join(d, unit + ".timer"), (
         "[Unit]\nDescription=Kiwi Network: prune the backup servers of %s every %s\n\n"
         "[Timer]\nOnCalendar=%s\nRandomizedDelaySec=1h\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
-        % (fleet_path, every, _EVERY[every])).encode(), 0o644)
+        % (util.unit_text(fleet_path), every, _EVERY[every])).encode(), 0o644)
     systemctl("daemon-reload")
     r = systemctl("enable", "--now", unit + ".timer")
     if r.returncode != 0:

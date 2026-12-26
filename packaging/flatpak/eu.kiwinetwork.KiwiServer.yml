@@ -16,8 +16,9 @@ finish-args:
   - --device=dri
   - --socket=ssh-auth          # the keys in your SSH agent
   - --talk-name=org.freedesktop.secrets     # the key of the secret store lies in the keyring
-  # a network's folder is where you put it (~/kiwi), and SSH reads ~/.ssh. The open secret store is not there: it is in the
-  # sandbox's own /run, in memory, and gone when the app ends
+  # a network's folder is where you put it (~/kiwi), and SSH reads ~/.ssh. The open secret store is not there: it is in
+  # this person's folder in memory ($XDG_RUNTIME_DIR/app/<id>, as an installed app's is in $XDG_RUNTIME_DIR), until the
+  # store is locked (its time, the screen lock) or the person logs out
   - --filesystem=home
   # What it does on this computer itself runs on the computer, as this person, with the computer's own programs
   # (flatpak-spawn --host: util.on_host): nmcli for Connect this controller, sudo's place by pkexec for Kiwi Agent and

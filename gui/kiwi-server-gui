@@ -9438,12 +9438,11 @@ class Window(Adw.ApplicationWindow):
                 lambda: self.open_settings(h, ""))
 
     def media_file(self, h):
-        """Its install media on this computer (output/NAME/NAME.iso, .img of a board), or None."""
-        for ext in (".iso", ".img"):
-            f = os.path.join(self.doc.dir, "output", h, h + ext)
-            if os.path.isfile(f):
-                return f
-        return None
+        """Its install media on this computer (output/NAME/NAME.iso, .img of a board: its target's, never the file a
+        target before left), or None."""
+        target = self.doc.get(h, ("target",)) or self.doc.get("defaults", ("target",)) or "coreos"
+        f = os.path.join(self.doc.dir, "output", h, h + (".img" if target == "armbian" else ".iso"))
+        return f if os.path.isfile(f) else None
 
     def add_stick(self, row, h):
         """Write stick beside a machine's next step while it waits for its install (`kiwi-server stick`: UDisks2,
@@ -9455,8 +9454,17 @@ class Window(Adw.ApplicationWindow):
             row.add_suffix(b)
 
     def write_stick(self, h, media):
+        """The sticks are asked of the computer beside the window (lsblk, UDisks2), then the question."""
         from kiwiserver import stick as stickmod
-        sticks = stickmod.usb_sticks()
+
+        def work():
+            sticks = stickmod.usb_sticks()
+            # each stick by its own name (/dev/disk/by-id/…): one plugged in under its /dev/sdX while this asks is not it
+            stable = stickmod.stable_names([d for d, _ in sticks]) if sticks else {}
+            GLib.idle_add(lambda: (self.ask_stick(h, media, sticks, stable), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def ask_stick(self, h, media, sticks, stable):
         if not sticks:
             self.toast("No USB stick is plugged in", "warning")
             return
@@ -9472,7 +9480,7 @@ class Window(Adw.ApplicationWindow):
         def resp(_d, r):
             if r == "go":
                 dev = sticks[pick.get_selected()][0]
-                self.spawn(["stick", media, dev, "--erase"], "Writing %s's install media to %s…" % (h, dev))
+                self.spawn(["stick", media, stable.get(dev, dev), "--erase"], "Writing %s's install media to %s…" % (h, dev))
         dlg.connect("response", resp)
         dlg.present(self)
 

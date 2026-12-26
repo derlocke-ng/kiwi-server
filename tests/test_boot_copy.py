@@ -301,7 +301,7 @@ class TestOnTheMachine(unittest.TestCase):
         os.makedirs(tools)
         for at in os.environ["PATH"].split(os.pathsep):
             for x in os.listdir(at) if os.path.isdir(at) else []:
-                if x != "mountpoint" and not os.path.exists(os.path.join(tools, x)):
+                if x != "mountpoint" and not os.path.lexists(os.path.join(tools, x)):      # (a dangling link is there too)
                     os.symlink(os.path.join(at, x), os.path.join(tools, x))
         m.env["PATH"] = m.bin + os.pathsep + tools
         self.assertEqual((m.store(COPY), m.folder()), (("failed", ""), []))

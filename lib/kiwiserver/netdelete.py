@@ -612,7 +612,7 @@ def _holder(said):
     """Which run holds the lock (one_run), as words: " (Kiwi Server's window, process 4242, since 12:05)", or ""."""
     try:
         w = json.loads(said.decode())
-        return " (%s, process %d, since %s)" % (HOLDER[w["from"]], int(w["pid"]), time.strftime("%H:%M", time.localtime(int(w["since"]))))
+        return " (%s, process %d, since %s)" % (HOLDER[w["from"]], int(w["pid"]), util.at(int(w["since"])))
     except (ValueError, KeyError, TypeError, AttributeError):
         return ""
 

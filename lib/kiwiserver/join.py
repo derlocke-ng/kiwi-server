@@ -78,6 +78,14 @@ def closed_group(groups):
     return ""
 
 
+def its_group(groups):
+    """The subnet a machine's one-time VPN key gets: a group that reaches nothing, else the group of the phones' one-time keys
+    (access.JOIN_GROUP: the control page and nothing else), else "" (no group: it reaches what the plain VPN reaches)."""
+    from . import access
+    join = (groups or {}).get(access.JOIN_GROUP)
+    return closed_group(groups) or (str(join["subnet"]) if isinstance(join, dict) and join.get("subnet") else "")
+
+
 def _within(address_, subnet):
     try:
         return ipaddress.ip_address(str(address_ or "").split("/")[0]) in ipaddress.ip_network(str(subnet), strict=False)
@@ -108,13 +116,13 @@ def _peer(fleet, master, wg_password, host, subnet, ssh, api):
 
 
 def make(fleet, master, wg_password, mesh, host, ssh=None, api=None):
-    """The join peer on the master (made once, in a group that reaches nothing where the network has one) and its config in
-    the fleet's secrets. Its text."""
+    """The join peer on the master (made once, in a group that reaches nothing, or the phones' one-time group, where the network
+    has one: its_group) and its config in the fleet's secrets. Its text."""
     dest = path(fleet, host)
     if os.path.isfile(dest):
         return util.read_text(dest)
     # (without a control node a controller on the VPN applies it, whose answers a closed group drops)
-    raw = _peer(fleet, master, wg_password, host, closed_group(_groups(master)) if machineagent.control_host(fleet) is not None else "", ssh, api)
+    raw = _peer(fleet, master, wg_password, host, its_group(_groups(master)) if machineagent.control_host(fleet) is not None else "", ssh, api)
     text = tunnel_config(raw, mesh)
     if not address(text):
         raise KiwiError("%s: its one-time WireGuard config has no address" % host.name)

@@ -1773,7 +1773,8 @@ reached: it needs the new SSH key.</p></div></details>
 {%- elif rot.seed_last %}Last rotated {{ said_at(rot.seed_last, "%Y-%m-%d") }}{% else %}Never rotated{% endif %}</small></span><span class="go">›</span></summary><div class="lb">
 <p class="muted small">{% if rot.seed_pending %}Power them on, then press again. {% endif %}The passwords your apps use among themselves, and the ones of Pi-hole's and wg-easy's admin pages. Each
 machine is updated; some apps restart for a moment and may ask you to log in again. The generated database and
-admin passwords change too where the app has a way for it. A password you gave an app's admin yourself stays.{% if rot.seed_desktops %}
+admin passwords change too where the app has a way for it. A password you gave an app's admin yourself stays. Desktop
+enrolment codes that are out stop working.{% if rot.seed_desktops %}
 Desktops with keys from before: {{ rot.seed_desktops|join(", ") }}. Each takes the new ones while it is on.{% endif %}</p>
 {% if rot.seed_left %}<form method="post" action="/run">{{ tok }}<p class="muted small">Still the old value: {{ rot.seed_left|join(", ") }}</p>
 <input type="hidden" name="action" value="rotate-seed"><input type="hidden" name="at" value="again"><button>Retry</button></form>{% endif %}

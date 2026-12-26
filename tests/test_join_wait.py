@@ -124,6 +124,62 @@ class TestJoinWaits(StoreBase):
         self.c.withdraw_invites_of("laptop")
         self.assertEqual([j["name"] for j in self.c.joining()], [other])
 
+    def test_a_yes_in_the_moment_of_an_offboarding(self):
+        """A controller allows a request while the admin whose invite it came with is offboarded (withdraw_invites_of): the
+        yes comes before the withdrawal or after it, never in between. In between it ended in a KeyError."""
+        code = self.c.new_invite("https://control.test", "laptop", {"as": "pixel"}).split("#join=", 1)[1]
+        name = self.c.join(code, "", self.key(), "10.9.1.5", "kiwi-app")
+        other, got = [], []
+
+        def offboard():
+            self.c.withdraw_invites_of("laptop")
+
+        class Looked(dict):             # the yes has found the request when the offboarding comes
+            def get(self, *a):
+                w = dict.get(self, *a)
+                if not other:
+                    other.append(threading.Thread(target=offboard))
+                    other[0].start()
+                    other[0].join(0.5)
+                return w
+        self.c._waiting = Looked(self.c._waiting)
+        try:
+            got.append(self.c.answer_join(name, True, "tablet"))
+        except KeyError as e:
+            self.fail("the yes ended in a KeyError: %r" % e)
+        other[0].join(10)
+        self.assertFalse(other[0].is_alive())
+        self.assertEqual(got, [name])                   # (the yes was first: it counts)
+        self.assertIn(name, dict(self.c.controllers()))
+        self.assertEqual(self.c.joining(), [])
+        self.assertIsNone(self.c.join(code, "", self.key(), "10.9.7.7", "kiwi-app"))     # the code is withdrawn
+
+    def test_an_erased_account_ends_its_invites_after_the_jobs_lock(self):
+        """An erase job ends the account's logins and invites as it ends, after its lock: under it, it waited for the join
+        lock, which a yes held while it waited for that job's lock (the order is the join lock first)."""
+        import time
+        with mock.patch.object(self.c, "account_role", lambda *_a, **_k: "admin"), mock.patch.object(self.c, "roles_tick", lambda **_k: None):
+            code = self.c.new_invite("https://control.test", "account:anna", {"as": "pixel"}).split("#join=", 1)[1]
+        name = self.c.join(code, "", self.key(), "10.9.1.5", "kiwi-app")
+        self.c.kiwi = [sys.executable, "-c", "import time; time.sleep(1.5); print('{\"erase\": \"anna\", \"erased\": [\"accounts@gate\"]}')"]
+        jid = self.c.start("erase", [], user="admin", at="anna", module="accounts@gate")
+        for _i in range(100):
+            if self.c.job(jid)["state"] == "running":
+                break
+            time.sleep(0.05)
+        got = []
+        yes = threading.Thread(target=lambda: got.append(self.c.answer_join(name, True, "tablet")), daemon=True)
+        yes.start()                                     # (it waits for the job's lock, under the join lock)
+        yes.join(15)
+        for _i in range(300):
+            if self.c.job(jid)["state"] not in ("waiting", "running"):
+                break
+            time.sleep(0.05)
+        self.assertFalse(yes.is_alive(), "the yes never ended")
+        self.assertEqual(self.c.job(jid)["state"], "ok")
+        self.assertEqual(got, [name])
+        self.assertIn("account:anna", self.c._ended)    # its logins ended with the job
+
     def test_two_yeses_at_once_let_one_in(self):
         """Two controllers allow the two requests of one code in the same moment: one gets in, the other is refused."""
         code = self.invite()

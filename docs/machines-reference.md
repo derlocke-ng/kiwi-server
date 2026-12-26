@@ -685,7 +685,7 @@ With `--reboot` as well, a machine whose OS update waits for a reboot (Debian's
 machine waits until it is back: answering with a new boot, its disk unlocked by its Tang
 servers, the Tang servers it runs answering, its services and containers healthy. A machine not
 back within 15 minutes stops it; it may wait for its LUKS password (`kiwi-server unlock`).
-**Update network** on the control page runs `apply --update --careful --reboot` over every machine.
+**Update network** on the control page runs `apply --update --careful --reboot` over every machine that is set up.
 
 With two masters in use, a careful apply never takes both away at once. The second master's turn
 comes only when the first is back: its VPN server is up, its Pi-hole answers and no longer says
@@ -697,7 +697,7 @@ not back: it carries the network alone. The control node updates it once both an
 the other one has nothing wrong. A master that you name alone in an apply is applied in any case.
 
 Kiwi Server's **Apply** offers them along; the control page has **Save and apply** in the
-settings and **Apply all** on Overview under *Not applied yet*. Kiwi Server has the same
+settings and **Apply** beside each machine on Overview under *Not applied yet*. Kiwi Server has the same
 two actions on the machine's page. Machines that a newer kiwi-server release has steps for, and
 nothing else, get one quiet line on Overview, on the page and in Kiwi Server, with **Update network**.
 
@@ -863,7 +863,7 @@ hosts:
   one at the same site with an address in the same subnet, or the one named with
   `--via`. The site is the one the machine reports from, once the control node has seen
   it there. On the control page and in Kiwi Server, a machine with `wol: true` that is
-  unreachable has **Wake it**.
+  unreachable has **Wake**, a suspended one **Power on**.
 
 The signal goes to the machine's IP address through a neighbour entry that names its MAC
 address for that moment: no broadcast is needed. `tests/drills/wake-netns.py` shows that the
@@ -982,7 +982,7 @@ and updates it when you ask. A desktop is the installed system, not the hardware
 booted in two PCs is one desktop on two PCs. The [design](design/clients.md) says what comes
 next.
 
-**Add one on the control page or in Kiwi Server:** *Add smartphone or PC*, *PC or laptop*,
+**Add one on the control page or in Kiwi Server:** *Add device*, *PC or laptop*,
 *Desktop* (or *Managed desktop*). Give it a name, and leave *On the VPN* ticked for a desktop that
 goes out of the house. A pentest system belongs in a VPN group of its own, which reaches the
 Internet and nothing at home. The control page shows its enrolment code, like
@@ -1008,8 +1008,8 @@ through the VPN, or only the network; see [The tunnel](#the-tunnel)). With a con
 prints its enrolment code, once (`--porcelain`: as JSON). `client invite --code` prints the enrolment code
 instead of the command. `install --here` enrols the computer you run it on and puts the machine
 agent on it (`sudo` asks for your password); `--ssh USER@ADDRESS` does it on another one.
-`client invite fleet.yaml NAME` prints the one-time enrolment command, as the control page shows
-it. `client list` shows the desktops with their last report. `client remove` takes a desktop out
+`client invite fleet.yaml NAME` prints the one-time enrolment command; with `--code`, the enrolment
+code for Kiwi Agent, as the control page shows it. `client list` shows the desktops with their last report. `client remove` takes a desktop out
 of the fleet file and off the VPN.
 
 `client set` changes what the desktop's *Settings* tab changes, with the same checks:

@@ -4,7 +4,7 @@ What protects your network, what you have to do yourself, and where the limits a
 
 ## What you keep safe
 
-- **The recovery key**, on paper. With a network backup it opens everything. Nobody can give you another one.
+- **The recovery key**, on paper. With a network backup it opens everything. A new one, made on a controller, opens none of the older network backups.
 - **The network password.** Make it long: at least 12 characters.
 - **Install media.** A machine's USB stick or ISO file holds that machine's passwords, and starting from it erases a disk. Label it, and
   delete it when the machine is installed.
@@ -86,8 +86,8 @@ What a role does not do:
 
 ## Keys that may be known
 
-If a phone, a computer or a machine is lost or stolen, remove it first and then rotate the keys it knew: **Controllers**, the ⋮ at the lost one,
-**Lost or stolen…**. [Recovery](recovery.md) has every case.
+If a phone, a computer or a machine is lost or stolen, rotate the keys it knew and remove it: **Controllers**, the ⋮ at the lost one,
+**Lost or stolen…** (*Rotate keys*), then **Remove…**. [Recovery](recovery.md) has every case.
 
 If you told somebody a machine's or a desktop's LUKS password, so that they could type it at the machine, give it a new one afterwards:
 its ⋮ menu, **New LUKS password…**. It goes on running.

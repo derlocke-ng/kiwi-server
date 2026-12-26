@@ -2351,7 +2351,7 @@ class RebuildDialog(Adw.Dialog):
         st = win.status.get(host) or {}
         provider, role = st.get("provider") or "", st.get("role") or ""
         if "backup" in (st.get("modules") or []):
-            data = "Once it is set up, it finds itself in its backups and restores its data by itself."
+            data = "Once it is set up, it finds itself in its backups and restores its data, unless its Restore after rebuild is hold."
         elif role == "master":
             data = "It keeps no data of its own; its VPN comes back from the network backup, when there is one."
         else:
@@ -2932,7 +2932,7 @@ class AccessDialog(Area):
         if data and self.onion:
             page.add(tor)
         more = Adw.PreferencesGroup(title="New group", description="It starts with nothing. A device joins it under "
-                                                                      "Devices, Add smartphone or PC.")
+                                                                      "Devices, Add device.")
         self.new = Adw.EntryRow(title="Name, like staff")
         more.add(self.new)
         self.new_lan = Adw.EntryRow(title="LAN subnet (optional)")
@@ -4401,7 +4401,7 @@ class LockDialog(Adw.Dialog):
                                                 "recovery key you wrote down. This controller keeps its old controller key and its new "
                                                 "one until the control node says. The next sync asks again by itself "
                                                 "(with a password on this controller's key: the next time it opens), or "
-                                                "Secret store, Ask the control node again.")
+                                                "Secret store, Retry.")
                 self.close()
             else:
                 self.win.alert("The keys stay as they are", (said or ["?"])[-1])
@@ -6539,7 +6539,7 @@ class ControlSetupDialog(Adw.Dialog):
         page = self.win.control_url() or "the control page"
         text = ("Done. From a device on your VPN, open %s and log in with the password.\n"
                 "After a reboot of %s its secret store opens by itself if you chose that; otherwise log in there once." % (page, host)) if ok else (
-            "It stopped here: %s\nNothing is broken; fix that and start again: Controllers, Control node." % why)
+            "It stopped here: %s\nNothing is broken; fix that and start again: Controllers, Kept on, Change…, Control node…." % why)
         if recovery:
             text += "\n\n%s\n\n%s" % (KEEP_KEY, recovery)
         self.out.set_label(text)
@@ -7347,7 +7347,7 @@ class DeviceDialog(Area):
         except OSError:
             whole = True
         if not whole:                       # imported as it is, its DNS line would take every name of the computer
-            box.append(Gtk.Label(label="Split tunnel: only the network goes through this one. For a PC, Add smartphone or PC, "
+            box.append(Gtk.Label(label="Split tunnel: only the network goes through this one. For a PC, Add device, "
                                        "Desktop, does it all: the connection, and only the network's names asked through it.",
                                  wrap=True, xalign=0, css_classes=["dim-label"]))
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
@@ -10684,7 +10684,7 @@ class Window(Adw.ApplicationWindow):
                 (areasmod.add_label("desktop"), "Devices: a desktop or a managed desktop", lambda: self.add_one_flow("desktop")),
                 ("Connect this controller…", "puts it on the VPN", self.connect_dialog),
                 ("Sync now", "with the other controllers", lambda: self.sync(True)),
-                ("Network backup", "To the backup servers", lambda: self.activate_action("win.backup-now", None)),
+                ("Network backup", "To the network's machines", lambda: self.activate_action("win.backup-now", None)),
                 ("Back up the network to a file…", "", lambda: CopyDialog(self).present(self)),
                 ("Check now", "status check of every machine", self.refresh),
                 ("Open or close the secret store", "", self.toggle_store),
@@ -10922,7 +10922,7 @@ class Window(Adw.ApplicationWindow):
     def backups_parts_classic(self):
         g = Adw.PreferencesGroup(title="Network backup",
                                  description="Its settings and its keys: what sets every machine up again.")
-        self.go_row(g, "Network backup", "To the backup servers", "Back up now",
+        self.go_row(g, "Network backup", "To the network's machines", "Back up now",
                     lambda: self.activate_action("win.backup-now", None))
         self.go_row(g, "Backup to file", "An encrypted file to keep somewhere else", "Back up…",
                     lambda: CopyDialog(self).present(self))
@@ -10961,7 +10961,7 @@ class Window(Adw.ApplicationWindow):
         self.header(g, "The computers and phones that manage this network with the Kiwi Server app or the Kiwi app; each "
                        "has its own controller key. Add controller makes a controller invite: pasted into the Kiwi Server app "
                        "on another computer, or scanned with the Kiwi app, it makes that computer or phone a controller. A new "
-                       "phone or PC: Add smartphone or PC, with Controller ticked, does this and its VPN in one go.",
+                       "phone or PC: Add device, with Controller ticked, does this and its VPN in one go.",
                     ("list-add-symbolic", "Add controller…", self.move_dialog))
         invites = self.controller_list(g)
         parts = [g]
@@ -14123,7 +14123,8 @@ class Window(Adw.ApplicationWindow):
         dlg = Adw.AlertDialog(
             heading="Update network?",
             body="Brings %s to your network's current settings and the newest versions of their apps, one "
-                 "machine after the other. Apps that changed restart for a moment. This takes a while."
+                 "machine after the other. Apps that changed restart for a moment, and a machine whose update needs it reboots. "
+                 "This takes a while."
                  % ("all %d machines" % len(names) if len(names) > 1 else names[0]))
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", "Update")

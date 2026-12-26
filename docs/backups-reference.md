@@ -177,9 +177,9 @@ takes one out.
 A new control node takes a network backup on its first page:
 [Restore a network from a network backup](control-reference.md#restore-a-network-from-a-network-backup).
 
-Kiwi Server's dialogs still ask for a backup passphrase. For a network with a
-secret store the backup passphrase is not used when a network backup is saved,
-and the field takes the recovery key when a network backup is restored.
+For a network with a secret store, Kiwi Server's dialogs ask for no backup passphrase
+when a network backup is saved, and the field takes the recovery key when a network
+backup is restored.
 
 ### A network without a secret store
 
@@ -391,7 +391,7 @@ repositories, then the other machines.
 - An app with a database and files gets both from the same run. A run that
   stored only one of them is passed over.
 - When a restore breaks off, the app stays down: only a part of its data is there, and
-  it is not backed up. Its machine's page and Home say "vault stays down" with two buttons.
+  it is not backed up. Its machine's page and Overview say "vault stays down" with two buttons.
   **Restore again** takes its newest backup; an app that was moving here comes from the
   backups of the machine it came from. **Start anyway** starts it on what is there. From a
   terminal: `kiwi-server backups ~/kiwi/fleet.yaml papaya vault --restore`, or

@@ -105,7 +105,7 @@ Press **Reset link** at their account and send them the link. It sets a new pass
 ## Make someone an admin
 
 Turn on **Admin** at their account. From their next login they are an admin in Nextcloud, Forgejo and Immich. When you turn it off, they
-lose the right at their next login there; a session that is already open keeps it until then. Paperless and Vaultwarden keep admins of
+lose the right at once, in open sessions too. Paperless and Vaultwarden keep admins of
 their own.
 
 ## When someone leaves

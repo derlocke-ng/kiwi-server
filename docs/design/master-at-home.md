@@ -58,7 +58,7 @@ Many home lines get a new address with every reconnect, on some lines every nigh
 |---|---|---|
 | Node, mesh app | looks the name up every minute, every 5 s while the master is silent, and moves its tunnel there | kiwi-modules `modules/mesh/mesh.sh.j2`, `follow` (lines 257-283) and its call (753-756) |
 | Node, the stack's VPN client (`vpn-client`) | a timer looks the name up again; with another address the VPN client connects there | `roles/common/kiwi-stack`, `vpn_endpoint` and `vpn_endpoint_watch` (lines 1684-1719) |
-| Desktop, machine agent | with every report: the name as the VPN gives it, for both masters. A master silent for a minute: its name is asked through the other master's connection, else at the DNS servers of the cards outside the VPN (not while the kill switch is armed). Its connection is made anew from the last profile, without the control node; the master that carries the Internet stays. An address it left is not taken again for ten minutes | `lib/kiwiserver/clientagent.py`, `follow` (built: agent 59) |
+| Desktop, machine agent | with every report: the name as the VPN gives it, for both masters. A master silent for a minute: its name is asked through the other master's connection, else at the DNS servers of the cards outside the VPN (not while the kill switch is armed). Its connection is made anew from the last profile, without the control node; the master that carries the Internet stays. An address it left is not taken again for ten minutes, unless the master never answered at the one it moved to: one wrong answer (a captive portal's) is undone with the next report | `lib/kiwiserver/clientagent.py`, `follow` (built: agent 59, 60) |
 | The masters' link | sets the other master's endpoint by name when it starts, and looks it up again every 30 s while the link is down. While it is up, WireGuard follows a peer that sends from a new address (both keep the link alive every 25 s) | kiwi-modules `modules/vpn-server/masters.sh.j2`, `dial` (105-108) and the loop (211) |
 | Linked networks (`wg-fed`) | the partner's endpoint is set once, when the VPN server starts. WireGuard follows a partner that sends from a new address, so one side may change; if both change, the link waits for the next start | kiwi-modules `modules/vpn-server/start.sh.j2`, line 357 |
 | Phone, Kiwi | asks a master's name only when its tunnel starts from nothing; while the tunnel is up, the address of before | kiwi-app `vpn/Engine.kt`, `known` and `resolved` (63-64, 79, 228-238) |
@@ -68,9 +68,14 @@ Many home lines get a new address with every reconnect, on some lines every nigh
 provider, everything goes on through it. With the only master at home, everything outside is off the VPN for that time;
 machines at the home site go on over the LAN endpoint.
 
-**A desktop with the kill switch armed** sends every name into the VPN and shuts other resolvers out. With two masters the other
-one answers the name. With the only master moved, nothing answers it until the kill switch looks the name up itself, as it does
-for a person's own VPN (DNS over HTTPS). That is the kill switch's part.
+**A desktop with the kill switch armed** sends every name into the VPN and shuts other resolvers out; the agent asks none outside
+it then. With two masters the other one answers the name. With the only master moved, the kill switch looks the name up itself
+(kiwi-killswitch 0.8.0): its network file names each master's `server`, the DNS name it is dialled by. Once no master has had a
+session for 20 s, the kill switch asks for exactly that name by DNS over HTTPS, past the VPN, and opens the address it found for
+WireGuard's own packets only. Its status says `network_master_found` ("NAME ADDRESS"), and the agent makes that master's
+connection anew at that address, at once in the watch and with the next report. An answer that still has the address in use
+finds nothing (the master is only down), and an address left is not taken again for ten minutes. Worst case about 3 minutes
+(WireGuard gives a silent session up after that) plus the lookup.
 
 ## Unlock from outside and Allow once
 

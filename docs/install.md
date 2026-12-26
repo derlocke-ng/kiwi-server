@@ -29,16 +29,37 @@ kiwi-server doctor              # python, pyyaml, build tools, container runtime
 
 ## As a Flatpak
 
-**Status: built and checked for every change, not published yet.** `packaging/flatpak/` holds the manifest. To build and install it yourself,
+**Status: built and checked for every change, not in a Flatpak repository yet.** Every release has it as a file,
+`kiwi-server-VERSION-x86_64.flatpak` with its `.sha256`. `packaging/flatpak/` holds the manifest. To build and install it yourself,
 you need `flatpak-builder`, the Flathub remote and about 3 GB for GNOME's SDK:
 
 ```bash
 flatpak-builder --user --install --install-deps-from=flathub --force-clean build packaging/flatpak/eu.kiwinetwork.KiwiServer.yml
 ```
 
-It holds the app and the command, with everything both need but the programs that make install media (butane, coreos-installer, xorriso, or
-podman with the build tools). Your network's control node makes install media instead, and the app fetches them. The Flatpak may read and write your home folder, where
-your networks lie, and use your SSH agent and the keyring. The open secret store stays in the sandbox's memory and is gone when the app ends.
+It holds the app and the command with everything both need, the build tools of install media too (butane,
+coreos-installer, xorriso, cpio, e2fsprogs and sfdisk, built from their sources). It does everything Kiwi Server
+installed on the computer does:
+
+| on this computer | in the Flatpak |
+|---|---|
+| Connect this controller (the VPN) | the computer's `nmcli`, as installed |
+| Kiwi Agent and its kill switch (`desktop install --here`) | the same script, as root through `pkexec`: the computer's password dialog |
+| install media | its own build tools |
+| a USB stick written (`kiwi-server stick`) | UDisks2 opens the stick, polkit asks, as in image writers |
+| browsers trust the network's certificates | the computer's `certutil`, or the toolchain image |
+| the operator's Tang server | the computer's `podman`, as installed |
+| closing the secret store when the screen locks or after a time | the computer's `systemctl --user`; the timers start the Flatpak |
+
+**What its permissions mean.** The Flatpak may read and write your home folder, where your networks lie, use your
+SSH agent and the keyring, and open USB sticks through UDisks2. It also has `org.freedesktop.Flatpak`: it runs
+commands on this computer as you (`flatpak-spawn --host`), with the computer's own programs, and asks for the
+administrator password where a step needs root. That is what an administration tool does, and it is why the
+Flatpak can do what the installed app does. It does not keep the app apart from your computer. A build for Flathub
+would leave these out and so do less: there is none yet.
+
+The open secret store lies in memory, in the app's folder under `$XDG_RUNTIME_DIR/app/`, which the app, its
+timers and the computer share; it goes when the store closes, or at logout.
 
 ## Requirements
 

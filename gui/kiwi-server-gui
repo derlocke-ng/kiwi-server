@@ -9577,7 +9577,10 @@ class Window(Adw.ApplicationWindow):
                 "From a USB stick with it, the machine installs itself."), "Make install media", lambda: self.confirm_build(h))
         if phase == "install":         # (the page's sentence, its After install a link: 514 step 3)
             on_done = self.doc.get(h, ("install", "on_done")) or self.doc.get("defaults", ("install", "on_done")) or "poweroff"
-            return (uimod.install_done_words(h, on_done, "the install media") + [" When it is on again:"],
+            # (a machine: its install media go onto a USB stick first, Write stick… beside the button does it)
+            words = uimod.install_done_words(h, on_done, "the install media") if master else (
+                ["Write its install media to a USB stick (Write stick…). "] + uimod.install_done_words(h, on_done, "the USB stick"))
+            return (words + [" When it is on again:"],
                     "Set up", lambda: self.confirm_apply(h))
         if phase == "bare":
             return ["No role yet. "] + uimod.no_role_words(h), "Open settings", lambda: self.open_settings(h, "")
@@ -9587,6 +9590,70 @@ class Window(Adw.ApplicationWindow):
             why = why[len(h) + 2:]
         return ("Its settings are not complete yet: %s." % why.rstrip("."), "Open settings",
                 lambda: self.open_settings(h, ""))
+
+    def media_file(self, h):
+        """Its install media on this computer (output/NAME/NAME.iso, .img of a board: its target's, never the file a
+        target before left), or None."""
+        target = self.doc.get(h, ("target",)) or self.doc.get("defaults", ("target",)) or "coreos"
+        f = os.path.join(self.doc.dir, "output", h, h + (".img" if target == "armbian" else ".iso"))
+        return f if os.path.isfile(f) else None
+
+    def add_stick(self, row, h):
+        """Write stick beside a machine's next step while it waits for its install (`kiwi-server stick`: UDisks2,
+        the computer's password dialog where it asks)."""
+        b = self.stick_button(h)
+        if b:
+            row.add_suffix(b)
+
+    def stick_button(self, h):
+        """The Write stick… button of a machine that waits for its install and has its media here, or None."""
+        media = self.media_file(h) if self.phase_of(h) == "install" and self.group_of(h) != "Masters" else None
+        if not media:
+            return None
+        b = Gtk.Button(label="Write stick…", valign=Gtk.Align.CENTER)
+        b.connect("clicked", lambda *_: self.write_stick(h, media))
+        return b
+
+    def write_stick(self, h, media):
+        """The sticks are asked of the computer beside the window (lsblk, UDisks2), then the question."""
+        from kiwiserver import stick as stickmod
+
+        def work():
+            sticks = stickmod.usb_sticks()
+            # each stick by its own name (/dev/disk/by-id/…): one plugged in under its /dev/sdX while this asks is not it;
+            # and the size and model of a drive the system does not call removable (a USB disk)
+            about = stickmod.about([d for d, _ in sticks]) if sticks else {}
+            GLib.idle_add(lambda: (self.ask_stick(h, media, sticks, about), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def ask_stick(self, h, media, sticks, about):
+        if sticks is None:
+            self.toast("The USB sticks could not be listed", "warning")
+            return
+        if not sticks:
+            self.toast("No USB stick is plugged in", "warning")
+            return
+        body = "%s's install media onto the stick. Everything on it is erased." % h
+        dlg = Adw.AlertDialog(heading="Write USB stick?", body=body)
+        pick = Gtk.DropDown.new_from_strings(["%s (%s)" % s for s in sticks])
+
+        def picked(*_):
+            fixed = about.get(sticks[pick.get_selected()][0], ("", ""))[1]
+            dlg.set_body(body + ("\nThis drive is not removable: %s." % fixed if fixed else ""))
+        pick.connect("notify::selected", picked)
+        picked()
+        dlg.set_extra_child(pick)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", "Write")
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+
+        def resp(_d, r):
+            if r == "go":
+                dev = sticks[pick.get_selected()][0]
+                self.spawn(["stick", media, about.get(dev, (dev,))[0], "--erase"], "Writing %s's install media to %s…" % (h, dev))
+        dlg.connect("response", resp)
+        dlg.present(self)
 
     def guide_group(self, fresh):
         """Getting started: one machine after the other, the master first; one sentence and one
@@ -9604,6 +9671,7 @@ class Window(Adw.ApplicationWindow):
                 b.add_css_class("suggested-action")
             b.connect("clicked", lambda _b, a=action: a())
             row.add_suffix(b)
+            self.add_stick(row, h)
             g.add(row)
         return g
 
@@ -12655,7 +12723,7 @@ class Window(Adw.ApplicationWindow):
             g = Adw.PreferencesGroup(title=p["title"])
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
-            g.add(said_row(text if isinstance(text, list) else [text], self.follow, b))
+            g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name)) if w]))
             return g
 
         def details(_p):
@@ -12912,7 +12980,7 @@ class Window(Adw.ApplicationWindow):
             g = Adw.PreferencesGroup(title="Next step")
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
-            g.add(said_row(text if isinstance(text, list) else [text], self.follow, b))
+            g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name)) if w]))
             parts.append(g)
         if problems:
             parts.append(self.attention_group([(name, lv, t) for lv, t in problems], False))

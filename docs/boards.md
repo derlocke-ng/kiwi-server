@@ -69,7 +69,10 @@ opi:
 ```
 
 `--accept-plain-disk` in place of `--builder` writes `armbian: { board: … }`
-alone: Armbian's own image, `output/opi/opi.img`.
+alone: Armbian's own image, `output/opi/opi.img`, which
+`kiwi-server stick output/opi/opi.img /dev/sdX` writes to a card in a USB
+reader of this computer. The encrypted `.img.xz` goes through an image writer,
+or `xzcat` as above.
 
 | Setting | Default | |
 |---|---|---|

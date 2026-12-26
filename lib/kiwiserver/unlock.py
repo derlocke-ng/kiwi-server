@@ -488,7 +488,8 @@ class OperatorRing:
     """The ring on the operator's own machine, for what nothing else can open: a master that
     has no other machine it could rely on, the machine that serves the other rings. Its keys
     are in the secret store. It runs only while kiwi-server needs it, on a port of its own,
-    so it answers nobody else, and a store that is locked means it cannot run at all."""
+    so it answers nobody else, and a store that is locked means it cannot run at all. podman is this computer's
+    (util.on_host: from the Flatpak too; its folder and its port are the same there)."""
     name = "this controller"
 
     def __init__(self, fleet, run=subprocess.run):
@@ -503,7 +504,7 @@ class OperatorRing:
         db = self._db()
         os.makedirs(db, mode=0o700, exist_ok=True)
         # root in a rootless container is this user: the keys stay readable for the store
-        base = ["podman", "run", "--rm", "--security-opt", "label=disable", "-v", "%s:/db" % db]
+        base = util.on_host(["podman"]) + ["run", "--rm", "--security-opt", "label=disable", "-v", "%s:/db" % db]
         if not [f for f in os.listdir(db) if not f.startswith(".")]:
             # tangd-keygen gives the keys to the image's tang user, whom this user cannot read as
             r = self.run(base + ["--entrypoint", "/bin/sh", OPERATOR_IMAGE, "-c", "/usr/libexec/tangd-keygen /db && chown -R 0:0 /db"],
@@ -512,7 +513,8 @@ class OperatorRing:
                 raise KiwiError("the controller Tang server's Tang keys could not be made: %s" % r.stderr.decode(errors="replace").strip()[-200:])
         port = remote.free_port()
         name = "kiwi-tang-operator-%d" % port
-        r = self.run(base[:2] + ["-d", "--name", name, "-p", "127.0.0.1:%d:7500" % port] + base[2:]
+        at = base.index("run") + 1
+        r = self.run(base[:at] + ["-d", "--name", name, "-p", "127.0.0.1:%d:7500" % port] + base[at:]
                      + ["--entrypoint", "/usr/libexec/tangd", OPERATOR_IMAGE, "-l", "-p", "7500", "/db"], capture_output=True)
         if r.returncode != 0:
             raise KiwiError("the controller Tang server did not start: %s" % r.stderr.decode(errors="replace").strip()[-200:])
@@ -526,11 +528,11 @@ class OperatorRing:
 
     def stop(self):
         if self.container:
-            self.run(["podman", "rm", "-f", self.container], capture_output=True)
+            self.run(util.on_host(["podman", "rm", "-f", self.container]), capture_output=True)
             self.container, self.port = None, None
 
     def _exec(self, *command):
-        return self.run(["podman", "exec", self.container, *command], capture_output=True)
+        return self.run(util.on_host(["podman", "exec", self.container, *command]), capture_output=True)
 
     def thumbprint(self):
         out = self._exec("tang-show-keys", "7500").stdout.decode(errors="replace").split()

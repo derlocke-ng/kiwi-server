@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.441.0 — 2.441.0: Boot SSH really off, Erase and joining hardened
+
+- New: Boot SSH that is turned off is removed from a machine's boot system at the next apply: its SSH server, its keys and its relay, and its tunnel key on the masters. On Fedora CoreOS and uCore from the next boot on; the previous deployment, kept for a rollback, has it until the next OS update.
+- New: Remove and erase deletes the network backup on a machine's boot partition before the first key slot goes (its own files alone), and names a copy that stays or may stay, also at the end of Delete network; Remove alone names it.
+- New: install media of a machine installed over the VPN make the group kiwi-join where the network has no group for its one-time VPN key, as the first phone code does.
+- Changed: Delete network runs once at a time on a controller: a second run says which one runs. At its end it names a removal by the control node that did not come back, with its data disks as not known.
+- Changed: the question before an erase shows data disks known only from their LUKS password's record; a disk seen twice is no longer called a copy.
+- Fixed: Remove keeps the note of a data disk its erase did not take; when it cannot be written, the machine stays and the command says so. Delete network keeps what a removal noted across a cut.
+- Fixed: a machine that opens only at its screen and does not answer is said to perhaps wait for its LUKS password there; a person's Reboot opens the disk as long as a planned restart does.
+- API: the CA certificate's Download is a download act ({download, name, size, sha256}); a machine's Disks and Use for data… answer a controller as places; a place's JSON leaves out buttons and menu entries the page has no way for.
+- Hardening after outside reviews: Disk unlock (Unlock disk minutes, new bindings, restarts in the maintenance window, the audit log), Erase and Remove, and joining (a machine's one-time VPN key, the first run).
+
 ## 2.440.0 — 2.440.0: a phone's key is on the masters before its join is answered
 
 - Fixed: a phone's own WireGuard key is on each master before its join is answered (it took 10 to 15 s after, because each master loaded a changed config only every 10 s); the answer of POST /api/devices says per master whether it has it (`masters: [{name, ready}]`), and a join with a master off no longer waits 15 s for it (kiwi-modules 0.237.0, vpn-server 1.17.0).

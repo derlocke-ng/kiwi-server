@@ -589,7 +589,8 @@ def unheard_of(fleet, state, leave=()):
     for n in names:
         h, was = fleet.hosts[n], (state["delete"]["removing"][n] or {})
         rec = wipe.record(state, h)
-        if rec.get("step") == wipe.ERASED and not was.get("erase"):
+        if rec.get("step") == wipe.ERASED and not was.get("erase"):     # (what its erase here left stands)
+            _kept(fleet, n, list(rec.get("kept") or []), str(rec.get("copy") or ""))
             continue
         placed = set((rec.get("data") or {}).values())
         disks = [{"disk": at, "why": wipe.UNKNOWN} for _d, at, _f, _e in config.mounts_of(h.cfg)]

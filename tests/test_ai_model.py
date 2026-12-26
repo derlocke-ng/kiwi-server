@@ -561,6 +561,7 @@ class TestThePage(unittest.TestCase):
         self.addCleanup(case.tearDown)
         self.addCleanup(case.doCleanups)
         case.ask("/login", {"password": case.PW})
+        case.wait_look()                            # the look the login starts is over before the stand-in answers
         stand_in = os.path.join(case.tmp, "stand-in.py")
         with open(stand_in, "w") as fh:
             fh.write("import sys\nwhat = sys.argv[1] if len(sys.argv) > 1 else ''\n"

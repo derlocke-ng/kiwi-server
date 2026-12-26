@@ -28443,6 +28443,46 @@ class TestFirstRunPage(StoreBase):
         self.c._busy = None
         self.assertEqual(states(), {a: "warn", b: "ok"})
 
+    def test_a_look_that_ends_late_leaves_the_newer_one(self):
+        """Two looks one after the other (the one a login starts, then one more): the second one's answer stays. A look wrote
+        what it found after it let go of its turn, so a first look that was slow to write it came after the second one and
+        put its older answer back (test_ai_model's Local AI section, twice in CI on 26 Dec 2026: guava 'not running')."""
+        cookie, _csrf = self.made()
+        a, b = sorted(self.data()["hosts"])[:2]
+        self.assertFalse(eventually(lambda: self.c.looking or self.c.look_lock.locked(), until=lambda x: not x),
+                         "the look the login started did not end")
+        said = os.path.join(self.tmp, "said")
+        write(said, "warn")
+        # the stand-in answers all at once, with the state the file `said` gives when it starts
+        script = ("import json, sys\n"
+                  "if sys.argv[1] == 'status':\n"
+                  "    st = open(%r).read()\n"
+                  "    print(json.dumps({'hosts': [{'host': h, 'ok': True, 'state': st, 'problems': [], 'notes': [], 'facts': {}}"
+                  " for h in %r]}))\n" % (said, [a, b]))
+        self.c.kiwi = [sys.executable, "-c", script]
+        status = os.path.join(self.c.run, "status.json")
+        first, writing, second_done = [], threading.Event(), threading.Event()
+        put = self.c._put
+
+        def slow_first(path, text):         # the first look is slow to write: the second one may go meanwhile
+            if path == status and threading.current_thread() in first:
+                writing.set()
+                second_done.wait(2)         # (with the turn held while writing, the second one waits: 2 s, then on)
+            put(path, text)
+        self.c._put = slow_first
+        self.addCleanup(vars(self.c).pop, "_put", None)
+        t = threading.Thread(target=self.c.refresh_status)
+        first.append(t)
+        t.start()
+        self.assertTrue(writing.wait(60), "the first look did not come to its writing")
+        write(said, "ok")
+        u = threading.Thread(target=lambda: (self.c.refresh_status(), second_done.set()))
+        u.start()
+        t.join(60)
+        u.join(60)
+        self.assertFalse(t.is_alive() or u.is_alive())
+        self.assertEqual({h["host"]: h["state"] for h in self.c.status()["hosts"]}, {a: "ok", b: "ok"})
+
     def test_reads_are_kept_until_the_fleet_changes(self):
         cookie, _csrf = self.made()
         calls = []

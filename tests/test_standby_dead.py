@@ -483,6 +483,18 @@ class TestTheStandbysWord(Base):
         self.assertGreaterEqual(words.count("may vault"), 3, words)
         self.assertEqual(self.pull()[0], ["may cloud", "may vault"])             # (and nothing of it is left: the next one has the lock)
 
+    def test_a_word_on_its_way_at_the_end_ends_with_the_run(self):
+        """The copies were done while a word was on its way: the run ends with that word said, and nothing of it holds the
+        lock or says a word after the run. Killed in the middle, the word's ssh went on alone: in CI on 26 Dec 2026 the next
+        run found one 'may cloud' more (test_the_word_goes_on_while_a_big_one_is_copied)."""
+        write(self.tmp + "/standby/pull.conf", "cloud lime.home /srv/c %s/c bulk\nvault quince.home /srv/v %s/v bulk\n" % (self.tmp, self.tmp))
+        words = self.pull(ssh="sleep 0.4", TAKES="0.5", KIWI_STANDBY_WORDS="0")[0]       # (a word all the time: one is on its way at the end)
+        with open(self.tmp + "/lock", "a") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                self.fail("a word of the run still holds the lock after it; words said: %s" % words)
+
     def test_a_take_that_a_power_cut_broke_off_stops_nothing(self):
         """The power went between the two files of the take: the machine that runs the app is not told to stop it."""
         write(self.tmp + "/standby/pull.conf", "vault quince.home /srv/v %s/v bulk\n" % self.tmp)

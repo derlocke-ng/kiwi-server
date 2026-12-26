@@ -27,6 +27,8 @@ The lab file names the hosts, how to reach them and each sync tool as shell comm
 
 `sync` is one sync pass of folder {dir} with the remote folder {path} (`/h511-CASE-TOOL`), by the tool's command-line
 client: the same sync engine as its desktop app. `remote` + `dav` create and delete that folder over WebDAV before a case. Credentials are the lab account's, in ~/.netrc on the PCs: never on a command line.
+`count`: the server's addresses, counted by an nft table on each PC (needs nft and root there). `server` in a tool: its host, when it is not the lab's `server` (the card whose bytes are counted). Hidden files must
+be synced (nextcloudcmd `-h`, opencloudcmd `--sync-hidden-files`), as the desktop apps do.
 `reset` in place of `remote`/`dav`: a command that empties {path} on the server. A PC given as `local:DIR` is a stand-in
 on this computer with DIR as its home, to try the drill itself (with a stand-in tool its numbers mean nothing).
 Every host in `pcs` must be in `allowed`. Data stays small (under 150 MB a case).
@@ -83,15 +85,30 @@ class Lab:
 
 
 # ------------------------------------------------------------------------------ on a PC
-def counters(lab, pc):
-    """Bytes sent and received on the PC's card toward the server (includes this drill's own SSH: a few kB)."""
-    server = lab.conf["server"]
+def counters(lab, pc, server):
+    """Bytes sent to and received from the server by the PC: the nft table `inet h511` with a counter rule per address of
+    the server (the lab file's `count`), else the card toward the server (a WireGuard card that is made anew resets them)."""
     out = lab.out(pc, f"""
-        ip=$(getent ahostsv4 {shlex.quote(server)} | awk 'NR==1 {{print $1}}')
-        dev=$(ip route get "$ip" | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p')
-        echo $(cat /sys/class/net/$dev/statistics/tx_bytes) $(cat /sys/class/net/$dev/statistics/rx_bytes)""")
+        if command -v nft >/dev/null && nft list table inet h511 >/dev/null 2>&1; then
+            nft list table inet h511 | awk '/daddr/ {{for (i=1;i<=NF;i++) if ($i=="bytes") tx+=$(i+1)}}
+                                            /saddr/ {{for (i=1;i<=NF;i++) if ($i=="bytes") rx+=$(i+1)}} END {{print tx+0, rx+0}}'
+        else
+            ip=$(getent ahostsv4 {shlex.quote(server)} | awk 'NR==1 {{print $1}}')
+            dev=$(ip route get "$ip" | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p')
+            echo $(cat /sys/class/net/$dev/statistics/tx_bytes) $(cat /sys/class/net/$dev/statistics/rx_bytes)
+        fi""")
     tx, rx = out.split()[-2:]
     return int(tx), int(rx)
+
+
+def count_setup(lab, pc):
+    """The nft counters of `counters` (needs nft and root on the PC; without them the card's counters are read)."""
+    rules = "".join(f"nft add rule inet h511 out ip daddr {a} counter; nft add rule inet h511 in ip saddr {a} counter; "
+                    for a in lab.conf.get("count", []))
+    if rules:
+        lab.run(pc, "command -v nft >/dev/null || exit 0; nft delete table inet h511 2>/dev/null; nft add table inet h511; "
+                    "nft add chain inet h511 out '{ type filter hook output priority 0; }'; "
+                    "nft add chain inet h511 in '{ type filter hook input priority 0; }'; " + rules)
 
 
 def manifest(lab, pc, folder):
@@ -119,9 +136,12 @@ def marks(lab, pc, folder):
 
 
 def told(output):
-    """What a sync said that a person should read."""
-    words = ("conflict", "Conflict", "error", "Error", "fail", "rejected", "locked", "denied", "CONFLICT")
-    return [line.strip()[:200] for line in output.splitlines() if any(w in line for w in words)][:8]
+    """What a sync said that a person should read: conflicts, refusals, failed transfers (not the clients' own chatter)."""
+    words = ("conflict", "Conflict", "CONFLICT", "Fatal", "rejected", "error: ", "! [", "propagator ]", "Locked", "locked")
+    noise = ("NetrcParser", "checkserver", "pushnotifications", "capabilities", "httplogger", "Websocket", "status.php",
+             "user_status", "JsonApiJob", "push notifications", "Completed propagation", "starting", "Starting")
+    return [line.strip()[:200] for line in output.splitlines()
+            if any(w in line for w in words) and not any(n in line for n in noise)][:8]
 
 
 class Tool:
@@ -150,6 +170,16 @@ class Tool:
         for pc in self.lab.names:
             self.lab.out(pc, f"rm -rf {self.folder(case)}; mkdir -p {self.folder(case)}")
 
+    def exclude(self, case, listing):
+        """The exclusion list for a case on both PCs: as the tool's option (returns the file) or, with `"exclude": "folder"`,
+        as `.sync-exclude.lst` in the folder (Nextcloud's per-folder list, which ensconce places; returns None)."""
+        path = "$HOME/h511/exclude.lst"
+        for pc in self.lab.names:
+            self.lab.out(pc, f"cat > {path} <<'EOF'\n{listing}EOF")
+            if self.conf.get("exclude") == "folder":
+                self.lab.out(pc, f"cp {path} {self.folder(case)}/.sync-exclude.lst")
+        return None if self.conf.get("exclude") == "folder" else path
+
     def sync_cmd(self, case, kbps=None, exclude=None):
         conf = self.conf
         limit = conf.get("limit", "").format(kbps=kbps) if kbps else ""
@@ -164,11 +194,12 @@ class Tool:
         cmd = self.sync_cmd(case, kbps, exclude)
         if kill_after:
             cmd = f"timeout -s KILL {kill_after} {cmd}"
-        tx0, rx0 = counters(self.lab, pc)
+        server = self.conf.get("server", self.lab.conf["server"])
+        tx0, rx0 = counters(self.lab, pc, server)
         t0 = time.time()
         rc, out = self.lab.run(pc, cmd + " 2>&1", timeout=1800)
         took = time.time() - t0
-        tx1, rx1 = counters(self.lab, pc)
+        tx1, rx1 = counters(self.lab, pc, server)
         say(f"  {pc} sync {self.name}: exit {rc}, {took:.1f} s, sent {(tx1 - tx0) / 1e6:.2f} MB, got {(rx1 - rx0) / 1e6:.2f} MB")
         return {"exit": rc, "seconds": round(took, 1), "sent_mb": round((tx1 - tx0) / 1e6, 3),
                 "got_mb": round((rx1 - rx0) / 1e6, 3), "told": told(out)}
@@ -205,6 +236,7 @@ def make_tree(lab, pc, folder, kind):
             cd {folder}; mkdir -p project
             printf '%s\\n' 'base line' > doc.txt
             for i in $(seq 1 10); do printf 'file %s\\n' $i > project/f$i.txt; done
+            printf '%s\\n' 'base line' > project/zdoc.txt
             python3 -c "import sqlite3; d = sqlite3.connect('app.sqlite'); d.execute('create table t (who text, n int)'); d.commit()"
             """,
     }
@@ -216,7 +248,13 @@ def edit(lab, pc, folder, path, n):
 
 
 # ------------------------------------------------------------------------------ cases
-EXCLUDES = """node_modules
+# a list given to a client replaces its built-in one (opencloudcmd 5.0.0 then uploads its own journal): its files first
+EXCLUDES = """.sync_*.db*
+._sync_*.db*
+.sync_journal.db*
+.owncloudsync.log*
+.nextcloudsync.log*
+node_modules
 .venv
 build
 .cache
@@ -234,11 +272,7 @@ def case_a(lab, tool, out):
         folder = tool.folder(case)
         make_tree(lab, pc1, folder, "needed")
         make_tree(lab, pc1, folder, "unneeded")
-        exclude = None
-        if variant == "excluded":
-            exclude = "$HOME/h511/exclude.lst"
-            for pc in lab.names:
-                lab.out(pc, f"cat > {exclude} <<'EOF'\n{EXCLUDES}EOF")
+        exclude = tool.exclude(case, EXCLUDES) if variant == "excluded" else None
         up = tool.sync(pc1, case, exclude=exclude)
         down = tool.sync(pc2, case, exclude=exclude)
         held = manifest(lab, pc2, folder)
@@ -248,7 +282,9 @@ def case_a(lab, tool, out):
         appends = []
         for n in range(3):
             lab.out(pc1, f"head -c 150000 /dev/urandom | base64 -w 200 | head -c 200000 >> {folder}/project/session.jsonl")
-            appends.append(tool.sync(pc1, case, exclude=exclude))
+            run = tool.sync(pc1, case, exclude=exclude)
+            run["local_bytes"] = int(lab.out(pc1, f"stat -c %s {folder}/project/session.jsonl"))
+            appends.append(run)
         rows[variant] = {
             "up": up, "down": down, "files_on_pc2": len(held), "needed_files": len(needed),
             "bytes_on_pc2": int(sizes[0]) if sizes else None, "needed_bytes": int(sizes[1]) if len(sizes) > 1 else None,
@@ -330,7 +366,7 @@ def case_c(lab, tool, out):
     tool.sync(pc1, case)
     tool.sync(pc2, case)
     # pc1 works: an edit, 300 new files and a 10 MB one, a rename; its sync dies after 4 s at 200 kB/s
-    edit(lab, pc1, folder, "doc.txt", 1)
+    edit(lab, pc1, folder, "project/zdoc.txt", 1)
     lab.out(pc1, f"cd {folder}/project && for i in $(seq 1 300); do head -c 4000 /dev/urandom > new$i.bin; done; "
                  f"head -c 10000000 /dev/urandom > big.bin; mv f1.txt renamed.txt")
     made = set(manifest(lab, pc1, folder))
@@ -340,18 +376,18 @@ def case_c(lab, tool, out):
     say(f"  the server has {arrived} of the {len(made)} files pc1 holds")
     # pc2 goes on from the server: an edit, a deletion, a new file
     runs.append((pc2, tool.sync(pc2, case)))
-    edit(lab, pc2, folder, "doc.txt", 1)
+    edit(lab, pc2, folder, "project/zdoc.txt", 1)
     lab.out(pc2, f"cd {folder}/project && rm -f f2.txt && echo 'from pc2' > pc2-new.txt")
     runs.append((pc2, tool.sync(pc2, case)))
     # pc1 comes back and its client goes on
     runs.append((pc1, tool.sync(pc1, case)))
     runs.append((pc2, tool.sync(pc2, case)))
     runs.append((pc1, tool.sync(pc1, case)))
-    return report(lab, tool, case, "C", runs, {f"{MARK} {pc1} 1", f"{MARK} {pc2} 1"},
+    return report(lab, tool, case, "C", runs, {f"{MARK} {pc1} 1", f"{MARK} {pc2} 1"}, doc="project/zdoc.txt",
                   note=f"server had {arrived} of {len(made)} files of pc1 when pc2 went on")
 
 
-def report(lab, tool, case, label, runs, made_marks, extra=None, note=""):
+def report(lab, tool, case, label, runs, made_marks, extra=None, note="", doc="doc.txt"):
     """Who holds what, what was lost, what was said; one RESULT line."""
     folder = tool.folder(case)
     sides = {pc: {"files": manifest(lab, pc, folder), "marks": marks(lab, pc, folder)} for pc in lab.names}
@@ -361,15 +397,19 @@ def report(lab, tool, case, label, runs, made_marks, extra=None, note=""):
         for pc in lab.names:
             sides[pc]["db"] = extra(pc)
     lost = sorted(m for m in made_marks if not any(m in s["marks"] for s in sides.values()))
+    if extra:  # the database: a PC whose rows are in no PC's app.sqlite lost them (a -wal of a conflict copy opens nowhere)
+        for pc in lab.names:
+            if not any(line.startswith("app.sqlite ") and f"'{pc}'" in line for k in lab.names for line in sides[k]["db"]):
+                lost.append(f"the database rows of {pc}")
     only_copy = sorted(m for m in made_marks if m not in lost and not any(
-        any(p == "doc.txt" for p in s["marks"].get(m, [])) for s in sides.values()))
+        any(p == doc for p in s["marks"].get(m, [])) for s in sides.values()))
     conflicts = {k: sorted(p for p in s["files"] if "conflict" in p.lower()) for k, s in sides.items()}
     agree = len({json.dumps(s["files"], sort_keys=True) for s in sides.values()}) == 1
     said = [line for _, r in runs for line in r["told"]]
     parts = []
     for k, s in sides.items():
-        doc = sorted(m for m, paths in s["marks"].items() if "doc.txt" in paths)
-        parts.append(f"{k}: {len(s['files'])} files, doc.txt has {doc or 'no edit'}, {len(conflicts[k])} conflict copies"
+        held = sorted(m for m, paths in s["marks"].items() if doc in paths)
+        parts.append(f"{k}: {len(s['files'])} files, {doc} has {held or 'no edit'}, {len(conflicts[k])} conflict copies"
                      + (f", db {s['db']}" if s.get("db") else ""))
     print(f"RESULT {label} {tool.name}: {' | '.join(parts)} | all three alike: {agree} | lost: {lost or 'none'} | "
           f"only in a conflict copy: {only_copy or 'none'} | told: {said[:3] or 'nothing'}"
@@ -439,6 +479,7 @@ def main():
     tool = Tool(lab, args.tool)
     for pc in lab.names:
         lab.out(pc, "mkdir -p $HOME/h511")
+        count_setup(lab, pc)
     os.makedirs(args.out, exist_ok=True)
     for name in (list(CASES) if "all" in args.cases else args.cases):
         say(f"case {name} with {tool.name}")

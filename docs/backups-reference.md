@@ -244,8 +244,10 @@ there with restic, encrypted, every night and on `sudo kiwi-stack backup`:
 With two backup servers each backs up to the other, and every other machine
 to both: `servers: [https://backup.lychee.home, https://backup.papaya.home]`
 gives each backup server a full repository of its own, and a restore takes the
-freshest. So both have to answer: while one does not, nothing is restored, as it
-may hold the newer backup.
+freshest. So both have to answer: while one does not, a machine restores none of
+the apps asked for from its own backups, as that server may hold the newer
+backup. The restore after a rebuild tries again by itself; one by hand is
+started again once that server answers.
 
 A rebuilt machine finds itself in the backups at its first apply and restores
 every app automatically before it backs up again (restore after rebuild).

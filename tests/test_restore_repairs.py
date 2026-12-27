@@ -90,8 +90,73 @@ class TestTheKeyringOfARestore(tk.StoreBase):
         with mock.patch.object(store, "keyring_key", return_value=None):
             way, why = cli.keyring_way(self.st, "here")
         self.assertIsNone(way)
-        self.assertIn("recovery key", why)
+        self.assertIn("the keyring did not give this controller's key: nothing was put in it", why)
         self.assertEqual((store.keyring_get(self.sid), self.st.ways()), (held, ways))
+
+    def keyring_that_does_not_answer(self):
+        """secret-tool as it is when it cannot ask the keyring (no keyring running, one it was not let into): its lookup ends
+        with 1, as for nothing there, and says why on stderr. Its store still goes through."""
+        tk.write(os.path.join(self.tmp, "bin", "secret-tool"), '#!/bin/sh\ncase $1 in\n  store) cat > "$FAKE_KEYRING/item" ;;\n'
+                 '  lookup) echo "secret-tool: Cannot create an item in a locked collection" >&2; exit 1 ;;\nesac\n')
+        os.chmod(os.path.join(self.tmp, "bin", "secret-tool"), 0o755)
+
+    def test_a_keyring_that_did_not_answer_is_not_written_over(self):
+        """A lookup that failed was taken for nothing there: a new key went over the one the keyring held."""
+        item = os.path.join(self.keyring, "item")
+        tk.write(item, store.wrap(store.keyring_get(self.sid), "a password"))
+        held, ways = util.read_text(item), self.st.ways()
+        self.keyring_that_does_not_answer()
+        way, why = cli.keyring_way(self.st, "here")
+        self.assertIsNone(way)
+        self.assertIn("the keyring did not answer: nothing was put in it", why)
+        self.assertEqual((util.read_text(item), self.st.ways()), (held, ways))
+
+    def test_what_is_no_key_is_kept(self):
+        """Something under this store's name that is no controller key was replaced: the keyring is the person's."""
+        item = os.path.join(self.keyring, "item")
+        tk.write(item, "not a key at all")
+        ways = self.st.ways()
+        way, why = cli.keyring_way(self.st, "here")
+        self.assertIsNone(way)
+        self.assertIn("is not a controller key: it is kept as it is", why)
+        self.assertIn("Passwords and Keys", why)
+        self.assertEqual((util.read_text(item), self.st.ways()), ("not a key at all", ways))
+
+    def test_a_cleanup_that_failed_is_said(self):
+        os.remove(os.path.join(self.keyring, "item"))
+        err = io.StringIO()
+        with mock.patch.object(self.st, "add", side_effect=KiwiError("full")), \
+                mock.patch.object(store, "keyring_clear", lambda sid: False), contextlib.redirect_stderr(err):
+            with self.assertRaises(KiwiError):
+                cli.keyring_way(self.st, "here")
+        self.assertIn("is still in this controller's keyring and opens nothing", err.getvalue())
+
+    def test_a_computer_named_emergency_takes_another_name(self):
+        """`emergency` is the emergency key's name: Store.add refused it, after the restored store was open."""
+        os.remove(os.path.join(self.keyring, "item"))
+        self.assertEqual(cli.keyring_way(self.st, "emergency"), ("emergency-2", None))
+
+    def test_a_key_kept_that_opens_nothing_says_to_give_the_recovery_key(self):
+        """Store.identity takes the keyring's key as it is: one of the other kind, or no key, is no fallback to the recovery
+        key. "Opening will ask for the recovery key" was not true there."""
+        other, public = store.keygen(self.st.pq())
+        store.keyring_put(self.sid, other)
+        kind_error = store.kind_error
+        with mock.patch.object(store, "kind_error", lambda k, pq: "the other kind" if k == public else kind_error(k, pq)):
+            why = cli.keyring_way(self.st, "here")[1]
+        self.assertIn("Open the secret store with the recovery key (--identity FILE)", why)
+        self.assertNotIn("will ask for the recovery key", why)
+        self.st.lock()
+        with self.assertRaisesRegex(KiwiError, "does not open"):        # (what the sentence is about)
+            self.st.unlock(self.st.identity())
+
+    def test_a_key_the_store_refused_does_not_end_the_restore(self):
+        """The network is back and its store open: no key of its own for this controller is said, the restore ends as it
+        does (an SFTP offsite host's confirmed key is kept after it)."""
+        os.remove(os.path.join(self.keyring, "item"))
+        with mock.patch.object(store.Store, "add", side_effect=KiwiError("the list of keys could not be written")):
+            said = self.restore()
+        self.assertIn("this controller got no key of its own for the secret store: the list of keys could not be written", said)
 
     def restore(self):
         """cli.restore_copy on this store as a network backup brought it back: what it said (stderr)."""
@@ -126,7 +191,8 @@ class TestTheKeyringOfARestore(tk.StoreBase):
         store.Store.password_given = "another one"
         said = self.restore()
         self.assertNotIn("does not open", said)
-        self.assertIn("asks for that password if this network backup lists the key, else for the recovery key", said)
+        self.assertIn("Opening the secret store asks for that password, and opens with it if this network backup lists the key; "
+                      "else: open the secret store with the recovery key", said)
 
 
 @unittest.skipUnless(tk.have("age") and tk.have("age-keygen"), "age not installed")
@@ -149,6 +215,63 @@ class TestAStoreSavedWhileItIsOpened(tk.StoreBase):
         with self.assertRaisesRegex(KiwiError, "changed on disk"):
             st.sync()
         self.assertEqual(util.read_bytes(st.file), newer)
+
+    def test_a_private_save_does_not_vouch_for_the_open_tree(self):
+        """save_private wrote the open store's note of the file: the open tree, older, then saved over the private one's change."""
+        key = self.init()
+        st = store.Store.for_fleet(self.f.path)
+        st.lock()
+        copy = st.private_copy(key)
+        st.unlock(key)
+        tk.write(os.path.join(copy["tree"], "mine"), "the private one's")
+        self.assertTrue(st.save_private(copy))
+        saved = util.read_bytes(st.file)
+        tk.write(os.path.join(self.secrets, "mine"), "the open tree's")
+        with self.assertRaisesRegex(KiwiError, "changed on disk"):
+            st.sync()
+        self.assertEqual(util.read_bytes(st.file), saved)
+
+    def test_an_open_whose_sum_could_not_be_read_does_not_read_the_file_again(self):
+        """A failed sum before the decrypt fell back to reading the file after it: a save in between was taken for this one."""
+        key = self.init()
+        st = store.Store.for_fleet(self.f.path)
+        st.lock()
+        newer = store.encrypt_bytes(st.recipients, store.decrypt_file(key, st.file))
+        extract, sums = store.extract, util.sha256_file
+
+        def meanwhile(data, path):
+            extract(data, path)
+            with open(st.file, "wb") as fh:
+                fh.write(newer)
+
+        def once(path, _failed=[]):
+            if path == st.file and not _failed:
+                _failed.append(1)
+                raise OSError(5, "Input/output error")
+            return sums(path)
+        with mock.patch.object(store, "extract", meanwhile), mock.patch.object(util, "sha256_file", once):
+            st.unlock(key)
+        tk.write(os.path.join(self.secrets, "mine"), "new here")
+        with self.assertRaisesRegex(KiwiError, "changed on disk"):
+            st.sync()
+        self.assertEqual(util.read_bytes(st.file), newer)
+
+    def test_new_keys_note_the_file_they_swapped_in(self):
+        key = self.init()
+        st = store.Store.for_fleet(self.f.path)
+        st.lock()
+        st.unlock(key)
+        swap, other = st.swap, b"another controller's save"
+
+        def meanwhile(files):
+            swap(files)
+            with open(st.file, "wb") as fh:
+                fh.write(other)
+        secret, public = store.keygen(st.pq())
+        ways = [(n, public if n == "recovery" else k) for n, k in st.ways()]
+        with mock.patch.object(st, "swap", meanwhile):
+            st.new_ways(ways, store.copy_key_from(secret), secret)
+        self.assertNotEqual(st.written(), hashlib.sha256(other).hexdigest())
 
     def test_a_save_notes_what_it_wrote(self):
         """_encrypt noted the file as it read it again after the write: another controller's save in between was taken for this

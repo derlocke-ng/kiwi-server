@@ -1699,12 +1699,13 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
         encrypt, others = store.Store._encrypt, []
 
         def slow(st, data):
-            encrypt(st, data)
+            written = encrypt(st, data)         # (the sum of what it wrote: the caller notes it)
             if not others and os.path.exists(st.changing):
                 others.append(subprocess.Popen([sys.executable, "-c", "import sys; from kiwiserver import store; store.Store(sys.argv[1]).sync()", st.dir],
                                                env=dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(store.__file__)))))
                 with contextlib.suppress(subprocess.TimeoutExpired):        # (it waits for this change to end)
                     others[0].wait(3)
+            return written
         with mock.patch.object(store.Store, "_encrypt", slow):
             yield others
         self.assertEqual([p.wait(60) for p in others], [0])

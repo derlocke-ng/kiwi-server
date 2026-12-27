@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.445.0 — 2.445.0: a board's build stops instead of compiling a kernel
+
+- A board's image build stops with a plain sentence when Armbian's cache has no kernel for it, instead of compiling one for hours; its settings offer Build version (armbian.build_ref: branch, tag or full commit ID) and Build kernel (armbian.kernel_build).
+
 ## 2.444.0 — 2.444.0: write a board's SD card
 
 - Write card… beside a board's Download: its SD card written in this computer or in a card reader of a machine of the network, read back after the write; only plainly removable cards are offered, never a disk in use or one the network knows, and anything else only with its name typed (`kiwi-server card`).

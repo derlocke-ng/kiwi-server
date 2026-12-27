@@ -36,7 +36,8 @@ class TestShape(unittest.TestCase):
         self.assertEqual(shape.read(self.d), shape.SHAPE + 1)
         with open(os.path.join(self.d, shape.MARK), "w") as f:
             f.write("not a number\n")
-        self.assertEqual(shape.read(self.d), 0)
+        with self.assertRaises(shape.util.KiwiError):
+            shape.read(self.d)
         for text, got in (("", (0, "")), ("3", (3, "")), ("3 2.500.0\n", (3, "2.500.0")), ("3 x; rm\n", (3, "")), ("-1 2.5.0", (0, ""))):
             self.assertEqual(shape.parse(text), got, text)
 

@@ -887,19 +887,14 @@ health_said() {   # NAME: the last thing its health check said, on one short lin
 #   verify  one without a check that runs is well
 #   now     one look, nothing waited for (status): one still starting is named, and is no fault
 #   update  on a new image: a restart counts too, and one without a check must stay up KS_UPDATE_SETTLE s (30); one
-#           that never ran on it is "never": its restart failed (NEVER_RAN), the runtime says why it could not start it,
-#           it is there and never started, or it is the container from before the update and its unit failed. Not one
-#           that is only gone: podman removes a container that ran (a migration, then a crash) and stopped; docker does
-#           not, so there gone means it was never made
+#           that never ran on it is "never" only when the runtime still shows it as newly created and never started.
+#           A restart can fail after a migration, and a container that ran can be gone by the first look.
 # A container in another's network goes and comes with that one (BindsTo): such a restart is that one's, not its own.
 # Prints "NAME WHY ID [DETAIL]" for each that is not well, WHY one of unhealthy, slow, starting, down, never,
 # restarting, ID the container's at the last look (- when there is none).
-declare -A NEVER_RAN=() WAS_LIFE=()
+declare -A WAS_LIFE=()
 never_ran() {   # NAME STATE ID STARTED ERROR   (as wait_well saw it, not running)
-    [[ -n ${NEVER_RAN[$1]:-} || -n $5 ]] && return 0
-    if [[ $2 == gone ]]; then [[ $STACK_RUNTIME == docker ]]; return; fi
-    [[ $4 =~ ^[0-9]+$ && $4 != 0 ]] || return 0                         # there, and never started
-    [[ $STACK_RUNTIME == podman && "$3 $4" == "${WAS_LIFE[$1]:-}" ]] && systemctl is-failed -q "$1.service" 2>/dev/null
+    [[ $2 == created && -n $3 && $3 != - && ( $4 == 0 || $4 == -62135596800 ) ]]     # year one: the runtime's zero time
 }
 wait_well() {   # MODE NAME...
     local mode=$1 cap=${KS_HEALTH_WAIT:-300} step=${KS_HEALTH_STEP:-5} settle=${KS_UPDATE_SETTLE:-30} waited=0
@@ -1004,7 +999,7 @@ went_back_drop() {   # NAME: its note goes, and with a kept one the tag that kep
 remember_images() {   # [NAME...]: before an update, each running container's image, its image name, health and choice
     local s id ref made gb hs seen cid started n r old kind line lines=() field='{{.Config.Image}}'
     [[ $STACK_RUNTIME == podman ]] && field='{{.ImageName}}'
-    if (( $# == 0 )); then WAS_IMAGE=() WAS_REF=() WAS_GOOD=() WAS_GOBACK=() WAS_HEALTH=() WAS_LIFE=() NEVER_RAN=() RENAMED=() JUDGED=(); set -- $STACK_SERVICES; fi
+    if (( $# == 0 )); then WAS_IMAGE=() WAS_REF=() WAS_GOOD=() WAS_GOBACK=() WAS_HEALTH=() WAS_LIFE=() RENAMED=() JUDGED=(); set -- $STACK_SERVICES; fi
     for s in "$@"; do
         id='' made='' gb='' hs=''
         IFS='|' read -r id made gb <<<"$(ctr container inspect -f "{{.Image}}|$field|$GOBACK_LABEL" "$s" 2>/dev/null || true)" || true
@@ -1723,7 +1718,7 @@ vpn_endpoint_watch() {      # the timer's: another address than before, and the 
 backup_held() {
     local f=${KS_BACKUP_HELD:-/etc/kiwi-server/backup-pending} app list wait=()
     NOT_NOW='' NOT_BACKED=''
-    [[ -s $f && -x $STACK_DIR/kiwi/backup.sh && -f $STACK_DIR/kiwi/backup/last-success && ${KIWI_UPDATE_NO_BACKUP:-} != 1 ]] || { rm -f "$f"; return 0; }
+    [[ -s $f && ${KIWI_UPDATE_NO_BACKUP:-} != 1 ]] || { rm -f "$f"; return 0; }
     while read -r app list <&3; do
         [[ " ${KIWI_NO_BACKUP_FOR:-} " != *" $app "* ]] || { echo "$app: without a backup, as asked"; continue; }
         echo "a backup of $app first"
@@ -1809,11 +1804,11 @@ backup_first() {
     "$STACK_DIR/kiwi/backup.sh" backup || { echo "the backup before the update failed: nothing was updated (kiwi-stack backup says why)" >&2; return 1; }
 }
 # a registry that does not answer (Docker Hub away for a minute, kiwi2 13 Dec 2026: the update failed and the machine
-# showed a warning): asked again twice; still away, the update waits for the next window and nothing fails. The
+# showed a warning): asked again twice; still away, the update waits for its retry. The
 # running containers stay as they are. Anything but a registry that cannot be reached is a failure, as before.
 KS_UPDATE_WAITS=${KS_UPDATE_WAITS:-"60 180"}
-POSTPONED=${KS_POSTPONED:-/run/kiwi-stack/update-postponed}
-NOT_UPDATED=${KS_NOT_UPDATED:-/run/kiwi-stack/update-not-done}   # the images a full disk's one-by-one update did not get
+POSTPONED=${KS_POSTPONED:-/var/lib/kiwi-server/update-postponed}
+NOT_UPDATED=${KS_NOT_UPDATED:-/var/lib/kiwi-server/update-not-done}   # the images a full disk's one-by-one update did not get
 AGAIN_IN=${KS_UPDATE_AGAIN:-6h}
 # A postponed or half done update is tried again in a few hours, not at the next weekly window (the research of
 # 13 Dec 2026), and the machine's report says it (kiwi-server reads the two marks above).
@@ -1923,7 +1918,7 @@ update_one_by_one() {   # [went-back]   (remember_images first)
         now=$(image_id "$image" || true)
         if [[ ${pulled[$image]} == new && ( -z $now || $(runs_image "$name") != "$now" ) ]]; then
             if [[ -n ${RENAMED[$name]:-} ]] && leans "$name"; then "$0" leave </dev/null || true; fi      # (leave_first left it out)
-            if ! systemctl restart "$unit" </dev/null; then UPDATE_RC=1; NEVER_RAN[$name]=1; fi   # (judged below: it never ran)
+            systemctl restart "$unit" </dev/null || UPDATE_RC=1
             if [[ $why == tight ]]; then check_updated "$name" </dev/null; else moved+=("$name"); fi
         fi
         if [[ $why == tight ]]; then old_images quiet </dev/null || true; fi      # (room for the next one)
@@ -1931,6 +1926,7 @@ update_one_by_one() {   # [went-back]   (remember_images first)
     if (( ${#moved[@]} )); then check_updated "${moved[@]}"; fi
     mkdir -p "${NOT_UPDATED%/*}"
     if (( ${#failed[@]} )); then
+        UPDATE_RC=1
         printf '%s\n' "${failed[@]}" > "$NOT_UPDATED"
         again_later
     else
@@ -1955,10 +1951,9 @@ update_podman() {
     if tight; then old_images quiet || true; update_one_by_one; return 0; fi
     if awk '$6 == "back" {f = 1} END {exit !f}' "$WENT_BACK" 2>/dev/null; then update_one_by_one went-back; return 0; fi
     if (( ${#RENAMED[@]} )); then update_one_by_one renamed; return 0; fi
-    # podman puts the old image back by itself when a unit does not start on the new one (it never ran on it: nothing
-    # can have changed data): "rolled back" in its report (a word podman writes with a space)
+    # Only check_updated knows which apps may go back after a failed start.
     out=$(mktemp)
-    tries podman auto-update --format '{{.Unit}}|{{.Image}}|{{.Updated}}' > "$out" || rc=$?
+    tries podman auto-update --rollback=false --format '{{.Unit}}|{{.Image}}|{{.Updated}}' > "$out" || rc=$?
     cat "$out"
     mapfile -t m < <(awk -F'|' '$3 ~ /rolled.back/ {sub(/\.service$/, "", $1); print $1}' "$out" | LC_ALL=C sort -u)
     rm -f "$out"
@@ -2063,8 +2058,9 @@ update_verb() {   # [--go-back NAME | --forget NAME]
         return 0
     fi
     local began; began=$(mktemp)
-    backup_first || { rm -f "$began"; exit 1; }     # (before the lock: a long backup does not hold an apply back)
     apply_lock again || { rm -f "$began"; exit 75; }     # (75: kiwi-stack-update.service counts it as done; it runs again in 6 h)
+    # The window's reboot takes this lock too: a backup started after its first look must finish before the reboot.
+    backup_first || { rm -f "$began"; exit 1; }
     # an apply ran in between: what it changed is not in that backup. Once more, now that none can; it stores only what changed
     # (the mark every apply leaves; stack.env alone is not written when nothing in it changed: a review, 20 Dec 2026)
     if [[ ${KS_APPLIED:-/run/kiwi-stack/applied} -nt $began || ${KS_STACK_ENV:-/etc/kiwi-server/stack.env} -nt $began ]]; then
@@ -2073,6 +2069,8 @@ update_verb() {   # [--go-back NAME | --forget NAME]
     fi
     rm -f "$began"
     if [[ $STACK_RUNTIME == podman ]]; then update_podman; else update_docker; fi
+    # As for a busy apply lock: the timer retries, but Update network must not count this as done.
+    if [[ -e $POSTPONED ]] && (( ! UPDATE_RC )); then UPDATE_RC=75; fi
     # it ended well: the images nothing needs any more go
     (( UPDATE_RC )) || old_images quiet || true
 }

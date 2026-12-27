@@ -5431,7 +5431,9 @@ def cmd_secrets(args):
 
 
 # on the machine, after an apply: the containers whose image is newer than the one they run
-UPDATE_IMAGES = "if [ -x /usr/local/bin/kiwi-stack ]; then /usr/local/bin/kiwi-stack update; fi"
+# verify knows which services sleep, are switched off or wait for permission on a standby.
+UPDATE_IMAGES = ("if [ -x /usr/local/bin/kiwi-stack ]; then /usr/local/bin/kiwi-stack update; updated=$?; "
+                 "/usr/local/bin/kiwi-stack verify && [ $updated = 0 ]; fi")
 # how an apply ends that did all it had to and found a container not up, or an image it could not pull (lib.sh's
 # ks_not_up). An update goes on then: a newer image may be what that container needs. Until 15 December 2026 one such
 # container kept every new image away from its machine, the control node's own among them, for as long as it stayed down
@@ -5462,12 +5464,13 @@ NOT_UP = 76
 # name of the same image (kiwi-stack restarts nothing then).
 OWN_NOTE = "/var/lib/kiwi-server/own-update"
 OWN_GUARD_PATH = "/usr/local/sbin/kiwi-own-guard"
-# the shape the folder carries, as shape.parse reads it (0: none, or no number)
+# An absent mark is zero. Never start the older image on a folder whose mark we cannot read.
 OWN_SHAPE = r"""folder_shape() { # FOLDER
-    local has=''
-    { read -r has _ < "$1/control/""" + shapemod.MARK + r""""; } 2>/dev/null || true
-    case $has in ''|*[!0-9]*|??????????*) has=0 ;; esac
-    echo "$has"
+    local file="$1/control/""" + shapemod.MARK + r"""" mark
+    [ -n "$1" ] || return 1
+    if [[ ! -e $file && ! -L $file ]]; then echo 0; return; fi
+    mark=$(cat "$file") && [[ $mark =~ ^([0-9]{1,9})([[:blank:]]+[0-9]+\.[0-9]+\.[0-9]+)?$ ]] || return 1
+    echo "${BASH_REMATCH[1]}"
 }"""
 OWN_GUARD = r"""#!/bin/bash
 # kiwi-own-guard (kiwi-server): the control node updated its own machine; the page that does not answer on another image
@@ -5475,14 +5478,14 @@ OWN_GUARD = r"""#!/bin/bash
 note=${KIWI_OWN_NOTE:-""" + OWN_NOTE + r"""}
 [ -s "$note" ] || exit 0
 """ + OWN_SHAPE + r"""
-drop() { rm -f "$note"; systemctl stop kiwi-own-guard.timer 2>/dev/null; exit 0; }
+drop() { rm -f "$note"; systemctl stop kiwi-own-guard.timer 2>/dev/null; exit "${1:-0}"; }
 say() { # WHAT LINE     (WHAT: shape.GUARD)
     logger -t kiwi-self-apply "$2"
     [ -z "$folder" ] || printf '%s %s\n' "$1" "$2" > "$folder/control/""" + shapemod.SAID + r"""" 2>/dev/null
 }
 c='' old='' was='' reads='' had='' folder=''
 read -r c old was reads had folder < "$note" || true
-[ -n "$c" ] && [ -n "$old" ] || drop
+[ -n "$c" ] && [ -n "$old" ] || { echo "cannot read $note" >&2; exit 1; }
 [ "$was" != - ] || was=''
 if [ "${1:-}" != now ]; then
     if systemctl is-active -q kiwi-self-apply.service 2>/dev/null; then exit 0; fi
@@ -5495,52 +5498,64 @@ if [ "${1:-}" != now ]; then
 fi
 units=${KIWI_QUADLET_DIR:-/etc/containers/systemd}
 limit=${KIWI_GUARD_LIMIT:-300} step=${KIWI_GUARD_STEP:-10} began=$(date +%s)
+name=$(sed -n 's/^Image=//p' "$units/$c.container" 2>/dev/null | head -n 1)
+[ -n "$name" ] || name=$(podman inspect -f '{{.ImageName}}' "$c" 2>/dev/null)
+answers() {
+    local version=''
+    if [[ $name =~ :v?([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then version=${BASH_REMATCH[1]}; fi
+    podman exec "$c" python3 -c "import json, sys, urllib.request
+with urllib.request.urlopen('http://127.0.0.1:8740/healthz', timeout=5) as r:
+    page = json.load(r)
+sys.exit(0 if page['ok'] and not page['damaged'] and (not sys.argv[1] or page['version'] == sys.argv[1]) else 1)" "$version" >/dev/null 2>&1
+}
 while :; do
     now=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null || true)
-    # the image it had: nothing came, or it went back already (kiwi-stack's update does that for it too)
-    if [ "$now" = "$old" ]; then drop; fi
-    if [ -n "$now" ] && podman exec "$c" python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8740/healthz', timeout=5)" >/dev/null 2>&1; then drop; fi
+    # The container can still name the image before even when its start failed.
+    if [ -n "$now" ] && answers; then drop; fi
     started=$(podman inspect -f '{{.State.StartedAt.Unix}}' "$c" 2>/dev/null || true)
     case $started in ''|*[!0-9]*) started=$began ;; esac
     t=$(date +%s)
     if [ $((t - started)) -ge "$limit" ] || [ $((t - began)) -ge "$limit" ]; then break; fi
     sleep "$step"
 done
-name=$(sed -n 's/^Image=//p' "$units/$c.container" 2>/dev/null | head -n 1)
-[ -n "$name" ] || name=$(podman inspect -f '{{.ImageName}}' "$c" 2>/dev/null)
 # a release that cannot read what the newer one wrote into the folder is never started on it
-has=$(folder_shape "$folder")
+has=$(folder_shape "$folder") || { echo "cannot read the control node's data-shape" >&2; exit 1; }
 if [ "$reads" = - ]; then       # it could not be asked before the update: it ran on the folder as it was then
     if [ "$has" -gt "${had:-0}" ]; then
         say unread "the control page does not answer on its new image ($name), and the one before is not started: the newer release changed the control node's folder (shape $has, it was ${had:-0}), and the one before could not be asked whether it reads that"
-        drop
+        drop 1
     fi
 elif [ "$has" -gt "${reads:-0}" ]; then
     say unread "the control page does not answer on its new image ($name), and the one before is not started: it cannot read what the newer release wrote into the control node's folder (shape $has, it reads ${reads:-0})"
-    drop
+    drop 1
 fi
 back=''
 if [ -n "$was" ] && [ -n "$name" ] && [ "$was" != "$name" ]; then back=1; fi
 if ! podman image exists "$old" 2>/dev/null && [ -z "$back" ]; then
     say gone "the control page does not answer on its new image ($name), and the one before is gone from this machine: nothing to go back to"
-    drop
+    drop 1
 fi
 if [ -n "$back" ]; then         # a newer release: the units name the release before again
     for u in "$units/$c.container" "$units/$c-public.container"; do
         [ -f "$u" ] && [ "$(sed -n 's/^Image=//p' "$u" | head -n 1)" = "$name" ] || continue
-        (umask 077; sed "s|^Image=.*|Image=$was|" "$u" > "$u.kiwi-new$$") && [ -s "$u.kiwi-new$$" ] && { sync "$u.kiwi-new$$" 2>/dev/null || sync; } && mv -f "$u.kiwi-new$$" "$u"
+        (umask 077; sed "s|^Image=.*|Image=$was|" "$u" > "$u.kiwi-new$$") && [ -s "$u.kiwi-new$$" ] && { sync "$u.kiwi-new$$" 2>/dev/null || sync; } && mv -f "$u.kiwi-new$$" "$u" || exit 1
         rm -f "$u.kiwi-new$$"       # (its own name: the timer's run and the update's may do this at the same moment)
     done
-    systemctl daemon-reload
+    systemctl daemon-reload || exit 1
     name=$was
 fi
 # (the image before gone, from a newer release: its start pulls the name)
-if podman image exists "$old" 2>/dev/null; then podman tag "$old" "$name"; fi
+if podman image exists "$old" 2>/dev/null; then podman tag "$old" "$name" || exit 1; fi
 if systemctl restart "$c.service"; then
-    if [ -f "$units/$c-public.container" ]; then systemctl try-restart "$c-public.service" 2>/dev/null; fi
-    say back "the new control image did not answer in five minutes: the one before runs again ($name)"
+    if [ -f "$units/$c-public.container" ]; then systemctl try-restart "$c-public.service" || exit 1; fi
+    now=$(podman inspect -f '{{.Image}}' "$c" 2>/dev/null || true)
+    if [ "$now" = "$old" ] && answers; then
+        say back "the new control image did not answer in five minutes: the one before runs again ($name)"
+        drop 1
+    fi
 fi
-drop
+echo "the control page did not come back on its earlier image" >&2
+exit 1
 """
 OWN_GUARD_SERVICE = ("[Unit]\nDescription=kiwi-server: the control node's own update, looked at\n"
                      "After=network-online.target kiwi-stack.service\n\n[Service]\nType=oneshot\nExecStart=%s\n" % OWN_GUARD_PATH)
@@ -5576,13 +5591,13 @@ own_note() {
     # the shape of the folder this image reads (shape.py; a release from before the mark: 0; no answer: -)
     reads=$(podman exec "$c" python3 -c '""" + OWN_READS + r"""' 2>/dev/null | tr -dc 0-9)
     folder=$(podman inspect -f '{{range .Mounts}}{{if eq .Destination "/fleet"}}{{.Source}}{{end}}{{end}}' "$c" 2>/dev/null)
-    had=$(folder_shape "$folder")       # and the shape the folder has now
-    mkdir -p "$(dirname "$note")" && printf '%s %s %s %s %s %s\n' "$c" "$old" "${was:--}" "${reads:--}" "$had" "$folder" | kiwi_put "$note"
-    systemctl restart kiwi-own-guard.timer 2>/dev/null || true
+    had=$(folder_shape "$folder") || return 1       # and the shape the folder has now
+    mkdir -p "$(dirname "$note")" && printf '%s %s %s %s %s %s\n' "$c" "$old" "${was:--}" "${reads:--}" "$had" "$folder" | kiwi_put "$note" || return 1
+    systemctl restart kiwi-own-guard.timer
 }
 own_note"""
-OWN_LOOK = "{ [ ! -x %s ] || %s now; }" % (OWN_GUARD_PATH, OWN_GUARD_PATH)
-UPDATE_OWN_GUARDED = "own_note\n%s\n%s" % (UPDATE_IMAGES, OWN_LOOK)
+OWN_LOOK = "%s now" % OWN_GUARD_PATH
+UPDATE_OWN_GUARDED = "own_note || exit 1\n%s\nimages=$?\n%s || exit 1\n(exit $images)" % (UPDATE_IMAGES, OWN_LOOK)
 
 
 def fleet_identities(fleet):
@@ -5891,15 +5906,15 @@ def self_apply(update=False, role=None, address=None):
     body = "{ " + (role or run_role()) + "; }; role=$?; [ $role = 0 ] || role=${rc:-$role}"
     if update:      # (what the page runs, noted before the role, which brings a newer release itself; looked at after
         # it however it ended, and once more after the update)
-        body = (OWN_NOTED + "\n" + body + "; " + OWN_LOOK
-                + "; if [ $role = 0 ] || [ $role = %d ]; then { %s\n}; fi" % (NOT_UP, UPDATE_OWN_GUARDED))
+        body = (OWN_NOTED + " || exit 1\n" + body + "; " + OWN_LOOK + " || exit 1"
+                + "; if [ $role = 0 ] || [ $role = %d ]; then { %s\n}; images=$?; fi" % (NOT_UP, UPDATE_OWN_GUARDED))
     body += "; [ $role != 0 ] || { [ ! -x %s ] || %s; role=$?; }" % (startermod.DONE, startermod.DONE)
     if address:             # its fixed address at home, last (address.settle does it for every other machine): a machine that
         ip, gateway, dns = address                  # came in a lost one's place had the one its router gave it (16 Dec 2026)
         body += "; [ $role != 0 ] || ip -o -4 addr show scope global | grep -qF ' %s/' || /usr/local/bin/kiwi-stack address %s || true" % (
             ip.split("/")[0], " ".join(shlex.quote(x) for x in [ip, gateway] + dns))
-    return SELF_APPLY % shlex.quote("%s; systemctl start --no-block %s.service 2>/dev/null; exit $role"
-                                    % (body, agentmod.UNIT))
+    return SELF_APPLY % shlex.quote("trap 'systemctl start --no-block %s.service 2>/dev/null' EXIT; %s; "
+                                    "if [ $role != 0 ]; then exit $role; fi; exit ${images:-0}" % (agentmod.UNIT, body))
 
 
 def own_keys_again(args, fleet, hosts, roles, ms):
@@ -5960,8 +5975,9 @@ def refuse_older_page(h, tgt):
     if "control" not in (h.modules or []):
         return
     from . import controlsync
-    said = remote.run(tgt, "cat %s 2>/dev/null || true" % shlex.quote("%s/control/%s" % (controlsync.remote_dir(h), shapemod.MARK)))
-    has, wrote = shapemod.parse((said or b"").decode(errors="replace"))
+    path = shlex.quote("%s/control/%s" % (controlsync.remote_dir(h), shapemod.MARK))
+    said = remote.run(tgt, "if [ -e %s ] || [ -L %s ]; then test -s %s && cat %s; fi" % (path, path, path, path))
+    has, wrote = shapemod.parse(shapemod.checked(said.decode(errors="replace").strip()) if said else "")
     release = str((h.module_settings.get("control") or {}).get("image") or "").rpartition(":")[2]
     if has <= shapemod.SHAPE or not selfupdatemod.version(release) \
             or (wrote and selfupdatemod.version(release) >= selfupdatemod.version(wrote)):
@@ -6304,6 +6320,9 @@ def cmd_apply(args):
                 sshca.install(fleet, h, tgt)
                 util.say("%s: its host certificate is signed, its sshd takes the network's user certificates" % h.name)
             tgt = addressmod.settle(h, tgt)     # last: the connection goes away with the old address
+            # Even after a failed image update the disk bindings and the other follow-ups above must finish.
+            if update and got:
+                raise KiwiError("the container images were not updated")
             # a kernel's boot system not as set (said by its kernel above): not counted as having all it was sent, so that the
             # next apply, `--changed` too, makes it again
             left = unlock.images_left(h)[0]
@@ -6521,6 +6540,7 @@ def cmd_apply(args):
                 elif needs:
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
                     try:
+                        check_turn()
                         carefulmod.restart_and_wait(h, lambda: remote.reach(h), boot)
                     except KiwiError:
                         if itself:              # (it runs on, or it is away: then the next start ends it)

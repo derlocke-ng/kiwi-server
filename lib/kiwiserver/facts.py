@@ -126,8 +126,8 @@ else
     rm -f /run/kiwi-server/reboot-since 2>/dev/null
 fi
 # its last update of the apps did not finish (kiwi-stack 0.9.54): postponed (a registry away), or images a full disk missed
-[ -e /run/kiwi-stack/update-postponed ] && kv update_postponed "$(cat /run/kiwi-stack/update-postponed 2>/dev/null)"
-[ -s /run/kiwi-stack/update-not-done ] && kv update_missed "$(tr '\n' ' ' < /run/kiwi-stack/update-not-done 2>/dev/null)"
+[ -e /var/lib/kiwi-server/update-postponed ] && kv update_postponed "$(cat /var/lib/kiwi-server/update-postponed 2>/dev/null)"
+[ -s /var/lib/kiwi-server/update-not-done ] && kv update_missed "$(tr '\n' ' ' < /var/lib/kiwi-server/update-not-done 2>/dev/null)"
 # what its updates found (kiwi-stack 0.9.63, "NAME REF NEW OLD WHEN KIND WHY" a line): a container that went back to its
 # earlier image, one not well on its new image (the earlier one kept), one that starts its earlier image at its next start.
 # At most 20, each cut, printable only, "|" between them (went_back_of reads them; it trusts none of it)

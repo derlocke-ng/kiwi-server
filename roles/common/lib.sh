@@ -2336,6 +2336,8 @@ ks_gets_newer() { # RUNTIME DIR SERVICE: does this container come back on anothe
     [[ -n $want ]] || { ks_say "$svc goes with the new version of its app"; return 0; }
     # another runtime takes every image anew, the newest its name stands for
     [[ $rt == "$KS_STACK_RUNTIME" ]] || { ks_say "$svc moves to $KS_STACK_RUNTIME, which takes its image anew"; return 0; }
+    # A retry may replace an earlier fallback even under the same name.
+    [[ ! -f $(ks_fallback_note "$want") ]] || return 0
     now=$(ks_image_id "$rt" "$want")
     if [[ -n $now ]]; then
         ks_ask_newer "$want"; now=$(ks_image_id "$rt" "$want")
@@ -2350,6 +2352,11 @@ ks_stack_backup_first() { # [RUNTIME DIR]: what the stack moves away from (nothi
     local rt=${1:-$KS_STACK_RUNTIME} dir=${2:-$KS_STACK_DIR} note=${KS_PENDING%/*}/backup-pending script app list svc out why due=()
     local -A of=()
     script=$dir/kiwi/backup.sh
+    # The installed stack says whether it has backups. Its script tells us which apps need one.
+    if [[ ${KIWI_UPDATE_NO_BACKUP:-} != 1 && ! -x $script ]] &&
+            { [[ -s $note ]] || { [[ -f $KS_STACK_ENV ]] && grep -q '^STACK_UNITS=".*-backup[.]timer[ "]' "$KS_STACK_ENV"; }; }; then
+        ks_die "no backup before the update: $script is missing or cannot run"
+    fi
     rm -f "$note"
     [[ -x $script && ${KIWI_UPDATE_NO_BACKUP:-} != 1 ]] || { rm -f "$KS_WAITING"; return 0; }
     while read -r app list; do
@@ -2360,8 +2367,7 @@ ks_stack_backup_first() { # [RUNTIME DIR]: what the stack moves away from (nothi
     done < <(sed -n 's/^SERVICES\[\([a-z0-9-]*\)\]="\(.*\)"$/\1 \2/p' "$script")
     (( ${#due[@]} )) || { rm -f "$KS_WAITING"; return 0; }
     if [[ ! -f $dir/kiwi/backup/last-success ]]; then
-        ks_warn "no backup has worked on this machine yet: no backup before the new version of ${due[*]}"
-        rm -f "$KS_WAITING"; return 0
+        ks_warn "no backup has worked on this machine yet: trying one before the new version of ${due[*]}"
     fi
     KS_KEEP_TMP=$(mktemp -d); out=$KS_KEEP_TMP/said         # (root's alone: what is worked on there holds the stack's secrets)
     install -d -m 0755 "${note%/*}"
@@ -2974,7 +2980,17 @@ ks_stack_ready() {   # the parts kept ready for another machine: made here, not 
     return 0
 }
 
+# A second tag of the running image keeps a service up. It is not proof that the pull worked.
+ks_fallback_note() { echo "$KS_STATE_DIR/pull-$(printf %s "$1" | sha256sum | cut -d" " -f1)"; }
+ks_fallback_tag() { # ID NAME
+    local note
+    note=$(ks_fallback_note "$2")
+    echo "$1 $2" > "$note.new" && ks_replace "$note.new" "$note" && [[ -s $note ]] || return 1
+    podman tag "$1" "$2" >/dev/null 2>&1
+}
+
 ks_image_here() { # IMAGE
+    [[ ! -f $(ks_fallback_note "$1") ]] || return 1
     if [[ $KS_STACK_RUNTIME == podman ]]; then
         podman image exists "$1" 2>/dev/null
     else
@@ -3003,7 +3019,7 @@ ks_earlier_image() { # IMAGE   — it cannot be pulled, and no copy is here: wha
         [[ -z $have || $have == "$id" ]] || return 1
         have=$id; who+=("$name"); refs+=("$ref")
     done < <(podman ps -a --format '{{.Names}} {{.ImageID}} {{.Image}}' 2>/dev/null)
-    [[ -n $have ]] && podman tag "$have" "$img" >/dev/null 2>&1 || return 1
+    [[ -n $have ]] && ks_fallback_tag "$have" "$img" || return 1
     for name in "${!who[@]}"; do ks_warn "cannot pull $img: ${who[$name]} goes on with the image it has (${refs[$name]})"; done
     return 0
 }
@@ -3053,6 +3069,12 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
             ks_warn "the disk is ${use}% full, and $name runs on an image no registry has: it keeps it, and $want has no room"
             continue
         fi
+        # Losing the connection can also lose the only way to fetch either image.
+        case $name in
+            *-vpn-server|*-vpn-client|*-pihole|*-dns-up|*-fed-link|*-fed-dns|*-control|*-control-public)
+                ks_warn "the disk is ${use}% full: $name keeps its image until $want is here"
+                continue ;;
+        esac
         ks_say "the disk is ${use}% full: $name stops for a moment, its old image makes room for the new one"
         # its unit first, so that systemd does not bring it back on the old image meanwhile
         systemctl stop "$name.service" >/dev/null 2>&1 || podman stop -t 20 "$name" >/dev/null 2>&1 || true
@@ -3060,13 +3082,13 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
         podman rmi "$id" >/dev/null 2>&1 || true
         podman pull -q "$want" >/dev/null 2>&1 </dev/null && continue
         # back to the one it had: still here where another container uses it, else from the registry
-        if podman tag "$id" "$want" >/dev/null 2>&1; then
+        if ks_fallback_tag "$id" "$want"; then
             ks_warn "cannot pull $want: $name runs on its earlier image again"
             continue
         fi
         # (room for it: the stack's own old images, which go while a container is not well on a disk this full)
         /usr/local/bin/kiwi-stack old-images quiet >/dev/null 2>&1 </dev/null || true
-        if podman pull -q "$old" >/dev/null 2>&1 </dev/null && podman tag "$old" "$want" >/dev/null 2>&1; then
+        if podman pull -q "$old" >/dev/null 2>&1 </dev/null && ks_fallback_tag "$old" "$want"; then
             ks_warn "cannot pull $want: $name runs on its earlier image again"
         fi
     done < <(podman ps -a --format '{{.Names}} {{.ImageID}}' 2>/dev/null)
@@ -3193,7 +3215,7 @@ ks_stack_pull() {
     # a setting does not wait for every registry (the owner, 18 Nov 2026: 31 images on papaya at
     # every apply). With auto_update off the apply is how images change: then every one is asked.
     local img want=()
-    KS_PULL_MISSING=()
+    KS_PULL_MISSING=() KS_PULL_EARLIER=()
     [[ ${#KS_STACK_IMAGES[@]} -gt 0 ]] || return 0
     for img in "${KS_STACK_IMAGES[@]}"; do
         if [[ ${KS_STACK_AUTO_UPDATE:-registry} == registry || " ${KS_ASKED[*]} " == *" $img "* ]] && ks_image_here "$img"; then
@@ -3218,16 +3240,18 @@ ks_stack_pull() {
             # a registry that is down must not stop an apply that has the image already
             if { [[ $KS_STACK_RUNTIME == podman ]] && podman image exists "$img"; } ||
                { [[ $KS_STACK_RUNTIME == docker ]] && docker image inspect "$img" >/dev/null 2>&1; }; then
+                if [[ -f $(ks_fallback_note "$img") ]]; then KS_PULL_EARLIER+=("$img"); fi
                 ks_warn "cannot pull $img: going on with the copy this machine has"
                 continue
             fi
-            if ks_earlier_image "$img"; then continue; fi
+            if ks_earlier_image "$img"; then KS_PULL_EARLIER+=("$img"); continue; fi
             # one image that cannot be pulled does not stop the rest (a RAM master has no copy of anything at
             # every boot: the research of 13 Dec 2026, C1). What needs it waits; the apply still fails at its end
             ks_warn "cannot pull $img, and this machine has no copy: what needs it waits, the rest starts"
             KS_PULL_MISSING+=("$img")
             continue
         fi
+        rm -f "$(ks_fallback_note "$img")"
         ks_say "  $img"
         ks_went_back_stays "$img"
     done
@@ -3718,6 +3742,9 @@ ks_stack_apply() {
         ks_not_up "cannot pull ${KS_PULL_MISSING[*]}, and this machine has no copy: the rest of the stack runs, what needs it waits for the next apply — is the registry reachable from this host?$(ks_waits_said " And ")"
     fi
     ks_stack_verified
+    if [[ -n ${KS_PULL_EARLIER[*]:-} ]]; then
+        ks_not_up "cannot pull ${KS_PULL_EARLIER[*]}: the earlier image is in use until the next apply"
+    fi
     ks_stack_old_images; ks_took ks_stack_old_images
     ks_say "stack is up in $KS_STACK_DIR — manage it with: sudo kiwi-stack start|stop|update|status|verify|logs"
     for url in "${KS_STACK_URLS[@]}"; do ks_say "  $url"; done
@@ -3946,6 +3973,22 @@ ks_wait_dns() {
     ks_warn "names do not resolve after 120 s — going on; apt and pulls retry on their own"
 }
 
+# The generated window and OS update steps follow ks_main. Only a successful exit after them means done.
+ks_role_end() {
+    local rc=$1
+    trap - ERR
+    if (( rc )); then
+        [[ -s $KS_FAILED ]] || ks_fail "$rc" "$2" "$3"
+        exit "$rc"
+    fi
+    sync
+    date -u +%FT%TZ > "$KS_MARKER.new"
+    ks_replace "$KS_MARKER.new" "$KS_MARKER"
+    rm -f "$KS_FAILED"
+    ks_say "role $KS_ROLE applied — log: $KS_LOG"
+    ks_drop_script
+}
+
 ks_main() {
     [[ $EUID -eq 0 ]] || ks_die "this script must run as root (sudo bash $0)"
     KS_OS=$(ks_detect_os)
@@ -3961,6 +4004,9 @@ ks_main() {
     # a failed step names itself and leaves role.failed; a success removes it
     trap 'ks_fail $? $LINENO "$BASH_COMMAND"' ERR
     set -E
+    rm -f "$KS_MARKER" "$KS_FAILED"
+    sync -- "$KS_STATE_DIR" 2>/dev/null || sync
+    trap 'ks_role_end $? $LINENO "$BASH_COMMAND"' EXIT
     # first: the reloads of systemd this apply makes are quiet already (a full apply and one of the stack alike)
     ks_silence || ks_warn "log: the known noise could not be checked"
     local a stack_only=0
@@ -3973,13 +4019,7 @@ ks_main() {
         ks_role_apply
         ks_post_script
     fi
-    trap - ERR
-    rm -f "$KS_FAILED"
-    sync            # a role that says it is done is on the disk
-    date -u +%FT%TZ > "$KS_MARKER"
-    ks_say "role $KS_ROLE applied — log: $KS_LOG"
-    ks_drop_script
-    ks_stack_waits      # (last: all of it is done but that)
+    ks_stack_waits
 }
 
 # the script carries every secret of this host: gone once it has done its work. Nothing reads it

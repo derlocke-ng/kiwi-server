@@ -200,10 +200,30 @@ class TestTheChange(Base):
         self.settled(w, NEW)
         self.assertEqual(w.state, {})
 
+    def test_still_on_the_new_image_is_no_return(self):
+        r = self.w.begin()
+        r.note(phase="return")
+        r.look = lambda: (NEW, "ready")
+        self.assertFalse(r.settle_for())
+        self.assertEqual(r.rec()["phase"], "return")
+
+    def test_return_needs_the_old_image_role_and_services(self):
+        r = self.w.begin()
+        r.note(phase="return")
+        for version, state, sick in (("another", "ready", []), (OLD, "busy", []), (OLD, "blank", []), (OLD, "ready", ["dns:down"])):
+            r.look = lambda: (version, state)
+            r.role = mock.Mock(side_effect=KiwiError("role failed"))
+            self.w.sick = sick
+            self.assertFalse(r.step())
+            self.assertEqual(r.rec()["phase"], "return")
+        self.w.sick = []
+        self.assertTrue(r.step())
+        self.assertEqual(r.outcome, "back")
+
     def test_an_image_on_which_it_is_not_well(self):
         w = self.w
         r = w.begin()
-        w.sick = ["its VPN server is not up"]
+        r.well = lambda: ["its VPN server is not up"] if w.runs == NEW else []
         self.assertEqual(r.through(), "back")
         self.assertEqual(r.why, "its VPN server is not up")
         self.assertEqual(w.done().count("role"), 2)     # (once on each: its role ran, it is only asked again whether it is well)
@@ -364,7 +384,7 @@ class TestTheChange(Base):
         w = World(self.tmp)                 # (and one more thing is its fault)
         w.sick = ["ring:7501"]
         r = w.begin()
-        w.sick = ["ring:7501", "dns:down"]
+        r.well = lambda: ["ring:7501", "dns:down"] if w.runs == NEW else ["ring:7501"]
         self.assertEqual((r.through(), r.why), ("back", "dns:down"))
 
     def test_a_master_that_is_not_well_gets_no_new_image(self):

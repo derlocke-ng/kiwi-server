@@ -329,7 +329,7 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         rolesmod.resolve_settings(self.roles[h.role], h, None)
         return h, rolesmod.render_script(h, self.roles[h.role], VERSION)
 
-    def step(self, script, root):
+    def step(self, script, root, rc=0):
         """The step as the script has it: its files' lines and its function, run in bash."""
         lines = script.splitlines()
         files = [ln for ln in lines if ln.startswith(("declare -A KS_WINDOW_FILES", "KS_WINDOW_FILES[", "KS_WINDOW_HOW[",
@@ -339,7 +339,7 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         sh = ("set -euo pipefail\nsystemctl() { echo \"systemctl $*\"; }\nks_say() { echo \"say $*\"; }\n" + "\n".join(files) +
               "\n" + fn + "KS_WINDOW_ROOT=%s\nks_update_window\n" % shlex.quote(root))
         r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, rc, r.stderr)
         return r.stdout
 
     def put(self, root, path, text="the window as it was installed\n"):
@@ -502,7 +502,7 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         root = os.path.join(self.tmp, "no-room")
         self.put(root, targets.REBOOT_UNIT, self.OLD_UNIT)        # (no folder for the script: it cannot be written)
         _h, text = self.script("debian", moved=False)
-        self.assertEqual(self.step(text, root), "")                 # nothing written, systemd not asked
+        self.assertEqual(self.step(text, root, rc=1), "")           # nothing written, systemd not asked
         self.assertEqual(self.read(root, targets.REBOOT_UNIT), self.OLD_UNIT)
         self.assertFalse(os.path.exists(root + targets.WINDOW_SCRIPT))
 
@@ -513,10 +513,11 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         self.step(text, root)
         self.assertFalse(os.path.exists(root + targets.WINDOW_SCRIPT))
         self.assertFalse(os.path.exists(root + targets.REBOOT_UNIT))
-        # uCore and CoreOS: their units have run their script, or Zincati, since 2.0.0; nothing is written beside them
+        # CoreOS installed for staged updates gets its missing Zincati file on the way back.
         for target in ("ucore", "coreos"):
             h, _text = self.script(target, moved=False)
-            self.assertEqual([p for p, _t, _m, _u, beside in targets.window_files(h) if beside], [], target)
+            self.assertEqual([p for p, _t, _m, _u, beside in targets.window_files(h) if beside],
+                             [coreos.ZINCATI_WINDOW] if target == "coreos" else [], target)
 
     def timer_step(self, script, root, enabled):
         """The step with a systemctl that knows whether the timer is enabled; what it was asked."""
@@ -587,7 +588,7 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
                  'ks_say() { echo "say $*"; }\nks_warn() { echo "warn $*"; }\nKS_OS=debian\n')
         sh = "set -euo pipefail\n" + stubs + "\n".join(values) + "\n" + fn + "KS_WINDOW_ROOT=%s\nks_os_updates\n" % shlex.quote(root)
         r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, 0 if apt_ok else 1, r.stderr)
         said = r.stdout.splitlines()
         files = sorted(x for x in said if x.startswith("say its OS updates as the network sets them now"))
         return [x for x in said if x not in files] + files
@@ -645,6 +646,17 @@ class TestTheWindowReachesTheMachine(unittest.TestCase):
         _h, zincati = self.script("coreos", moved=False, updates={"enabled": False})
         self.assertIn("KS_WINDOW_UPDATES=''", zincati)
         self.assertEqual(self.os_step(zincati, root), [])
+
+    def test_coreos_returns_to_zincati(self):
+        root = os.path.join(self.tmp, "back")
+        self.put(root, "/etc/systemd/system/kiwi-staged-reboot.timer")
+        self.put(root, "/usr/lib/systemd/system/rpm-ostreed-automatic.timer")
+        h, text = self.script("coreos", moved=False)
+        said = self.step(text, root) + "\n".join(self.os_step(text, root))
+        self.assertIn("disable --now kiwi-staged-reboot.timer", said)
+        self.assertIn("disable --now rpm-ostreed-automatic.timer", said)
+        self.assertIn("enable --now zincati.service", said)
+        self.assertEqual(self.read(root, coreos.ZINCATI_WINDOW), coreos.zincati_config(h))
 
     def test_coreos_with_tang_servers_reboots_the_guarded_way(self):
         """Backlog 70: Zincati asks nobody whether the Tang servers answer that open the disk again. A Fedora CoreOS with

@@ -270,7 +270,7 @@ def window_files(host):
                 (service, units["kiwi-staged-reboot.service"], 0o644, "", coreos.STAGED_REBOOT_SCRIPT),
                 (timer, units["kiwi-staged-reboot.timer"], 0o644, "kiwi-staged-reboot.timer", service)]
     if host.target == "coreos":
-        return [(coreos.ZINCATI_WINDOW, coreos.zincati_config(host), 0o644, "zincati.service", "")]
+        return [(coreos.ZINCATI_WINDOW, coreos.zincati_config(host), 0o644, "zincati.service", "/etc/systemd/system/kiwi-staged-reboot.timer")]
     return []
 
 

@@ -530,8 +530,8 @@ class Control:
         # it, and this one may not read all of it (the own update's guard never starts an older release on it)
         had, _has = shapemod.keep(self.dir)
         if had > shapemod.SHAPE:
-            util.warn("control: this folder was written by a newer kiwi-server (shape %d, this release reads %d): "
-                      "update this control node" % (had, shapemod.SHAPE))
+            raise KiwiError("control: this folder was written by a newer kiwi-server (shape %d, this release reads %d): "
+                            "update this control node" % (had, shapemod.SHAPE))
         base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"      # in RAM: job logs, the last look
         mine = "kiwi-control-%s" % hashlib.sha256(self.fleet_path.encode()).hexdigest()[:12]
         self.run = run_dir or os.path.join(base, mine)
@@ -695,8 +695,11 @@ class Control:
             util.warn("a restore that stopped half way could not be undone: %s" % e)
         try:
             self._adopt_open()
-        except Exception as e:      # noqa: BLE001 - said; the page starts anyway
+        except Exception as e:
             util.warn("the open network data was not taken over from the process before: %s" % e)
+            if not self._unsaved:
+                raise
+            self._check_fleet()         # a tracked change the disk refused still gets its warning and retry (save_again)
 
     # ---- the password and the store ----------------------------------------------------
     @property
@@ -1520,18 +1523,29 @@ class Control:
         if os.path.isdir(ram):
             util.write_text(os.path.join(ram, self.NOTE), json.dumps({"saved": self._saved, "age": self._age}) + "\n", 0o600)
 
+    def _check_fleet(self):
+        """An open encrypted fleet needs both the file in memory and the record that lets us save it."""
+        path = self._fleet_file("fleet.yaml")
+        if not os.path.islink(path) and os.path.isfile(path) and not os.path.lexists(path + ".age") and "fleet.yaml" not in self._saved:
+            return                      # serve on one's own computer, with a plain file
+        if not os.path.islink(path) or not os.path.isfile(path) or not os.access(path, os.R_OK) or not os.path.isfile(path + ".age") \
+                or "fleet.yaml" not in self._saved or "fleet.yaml" not in self._age:
+            raise util.Unsaved("not-saved", self.NOT_SAVED % "the open fleet.yaml or its save record is missing")
+
     def _adopt_open(self):
         """A new process, and the store is open already: its files as the process before left them. A change it did not
         save is saved now."""
-        if self.store is None or self.locked() or not os.path.islink(self._fleet_file("fleet.yaml")):
-            return                              # (closed; or the files are plain: serve on one's own computer)
+        if self.store is None or self.locked():
+            return
+        if not os.path.islink(self._fleet_file("fleet.yaml")):
+            self._check_fleet()
+            return
         ram = os.path.join(self.store.runtime(), "fleet")
         try:
             got = json.loads(util.read_text(os.path.join(ram, self.NOTE)))
             self._saved = {str(k): str(v) for k, v in got["saved"].items()}
             self._age = {str(k): str(v) for k, v in got["age"].items()}
-            self._whose_copy()
-        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        except FileNotFoundError:
             # a process from before 2.369.0 left no note: what is open is what the network runs on. The file on the disk
             # may hold a controller's push nobody took in: it is kept beside, not lost
             for name in FLEET_FILES:
@@ -1542,6 +1556,7 @@ class Control:
                         self._age[name] = util.sha256_file(path + ".age")
                         os.makedirs(self.dir, mode=0o700, exist_ok=True)
                         shutil.copyfile(path + ".age", os.path.join(self.dir, name + ".age.before-2.369"))
+            self._check_fleet()
             if self._pushed():
                 # a controller pushed since, and its version is taken in: what was changed here and never saved is kept too
                 # (kiwi2, 16 Dec 2026: one setting was only in memory)
@@ -1552,6 +1567,11 @@ class Control:
                                       "beside it (control/fleet.yaml.age.unsaved-2.369): look whether a setting is missing")
             else:
                 self.audit("control", "the network data in memory is saved to the disk again (a fix of 2.369.0); the file from before is kept")
+        except (ValueError, KeyError, AttributeError, TypeError):
+            raise KiwiError("the save record for the open fleet cannot be read")
+        else:
+            self._check_fleet()
+            self._whose_copy()
         if self._pushed():
             self.reload_if_pushed()
         else:
@@ -1612,7 +1632,10 @@ class Control:
 
     def _change_begins(self):
         """Gate: a change is made on what lies on the disk, or not at all."""
-        if self.store is None or not self.store.is_open() or not self._pushed():
+        if self.store is None or not self.store.is_open():
+            return
+        self._check_fleet()
+        if not self._pushed():
             return
         if self._waits():
             raise util.Unsaved("login-first", self.LOGIN_FIRST)
@@ -1676,6 +1699,7 @@ class Control:
         self.reload_if_pushed(timeout=self.EXPORT_WAIT)
         if self.locked():           # (what was pushed has another network password: it closed)
             raise util.Unsaved("login-first", "the secret store is closed: log in")
+        self._check_fleet()
         if self._pushed():
             raise util.Unsaved("login-first", self._waits() or "a job runs, and a controller's network data waits: try again in a moment")
 

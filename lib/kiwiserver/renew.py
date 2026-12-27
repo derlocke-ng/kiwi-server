@@ -376,7 +376,7 @@ class Renewal:
         """Nothing here helps any more (Stuck), but it runs on the new image: the change ends there, and what a person does
         next goes on from it. False when it does not run on it."""
         rec = self.rec()
-        if not rec or self.look()[0] != rec.get("version"):
+        if not rec or rec.get("phase") == "return" or self.look()[0] != rec.get("version"):
             return False
         return self._over(rec, back=False)
 
@@ -412,13 +412,16 @@ class Renewal:
             return False
         version, state = self.look()
         if phase == "return":
-            if state != "unreachable" and version != rec["version"]:
-                if state == "blank":            # (now, not with the control node's next look: there may be none)
-                    try:
-                        self.role()
-                    except (KiwiError, OSError) as e:
-                        self.say("its role failed: %s" % (str(e).splitlines() or ["?"])[-1][:160])
-                return self._over(rec, back=True)
+            # An SSH answer alone says nothing about the image or the services. Keep both images until it is well.
+            if version and version == rec["had"] and state in ("ready", "blank"):
+                bad = self._settle(state)
+                if not bad:
+                    return self._over(rec, back=True)
+                self.say("not well on the OS image before: %s" % bad)
+                self.note(tries=tries + 1)
+                if tries + 1 >= TRIES:
+                    raise Stuck("%s is back on its OS image before, but %s" % (self.host.name, bad))
+                return False
         elif version == rec["version"] and state == "busy":
             return False
         elif version == rec["version"] and state != "unreachable":

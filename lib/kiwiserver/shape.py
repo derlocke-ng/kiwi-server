@@ -31,10 +31,22 @@ def parse(text):
 
 def mark(d):
     """The mark in the folder `d`, one line; "" when it carries none (written before there was a mark)."""
+    path = os.path.join(d, MARK)
     try:
-        return util.read_text(os.path.join(d, MARK)).strip()
-    except (OSError, ValueError):
-        return ""
+        text = util.read_text(path).strip()
+    except FileNotFoundError:
+        if not os.path.islink(path):
+            return ""
+        raise util.KiwiError("cannot read %s" % path)
+    except (OSError, ValueError) as e:
+        raise util.KiwiError("cannot read %s: %s" % (path, e))
+    return checked(text)
+
+
+def checked(text):
+    if not re.fullmatch(r"[0-9]{1,9}(?:[ \t]+[0-9]+\.[0-9]+\.[0-9]+)?", text):
+        raise util.KiwiError("cannot read the control node's data-shape")
+    return text
 
 
 def read(d):

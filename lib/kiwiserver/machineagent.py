@@ -245,7 +245,7 @@ run_pieces() {  # DIR PREV HOLD: the whole role when the machine's own part is a
         [ -x "$stack" ] || { echo "kiwi-stack is not on this machine, and these pieces bring no role"; return 1; }
         KS_HOLD_RESTARTS=$3 "$stack" apply "$1" || return $?
         # its maintenance window, a step of its own beside the stack's (roles.window_lines; a window moved alone)
-        if [ -f "$1/role.sh" ]; then ${KIWI_ROLE_BASH:-bash} "$1/role.sh" --window || true; fi
+        if [ -f "$1/role.sh" ]; then ${KIWI_ROLE_BASH:-bash} "$1/role.sh" --window || return $?; fi
     fi
 }
 ssh_cert() {    # the SSH host certificate its pieces bring (sshca.host_cert), and the network's user CA, into sshd
@@ -367,7 +367,7 @@ rings() {
     done < "$table"
 }
 engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW WINDOW SIGNATURE"
-    local kind plain secret at how window sign want now tries new rc prev x applied=0 hold=0
+    local kind plain secret at how window sign want now tries new rc prev x applied=0 hold=0 restored=0
     while read -r kind plain secret at how window sign; do
         [ "$kind" = want ] || continue
         case "$plain$secret" in ""|*[!0-9a-f]*) continue ;; esac
@@ -378,7 +378,7 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         if [ $((now - at)) -gt 900 ] || [ $((at - now)) -gt 300 ]; then return 0; fi
         mkdir -p "$eng" 2>/dev/null; chmod 0700 "$eng" 2>/dev/null
         echo "$window" > "$eng/window"
-        [ "$(cat "$eng/current" 2>/dev/null)" = "$plain $secret" ] && return 0        # it runs them
+        [ ! -e "$eng/applying" ] && [ "$(cat "$eng/current" 2>/dev/null)" = "$plain $secret" ] && return 0        # it runs them
         # an effect of a change elsewhere: what restarts for it waits for this machine's update window. Not
         # its first pieces, and not a change a person made to this machine's own settings (how: now)
         [ "$how" = hold ] && [ -s "$eng/current" ] && hold=1
@@ -394,6 +394,8 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         if fetch plain "$plain" "$eng/plain.tgz" && fetch secret "$secret" "$eng/secret.tgz"; then
             if tar -xzf "$eng/plain.tgz" -C "$new.new" --no-same-owner 2>/dev/null \
                     && tar -xzf "$eng/secret.tgz" -C "$new.new" --no-same-owner 2>/dev/null && ! before_take "$new.new"; then
+                # Keep the previous folder for recovery. Until one apply succeeds it is no longer known to be running.
+                echo "$plain $secret" > "$eng/applying" && sync -f "$eng" || return 1
                 applied=1; rc=0
                 run_pieces "$new.new" "$prev" "$hold" > "$eng/last.log" 2>&1 || rc=$?
                 [ "$rc" = 0 ] || engine_said="applying them ended with $rc: $(tail -n 1 "$eng/last.log" | tr -d '\r' | cut -c1-160)"
@@ -403,9 +405,9 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
         fi
         rm -f "$eng"/plain.tgz* "$eng"/secret.tgz*
         if [ "$rc" = 0 ]; then
-            rm -rf "$new"; mv "$new.new" "$new"
-            echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current"
-            rm -f "$eng/failed"
+            rm -rf "$new" && mv "$new.new" "$new" || return 1
+            echo "$plain $secret" > "$eng/current.new" && mv -f "$eng/current.new" "$eng/current" && sync -f "$eng" || return 1
+            rm -f "$eng/failed" "$eng/applying"
             for x in "$eng"/*/; do      # the folder it runs and the one before, for a way back; older ones go
                 x=${x%/}               # (names: the network's zone, zone_take; site: its neighbours, near_take)
                 case ${x##*/} in "$plain-$secret"|"$prev"|names|site) ;; *) rm -rf "$x" ;; esac
@@ -422,13 +424,20 @@ engine() {      # the control node's answer: the line "want PLAIN SECRET AT HOW 
             # KS_WAY_BACK: that role takes no data disk out, it may be older than the disk (roles.mount_lines)
             if [ "$applied" = 1 ] && [ -n "$prev" ] && [ -f "$eng/$prev/stack.sh" ]; then
                 if whole "$new.new" "$prev" && [ -f "$eng/$prev/role.sh" ]; then
-                    KS_WAY_BACK=1 KS_HOLD_RESTARTS=$hold ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    KS_WAY_BACK=1 KS_HOLD_RESTARTS=$hold ${KIWI_ROLE_BASH:-bash} "$eng/$prev/role.sh" --force >> "$eng/last.log" 2>&1 && restored=1
                     if [ -s "${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}" ]; then
-                        echo "$plain $secret $tries $engine_said; its data disks stayed as they were" > "$eng/failed"
+                        engine_said="$engine_said; its data disks stayed as they were"
+                        echo "$plain $secret $tries $engine_said" > "$eng/failed"
                     fi
                 elif [ -x "$stack" ]; then
-                    KS_HOLD_RESTARTS=$hold "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 || logger -t kiwi-agent "and the pieces before did not apply again either"
+                    KS_HOLD_RESTARTS=$hold "$stack" apply "$eng/$prev" >> "$eng/last.log" 2>&1 && restored=1
                 fi
+            fi
+            if [ "$restored" = 1 ]; then
+                rm -f "$eng/applying"
+            elif [ "$applied" = 1 ] && [ -n "$prev" ]; then
+                logger -t kiwi-agent "and the pieces before did not apply again either"
+                echo "$plain $secret $tries $engine_said; the pieces before did not apply again either" > "$eng/failed"
             fi
             rm -rf "$new.new"
         fi
@@ -826,7 +835,7 @@ else
     echo "kiwi-engine agent 10" >> "$body"
     (logins) >> "$body" 2>/dev/null || true
     (rot_says) >> "$body" 2>/dev/null || true
-    [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
+    [ ! -e "$eng/applying" ] && [ -s "$eng/current" ] && echo "kiwi-engine runs $(cat "$eng/current")" >> "$body"
     [ -s "$eng/names/zone.tsv" ] && echo "kiwi-engine names $(sha256sum < "$eng/names/zone.tsv" | cut -d' ' -f1)" >> "$body"
     [ -s "$eng/failed" ] && echo "kiwi-engine failed $(cat "$eng/failed")" >> "$body"
     # where the machines at its site reach it (its mesh app listens for them: kiwi-modules' mesh.sh writes the port and how

@@ -9186,12 +9186,14 @@ class TestJoinOverVpn(Base):
         with mock.patch.object(wgplain, "push_all", lambda fl, m, ssh=None, **kw: []):
             first = peers("gate").create("fig")
             pb = peers("gate-b")
-            pb.set_address(pb.create("annas-pixel")["id"], wgeasy.next_address("10.8.0.0/24", [c.get("address") for c in peers("gate").clients()]))
+            masters = [cli.master_address(fleet, m) for m in fleet.masters()]
+            pb.set_address(pb.create("annas-pixel")["id"], wgeasy.next_address("10.8.0.0/24", [c.get("address") for c in peers("gate").clients()] + masters))
             taken = pb.client("annas-pixel")["address"]
             with mock.patch.object(joinmod, "its_group", lambda groups: "10.8.0.0/24"), \
                     mock.patch.object(joinmod.machineagent, "control_host", lambda fl: gate):
                 text = joinmod.make(fleet, gate, "w", "10.8.0.0/16", h)
         self.assertNotIn(joinmod.address(text), (taken.split("/")[0], first["address"].split("/")[0]))
+        self.assertNotIn(joinmod.address(text), masters)            # nor a master's own
         self.assertEqual(peers("gate-b").client("join-nashi")["address"].split("/")[0], joinmod.address(text))
         # off: the first master by the way given for it, the other by its own; gate-b not reached
         pushes, said = [], []

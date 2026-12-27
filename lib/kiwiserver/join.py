@@ -172,6 +172,8 @@ def _peer(fleet, master, wg_password, host, subnet, ssh, api, taken=()):
     """The join peer made on the master, with an address in `subnet` ("": the master's own choice) that no peer of it nor any in
     `taken` (the other masters') has: its WireGuard config."""
     tgt = None if wgplain.plain(master) or api else remote.reach(master, ssh)
+    from . import cli
+    taken = list(taken) + [cli.master_address(fleet, m) for m in fleet.masters()]     # (a master's own address is no peer's)
 
     def create(url):
         c_api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, wg_password).login()

@@ -68,8 +68,7 @@ def machines(fleet, roles, records, admin=None, words=None):
 
 def _address(text):
     try:
-        ipaddress.ip_network(text, strict=False)
-        return True
+        return ipaddress.ip_network(text, strict=False).version == 4
     except ValueError:
         return False
 
@@ -537,10 +536,10 @@ def node_rules(groups, name, hostname, admin=(), words=None):
         mine |= {e[:-len(hostname) - 1] for e in reach if ":" not in e and e.endswith("." + hostname)}
         named[str(g["subnet"])] = mine
         whole = "all" in reach or "nodes" in reach or name in reach or hostname in reach
-        if whole or "apps" in reach:
-            if not g.get("admin", FLAG_DEFAULT["admin"]):
-                plain.append(str(g["subnet"]))
-        elif mine:
+        # A port or an address can lead here too. The admin pages have the same rule however the group gets here.
+        if not g.get("admin", FLAG_DEFAULT["admin"]):
+            plain.append(str(g["subnet"]))
+        if mine and not whole and "apps" not in reach:
             limited[str(g["subnet"])] = mine
     tail = "." + hostname
     full = {w: n for n, w in (words or {}).items()}         # a service's word -> its page's name
@@ -597,11 +596,14 @@ def admin_ranges(groups):
                   if g and g.get("subnet") and not g.get("admin", FLAG_DEFAULT["admin"]))
 
 
-def next_range(groups, mesh):
+def next_range(groups, mesh, reserved=()):
     """A free /24 of the mesh for a new group: after the highest one in use."""
     from . import bootrelay
     net = ipaddress.ip_network(mesh, strict=False)
-    used = []
+    try:
+        used = [ipaddress.IPv4Network(x, strict=False) for x in reserved if x]
+    except ValueError as e:
+        raise KiwiError("check the VPN and isolated subnets: %s" % e)
     if net.version == 4 and net.prefixlen < bootrelay.BOOT_BITS:        # where machines that wait at boot answer (NAME-boot)
         used.append(list(net.subnets(new_prefix=bootrelay.BOOT_BITS))[-1])
     for g in (groups or {}).values():
@@ -616,7 +618,7 @@ def next_range(groups, mesh):
 
 
 def change(groups, name, found, domain, mesh, reach=None, add=(), remove=(), new=False, flags=None, partners=(), exit=None,
-           masters=()):
+           masters=(), reserved=()):
     """The groups with one of them changed (a copy). `reach` replaces what it has; `add`
     and `remove` change it by entries; `new` makes the group with the next free range. `exit`:
     the master its Internet goes through, one of `masters` (the masters in use, the network's
@@ -628,7 +630,7 @@ def change(groups, name, found, domain, mesh, reach=None, add=(), remove=(), new
                             "group" % (name, ", ".join(groups) or "none"))
         if not NAME.match(name) or name in ("all", "nodes", "nothing"):
             raise KiwiError("a group's name: lowercase letters, digits and hyphens")
-        groups[name] = {"subnet": next_range(groups, mesh), "reach": [], "peers": False}
+        groups[name] = {"subnet": next_range(groups, mesh, reserved), "reach": [], "peers": False}
     g = groups[name]
     have = _loose(g.get("reach", ["all"]), found, domain, True, partners)
     if reach is not None:
@@ -681,16 +683,28 @@ def put(data, master, role, groups, everywhere=False):
     """The groups into the fleet file's data, where it has them: the master's own settings,
     or the defaults when they are set there and not on the master. `everywhere` (several
     masters in use): always the defaults, so every master has them;
-    the master's own block loses them."""
+    each master's own block loses them."""
     host = (data.get("hosts") or {}).get(master)
     own = isinstance(host, dict) and isinstance(host.get(role), dict) and isinstance(host[role].get("vpn-server"), dict) \
         and "groups" in host[role]["vpn-server"]
     d = data.get("defaults") if isinstance(data.get("defaults"), dict) else {}
     shared = isinstance(d.get(role), dict) and isinstance(d[role].get("vpn-server"), dict) and "groups" in d[role]["vpn-server"]
     if everywhere:
-        if own:             # on the first master alone, the other one had the module's groups instead
-            del host[role]["vpn-server"]["groups"]
-            own = False
+        # A master's own groups override the defaults on that master alone. Standbys live under their master.
+        before = host[role]["vpn-server"]["groups"] if own else d[role]["vpn-server"]["groups"] if shared else None
+        overrides = []
+        for name, cfg in (data.get("hosts") or {}).items():
+            if not isinstance(cfg, dict) or (name != master and (cfg.get("role") or d.get("role")) != role):
+                continue
+            block = cfg.get(role)
+            vs = block.get("vpn-server") if isinstance(block, dict) else None
+            if isinstance(vs, dict) and "groups" in vs:
+                if name != master and vs["groups"] not in (before, groups):
+                    raise KiwiError("%s and %s have different VPN groups. Give them the same groups before changing access." % (master, name))
+                overrides.append(vs)
+        for vs in overrides:
+            del vs["groups"]
+        own = False
         if not isinstance(data.get("defaults"), dict):
             d = data["defaults"] = {}
         if not isinstance(d.get(role), dict):

@@ -98,6 +98,9 @@ def partners(fleet_dir):
         bad = field_problems(name, spec, card=False)
         if bad:         # what was taken before cards were looked at, or written by hand
             raise KiwiError("%s: %s: %s" % (p, name if isinstance(name, str) and _NAME.fullmatch(name) else "a linked network", "; ".join(bad)))
+        for field in ("share", "from"):
+            if spec.get(field) is not None and not isinstance(spec[field], list):
+                raise KiwiError("%s: %s: %s takes a list" % (p, name, field))
         spec["share"] = [str(x) for x in spec.get("share") or []]
         spec["groups"] = {str(k): str(v) for k, v in (spec.get("groups") or {}).items()}
         spec["from"] = [_source(p, name, spec, x) for x in spec.get("from") or []]
@@ -297,7 +300,7 @@ def field_problems(name, spec, card=True):
     # its VPN's own addresses: private ones, a /16 or smaller. What is named here is sent to the
     # partner by this network's master, so a card may not name the Internet. (Its DNS and its groups
     # need not lie in its mesh: an older network's VPN server keeps 10.8 whatever its mesh says.)
-    if not (private(spec.get("mesh"), True) if card else only(numbers, spec.get("mesh"))):
+    if not (private(spec.get("mesh"), True) if card else only("0-9./", spec.get("mesh")) and _address(spec["mesh"], True)):
         bad.append("mesh is its VPN subnet, private and a /16 or smaller, like 10.37.0.0/16")
     domain = spec.get("domain")
     if not unset(domain) and not (_HOST.fullmatch(domain if isinstance(domain, str) else "") if card else only(r"A-Za-z0-9._-", domain)):

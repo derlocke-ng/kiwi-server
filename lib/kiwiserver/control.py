@@ -13053,15 +13053,16 @@ class Control:
         except (OSError, ValueError, AttributeError, yaml.YAMLError):
             return False
 
-    BACKUP_LATE = 36 * 60       # minutes: a backup older than this is overdue, unless the runbook's line says
-
     def runbook_line(self, row, case):
         """The line of a machine's runbook for `case` (from the listing), or None."""
         return next((l for l in row.get("runbook") or [] if l.get("case") == case), None)
 
     def backups_due(self):
         """The machines with the backup part whose runbook says backup-now when their backup is overdue,
-        and whose last backup (their last look) is older than the line's minutes."""
+        and whose last backup (their last look) is older than the line's minutes (36 hours where it names none).
+        With `tries`, that many since the last backup that worked, then it is left to a person: its page and a
+        notification say that the backup is old (facts.py, backup-old)."""
+        from . import runbook
         rows = {h["name"]: h for h in (self.fleet_info() or {}).get("hosts") or []}
         due = []
         for s in (self.status() or {}).get("hosts") or []:
@@ -13071,8 +13072,15 @@ class Control:
             if not line or line.get("do") != "backup-now" or "backup" not in (row.get("modules") or []):
                 continue
             age = b.get("age")
-            if age is not None and age > 60 * (line.get("after") or self.BACKUP_LATE):
-                due.append(row["name"])
+            if age is None or age <= 60 * line.get("after", runbook.BACKUP_LATE):
+                continue
+            if line.get("tries") is not None:
+                since = self.clock() - age
+                tried = [j for j in self.jobs(self.KEEP_JOBS) if j.get("user") == "runbook" and j.get("action") == "save"
+                         and row["name"] in (j.get("hosts") or []) and (j.get("asked") or 0) > since]
+                if len(tried) >= line["tries"]:
+                    continue
+            due.append(row["name"])
         return due
 
     def certificates_due(self):

@@ -1,5 +1,5 @@
 """The runbook (runbook.py, docs/design/runbook.md): the table in the fleet file, checked, and what
-it says per machine. Nothing acts by it yet."""
+it says per machine: what is done, with a line or without one."""
 import fcntl
 import os
 import shutil
@@ -359,6 +359,73 @@ class TestControlNodeCases(unittest.TestCase):
         bare = fleet()
         bare.defaults["recovery"] = {"node": {"after": 30, "do": "restart"}}
         self.assertEqual(watchdog.policy(bare, "node", bare.hosts["medlar"]), (30.0, "restart"))  # no line: recovery
+
+
+ROLES = {"master": types.SimpleNamespace(node_type="master"), "node": types.SimpleNamespace(node_type="node")}
+
+
+class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
+    """The rows of a machine's page and of Kiwi Server (runbook.acting) against what the control node does (backlog 582)."""
+    def net(self, defaults=None, control=True, provider="netcup", at_home=False, recovery=None, **own):
+        f = fleet(defaults, **own)
+        for h in f.hosts.values():
+            h.standby_of, h.standby_endpoint, h.role_settings_raw = None, "", {"at_home": at_home}
+            h.provider = lambda h=h: provider if h.role == "master" else ""
+        f.hosts["sorbet"].cfg["vps"] = {"server": "v1"}
+        if control:
+            f.hosts["medlar"].modules.append("control")
+        f.defaults["recovery"] = recovery or {}
+        return f
+
+    def said(self, f, name, case):
+        line = runbook.acting(f.hosts[name], ROLES)[case]
+        return line and runbook.words(case, line)[1]
+
+    def test_a_certificate_is_applied_without_a_line(self):
+        f = self.net()
+        self.assertEqual(self.said(f, "medlar", "certificate-due"), "Apply")
+        self.assertEqual(runbook.sentence("certificate-due", runbook.acting(f.hosts["medlar"], ROLES)["certificate-due"]),
+                         "When a certificate runs out: it is applied.")
+        self.assertEqual(self.said(self.net([{"case": "certificate-due", "do": "tell"}]), "medlar", "certificate-due"), "You are told")
+        self.assertIsNone(self.said(self.net(control=False), "medlar", "certificate-due"))      # no control node: nobody applies it
+
+    def test_recovery_is_said_where_no_line_is(self):
+        gone = {"master": {"after": 20, "do": "restart"}, "node": {"after": 60, "do": "restart"}}
+        self.assertEqual(self.said(self.net(recovery=gone), "sorbet", "machine-gone"), "Restart after 20 min")
+        self.assertIsNone(self.said(self.net(recovery=gone), "medlar", "machine-gone"))         # it stands at no provider
+        self.assertIsNone(self.said(self.net(recovery=gone, provider="another"), "sorbet", "machine-gone"))
+        self.assertIsNone(self.said(self.net(recovery=gone, at_home=True), "sorbet", "machine-gone"))
+        self.assertIsNone(self.said(self.net(), "sorbet", "machine-gone"))
+        line = [{"case": "machine-gone", "do": "restart"}]
+        self.assertEqual(self.said(self.net(line), "sorbet", "machine-gone"), "Restart after 15 min")    # recovery's minutes
+        again = {"master": {"after": 15, "do": "reinstall"}}
+        self.assertEqual(self.said(self.net(recovery=again), "sorbet", "machine-gone"), "Restart after 15 min")
+        broken = self.net(line, recovery={"master": {"after": "soon"}})
+        self.assertEqual(self.said(broken, "sorbet", "machine-gone"), "Restart")
+
+    def test_an_overdue_backup_says_its_hours_and_a_zero(self):
+        self.assertEqual(self.said(self.net([{"case": "backup-overdue", "do": "backup-now", "tries": 2}]), "medlar", "backup-overdue"),
+                         "Back up after 36 h, 2× at most")
+        self.assertEqual(self.said(self.net([{"case": "backup-overdue", "do": "backup-now", "after": 0}]), "medlar", "backup-overdue"),
+                         "Back up after 0 min")
+        self.assertEqual(self.said(self.net([{"case": "backup-overdue", "do": "backup-now", "tries": 0, "after": 60}]), "medlar",
+                                   "backup-overdue"), "You are told after 60 min")
+
+    def test_cut_off_stop_is_taken_and_never_promised(self):
+        f = self.net([{"case": "cut-off", "do": "stop"}])
+        self.assertEqual(runbook.errors(f), [])
+        self.assertEqual(self.said(f, "medlar", "cut-off"), "Keeps running (stop is not built yet)")
+        self.assertIn("it keeps running", runbook.sentence("cut-off", runbook.acting(f.hosts["medlar"], ROLES)["cut-off"]))
+
+    def test_reinstall_stays_a_choice_that_says_what_it_does(self):
+        from kiwiserver import form, watchdog
+        self.assertIn("reinstall", watchdog.DO)
+        self.assertIn("not built yet", form.GONE_DO["reinstall"])
+        f = self.net(recovery={"master": {"after": 1, "do": "reinstall"}})
+        did = []
+        got = watchdog.step(f, {"sorbet": "master"}, {"sorbet": False}, {"gone": {"sorbet": 0}}, 6000, did.append)
+        self.assertEqual((did, got[-1]["kind"]), (["sorbet"], "restarted"))
+        self.assertIn("reinstall, which is not built yet", got[-1]["text"])
 
 
 class TestSshReuse(unittest.TestCase):

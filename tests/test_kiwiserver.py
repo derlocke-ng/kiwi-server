@@ -8050,6 +8050,21 @@ class TestOnion(Base):
         c.status = lambda: {"hosts": [dict(look(1800), host="quince")]}
         self.assertEqual(c.backups_due(), [])
         self.assertEqual(c.runbook_line(rows[1], "certificate-due")["do"], "tell")
+        # after: 0 is no minutes, not the 36 hours of a line without it
+        rows[0]["runbook"] = [line("backup-overdue", "backup-now", 0)]
+        self.assertEqual(c.backups_due(), ["quince"])
+        # tries: that many since the last backup that worked, then it is left to a person
+        rows[0]["runbook"] = [dict(line("backup-overdue", "backup-now", 60), tries=2)]
+        c.status = lambda: {"hosts": [dict(look(2 * 3600), host="quince")]}
+        c.clock = lambda: 100000
+        job = lambda asked, **k: dict({"user": "runbook", "action": "save", "hosts": ["quince"], "asked": asked}, **k)    # noqa: E731
+        old = [job(90000), job(99000, user="anna"), job(99000, action="apply"), job(99000, hosts=["fig"])]
+        c.jobs = lambda n=20: old + [job(95000)]
+        self.assertEqual(c.backups_due(), ["quince"])
+        c.jobs = lambda n=20: old + [job(95000), job(98000)]
+        self.assertEqual(c.backups_due(), [])
+        rows[0]["runbook"] = [dict(line("backup-overdue", "backup-now", 60), tries=0)]
+        self.assertEqual(c.backups_due(), [])
 
     @unittest.skipUnless(have("openssl"), "openssl not installed")
     def test_a_certificate_of_the_own_ca_running_out_is_renewed_by_an_apply(self):
@@ -20279,6 +20294,14 @@ class TestHealth(Base):
         self.assertEqual(health.update(st3, must, [], [], 130 + 1900, acks=acks), [])  # anna has it: told no more
         self.assertEqual(st3["items"]["machine:gate"]["acked"]["by"], "anna")
         sent = []
+        self.assertEqual([e["go"] for e in first + again], ["/hosts/gate"] * 2)
+        with mock.patch.object(notify, "_mail", lambda c, t, x: sent.append((x, tuple(c["to"])))), \
+                mock.patch.object(notify, "_ntfy", lambda c, t, x, lv, click="": sent.append((click, c["url"]))):
+            page = "https://control.papaya.home/hosts/gate"
+            notify.send({"mail": {"host": "smtp.example.org"}, "team": {"mail": ["team@example.org"], "ntfy": "https://ntfy.example.org/team"}},
+                        title, "gone", "emergency", click=page)
+        self.assertEqual(sent, [("gone\n\n" + page, ("team@example.org",)), (page, "https://ntfy.example.org/team")])
+        sent.clear()
         with mock.patch.object(notify, "_mail", lambda c, t, x: sent.append(("mail", tuple(c["to"])))), \
                 mock.patch.object(notify, "_ntfy", lambda c, t, x, lv, click="": sent.append(("ntfy", c["url"], lv))):
             cfg = {"mail": {"to": ["me@example.org"], "host": "smtp.example.org"}, "ntfy": {"url": "https://ntfy.example.org/a"},
@@ -32065,6 +32088,33 @@ class TestRecovery(Base):
         self.assertIs(outage()["ok"], False)
         write(f.resolve_path("secrets/netcup.token"), "token")
         self.assertIs(outage()["ok"], True)
+        # the master's own runbook line comes first, as for the control node (watchdog.policy)
+        f.hosts["sorbet"].overrides["runbook"] = [{"case": "machine-gone", "do": "tell", "after": 7}]
+        self.assertEqual(outage()["line"], "Reported after 7 minutes, not rebooted")
+        f.hosts["sorbet"].overrides["runbook"] = [{"case": "machine-gone", "do": "restart", "after": 7}]
+        self.assertEqual(outage()["line"], "Rebooted at its provider after 7 minutes")
+        # at a hosting provider kiwi-server cannot log in to, netcup's login reboots nothing
+        f.hosts["sorbet"].cfg["vps"] = {"provider": "another"}
+        self.assertEqual((outage()["ok"], outage()["line"]), (None, "Reported after 7 minutes, not rebooted"))
+        self.assertIn("cannot reboot it", outage()["text"])
+        self.assertEqual(outage()["do"], [])
+
+    def test_every_surface_says_what_the_runbook_does(self):
+        """The page, its place as the Kiwi app gets it, Kiwi Server and the command line, from one listing (backlog 582)."""
+        from kiwiserver import ui
+        f = self.network(quince={"network": {"dhcp": True}, "role": "node", "node": {
+            "vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "reverse-proxy", "control"]}})
+        rc, out, err = self.run_cli("list", f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        listed = next(h for h in json.loads(out)["hosts"] if h["name"] == "papaya")
+        rows = [(r["title"], r["sub"]) for r in ui.runbook_rows("papaya", listed)[2:]]
+        self.assertEqual(rows, [("Certificate expires", "Apply"), ("Every other case", "You are told, nothing is done")])
+        place = ui.for_side([ui.group("Runbook", ui.runbook_rows("papaya", listed), where="page")], ("page", "controller"))
+        self.assertIn(("Certificate expires", "Apply"), [(r["title"], r["sub"]) for r in place[0]["rows"]])
+        rc, out, err = self.run_cli("parts", f.path, "papaya")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("When a certificate runs out: it is applied.", out)
+        self.assertIn("When its disk fills up: you are told; nothing is done.", out)
 
     def test_a_mesh_client_is_not_a_control_node(self):
         second = {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}

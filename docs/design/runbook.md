@@ -3,14 +3,16 @@
 The owner, 22 November: admins should decide "what happens in what case with what machine", and
 "every node can handle autonomous if necessary on patterns and permission which are set before".
 This page is the plan for that. Built: step 1 (the lines checked and shown), `part-down`, `disk-full` and `update-failed` of step 2, and step 3
-(machine-gone, backup-overdue and certificate-due through the table on the control node).
+(machine-gone, backup-overdue and certificate-due through the table on the control node). `cut-off` is taken, and
+nothing acts on it yet: its words say that the apps keep running.
 
 ## What it is
 
 A runbook is a short table in the fleet file. Each line names a case, the machines or apps it is
 for, and what happens. The cases and the actions are fixed lists (authority.md §4: no rule
 language); the admins choose among them. What no line covers sends a notification, and nothing is
-done.
+done, with two exceptions: a certificate of the network's own CA is renewed by an apply, and `recovery:` is
+what is left for a machine that is gone. The pages say so (`runbook.acting`).
 
 ```yaml
 defaults:

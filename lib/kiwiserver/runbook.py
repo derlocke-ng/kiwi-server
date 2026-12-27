@@ -1,13 +1,16 @@
 """The runbook (docs/design/runbook.md): what happens in which case, as the admins wrote it
 beforehand in the fleet file. Fixed lists of cases and actions, no rule language; the first line
-that fits a machine (and a part) wins; a case no line covers is told, and nothing is done.
+that fits a machine (and a part) wins; a case no line covers is told, and nothing is done, but for the
+two that `acting` names (a certificate is renewed, `recovery:` is what is left for a machine that is gone).
 
     defaults:
       runbook:
         - { case: part-down, for: "role:node", do: restart, after: 2, tries: 3 }
         - { case: machine-gone, for: sorbet, do: restart, after: 15 }
 
-Step 1 of the design: the table, checked, and its sentences per machine. Nothing acts by it yet."""
+The machine acts on its own cases (ON_MACHINE), the control node on machine-gone (watchdog.py), backup-overdue
+and certificate-due (Control.backups_due, certificates_due). Nothing acts on cut-off yet: `stop` is taken, and
+its words say that the apps keep running."""
 from . import unitsh
 from .util import KiwiError
 
@@ -22,10 +25,11 @@ CASES = {
     "backup-overdue": ("control", ("backup-now", "tell"), "its backup is overdue"),
     "certificate-due": ("control", ("apply", "tell"), "a certificate runs out"),
 }
+BACKUP_LATE = 36 * 60       # minutes: a backup older than this is overdue, unless its line's `after` says
 KEYS = ("case", "for", "do", "after", "tries", "at")
 DOING = {"restart": "restarted", "tell": "you are told", "prune-images": "old images of its apps are removed",
          "roll-back": "it goes back to the OS image before when an app that ran does not run any more",
-         "keep-running": "it keeps running", "stop": "its apps with a permission stop",
+         "keep-running": "it keeps running", "stop": "it keeps running, stopping its apps is not built yet",
          "backup-now": "a backup starts", "apply": "it is applied"}
 
 
@@ -89,18 +93,52 @@ def for_machine(host):
     return found
 
 
+def acting(host, roles=None):
+    """for_machine, as it is acted on: what the control node does without a line stands there too, so a machine's
+    page never says that nothing is done where something is. certificate-due: an apply renews it, unless a line says
+    tell. machine-gone: watchdog.policy (`recovery:` in the defaults, and what a line leaves out of it), a restart only
+    at a provider that can do one. backup-overdue: its 36 hours."""
+    from . import machineagent, watchdog
+    found = for_machine(host)
+    try:
+        after, do = watchdog.policy(host.fleet, watchdog.kind(host, roles or {}), host)
+    except KiwiError:           # `recovery:` cannot be read (the check of the fleet file says so): its line as written
+        after, do = 0, "tell"
+    if do != "tell":            # (reinstall is read as restart: watchdog.py)
+        found["machine-gone"] = dict(found["machine-gone"] or {"case": "machine-gone", "for": "all"}, do="restart",
+                                     after=int(after)) if watchdog.at_provider(host) else None
+    if found["certificate-due"] is None and machineagent.control_host(host.fleet):
+        found["certificate-due"] = {"case": "certificate-due", "for": "all", "do": "apply"}
+    late = found["backup-overdue"]
+    if late and late["do"] == "backup-now":
+        found["backup-overdue"] = dict({"after": BACKUP_LATE}, **late)
+    for case in ("part-down", "update-failed", "backup-overdue"):       # not one try: left to a person at once
+        if (found[case] or {}).get("tries") == 0:
+            found[case] = dict(found[case], do="tell")
+    return found
+
+
 # the cases as rows: a title, and what is done under it
 TITLES = {"part-down": "App down", "disk-full": "Disk fills up", "update-failed": "Update fails", "cut-off": "Cut off",
           "machine-gone": "Unreachable", "backup-overdue": "Backup overdue", "certificate-due": "Certificate expires"}
 ACTS = {"restart": "Restart", "tell": "You are told", "prune-images": "Old images removed", "roll-back": "Back to the OS image before",
-        "keep-running": "Keeps running", "stop": "Apps with a permission stop", "backup-now": "Back up", "apply": "Apply"}
+        "keep-running": "Keeps running", "stop": "Keeps running (stop is not built yet)", "backup-now": "Back up", "apply": "Apply"}
+
+
+def _after(line, long=False):
+    """Its minutes in words, or "" where none count: " after 15 min", " after 36 h". An overdue backup's 0 counts."""
+    n = line.get("after")
+    if not n and (n is None or line["case"] != "backup-overdue"):
+        return ""
+    n, unit = (n // 60, ("h", "hour")) if n >= 120 and n % 60 == 0 else (n, ("min", "minute"))
+    return " after %d %s" % (n, unit[1] + ("" if n == 1 else "s") if long else unit[0])
 
 
 def words(case, line):
     """(title, line) of a case for a machine's page."""
     if line is None:
         return TITLES[case], "You are told, nothing is done"
-    said = ACTS[line["do"]] + (" after %d min" % line["after"] if line.get("after") else "") + \
+    said = ACTS[line["do"]] + _after(line) + \
         (" at %d %%" % line["at"] if line.get("at") is not None else "")
     return TITLES[case], said + (", %d× at most" % line["tries"] if line.get("tries") and line["do"] != "tell" else "")
 
@@ -111,9 +149,7 @@ def sentence(case, line):
     if line is None:
         return "When %s: you are told; nothing is done." % what
     do = DOING[line["do"]]
-    parts = [do]
-    if line.get("after"):
-        parts[0] = "%s after %d minute%s" % (do, line["after"], "" if line["after"] == 1 else "s")
+    parts = [do + _after(line, long=True)]
     if line.get("at") is not None:
         parts[0] += " at %d %%" % line["at"]
     if line.get("tries") and line["do"] != "tell":

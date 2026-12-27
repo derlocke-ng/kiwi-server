@@ -45,6 +45,22 @@ def _waits_for_a_person(host):
     return unlock.waits_for_a_person(host) or (bool(u.get("rings")) and rings.held_off(host))
 
 
+def kind(host, roles):
+    """Which of `recovery:` is for it: "master", or "node" (a standby master too)."""
+    r = roles.get(host.role)
+    return "master" if r is not None and r.node_type == "master" and not host.standby_of else "node"
+
+
+def at_provider(host):
+    """Can it be power-cycled at its hosting provider: it has a server there (vps.server, or its public address), one that
+    kiwi-server knows (providers.py), and stands not at home. Whether the login is there is another question."""
+    from . import providers, remote
+    where = host.provider()
+    if (where and where not in providers.PROVIDERS) or (host.role_settings_raw or {}).get("at_home"):
+        return False
+    return bool((host.cfg.get("vps") or {}).get("server") or remote.public_address(host))
+
+
 def policy(fleet, kind, host=None):
     """(minutes, what to do) for a master or a node; for `host`, its runbook's line for a machine that
     does not answer wins (runbook.py, docs/design/runbook.md), `recovery:` is what is left."""
@@ -59,7 +75,8 @@ def policy(fleet, kind, host=None):
     except (TypeError, ValueError):
         raise KiwiError("recovery.%s.after is a number of minutes" % kind)
     if cfg.get("do") not in DO or after < 1:
-        raise KiwiError("recovery.%s: do is one of %s, after at least 1 (minutes)" % (kind, ", ".join(DO)))
+        raise KiwiError("recovery.%s: do is one of %s (reinstall only reboots: not built yet), after at least 1 (minutes)"
+                        % (kind, ", ".join(DO)))
     return after, cfg["do"]
 
 
@@ -283,7 +300,8 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
             continue
         times.append(now)
         case["did"].append("rebooted at its hosting provider")
-        events.append({"host": name, "kind": "restarted", "text": what + ": rebooted at its hosting provider"})
+        events.append({"host": name, "kind": "restarted", "text": what + ": rebooted at its hosting provider"
+                       + (" (its runbook says reinstall, which is not built yet)" if do == "reinstall" else "")})
     for e in events:        # since when it is silent: the messages count from then (health.update)
         if e.get("host") in gone:
             e.setdefault("since", gone[e["host"]])

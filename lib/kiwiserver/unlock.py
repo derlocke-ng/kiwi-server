@@ -929,7 +929,7 @@ def relays(fleet, servers, mesh_ip):
     from .cli import fleet_state, reported_sites
     moved = reported_sites(fleet)
     applied = (fleet_state(fleet).get("applied") or {}) if moved else {}
-    out = {}
+    out, ipv6 = {}, set()
     for h in fleet.hosts.values():
         if h.standby_of:
             continue
@@ -945,6 +945,11 @@ def relays(fleet, servers, mesh_ip):
                 continue
             ip = mesh_ip(server)
             if not ip:
+                continue
+            if ":" in str(ip):          # (the master forwards with an IPv4 DNAT rule, vpn-server's start.sh: no binding to a forward it cannot make)
+                if ring not in ipv6:
+                    util.warn("%s: no Tang port forward through the master: its VPN address %s is IPv6, and the forward is IPv4 only" % (ring, ip))
+                    ipv6.add(ring)
                 continue
             e = out.setdefault(ring, {"port": relay_port(ring), "to": "%s:%d" % (ip, int(port)), "clients": [], "kept": []})
             e["kept" if kept else "clients"].append(h)

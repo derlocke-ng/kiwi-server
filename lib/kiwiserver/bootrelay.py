@@ -688,15 +688,25 @@ rm -f $run.new $run.all
 # where the network's machines are on the VPN from, and since when ("" while its VPN server is away)
 dump=
 [ -z "$rt" ] || dump=$(timeout -k 2 10 $rt exec km-vpn-server wg show wg0 dump 2>/dev/null) || dump=
-seen() {        # PEERS TIME: "ADDRESS HANDSHAKE" of each of these peers with a handshake after that time
-    [ -z "$dump" ] || printf '%s\n' "$dump" | awk -v want=",$1," -v since="$2" '
-        NR > 1 && index(want, "," $1 ",") && $5 > since { sub(/:[0-9]+$/, "", $3); print $3, $5 }'
+# "KEY ADDRESS HANDSHAKE" of each peer with an endpoint: wg prints 192.0.2.7:51820 or [2001:db8::1]:51820, and the address
+# goes on without its port and its brackets. Nothing else gets through: these addresses go into sshd's from=
+handshakes=
+[ -z "$dump" ] || handshakes=$(printf '%s\n' "$dump" | awk 'NR > 1 && $5 ~ /^[0-9]+$/ {
+        a = $3
+        if (a ~ /^\[[0-9A-Fa-f:.]+\]:[0-9]+$/) { sub(/\]:[0-9]+$/, "", a); a = substr(a, 2) }
+        else if (a ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$/) sub(/:[0-9]+$/, "", a)
+        else next
+        print $1, a, $5 }')
+seen() {        # PEERS TIME [ADDRESS]: "ADDRESS HANDSHAKE" of each of these peers with a handshake after that time; with an
+    # address, only those of its family (IPv4 or IPv6)
+    [ -z "$dump" ] || printf '%s\n' "$handshakes" | awk -v want=",$1," -v since="$2" -v a="$3" '
+        index(want, "," $1 ",") && $3 > since && (a == "" || index($2, ":") == 0 && index(a, ":") == 0 || index($2, ":") && index(a, ":")) {
+            print $2, $3 }'
 }
 peers_of() { awk -F"$tab" -v n="$1" '$1 == n { print $2; exit }' $d/keys; }
 elsewhere() {   # KEYS ADDRESS TIME: is one of these machines on the VPN since then, and all of them from other addresses?
-    seen "$1" "$3" |
-        awk -v a="$2" '{ gsub(/[][]/, "", $1) } index($1, ":") && !index(a, ":") || index(a, ":") && !index($1, ":") { next }
-            { n++ } $1 == a { here = 1 } END { exit !(n && !here) }'
+    # (an address of the other family says nothing about this one)
+    seen "$1" "$3" "$2" | awk -v a="$2" '{ n++ } $1 == a { here = 1 } END { exit !(n && !here) }'
 }
 fail=
 asks=$ask
@@ -725,12 +735,12 @@ if [ "$ask" = end ] || { [ "$ask" = allow ] && [ -z "$fail" ]; }; then
     timeout -k 2 5 logger -t kiwi-relay "unlock tunnel of $who: allowed address $address" 2>/dev/null
 fi
 # an allowed address ends with its time, by the clock or by how long the master runs (a clock set back ends it no later), and
-# once that machine or its site's gateway is on the VPN again: its place is known then (over IPv6 it is not: the boot systems
-# dial over IPv4). /run: after a restart the first look ends it
+# once that machine or its site's gateway is on the VPN again from the same family: its place is known then (a handshake over
+# IPv6 says nothing of where it dials from over IPv4). /run: after a restart the first look ends it
 let_in=$(while read -r name at from_then until up_until with; do
     [ "$until" -gt "$now" ] && [ "$up_until" -gt "$up" ] || continue
     peers=$(peers_of "$name")
-    [ -n "$peers" ] && ! seen "$peers" "$from_then" | grep -q '^[0-9.]* ' || continue
+    [ -n "$peers" ] && [ -z "$(seen "$peers" "$from_then" "$at")" ] || continue
     ! elsewhere "$with" "$at" "$from_then" || continue
     echo "$name $at $from_then $until $up_until $with"
 done < $run.allowed)
@@ -754,10 +764,12 @@ made=$(while IFS=$tab read -r name peers ips names _key _site line; do
     [ -n "$line" ] || continue
     if [ -n "$dump" ]; then
         from=$( {
-            seen "$peers" "$since" | cut -d' ' -f1
-            [ "$ips" = - ] || printf '%s\n' "$ips" | tr , '\n'
-            [ "$names" = - ] || printf '%s\n' "$dns" | awk -v want=",$names," 'index(want, "," $1 ",") { print $2 }'
-        } | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort -u | paste -sd, -)
+            seen "$peers" "$since" | cut -d' ' -f1         # (IPv4 or IPv6, as handshakes checked it)
+            {
+                [ "$ips" = - ] || printf '%s\n' "$ips" | tr , '\n'
+                [ "$names" = - ] || printf '%s\n' "$dns" | awk -v want=",$names," 'index(want, "," $1 ",") { print $2 }'
+            } | grep -E '^[0-9]+(\.[0-9]+){3}$'
+        } | sort -u | paste -sd, -)
     else        # nothing known just now (its VPN server starts): its own place stays as it was
         from=$(awk -v n="kiwi-relay-$name" '$NF == n && /^from="[^"]*",restrict/ { split($0, x, "\""); print x[2]; exit }' "$last" 2>/dev/null)
     fi
@@ -825,9 +837,9 @@ mv -f $run.places.new $run.places
     sed 's/^/was /' $run.places
     # where its machines are on the VPN from: only when somebody asks, or there is an address to judge
     if [ -n "$dump" ] && { [ -n "$ask" ] || [ -s $run.knocks ] || [ -s $run.allowed ]; }; then
-        printf '%s\n' "$dump" | awk -F"$tab" -v since="$since" '
+        printf '%s\n' "$handshakes" | awk -v since="$since" '
             NR == FNR { n = split($2, k, ","); for (i = 1; i <= n; i++) of[k[i]] = $1; next }
-            ($1 in of) && $5 > since && $5 > t[of[$1]] { t[of[$1]] = $5; a = $3; sub(/:[0-9]+$/, "", a); at[of[$1]] = a }
+            ($1 in of) && $3 > since && $3 > t[of[$1]] { t[of[$1]] = $3; at[of[$1]] = $2 }
             END { for (m in t) print "seen", m, at[m], t[m] }' $d/machines - | sort
     fi
 } > $run.list.new

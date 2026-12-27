@@ -128,7 +128,7 @@ class Peers:
                 "AllowedIPs = %s\nPersistentKeepalive = %d\nEndpoint = %s:%s\n") % (
                     c.get("privateKey") or "", c["address"], dns, "MTU = %s\n" % mtu if mtu else "",
                     self.state["server"]["publicKey"], c.get("preSharedKey") or "", ALLOWED, KEEPALIVE,
-                    self.vs.get("wg_host") or "", self.vs.get("wg_port") or 51820)
+                    util.bracketed(self.vs.get("wg_host") or ""), self.vs.get("wg_port") or 51820)
 
     # ---- what wg-easy's state file needed by hand (backup.give_key): here a plain change of the data ----
     def give_key(self, name, private, public):

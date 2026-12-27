@@ -838,13 +838,28 @@ class TestAnAddressNotKnown(Tunnel):
         self.assertEqual((self.let_in("damson"), self.was_cut()), ([self.OLD], True))
 
     def test_a_gateway_that_comes_back_over_ipv6_ends_nothing(self):
-        """The boot systems dial over IPv4: where they are is known only by an IPv4 address."""
+        """A handshake over IPv6 says nothing of where it dials from over IPv4: the IPv4 address allowed once stays, and the IPv6
+        one is its own place beside it."""
         self.allowed()
         self.goes_on(60)
         self.peers[1] = ("[2001:db8::5]", self.now - 5)
         self.assertEqual(self.said("allowed"), ["damson %s %d %d" % (self.NEW, self.now - 60, self.now - 60 + bootrelay.ALLOW)])
-        self.assertEqual(self.let_in("damson"), [self.NEW])                    # (its own peer says no IPv4 address now)
+        self.assertEqual(self.let_in("damson"), ["2001:db8::5", self.NEW])
         self.assertFalse(self.was_cut())
+
+    def test_both_forms_of_an_endpoint_and_nothing_else(self):
+        """wg prints 192.0.2.7:51820 and [2001:db8::1]:51820: the address goes on without port and brackets, into sshd's from=."""
+        self.peers = {1: ("[2001:db8::5]", self.now), 2: (self.OLD, self.now), 3: ("[2001:db8::9", self.now)}
+        got = self.look("list")
+        self.assertEqual(self.let_in("damson"), ["2001:db8::5"])
+        self.assertEqual(self.let_in("kumquat"), [self.OLD])
+        self.assertIn("seen damson 2001:db8::5 %d" % self.now, got)
+        self.assertIn("seen kumquat %s %d" % (self.OLD, self.now), got)
+        self.assertNotIn("seen plain", "\n".join(got))
+        for broken in ("2001:db8::5", "[2001:db8::5", "198.51.100.7:23", "(none)", '198.51.100.7",x'):
+            self.peers[1] = (broken, self.now)
+            self.assertNotIn("seen damson", "\n".join(self.look("list")), broken)
+            self.assertEqual(self.let_in("damson"), [], broken)
 
     def test_only_who_stands_there_speaks_for_it(self):
         """A rented machine, or one at another place, is on the VPN all the time: not among the keys given, it hinders nothing."""

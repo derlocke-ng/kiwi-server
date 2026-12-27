@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.448.0 — 2.448.0: updates take turns more carefully, actions hit the machine they name
+
+- Updates: the other master asked again before each step, and a reboot waits for a backup or firmware update.
+- Control node: a save beside a controller's sync writes the settings and the secret store together or not at all. A sync that stalls is named where it holds something up: the page answers "try again" instead of waiting, and a job waits 20 seconds for it, not 5 minutes.
+- Control node: when a controller's network data replaces changes that were never saved, Overview, the audit log and the API say so.
+- Masters: a turn that could not be given back keeps its timer and is tried again.
+- Kiwi Server: Find's Reboot and Power off act on the machine they name, not on the one that is open. Remove and "New LUKS password" name their machine.
+- Command line: `unlock` asks before every option that changes something (`--pause`, `--at-boot`, `--all`, `--settle`, `--tang`); so do `backups --to` and `control controllers --person` / `--admin-here`.
+- The settings API gives a setting of the kind object (Tagged VLANs, a proxy's sites) also as the text it takes back, so Kiwi (Android) can change it.
+
 ## 2.447.0 — 2.447.0: passwords stay in the secret store, Power on says what happened
 
 - The first-run setup (Linux, the control page and Kiwi) keeps the VPN provider's key and the offsite password in the secret store, never in plain text in fleet.yaml or the network's fleet data. A first run whose secret store cannot be made leaves no store, no key and none of its files behind, and says so.

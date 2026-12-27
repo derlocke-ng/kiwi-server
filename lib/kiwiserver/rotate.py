@@ -1101,7 +1101,7 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
             "desktop and linked network has the new one; --undo goes back" % timeline.said_at((state.get("ca") or {}).get("begun") or "?"))
         return []
     kind = certs.ca_key_kind(key_type or tls.get("ca_key"))
-    labels = certs.begin_rotation(d, kind, int(tls.get("days") or certs.DAYS), tls.get("name_constraints") or [])
+    labels = certs.begin_rotation(d, kind, int(tls.get("days") or certs.DAYS), tls.get("name_constraints"))
     state["ca"] = {"begun": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "why": why, "kind": kind}
     _save(fleet, state)
     say("a new CA (%s) beside the old one, which signed a cross certificate for it; %d certificates of the machines "

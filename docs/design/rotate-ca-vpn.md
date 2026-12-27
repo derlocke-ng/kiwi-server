@@ -57,8 +57,10 @@ window; the cross certificate covers it until then, and the finish waits for it.
 `tls.name_constraints` limits the names a CA may sign. Since 27 December 2026 a new CA and its
 cross certificate carry those domains without a leading dot (`home`, not `.home`). That permits
 the domain itself and every name below it; `.home` permitted only the names below. A CA made
-before is not rewritten: until *Finish*, a client that trusts only that one still refuses a
-certificate for the domain itself. A cross certificate made before keeps its dot too: undo that
+before is not rewritten: until *Finish*, a client that trusts only that one and checks its
+constraint (OpenSSL and Go do) still refuses a certificate for the domain itself; Java does not
+check a trusted CA's own constraint and takes it through the new cross certificate at once.
+A cross certificate made before keeps its dot too: undo that
 rotation and begin another one.
 
 With the dot, a client that trusts only the old CA could be locked out by the cross certificate

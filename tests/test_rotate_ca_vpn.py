@@ -158,6 +158,21 @@ class TestCaRotation(unittest.TestCase):
 
 
 class TestCaRotationCommand(Base):
+    def test_a_setting_that_is_no_list_is_no_request_for_no_constraint(self):
+        """tls.name_constraints left out or an empty list: no constraint, on purpose. Anything else that is no list
+        ("", false, 0, {}) is refused: it must never end as a CA that may sign any name."""
+        self.assertEqual(certs.constraint_domains(None), [])
+        self.assertEqual(certs.constraint_domains([]), [])
+        for bad in ("", False, 0, {}, "home"):
+            with self.assertRaises(KiwiError, msg=repr(bad)) as c:
+                certs.constraint_domains(bad)
+            self.assertIn("must be a list of domains", str(c.exception))
+        d = os.path.join(tempfile.mkdtemp(), "ca")
+        self.addCleanup(shutil.rmtree, os.path.dirname(d), True)
+        with self.assertRaises(KiwiError):
+            certs.ensure_ca(d, name_constraints=["home."])
+        self.assertFalse(os.path.exists(os.path.join(d, "kiwiCA.key")))        # refused before a key is made: none is left behind
+
     def test_the_fleet_files_check_names_a_name_constraint_that_is_no_domain(self):
         def said(value):
             f = self.fleet({"defaults": dict(self.base_defaults(), tls={"name_constraints": value}), "hosts": {"papaya": {"role": "bare"}}})

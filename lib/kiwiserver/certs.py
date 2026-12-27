@@ -110,10 +110,12 @@ def constraint_domains(names):
     without one leading dot. An empty list is no constraint, on purpose (the setting's default): the CA may then sign any name.
     An empty entry is refused, not skipped: a list of nothing else would make a CA without a constraint. What is no plain
     domain is refused too: it goes into openssl's extension text, where a comma or a line break starts another entry."""
-    if not isinstance(names or [], (list, tuple)):
+    if names is None:
+        return []
+    if not isinstance(names, (list, tuple)):       # "", false, 0, {}: a setting that is no list is no request for "no constraint"
         raise KiwiError("tls.name_constraints must be a list of domains")
     domains = []
-    for name in names or []:
+    for name in names:
         d = name.strip().removeprefix(".") if isinstance(name, str) else ""
         if len(d) > 253 or not all(_DNS_LABEL.fullmatch(label) for label in d.split(".")):
             raise KiwiError("tls.name_constraints: %r is not a domain like home or my.corp (letters, digits and hyphens between "
@@ -152,8 +154,8 @@ def _ensure_ca(ca_dir, days=DAYS, name_constraints=(), key_type=None):
     if any(has):
         raise KiwiError("%s: only one of kiwiCA.key / kiwiCA.pem exists — restore the other or remove both" % ca_dir)
     util.guard_store_dir(ca_dir)        # a locked store: no new CA in a folder on disk (23 Nov 2026)
+    kind, domains = ca_key_kind(key_type), constraint_domains(name_constraints)        # refused before a key is made
     os.makedirs(ca_dir, mode=0o700, exist_ok=True)
-    kind, domains = ca_key_kind(key_type), constraint_domains(name_constraints)
     util.say("creating the network's CA in %s (keep kiwiCA.key private, import kiwiCA.pem on your devices)" % ca_dir)
     _new_key(key, kind)
     _openssl(_ca_argv(key, CA_SUBJECT, days, domains, [CA_KEYS[kind][1]] if CA_KEYS[kind][1] else []) + ["-out", pem])
@@ -523,7 +525,7 @@ def ca_subject(when=None):
 
 
 def begin_rotation(ca_dir, key_type=None, days=DAYS, name_constraints=()):
-    """A new CA beside the old one: its own key (tls.ca_key) and name, the same name constraints; the old
+    """A new CA beside the old one: its own key (tls.ca_key) and name, the name constraints configured NOW (not the old CA's); the old
     one signs a cross certificate for it. kiwiCA.key is the new one's key, kiwiCA.pem the new one's
     certificate and then the old one's (both are trusted), the old ones kept as kiwiCA.old.*. Then every
     machine's certificate is issued again by the new one. The labels issued again."""

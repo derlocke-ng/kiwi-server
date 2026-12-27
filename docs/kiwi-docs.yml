@@ -101,4 +101,4 @@ pages:
   - design/two-accounts.md: "Design: two accounts apps"
   - design/website.md: "Design: a public website"
   - design/disks.md: "Design: data disks, picked not typed"
-  - design/debian-baseline.md: "Design: the security baseline of a Debian machine"
+  - design/debian-baseline.md: "Design: the security baseline of a server"

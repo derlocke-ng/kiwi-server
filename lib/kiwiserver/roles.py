@@ -868,33 +868,34 @@ def os_updates_lines():
 
 
 def baseline_setting_lines(host, bundle):
-    """Its security baseline's texts as the baseline step reads them (baseline.py; none on uCore): KS_BASELINE_FIREWALL (firewall: false in its settings: 0), KS_BASELINE_SSH (admin.ssh_port),
-    KS_BASELINE_OPEN (the ports its apps open, "tcp:80 udp:51820", for the step's look at what else listens),
-    KS_BASELINE_NFT (its firewall, baseline.ruleset) and KS_BASELINE_SYSCTL (empty on Fedora CoreOS). Left out of the role's own fingerprint
-    (cli._system_print) as the window's lines are: firewall: false alone runs the small steps, not the whole role."""
+    """Its security baseline's texts as the baseline step reads them (baseline.py). Every server gets KS_BASELINE_SYSCTL.
+    Beside it, the ports to open in firewalld on uCore, the nftables rules and their settings elsewhere. Left out of
+    the role's own fingerprint (cli._system_print) as the window's lines are: firewall: false alone runs the small steps,
+    not the whole role."""
+    lines = []
     if host.target == "ucore":          # firewalld: kiwi-stack opens its apps' ports there, this step the person's own
         apps = ["%s:%s" % tuple(what.split(" ", 1)) for what, who in baselinemod.open_ports(host, bundle)[1:]
                 if " " in what and not who.startswith("open_ports")]
-        return ["KS_BASELINE_PORTS=%s" % _q(" ".join("%s/%s" % (n, proto) for proto, n in baselinemod.own_ports(host))),
-                "KS_BASELINE_OPEN=%s" % _q(" ".join(apps))]
-    if not baselinemod.applies(host):
-        return []
-    opened = ["%s:%s" % tuple(what.split(" ", 1)) for what, _who in baselinemod.open_ports(host, bundle)[1:] if " " in what]
-    return [_bash_var("KS_BASELINE_FIREWALL", baselinemod.firewall_on(host)),
-            "KS_BASELINE_SSH=%s" % _q(baselinemod.ssh_port(host)),
-            "KS_BASELINE_OPEN=%s" % _q(" ".join(opened)),
-            "KS_BASELINE_NFT=%s" % _ansi_c(baselinemod.ruleset(host, bundle)),
-            "KS_BASELINE_SYSCTL=%s" % _ansi_c(baselinemod.sysctl_text(host))]
+        lines += ["KS_BASELINE_PORTS=%s" % _q(" ".join("%s/%s" % (n, proto) for proto, n in baselinemod.own_ports(host))),
+                  "KS_BASELINE_OPEN=%s" % _q(" ".join(apps))]
+    elif baselinemod.applies(host):
+        opened = ["%s:%s" % tuple(what.split(" ", 1)) for what, _who in baselinemod.open_ports(host, bundle)[1:] if " " in what]
+        lines += [_bash_var("KS_BASELINE_FIREWALL", baselinemod.firewall_on(host)),
+                  "KS_BASELINE_SSH=%s" % _q(baselinemod.ssh_port(host)),
+                  "KS_BASELINE_OPEN=%s" % _q(" ".join(opened)),
+                  "KS_BASELINE_NFT=%s" % _ansi_c(baselinemod.ruleset(host, bundle))]
+    sysctl = baselinemod.sysctl_text(host)
+    if sysctl:
+        lines.append("KS_BASELINE_SYSCTL=%s" % _ansi_c(sysctl))
+    return lines
 
 
 def firewalld_lines():
-    """The step of a uCore machine's role script, at the place of the baseline's: the ports its settings open for services of a
-    person's own (open_ports), in firewalld. What this step opened and the settings no longer name is closed again (kept in
-    firewall.ports); a port one of its apps needs stays, and so does whatever a person opened there by hand."""
-    return ["# ---- the ports its settings open (fleet.yaml open_ports; baseline.py) --------------------",
-            "ks_baseline() {",
+    """The ports a uCore machine's settings open in firewalld for services of a person's own (open_ports). What this
+    step opened and the settings no longer name is closed again (kept in firewall.ports); a port one of its apps needs
+    stays, and so does whatever a person opened there by hand."""
+    return ["ks_baseline_ports() {",
             "    local f=${KS_BASELINE_ROOT:-}/etc/kiwi-server/firewall.ports p was='' ports=\" ${KS_BASELINE_PORTS:-} \"",
-            "    [[ -n ${KS_BASELINE_ROOT:-} ]] || [[ $EUID -eq 0 && -z ${KS_WINDOW_ROOT:-} ]] || return 0",
             "    [[ -f $f || -n ${KS_BASELINE_PORTS:-} ]] || return 0",
             "    systemctl is-active -q firewalld 2>/dev/null || return 0",
             "    [[ ! -f $f ]] || was=\" $(paste -sd' ' \"$f\") \"",
@@ -915,10 +916,10 @@ def firewalld_lines():
             "}", ""]
 
 
-def baseline_lines():
+def baseline_lines(firewalld=False):
     """The role script's step for its security baseline (fleet.yaml firewall; baseline.py, docs/design/debian-baseline.md),
     after the window's and run with it, the machine agent's `--window` too: so the firewall follows every apply, the
-    stack's steps alone too. Its sysctl file, then its firewall, each written and loaded only where it differs.
+    stack's steps alone too. Its sysctl file first, even on uCore when there are no ports to open in firewalld.
 
     The firewall never shuts SSH out: the ports sshd listens on now join the network's own (a port on the move, one set
     by hand, 22 when sshd cannot say); new rules are checked (nft -c) and loaded in one transaction, and rules that do
@@ -926,12 +927,13 @@ def baseline_lines():
     machine open, as before. firewall: false, or firewalld or ufw running, take the network's table away. When it comes
     on, what listens there already and is no app's (a service of a person's own) is noted in firewall.own and stays
     open: no apply shuts out what worked. Nothing in it fails the role. KS_BASELINE_ROOT: another root, and KS_SYSCTL_TOOL another loader, for the tests."""
-    return ["# ---- its security baseline (fleet.yaml firewall; baseline.py) --------------------------",
+    lines = [
+            "# ---- its security baseline (fleet.yaml firewall; baseline.py) --------------------------",
             "ks_baseline() {",
             "    # (a test that puts the window's files elsewhere, KS_WINDOW_ROOT, never reaches the computer's own firewall)",
             "    [[ -n ${KS_BASELINE_ROOT:-} ]] || [[ $EUID -eq 0 && -z ${KS_WINDOW_ROOT:-} ]] || return 0",
             "    ks_baseline_sysctl || true",
-            "    ks_baseline_firewall || true",
+            "    ks_baseline_ports || true" if firewalld else "    ks_baseline_firewall || true",
             "    return 0",
             "}",
             "ks_baseline_sysctl() {",
@@ -953,7 +955,10 @@ def baseline_lines():
             '        "$tool" "$f" || ks_warn "a value of its sysctl baseline did not take: $tool $f says which"',
             "    fi",
             '    ks_say "its sysctl baseline as the network sets it now (${f##*/})"',
-            "}",
+            "}"]
+    if firewalld:
+        return lines + firewalld_lines()
+    return lines + [
             "ks_baseline_firewall() {",
             "    local root=${KS_BASELINE_ROOT:-} f unit own why='' nft live list text closed want p",
             "    own=$root%s" % baselinemod.OWN_PATH,
@@ -1159,9 +1164,9 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     if motd:        # (only when set: a machine without one keeps its data print)
         settings.append(_bash_var("KS_MOTD", motd))
     data += settings
-    # its security baseline (not uCore): what the network says in it is its modules' ports and admin.ssh_port,
+    # its security baseline: what the network says in it is its modules' ports and admin.ssh_port,
     # in the data print already, and `firewall: false`, which only when set (a machine with its firewall keeps its print)
-    base = baselinemod.applies(host) or host.target == "ucore"
+    base = baseline_setting_lines(host, bundle)
     if baselinemod.applies(host) and not baselinemod.firewall_on(host):
         data.append("KS_BASELINE_FIREWALL=0")
     if baselinemod.own_ports(host):
@@ -1182,7 +1187,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         "# ---- generated settings ----------------------------------------------",
         "KS_VERSION=%s" % _q(version)] + settings + [
         "declare -A KS_FILES=()",
-    ] + window_file_lines(host) + baseline_setting_lines(host, bundle)
+    ] + window_file_lines(host) + base
     if folder:
         lines += ['KS_BUNDLE_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")',
                   "KS_STACK_SELF=$KS_BUNDLE_DIR/%s" % FOLDER_CLI,
@@ -1238,7 +1243,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     lines += window_lines()
     lines += os_updates_lines()
     if base:
-        lines += firewalld_lines() if host.target == "ucore" else baseline_lines()
+        lines += baseline_lines(firewalld=host.target == "ucore")
     if mounts:
         # how each data disk's key is kept (never the key: it comes before the role, or with the machine's pieces)
         ways = {at: unlock.data_way(host) for _d, at, _f, e in mounts if e}
@@ -1254,7 +1259,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     post = (host.cfg.get("post_script") or "").rstrip("\n")
     # pasted as written: indenting it would break a heredoc whose terminator must start the line
     lines += (post.splitlines() if post.strip() else ["    :"])
-    # its maintenance window, its OS updates and (not uCore) its security baseline: alone (the machine agent, after a
+    # its maintenance window, its OS updates and its security baseline: alone (the machine agent, after a
     # stack of its pieces), and after every apply
     after = ["ks_update_window", "ks_os_updates"] + (["ks_baseline"] if base else [])
     lines += ["}", "", "if [[ ${1:-} == --window ]]; then %s; exit 0; fi" % "; ".join(after),

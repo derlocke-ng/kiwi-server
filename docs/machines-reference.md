@@ -71,7 +71,7 @@ root after the network is up, and never again once
 A Debian, Armbian or Fedora CoreOS machine has a firewall of its own (nftables, the table
 `inet kiwi`); uCore brings firewalld, which kiwi-server sets up. Only SSH and the ports its apps need are open to its networks.
 Its containers, and what comes to it over the VPN, reach it as before. New SSH
-connections from one address are limited to 20 a minute. A machine with the
+connections from one address are limited by the nftables rules to 20 a minute. A machine with the
 `fail2ban` app (every master) keeps that app's own limit instead.
 
 - Every apply writes the rules again from the machine's apps and loads them only
@@ -91,10 +91,13 @@ connections from one address are limited to 20 a minute. A machine with the
   fleet file. On uCore the same setting opens the port in firewalld. A port you take
   off the list is closed again.
 
-Debian and Armbian machines get kernel settings of their own in
-`/etc/sysctl.d/60-kiwi-baseline.conf`: a loose reverse path filter, SYN cookies,
-no ICMP redirects, kernel addresses and the kernel log for root only. uCore and
-CoreOS machines are not changed. The
+## Kernel settings
+
+Every server (Debian, Armbian, Fedora CoreOS on disk or in RAM, and uCore) gets
+the same settings in `/etc/sysctl.d/60-kiwi-baseline.conf`. They keep the reverse
+path filter loose, turn on SYN cookies, refuse ICMP redirects and ignore broadcast
+pings. They also restrict access to kernel addresses and the kernel log. Managed
+desktops get no such file. The
 [design](design/debian-baseline.md) lists every value and why, and what is still
 to be tested on real hardware.
 

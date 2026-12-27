@@ -541,6 +541,13 @@ class TestNames(unittest.TestCase):
         self.assertEqual(rc, 1, out + err)
         self.assertIn("upload the file as an ISO", out)
         self.assertIn("kiwi-server next %s gate --set-up" % util.typed_path(self.path), out)
+        # Kiwi Server's button for it: Set up beside Install at … once the media are made, as the control page has it
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")) as f:
+            app = f.read()
+        offer = app.split("    def set_up_button(self, h):", 1)[1].split("\n    def ", 1)[0]
+        for part in ('self.phase_of(h) != "install"', 'st.get("provider")', 'label="Set up"', "self.confirm_apply(h)"):
+            self.assertIn(part, offer)
+        self.assertEqual(app.count("self.set_up_button("), 3)       # Setup steps, a machine's Next step, its page
 
     def test_tools_missing(self):
         tc = Toolchain()

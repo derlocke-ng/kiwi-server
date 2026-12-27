@@ -52,8 +52,8 @@ kiwi-server next
 `init` asks where the master runs, its public IP address, how your devices reach the Internet, what the first node does
 and where backups go. *Later* leaves your files without a backup. Write down the recovery key at the end.
 
-`next` does one step at a time. After a provider install use
-[`next` with `--set-up`](first-network.md#build-the-machines) for that server. Installing again erases it again.
+`next` does one step at a time. After an install at a hosting provider, `next --set-up` sets that server up;
+installing again erases it again.
 
 You have no server yet? Answer *No master yet*. The machines then work on your local network only, and a master can come
 later.

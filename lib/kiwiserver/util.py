@@ -326,10 +326,15 @@ def _write(path, data, mode, binary):
         os.makedirs(d, exist_ok=True)
     tmp = tmp_name(path)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with (os.fdopen(fd, "wb") if binary else os.fdopen(fd, "w", encoding="utf-8")) as f:
-        f.write(data)
-    os.chmod(tmp, mode)
-    settle(tmp, path)
+    try:
+        with (os.fdopen(fd, "wb") if binary else os.fdopen(fd, "w", encoding="utf-8")) as f:
+            f.write(data)
+        os.chmod(tmp, mode)
+        settle(tmp, path)
+    except BaseException:           # a full disk, or stopped half way: the half-written file goes, `path` is as it was
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
 
 
 class Made:

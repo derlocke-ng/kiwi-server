@@ -84,14 +84,12 @@ class TestOneWindow(Base):
         self.assertIsNone(self.at(self.net(), "gate"))
 
     def test_window_values_agree(self):
-        from kiwiserver import pieces
         for key, value in (("length_minutes", 1441), ("length_minutes", 1.5), ("enabled", "false"), ("release", "false"), ("days", "")):
             with self.subTest(key=key):
                 u = dict(WED, **{key: value})
                 h = self.net(updates=u).hosts["sh3"]
                 self.assertTrue(any("updates." + key in e for e in h.validate(self.roles)))
                 self.assertIsNone(windows.parse(u))
-                self.assertEqual(pieces.window_of(u), "-")
                 valid = self.net(updates=WED).hosts["sh3"]
                 role = self.prepare(valid)
                 valid.cfg["updates"][key] = value

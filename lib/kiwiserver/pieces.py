@@ -186,12 +186,17 @@ def window_of(updates):
     """A machine's update window as its agent reads it: "Sun,Sat@03:30+90" (those days, from that time, for
     that many minutes), or "-" when the machine has none (updates off, or written in a way nobody can read).
     No days: every day, as its timer and Zincati take it (an agent got "-" there, and never had a window)."""
-    from . import windows
-    parsed = windows.parse(updates)
-    if not parsed:
+    u = updates or {}
+    days = [str(d)[:3].capitalize() for d in (u.get("days") or [])] or list(DAYS)
+    at = str(u.get("time") or "")
+    try:
+        length = int(u.get("length_minutes") or 0)
+    except (TypeError, ValueError):
+        length = 0
+    if not u.get("enabled", True) or not days or any(d not in DAYS for d in days) \
+            or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) or not 0 < length <= 24 * 60:
         return "-"
-    days, _start, length = parsed
-    return "%s@%s+%d" % (",".join(DAYS[d] for d in days), updates["time"], length)
+    return "%s@%s+%d" % (",".join(days), at, length)
 
 
 def _window_starts(window, now, tz):

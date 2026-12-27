@@ -99,7 +99,7 @@
 {%- endmacro %}
 
 {% macro kept(k, v) -%}
-{% if k == "history_days" %}Messages: {{ v }} days on the server{% elif k == "file_days" %}Files sent: {{ v }} days{{ " (0: until the account goes)" if v == 0 }}{% elif k == "paste_expire" %}Each paste as its writer chooses; the page suggests {{ v }}{% elif k == "keep_days" %}{{ "Events: no limit set" if not v else "Events dated more than " ~ v ~ " days back are refused" }}{% elif k == "nextcloud_activity" %}The activity list: {{ v }} days (Nextcloud's default); files, versions and the trash: {{ OPEN }} (Nextcloud's defaults, "auto"){% elif k == "pihole_days" %}Name lookups with the device's address: {{ v }} days (Pi-hole's default; kiwi-server sets none){% elif k == "audit" %}The audit log: until someone deletes it (it is not rotated){% endif %}
+{% if k == "history_days" %}Messages: {{ v ~ " days on the server" if v else "on the server until the account or the room goes" }}{% elif k == "file_days" %}Files sent: {{ v }} days{{ " (0: until the account goes)" if v == 0 }}{% elif k == "paste_expire" %}Each paste as its writer chooses; the page suggests {{ v }}{% elif k == "keep_days" %}{{ "Events: no limit set" if not v else "Events dated more than " ~ v ~ " days back are refused" }}{% elif k == "nextcloud_activity" %}The activity list: {{ v }} days (Nextcloud's default); files, versions and the trash: {{ OPEN }} (Nextcloud's defaults, "auto"){% elif k == "pihole_days" %}Name lookups with the device's address: {{ v }} days (Pi-hole's default; kiwi-server sets none){% elif k == "audit" %}The audit log: until someone deletes it (it is not rotated){% endif %}
 {%- endmacro %}
 
 {% macro processor(p) -%}

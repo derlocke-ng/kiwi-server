@@ -178,6 +178,19 @@ class TestDocuments(Base):
         self.assertIn("Verzeichnis von Verarbeitungstätigkeiten", de[compliance.FILES["de"]["processing"]])
         self.assertIn("Datenzugriff der Finanzverwaltung", de[compliance.FILES["de"]["procedure"]])
 
+    def test_how_long_chats_stay_is_the_set_number_of_days(self):
+        """xmpp.history_days as the machine has it: its default, a number of its own, and 0 (nothing deletes them)."""
+        for set_, en, de in (({}, "Messages: 365 days on the server", "Nachrichten: 365 Tage auf dem Server"),
+                             ({"history_days": 90}, "Messages: 90 days on the server", "Nachrichten: 90 Tage auf dem Server"),
+                             ({"history_days": 0}, "Messages: on the server until the account or the room goes",
+                              "Nachrichten: auf dem Server, bis das Konto oder der Raum gelöscht wird")):
+            data = copy.deepcopy(FLEET)
+            node = data["hosts"]["papaya"]["node"]
+            node["modules"] = node["modules"] + ["xmpp"]
+            node["xmpp"] = dict(set_)
+            for lang, said in (("en", en), ("de", de)):
+                self.assertIn(said, self.make(lang, data)[compliance.FILES[lang]["processing"]])
+
     def test_no_secret_and_no_address_is_in_any_document(self):
         fleet, roles, ms = self.load()
         from kiwiserver import recovery

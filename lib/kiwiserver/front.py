@@ -446,6 +446,12 @@ def with_network(words, parser, said=None):
         if os.path.isdir(named) and os.path.isfile(os.path.join(named, "fleet.yaml")):
             return words[:pos[slot]] + [os.path.join(named, "fleet.yaml")] + words[pos[slot] + 1:]
         return words
+    at = pos[slot - 1] + 1 if slot else 1
+    if cmd == "secrets" and first in ("autolock", "screen-watch"):
+        # Both apply to every secret store on this computer, even before it knows a network.
+        if not ask("kiwi-server secrets %s acts on this computer. Go on? [y/N] " % first):
+            raise KiwiError("not done: kiwi-server secrets %s wants a yes at a terminal" % first)
+        return words[:at] + ["-"] + words[at:]
     if optional and default_network() == (None, []):
         return words                    # build, sources: their own word on what they need (no guess either way)
     path, why = resolve(cmd)
@@ -458,7 +464,6 @@ def with_network(words, parser, said=None):
                                  % (said, where(path), why)):
         raise KiwiError("not done: kiwi-server %s on the default network %s wants a yes at a terminal, or the "
                         "network named" % (said, where(path)))
-    at = pos[slot - 1] + 1 if slot else 1
     return words[:at] + [path] + words[at:]
 
 

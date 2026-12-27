@@ -103,6 +103,42 @@ class TestRestoreIntoAFolder(Base):
                 tar.addfile(info, io.BytesIO(data))
         return backup.encrypt(buf.getvalue(), PASSPHRASE)
 
+    def test_a_final_link_is_not_the_same_file_even_when_its_bytes_match(self):
+        write(os.path.join(self.tmp, "other"), "mine")
+        os.symlink("other", os.path.join(self.tmp, "fleet.yaml"))
+        self.assertTrue(backup.differs(self.tmp, "fleet.yaml", b"mine"))
+
+    def test_an_existing_folder_matches_only_a_folder(self):
+        os.mkdir(os.path.join(self.tmp, "notes"))
+        self.assertFalse(backup.differs(self.tmp, "notes", None))
+        self.assertTrue(backup.differs(self.tmp, "notes", b""))
+        write(os.path.join(self.tmp, "file"), "mine")
+        self.assertTrue(backup.differs(self.tmp, "file", None))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read the file")
+    def test_a_file_that_cannot_be_compared_counts_as_another(self):
+        path = os.path.join(self.tmp, "fleet.yaml")
+        write(path, "mine")
+        os.chmod(path, 0)
+        self.assertTrue(backup.differs(self.tmp, "fleet.yaml", b"mine"))
+
+    def test_an_unsafe_member_stops_the_restore_before_the_first_file(self):
+        into = os.path.join(self.tmp, "back")
+        data = self.older_kind({"fleet.yaml": (b"hosts: {}", 0o600), "../outside": (b"x", 0o600)})
+        with self.assertRaisesRegex(KiwiError, "refusing archive member"):
+            backup.restore(data, PASSPHRASE, into)
+        self.assertFalse(os.path.exists(into))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "outside")))
+
+    def test_a_restore_uses_the_data_filter_when_available(self):
+        if not hasattr(tarfile, "data_filter"):
+            self.skipTest("no tar data filter")
+        data = self.older_kind({"fleet.yaml": (b"network", 0o600)})
+        def fallback(member, path):
+            self.fail("the restore left the filter to tarfile's default")
+        with mock.patch.object(tarfile.TarFile, "extraction_filter", staticmethod(fallback)):
+            backup.restore(data, PASSPHRASE, os.path.join(self.tmp, "back"))
+
     def test_what_is_there_is_not_written_over(self):
         """The older kind went over a folder's newer fleet file and gave every other file there 0600."""
         data = self.older_kind({"fleet.yaml": (b"hosts: {old: {}}\n", 0o600), "secrets/seed": (b"S" * 32, 0o600)})
@@ -460,6 +496,102 @@ class TestOffsiteLogin(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             cli.cmd_restore(args)
         self.assertEqual(kept, ["/tmp/x/prod.yaml"])
+
+
+class TestBackupInputs(Base):
+    def test_a_signature_counts_only_for_its_own_key_and_list(self):
+        manifest = {"fleet": "a.yaml"}
+        manifest["signature"] = backup._signature("ours", manifest)
+        self.assertTrue(backup.signed_with(manifest, "ours"))
+        self.assertFalse(backup.signed_with(manifest, "another"))
+        self.assertFalse(backup.signed_with(dict(manifest, fleet="b.yaml"), "ours"))
+        self.assertFalse(backup.signed_with({}, "ours"))
+
+    def test_a_network_without_a_store_needs_a_passphrase_copy(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        with self.assertRaisesRegex(KiwiError, "no secret store"):
+            backup.create_copy(f)
+
+    def test_a_key_list_must_be_text(self):
+        with self.assertRaisesRegex(KiwiError, "list of keys"):
+            backup._check_recipients(b"age1" + b"a" * 58 + b"\n# \xff\n")
+
+    def test_a_newer_copy_format_is_refused(self):
+        with mock.patch.object(backup, "FORMAT", backup.FORMAT + 1):
+            data = backup.pack("fleet.yaml", {})
+        with self.assertRaisesRegex(KiwiError, "newer kiwi-server"):
+            backup.read_copy(data)
+
+    def test_a_file_named_in_the_list_may_not_be_missing(self):
+        files = {"secrets.age": b"store", "secrets.recipients": b"age1" + b"a" * 58, "fleet.yaml.age": b"fleet"}
+        data = backup.pack("fleet.yaml", dict(files, **{"notes.age": b"notes"}))
+        # Rewrite the tar without the last member, keeping its original manifest.
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=io.BytesIO(data)) as src, tarfile.open(fileobj=buf, mode="w") as dst:
+            for member in src:
+                if member.name != "notes.age":
+                    dst.addfile(member, src.extractfile(member))
+        with self.assertRaisesRegex(KiwiError, "not the ones its list names"):
+            backup.read_copy(buf.getvalue())
+
+    def test_the_named_recovery_file_must_exist(self):
+        with self.assertRaisesRegex(KiwiError, "recovery key file not found"):
+            backup.recovery_key(os.path.join(self.tmp, "absent"))
+
+    def test_no_recovery_prompt_without_a_terminal(self):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(backup.sys, "stdin", io.StringIO()), \
+                mock.patch("getpass.getpass", side_effect=AssertionError("asked")):
+            with self.assertRaisesRegex(KiwiError, "give --recovery-file"):
+                backup.recovery_key()
+
+    def test_the_recovery_key_in_the_environment_must_be_a_key(self):
+        with mock.patch.dict(os.environ, {"KIWI_RECOVERY_KEY": "not a key"}):
+            with self.assertRaisesRegex(KiwiError, "starts with AGE"):
+                backup.recovery_key()
+
+    def test_the_named_passphrase_file_must_exist(self):
+        with self.assertRaisesRegex(KiwiError, "passphrase file not found"):
+            backup.passphrase(path=os.path.join(self.tmp, "absent"))
+
+    def test_an_empty_first_line_is_no_passphrase(self):
+        path = os.path.join(self.tmp, "pass")
+        for text in ("", "  \nsecond line\n"):
+            write(path, text)
+            with self.assertRaisesRegex(KiwiError, "file is empty"):
+                backup.passphrase(path=path)
+
+    def test_no_passphrase_prompt_without_a_terminal(self):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(backup.sys, "stdin", io.StringIO()), \
+                mock.patch("getpass.getpass", side_effect=AssertionError("asked")):
+            with self.assertRaisesRegex(KiwiError, "no backup passphrase"):
+                backup.passphrase()
+
+    def test_an_empty_typed_passphrase_is_refused(self):
+        with mock.patch.dict(os.environ, {"KIWI_BACKUP_PASS": ""}), mock.patch.object(backup.sys.stdin, "isatty", return_value=True), \
+                mock.patch("getpass.getpass", return_value=""):
+            with self.assertRaisesRegex(KiwiError, "empty backup passphrase"):
+                backup.passphrase(confirm=True)
+
+    def test_the_two_typed_passphrases_must_match(self):
+        with mock.patch.dict(os.environ, {"KIWI_BACKUP_PASS": ""}), mock.patch.object(backup.sys.stdin, "isatty", return_value=True), \
+                mock.patch("getpass.getpass", side_effect=["one", "two"]):
+            with self.assertRaisesRegex(KiwiError, "passphrases differ"):
+                backup.passphrase(confirm=True)
+
+    def test_an_unavailable_openssl_is_named(self):
+        with mock.patch.dict(os.environ, {"PATH": self.tmp}):
+            with self.assertRaisesRegex(KiwiError, "openssl is required"):
+                backup.encrypt(b"network", PASSPHRASE)
+
+    def test_a_failed_openssl_is_not_an_empty_backup(self):
+        with self.assertRaisesRegex(KiwiError, "openssl:"):
+            backup._openssl(["-no-such-option"], b"network", PASSPHRASE)
+
+    def test_a_missing_gzip_trailer_stops_the_restore(self):
+        import gzip
+        data = gzip.compress(b"contents")
+        with self.assertRaisesRegex(EOFError, "cut short"):
+            backup._gunzip(data[:-1], 1000, KiwiError("large"))
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ elif me == "sync":
     sys.exit(1 if s.get("sync_fails") else 0)
 elif me == "findmnt":
     if any("VFS-OPTIONS" in x for x in a):
-        print("%s %s /" % (s.get("bootfs", "ext4"), s.get("bootopts", "rw,relatime rw,seclabel")))
+        print("%s %s %s" % (s.get("bootfs", "ext4"), s.get("bootopts", "rw,relatime rw,seclabel"), s.get("bootroot", "/")))
     elif "FSTYPE" in a:
         print("tmpfs" if s.get("ram") else "xfs")
     elif "SOURCE,TARGET" in a:
@@ -258,6 +258,11 @@ class OnMachine(unittest.TestCase):
         self.assertEqual(m.slots(), {SYS: 0, DATA: 0, USB: 1})
 
     # ---- which machine it is ----
+    def test_the_last_login_also_requires_a_known_host_key(self):
+        with mock.patch.object(remote, "run") as run:
+            wipe.reached(self.host, "core@quince", ["-p", "2222"])
+        run.assert_called_once_with("core@quince", "true", options=["-p", "2222"], timeout=mock.ANY, strict=True)
+
     def test_both_go_over_a_strict_connection_of_their_own(self):
         m = self.machine()
         self.erase()
@@ -311,6 +316,15 @@ class OnMachine(unittest.TestCase):
         got = self.fates(mounts={"/": "/dev/vda4", "/home": "/dev/mapper/luks-home"}, links={"/dev/mapper/luks-home": "/dev/dm-0"},
                          slaves={"dm-0": ["sdc1"]}, crypttab="", types={"/dev/vda4": "ext4"}, luks={"/dev/sdc1": at_home["/dev/sdc1"]})
         self.assertEqual(got, {"/dev/vda4": ("readable", "system"), "/dev/sdc1": ("stays", "other"), "/mnt/data": ("stays", "missing")})
+
+    def test_a_machine_without_a_system_disk_is_refused_unless_it_runs_in_ram(self):
+        found = {"ram": False, "open": [], "system": [], "tool": True}
+        self.assertIn("did not say what its system is on", wipe.cannot(self.host, found))
+        self.assertEqual(wipe.cannot(self.host, dict(found, ram=True)), "")
+
+    def test_an_encrypted_system_still_needs_cryptsetup_to_erase_it(self):
+        found = {"ram": False, "open": [], "system": [{"uuid": SYS}], "tool": False}
+        self.assertIn("has no cryptsetup", wipe.cannot(self.host, found))
 
     def test_a_system_disk_in_the_clear_is_never_erased(self):
         self.machine(mounts={"/": "/dev/vda4", "/home": "/dev/mapper/luks-root"}, types={"/dev/vda4": "ext4"},
@@ -407,6 +421,25 @@ class OnMachine(unittest.TestCase):
             self.assertEqual(m.slots()[SYS], 2)
         self.machine(fails={"blkid": [["-o device", 2]]}, luks={}, types={})       # (2 and nothing: there is no device)
         self.assertEqual(self.look()["other"], [])
+
+    def test_only_a_luks_id_can_be_sent_back_for_a_missing_data_disk(self):
+        for before, want in ((DATA, DATA), ("wrong-id", ""), (DATA + "\n/mnt/other", "")):
+            with self.subTest(before), mock.patch.object(remote, "run", return_value=b"whose ours\nlooked\n") as run:
+                self.look({"data": {"/mnt/data": before}})
+                self.assertEqual(run.call_args.args[2].decode(), "%s\n/mnt/data\tLABEL=data\t%s\n" % (MARK, want))
+
+    def test_a_disk_list_cut_after_a_complete_row_still_stops_the_look(self):
+        said = "whose ours\ntool\nsystem /dev/vda4 %s 2\n" % SYS
+        with mock.patch.object(remote, "run", return_value=said.encode()):
+            with self.assertRaisesRegex(KiwiError, "did not say which disks"):
+                self.look()
+
+    def test_a_disk_with_an_invalid_luks_id_stops_the_look(self):
+        for uid in ("1234567", "1234567g", "a" * 65):
+            answer = "whose ours\nsystem /dev/vda4 %s 2\nlooked\n" % uid
+            with self.subTest(uid), mock.patch.object(remote, "run", return_value=answer.encode()):
+                with self.assertRaisesRegex(KiwiError, "does not say its LUKS id"):
+                    self.look()
 
     def test_a_line_of_a_luks_disk_reads_whole_or_not_at_all(self):
         """The same review: the place of a data disk is its last field, all of it; a line without it does not read."""
@@ -612,6 +645,13 @@ class OnMachine(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(copy, "20261226T040000Z.age", "inside")))
         self.assertTrue(os.path.exists(os.path.join(elsewhere, "20261226T030000Z.age")))
         self.assertEqual(m.slots()[SYS], 0)
+
+    def test_a_subdirectory_mounted_at_boot_keeps_its_files(self):
+        self.machine(bootroot="/somebody-else")
+        copy = self.copy_on_boot()
+        got = self.erase({"system": [], "data": []})
+        self.assertEqual(got["copy"], "unseen")
+        self.assertTrue(os.path.isfile(os.path.join(copy, "20261226T030000Z.age")))
 
     def test_what_is_not_its_folder_on_its_boot_partition_is_not_touched(self):
         """Review of #1268: a file system mounted at that folder, a link in its place, a boot partition that is not mounted, or a
@@ -1325,6 +1365,18 @@ class TestRemoveAndErase(Base):
         self.assertIn("quince does not answer. Nothing was erased", said)
         self.assertEqual(self.m.asked, [])
 
+    def test_the_erase_question_already_refuses_the_control_node(self):
+        f = self.net()
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "quince"}):
+            self.assertIn("control node", self.question(f)["can"])
+        self.assertEqual(self.m.slots()[SYS], 2)
+
+    def test_a_control_node_is_protected_before_its_settings_are_resolved(self):
+        host = self.net().hosts["quince"]
+        host.modules = []
+        host.role_settings_raw["modules"] = ["control"]
+        self.assertIn("control node", wipe.never(host))
+
     def test_never_the_control_node(self):
         f = self.net()
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "quince"}):
@@ -1497,6 +1549,11 @@ class TestRemoveAndErase(Base):
         self.assertIn("vpn.example.org", wipe._written(h))
         h.standby_of, h.standby_endpoint = "crumble", "203.0.113.8"             # (it carries its master's name)
         self.assertEqual([a for a in wipe._written(h) if a], ["192.168.2.9/24", "203.0.113.8"])
+
+    def test_a_server_protected_by_address_is_refused_before_formatting(self):
+        f, api = self.rented()
+        with mock.patch.dict(os.environ, {"KIWI_NEVER": "203.0.113.9"}):
+            self.refused(f, api, "KIWI_NEVER")
 
     def test_a_server_that_is_not_surely_this_machine_is_never_touched(self):
         (f, api), self.up = self.rented(), False

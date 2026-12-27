@@ -103,7 +103,17 @@ class Peers:
         c = self.state["clients"].get(cid)
         if c is None:
             raise KiwiError("%s: no VPN peer %s" % (self.name, cid))
-        ipaddress.ip_address(address)
+        from . import bootrelay, cli
+        try:
+            ip = ipaddress.IPv4Address(str(address))
+        except ValueError:
+            raise KiwiError("%s: %s is not an IPv4 address" % (self.name, address))
+        address = str(ip)
+        boot = bootrelay.boot_range(self.fleet)       # the address for names is in it too
+        reserved = {self.state["server"].get("address"), self.vs.get("server_ip")}
+        reserved.update(cli.master_address(self.fleet, m) for m in self.fleet.masters())
+        if address in reserved or (boot and ip in boot):
+            raise KiwiError("%s: %s is reserved for the masters or the boot names" % (self.name, address))
         if any(x.get("address") == address for k, x in self.state["clients"].items() if k != cid):
             raise KiwiError("%s: %s has another VPN peer already" % (self.name, address))
         c["address"] = address

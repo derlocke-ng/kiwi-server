@@ -5257,11 +5257,12 @@ def rotate_job(rest):
                 "argv": ["ca"] + (["--key-type", step] if step else []), "busy": "Rotating the CA…"}
     if what == "wireguard" and arg:
         step = arg[1] if len(arg) > 1 else ""
-        if step not in ("", "switch", "cancel", "finish", "back"):
+        if step not in ("", "switch", "switch-anyway", "cancel", "finish", "back"):
             return None
         return {"fields": dict({"action": "rotate-wireguard", "module": arg[0]}, **({"at": step} if step else {})),
-                "argv": ["wireguard", arg[0]] + (["--" + step] if step else []),
+                "argv": ["wireguard", arg[0]] + (["--switch", "--anyway"] if step == "switch-anyway" else ["--" + step] if step else []),
                 "busy": {"": "Announcing a new WireGuard key…", "switch": "Switching to the new WireGuard key…",
+                         "switch-anyway": "Switching to the new WireGuard key…",
                          "cancel": "Forgetting the new WireGuard key…", "finish": "Finishing the WireGuard key's rotation…",
                          "back": "Back to the old WireGuard key…"}[step]}
     return None
@@ -5399,9 +5400,15 @@ def rotate_keys(net, rot):
                 said = ("The switch waits for %s" % _waiting(w["switch_waits"])) if w.get("switch_waits") else \
                     ("Switch: %s%s" % ("window, " if w.get("window") else "", w["switches_words"])
                      if w.get("switches_words") else "Announced %s" % _day(w.get("begun")))
-                rows.append(row(m, said, info=info_of(_who_why(w.get("switch_waits") or [])), buttons=[button("Switch now…", do + ":switch", "suggested", [
-                    "Switch %s to its new WireGuard key now?" % m, "Its VPN server starts again; machines and desktops lose "
-                    "their tunnel to it for a few minutes and follow by themselves.", "Switch"])],
+                # (a switch by hand cuts off whoever has not fetched the new key: named; without a control node's word nobody can be)
+                cost = ("Not fetched yet: %s. They are cut off from the VPN until they have it."
+                        % facts.listed([x.get("name") for x in w["switch_waits"]], 60)) if w.get("switch_waits") else (
+                    "Its VPN server starts again; machines and desktops lose their tunnel to it for a few minutes and follow by "
+                    "themselves." if "switch_waits" in w else
+                    "Machines and desktops lose their tunnel for a few minutes; whoever has not fetched the new key is cut off until then.")
+                rows.append(row(m, said, info=info_of(_who_why(w.get("switch_waits") or [])), buttons=[button(
+                    "Switch now…", do + (":switch" if w.get("switch_waits") == [] else ":switch-anyway"), "suggested",
+                    ["Switch %s to its new WireGuard key now?" % m, cost, "Switch"])],
                     menu=[{"label": "Cancel…", "line": "The new key is forgotten", "do": do + ":cancel",
                            "ask": ["Forget the new WireGuard key of %s?" % m, "Nothing has switched yet.", "Forget"]}]))
             else:

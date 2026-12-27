@@ -53,7 +53,7 @@ ACTIONS = {
     "rotate-ring": ("rotate", False),   # new keys for an unlock ring (module: its name), every disk bound again
     "rotate-luks": ("rotate", True),    # a new LUKS password for a machine's disk, the old one out (luks.renew)
     "rotate-ca": ("rotate", False),     # the network's CA (docs/design/rotate-ca-vpn.md); at: "" begin, finish, undo
-    "rotate-wireguard": ("rotate", False),  # a master's WireGuard key (module: the master); at: "" announce, switch, finish, back, cancel
+    "rotate-wireguard": ("rotate", False),  # a master's WireGuard key (module: the master); at: "" announce, switch, switch-anyway, finish, back, cancel
     "restore": ("backups", True), "unlock": ("unlock", True), "remove": ("remove", True),
     "remove-erase": ("remove", True),   # ...erased first (wipe.py): at: its name as the person typed it; module: the data that
                                         # is only on it and that they gave up, a,b
@@ -5075,14 +5075,20 @@ class Control:
                     raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
             return list(self.kiwi) + ["rotate", self.fleet_path, "ca"] + (["--" + at] if at else []) + (
                 ["--key-type", module] if module and not at else []) + auto
-        if action == "rotate-wireguard":    # module: the master; at: "" (announce), switch, finish, back, cancel
-            if not MODULE.match(module or "") or at not in ("", "switch", "finish", "back", "cancel"):
+        if action == "rotate-wireguard":    # module: the master; at: "" (announce), switch, switch-anyway, finish, back, cancel
+            if not MODULE.match(module or "") or at not in ("", "switch", "switch-anyway", "finish", "back", "cancel"):
                 raise KiwiError("which master, and which step?")
             if at == "finish":              # refused while a machine, desktop or standby master is on the old key
                 waits = ((self.rotation_steps().get("wireguard") or {}).get(module) or {}).get("waits")
                 if waits:
                     raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
-            return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (["--" + at] if at else []) + auto
+            if at == "switch":              # refused while somebody has not fetched the new key: named, and switch-anyway does it
+                behind = ((self.rotation_steps().get("wireguard") or {}).get(module) or {}).get("switch_waits")
+                if behind:
+                    from . import rotate as rotatemod
+                    raise rotatemod.not_fetched(module, [(w["name"], w["why"]) for w in behind], app=True)
+            return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (
+                ["--switch", "--anyway"] if at == "switch-anyway" else ["--" + at] if at else []) + auto
         if action == "rotate-machine-key":  # hosts: these (none: all that wait, else all); at "skip": they stay as they are
             if at not in ("", "skip") or at and not hosts:
                 raise KiwiError("which machine?")

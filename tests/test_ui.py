@@ -1854,6 +1854,19 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(rows["kiwiCA.pem"]["where"], "page")
         self.assertEqual(rows["crumble"]["sub"], "Switch: window, 2026-12-13 03:30")
         self.assertEqual(rows["sorbet"]["buttons"][0]["do"], "rotate:wireguard:sorbet:finish")
+        # Switch now names who has not fetched the new key; without a control node's word nobody can be named, and it says so
+        rot = made_up_rotation(True)
+        w = next(w for w in rot["wireguard"] if w["name"] == "crumble")
+        for waits, do, says in (([], "switch", "follow by themselves"),
+                                ([{"name": "annas-pixel", "why": "x"}], "switch-anyway", "Not fetched yet: annas-pixel. They are cut off"),
+                                (None, "switch-anyway", "whoever has not fetched the new key is cut off")):
+            w.pop("switch_waits", None)
+            w.update({} if waits is None else {"switch_waits": waits})
+            shown = next(r for p in ui.rotate_keys(made_up_net(side="app"), rot)["parts"] if p["kind"] == "group" for r in p["rows"]
+                         if r["title"] == "crumble")["buttons"][0]
+            self.assertEqual(shown["do"], "rotate:wireguard:crumble:" + do)
+            self.assertIn(says, shown["ask"][1])
+        self.assertEqual(ui.rotate_job("wireguard:crumble:switch-anyway")["argv"], ["wireguard", "crumble", "--switch", "--anyway"])
         self.assertIn("annas-pixel", rows["crumble: devices to update"]["sub"])
         # each do as each side runs it
         self.assertEqual(ui.rotate_job("ssh"), {"fields": {"action": "rotate"}, "argv": ["ssh"], "busy": "Rotating SSH keys…"})

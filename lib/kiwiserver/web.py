@@ -1839,8 +1839,8 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 {% if w.switched %}switched {{ said_at(w.switched) }}{% elif w.begun %}announced {{ said_at(w.begun) }}, not switched{% elif w.last %}last rotated {{ said_at(w.last, "%Y-%m-%d") }}{% else %}never rotated{% endif %}</span>
 {% if not w.begun %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Announce a new WireGuard key for {{ w.name }}? Nothing changes until it switches.')">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><button class="small">Announce new key</button></form>
-{% elif not w.switched %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Switch {{ w.name }} to its new WireGuard key now? Its VPN server starts again, and machines lose their tunnel to it for a few minutes; {{ (w.devices|join(', ') ~ ' need their new WireGuard config') if w.devices else 'every machine and desktop follows by itself' }}.')">{{ tok }}
-<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="switch"><button class="small">Switch now</button></form>
+{% elif not w.switched %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Switch {{ w.name }} to its new WireGuard key now? Its VPN server starts again, and machines lose their tunnel to it for a few minutes; {{ (w.devices|join(', ') ~ ' need their new WireGuard config') if w.devices else 'every machine and desktop follows by itself' }}.{% if w.switch_waits %} Not fetched yet: {{ w.switch_waits|map(attribute='name')|join(', ') }}. They are cut off from the VPN until they have it.{% endif %}')">{{ tok }}
+<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="{{ "switch-anyway" if w.switch_waits else "switch" }}"><button class="small">Switch now</button></form>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="cancel"><button class="small">Cancel</button></form>
 {% if w.switch_waits %}<p class="small" style="margin:4px 0 0">The switch waits for: {% for x in w.switch_waits %}<strong>{{ x.name }}</strong> ({{ x.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
 {% elif w.switches_words %}<p class="small" style="margin:4px 0 0">Switches by itself {{ "in its maintenance window, " if w.window }}on {{ w.switches_words }}.</p>{% endif %}
@@ -6811,6 +6811,12 @@ def make_app(control: Control):
         control.look()
         return {"checking": bool(control.looking)}
 
+    def refused(e):
+        """A job that was not started, for a controller: {error}, and for a switch of a master's WireGuard key that somebody has not
+        fetched (rotate.not_fetched) also {reason: "switch-waits", waits: [{name, why}]}: at "switch-anyway" does it all the same."""
+        waits = getattr(e, "waits", None)
+        return dict({"error": str(e)}, **({"reason": e.name, "waits": [{"name": n, "why": w} for n, w in waits]} if waits else {}))
+
     @app.post("/run")
     def run(request: Request, action: str = Form(...), host: list[str] = Form([]), csrf: str = Form(""), at: str = Form(""),
             module: str = Form(""), only: str = Form("")):
@@ -6833,6 +6839,8 @@ def make_app(control: Control):
         except KiwiError as e:
             if action == "backup":              # said where the button is
                 return went(request, "/backups", error="No backup was made: %s" % e)
+            if action == "rotate-wireguard":    # (its question there names who has not fetched the new key)
+                return JSONResponse(refused(e), status_code=400) if wants_json(request) else went(request, "/controllers/lost", error=e)
             return went(request, from_page, error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
 
@@ -7035,7 +7043,7 @@ def make_app(control: Control):
         try:
             return {"job": await run_in_threadpool(control.again, jid, who, (body or {}).get("skip") is True)}
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=404 if str(e) == "no such job" else 400)
+            return JSONResponse(refused(e), status_code=404 if str(e) == "no such job" else 400)
 
     @app.post("/api/jobs/{jid}/stop")
     def api_job_stop(request: Request, jid: str):
@@ -7089,7 +7097,7 @@ def make_app(control: Control):
             jid = await run_in_threadpool(control.start, action, hosts, user=who, at=at, module=module,
                                           only=bool(body.get("only")))      # {"only": true}: set up, never install
         except KiwiError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
+            return JSONResponse(refused(e), status_code=400)
         return {"job": jid}
 
     reporting = {}              # a machine's name -> [its reports' turn, how many hold or wait for it]

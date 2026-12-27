@@ -105,11 +105,15 @@ looks after takes it by itself:
 2. **Switch,** in the master's maintenance window, once every machine and desktop with a tunnel
    to it has the announcement, and every phone Kiwi carries with a tunnel to it has fetched it
    (`vpn_next` in `GET /api/devices/NAME`; a phone Kiwi has not fetched its config from for 30
-   days no longer counts); at once when the master has no window. *Switch now* does it at once
-   and waits for nobody. The master's VPN server (wg-easy) takes the new key and starts again. Its standby
-   masters take the same key. The network data's copy of the master's VPN server and every
-   WireGuard config the network keeps name the new key. The machines' tunnels to it are gone
-   until they follow (step 3): about 3 to 4 minutes, which is why it waits for the window.
+   days no longer counts); at once when the master has no window. *Switch now* does it at once;
+   while somebody has not fetched the new key, it names them and asks (command line: refused without `--anyway`),
+   because they are cut off from the VPN until they have it. The master's VPN server takes the new key (wg-easy
+   starts again for it), and the master is asked which key it runs with (`wg show wg0 public-key`), for up to five
+   minutes where the connection ended with the old key. With any other answer, or none, the old key is put back on the
+   master, no config changes and the switch fails and says what the master answers with. A master that cannot say its key
+   beforehand is not switched at all. Its standby masters take the same key and are asked too. The network data's
+   copy of the master's VPN server and every WireGuard config the network keeps name the new key. The machines'
+   tunnels to it are gone until they follow (step 3): about 3 to 4 minutes, which is why it waits for the window.
 3. **Follow.** A machine or desktop whose tunnel to that master stays silent for 150 seconds takes
    the other of the two keys and starts the tunnel again (the machine agent; on a desktop the
    agent that Kiwi Agent installed). One that reaches the control node gets new pieces or a new
@@ -120,7 +124,8 @@ looks after takes it by itself:
    and its standby masters with it (*Finish now*: at once). The announcement leaves the pieces
    and profiles. Refused while one of them is behind.
 
-**The way back:** before the switch, *Cancel* forgets the new key. After it, *Back to the old
+**The way back:** before the switch, *Cancel* forgets the new key (refused when a switch was cut off and
+the master may have the new one: switch it again first). After it, *Back to the old
 key* puts the old key on the master again, and the machines and desktops that took the new one
 go back the same way: silent for 150 seconds, the other key. The control node does not switch
 again by itself after that: *Switch now* does.
@@ -184,7 +189,7 @@ on Controllers).
   their own.
 
 The command line: `kiwi-server rotate NETWORK ca [--key-type KIND] [--finish | --undo]` and
-`kiwi-server rotate NETWORK wireguard MASTER [--switch | --finish | --back | --cancel]`.
+`kiwi-server rotate NETWORK wireguard MASTER [--switch [--anyway] | --finish | --back | --cancel]`.
 
 ## Open
 

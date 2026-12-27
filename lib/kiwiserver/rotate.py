@@ -1244,15 +1244,112 @@ def plain_devices(fleet, key):
     return out
 
 
-def _master_put(h, tgt, private, public, runner):
+ASK_EVERY = 5           # seconds between two tries of a master that does not answer
+UNREAD_FOR = 300        # seconds a master is asked for its key again: a computer that reaches it through the VPN is out until its tunnel follows
+
+# the key the master's running VPN server has (its conf can name another one: a conf that was put there and not loaded)
+_KEY_SH = """[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
+rt=${STACK_RUNTIME:-podman} c=${STACK_PREFIX:-km}-vpn-server n=0
+while :; do
+  got=$("$rt" exec "$c" wg show wg0 public-key 2>/dev/null) || got=
+  n=$((n + 1))
+  [ "$got" != @WANT@ ] && [ "$n" -lt @TRIES@ ] || break
+  sleep 2
+done
+echo "key ${got:-none}"
+"""
+
+
+def _key_of(h, tgt, want, runner, tries=20, reach=None):
+    """(the public key h's running VPN server answers with or "", why it could not be read): asked every two seconds until it is
+    `want`, `tries` times. `reach`: a connection that ends is made again, for UNREAD_FOR (the new key cuts one through the VPN)."""
+    script = _KEY_SH.replace("@WANT@", shlex.quote(want)).replace("@TRIES@", str(tries))
+    end, again = time.monotonic() + UNREAD_FOR, False
+    while True:
+        try:
+            out = remote.run(tgt, script, runner=runner, timeout=2 * tries + 60, strict=again)
+            got = re.search(rb"(?m)^key ([A-Za-z0-9+/]{43}=)$", out or b"")
+            return (got.group(1).decode(), "") if got else ("", "its VPN server does not run")
+        except KiwiError as e:
+            why = str(e)
+        if reach is None or time.monotonic() >= end:
+            return "", why
+        time.sleep(ASK_EVERY)
+        try:
+            tgt, again = reach(h), True
+        except KiwiError:
+            pass
+
+
+def _master_takes(h, tgt, reach, private, public, was_private, was_public, runner):
+    """The master's VPN server from the key `was_public` to `public`, and asked whether it runs with it: its state (_master_put).
+    When it does not, or cannot be asked, `was` is put back, so that the network's data, the master and the configs agree, and
+    a NotTaken says what it answers with."""
+    lost = []
+    st = _master_put(h, tgt, private, public, runner, lost)
+    got, why = _key_of(h, tgt, public, runner, reach=reach)
+    if got == public:
+        return st
+    says = ("still answers with the one it had" if got == was_public else "answers with another one, %s" % got
+            if got else "does not say which WireGuard key it has (%s)" % why) + ("; %s" % lost[0] if lost and got else "")
+    if not was_private:
+        raise NotTaken(says, "the key it had is not in the network data")
+    lost = []
+    try:
+        tgt = reach(h)
+        _master_put(h, tgt, was_private, was_public, runner, lost)
+        got, why = _key_of(h, tgt, was_public, runner)
+    except KiwiError as e:
+        got, why = "", str(e)
+    raise NotTaken(says, "" if got == was_public else str(lost[0]) if lost else why or "it answers with %s" % got)
+
+
+class NotTaken(KiwiError):
+    """A master whose VPN server did not take a WireGuard key: `says`, what it answers with; `unsure`, why the key it had
+    is not known to be on it again ("": it is)."""
+
+    def __init__(self, says, unsure=""):
+        super().__init__(says)
+        self.says, self.unsure = says, unsure
+
+
+def _standby_answers(x, tgt, public, runner):
+    """A KiwiError when the standby master's VPN server runs with another key than its master's. One that does not run takes
+    its key at its start."""
+    got, _why = _key_of(x, tgt, public, runner, tries=5)
+    if got and got != public:
+        raise KiwiError("its VPN server answers with another WireGuard key")
+
+
+def not_fetched(master, waits, app=False):
+    """The refusal of a switch by hand while somebody has not got the master's new WireGuard key (wireguard_waits, step "switch",
+    and the phones: Control.phone_waits): NamedError "switch-waits", `waits` its [(name, why)]. `app`: the page says it."""
+    from . import facts
+    who, names, have = waits_words(waits), facts.listed([n for n, _w in waits], 120), "has" if len(waits) == 1 else "have"
+    page = ("%s is not switched: %s %s not fetched its new WireGuard key yet. Switching now cuts them off from the VPN until they have it"
+            % (master, names, have))
+    e = util.NamedError("switch-waits", "%s" % page) if app else util.Worded(
+        "%s is not switched: the switch waits for %s. Switching now cuts them off from the VPN until they have the new WireGuard key: "
+        "--anyway does it all the same" % (master, who), "%s" % page, name="switch-waits")
+    e.waits = list(waits)
+    return e
+
+
+def _master_put(h, tgt, private, public, runner, lost=None):
     """The master's VPN server (wg-easy) with this server key; it starts again with it (its tunnels stop for a
-    few seconds). The state file as it is there now, with the new key, is returned."""
+    few seconds). The state file as it is there now, with the new key, is returned. `lost`: a list that gets the error of a
+    connection that ended meanwhile (one through the VPN does, with the key): the master has to be asked then."""
     import json
     from . import backup as backupmod, wgplain
     if wgplain.plain(h):            # plain WireGuard: the network's data, loaded there without a restart (wg syncconf)
         peers = wgplain.Peers(h.fleet, h)
         peers.set_server_key(private)       # (also when the state names it: a cut can have left the conf behind)
-        wgplain.push(h, tgt, runner)
+        try:
+            wgplain.push(h, tgt, runner)
+        except KiwiError as e:
+            if lost is None:
+                raise
+            lost.append(e)
         return peers.state
     st = backupmod.wireguard_state(h, tgt, runner)
     st["server"]["privateKey"], st["server"]["publicKey"] = private, public
@@ -1260,9 +1357,14 @@ def _master_put(h, tgt, private, public, runner):
     script = ('umask 077\ncat > %s.new && { chmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new; } && mv %s.new %s\n'
               'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
               'echo given' % (f, f, f, f, f, f))
-    out = remote.run(tgt, script, (json.dumps(st, indent=2) + "\n").encode(), runner=runner)
-    if b"given" not in out:
-        raise KiwiError("%s: its VPN server did not take the new WireGuard key" % h.name)
+    try:
+        out = remote.run(tgt, script, (json.dumps(st, indent=2) + "\n").encode(), runner=runner)
+        if b"given" not in out:
+            raise KiwiError("%s: its VPN server did not take the new WireGuard key" % h.name)
+    except KiwiError as e:
+        if lost is None:
+            raise
+        lost.append(e)
     return st
 
 
@@ -1301,6 +1403,9 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
             raise KiwiError("no rotation of %s's WireGuard key is under way" % master)
         if entry.get("switched"):
             raise KiwiError("%s has its new WireGuard key already: --back puts the old one on it again" % master)
+        if entry.get("put"):            # a switch that did not end: forgotten now, everything the network keeps would name a key it has not
+            raise util.Worded("the last switch of %s did not end, and it may have its new WireGuard key: switch it again first (--switch)" % master,
+                              "the last switch of %s did not end, and it may have its new WireGuard key: Switch now again first" % master)
         rot[master] = None
         _save(fleet, state)
         for p in (_wg_key(fleet, master, "next"),):
@@ -1312,19 +1417,32 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
         if not entry or not entry.get("switched"):
             raise KiwiError("%s has not taken a new WireGuard key: nothing to go back from" % master)
         old_private = util.read_text(_wg_key(fleet, master, "old")).strip()
-        st = _master_put(h, reach(h), old_private, entry["old"], runner)
+        copy = json.loads(util.read_text(_wg_copy(fleet, master)))["server"] if os.path.isfile(_wg_copy(fleet, master)) else {}
+        try:
+            st = _master_takes(h, reach(h), reach, old_private, entry["old"],
+                               copy.get("privateKey") if copy.get("publicKey") == entry["new"] else
+                               util.read_text(_wg_key(fleet, master, "next")).strip(), entry["new"], runner)
+        except NotTaken as e:
+            left = ("its new one could not be put back on it (%s)" % e.unsure) if e.unsure else "its new one stays in use"
+            raise util.Worded("%s did not take its old WireGuard key: it %s. No WireGuard config changed, and %s: go back again (--back)"
+                              % (master, e.says, left),
+                              "%s did not take its old WireGuard key: it %s. No WireGuard config changed, and %s: Use old key tries again"
+                              % (master, e.says, left))
         util.write_text(_wg_copy(fleet, master), json.dumps(st, indent=2) + "\n", 0o600)
         for x in standbys:
             from . import backup as backupmod, wgplain
             try:
+                there = reach(x)
                 if wgplain.plain(x):
-                    wgplain.push(x, reach(x), runner)
+                    wgplain.push(x, there, runner)
                 else:
-                    backupmod.put_back_wireguard(x, reach(x), runner)
+                    backupmod.put_back_wireguard(x, there, runner)
+                _standby_answers(x, there, entry["old"], runner)
             except KiwiError as e:
                 say("%s (its standby master) still has the new WireGuard key: %s" % (x.name, e))
         names = _rekey_configs(fleet, entry["new"], entry["old"])
         entry["switched"] = None
+        entry.pop("put", None)
         entry["switch"] = "hand"        # (the control node does not switch again by itself: a person went back)
         _save(fleet, state)
         say("%s has its old WireGuard key again; %d configs name it again. Machines and desktops that took the new one "
@@ -1356,15 +1474,41 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
         if server.get("publicKey") == entry["old"]:     # the old private key, for the way back (--back); a switch that was cut off has it
             util.write_text(_wg_key(fleet, master, "old"), server["privateKey"] + "\n", 0o600)
         private = util.read_text(_wg_key(fleet, master, "next")).strip()
-        st = _master_put(h, reach(h), private, entry["new"], runner)
+        tgt = reach(h)
+        got, why_not = _key_of(h, tgt, "", runner, tries=1)
+        if not got:                     # (asked before anything changes: one that cannot say its key cannot say later that it took the new one)
+            raise KiwiError("%s is not switched, nothing changed: it does not say which WireGuard key it has (%s)" % (master, why_not))
+        old_key = _wg_key(fleet, master, "old")
+        entry["put"] = stamp()          # until it is known which key the master has: a cancel would leave it with one nobody names
+        _save(fleet, state)
+        try:
+            st = _master_takes(h, tgt, reach, private, entry["new"], util.read_text(old_key).strip() if os.path.isfile(old_key) else "",
+                               entry["old"], runner)
+        except KiwiError as e:
+            unsure = getattr(e, "unsure", "")
+            if not unsure:
+                entry.pop("put")
+                _save(fleet, state)
+            if not isinstance(e, NotTaken):
+                raise
+            says = "%s did not take its new WireGuard key: it %s. No WireGuard config changed, and " % (master, e.says)
+            if unsure:
+                says += "its old one could not be put back on it (%s)" % unsure
+                raise util.Worded("%s: switch it again once it answers (--switch)" % says, "%s: Switch now again once it answers" % says)
+            says += "its old one stays in use"
+            raise util.Worded("%s: switch it again (--switch) or forget the new one (--cancel)" % says,
+                              "%s: Switch now tries again, Cancel forgets the new one" % says)
+        entry.pop("put")
         util.write_text(copy, json.dumps(st, indent=2) + "\n", 0o600)       # (a RAM master gets it back from here)
         for x in standbys:              # the same key answers on each standby master
             from . import backup as backupmod, wgplain
             try:
+                there = reach(x)
                 if wgplain.plain(x):
-                    wgplain.push(x, reach(x), runner)
+                    wgplain.push(x, there, runner)
                 else:
-                    backupmod.put_back_wireguard(x, reach(x), runner)
+                    backupmod.put_back_wireguard(x, there, runner)
+                _standby_answers(x, there, entry["new"], runner)
                 say("%s (its standby master) has the new WireGuard key" % x.name)
             except KiwiError as e:
                 say("%s (its standby master) waits: %s. Apply it when it is reachable" % (x.name, e))

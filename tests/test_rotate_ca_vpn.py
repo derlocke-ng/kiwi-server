@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -220,6 +221,11 @@ class TestCaRotationCommand(Base):
         self.assertNotIn("ca", rotate.load(f))
 
 
+def vpn_key(script, public):
+    """What a master answers to rotate._KEY_SH: the key its running VPN server has; None for another script."""
+    return b"key %s\n" % (public or "none").encode() if "wg show wg0 public-key" in script else None
+
+
 class TestWireguardRotation(Base):
     """A master's WireGuard key: announced to the machines (their pieces) and desktops (their profile), switched on
     the master and in every config the network keeps, finished; back and cancel as the ways back."""
@@ -246,6 +252,8 @@ class TestWireguardRotation(Base):
         self.scripts = []
 
     def fake_run(self, tgt, script, data=None, runner=None, **kw):
+        if vpn_key(script, ""):
+            return vpn_key(script, self.on_master["server"]["publicKey"])
         self.scripts.append(script)
         if script.startswith("cat ") and data is None:
             return json.dumps(self.on_master).encode()
@@ -353,11 +361,117 @@ class TestWireguardRotation(Base):
 
         def silent(tgt, script, data=None, **kw):
             return b"" if data else self.fake_run(tgt, script, **kw)
-        with mock.patch.object(remote, "run", silent), self.assertRaisesRegex(KiwiError, "did not take"):
+        with mock.patch.object(remote, "run", silent), self.assertRaisesRegex(KiwiError, "gate did not take its new WireGuard key"):
             rotate.wireguard(self.f, "gate", switch=True, reach=lambda h: "root@gate")
         self.assertIsNone(rotate.wireguard_under_way(self.f)["gate"]["switched"])
         self.assertEqual(util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json")), before)
         self.assertIn(self.old, util.read_text(self.f.resolve_path("secrets/devices/phone.conf")))
+
+    def switch_on(self, run, **kw):
+        """The switch (or `back`) with a master that answers with `run`: (what it said, its error or "")."""
+        from kiwiserver import remote
+        said = []
+        with mock.patch.object(remote, "run", run), mock.patch.object(rotate, "UNREAD_FOR", 0):
+            try:
+                rotate.wireguard(self.f, "gate", reach=lambda h: "root@gate", say=said.append, **(kw or {"switch": True}))
+            except KiwiError as e:
+                return "\n".join(said), str(e)
+        return "\n".join(said), ""
+
+    def test_a_master_that_did_not_load_the_new_key_fails_the_switch_and_has_the_old_one_again(self):
+        """The new key is in the master's file and its running VPN server has the old one (backlog: the switch said ok)."""
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        kept = util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json"))
+        for has, says in ((self.old, "still answers with the one it had"), ("X" * 43 + "=", "answers with another one, X"),
+                          ("", "does not say which WireGuard key it has (its VPN server does not run)")):
+            asked = []
+
+            def run(tgt, script, data=None, **kw):
+                if not vpn_key(script, ""):
+                    return self.fake_run(tgt, script, data, **kw)
+                asked.append(1)                 # (before the switch it answers; after the old key is back, with that one)
+                return vpn_key(script, self.old if len(asked) != 2 else has)
+            said, error = self.switch_on(run)
+            self.assertIn("gate did not take its new WireGuard key: it " + says, error)
+            self.assertIn("its old one stays in use: switch it again (--switch) or forget the new one (--cancel)", error)
+            self.assertNotIn("answers with its new WireGuard key", said)
+            e = rotate.wireguard_under_way(self.f)["gate"]
+            self.assertEqual((e["switched"], "put" in e), (None, False))
+            self.assertEqual(self.on_master["server"], self.state["server"])            # the old key is in its file again
+            self.assertEqual(util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json")), kept)
+            self.assertIn(self.old, util.read_text(self.f.resolve_path("secrets/devices/phone.conf")))
+        self.assertEqual(self.switch_on(self.fake_run)[1], "")                          # and the switch goes through later
+        self.assertTrue(rotate.wireguard_under_way(self.f)["gate"]["switched"])
+
+    def test_a_master_that_cannot_say_its_key_is_not_switched(self):
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+
+        def run(tgt, script, data=None, **kw):
+            return vpn_key(script, "") or self.fail("nothing may change")
+        self.assertIn("gate is not switched, nothing changed: it does not say which WireGuard key it has", self.switch_on(run)[1])
+        rotate.wireguard(self.f, "gate", cancel=True, say=lambda *a: None)              # (still possible)
+
+    def test_a_master_out_of_reach_after_the_switch_is_unsure_and_cannot_be_cancelled(self):
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        put = []
+
+        def run(tgt, script, data=None, **kw):
+            if put:
+                raise KiwiError("root@gate: connection timed out")
+            if data:
+                put.append(data)
+            return self.fake_run(tgt, script, data, **kw)
+        error = self.switch_on(run)[1]
+        self.assertIn("does not say which WireGuard key it has (root@gate: connection timed out)", error)
+        self.assertIn("its old one could not be put back on it (root@gate: connection timed out): switch it again once it answers", error)
+        with self.assertRaisesRegex(KiwiError, "may have its new WireGuard key: switch it again first"):
+            rotate.wireguard(self.f, "gate", cancel=True)
+        self.assertEqual(self.switch_on(self.fake_run)[1], "")
+        self.assertNotIn("put", rotate.wireguard_under_way(self.f)["gate"])
+
+    def test_a_connection_through_the_vpn_ends_with_the_old_key_and_the_master_is_asked_again(self):
+        from kiwiserver import remote
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        down = [3]
+
+        def run(tgt, script, data=None, **kw):
+            if data:
+                self.fake_run(tgt, script, data, **kw)
+                raise KiwiError("root@gate: connection closed")
+            if self.on_master["server"]["publicKey"] != self.old and down[0]:
+                down[0] -= 1
+                raise KiwiError("root@gate: no answer")
+            return self.fake_run(tgt, script, data, **kw)
+        with mock.patch.object(remote, "run", run), mock.patch.object(rotate, "ASK_EVERY", 0.01):
+            rotate.wireguard(self.f, "gate", switch=True, reach=lambda h: "root@gate", say=lambda *a: None)
+        self.assertEqual(down, [0])
+        self.assertTrue(rotate.wireguard_under_way(self.f)["gate"]["switched"])
+
+    def test_going_back_is_checked_too(self):
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        self.assertEqual(self.switch_on(self.fake_run)[1], "")
+        new = self.on_master["server"]["publicKey"]
+        said, error = self.switch_on(lambda tgt, script, data=None, **kw: vpn_key(script, new) or self.fake_run(tgt, script, data, **kw), back=True)
+        self.assertIn("gate did not take its old WireGuard key: it still answers with the one it had. No WireGuard config changed, and "
+                      "its new one stays in use: go back again (--back)", error)
+        self.assertNotIn("has its old WireGuard key again", said)
+        self.assertEqual(self.on_master["server"]["publicKey"], new)
+        self.assertTrue(rotate.wireguard_under_way(self.f)["gate"]["switched"])
+        self.assertIn(new, util.read_text(self.f.resolve_path("secrets/devices/phone.conf")))
+
+    def test_the_question_to_the_master_reads_its_running_interface(self):
+        d = os.path.join(self.tmp, "bin")
+        write(os.path.join(d, "podman"), '#!/bin/sh\n[ "$*" = "exec km-vpn-server wg show wg0 public-key" ] && cat %s/key\n' % d)
+        os.chmod(os.path.join(d, "podman"), 0o755)
+
+        def on_machine(argv, input=None, **kw):
+            return subprocess.run(["sh", "-c", shlex.split(argv[-1])[-1]], input=input, capture_output=True,
+                                  env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]))
+        h = self.f.hosts["gate"]
+        self.assertEqual(rotate._key_of(h, "root@gate", self.old, on_machine, tries=1), ("", "its VPN server does not run"))
+        write(os.path.join(d, "key"), self.old + "\n")
+        self.assertEqual(rotate._key_of(h, "root@gate", self.old, on_machine, tries=1), (self.old, ""))
+        self.assertEqual(rotate._key_of(h, "root@gate", "N" * 43 + "=", on_machine, tries=2), (self.old, ""))
 
     def test_only_visible_device_configs_require_a_new_qr_code(self):
         for name in (".hidden.conf", "saved.conf.old"):
@@ -520,6 +634,19 @@ class TestRotationRowsOnThePage(WebBase):
     """Controllers, Lost controller: the CA and each master's WireGuard key, with what waits; the buttons start the
     command's steps."""
 
+    def api(self, path, body):
+        """A controller's POST: (status, its JSON)."""
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer tok"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
     def test_the_rows_and_their_steps(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         d = self.c.fleet_dir
@@ -562,6 +689,34 @@ class TestRotationRowsOnThePage(WebBase):
                          list(self.c.kiwi) + ["rotate", self.c.fleet_path, "wireguard", "gate", "--switch"])
         with self.assertRaisesRegex(KiwiError, "which step"):
             self.c.argv("rotate-wireguard", [], "rm -rf", "gate")
+        # somebody has not fetched the new key: a switch by hand names them, its question too, and the word to go on is its own
+        waits = [{"name": "a-phone", "why": "Kiwi on it has not fetched the new WireGuard key yet: it does when Kiwi is opened"}]
+        steps = {"wireguard": {"gate": {"switch_waits": waits, "waits": []}}}
+        started = []
+        with mock.patch.object(self.c, "rotation_steps", lambda *a, **kw: steps), \
+                mock.patch.object(self.c, "_enqueue", lambda meta, t: started.append(meta["ask"]["at"])), \
+                mock.patch.object(self.c, "_run", lambda *a: None):
+            body = self.ask("/controllers")[1]
+            self.assertIn('name="at" value="switch-anyway"', body)
+            self.assertIn("Not fetched yet: a-phone. They are cut off from the VPN until they have it.", body)
+            form = {"action": "rotate-wireguard", "module": "gate", "csrf": self.c.csrf(self.cookie.split("=", 1)[1])}
+            status, to = self.ask("/run", dict(form, at="switch"))
+            self.assertEqual((status, started), (303, []))
+            self.assertTrue(to.startswith("/controllers/lost?"), to)
+            self.assertIn("is not switched: a-phone has not fetched its new WireGuard key yet", self.ask(to)[1])
+            # Kiwi: the same as a job, with who it is as data
+            with mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None):
+                body = {"action": "rotate-wireguard", "hosts": [], "module": "gate", "at": "switch"}
+                code, out = self.api("/api/jobs", body)
+                self.assertEqual((code, out["reason"], out["waits"], started), (400, "switch-waits", waits, []))
+                self.assertIn("a-phone has not fetched its new WireGuard key yet", out["error"])
+                self.assertNotIn("--", out["error"])
+                self.assertEqual(self.api("/api/jobs", dict(body, at="switch-anyway"))[0], 200)
+                self.assertEqual(started, ["switch-anyway"])
+                started.clear()
+            self.assertEqual(self.ask("/run", dict(form, at="switch-anyway"))[0], 303)
+            self.assertEqual(started, ["switch-anyway"])
+            self.assertEqual(self.c.argv("rotate-wireguard", [], "switch-anyway", "gate")[-2:], ["--switch", "--anyway"])
         with self.assertRaisesRegex(KiwiError, "which kind of key"):
             self.c.argv("rotate-ca", [], "", "dsa")
 
@@ -751,9 +906,13 @@ class TestWhoARotationWaitsFor(_Rotations):
         from kiwiserver import remote
         rotate.wireguard(self.f, "gate", say=lambda *a: None)
 
+        on_master = {"server": {"privateKey": self.old_private, "publicKey": self.old}, "clients": {}}
+
         def fake_run(tgt, script, data=None, runner=None, **kw):
-            return (json.dumps({"server": {"privateKey": self.old_private, "publicKey": self.old}, "clients": {}}).encode()
-                    if script.startswith("cat ") and data is None else b"given restored\n")
+            if data:
+                on_master.update(json.loads(data))
+            return vpn_key(script, on_master["server"]["publicKey"]) or (
+                json.dumps(on_master).encode() if script.startswith("cat ") and data is None else b"given restored\n")
         with mock.patch.object(remote, "run", fake_run):
             rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", switch=True, say=lambda *a: None)
             rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", back=True, say=lambda *a: None)
@@ -788,7 +947,8 @@ class TestWhoARotationWaitsFor(_Rotations):
         def fake_run(tgt, script, data=None, runner=None, **kw):
             if data:
                 on_master.update(json.loads(data))
-            return json.dumps(on_master).encode() if script.startswith("cat ") and data is None else b"given restored\n"
+            return vpn_key(script, on_master["server"]["publicKey"]) or (
+                json.dumps(on_master).encode() if script.startswith("cat ") and data is None else b"given restored\n")
         with mock.patch.object(remote, "run", fake_run):
             rotate.wireguard(self.f, "gate", reach=lambda h: "root@x", switch=True, say=lambda *a: None)
         w = self.waits("wg")
@@ -807,13 +967,39 @@ class TestWhoARotationWaitsFor(_Rotations):
         self.assertEqual(self.cli("rotate", self.f.path, "wireguard", "gate", "--finish"), 0)
         self.assertEqual(rotate.wireguard_under_way(self.f), {})
 
+    def test_a_switch_by_hand_names_who_has_not_fetched_the_key_and_anyway_does_it(self):
+        from kiwiserver import cli
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        for n in ("gate", "gateb", "ctl", "off"):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine next")
+        self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + self.old, "kiwi-engine next")
+        ran = []
+        env = {"KIWI_AGENT_REPORTS": self.reports, "KIWI_AGENTS_SEEN": os.path.join(self.tmp, "none")}
+        with mock.patch.object(rotate, "wireguard", lambda *a, **kw: ran.append(kw["switch"]) or []), \
+                mock.patch.object(cli, "ssh_configure", lambda f: None), mock.patch.object(cli, "spread", lambda f: False), \
+                mock.patch.dict(os.environ, env):
+            with self.assertRaises(util.NamedError) as e:
+                cli.cmd_rotate(cli.build_parser().parse_args(["rotate", self.f.path, "wireguard", "gate", "--switch"]))
+            self.assertEqual((e.exception.name, e.exception.waits, ran),
+                             ("switch-waits", [("deb2", "has not got the new WireGuard key of gate yet")], []))
+            self.assertIn("gate is not switched: the switch waits for deb2 (has not got the new WireGuard key of gate yet)", e.exception.cli)
+            self.assertIn("--anyway does it all the same", e.exception.cli)
+            self.assertNotIn("--", e.exception.page)
+            cli.cmd_rotate(cli.build_parser().parse_args(["rotate", self.f.path, "wireguard", "gate", "--switch", "--anyway"]))
+            self.assertEqual(ran, [True])
+            with self.assertRaisesRegex(KiwiError, "--anyway goes with --switch"):
+                cli.cmd_rotate(cli.build_parser().parse_args(["rotate", self.f.path, "wireguard", "gate", "--finish", "--anyway"]))
+
     def test_switch_and_rollback_reach_only_the_master_and_its_standby(self):
         from kiwiserver import remote
         reached = []
-        state = util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json"))
+        state = [util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json"))]
 
         def run(tgt, script, data=None, **kw):
-            return state if script.startswith("cat ") and data is None else b"given restored\n"
+            if data:
+                state[0] = data
+            return vpn_key(script, json.loads(state[0])["server"]["publicKey"]) or (
+                state[0] if script.startswith("cat ") and data is None else b"given restored\n")
 
         def reach(h):
             reached.append(h.name)
@@ -849,10 +1035,13 @@ class TestWhoARotationWaitsFor(_Rotations):
 
     def test_a_standby_that_cannot_follow_a_switch_or_rollback_is_named(self):
         from kiwiserver import remote
-        state = util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json"))
+        state = [util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json"))]
 
         def run(tgt, script, data=None, **kw):
-            return state if script.startswith("cat ") and data is None else b"given restored\n"
+            if data:
+                state[0] = data
+            return vpn_key(script, json.loads(state[0])["server"]["publicKey"]) or (
+                state[0] if script.startswith("cat ") and data is None else b"given restored\n")
 
         def reach(h):
             if h.name == "gateb":

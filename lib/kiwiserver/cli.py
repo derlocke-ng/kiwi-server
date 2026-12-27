@@ -588,7 +588,7 @@ class Renderer:
         key, full = certs.ensure_names_cert(self.ca_dir(host), "%s.netboot" % host.hostname, [lan, host.hostname],
                                             days=int(tls.get("cert_days") or certs.CERT_DAYS),
                                             ca_days=int(tls.get("days") or certs.DAYS),
-                                            name_constraints=tls.get("name_constraints") or [])
+                                            name_constraints=tls.get("name_constraints") or [], key_type=tls.get("ca_key"))
         host.module_files["netboot/tls_fullchain"] = util.read_bytes(full)
         host.module_files["netboot/tls_privkey"] = util.read_bytes(key)
         ns["tls_fullchain"], ns["tls_privkey"] = "fullchain.pem", "privkey.pem"
@@ -900,7 +900,7 @@ class Renderer:
                                            days=int(tls.get("cert_days") or certs.CERT_DAYS),
                                            ca_days=int(tls.get("days") or certs.DAYS),
                                            name_constraints=tls.get("name_constraints") or [],
-                                           aliases=host_aliases(host), names=more)
+                                           aliases=host_aliases(host), names=more, key_type=tls.get("ca_key"))
         if due is not None and util.read_bytes(crt) != due:
             # renewed by this render: the control node applies the machine (certificates_due)
             try:
@@ -982,7 +982,8 @@ class Renderer:
                 key, full = certs.ensure_names_cert(self.ca_dir(host), "%s.onion-services" % host.hostname,
                                                     [k["address"] for k in keys.values()],
                                                     days=int(tls.get("cert_days") or certs.CERT_DAYS),
-                                                    ca_days=int(tls.get("days") or certs.DAYS), name_constraints=limits, own=own)
+                                                    ca_days=int(tls.get("days") or certs.DAYS), name_constraints=limits, own=own,
+                                                    key_type=tls.get("ca_key"))
                 host.module_files["reverse-proxy/onion_fullchain"] = util.read_bytes(full)
                 host.module_files["reverse-proxy/onion_privkey"] = util.read_bytes(key)
                 host.module_settings["reverse-proxy"]["onion_fullchain"] = "onion-fullchain.pem"
@@ -3426,7 +3427,8 @@ def cmd_show(args):
     cfg = json.loads(json.dumps(h.cfg))
     cfg["admin"]["password"] = mask(cfg["admin"].get("password"))
     cfg["admin"]["password_hash"] = mask(cfg["admin"].get("password_hash"))
-    cfg["debian"]["passphrase"] = mask(cfg["debian"].get("passphrase"))
+    for target in ("debian", "armbian"):        # (a LUKS password)
+        cfg[target]["passphrase"] = mask(cfg[target].get("passphrase"))
     for r in roles:
         cfg.pop(r, None)
     cfg["updates"] = h.updates()        # its maintenance window as it keeps it (windows.py)

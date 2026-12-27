@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
-from kiwiserver import config, form, util  # noqa: E402
+from kiwiserver import config, form, luks, remote, util  # noqa: E402
 from kiwiserver.targets import armbian_build  # noqa: E402
 
 MISS = ("Artifact is not available in remote cache [ ghcr.io/armbian/os/kernel-rockchip64-current:"
@@ -34,6 +34,43 @@ class TestBoardBuild(unittest.TestCase):
             self.assertIn("armbian.build_ref", " ".join(self.host.validate(None)), ref)
         self.cfg.update(build_ref="main", kernel_build="false")
         self.assertIn("armbian.kernel_build", " ".join(self.host.validate(None)))
+
+    def test_a_password_in_the_settings_of_a_built_board_is_said_to_open_nothing(self):
+        """armbian.passphrase beside a builder (backlog 579): the image is made with the one-time LUKS password all the same,
+        and the first apply does not replace it. It is said; what opens the disk is not changed by it."""
+        def said(**armbian):
+            self.cfg.update(dict({"builder": "lime", "passphrase": None}, **armbian))
+            self.host.warnings.clear()
+            self.assertEqual(self.host.validate(None), [])
+            return [w for w in self.host.warnings if "armbian.passphrase" in w]
+        typed = "a made-up password"
+        warned = said(passphrase=typed)
+        self.assertEqual(len(warned), 1, self.host.warnings)
+        self.assertIn("secrets/luks/opi.once", warned[0])
+        self.assertNotIn(typed, warned[0])
+        self.assertFalse(luks.uses_one_time_key(self.host))
+        self.assertEqual(said(), [])
+        self.assertEqual(said(builder=None, passphrase=typed), [])          # an image made by hand: it is the disk's
+        self.assertEqual(luks.current_key(self.host), typed)
+
+    def test_a_new_volume_key_can_be_asked_for_as_on_debian(self):
+        for value, wanted in ((None, False), (False, False), (True, True)):
+            fleet = config.Fleet(self.d + "/fleet.yaml", {"hosts": {"opi": {
+                "target": "armbian", "admin": {"password": "pw"},
+                "armbian": {"board": "rockpi-e", "encrypt": True, "builder": "lime", "reencrypt": value}}}})
+            host = fleet.hosts["opi"]
+            self.assertEqual(host.validate({}), [], value)
+            util.write_text(luks.once_file(host), "one-time")
+            ran = []
+
+            def run(_tgt, script, data=None, **_kw):
+                ran.append(script)
+                return b"swapped /dev/mmcblk0p2\n" if script == luks.SWAP_SCRIPT else b""
+            with mock.patch.object(remote, "run", run):
+                luks.swap(host, "root@opi")
+            self.assertEqual(luks.REENCRYPT_SCRIPT in ran, wanted, value)
+        self.cfg["reencrypt"] = "yes"
+        self.assertIn("armbian.reencrypt must be true or false", " ".join(self.host.validate(None)))
 
     def test_the_board_guide_names_both_settings_as_on_the_page(self):
         guide = util.read_text(os.path.join(os.path.dirname(__file__), "..", "docs", "boards.md"))

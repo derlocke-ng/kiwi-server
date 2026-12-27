@@ -166,7 +166,10 @@ DEFAULTS = {
         "builder_dir": "/var/tmp/kiwi-armbian-build",
         "build_ref": "main",     # the build framework's branch, tag or full commit id
         "kernel_build": False,   # true: a kernel Armbian's cache does not have is compiled on the builder (hours); false: the build stops
-        "passphrase": None,      # empty with a builder: a one-time key, replaced at the first apply
+        # the LUKS password of an image made by hand (encrypt without a builder). An image kiwi-server builds has a one-time
+        # one whatever stands here, and with this set the first apply does not replace it: Host.validate says so
+        "passphrase": None,
+        "reencrypt": None,       # a new volume key at the first apply, as debian's; empty: on a master
     },
     "unlock": {
         # the Tang rings that may open this machine's disk at boot (the tang module serves them)
@@ -343,7 +346,7 @@ def armbian_build_ref(ref):
 
 # the blocks whose keys are fixed: a misspelled one is an error, not a silently ignored line
 _FIXED_BLOCKS = ("admin", "network", "updates", "coreos", "ucore", "ram", "debian", "armbian", "unlock", "tls", "backup", "vps",
-                 "privacy")
+                 "privacy", "install", "recovery", "notify", "lan")
 
 
 def unknown_keys(block, roles, where):
@@ -751,6 +754,12 @@ class Host:
             elif (c["unlock"].get("rings") or []) and not ab.get("encrypt"):
                 errs.append("unlock.rings: this board's disk is not encrypted (armbian.encrypt: true says its disk image was "
                             "built encrypted)")
+            if ab.get("reencrypt") not in (None, True, False):
+                errs.append("armbian.reencrypt must be true or false")
+            if ab.get("encrypt") and ab.get("builder") and ab.get("passphrase"):
+                self.warnings.append("armbian.passphrase is not the LUKS password of the disk image its builder makes: that has the one-time "
+                                     "one in secrets/luks/%s.once, and with this setting the first apply does not replace it. For a "
+                                     "board with such an image, remove the setting; LUKS password… in its menu takes one of your own" % self.name)
         elif not self.cfg.get("disk"):
             if self.target != "coreos-ram":     # it touches no disk
                 self.warnings.append("no disk: set — configs render, but no install media can be built")
@@ -953,7 +962,7 @@ class Fleet:
             self.warnings += [] if errs else accessmod.lan_problems(lan, mesh, ranges=self.ranges_in_use())
 
     # what a standby does not take from its master: it is a machine of its own there
-    STANDBY_OWN = ("standby", "vps", "disk", "mac", "network", "install", "unlock")
+    STANDBY_OWN = ("standby", "vps", "disk", "network", "install", "unlock")
 
     def _add_standby(self, primary, name, over):
         """A machine that renders as `primary` (same name on the mesh, stack, secrets and WireGuard

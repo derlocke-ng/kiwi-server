@@ -106,6 +106,8 @@ of=/dev/sdX bs=4M conv=fsync`.
 | `armbian.release` | `trixie` | |
 | `armbian.branch` | `current` | |
 | `armbian.variant` | `minimal` | or `server` |
+| `armbian.reencrypt` | on for a master | `true`: the first apply also gives the disk a new volume key |
+| `armbian.passphrase` | — | the LUKS password of a disk image made by hand (no builder). It is not the password of an image built on a builder |
 | `armbian.image_url` | — | another `.img.xz`, its `.sha` beside it (Armbian's own image only) |
 
 A board with a static IP address (`network.address`, `dhcp: false`) gets that

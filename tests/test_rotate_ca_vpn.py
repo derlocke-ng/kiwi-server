@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
-from kiwiserver import certs, clientagent, config, machineagent, rotate, util  # noqa: E402
+from kiwiserver import certs, clientagent, config, linkinfo, machineagent, rotate, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, write  # noqa: E402
 
@@ -35,6 +35,11 @@ def verify(ca_text, cert_path, chain_text=""):
         return subprocess.run(argv + [cert_path], capture_output=True).returncode == 0
     finally:
         shutil.rmtree(t, ignore_errors=True)
+
+
+def constraint(pem):
+    """The DNS entries of a CA certificate's name constraint, as they are written."""
+    return re.findall(r"DNS:(\S+)", certs._openssl(["x509", "-noout", "-ext", "nameConstraints"], input=pem).stdout)
 
 
 @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
@@ -94,6 +99,57 @@ class TestCaRotation(unittest.TestCase):
         with self.assertRaisesRegex(KiwiError, "nothing to undo"):
             certs.undo_rotation(self.d)
 
+    def test_a_name_constraint_is_written_as_rfc_5280_does_without_a_leading_dot(self):
+        """Android and older Java find no name inside `.lab`: a phone that trusted only the old CA refused every machine at the
+        cross certificate. What OpenSSL, Go and Java accept: tests/drills/ca-constraint.py."""
+        old = util.read_text(certs.ensure_ca(self.d, name_constraints=["lab", ".example"], key_type="ecdsa-p256")[1])
+        certs.begin_rotation(self.d, "ecdsa-p256", name_constraints=["lab", ".example"])
+        new, cross = certs.first_cert(util.read_text(os.path.join(self.d, "kiwiCA.pem"))), certs.chain(self.d)
+        for pem in (old, new, cross):
+            self.assertEqual((constraint(pem), certs.ca_permitted(pem)), (["lab", "example"], ["lab", "example"]))
+        # the domain's own name and those below it, no other
+        key, leaf = os.path.join(self.t, "leaf.key"), os.path.join(self.t, "leaf.pem")
+        certs._new_key(key, "ecdsa-p256")
+        for names, ok in (("web.lab", True), ("*.web.lab", True), ("lab", True), ("web.example", True), ("weblab", False),
+                          ("web.lab.test", False), ("web.test", False), ("web.lab web.test", False)):
+            util.write_text(leaf, certs.sign_for(self.d, key, names.split()))
+            self.assertEqual((verify(old, leaf, cross), verify(new, leaf)), (ok, ok), names)
+
+    def test_a_ca_with_a_leading_dot_is_read_and_rotated(self):
+        with mock.patch.object(certs, "_permitted", lambda domains: ",".join("permitted;DNS:." + d for d in domains), create=True):
+            _k, pem = certs.ensure_ca(self.d, name_constraints=["lab"], key_type="ecdsa-p256")
+        old = util.read_text(pem)
+        self.assertEqual((constraint(old), certs.ca_permitted(old)), ([".lab"], ["lab"]))
+        certs.ensure_host_cert(self.d, "deb2.lab")
+        certs.begin_rotation(self.d, "ecdsa-p256", name_constraints=["lab"])
+        new, cross = certs.first_cert(util.read_text(pem)), certs.chain(self.d)
+        self.assertEqual((constraint(new), constraint(cross)), (["lab"], ["lab"]))
+        self.assertTrue(verify(old, os.path.join(self.d, "hosts", "deb2.lab", "cert.pem"), cross))
+        self.assertEqual(linkinfo.next_ca(old, None, new, cross), (new, old))      # a linked network takes it: the same domain
+        # the domain's own name: the old root still refuses it, the new one permits it
+        leaf = os.path.join(self.t, "leaf.pem")
+        util.write_text(leaf, certs.sign_for(self.d, os.path.join(self.d, "hosts", "deb2.lab", "privkey.pem"), ["lab"]))
+        self.assertEqual((verify(old, leaf, cross), verify(new, leaf)), (False, True))
+
+    def test_a_name_constraint_that_is_no_domain_is_refused_before_a_key_is_made(self):
+        """`home,permitted;DNS:example.com` let the CA sign for example.com too, "  " made one without a constraint, and "." left
+        a kiwiCA.key without its certificate behind."""
+        self.assertEqual(certs.constraint_domains(["home", " .my.corp ", "Lab-2.home", "xn--bcher-kva.example"]),
+                         ["home", "my.corp", "Lab-2.home", "xn--bcher-kva.example"])
+        self.assertEqual((certs.constraint_domains([]), certs.constraint_domains(None)), ([], []))       # no constraint
+        certs.ensure_ca(self.d, name_constraints=["lab"], key_type="ecdsa-p256")
+        before = sorted(os.listdir(self.d))
+        fresh = os.path.join(self.t, "fresh")
+        for bad in ("", "  ", ".", "..home", "home.", "my..corp", "*.home", "*", "home,permitted;DNS:example.com", "home corp",
+                    "home\nfoo=bar", "home\n.corp", "-home", "home-", "my_corp", "b\u00fccher", "a" * 64, "a." * 127 + "a", None, 7, ["home"]):
+            for make in (lambda c: certs.ensure_ca(fresh, name_constraints=c), lambda c: certs.begin_rotation(self.d, name_constraints=c)):
+                with self.assertRaisesRegex(KiwiError, "^tls.name_constraints: .* is not a domain like home", msg=repr(bad)):
+                    make(["home", bad])
+        with self.assertRaisesRegex(KiwiError, "must be a list of domains"):
+            certs.ensure_ca(fresh, name_constraints="home")
+        self.assertFalse(os.path.exists(os.path.join(fresh, "kiwiCA.key")))
+        self.assertEqual(sorted(os.listdir(self.d)), before)
+
     def test_a_new_ca_is_of_the_kind_the_settings_name(self):
         _k, pem = certs.ensure_ca(self.d, key_type="ecdsa-p256")
         self.assertEqual(certs.key_kind(util.read_text(pem)), "ecdsa-p256")
@@ -102,6 +158,31 @@ class TestCaRotation(unittest.TestCase):
 
 
 class TestCaRotationCommand(Base):
+    def test_a_setting_that_is_no_list_is_no_request_for_no_constraint(self):
+        """tls.name_constraints left out or an empty list: no constraint, on purpose. Anything else that is no list
+        ("", false, 0, {}) is refused: it must never end as a CA that may sign any name."""
+        self.assertEqual(certs.constraint_domains(None), [])
+        self.assertEqual(certs.constraint_domains([]), [])
+        for bad in ("", False, 0, {}, "home"):
+            with self.assertRaises(KiwiError, msg=repr(bad)) as c:
+                certs.constraint_domains(bad)
+            self.assertIn("must be a list of domains", str(c.exception))
+        d = os.path.join(tempfile.mkdtemp(), "ca")
+        self.addCleanup(shutil.rmtree, os.path.dirname(d), True)
+        with self.assertRaises(KiwiError):
+            certs.ensure_ca(d, name_constraints=["home."])
+        self.assertFalse(os.path.exists(os.path.join(d, "kiwiCA.key")))        # refused before a key is made: none is left behind
+
+    def test_the_fleet_files_check_names_a_name_constraint_that_is_no_domain(self):
+        def said(value):
+            f = self.fleet({"defaults": dict(self.base_defaults(), tls={"name_constraints": value}), "hosts": {"papaya": {"role": "bare"}}})
+            return [e for e in f.hosts["papaya"].validate(self.roles) if "name_constraints" in e]
+        self.assertEqual([said(v) for v in ([], None, ["kiwi", ".my.corp"])], [[], [], []])
+        self.assertEqual(said("kiwi"), ["papaya: tls.name_constraints must be a list of domains"])
+        self.assertEqual(said(["kiwi", "kiwi,permitted;DNS:example.com"]),
+                         ["papaya: tls.name_constraints: 'kiwi,permitted;DNS:example.com' is not a domain like home or my.corp (letters, digits "
+                          "and hyphens between single dots; no wildcard, no dot at the end)"])
+
     def test_rotate_ca_begins_says_what_waits_and_finishes(self):
         f = self.fleet({"defaults": dict(self.base_defaults(), tls={"name_constraints": ["kiwi"], "ca_key": "ecdsa-p384"}),
                         "hosts": {"papaya": {"role": "bare"}}})

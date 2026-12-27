@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.446.0 — 2.446.0: a CA rotation no longer locks phones out
+
+- A CA rotation no longer locks phones and older Java clients out: a new CA and the cross certificate of a rotation carry the name constraint without a leading dot (home, not .home), as RFC 5280 writes it. Android 16, Java 21.0.1 and Java 17.0.9 refused the dotted form (measured); OpenSSL, Go and Java 21.0.13 take both. The domain's own name is now permitted too. A rotation begun before this release keeps its dotted cross certificate: undo it and begin another one.
+- tls.name_constraints is checked entry by entry before any key is made: an empty entry, a dot at the end, a wildcard, a comma or a line break inside, and a value that is no list are refused with a sentence that names the entry. Left out or an empty list still means no constraint.
+- Every node refuses its admin pages to a group without the admin switch however the group reaches it; a new group never gets a master's plain or isolated subnet; with two masters, access changes give both the same groups and say when they differ; reach, LAN group subnets and plain peers take IPv4 only, and never a master's or a boot name's address; federation.yaml's share and from are lists.
+- The Flatpak build names GNU's mirrors as further tries for xorriso and cpio; the pinned checksums are unchanged.
+- Tests: 394 new tests for safety checks that no test noticed (secret store, backups, erase, network delete, recovery, access, sign-up); a test of shown times no longer depends on the order the tests run in.
+
 ## 2.445.0 — 2.445.0: a board's build stops instead of compiling a kernel
 
 - A board's image build stops with a plain sentence when Armbian's cache has no kernel for it, instead of compiling one for hours; its settings offer Build version (armbian.build_ref: branch, tag or full commit ID) and Build kernel (armbian.kernel_build).

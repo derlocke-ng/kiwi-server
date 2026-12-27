@@ -16429,8 +16429,7 @@ class TestCerts(Base):
         _key, pem = certs.ensure_ca(ca, name_constraints=["kiwi", ".lan"])
         text = subprocess.run(["openssl", "x509", "-in", pem, "-noout", "-text"], capture_output=True, text=True).stdout
         self.assertIn("Name Constraints", text)
-        self.assertIn("DNS:.kiwi", text)
-        self.assertIn("DNS:.lan", text)
+        self.assertEqual(re.findall(r"DNS:(\S+)", text), ["kiwi", "lan"])       # (test_rotate_ca_vpn: why without a dot)
 
 
 class TestFacts(Base):

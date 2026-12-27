@@ -435,7 +435,7 @@ class TestProvisionApi(StoreBase):
         self.assertEqual(self.audit(1)[0]["user"], "phone")
         # its next step is the page's: installed there by a job, after the question that it erases the server
         install = next(a for a in made["next"]["actions"] if a.get("job"))
-        self.assertEqual(install["job"], {"action": "setup", "hosts": ["trifle"]})
+        self.assertEqual(install["job"], {"action": "setup", "hosts": ["trifle"], "again": True})     # (Install at …: by name)
         self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", install["confirm"])
         got = self.call("GET", "/api/machines/add")[1]
         self.assertEqual(got["providers"], [{"provider": "netcup", "name": "netcup", "login_kept": True}])

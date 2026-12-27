@@ -12,7 +12,9 @@ A runbook is a short table in the fleet file. Each line names a case, the machin
 for, and what happens. The cases and the actions are fixed lists (authority.md §4: no rule
 language); the admins choose among them. What no line covers sends a notification, and nothing is
 done, with two exceptions: a certificate of the network's own CA is renewed by an apply, and `recovery:` is
-what is left for a machine that is gone. The pages say so (`runbook.acting`).
+what is left for a machine that is gone. The pages say so (`runbook.acting`), and a line that nobody carries out is not
+shown as one that acts: a restart where the control node cannot reboot the machine (`watchdog.rebootable`, which the restart
+itself asks too), a backup of a machine without the backup app, and all three of the control node's cases without one.
 
 ```yaml
 defaults:
@@ -23,6 +25,11 @@ defaults:
     - { case: machine-gone, for: sorbet,      do: restart, after: 15 }
     - { case: machine-gone, for: "part:git",  do: tell }
 ```
+
+An overdue backup: the control node checks every six hours, so `after` counts as six hours at least, `after: 0` too, and one that
+worked is not followed by the next at every check. Without `tries` it starts one at every check until one works. With `tries`,
+the count is kept per machine in the network's state (`saves`), tied to the last backup that worked: only a newer one that
+worked begins a new count, not a restart of the control node or a job that left the history.
 
 `for`: `all`, a machine's name, `role:…`, `site:…`, `part:…`, as the control page's filters.
 The first line that fits wins. `after` in minutes, `tries` before a person gets a notification

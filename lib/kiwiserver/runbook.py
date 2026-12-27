@@ -11,6 +11,8 @@ two that `acting` names (a certificate is renewed, `recovery:` is what is left f
 The machine acts on its own cases (ON_MACHINE), the control node on machine-gone (watchdog.py), backup-overdue
 and certificate-due (Control.backups_due, certificates_due). Nothing acts on cut-off yet: `stop` is taken, and
 its words say that the apps keep running."""
+import math
+
 from . import unitsh
 from .util import KiwiError
 
@@ -26,6 +28,11 @@ CASES = {
     "certificate-due": ("control", ("apply", "tell"), "a certificate runs out"),
 }
 BACKUP_LATE = 36 * 60       # minutes: a backup older than this is overdue, unless its line's `after` says
+BACKUP_CHECK = 6 * 60       # minutes between two checks for one (Control.loop)
+# what an action reads of its line, besides case, for and do (a restart of a machine that is gone: three a day, watchdog.A_DAY)
+USES = {("part-down", "restart"): ("after", "tries"), ("disk-full", "prune-images"): ("at",),
+        ("update-failed", "roll-back"): ("after", "tries"), ("machine-gone", "restart"): ("after",),
+        ("backup-overdue", "backup-now"): ("after", "tries")}
 KEYS = ("case", "for", "do", "after", "tries", "at")
 DOING = {"restart": "restarted", "tell": "you are told", "prune-images": "old images of its apps are removed",
          "roll-back": "it goes back to the OS image before when an app that ran does not run any more",
@@ -93,28 +100,42 @@ def for_machine(host):
     return found
 
 
-def acting(host, roles=None):
-    """for_machine, as it is acted on: what the control node does without a line stands there too, so a machine's
-    page never says that nothing is done where something is. certificate-due: an apply renews it, unless a line says
+def overdue_after(line):
+    """The minutes after which a backup counts as overdue for this line: its `after`, 36 hours without one, and never under
+    the 6 hours between two checks, so that one that worked is not followed by the next at every check."""
+    return max(BACKUP_CHECK, line.get("after", BACKUP_LATE))
+
+
+def acting(host, roles):
+    """for_machine, as it is acted on: what the control node does without a line stands there too, and a line nobody
+    carries out does not, so a machine's page says what happens. certificate-due: an apply renews it, unless a line says
     tell. machine-gone: watchdog.policy (`recovery:` in the defaults, and what a line leaves out of it), a restart only
-    at a provider that can do one. backup-overdue: its 36 hours."""
+    where the control node can do one (watchdog.rebootable). backup-overdue: its minutes, on a machine with the backup
+    app. Without a control node, none of the three. What a line sets and its action does not read (USES) is left out."""
     from . import machineagent, watchdog
     found = for_machine(host)
-    try:
-        after, do = watchdog.policy(host.fleet, watchdog.kind(host, roles or {}), host)
-    except KiwiError:           # `recovery:` cannot be read (the check of the fleet file says so): its line as written
-        after, do = 0, "tell"
-    if do != "tell":            # (reinstall is read as restart: watchdog.py)
-        found["machine-gone"] = dict(found["machine-gone"] or {"case": "machine-gone", "for": "all"}, do="restart",
-                                     after=int(after)) if watchdog.at_provider(host) else None
-    if found["certificate-due"] is None and machineagent.control_host(host.fleet):
-        found["certificate-due"] = {"case": "certificate-due", "for": "all", "do": "apply"}
-    late = found["backup-overdue"]
-    if late and late["do"] == "backup-now":
-        found["backup-overdue"] = dict({"after": BACKUP_LATE}, **late)
-    for case in ("part-down", "update-failed", "backup-overdue"):       # not one try: left to a person at once
-        if (found[case] or {}).get("tries") == 0:
-            found[case] = dict(found[case], do="tell")
+    if not machineagent.control_host(host.fleet):
+        found.update({case: None for case in CASES if CASES[case][0] == "control"})
+    else:
+        try:
+            after, do = watchdog.policy(host.fleet, watchdog.kind(host, roles), host)
+        except KiwiError:       # `recovery:` cannot be read (the check of the fleet file says so): nothing is done by it
+            after, do = 0, None
+        if do != "tell":        # (reinstall is read as restart: watchdog.py)
+            found["machine-gone"] = dict(found["machine-gone"] or {"case": "machine-gone", "for": "all"}, do="restart",
+                                         after=math.ceil(after)) if do and watchdog.rebootable(host) else None
+        if found["certificate-due"] is None:
+            found["certificate-due"] = {"case": "certificate-due", "for": "all", "do": "apply"}
+        late = found["backup-overdue"]
+        if "backup" not in (host.modules or []):
+            found["backup-overdue"] = None
+        elif late and late["do"] == "backup-now":
+            found["backup-overdue"] = dict(late, after=overdue_after(late))
+    for case, line in found.items():
+        if line:
+            if line.get("tries") == 0 and "tries" in USES.get((case, line["do"]), ()):      # not one try: left to a person at once
+                line = dict(line, do="tell")
+            found[case] = {k: v for k, v in line.items() if k in ("case", "for", "do") + USES.get((case, line["do"]), ())}
     return found
 
 
@@ -126,9 +147,9 @@ ACTS = {"restart": "Restart", "tell": "You are told", "prune-images": "Old image
 
 
 def _after(line, long=False):
-    """Its minutes in words, or "" where none count: " after 15 min", " after 36 h". An overdue backup's 0 counts."""
+    """Its minutes in words, or "" where none count: " after 15 min", " after 36 h"."""
     n = line.get("after")
-    if not n and (n is None or line["case"] != "backup-overdue"):
+    if not n:
         return ""
     n, unit = (n // 60, ("h", "hour")) if n >= 120 and n % 60 == 0 else (n, ("min", "minute"))
     return " after %d %s" % (n, unit[1] + ("" if n == 1 else "s") if long else unit[0])
@@ -140,6 +161,8 @@ def words(case, line):
         return TITLES[case], "You are told, nothing is done"
     said = ACTS[line["do"]] + _after(line) + \
         (" at %d %%" % line["at"] if line.get("at") is not None else "")
+    if line["do"] == "backup-now" and line.get("tries") is None:
+        said += ", every 6 h until one works"
     return TITLES[case], said + (", %d× at most" % line["tries"] if line.get("tries") and line["do"] != "tell" else "")
 
 
@@ -152,6 +175,8 @@ def sentence(case, line):
     parts = [do + _after(line, long=True)]
     if line.get("at") is not None:
         parts[0] += " at %d %%" % line["at"]
+    if line["do"] == "backup-now" and line.get("tries") is None:
+        parts.append("and again every 6 hours until one works")
     if line.get("tries") and line["do"] != "tell":
         parts.append("at most %d time%s, then you are told" % (line["tries"], "" if line["tries"] == 1 else "s"))
     return "When %s: %s." % (what, ", ".join(parts))

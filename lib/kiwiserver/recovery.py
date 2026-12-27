@@ -798,12 +798,12 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
                               "Reboot it yourself: where it stands, or in its hosting provider's panel."))
         elif n in applied and do == "tell":
             out.append(_check("master-gone:" + n, None, ("Outage of %s" % n, "Reported after %d minutes, not rebooted" % after), "When %s is unreachable, the control node says so on its page "
-                              "after %d minutes. It does nothing else automatically." % (n, after),
+                              "after %d minutes. It does not reboot it." % (n, after),
                               "It can reboot the server at its hosting provider: the runbook's unreachable master, restart. "
                               "It has to be logged in there, in the master's settings.",
                               (("Runbook", "/settings?section=base:Runbook"), ("Its settings", _settings(n, "base:Machine")))))
         elif n in applied:
-            known = os.path.isfile(fleet.resolve_path(providers.get(h.provider() or "netcup").token_file()))
+            known = watchdog.rebootable(h)
             out.append(_check("master-gone:" + n, True if known else False, ("Outage of %s" % n, "Rebooted at its provider after %d minutes" % after if known
                                                                                   else "No login at its hosting provider"),
                               ("When %s is unreachable for %d minutes, the control node reboots it at its hosting provider, "

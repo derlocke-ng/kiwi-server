@@ -2211,7 +2211,7 @@ def cmd_remove(args):
     # of that name counted as set up)
     def forget(state):
         for key in ("applied", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
-                    "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", "erase", renewmod.KEY, renewmod.FAILED):
+                    "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", "saves", "erase", renewmod.KEY, renewmod.FAILED):
             if isinstance(state.get(key), dict):
                 state[key].pop(name, None)
         for key in ("backup_last", "standby_kept"):
@@ -4452,10 +4452,7 @@ def cmd_recover(args):
         unlock.type_key(h, tunnels=False, ways=unlock.lan_ways(h, agentmod.control_host(h.fleet)) if (h.cfg.get("unlock") or {}).get("rings") else None)
 
     def where(name):
-        h = fleet.hosts[name]
-        if not os.path.isfile(fleet.resolve_path("secrets/netcup.token")):
-            return None             # nobody signed in to the provider from here
-        return (h.cfg.get("vps") or {}).get("server") or remote.public_address(h)
+        return watchdog.rebootable(fleet.hosts[name])
 
     def restart(name):
         if args.dry_run:
@@ -12404,16 +12401,20 @@ def cmd_parts(args):
     by = {}
     for r in rows:
         by.setdefault(r["machine"], []).append(r)
-    for machine, mine in by.items():
-        print(policymod.summary(machine, mine))
+    for machine in sorted(want) or by:              # (one named without an app has its runbook all the same)
+        mine = by.get(machine) or []
+        if mine:
+            print(policymod.summary(machine, mine))
         if want:                                    # a machine named: each of its parts, and its runbook
             for r in mine:
                 print("   %s" % r["sentence"])
             for case, line in (book.get(machine) or {}).items():
                 print("   %s" % runbookmod.sentence(case, line))
+    if want:
+        return
     if not rows:
         util.say("no machine has an app yet")
-    elif not want:
+    else:
         util.say("each app: kiwi-server parts %s <machine>; change one: defaults.parts in the fleet file" % typed_path(fleet.path))
 
 

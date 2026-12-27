@@ -366,8 +366,14 @@ ROLES = {"master": types.SimpleNamespace(node_type="master"), "node": types.Simp
 
 class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
     """The rows of a machine's page and of Kiwi Server (runbook.acting) against what the control node does (backlog 582)."""
-    def net(self, defaults=None, control=True, provider="netcup", at_home=False, recovery=None, **own):
+    def net(self, defaults=None, control=True, provider="netcup", at_home=False, recovery=None, login=True, **own):
         f = fleet(defaults, **own)
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        f.resolve_path = lambda p: os.path.join(tmp, os.path.basename(p))
+        if login:
+            open(f.resolve_path("netcup.token"), "w").close()
+        f.hosts["medlar"].modules.append("backup")
         for h in f.hosts.values():
             h.standby_of, h.standby_endpoint, h.role_settings_raw = None, "", {"at_home": at_home}
             h.provider = lambda h=h: provider if h.role == "master" else ""
@@ -400,16 +406,42 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
         self.assertEqual(self.said(self.net(line), "sorbet", "machine-gone"), "Restart after 15 min")    # recovery's minutes
         again = {"master": {"after": 15, "do": "reinstall"}}
         self.assertEqual(self.said(self.net(recovery=again), "sorbet", "machine-gone"), "Restart after 15 min")
-        broken = self.net(line, recovery={"master": {"after": "soon"}})
-        self.assertEqual(self.said(broken, "sorbet", "machine-gone"), "Restart")
+        self.assertIsNone(self.said(self.net(line, recovery={"master": {"after": "soon"}}), "sorbet", "machine-gone"))  # the look fails on it
+        self.assertIsNone(self.said(self.net(line, login=False), "sorbet", "machine-gone"))
+        self.assertEqual(self.said(self.net(recovery={"master": {"after": 1.5, "do": "restart"}}), "sorbet", "machine-gone"),
+                         "Restart after 2 min")         # (whole minutes are counted: watchdog.step)
+
+    def test_no_action_is_promised_that_nobody_carries_out(self):
+        lines = [{"case": "machine-gone", "do": "restart"}, {"case": "backup-overdue", "do": "backup-now"}, {"case": "certificate-due", "do": "apply"}]
+        cases = ("machine-gone", "backup-overdue", "certificate-due")
+        alone = self.net(lines, control=False)
+        self.assertEqual([self.said(alone, n, c) for n in alone.hosts for c in cases], [None] * 6)      # no control node
+        f = self.net(lines)
+        self.assertEqual([self.said(f, "sorbet", c) for c in cases], ["Restart after 15 min", None, "Apply"])    # it has no backup app
+        self.assertEqual(self.said(f, "medlar", "backup-overdue"), "Back up after 36 h, every 6 h until one works")
+        with self.assertRaises(TypeError):
+            runbook.acting(f.hosts["sorbet"])           # (without the roles a master would count as a node)
+
+    def test_a_row_says_only_what_its_action_reads(self):
+        extra = {"after": 10, "tries": 1}
+        f = self.net([dict(extra, case=c, do=d) for c, d in (("machine-gone", "restart"), ("disk-full", "prune-images"), ("cut-off", "stop"),
+                                                             ("certificate-due", "apply"), ("part-down", "restart"))])
+        self.assertEqual([self.said(f, "sorbet", c) for c in ("machine-gone", "disk-full", "cut-off", "certificate-due", "part-down")],
+                         ["Restart after 10 min", "Old images removed", "Keeps running (stop is not built yet)", "Apply",
+                          "Restart after 10 min, 1× at most"])
+        for case in ("part-down", "update-failed", "backup-overdue"):
+            do = {"part-down": "restart", "update-failed": "roll-back", "backup-overdue": "backup-now"}[case]
+            self.assertEqual(self.said(self.net([{"case": case, "do": do, "tries": 0, "after": 60}]), "medlar", case), "You are told")
+            self.assertEqual(self.said(self.net([{"case": case, "do": "tell", "after": 60}]), "medlar", case), "You are told")
 
     def test_an_overdue_backup_says_its_hours_and_a_zero(self):
         self.assertEqual(self.said(self.net([{"case": "backup-overdue", "do": "backup-now", "tries": 2}]), "medlar", "backup-overdue"),
                          "Back up after 36 h, 2× at most")
         self.assertEqual(self.said(self.net([{"case": "backup-overdue", "do": "backup-now", "after": 0}]), "medlar", "backup-overdue"),
-                         "Back up after 0 min")
-        self.assertEqual(self.said(self.net([{"case": "backup-overdue", "do": "backup-now", "tries": 0, "after": 60}]), "medlar",
-                                   "backup-overdue"), "You are told after 60 min")
+                         "Back up after 6 h, every 6 h until one works")
+        bare = runbook.acting(self.net([{"case": "backup-overdue", "do": "backup-now", "after": 0}]).hosts["medlar"], ROLES)
+        self.assertEqual(runbook.sentence("backup-overdue", bare["backup-overdue"]),
+                         "When its backup is overdue: a backup starts after 6 hours, and again every 6 hours until one works.")
 
     def test_cut_off_stop_is_taken_and_never_promised(self):
         f = self.net([{"case": "cut-off", "do": "stop"}])
@@ -420,10 +452,14 @@ class TestWhatIsSaidIsWhatHappens(unittest.TestCase):
     def test_reinstall_stays_a_choice_that_says_what_it_does(self):
         from kiwiserver import form, watchdog
         self.assertIn("reinstall", watchdog.DO)
-        self.assertIn("not built yet", form.GONE_DO["reinstall"])
+        doc = {"defaults": {"recovery": {"master": {"do": "reinstall"}}}}
+        field = next(x for g in form.groups({}, ["ucore"], doc, None) for x in g["fields"] if x["name"] == "recovery.master.do")
+        self.assertEqual((field["value"], field["options"][-1]),
+                         ("reinstall", {"value": "reinstall", "label": "Restart (reinstall is not built yet)"}))
         f = self.net(recovery={"master": {"after": 1, "do": "reinstall"}})
         did = []
-        got = watchdog.step(f, {"sorbet": "master"}, {"sorbet": False}, {"gone": {"sorbet": 0}}, 6000, did.append)
+        got = watchdog.step(f, {"sorbet": "master"}, {"sorbet": False}, {"gone": {"sorbet": 0}}, 6000, did.append,
+                            lambda n: watchdog.rebootable(f.hosts[n]))
         self.assertEqual((did, got[-1]["kind"]), (["sorbet"], "restarted"))
         self.assertIn("reinstall, which is not built yet", got[-1]["text"])
 

@@ -23,6 +23,8 @@ it answered in between: then the act worked, and a new outage is a new one) nor 
 three times a day, and nothing is done when the provider cannot be asked, since then this
 computer is the one that is cut off.
 """
+import os
+
 from . import util
 from .util import KiwiError
 
@@ -53,12 +55,24 @@ def kind(host, roles):
 
 def at_provider(host):
     """Can it be power-cycled at its hosting provider: it has a server there (vps.server, or its public address), one that
-    kiwi-server knows (providers.py), and stands not at home. Whether the login is there is another question."""
+    kiwi-server knows (providers.py), and stands not at home. Whether the login is there: rebootable."""
     from . import providers, remote
     where = host.provider()
     if (where and where not in providers.PROVIDERS) or (host.role_settings_raw or {}).get("at_home"):
         return False
     return bool((host.cfg.get("vps") or {}).get("server") or remote.public_address(host))
+
+
+def rebootable(host):
+    """What `host` is at its hosting provider (its server, or its public address) when it can be power-cycled from here: it
+    stands at a provider (at_provider), and that provider's login is in the network's secrets. None: it cannot. The one
+    answer for what is done (cmd_recover) and for what the pages and the recovery plan say."""
+    from . import providers, remote
+    if not at_provider(host):
+        return None
+    if not os.path.isfile(host.fleet.resolve_path(providers.get(host.provider() or "netcup").token_file())):
+        return None             # nobody signed in to the provider from here
+    return (host.cfg.get("vps") or {}).get("server") or remote.public_address(host)
 
 
 def policy(fleet, kind, host=None):
@@ -94,7 +108,8 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
     """One look. `kinds`: {machine: "master"|"node"} for the machines that have their role;
     `said`: {machine: bool} whether it answered just now; `state`: the fleet's state, changed
     in place (`gone`: since when, `acted`: when); `restart(name)` does a power cycle and may
-    raise KiwiError; `where(name)` says what the machine is at its provider, or None. `locked`: {machine: bool}
+    raise KiwiError; `where(name)` says what the machine is at its provider, or None (rebootable; without `where`, none
+    is rebooted). `locked`: {machine: bool}
     whether it waits at boot with its disk locked; `unlock(name)` forwards its ring and may raise
     KiwiError. More kinds of events then: unlocked, locked. `point(address)` points the master's
     name (wg_host) at an address and returns the one it had, or raises KiwiError: with it, a master
@@ -260,7 +275,8 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
                 continue
         # 4. what does its provider say? Switched off there: the restart below starts it. Running and silent: it hangs
         ps = None
-        if provider and (where(name) if where else (fleet.hosts[name].cfg.get("vps") or {}).get("server")):
+        ref = where(name) if where else None
+        if provider and ref:
             try:
                 ps = provider(name)
             except KiwiError:
@@ -275,7 +291,6 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
         if do == "tell":
             events.append({"host": name, "kind": "tell", "text": what})
             continue
-        ref = where(name) if where else (fleet.hosts[name].cfg.get("vps") or {}).get("server")
         if not ref:
             events.append({"host": name, "kind": "tell",
                            "text": what + ". It is not known at a hosting provider, so it cannot be rebooted from here"})
@@ -301,7 +316,7 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
         times.append(now)
         case["did"].append("rebooted at its hosting provider")
         events.append({"host": name, "kind": "restarted", "text": what + ": rebooted at its hosting provider"
-                       + (" (its runbook says reinstall, which is not built yet)" if do == "reinstall" else "")})
+                       + (" (its recovery setting says reinstall, which is not built yet)" if do == "reinstall" else "")})
     for e in events:        # since when it is silent: the messages count from then (health.update)
         if e.get("host") in gone:
             e.setdefault("since", gone[e["host"]])

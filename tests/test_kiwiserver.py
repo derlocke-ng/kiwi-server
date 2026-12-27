@@ -8043,28 +8043,85 @@ class TestOnion(Base):
                  "runbook": [line("backup-overdue", "tell"), line("certificate-due", "tell")]},
                 {"name": "fig", "hostname": "fig.home", "phase": "applied", "modules": ["backup"], "runbook": []}]
         c.fleet_info = lambda fresh=False: {"hosts": rows}
-        look = lambda age: {"facts": {"backup": {"age": age}}}                                    # noqa: E731
-        c.status = lambda: {"hosts": [dict(look(2 * 3600), host="quince"), dict(look(5 * 86400), host="lime"),
-                                      dict(look(5 * 86400), host="fig")]}
-        self.assertEqual(c.backups_due(), ["quince"])        # its line: an hour; lime only tells; fig has no line
-        c.status = lambda: {"hosts": [dict(look(1800), host="quince")]}
-        self.assertEqual(c.backups_due(), [])
+        look = lambda name, age: {"host": name, "ok": True, "facts": {"backup": {"age": age, "last": 1000000 - age}}}      # noqa: E731
+        c.jobs = lambda n=20: []
+        c.status = lambda: {"hosts": [look("quince", 7 * 3600), look("lime", 5 * 86400), look("fig", 5 * 86400)]}
+        self.assertEqual(list(c.backups_due()), ["quince"])        # its line: an hour, so six; lime only tells; fig has no line
+        c.status = lambda: {"hosts": [look("quince", 5 * 3600)]}
+        self.assertEqual(list(c.backups_due()), [])
         self.assertEqual(c.runbook_line(rows[1], "certificate-due")["do"], "tell")
-        # after: 0 is no minutes, not the 36 hours of a line without it
-        rows[0]["runbook"] = [line("backup-overdue", "backup-now", 0)]
-        self.assertEqual(c.backups_due(), ["quince"])
-        # tries: that many since the last backup that worked, then it is left to a person
-        rows[0]["runbook"] = [dict(line("backup-overdue", "backup-now", 60), tries=2)]
-        c.status = lambda: {"hosts": [dict(look(2 * 3600), host="quince")]}
-        c.clock = lambda: 100000
-        job = lambda asked, **k: dict({"user": "runbook", "action": "save", "hosts": ["quince"], "asked": asked}, **k)    # noqa: E731
-        old = [job(90000), job(99000, user="anna"), job(99000, action="apply"), job(99000, hosts=["fig"])]
-        c.jobs = lambda n=20: old + [job(95000)]
-        self.assertEqual(c.backups_due(), ["quince"])
-        c.jobs = lambda n=20: old + [job(95000), job(98000)]
-        self.assertEqual(c.backups_due(), [])
-        rows[0]["runbook"] = [dict(line("backup-overdue", "backup-now", 60), tries=0)]
-        self.assertEqual(c.backups_due(), [])
+
+    def overdue(self, **line):
+        """A control node with quince, whose runbook line is `line`; `self.row`: what its last look found; `self.started`: its jobs."""
+        c = controlmod.Control.__new__(controlmod.Control)
+        c.fleet_dir, c.clock, self.started = self.tmp, lambda: 1000000, []
+        c.fleet_info = lambda fresh=False: {"hosts": [{"name": "quince", "modules": ["backup"], "runbook": [
+            dict({"case": "backup-overdue", "do": "backup-now"}, **line)]}]}
+        c.status = lambda: {"hosts": [self.row]}
+        c.jobs = lambda n=20: []
+        c.start = lambda action, hosts, user: self.started.append((action, hosts, user))
+        self.looked(900000, 100000)
+        return c
+
+    def looked(self, last, age, ok=True, held=""):
+        self.row = {"host": "quince", "ok": ok, "facts": {"backup": {"last": last, "age": age, "held": held}}}
+
+    def saves(self, c, checks=1):
+        del self.started[:]
+        for _ in range(checks):
+            c.save_overdue()
+        return len(self.started)
+
+    def test_the_tries_of_an_overdue_backup_outlive_the_job_history_and_a_restart(self):
+        c = self.overdue(after=600, tries=2)
+        self.assertEqual(self.saves(c), 1)
+        self.assertEqual(self.started, [("save", ["quince"], "runbook")])
+        c.jobs = lambda n=20: [{"user": "anna", "action": "apply", "hosts": ["fig"], "state": "ok", "asked": 999999}] * n     # 301 others since
+        self.assertEqual(self.saves(c, 5), 1)               # the second, and no third
+        c = self.overdue(after=600, tries=2)                # the control node restarted: the count is on its disk
+        self.assertEqual(self.saves(c, 3), 0)
+        self.looked(900000, 100000)
+        c.clock = lambda: 1000000 + 90000                   # the same old look, read a day later
+        self.assertEqual(self.saves(c), 0)
+        self.looked(899000, 101000)                         # an older answer is no newer backup
+        self.assertEqual(self.saves(c), 0)
+        self.looked(990000, 100)                            # one worked: nothing is due
+        self.assertEqual(self.saves(c), 0)
+        self.looked(990000, 100000)                         # and overdue again: a new count
+        self.assertEqual(self.saves(c, 5), 2)
+
+    def test_a_backup_is_started_only_where_it_can_run(self):
+        c = self.overdue(after=600)
+        self.looked(900000, 100000, ok=False)
+        self.assertEqual(self.saves(c), 0)                  # it did not answer
+        self.looked(900000, 100000, held="its disk is new")
+        self.assertEqual(self.saves(c), 0)
+        self.looked(900000, 100000)
+        c.jobs = lambda n=20: [{"action": "save", "hosts": ["quince"], "state": "running"}]
+        self.assertEqual(self.saves(c), 0)                  # one is under way
+        c.jobs = lambda n=20: [{"action": "save", "hosts": ["quince"], "state": "failed"}]
+        self.assertEqual(self.saves(c, 3), 3)               # no tries: at every check until one works, as its row says
+
+    def test_a_backup_that_is_refused_is_no_try_and_none_starts_uncounted(self):
+        from kiwiserver import fleetstate
+        c = self.overdue(after=600, tries=1)
+        start, c.start = c.start, mock.Mock(side_effect=KiwiError("the secret store is closed: log in"))
+        for _ in range(3):
+            with self.assertRaises(KiwiError):
+                c.save_overdue()
+        c.start = start
+        with mock.patch.object(fleetstate, "change", side_effect=OSError("no space left")), self.assertRaises(OSError):
+            c.save_overdue()
+        self.assertEqual(self.started, [])
+        self.assertEqual(self.saves(c, 3), 1)
+
+    def test_no_minutes_are_the_six_hours_between_two_checks(self):
+        for tries, many in ((None, 3), (2, 2), (0, 0)):
+            c = self.overdue(after=0, tries=tries)
+            self.looked(1000000 + (tries or 0), 5 * 3600)       # a backup worked since the last check
+            self.assertEqual(self.saves(c, 3), 0)
+            self.looked(1000000 + (tries or 0), 7 * 3600)
+            self.assertEqual(self.saves(c, 3), many)
 
     @unittest.skipUnless(have("openssl"), "openssl not installed")
     def test_a_certificate_of_the_own_ca_running_out_is_renewed_by_an_apply(self):
@@ -16515,6 +16572,40 @@ class TestVps(Base):
         self.assertIn("not known at a hosting provider", ev[0]["text"])
         self.assertEqual(self.api.calls, [])
 
+    def test_a_machine_is_rebooted_exactly_where_its_row_says_so(self):
+        """The production path (kiwi-server gone) against the machine's row (runbook.acting) and the recovery plan's answer."""
+        from kiwiserver import runbook as runbookmod
+        self.logged_in()
+        public = {"vpn-server": {"wg_host": "203.0.113.7"}}
+        for what, vps, raw, rebooted in (
+                ("its server", {"server": 7}, {}, True),
+                ("a public address only", {}, public, True),
+                ("at home", {}, dict(public, at_home=True), False),
+                ("at home, with a server", {"server": 7}, dict(public, at_home=True), False),
+                ("another provider", {"provider": "another"}, public, False),
+                ("another provider, with a server", {"provider": "another", "server": 7}, public, False),
+                ("no provider", {}, {}, False)):
+            for login in (True, False):
+                f = self.fleet({"defaults": self.base_defaults(recovery={"node": {"after": 1, "do": "restart"}}), "hosts": {
+                    "x": {"role": "bare", "target": "debian", "vps": {"server": 7}}}})
+                h = f.hosts["x"]
+                h.cfg["vps"], h.role_settings_raw = vps, raw
+                write(cli._state_path(f), json.dumps({"applied": {"x": {}}, "gone": {"x": time.time() - 600}}))
+                seen, did = os.path.join(self.tmp, "seen.json"), []
+                write(seen, json.dumps({"hosts": [{"host": "x", "ok": False}]}))
+                real, there = cli.main, os.path.isfile
+                roles = {"bare": types.SimpleNamespace(node_type="node")}
+                with self.subTest(what=what, login=login), \
+                        mock.patch.object(cli, "load", lambda args, **k: (f, roles, {})), \
+                        mock.patch.object(cli, "main", lambda a: did.append(a[-1]) or 0 if a[:2] == ["vps", "restart"] else 1), \
+                        mock.patch("os.path.isfile", lambda p: login and there(p) if str(p).endswith("netcup.token") else there(p)), \
+                        mock.patch("kiwiserver.machineagent.control_host", lambda fleet: h), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    line = runbookmod.acting(h, roles)["machine-gone"]
+                    real(["gone", f.path, "--porcelain", "--status", seen])
+                    self.assertEqual(did, ["x"] if rebooted and login else [])
+                    self.assertEqual(bool(line), bool(did))
+
 
 class TestWatchdog(unittest.TestCase):
     """watchdog.step: what one look does about machines that do not answer."""
@@ -16524,6 +16615,8 @@ class TestWatchdog(unittest.TestCase):
         hosts = {n: types.SimpleNamespace(name=n, cfg={"vps": {"server": 7}} if n == "gate" else {}) for n in ("gate", "pi")}
         return types.SimpleNamespace(defaults={"recovery": recovery}, hosts=hosts)
 
+    AT = staticmethod({"gate": 7}.get)          # what it is at its provider, as cmd_recover gives it (watchdog.rebootable)
+
     def step(self, fleet, said, state, now=None, fail=False):
         done = []
 
@@ -16531,12 +16624,12 @@ class TestWatchdog(unittest.TestCase):
             if fail:
                 raise KiwiError("netcup: no answer")
             done.append(name)
-        ev = watchdogmod.step(fleet, {"gate": "master", "pi": "node"}, said, state, now or self.NOW, restart)
+        ev = watchdogmod.step(fleet, {"gate": "master", "pi": "node"}, said, state, now or self.NOW, restart, self.AT)
         return ev, done
 
     def diagnosed(self, fleet, said, state, now, **kw):
         done = []
-        ev = watchdogmod.step(fleet, {"gate": "master", "pi": "node"}, said, state, now, lambda n: done.append(n), **kw)
+        ev = watchdogmod.step(fleet, {"gate": "master", "pi": "node"}, said, state, now, lambda n: done.append(n), **dict({"where": self.AT}, **kw))
         return ev, done
 
     def test_a_restart_it_announced_is_waited_for_without_a_word(self):
@@ -16644,11 +16737,11 @@ class TestWatchdog(unittest.TestCase):
         f = self.fleet(master={"after": 5, "do": "restart"})
         done = []
         # the first look that misses it comes minutes after its last report: it is gone since then (and a minute)
-        ev = watchdogmod.step(f, {"gate": "master", "pi": "node"}, {"gate": False}, {}, self.NOW, done.append,
+        ev = watchdogmod.step(f, {"gate": "master", "pi": "node"}, {"gate": False}, {}, self.NOW, done.append, self.AT,
                               last={"gate": self.NOW - 7 * 60})
         self.assertEqual((done, [e["kind"] for e in ev]), (["gate"], ["restarted"]))
         state = {}
-        ev = watchdogmod.step(f, {"gate": "master", "pi": "node"}, {"gate": False}, state, self.NOW, done.append,
+        ev = watchdogmod.step(f, {"gate": "master", "pi": "node"}, {"gate": False}, state, self.NOW, done.append, self.AT,
                               last={"gate": self.NOW - 2 * 3600})          # an old report says nothing about now
         self.assertEqual([e["kind"] for e in ev], ["waiting"])
         self.assertEqual(state["gone"]["gate"], self.NOW)
@@ -16679,17 +16772,17 @@ class TestWatchdog(unittest.TestCase):
         """The owner, 21 Nov 2026: "power off should hold the switch"."""
         f = self.fleet(master={"after": 5, "do": "restart"})
         state, done = {"off": {"gate": self.NOW - 3600}}, []
-        ev = watchdogmod.step(f, {"gate": "master"}, {"gate": False}, state, self.NOW, done.append)
+        ev = watchdogmod.step(f, {"gate": "master"}, {"gate": False}, state, self.NOW, done.append, self.AT)
         self.assertEqual((done, [e["kind"] for e in ev]), ([], ["off"]))
-        watchdogmod.step(f, {"gate": "master"}, {"gate": True}, state, self.NOW + 1000, done.append)      # on again
+        watchdogmod.step(f, {"gate": "master"}, {"gate": True}, state, self.NOW + 1000, done.append, self.AT)      # on again
         self.assertEqual(state["off"], {})
 
     def test_gone_counts_from_the_last_look_that_saw_it_when_that_is_later(self):
         f = self.fleet(master={"after": 5, "do": "restart"})
         done, state = [], {}
-        watchdogmod.step(f, {"gate": "master"}, {"gate": True}, state, self.NOW - 60, done.append)
+        watchdogmod.step(f, {"gate": "master"}, {"gate": True}, state, self.NOW - 60, done.append, self.AT)
         # its agent fell silent long ago (rejected reports), but the look saw it a minute ago: not gone for long
-        ev = watchdogmod.step(f, {"gate": "master"}, {"gate": False}, state, self.NOW, done.append,
+        ev = watchdogmod.step(f, {"gate": "master"}, {"gate": False}, state, self.NOW, done.append, self.AT,
                               last={"gate": self.NOW - 50 * 60})
         self.assertEqual((done, [e["kind"] for e in ev]), ([], ["waiting"]))
 
@@ -32230,7 +32323,8 @@ class TestRecovery(Base):
         """The page, its place as the Kiwi app gets it, Kiwi Server and the command line, from one listing (backlog 582)."""
         from kiwiserver import ui
         f = self.network(quince={"network": {"dhcp": True}, "role": "node", "node": {
-            "vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "reverse-proxy", "control"]}})
+            "vpn_ip": "10.8.0.9", "vpn-client": {"wireguard_config": "secrets/wg.conf"}, "modules": ["vpn-client", "reverse-proxy", "control"]}},
+            fig={"network": {"dhcp": True}, "role": "bare"})
         rc, out, err = self.run_cli("list", f.path, "--porcelain")
         self.assertEqual(rc, 0, err)
         listed = next(h for h in json.loads(out)["hosts"] if h["name"] == "papaya")
@@ -32242,6 +32336,9 @@ class TestRecovery(Base):
         self.assertEqual(rc, 0, err)
         self.assertIn("When a certificate runs out: it is applied.", out)
         self.assertIn("When its disk fills up: you are told; nothing is done.", out)
+        rc, out, err = self.run_cli("parts", f.path, "fig")         # a machine without an app has its runbook too
+        self.assertEqual(rc, 0, err)
+        self.assertIn("When a certificate runs out: it is applied.", out)
 
     def test_a_mesh_client_is_not_a_control_node(self):
         second = {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}

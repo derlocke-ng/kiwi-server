@@ -1744,9 +1744,11 @@ would wait for that password after the reboot. Debian and Armbian keep no OS ima
 
 Three cases act on the control node. `machine-gone` with `do: restart, after: 15` takes the place
 of `recovery:` for the machines it fits (the diagnosis comes first, as always); `recovery:` is what
-is left for the others. `backup-overdue` with `do: backup-now` starts a backup of a machine whose
-last one is older than its `after` minutes (36 hours if not set; the control node checks every six hours). With
-`tries`, it starts at most that many since the last backup that worked, then it leaves it to a person. A certificate of the
+is left for the others. Only a machine at a hosting provider that the control node is logged in to is rebooted, never one marked
+as standing at home, and the machine's page says which it is. `backup-overdue` with `do: backup-now` starts a backup of a machine whose
+last one is older than its `after` minutes: 36 hours if not set, and 6 hours at least (`after: 0` too), because the control
+node checks every six hours. It starts one at every check until one works; with `tries`, at most that many since the last
+backup that worked, then it leaves it to a person. A machine that is unreachable, or whose backups are held, gets none. A certificate of the
 network's own CA is renewed by an apply when 30 days are left, without a line; `certificate-due` with `do: tell`
 leaves it to a person.
 
@@ -1907,7 +1909,8 @@ defaults:
     team: { mail: [oncall@example.org], ntfy: https://ntfy.sh/our-team-topic }
 ```
 
-Every incident notification, the team's too, links to the machine's page on the control page.
+The notification about a machine that is unreachable, the team's too, links to the machine's page on the control page; one about
+several machines links to the first.
 
 ## A website for strangers
 

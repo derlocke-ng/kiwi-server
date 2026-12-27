@@ -13028,8 +13028,7 @@ class Control:
                     for name in self.certificates_due():
                         self.start("apply", [name], user="certificate")
                     # a backup overdue on a machine whose runbook says so: one now (docs/design/runbook.md)
-                    for name in self.backups_due():
-                        self.start("save", [name], user="runbook")
+                    self.save_overdue()
                 # the masters' watch when the network is free; a long job (a prune, a restore) skips a round and
                 # never holds the looks, the runbook and the notifications (the review of 13 Dec 2026)
                 if self.watch_seconds and self.has_ram_masters() and self.lock.acquire(blocking=False):
@@ -13058,30 +13057,53 @@ class Control:
         return next((l for l in row.get("runbook") or [] if l.get("case") == case), None)
 
     def backups_due(self):
-        """The machines with the backup part whose runbook says backup-now when their backup is overdue,
-        and whose last backup (their last look) is older than the line's minutes (36 hours where it names none).
-        With `tries`, that many since the last backup that worked, then it is left to a person: its page and a
-        notification say that the backup is old (facts.py, backup-old)."""
-        from . import runbook
+        """{machine: when its last backup worked} of the machines with the backup part whose runbook says backup-now, that
+        answered their last look, whose backups are not held, and whose last backup is older than the line's minutes
+        (runbook.overdue_after). None whose backup is under way. With `tries`, that many since the last backup that worked
+        (save_overdue counts them), then it is left to a person: its page and a notification say that the backup is old
+        (facts.py, backup-old)."""
+        from . import fleetstate, runbook
         rows = {h["name"]: h for h in (self.fleet_info() or {}).get("hosts") or []}
-        due = []
+        under_way = {h for j in self.jobs(self.KEEP_JOBS) if j.get("action") == "save" and j.get("state") in ("waiting", "running")
+                     for h in j.get("hosts") or []}
+        saves, due = fleetstate.read(self.fleet_dir).get("saves") or {}, {}
         for s in (self.status() or {}).get("hosts") or []:
             row = rows.get(s.get("host")) or {}
             line = self.runbook_line(row, "backup-overdue")
             b = ((s.get("facts") or {}).get("backup")) or {}
             if not line or line.get("do") != "backup-now" or "backup" not in (row.get("modules") or []):
                 continue
-            age = b.get("age")
-            if age is None or age <= 60 * line.get("after", runbook.BACKUP_LATE):
+            if not s.get("ok") or b.get("held") or row["name"] in under_way:
                 continue
-            if line.get("tries") is not None:
-                since = self.clock() - age
-                tried = [j for j in self.jobs(self.KEEP_JOBS) if j.get("user") == "runbook" and j.get("action") == "save"
-                         and row["name"] in (j.get("hosts") or []) and (j.get("asked") or 0) > since]
-                if len(tried) >= line["tries"]:
-                    continue
-            due.append(row["name"])
+            if not b.get("last") or b.get("age") is None or b["age"] <= 60 * runbook.overdue_after(line):
+                continue
+            if line.get("tries") is not None and self._saves_since(saves.get(row["name"]), b["last"]) >= line["tries"]:
+                continue
+            due[row["name"]] = b["last"]
         return due
+
+    @staticmethod
+    def _saves_since(kept, last):
+        """How many backups the runbook started since the one that worked at `last`. `kept`: {last, tries}, both of the
+        machine's own clock, so the time of the look plays no part; only a newer backup that worked begins a new count."""
+        return kept["tries"] if kept and last <= kept["last"] else 0
+
+    def save_overdue(self):
+        """A backup of each machine whose own is overdue (docs/design/runbook.md). Each is counted in the network's state
+        (`saves`: {machine: {last, tries}}) before it starts: the count outlives the job history, a restart of the control
+        node and a power cut, and what cannot be counted is not started. One that is refused does not count."""
+        from . import fleetstate
+        for name, last in self.backups_due().items():
+            def count(state, by):
+                saves = state.setdefault("saves", {})
+                kept = saves.get(name)
+                saves[name] = {"last": max(last, (kept or {}).get("last") or 0), "tries": max(0, self._saves_since(kept, last) + by)}
+            fleetstate.change(self.fleet_dir, lambda state: count(state, 1))
+            try:
+                self.start("save", [name], user="runbook")
+            except Exception:
+                fleetstate.change(self.fleet_dir, lambda state: count(state, -1))
+                raise
 
     def certificates_due(self):
         """The machines whose certificate from the network's own CA is to be renewed (certs.kept: 30 days

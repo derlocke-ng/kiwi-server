@@ -27058,7 +27058,7 @@ class TestFirstRunPage(StoreBase):
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up"])
         # the forms that say "Set up" ask for that; "Install at …" and "Give it its place on the VPN" do not
         from kiwiserver import web as webmod
-        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 3)
+        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 4)      # (an adopted machine's too)
         for form in webmod.STEP.split("<form ")[1:]:
             form = form.split("</form>")[0]
             if 'value="setup"' in form:

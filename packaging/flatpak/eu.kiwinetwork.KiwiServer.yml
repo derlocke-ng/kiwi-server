@@ -102,7 +102,12 @@ modules:
       - install -Dm644 COPYING /app/share/licenses/xorriso/COPYING
     sources:
       - type: archive
+        # ftp.gnu.org alone timed out in a build (27 Dec 2026): GNU's own mirrors as second and third try; the checksum
+        # below decides what is taken, whichever server answers
         url: https://ftp.gnu.org/gnu/xorriso/xorriso-1.5.8.pl02.tar.gz
+        mirror-urls:
+          - https://ftpmirror.gnu.org/gnu/xorriso/xorriso-1.5.8.pl02.tar.gz
+          - https://www.gnu.org/software/xorriso/xorriso-1.5.8.pl02.tar.gz
         sha256: b1455ecafbf0692ddafe1d71002a96f2ce2d77f4deae602678261ce033f97bc8
   - name: cpio
     config-opts: [--disable-nls, CFLAGS=-O2 -std=gnu17]
@@ -112,6 +117,8 @@ modules:
     sources:
       - type: archive
         url: https://ftp.gnu.org/gnu/cpio/cpio-2.15.tar.gz
+        mirror-urls:
+          - https://ftpmirror.gnu.org/gnu/cpio/cpio-2.15.tar.gz
         sha256: efa50ef983137eefc0a02fdb51509d624b5e3295c980aa127ceee4183455499e
   - name: e2fsprogs        # debugfs and e2fsck, its own libraries linked in
     buildsystem: simple

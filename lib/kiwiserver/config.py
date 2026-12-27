@@ -804,8 +804,11 @@ class Host:
         if "systemd_units" in c["coreos"]:
             errs.append("coreos.systemd_units: the key is coreos.units")
         t = c.get("tls") or {}
-        if not isinstance(t.get("name_constraints") or [], list):
-            errs.append("tls.name_constraints must be a list of domains")
+        from .certs import constraint_domains
+        try:
+            constraint_domains(t.get("name_constraints"))
+        except KiwiError as e:
+            errs.append(str(e))
         if str(t.get("ca_key") or "rsa4096").strip().lower() not in ("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519"):
             errs.append("tls.ca_key must be rsa4096, ecdsa-p384, ecdsa-p256 or ed25519")
         for k in ("days", "cert_days"):

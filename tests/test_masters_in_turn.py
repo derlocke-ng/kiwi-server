@@ -137,8 +137,8 @@ class TestAMasterIsBack(unittest.TestCase):
             return "is unreachable"
         both = [gate, gateb]
         self.assertEqual(careful.other_masters_gone(gateb, both, {"gate": "is not back"}, look), {"gate": "is not back"})
-        self.assertEqual(careful.other_masters_gone(gateb, both, {"gate": ""}, look), {})        # taken, and well
-        self.assertEqual(looked, [])
+        self.assertEqual(careful.other_masters_gone(gateb, both, {"gate": ""}, look), {"gate": "is unreachable"})
+        self.assertEqual(looked, ["gate"])     # it was well when its turn ended, and went away since
         self.assertEqual(careful.other_masters_gone(gate, both, {}, look), {"gate-b": "is unreachable"})     # not taken yet: asked
         self.assertEqual(careful.other_masters_gone(node, both, {"gate": "is unreachable"}, look), {})       # any other machine goes on
         self.assertEqual(careful.other_masters_gone(gate, [], {}, look), {})                                 # one master
@@ -228,7 +228,8 @@ class TestUpdateTakesThemInTurn(Base):
     def test_the_second_one_after_the_first_is_back(self):
         rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(self.events, ["look gate-b", "role gate", "back gate", "role gate-b", "back gate-b"])
+        # the first one is asked again before the second's turn: well when its turn ended is not well now (a review, 27 Dec 2026)
+        self.assertEqual(self.events, ["look gate-b", "role gate", "back gate", "look gate", "role gate-b", "back gate-b"])
         self.assertIn("gate: its VPN server and its Pi-hole are back, 1 peer shook hands with it", out)
 
     def test_a_first_one_that_is_not_back_stops_it_before_the_second(self):
@@ -262,7 +263,7 @@ class TestUpdateTakesThemInTurn(Base):
                 mock.patch.object(careful, "unclaim", lambda h, *a: self.events.append("unclaim " + h.name)):
             self.assertEqual(self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")[0], 0)
             self.assertEqual(self.events, ["claim gate", "look gate-b", "role gate", "back gate", "unclaim gate",
-                                           "claim gate-b", "role gate-b", "back gate-b", "unclaim gate-b"])
+                                           "claim gate-b", "look gate", "role gate-b", "back gate-b", "unclaim gate-b"])
             self.events, self.away = [], {"gate"}                   # left alone: it lets go of it
             self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
             self.assertEqual(self.events, ["claim gate-b", "unclaim gate-b"])

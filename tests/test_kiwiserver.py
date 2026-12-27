@@ -16971,7 +16971,7 @@ peers=4 3
         p = problem("update_postponed=2026-12-13T00:10:00Z")
         self.assertEqual((p["level"], p["text"]), ("warn", "apps not updated: a registry did not answer (tried again in 6 h)"))
         p = problem("update_missed=docker.io/dockurr/tor docker.io/pihole/pihole")
-        self.assertEqual(p["text"], "apps not updated: tor, pihole (a full disk; tried again in 6 h)")
+        self.assertEqual(p["text"], "apps not updated: tor, pihole (the pull failed, tried again in 6 h)")
         self.assertIn("tries again by itself", p["hint"])
         self.assertIn("/run/kiwi-stack/update-not-done", facts.PROBE)
         self.assertIn("update-missed", facts.QUIETABLE)
@@ -18722,7 +18722,8 @@ class TestStoreKinds(StoreBase):
         self.assertNotIn("kiwi-server toolchain build", said)
         self.assertIn("open Build tools and press Build once", said)
         self.assertNotIn('"AGE-SECRET-KEY-1', src)
-        self.assertEqual(src.count('r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"'), 4)
+        self.assertEqual(src.count('r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"'), 3)       # store_made is one of them, for every store that is made
+        self.assertNotIn('startswith("AGE-SECRET-KEY-")', src)
 
     def test_an_older_age_works_through_a_container_image(self):
         """Ubuntu 26.04, for one, ships age 1.2.1. Such a computer opens, saves and joins a post-quantum
@@ -26687,7 +26688,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("The recovery key is no longer shown", body)
         self.assertNotIn(key, body)
         # at rest: the encrypted files only; the fleet file is a link into RAM
-        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
+        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)) and n != ".push.lock")    # (an empty lock)
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertTrue(os.path.islink(os.path.join(self.dir, "fleet.yaml")))
         fleet = config.Fleet.load(os.path.join(self.dir, "fleet.yaml"))
@@ -26970,7 +26971,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(master["vps"], {"provider": "netcup", "server": 7})  # the install knows where and which
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "secrets", "netcup.token")))  # sealed with the others
         self.assertFalse(os.path.exists(os.path.join(self.c.run, "hoster")))   # nothing of it left beside
-        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
+        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)) and n != ".push.lock")    # (an empty lock)
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertIsNone(self.c.hoster_state(handle))
 
@@ -27132,7 +27133,7 @@ class TestFirstRunPage(StoreBase):
         """Nothing readable beside the link, after whatever the page just did."""
         self.assertTrue(os.path.islink(os.path.join(self.dir, "fleet.yaml")))
         self.assertEqual([n for n in os.listdir(self.dir) if ".tmp" in n], [])
-        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
+        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)) and n != ".push.lock")    # (an empty lock)
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
 
     def test_disks_it_has_adds_a_data_disk(self):

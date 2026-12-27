@@ -194,6 +194,15 @@ class TestNames(unittest.TestCase):
             e = rotate.not_fetched("gate", [("a-phone", "why")], app=app)
             self.assertEqual((e.name, e.waits), ("switch-waits", [("a-phone", "why")]))
 
+    def test_being_written(self):
+        """A controller's fetch beside a push over SSH that does not end (GET /api/fleet answers it 503)."""
+        import fcntl
+        from kiwiserver import control
+        c = control.Control(self.path, run_dir=os.path.join(self.tmp, "run"))
+        with open(os.path.join(self.tmp, ".push.lock"), "a") as push, mock.patch.object(control.Control, "EXPORT_WAIT", 0.1):
+            fcntl.flock(push, fcntl.LOCK_EX)
+            self.assertEqual(self.raised(c.export), "being-written")
+
     def test_offsite_busy(self):
         """A prune while the backup server's offsite copy holds its lock: its turn left out, no failure."""
         def busy(argv, input=None, capture_output=True):
@@ -676,7 +685,7 @@ class TestNames(unittest.TestCase):
         def refused(*_a, **_k):
             raise KiwiError("another master holds the network")
         node = types.SimpleNamespace(locked=lambda: False, controllers=lambda: [("pixel", "k")], lock=contextlib.nullcontext(),
-                                     fleet_path=self.path, store=types.SimpleNamespace(sync=lambda: None), _boot_keys_due=False,
+                                     fleet_path=self.path, store=types.SimpleNamespace(sync=lambda: None), _sync_store=lambda: None, _boot_keys_due=False,
                                      audit=lambda *a, **k: None, _allow_soon=lambda: None, start=refused)
         with mock.patch("kiwiserver.unlock.set_controller_key", lambda fleet, name, public: True), \
                 mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): [1]):

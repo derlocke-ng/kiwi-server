@@ -1,9 +1,13 @@
 """Restores and the network's keys after the recovery review of 27 Dec 2026: a prune's word to the offsite copy, the keyring
 of a controller that restores a network backup, and a store opened while another controller saves it. What the machines'
 scripts do about it is tested in kiwi-modules (tests/test_backup_runs.py, tests/test_offsite_runs.py)."""
+import contextlib
+import hashlib
+import io
 import os
 import subprocess
 import sys
+import types
 import unittest
 from unittest import mock
 
@@ -42,7 +46,7 @@ class TestTheKeyringOfARestore(tk.StoreBase):
     over: one with a password lost its password, and one of another copy of the network no longer opened that copy."""
     def setUp(self):
         super().setUp()
-        self.init()
+        self.recovery = self.init()
         self.st = store.Store.for_fleet(self.f.path)
         self.sid = self.st.store_id()
         self.addCleanup(setattr, store.Store, "password_given", None)
@@ -53,7 +57,7 @@ class TestTheKeyringOfARestore(tk.StoreBase):
         wrapped = store.wrap(raw, "a password")
         store.keyring_put(self.sid, wrapped)
         store.Store.password_given = "a password"
-        self.assertEqual(cli.keyring_way(self.st, "here"), mine)
+        self.assertEqual(cli.keyring_way(self.st, "here"), (mine, None))
         self.assertEqual(store.keyring_get(self.sid), wrapped)
 
     def test_a_wrong_password_changes_nothing(self):
@@ -61,13 +65,13 @@ class TestTheKeyringOfARestore(tk.StoreBase):
         store.keyring_put(self.sid, wrapped)
         ways = self.st.ways()
         store.Store.password_given = "another one"
-        self.assertIsNone(cli.keyring_way(self.st, "here"))
+        self.assertIsNone(cli.keyring_way(self.st, "here")[0])
         self.assertEqual((store.keyring_get(self.sid), self.st.ways()), (wrapped, ways))
 
     def test_a_key_the_backup_does_not_know_is_kept_and_opens_it_too(self):
         other, public = store.keygen(self.st.pq())
         store.keyring_put(self.sid, other)
-        self.assertEqual(cli.keyring_way(self.st, "here"), "here")
+        self.assertEqual(cli.keyring_way(self.st, "here"), ("here", None))
         self.assertEqual(store.keyring_get(self.sid), other)
         self.assertEqual(dict(self.st.ways())["here"], public)
 
@@ -79,6 +83,50 @@ class TestTheKeyringOfARestore(tk.StoreBase):
             with self.assertRaises(KiwiError):
                 cli.keyring_way(self.st, "here")
         self.assertEqual(cleared, [self.sid])
+
+    def test_a_keyring_that_gives_no_key_the_second_time_changes_nothing(self):
+        """keyring_key() read the keyring again and could get nothing: public_of(None) was a TypeError."""
+        held, ways = store.keyring_get(self.sid), self.st.ways()
+        with mock.patch.object(store, "keyring_key", return_value=None):
+            way, why = cli.keyring_way(self.st, "here")
+        self.assertIsNone(way)
+        self.assertIn("recovery key", why)
+        self.assertEqual((store.keyring_get(self.sid), self.st.ways()), (held, ways))
+
+    def restore(self):
+        """cli.restore_copy on this store as a network backup brought it back: what it said (stderr)."""
+        recovery = self.recovery
+        self.st.lock()
+        err = io.StringIO()
+        with mock.patch.object(backup, "restore_copy", lambda *a: (os.path.basename(self.f.path), [])), \
+                mock.patch.object(backup, "made_at", lambda _d: None), mock.patch.object(backup, "roles_restored", lambda *a: None), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.restore_copy(types.SimpleNamespace(identity=recovery), "x.tar", b"", os.path.dirname(self.f.path)),
+                             self.f.path)
+        return err.getvalue()
+
+    def test_a_key_of_the_other_kind_stays_and_the_restore_goes_on(self):
+        """A classic key in the keyring and a hybrid store (or the other way round): st.add's KindError ended the restore after
+        the store was open, before the offsite copy's host key was kept."""
+        other, public = store.keygen(self.st.pq())
+        store.keyring_put(self.sid, other)
+        ways = self.st.ways()
+        kind_error = store.kind_error
+        with mock.patch.object(store, "kind_error", lambda k, pq: "the other kind" if k == public else kind_error(k, pq)):
+            said = self.restore()
+        self.assertIn("this controller's key in its keyring is %s and this secret store's keys are %s: the key is kept as it is and "
+                      "does not open this store" % (("hybrid", "classic") if store.is_pq(public) else ("classic", "hybrid")), said)
+        self.assertNotIn("no keyring took", said)
+        self.assertEqual((store.keyring_get(self.sid), self.st.ways()), (other, ways))
+        self.assertTrue(self.st.is_open())
+
+    def test_a_key_with_a_password_is_not_said_to_open_nothing(self):
+        """Without its password nothing tells whether the backup lists it: it was said not to open the store."""
+        store.keyring_put(self.sid, store.wrap(store.keyring_get(self.sid), "a password"))
+        store.Store.password_given = "another one"
+        said = self.restore()
+        self.assertNotIn("does not open", said)
+        self.assertIn("asks for that password if this network backup lists the key, else for the recovery key", said)
 
 
 @unittest.skipUnless(tk.have("age") and tk.have("age-keygen"), "age not installed")
@@ -101,6 +149,28 @@ class TestAStoreSavedWhileItIsOpened(tk.StoreBase):
         with self.assertRaisesRegex(KiwiError, "changed on disk"):
             st.sync()
         self.assertEqual(util.read_bytes(st.file), newer)
+
+    def test_a_save_notes_what_it_wrote(self):
+        """_encrypt noted the file as it read it again after the write: another controller's save in between was taken for this
+        one's."""
+        key = self.init()
+        st = store.Store.for_fleet(self.f.path)
+        st.lock()
+        st.unlock(key)
+        settle, other = util.settle, b"another controller's save"
+
+        def meanwhile(tmp, path, *a, **k):
+            settle(tmp, path, *a, **k)
+            if path == st.file:
+                with open(path, "wb") as fh:
+                    fh.write(other)
+        tk.write(os.path.join(self.secrets, "mine"), "new here")
+        with mock.patch.object(util, "settle", meanwhile):
+            st.sync()
+        self.assertNotEqual(st.written(), hashlib.sha256(other).hexdigest())
+        with self.assertRaisesRegex(KiwiError, "changed on disk"):
+            tk.write(os.path.join(self.secrets, "mine"), "newer here")
+            st.sync()
 
 
 if __name__ == "__main__":

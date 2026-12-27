@@ -30174,6 +30174,8 @@ class TestRecovery(Base):
             with contextlib.redirect_stderr(err):
                 self.assertEqual(cli.main(["backups", f.path, "papaya", "--from-offsite"]), 1)
                 self.assertEqual(cli.main(["backups", f.path, "lychee", "--from-offsite", "a b"]), 1)
+                for name in ("..", ".hidden", "-x"):    # (no name of a machine starts so: a path, a hidden file, an option)
+                    self.assertEqual(cli.main(["backups", f.path, "lychee", "--from-offsite=" + name]), 1, name)
         self.assertEqual(ran[0][0], "core@lychee")
         self.assertTrue(ran[0][1].endswith("/kiwi/backup-offsite.sh bring-back papaya.kiwi"), ran[0][1])
         self.assertTrue(ran[1][1].endswith("bring-back "), ran[1][1])

@@ -14082,19 +14082,24 @@ def cmd_prune(args):
 
 def keyring_way(st, name):
     """A key of its own for this computer, kept in its keyring, as one more way to open the
-    open store. The way's name; None when no keyring took a key. A key the keyring holds for
-    this store already is never written over: it may open another copy of this network, and
-    one with a password keeps its password (a raw key in its place took that off)."""
+    open store. (the way's name, None) or, when there is none, (None, what to say). A key the
+    keyring holds for this store already is never written over: it may open another copy of this
+    network, and one with a password keeps its password (a raw key in its place took that off)."""
     ways, sid = st.ways(), st.store_id()
     held = store.keyring_get(sid)
-    public = None
+    public = key = None
     if held:
         try:
-            public = store.public_of(store.keyring_key(sid))       # (its password is asked when it has one)
+            key = store.keyring_key(sid)                # (its password is asked when it has one)
+            public = store.public_of(key) if key else None
         except store.NotAKey:
             public = None                   # not a key at all: a new one takes its place
         except (KiwiError, ValueError):     # (no password given, or a wrong one: it stays as it is)
-            return None
+            return None, ("this controller's key in its keyring has a password, and none that opens it was given: the key is kept "
+                          "as it is. Opening the secret store asks for that password if this network backup lists the key, else for "
+                          "the recovery key (--identity FILE)")
+        if not key:                         # (the keyring did not answer again: what it holds stays as it is)
+            return None, "the keyring did not give this controller's key: opening the secret store will ask for the recovery key"
     name = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:24] or "computer"
     base, n = name, 2
     while any(w == name for w, _k in ways):
@@ -14102,19 +14107,24 @@ def keyring_way(st, name):
     if public:
         mine = next((w for w, k in ways if k == public), None)
         if mine:
-            return mine                     # it could open this store before
-        st.add(name, public)                # (the network backup is older than this computer's key)
-        return name
+            return mine, None               # it could open this store before
+        try:
+            st.add(name, public)            # (the network backup is older than this computer's key)
+        except store.KindError:             # (a classic key and a hybrid store, or the other way round: it stays as it is)
+            return None, ("this controller's key in its keyring is %s and this secret store's keys are %s: the key is kept as it is "
+                          "and does not open this store. Opening the secret store will ask for the recovery key"
+                          % (("hybrid", "classic") if store.is_pq(public) else ("classic", "hybrid")))
+        return name, None
     secret, public = store.keygen(st.pq())
     if not store.keyring_put(sid, secret):
-        return None
+        return None, "no keyring took a controller key: opening the secret store will ask for the recovery key"
     try:
         st.add(name, public)
     except BaseException:
         if store.keyring_get(sid) == secret:        # (no key in the keyring that opens nothing)
             store.keyring_clear(sid)
         raise
-    return name
+    return name, None
 
 
 def restore_copy(args, name, data, into):
@@ -14140,14 +14150,11 @@ def restore_copy(args, name, data, into):
     if backupmod.roles_restored(fleet_path, st) == "again":
         util.say("this network backup knows no controller's person: on the control page, log in with the network password and set "
                  "them under Controllers. Until then only the network password and the recovery key are an admin's")
-    way = keyring_way(st, socket.gethostname().split(".")[0])
+    way, why = keyring_way(st, socket.gethostname().split(".")[0])
     if way:
         util.say("the secret store is open, and this controller's keyring holds a controller key for it now (%s)" % way)
-    elif store.is_wrapped(store.keyring_get(st.store_id())):
-        util.warn("this controller's key in its keyring has a password, and none that opens it was given: the key is kept as it "
-                  "is and does not open this secret store. Open it with the recovery key (--identity FILE)")
     else:
-        util.warn("no keyring took a controller key: opening the secret store will ask for the recovery key")
+        util.warn(why)
     if any(f.startswith("outside/") for f in files):
         util.say("files that lived outside the fleet file's folder are under %s/outside — point the settings at them" % into)
     util.say("next: kiwi-server list %s — are these your machines?" % typed_path(fleet_path))

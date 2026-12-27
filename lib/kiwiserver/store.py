@@ -1362,7 +1362,7 @@ class Store:
             if signs is not None:
                 util.write_bytes(os.path.join(self._tree(), FOLDER_KEYS), signs, 0o600)
             util.write_text(self._digest_file(), hashlib.sha256(data).hexdigest())
-            self._remember_file()
+            self._remember_file(hashlib.sha256(blob).hexdigest())     # (as swapped in, not read again)
             self._changed()
 
     def recover_move(self):

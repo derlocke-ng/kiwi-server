@@ -11471,7 +11471,12 @@ def make_app(control: Control):
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
-        revision, files = control.export()
+        try:
+            revision, files = control.export()
+        except util.NamedError as e:
+            if e.name != "being-written":
+                raise
+            return JSONResponse({"error": str(e)}, status_code=503, headers={"Retry-After": "5", "Cache-Control": "no-store"})
         from . import controlsync
         controlsync.note_known(control.fleet_dir, revision)
         control.audit(who, "fetched the fleet", address=address(request))
@@ -11503,6 +11508,8 @@ def make_app(control: Control):
             body = await request.json()
             files = {str(n): base64.b64decode(b) for n, b in (body.get("files") or {}).items()}
             new = await run_in_threadpool(control.replace, str(body.get("base") or ""), files, who, str(body.get("since") or ""))
+        except util.LockBusy as e:          # (another controller's push over SSH is not finished: this one took nothing)
+            return JSONResponse({"error": str(e)}, status_code=503, headers={"Retry-After": "5", "Cache-Control": "no-store"})
         except (ValueError, KiwiError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         if new is None:

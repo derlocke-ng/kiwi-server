@@ -289,14 +289,15 @@ def reported_since(folder, name, since, wait=WAIT, sleep=time.sleep, clock=time.
 def other_masters_gone(host, masters, known, look):
     """{name: why} of the other masters in use that are away or not well while `host`, a master in use, has its turn: it
     carries everyone then, and is left alone. `known`: {name: why} of the ones this apply found away or left not well;
-    `look(master)`: asked of one this apply does not take, "" when it is well. {} for any other machine."""
+    `look(master)`: asked of one this apply does not take, "" when it is well; one that was well before is asked again (it
+    may have gone since: a review, 27 Dec 2026). {} for any other machine."""
     if host.name not in [m.name for m in masters]:
         return {}
     gone = {}
     for m in masters:
         if m.name == host.name:
             continue
-        why = known.get(m.name) if m.name in known else look(m)
+        why = known.get(m.name) or look(m)
         if why:
             gone[m.name] = why
     return gone

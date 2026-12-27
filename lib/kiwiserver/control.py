@@ -633,6 +633,7 @@ class Control:
         self._refused = {}                    # name -> until when a refused one is told so
         self._phone_lock = threading.Lock()   # phone-codes.json (a phone's one-time place on the VPN)
         self._own_lock = threading.Lock()       # one phone's own place at a time (add_own_device)
+        self._ready = {}                      # device -> the masters that had its key and what to say on a second ask
         self._phones_lock = threading.RLock()   # kiwi-phones.json, and who asked how often (device_near)
         self._phone_asks = {}                   # address -> times of the phones' questions from it in the last minute
         self._moved_lock = threading.Lock()   # moved.json (what moves left behind, partmove.py)
@@ -5787,6 +5788,11 @@ class Control:
                 self._gen += 1          # whatever a job did: nothing that was read before it is kept
                 meta.update(state="ok" if rc == 0 else "stopped" if meta["id"] in self._stopped else "failed",
                             ended=self.clock(), rc=rc)
+                if meta["action"] in ("setup", "adopt", "adopt-debian") and rc == 0:
+                    # next and adopt run enroll themselves. Its stderr is in the log already, beside what else they did.
+                    said = self._enroll_said(meta["hosts"][0], self._log_lines(meta), job=True)
+                    if said:
+                        meta["said"] = said
                 if meta["state"] == "failed" and not meta.get("error"):
                     meta["error"] = self._why(meta) or refuse or ""
                 if meta["action"] in ("move", "old-data"):     # what a move left behind: its record, kept or ended
@@ -12117,6 +12123,19 @@ class Control:
         path = os.path.join(self.fleet_dir, "secrets", "devices", name + ".conf")
         return util.read_text(path) if os.path.isfile(path) else None
 
+    @staticmethod
+    def _enroll_said(name, lines, job=False):
+        """What to say beside the config or above the job's log. Only the push that failed goes into the answer;
+        the rest of enroll's stderr stays in the log."""
+        from . import jobsummary
+        other = []                              # a device is added here and now, without a job to write its log
+        untold = jobsummary.not_told(lines, other=None if job else other)
+        for master, why in untold.items():
+            util.warn("control: adding %s to the VPN: %s was not told: %s" % (name, master, why))
+        for line in other:
+            util.warn("control: adding %s to the VPN: %s" % (name, line.removeprefix("warning: ")))
+        return "%s was added to the VPN. %s" % (name, jobsummary.untold_words(untold)) if untold else ""
+
     def add_device(self, name, group="", user="admin", split=False, public_key=""):
         """A new phone or laptop on the VPN: the master makes its key and address
         (`enroll`). `split`: only the network (and the linked networks) through the tunnel, not
@@ -12151,15 +12170,20 @@ class Control:
             got = json.loads(r.stdout.strip().splitlines()[-1]).get("ready")
         except (ValueError, IndexError, AttributeError):
             got = None
-        self._ready = dict(getattr(self, "_ready", {}), **{name: got if isinstance(got, dict) else {}})
+        said = self._enroll_said(name, (r.stderr or "").splitlines())
+        self._ready[name] = {"ready": got if isinstance(got, dict) else {}, "said": said}
         self.audit(user, "added the device %s%s" % (name, " with the WireGuard key made on it" if public_key else ""))
         return self.device_config(name)
+
+    def device_said(self, name):
+        """A warning when added, kept with ready so a phone asking again gets the same answer."""
+        return self._ready.get(name, {}).get("said", "")
 
     def device_ready(self, name):
         """[{name, ready}] for each master in the device's config, in its order: whether that master's running VPN server had
         the device's key when it was added here (true), or gets it later (false: within ten seconds, or, not reached then, with
         its next update). ready is null when that is not known (asked again after this control node started anew)."""
-        kept = getattr(self, "_ready", {}).get(name)
+        kept = self._ready.get(name, {}).get("ready")
         masters = (self.device_info(name) or {}).get("masters") or []
         return [{"name": m["name"], "ready": kept.get(m["name"], False) if kept is not None else None} for m in masters if m.get("name")]
 
@@ -12777,6 +12801,9 @@ class Control:
         split = addone.traffic_split(traffic or addone.traffic_default(kind))
         if kind in ("phone", "vpn"):
             out = {"kind": kind, "name": name, "config": self.add_device(name, group, user, split=split), "split": split}
+            said = self.device_said(name)
+            if said:
+                out["said"] = said
         else:
             _command, _link, code = self.add_computer(name, vpn=vpn, group=group, full=not split, user=user,
                                                       managed=kind == "managed", tunnel_choice=tunnel_choice)

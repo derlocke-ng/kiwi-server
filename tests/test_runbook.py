@@ -630,7 +630,9 @@ class TestAnOsUpdateThatFailed(MachineBase):
         from kiwiserver import facts
         f = facts.parse("now=1800000000\nos_held=3600\n", local_now=1800000000)
         p = next(x for x in facts.assess(f)[1] if x["key"] == "os-held")
-        self.assertIn("the image before it runs again, and OS updates wait until", p["text"])
+        self.assertIn("OS updates wait until", p["text"])
+        self.assertNotIn("runs again", p["text"])
+        self.assertNotIn("Rolled back", p["line"])
         self.assertIn("os-held", facts.HINTS)
         self.assertFalse([x for x in facts.assess(facts.parse("now=1800000000\n"))[1] if x["key"] == "os-held"])
 

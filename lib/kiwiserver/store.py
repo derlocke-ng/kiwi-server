@@ -281,8 +281,10 @@ def _decrypt(identity, path):
 def _decrypt_blob(identity, blob):
     """The store's plain bytes from its file's bytes as read once (unlock: the sum it notes is of what it decrypted). They go
     to age from a file in RAM of their own: encrypted, they are no secret."""
-    try:        # (where the open store goes too: Store._home_runtime)
-        fd, path = tempfile.mkstemp(prefix="kiwi-blob-", dir=os.environ.get("KIWI_STORE_RAM") or util.ram_dir())
+    base = os.environ.get("KIWI_STORE_RAM") or util.ram_dir()     # (where the open store goes too: Store._home_runtime)
+    try:
+        os.makedirs(base, mode=0o700, exist_ok=True)        # (as _open makes it: not there before a first open)
+        fd, path = tempfile.mkstemp(prefix="kiwi-blob-", dir=base)
     except OSError as e:
         raise KiwiError("the secret store could not be put in memory to open it: %s" % (e.strerror or e))
     try:

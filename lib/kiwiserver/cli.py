@@ -13136,17 +13136,29 @@ def cmd_wake(args):
     the magic packet. Its card must have waking on (network.wol, and often its firmware)."""
     unlocks = not getattr(args, "no_unlock", False)
     fleet, roles, ms = load(args, need_roles=unlocks)
-    host = fleet.select([args.host])[0]
+    hosts = fleet.select(list(dict.fromkeys(args.host)))
+
     # Unlock it too: its Tang servers answer for it while it starts (docs/design/unlock.md); only once a packet goes out
-    before = (lambda: unlock_too(fleet, roles, ms, [host])) if unlocks else None
+    def before(host):
+        return unlock_too(fleet, roles, ms, [host])
+
     # it waits until the machine answers and says how it came up, never "done" for a packet alone (backlog 459)
-    got = wakemod.power_on(fleet, host, mac=args.mac, address=args.address, via=args.via, before=before)
-    if got not in ("already", "already-waits"):
-        mark_off(fleet, host.name, False)
-    unlock_it = util.do("Unlock disk", "kiwi-server unlock %s %s" % (typed_path(args.fleet), host.name))
-    util.say({"on": "%s: is on" % host.name, "already": "%s: is on already: no packet sent" % host.name,
-              "waits": "%s: is on and waits for unlock: %s" % (host.name, unlock_it),
-              "already-waits": "%s: is on already and waits for unlock: %s" % (host.name, unlock_it)}[got])
+    def said(host, got):
+        if got not in ("already", "already-waits"):
+            mark_off(fleet, host.name, False)
+        unlock_it = util.do("Unlock disk", "kiwi-server unlock %s %s" % (typed_path(args.fleet), host.name))
+        util.say({"on": "%s: is on" % host.name, "already": "%s: is on already: no packet sent" % host.name,
+                  "waits": "%s: is on and waits for unlock: %s" % (host.name, unlock_it),
+                  "already-waits": "%s: is on already and waits for unlock: %s" % (host.name, unlock_it)}[got])
+    if len(hosts) > 1:
+        if args.mac or args.address:
+            raise KiwiError("--mac and --address are one machine's: name that one alone")
+        failed = wakemod.power_on_all(fleet, hosts, via=args.via, before=before if unlocks else None, said=said)
+        if failed:
+            raise KiwiError("failed: %s" % ", ".join(failed))
+        return
+    said(hosts[0], wakemod.power_on(fleet, hosts[0], mac=args.mac, address=args.address, via=args.via,
+                                    before=(lambda: before(hosts[0])) if unlocks else None))
 
 
 def netboot_hours(text):
@@ -15700,7 +15712,7 @@ def build_parser():
     # the control node's job: a moved app's old data off the machine it left, its record on stdin (partmove.py)
     s = sub("old-data", cmd_old_data); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s.add_argument("part", metavar="app")
-    s = sub("wake", cmd_wake); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
+    s = sub("wake", cmd_wake); s.add_argument("fleet", metavar="network"); s.add_argument("host", nargs="+", metavar="machine")
     s.add_argument("--mac", help="its network interface's MAC address, where no apply learned it (aa:bb:cc:dd:ee:ff)")
     s.add_argument("--address", help="its static IP address on the LAN, where the fleet file has none")
     s.add_argument("--via", metavar="MACHINE", help="the machine of its LAN that sends the packet")

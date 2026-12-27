@@ -209,7 +209,7 @@ page, start it again. An apply that has nothing left to do ends at once.
 
 Machines is a table with a row per machine. The masters and their standby masters come first,
 as a group of their own; the other machines are grouped by site (see below). Each row has the
-machine's state, its role, its apps, its *Load* as three small meters (CPU, memory, the fullest
+machine's state, its role, its apps, its load as three small meters (*CPU*, *RAM* and *SSD*, the fullest
 disk; point at one for the numbers), its last backup and *Applied* (the time since its last apply). A site's line says
 how its machines are ("11 OK · 1 Waiting for unlock").
 
@@ -245,8 +245,12 @@ page's address, so a view can be bookmarked:
 
 Several filters narrow the list; the same kind twice is either-or (`state:down state:bad`).
 
-Tick machines (the checkbox in a site's heading ticks the whole site) and a bar appears:
-*Check now*, *Preview*, *Apply*, *Update* or *Reboot* the ticked ones, one after the other.
+Tick machines (the checkbox in a site's heading ticks the whole site) and a bar appears
+with one button: *Power on* where all of them are away and one can be woken, else *Apply*. The ⋮ beside it has the others:
+*Check now*, *Preview*, *Apply*, *Update*, *Reboot* and *Power on*. For desktops only: *Update OS*, with *Restart* and *Apply profile* in the ⋮.
+
+*Power on* asks first: which machines are woken, which are not and why, and *Unlock it too*. It wakes them at once, and its
+job has a row for each: *is on*, *waits for unlock* with *Unlock disk*, *not woken* with the reason, or why it did not come up.
 
 *Reboot* goes to the next machine when the one before is back, its containers have started and its services answer;
 a master's VPN server and Pi-hole run then, and its peers have shaken hands with it again. It stops at a machine that is not back within 15 minutes, or whose

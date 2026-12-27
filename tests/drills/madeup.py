@@ -392,6 +392,14 @@ def answers():
         said.append({"host": name, "target": "core@%s.example" % name, "ok": state not in ("down", "asleep"), "state": state, "problems": problems,
                      "notes": [ASLEEP] if state == "asleep" else [], "facts": f, "output": "",
                      "details": [{"title": "Off", "line": "Runs on demand", "info": ""}] if state == "asleep" else []})
+    if os.environ.get("KIWI_PREVIEW_AWAY"):     # (Power on for several, backlog 459: three are off, quince's Wake-on-LAN too)
+        wakes = {"can": True, "why": "", "line": "", "info": "", "go": "", "cli": ""}
+        for h, w in zip(hosts, said):
+            if h["name"] in ("guava", "medlar", "quince"):
+                off = h["name"] == "quince"
+                h.update(wol=not off, wake=dict(wakes, can=False, why="off", line="Wake-on-LAN is off", go="base:LAN") if off else wakes)
+                w.update(ok=False, state="asleep", facts={}, problems=[], notes=["suspended"],
+                         details=[{"title": "Off", "line": "Suspended", "info": ""}])
     # two game servers on lychee: one played on, one asleep until someone joins
     for h, w in zip(hosts, said):
         if h["name"] == "lychee":
@@ -452,7 +460,7 @@ def answers():
                    "quince": ("kn-vault", "docker.io/vaultwarden/server:1.35", "kept", "unhealthy"),
                    "lime": ("kn-tang", "docker.io/padhihomelab/tang:15", "moved", "podman put the name back for kn-tang-work")}
     for w in said:
-        if w["host"] in from_update and not w.get("locked"):       # (one that waits for unlock reports nothing)
+        if w["host"] in from_update and not w.get("locked") and w["facts"].get("services"):       # (one that is off or waits for unlock reports nothing)
             name, ref, kind, why = from_update[w["host"]]
             f = w["facts"] = dict(w["facts"], went_back=[{"name": name, "ref": ref, "new": "7c1e0a9b54d2" + "e" * 52,
                                                           "old": "3f86d21c0b7a" + "d" * 52, "when": "2026-11-29T03:41:12Z",

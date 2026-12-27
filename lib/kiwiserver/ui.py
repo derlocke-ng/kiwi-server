@@ -1219,6 +1219,21 @@ def power_on_ended(name, step, ok):
 NEW_ADDRESS = {"new-address": "new address", "new-addresses": "several addresses", "elsewhere": "unknown address"}    # (bootrelay.dials)
 
 
+def power_on_several(steps, ok):
+    """How Power on for several ended: (line, [{name, state, line, go, button}]). A row each: it is on, it waits for unlock
+    with Unlock disk next, it was not woken and why (leading to where that is set), or it did not come up and why."""
+    lines, rows = [], []
+    for s in steps:
+        name, said, why = s["name"], s.get("said") or "", str(s.get("error") or "").rstrip(".")
+        nxt = button("Unlock disk", "run:unlock:%s" % name, "suggested") if s.get("next") == "unlock" else None
+        out = said == "not woken"
+        rows.append({"name": name, "state": "wait" if nxt else "off" if out else s["state"], "line": " · ".join(x for x in (said, why) if x),
+                     "go": settings_at(name, "base:LAN") if out and why == NO_WAKE else "", "why": why if out else "", "button": nxt})
+        if not out:
+            lines.append(power_on_ended(name, s, s["state"] == "ok")[0])
+    return " ".join(lines) or "None of them was woken.", rows
+
+
 def machine_banner(m, now=None):
     """A machine's one state that wants something, on top of it with its one next step (the UX review of 8 Dec 2026:
     "why is it red" ended in text): waiting for unlock (Unlock disk), unreachable (Power on where its LAN can wake it, else
@@ -1596,11 +1611,11 @@ def disk_use_place(host, d):
 # ---- Machines ----
 # the table's columns: (key, its heading, what the heading means); a narrower window leaves out the last ones (HIDE)
 MACHINE_COLS = (("tick", "", ""), ("name", "MACHINE", ""), ("state", "STATE", ""), ("parts", "APPS", ""),
-                ("use", "CPU RAM DISK", "CPU load per core, RAM in use, the fullest disk"), ("backup", "BACKUP", ""),
+                ("use", "CPU RAM SSD", "CPU load per core, RAM in use, the fullest disk"), ("backup", "BACKUP", ""),
                 ("applied", "APPLIED", "Last apply"))
 # the load's three bars, each under its own word (521 C, the owner: a column must say what it shows); where the column is
-# left out (a phone), the same as a line under the machine's name: "CPU 10 % · RAM 32 % · Disk 23 %"
-LOAD_HEADS = ("CPU", "RAM", "DISK")
+# left out (a phone), the same as a line under the machine's name: "CPU 10 % · RAM 32 % · SSD 23 %"
+LOAD_HEADS = ("CPU", "RAM", "SSD")
 HIDE = {"medium": ("parts", "applied"), "narrow": ("parts", "applied", "use")}     # (Kiwi Server's breakpoints: 1150, 760 px)
 
 
@@ -1636,6 +1651,8 @@ def machine_cells(m, net, now, masters):
         + tags(m["modules"], f) + (["moved here"] if m.get("moved") else []) + (["apply waits"] if m.get("waiting") else [])
     chips, extra = machtable.part_chips(m["modules"])
     titles = net.get("titles") or {}
+    away = not locked and m["st"] in AWAY
+    wakes = wake_of(m["x"])
     use = load_of(f)
     b = f.get("backup")
     backup = ("%s ago" % short(b["age"]), "warn" if b["age"] > 172800 else "") if b and b.get("age") is not None else \
@@ -1643,6 +1660,10 @@ def machine_cells(m, net, now, masters):
     return {"name": m["name"], "go": "/hosts/%s" % m["name"], "tick": m["phase"] not in machtable.FRESH, "tags": more,
             # for the question before Reboot: its disk waits for its LUKS password after; the control page goes with it
             "waits": m["x"]["opens"].startswith("by a person"), "control": "control" in m["modules"],
+            # for the bar's Power on: it does not answer, and whether a packet wakes it, or why not (wake.able)
+            "away": away, "wakes": away and bool(wakes["can"]),
+            "why": {"line": wakes["line"] or NO_WAKE, "go": settings_at(m["name"], wakes["go"]) if wakes.get("go") else ""}
+            if away and not wakes["can"] else None,
             "sub": m["kind"], "tip": "%s reports from %s; its settings say %s" % (m["name"], m["site"], m.get("written_site"))
             if m.get("moved") else "",
             "state": ("secret store closed", "dim", "") if locked else
@@ -1661,7 +1682,7 @@ def load_of(f):
     cpu = min(1, f["load"][0] / f["cpus"]) if f.get("load") and f.get("cpus") else None
     ram = 1 - f["memory"]["available"] / f["memory"]["total"] if (f.get("memory") or {}).get("total") else None
     disks = [d["used"] / d["size"] for d in f.get("disks") or [] if d.get("size")]
-    use = [("CPU", cpu), ("RAM", ram), ("Disk", max(disks) if disks else None)]
+    use = [("CPU", cpu), ("RAM", ram), ("SSD", max(disks) if disks else None)]
     return use if any(x is not None for _w, x in use) else []
 
 
@@ -1688,11 +1709,37 @@ def counts(net):
             "reachable": sum(by.get(k, 0) for k in ("ok", "warn", "bad", "unlock"))}
 
 
+AWAY = ("off", "asleep", "down")        # the states Power on is for (machtable.STATES): switched off, suspended, unreachable
+NO_WAKE = "Wake-on-LAN is off"
+
+
+def ticked_first(machines, away, wakes):
+    """The one button in sight of the bar for the ticked ones, the others in its ⋮ (backlog 575): Power on where every ticked
+    machine is away and one of them can be woken, else Apply; with only desktops ticked, Update OS. TABLE_JS picks alike."""
+    return "ticked:desk-update" if not machines else "ticked:wake" if away == machines and wakes else "ticked:apply"
+
+
+def power_on_ask(names, not_woken):
+    """Power on's question for the ticked machines: {heading, body, names, not: [{name, line, go}], switch, verb}."""
+    return {"heading": "Power on %s?" % (names[0] if len(names) == 1 else "%d machines" % len(names)), "body": POWER_ON_BODY,
+            "names": ", ".join(names), "not": not_woken, "switch": UNLOCK_TOO, "verb": "Power on"}
+
+
+POWER_ON_BODY = "Another machine of their LAN wakes them. It waits until each one answers."
+UNLOCK_TOO = "Unlock it too"
+POWER_ON_NONE = "None of them can be woken"
+POWER_ON_ALREADY = "it is on"
+
+
 def ticked_bar():
     """The bar for what is ticked on Machines: what can be done with several machines, and with several desktops. Both
-    sides draw every button of it (Kiwi Server had a list of its own, without Update and Restart: 22 Dec 2026)."""
-    return {"hint": "Select several to act on:",
-            "machines": [dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
+    sides draw every button of it (Kiwi Server had a list of its own, without Update and Restart: 22 Dec 2026), one in
+    sight (ticked_first) and the others in the ⋮ beside it."""
+    return {"hint": "Select several to act on:", "more": "More actions",
+            # (its question names who is woken and who is not and why: power_on_ask)
+            "machines": [dict(button("Power on", "ticked:wake", ask=["Power on the ticked machines?", POWER_ON_BODY, "Power on"]),
+                              tip="Another machine of their LAN wakes the ticked machines"),
+                         dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
                          dict(button("Preview", "ticked:plan"),
                               tip="Shows what Apply would change on the ticked machines. Changes nothing."),
                          dict(button("Apply", "ticked:apply", ask=["Apply to the ticked machines now?",

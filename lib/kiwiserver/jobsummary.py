@@ -135,6 +135,10 @@ def summarize(hosts, lines, state="running"):
                                   **({"next": "unlock"} if m.group(3) else {}))
             continue
         m = _WOKE_NOT.match(line)
+        if m and len(hosts) > 1 and m.group(2).startswith("not woken: "):      # (one of several: the others go on)
+            why = m.group(2)[len("not woken: "):]
+            at(m.group(1)).update(state="skipped", step="", said="not woken", error=_one_line(why[:1].upper() + why[1:]))
+            continue
         if m:
             at(m.group(1)).update(state="failed", step="", error=_one_line(m.group(2)))
             continue

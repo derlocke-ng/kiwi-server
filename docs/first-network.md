@@ -188,7 +188,8 @@ Later, from the network you have:
    gateway* (the form may have kept your home router), or DHCP for *Minimal*. Set *Site* to a name like `branch`.
 3. Switch *Install over VPN* on before *Make install media*, unless you reach the new machine over SSH: its media
    then bring it onto the VPN from there.
-4. On *Backups*, open the ⋮ of the machine with your files and choose *Back up to* with the new machine's name.
+4. When its setup is done: on *Backups*, open the ⋮ of the machine with your files and choose *Back up to* with the
+   new machine's name. That adds *Backup server* there.
    *Recovery plan* then says whether every machine with data has two fresh copies, one of them elsewhere.
 
 ## When something does not work

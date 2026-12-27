@@ -1,7 +1,7 @@
-"""docs/first-network.md against the code: a newcomer follows it word for word. Every name of a button, a menu,
-a choice or a message it gives in italics is one the product shows; every command in it is one kiwi-server takes,
-and none stands where the product has no button beside it; the numbers it gives for safety are the code's. Its prose
-is free."""
+"""docs/first-network.md against the code, as far as text can be compared: every name it gives in italics stands
+somewhere in kiwi-server's source (not that it is on the screen the guide means), the command line's parser takes every
+command in it (not that it does what the guide says), some name in italics stands beside each command, and the numbers
+listed below are the code's. The order of its steps and its prose are checked by nobody here."""
 from pathlib import Path
 import re
 import shlex

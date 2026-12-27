@@ -67,8 +67,9 @@ Tried on 15 November 2026 in a virtual machine with a rented server as the
 master (`tests/drills/starter-vm.sh first-node`): from the starter stick to a running
 first node in a quarter of an hour, most of it the master's install; a hard
 reset afterwards brought the node back as it was. Not tried yet: real hardware,
-and logging in at the page's new address from a phone on the VPN. The login at
-the hosting provider on the page is the next step ([design](design/starter.md)).
+and logging in at the page's new address from a phone on the VPN. A rented master
+can be picked on the page after a login at the hosting provider (*Log in, pick*;
+[design](design/starter.md)).
 
 ## Make a network
 

@@ -6255,6 +6255,22 @@ class TestSetup(Base):
                 self.assertEqual(a["backup_password"], given)
         bad = setupmod.check(dict(TestSetup.ANSWERS, exit="airvpn", exit_key="   ", exit_psk=" ", exit_address="10.66.1.2/32"))
         self.assertEqual(sorted(k for k in bad if k.startswith("exit_")), ["exit_key", "exit_psk"])
+        # a pre-shared key of blanks where none is needed is left out, not written empty
+        custom = dict(TestSetup.ANSWERS, admin_key="~/.ssh/x.pub", exit="custom", exit_key="k", exit_psk="  ", exit_address="10.2.0.2/32",
+                      exit_peer="P" * 43 + "=", exit_endpoint="203.0.113.7:51820")
+        self.assertNotIn("wireguard_preshared_key", yaml.safe_dump(setupmod.make(custom, self.tmp)[0]))
+
+    def test_a_dash_leaves_a_key_out(self):
+        """"-" for the WireGuard key was taken as the key (a review of #1296): it is asked again, and the pre-shared key,
+        which may be missing, is left out."""
+        asked = [{"step": "VPN", "id": "vpn", "intro": "", "questions": [q for s in setupmod.questions(setupmod.detect(probe=False))
+                                                                         for q in s["questions"] if q["id"] in ("exit_key", "exit_psk")]}]
+        for q in asked[0]["questions"]:
+            q.pop("when", None)
+        with mock.patch.object(setupmod, "questions", return_value=asked), mock.patch.object(setupmod, "check", return_value={}), \
+                mock.patch("getpass.getpass", side_effect=["-", " a key ", " - "]):
+            a = setupmod.ask(found={}, read=lambda _p: self.fail("nothing else is asked"), show=lambda _t: None, everything=True)
+        self.assertEqual((a["exit_key"], a["exit_psk"]), ("a key", ""))
         # Kiwi Server's wizard takes a password row's text as it is (nobody ran the app for this: its source)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")) as fh:
             app = fh.read()
@@ -14384,6 +14400,38 @@ class TestAutolock(StoreBase):
 
 
 @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+class TestMade(Base):
+    """util.Made: what one run made on disk, and its undo."""
+
+    def test_only_what_was_noted_goes(self):
+        run, at = util.Made(), lambda *p: os.path.join(self.tmp, *p)
+        run.folder(at("a", "b"))
+        write(at("theirs", "x"), "theirs")
+        run.folder(at("theirs", "c"))
+        write(at("old"), "of before")
+        os.chmod(at("old"), 0o640)
+        os.symlink(at("old"), at("link"))
+        with run.file(at("link")):              # written through the link, as write_text does
+            util.write_text(at("link"), "new", 0o600)
+        for name in ("mine", "swapped"):
+            with run.file(at("a", "b", name)):
+                util.write_text(at("a", "b", name), "mine")
+        util.write_text(at("a", "b", "swapped"), "another program's by now")
+        with self.assertRaises(OSError), run.file(at("half")):          # a full disk leaves the half file beside it
+            write(util.tmp_name(at("half")), "ha")
+            raise OSError(28, "No space left on device")
+        with self.assertRaises(KiwiError), run.file(at("old"), new=True):
+            self.fail("written over")
+        left = dict(run.undo())
+        self.assertEqual(sorted(left), [at("a"), at("a", "b"), at("a", "b", "swapped")])
+        self.assertEqual(os.listdir(at("a", "b")), ["swapped"])
+        self.assertEqual(util.read_text(at("a", "b", "swapped")), "another program's by now")
+        self.assertEqual((util.read_text(at("old")), os.stat(at("old")).st_mode & 0o777, os.path.islink(at("link"))),
+                         ("of before", 0o640, True))
+        self.assertEqual(os.listdir(at("theirs")), ["x"])
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.startswith("half")], [])
+
+
 class TestStore(StoreBase):
     def read_secret(self, *path):
         with open(os.path.join(self.secrets, *path)) as fh:
@@ -14452,33 +14500,229 @@ class TestStore(StoreBase):
         pins = self.stored_pins(folder, re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", out).group(0))
         self.assertIn(self.FIRST_OFFSITE, pins.values())
 
+    FULL = OSError(28, "No space left on device")
+
+    def files_below(self, folder):
+        """{path below `folder`: its bytes, None for a folder}; a link's target is not followed."""
+        out = {}
+        for here, dirs, files in os.walk(folder):
+            for n in dirs + files:
+                p = os.path.join(here, n)
+                out[os.path.relpath(p, folder)] = util.read_bytes(p) if os.path.isfile(p) else None
+        return out
+
+    def somebody_else(self, folder, then):
+        """What fails in a first run, as a mock's side effect: another program writes into the folder just before (a home
+        directory, with `init ~/fleet.yaml`), then `then` is raised."""
+        def fails(*_a, **_kw):
+            write(os.path.join(folder, "report.txt"), "somebody else's work")
+            write(os.path.join(folder, "Pictures", "one.jpg"), "a picture")
+            raise then
+        return fails
+
+    SOMEBODY = {"report.txt": b"somebody else's work", "Pictures": None, "Pictures/one.jpg": b"a picture"}
+
+    def nothing_kept(self):
+        """No key in the keyring, none of the answers' passwords in RAM."""
+        self.assertEqual(os.listdir(self.keyring), [])
+        for here, _dirs, files in os.walk(self.run_dir):
+            for f in files:
+                self.assertNotIn(self.FIRST_OFFSITE.encode(), util.read_bytes(os.path.join(here, f)), f)
+
     @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
-    def test_a_first_run_whose_store_fails_leaves_nothing_of_it(self):
-        """The second reviews of #1296: a full disk (an OSError, which nothing caught) left the list of keys and the copy
-        keys; a failure after secrets.age was written left a store whose recovery key nobody saw; and the provider's
-        login and the keys made stayed in plain files. At each point where making the store can fail now: no store, no
-        key shown, the folder as it was before (its answers file only), the login back where it was, no key in the
-        keyring, nothing in RAM."""
-        full = OSError(28, "No space left on device")
-        for point, fails in (("the snapshot", mock.patch.object(store, "snapshot", side_effect=full)),
-                             ("the encryption", mock.patch.object(store.Store, "_encrypt", side_effect=full)),
-                             ("the copy in RAM", mock.patch.object(store.Store, "_open", side_effect=full)),
-                             ("after the copy in RAM", mock.patch.object(store.Store, "_remember_file", side_effect=full))):
+    def test_a_first_run_whose_store_fails_takes_back_what_it_made_and_nothing_else(self):
+        """The reviews of #1296: a failure left keys, the hoster's login or a store whose recovery key nobody saw; then the
+        undo deleted every file that was new in the folder, also somebody else's. At each point where making the store can
+        fail: no store, no key shown, the folder as it was with what another program wrote meanwhile, the login never
+        gone from where it was, no key in the keyring, nothing in RAM."""
+        for point in ("snapshot", "_encrypt", "_decrypt", "_open", "_remember_file"):
             with self.subTest(point):
-                folder, login = os.path.join(self.tmp, "at-" + point.replace(" ", "-")), os.path.join(self.run_dir, "netcup.token")
-                os.makedirs(folder)
+                folder, login = os.path.join(self.tmp, "at-" + point), os.path.join(self.run_dir, "netcup.token")
                 write(login, "a login of the hoster")
-                with fails:
-                    rc, out, err, _folder = self.first_run(os.path.basename(folder), provider_token=login)
+                with mock.patch.object(store if point == "snapshot" else store.Store, point,
+                                       side_effect=self.somebody_else(folder, self.FULL)):
+                    rc, out, err, _folder = self.first_run("at-" + point, provider_token=login)
                 self.assertEqual(rc, 1, out)
                 self.assertIn("No space left on device. No secret store was made, and nothing of this run is left in", err)
                 self.assertNotIn("AGE-SECRET-KEY-", out)
-                self.assertEqual(sorted(os.listdir(folder)), ["answers.json"])
+                tree = self.files_below(folder)
+                self.assertIsNotNone(tree.pop("answers.json"))
+                self.assertEqual(tree, self.SOMEBODY)
                 self.assertEqual(util.read_text(login), "a login of the hoster")
-                self.assertEqual(os.listdir(self.keyring), [])
-                for here, _dirs, files in os.walk(self.run_dir):
-                    for f in files:
-                        self.assertNotIn(self.FIRST_OFFSITE.encode(), util.read_bytes(os.path.join(here, f)), f)
+                self.nothing_kept()
+
+    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    def test_ctrl_c_takes_a_first_run_back_too(self):
+        """Store.init took back its part at Ctrl-C and the fleet file, the keys and the login's copy stayed."""
+        for where, what in ((store.Store, "_encrypt"), (store.Store, "_open"), (setupmod, "trust")):
+            with self.subTest(what):
+                folder, login = os.path.join(self.tmp, "stop-" + what), os.path.join(self.run_dir, "netcup.token")
+                write(login, "a login of the hoster")
+                with mock.patch.object(where, what, side_effect=self.somebody_else(folder, KeyboardInterrupt())):
+                    rc, out, err, _folder = self.first_run("stop-" + what, provider_token=login)
+                self.assertEqual(rc, 130, err)
+                self.assertIn("nothing of this run is left in", err)
+                tree = self.files_below(folder)
+                tree.pop("answers.json")
+                self.assertEqual(tree, self.SOMEBODY)
+                self.assertEqual(util.read_text(login), "a login of the hoster")
+                self.nothing_kept()
+
+    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    def test_a_failed_first_run_puts_back_what_it_wrote_over(self):
+        """A folder with files of before (a login, a known_hosts, a public key without its private one): as they were."""
+        folder = os.path.join(self.tmp, "before")
+        for name, text in (("netcup.token", "the login of before"), ("known_hosts", "host ssh-ed25519 AAAA\n"),
+                           ("ssh_ca.pub", "ssh-ed25519 BBBB of before\n"), ("accounts/first-admin", "mary\n"),
+                           ("copy-key", "of before\n"), ("diary", "mine")):
+            write(os.path.join(folder, "secrets", name), text)
+        write(os.path.join(folder, "secrets", store.COPY_KEY), "a copy key of before")
+        login = os.path.join(self.run_dir, "netcup.token")
+        write(login, "the login made now")
+        was = self.files_below(os.path.join(folder, "secrets"))
+        for what, fails in (("the copy in RAM", mock.patch.object(store.Store, "_open", side_effect=self.FULL)),
+                            ("the link", mock.patch.object(store.os, "symlink", side_effect=self.FULL))):
+            with self.subTest(what), fails:
+                rc, _out, err, _folder = self.first_run("before", provider_token=login, admin_account="paul")
+                self.assertEqual(rc, 1)
+                self.assertIn("nothing of this run is left in", err)
+                self.assertEqual(self.files_below(os.path.join(folder, "secrets")), was)
+                self.assertEqual(sorted(os.listdir(folder)), ["answers.json", "secrets"])
+                self.assertEqual(util.read_text(login), "the login made now")
+
+    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    def test_the_old_secrets_folder_is_never_deleted_by_the_undo(self):
+        """The link fails and the old folder cannot get its name back: it stays as secrets.replaced, and is named."""
+        folder = os.path.join(self.tmp, "stuck")
+        write(os.path.join(folder, "secrets", "diary"), "mine")
+        rename = os.rename
+
+        def once(src, dst, **kw):
+            if src.endswith(".replaced"):
+                raise OSError(5, "Input/output error")
+            return rename(src, dst, **kw)
+        with mock.patch.object(store.os, "symlink", side_effect=self.FULL), mock.patch.object(store.os, "rename", side_effect=once):
+            rc, out, err, _folder = self.first_run("stuck")
+        self.assertEqual(rc, 1)
+        self.assertNotIn("AGE-SECRET-KEY-", out)
+        self.assertEqual(util.read_text(os.path.join(folder, "secrets.replaced", "diary")), "mine")
+        self.assertIn("Left of this run: ", err)
+        self.assertIn("secrets.replaced (it is your secrets folder, name it secrets again)", err)
+        self.assertNotIn("nothing of this run is left", err)
+        self.assertEqual(sorted(os.listdir(folder)), ["answers.json", "secrets.replaced"])
+
+    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    def test_what_a_failed_first_run_cannot_remove_is_named(self):
+        """Its place, and what to do with it; never "nothing is left"."""
+        remove, folder = os.remove, os.path.join(self.tmp, "leftover")
+
+        def refuses(path, **kw):
+            if str(path).endswith("ssh_ca"):
+                raise PermissionError(1, "Operation not permitted")
+            return remove(path, **kw)
+        with mock.patch.object(store.Store, "_encrypt", side_effect=self.FULL), mock.patch.object(util.os, "remove", side_effect=refuses):
+            rc, _out, err, _folder = self.first_run("leftover")
+        self.assertEqual(rc, 1)
+        self.assertIn("ssh_ca (delete it)", err)
+        self.assertIn("secrets (it is not empty)", err)
+        self.assertNotIn("nothing of this run is left", err)
+        self.assertEqual(sorted(self.files_below(folder)), ["answers.json", "secrets", "secrets/ssh_ca"])
+
+    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    def test_once_the_store_exists_nothing_is_taken_back_and_the_key_is_shown(self):
+        """The old plain folder's removal comes after the store: Ctrl-C there, or a warning nobody can read, ran the undo of
+        the time before it or lost the recovery key. A folder that stays is a warning."""
+        rmtree, warn = shutil.rmtree, util.warn
+
+        def gone(stops):
+            def fn(path, *a, **kw):
+                if str(path).endswith("secrets.replaced"):
+                    if stops:
+                        raise stops
+                    return None
+                return rmtree(path, *a, **kw)
+            return fn
+
+        def unread(msg, name=None):
+            if "secrets.replaced" in msg:
+                raise OSError(5, "Input/output error")
+            warn(msg, name)
+        for name, stops, warns, code in (("stays", None, warn, 0), ("stopped", KeyboardInterrupt(), warn, 130), ("unread", None, unread, 1)):
+            with self.subTest(name):
+                with mock.patch.object(store.shutil, "rmtree", side_effect=gone(stops)), mock.patch.object(util, "warn", side_effect=warns):
+                    rc, out, err, folder = self.first_run(name)
+                self.assertEqual(rc, code, err)
+                pins = self.stored_pins(folder, re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", out).group(0))
+                self.assertIn(self.FIRST_OFFSITE, pins.values())
+                self.assertTrue(os.path.isfile(os.path.join(folder, "fleet.yaml")))
+                self.assertTrue(store.Store(folder).is_open())
+                self.assertNotIn("No secret store was made", err)
+                if name == "stays":
+                    self.assertIn("secrets.replaced is left in plain text", err)
+                if name == "unread":
+                    self.assertIn("the network is made, with the recovery key above, but Input/output error", err)
+
+    def test_a_failed_first_run_says_what_is_true_where_it_is_read(self):
+        """Kiwi Server shows no command to type, and a network without a store has none that was not made."""
+        for app, stored in ((False, True), (True, True), (False, False), (True, False)):
+            with self.subTest(app=app, store=stored), \
+                    mock.patch.dict(os.environ, {"KIWI_FROM_APP": "1"} if app else {}), \
+                    mock.patch.object(setupmod, "trust", side_effect=self.FULL):
+                rc, _out, err, folder = self.first_run("said", store=stored)
+                self.assertEqual(rc, 1)
+                self.assertIn("No secret store was made" if stored else "No network was made", err)
+                self.assertNotIn("No network was made" if stored else "No secret store was made", err)
+                self.assertEqual("kiwi-server init starts again" in err, not app)
+                self.assertEqual(os.listdir(folder), ["answers.json"])
+
+    def test_a_broken_pins_file_stops_the_first_run_before_it_writes(self):
+        for text in ('{"half": ', "[]"):
+            with self.subTest(text):
+                folder = os.path.join(self.tmp, "broken")
+                write(os.path.join(folder, "secrets", "pins.json"), text)
+                rc, _out, err, _folder = self.first_run("broken")
+                self.assertEqual(rc, 1)
+                self.assertIn(os.path.join(folder, "secrets", "pins.json") + " cannot be read as a pins file. Nothing was written", err)
+                self.assertEqual(sorted(self.files_below(folder)), ["answers.json", "secrets", "secrets/pins.json"])
+
+    def test_an_app_that_is_missing_stops_the_first_run_before_the_fleet_file(self):
+        """take_secrets passed over an app it could not find, and its password went into the fleet file."""
+        known = cli.modset()
+        known.modules.pop("backup-server")
+        with mock.patch.object(cli, "modset", return_value=known), mock.patch.object(setupmod, "write") as written:
+            rc, _out, err, folder = self.first_run("missing")
+        self.assertEqual(rc, 1)
+        self.assertIn("the app backup-server is missing", err)
+        self.assertNotIn(self.FIRST_OFFSITE, err)
+        written.assert_not_called()
+        self.assertEqual(os.listdir(folder), ["answers.json"])
+
+    @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+    def test_a_failed_store_leaves_the_files_of_before(self):
+        """Store.init on its own: a list of keys that is there already (another init's, say) stops it, and the undo removed
+        the copy keys and the secrets.age of somebody else; and `secrets init` names what it could not take back."""
+        st = store.Store(self.tmp)
+        os.makedirs(st.link, exist_ok=True)
+        for name in (store.COPY_KEY, store.COPY_KEY_FOR):
+            write(os.path.join(st.link, name), "of before")
+        write(st.recipients, "# another init's\n")
+        opened = os.open
+
+        def meanwhile(path, *a, **kw):              # the other init ends between this one's look and its first file
+            if path == st.recipients:
+                write(st.file, "another init's store")
+            return opened(path, *a, **kw)
+        with mock.patch.object(store.os, "open", side_effect=meanwhile), self.assertRaises(FileExistsError):
+            st.init()
+        self.assertEqual([util.read_text(p) for p in (st.file, st.recipients)], ["another init's store", "# another init's\n"])
+        self.assertEqual([util.read_text(os.path.join(st.link, n)) for n in (store.COPY_KEY, store.COPY_KEY_FOR)], ["of before"] * 2)
+        os.remove(st.file)
+        os.remove(st.recipients)
+        with mock.patch.object(store.Store, "_open", side_effect=self.FULL), self.assertRaises(OSError):
+            st.init()
+        self.assertEqual([util.read_text(os.path.join(st.link, n)) for n in (store.COPY_KEY, store.COPY_KEY_FOR)], ["of before"] * 2)
+        self.assertEqual([os.path.exists(p) for p in (st.file, st.recipients)], [False, False])
+        self.assertEqual((st.made, st.left), (None, []))
 
     @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
     def test_a_first_run_keeps_the_pins_that_are_there(self):

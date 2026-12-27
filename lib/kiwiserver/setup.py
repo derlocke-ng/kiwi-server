@@ -1186,10 +1186,11 @@ def _back_up(a, hosts, domain):
         give(name, "backup", {"servers": ["https://backup.%s.%s" % (to[name], domain)], "restore_test": "weekly"})
 
 
-def make(answers, fleet_dir):
+def make(answers, fleet_dir, run=None):
     """The fleet file's data for these answers, and what was made beside it. With `this_address`
     (a machine the starter stick installed), the node at that address is the machine this runs
-    on: it is not installed again and carries the control part."""
+    on: it is not installed again and carries the control part. `run`: the util.Made that notes each file made."""
+    run = run or util.Made()
     a = dict(answers)
     a.setdefault("master_name", random.choice(MASTERS))
     domain = _answers_valid(a)
@@ -1202,15 +1203,17 @@ def make(answers, fleet_dir):
         # (the control node makes it once the Accounts app answers: control.first_admin_tick). Also without the app among
         # the answers: it comes later (the simulated network, 26 Dec 2026: added later, it had no admin account)
         pending = os.path.join(fleet_dir, "secrets", "accounts", "first-admin")
-        os.makedirs(os.path.dirname(pending), mode=0o700, exist_ok=True)
-        util.write_text(pending, first_admin + "\n", 0o600)
+        run.folder(os.path.dirname(pending))
+        with run.file(pending):
+            util.write_text(pending, first_admin + "\n", 0o600)
         made.append(pending)
     if a.get("admin_key", "generate") == "generate":
         key = os.path.join(fleet_dir, "secrets", "admin_ed25519")
         if not os.path.isfile(key):
-            os.makedirs(os.path.dirname(key), mode=0o700, exist_ok=True)
-            r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi-%s" % domain, "-f", key],
-                               capture_output=True, text=True)
+            run.folder(os.path.dirname(key))
+            with run.file(key), run.file(key + ".pub"):
+                r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi-%s" % domain, "-f", key],
+                                   capture_output=True, text=True)
             if r.returncode != 0:
                 raise KiwiError("ssh-keygen: %s" % r.stderr.strip()[:200])
             made.append(key)
@@ -1222,9 +1225,10 @@ def make(answers, fleet_dir):
     # trust it with their first apply
     ca = os.path.join(fleet_dir, "secrets", "ssh_ca")
     if not os.path.isfile(ca):
-        os.makedirs(os.path.dirname(ca), mode=0o700, exist_ok=True)
-        r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca (%s)" % domain, "-f", ca],
-                           capture_output=True, text=True)
+        run.folder(os.path.dirname(ca))
+        with run.file(ca), run.file(ca + ".pub"):
+            r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca (%s)" % domain, "-f", ca],
+                               capture_output=True, text=True)
         if r.returncode != 0:
             raise KiwiError("ssh-keygen: %s" % r.stderr.strip()[:200])
         made.append(ca)
@@ -1251,7 +1255,7 @@ def make(answers, fleet_dir):
         vc = {"vpn_provider": a["exit"], "wireguard_private_key": str(a["exit_key"]).strip()}
         if needs_addr:
             vc["wireguard_addresses"] = str(a["exit_address"]).strip()
-        if a.get("exit_psk"):
+        if str(a.get("exit_psk") or "").strip():
             vc["wireguard_preshared_key"] = str(a["exit_psk"]).strip()
         if a["exit"] == "custom":
             host, _, port = str(a["exit_endpoint"]).strip().rpartition(":")
@@ -1370,15 +1374,33 @@ def take_secrets(data, ms):
     """The passwords and keys the answers wrote for the machines' apps (a VPN provider's WireGuard key, the offsite
     password), taken out of `data`: [(machine, app, key, value)]. They go into the secret store and never into the fleet
     file (cli.cmd_init, control.Control.first_run), as `secrets keep` moves them for a file that has them. A block that
-    is no app (`ms` does not know it) is left as it is."""
+    is no app's (`variables`) is left as it is; an app `ms` does not know is an error, before anything of it is written."""
     out = []
     for name, h in (data.get("hosts") or {}).items():
         for m, given in (h.get(h.get("role")) or {}).items():
-            mod = ms.modules.get(m) if isinstance(given, dict) else None     # (ms.get raises for a name it does not know)
-            for st in mod.settings if mod else []:
+            if not isinstance(given, dict) or m == "variables":
+                continue
+            mod = ms.modules.get(m)
+            if mod is None:         # which of its settings are secret is not known: none may reach the fleet file
+                raise KiwiError("the app %s is missing in this Kiwi Server: update it. The fleet file was not written" % m)
+            for st in mod.settings:
                 if st.type == "secret" and given.get(st.key) not in (None, ""):
                     out.append((name, m, st.key, str(given.pop(st.key))))
     return out
+
+
+def pins_there(folder):
+    """The pins file of a folder that is to get a network, looked at before anything is written: KiwiError when it is
+    broken (first_pins would stop at it halfway)."""
+    path = os.path.join(folder, "secrets", "pins.json")
+    if not os.path.lexists(path):
+        return
+    try:
+        good = isinstance(json.loads(util.read_text(path)), dict)
+    except (OSError, ValueError):
+        good = False
+    if not good:
+        raise KiwiError("%s cannot be read as a pins file. Nothing was written: repair it, or move it away" % path)
 
 
 def first_pins(path, held):
@@ -1392,20 +1414,23 @@ def first_pins(path, held):
     return {"pins.json": (json.dumps(pins, indent=1, sort_keys=True) + "\n").encode()}
 
 
-def write(path, data):
+def write(path, data, run=None):
     head = ("# A Kiwi Network fleet file, made by `kiwi-server init`. Every machine is under hosts: below;\n"
             "# what a machine does not set comes from defaults. kiwi-server validate checks it,\n"
             "# kiwi-server list says what each machine needs next. Docs: README.md, docs/modules.md\n")
     import yaml
-    util.write_text(path, head + yaml.safe_dump(data, sort_keys=False, default_flow_style=False), 0o600)
+    with (run or util.Made()).file(path, new=run is not None):
+        util.write_text(path, head + yaml.safe_dump(data, sort_keys=False, default_flow_style=False), 0o600)
 
 
-def trust(path):
+def trust(path, run=None):
     """The line that lets ssh believe the new network's SSH CA, into its known_hosts (sshca.trust, as a rotation and
     an apply write it). After `write`: the line names the machines of the fleet file at `path`."""
     from . import sshca
     fleet = config.Fleet.load(path)
-    sshca.trust(fleet, fleet.resolve_path("secrets/known_hosts"))
+    known = fleet.resolve_path("secrets/known_hosts")
+    with (run or util.Made()).file(known):
+        sshca.trust(fleet, known)
 
 
 def next_steps(fleet_path):
@@ -1512,9 +1537,13 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                 value = yes("%s [%s]: " % (q["label"], "Y/n" if q.get("default") else "y/N"), bool(q.get("default", False)))
             else:
                 prompt = "%s%s: " % (q["label"], " [%s]" % q["default"] if q.get("default") else "")
-                got = __import__("getpass").getpass(prompt) if q.get("secret") else read(prompt).strip()   # (a password as typed)
-                # "-" empties an answer with a default; a password is taken as typed, "-" too
-                value = "" if got == "-" and not q.get("secret") else (got or q.get("default", ""))
+                got = __import__("getpass").getpass(prompt) if q.get("secret") else read(prompt)
+                # a password is taken as typed, "-" and blanks too; "-" leaves any other answer out, a WireGuard key as well
+                if not q.get("secret") or q["id"] in ("exit_key", "exit_psk"):
+                    got = got.strip()
+                    value = "" if got == "-" else (got or q.get("default", ""))
+                else:
+                    value = got
                 if q.get("required") and not value:
                     show("   This one is needed.")
                     continue

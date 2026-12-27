@@ -1644,31 +1644,35 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
     return errs
 
 
-def _tree_of(folder):
-    """Every path under a folder, files and folders, not into a link."""
-    out = set()
-    for here, dirs, files in os.walk(folder):
-        out.update(os.path.join(here, n) for n in dirs + files)
-    return out
+def init_store(st, head, key_text, **how):
+    """Store.init, and its recovery key shown whatever fails once the store exists, Ctrl-C too (`st.made`; a failure
+    before that has taken back what it made). Returns the recovery key."""
+    def show(recovery, saved):
+        try:
+            util.say(head)
+            if not saved:
+                util.warn("no keyring took the controller key: opening the secret store will ask for the recovery key below")
+        finally:
+            print(key_text % recovery)
+    try:
+        st.init(**how)
+    except BaseException:
+        if st.made:
+            show(*st.made)
+        raise
+    show(*st.made)
+    return st.made[0]
 
 
-def _init_taken_back(folder, had, token, kept):
-    """A first run that failed before its secret store was made: what it wrote into `folder` goes again (the fleet file,
-    the keys made, the provider's login back where it was); said as it is now."""
-    if kept and os.path.isfile(kept) and token and not os.path.exists(token):
-        try:
-            util.write_bytes(token, util.read_bytes(kept), 0o600)
-        except OSError:
-            pass
-    for p in sorted(_tree_of(folder) - had, key=len, reverse=True):     # (a folder after what is in it)
-        try:
-            os.rmdir(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
-        except OSError:
-            pass
-    left = sorted(os.path.relpath(p, folder) for p in _tree_of(folder) - had)
+def _first_run_failed(e, folder, storing, left):
+    """The error of a first run that failed before its network was there: what went wrong, and what of the run is left
+    (`left`: util.Made.undo and Store.left), each with its place."""
+    what = "%s. %s" % (str(e).rstrip(".") or type(e).__name__, "No secret store was made" if storing else "No network was made")
     if left:
-        return "No secret store was made. Left in %s, and to be deleted: %s" % (shown_path(folder), ", ".join(left))
-    return "No secret store was made, and nothing of this run is left in %s: kiwi-server init starts again" % shown_path(folder)
+        return KiwiError("%s. Left of this run: %s"
+                         % (what, "; ".join("%s (%s)" % (shown_path(p), why) for p, why in left)))
+    return util.Worded("%s, and nothing of this run is left in %s: kiwi-server init starts again" % (what, shown_path(folder)),
+                       "%s, and nothing of this run is left in %s: start again" % (what, shown_path(folder)))
 
 
 def cmd_init(args):
@@ -1716,41 +1720,55 @@ def cmd_init(args):
             except (EOFError, KeyboardInterrupt):
                 raise KiwiError("stopped. Nothing was written; kiwi-server init starts again")
         fleet_dir = os.path.dirname(os.path.abspath(dest))
-        os.makedirs(fleet_dir, mode=0o700, exist_ok=True)
         storing = not args.no_store and answers.get("store", True)
-        had = _tree_of(fleet_dir)
-        token, kept = answers.get("provider_token"), None
+        setupmod.pins_there(fleet_dir)
+        # Before the store exists (without one: before the last file is written) a failure takes back what this run made,
+        # each path noted in `run` as it is made; once it exists nothing is, and the recovery key is shown. In the network's
+        # own folder and not in one of its own moved here at the end: secrets/ may be there already, with a person's files,
+        # and several moves are no single step either
+        run, st, token = util.Made(), store.Store.for_fleet(dest), answers.get("provider_token")
         try:
-            data, made = setupmod.make(answers, fleet_dir)
+            run.folder(fleet_dir)
+            data, made = setupmod.make(answers, fleet_dir, run)
             # the passwords and keys of the answers go into the secret store below, never into the fleet file on this disk;
             # without a store (--no-store, "store": false: for a test) the fleet file is the only place for them
             held = setupmod.take_secrets(data, modset()) if storing else []
-            if token and os.path.isfile(token):     # the login made while asking belongs to this network now
+            if token and os.path.isfile(token):     # the login made while asking: this network has a copy, the original stays
                 kept = os.path.join(fleet_dir, providers.get(answers["master_where"]).token_file())
-                os.makedirs(os.path.dirname(kept), mode=0o700, exist_ok=True)
-                util.write_bytes(kept, util.read_bytes(token), 0o600)
-                os.remove(token)
-            setupmod.write(dest, data)
-            setupmod.trust(dest)
+                run.folder(os.path.dirname(kept))
+                with run.file(kept):
+                    util.write_bytes(kept, util.read_bytes(token), 0o600)
+            setupmod.write(dest, data, run)
+            setupmod.trust(dest, run)
             util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
-            if storing:
-                st = store.Store.for_fleet(dest)
-                # the answers' passwords and keys go in with its first snapshot, from memory; until the store is made
-                # (Store.init takes back what it made when it fails) nothing of this run counts
-                recovery, saved = st.init(combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined",
-                                          more=setupmod.first_pins(dest, held))
-        except (KiwiError, OSError) as e:
-            if not kept and not _tree_of(fleet_dir) - had:
+            if storing:     # the answers' passwords and keys go in with its first snapshot, from memory
+                recovery = init_store(
+                    st, "the secret store is made (%s) and open while you work" % store.FILE,
+                    "\nYour recovery key. Write it down now, on paper or in a password manager that runs on none of the network's machines.\n"
+                    "It is shown once. If this controller is lost, it is the only way back into your secret store:\n\n  %s\n",
+                    combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined",
+                    more=setupmod.first_pins(dest, held))
+        except BaseException as e:
+            if st.made:
+                if isinstance(e, OSError):
+                    raise KiwiError("the network is made, with the recovery key above, but %s" % (e.strerror or e))
+                raise
+            wrote = bool(run.files)
+            left = list(st.left) + run.undo()
+            if not wrote and not left:
                 raise                               # (nothing was written: said as it was)
-            raise KiwiError("%s. %s" % (str(e).rstrip(".") or type(e).__name__, _init_taken_back(fleet_dir, had, token, kept)))
-        if storing:
-            util.say("the secret store is made (%s) and open while you work" % store.FILE)
-            if not saved:
-                util.warn("no keyring took the controller key: opening the secret store will ask for the recovery key below")
-            print("\nYour recovery key. Write it down now, on paper or in a password manager that runs on none of the network's machines.\n"
-                  "It is shown once. If this controller is lost, it is the only way back into your secret store:\n\n  %s\n" % recovery)
-            if asking:
-                typed_back(recovery)
+            failed = _first_run_failed(e, fleet_dir, storing, left)
+            if isinstance(e, (KiwiError, OSError)):
+                raise failed
+            util.warn(str(failed))                  # Ctrl-C, or a fault of ours: it ends as it would have
+            raise
+        if token and os.path.isfile(token):
+            try:
+                os.remove(token)
+            except OSError as e:
+                util.warn("the login at the hosting provider is still in %s too (%s): delete it" % (token, e.strerror or e))
+        if storing and asking:
+            typed_back(recovery)
         print("\n".join(setupmod.next_steps(typed_path(dest))))
         return
     text = util.read_text(os.path.join(util.home_dir(), "examples", "fleet.yaml"))
@@ -5277,13 +5295,15 @@ def secrets_store(args):
         return secrets_forget(args.fleet, st, args.host, args.setting)
     if args.action == "init":
         # (hybrid unless asked for classic, where age makes them: the owner, 12 Dec 2026)
-        recovery, saved = st.init(combined=bool(getattr(args, "combined_keys", False))
-                                  or (not getattr(args, "classic_keys", False) and store.pq_possible()))
-        util.say("secrets/ is now %s, and open in memory" % store.FILE)
-        if not saved:
-            util.warn("no keyring took the controller key: opening will ask for the recovery key below")
-        print("\nYour recovery key. Save it somewhere safe now, on paper or in a password manager.\n"
-              "It is shown once, and without it a lost keyring means lost secrets:\n\n  %s\n" % recovery)
+        try:
+            init_store(st, "secrets/ is now %s, and open in memory" % store.FILE,
+                       "\nYour recovery key. Save it somewhere safe now, on paper or in a password manager.\n"
+                       "It is shown once, and without it a lost keyring means lost secrets:\n\n  %s\n",
+                       combined=bool(getattr(args, "combined_keys", False))
+                       or (not getattr(args, "classic_keys", False) and store.pq_possible()))
+        finally:
+            for path, why in st.left:
+                util.warn("left of this try: %s (%s)" % (path, why))
     elif not st.exists():
         if args.action == "status":
             if args.porcelain:

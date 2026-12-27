@@ -1364,7 +1364,7 @@ while, and when it is OK again. What everyone on your network sees without a log
 {% endblock %}""",
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
-<p id="say" class="banner {{ 'warn' if job.state == 'ok' and job.kept else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
+<p id="say" class="banner {{ 'warn' if job.state == 'ok' and (job.kept or job.said) else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
 {% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
 {% if job.state == "waiting" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? It has not begun: nothing changes.')">{{ tok }}<button>Stop</button></form>{% endif %}
@@ -1396,7 +1396,7 @@ async function poll(){let r;try{r=await fetch("/api/jobs/{{ job.id }}{% if may_l
 if(!r.ok){if(r.status==401||r.status==404){if(since){location.reload();return}}return away()}
 let d;try{d=await r.json()}catch(e){return away()}
 {% if may_log %}log.textContent+=d.text;off=d.offset;{% endif %}el.textContent=d.state=="waiting"&&d.waits?"Waiting: "+d.waits+".":say[d.state]||d.state;
-el.className="banner "+(d.state=="ok"||(d.state=="restarted"&&!{{ "true" if cut else "false" }})?"ok":d.state=="failed"?"bad":"warn");
+el.className="banner "+(d.state=="ok"||(d.state=="restarted"&&!{{ "true" if cut else "false" }})?"{{ 'warn' if job.said else 'ok' }}":d.state=="failed"?"bad":"warn");
 if(d.state!="{{ job.state }}"&&(d.state=="ok"||d.state=="failed"||d.state=="stopped"||"{{ job.state }}"=="waiting"))return location.reload();
 {% if may_log %}const u=log.textContent.match(/https:\\/\\/[^\\s"']+/g),o=document.getElementById("open");
 if(u&&d.state=="running"){const a=document.getElementById("openlink");a.href=a.textContent=u[u.length-1];o.style.display=""}else o.style.display="none";{% endif %}
@@ -1459,7 +1459,7 @@ master did not take it off ({{ x.said }}). It is tried again by itself; each mas
 <div class="card"><p>At home, your services open by their names when a device asks {{ alone }} for names: set {{ alone }}'s
 address as the DNS server in your router (or in the device's Wi-Fi settings). Without that, open them by IP address.
 Away from the site they do not open: a master gives your devices the VPN.</p></div>{% endif %}
-{% if config %}{% from "addbits.html" import qr_steps with context %}<div class="card"><h2 style="margin-top:0">{{ shown }} is ready</h2>
+{% if say %}<p class="banner warn">{{ say }}</p>{% endif %}{% if config %}{% from "addbits.html" import qr_steps with context %}<div class="card"><h2 style="margin-top:0">{{ shown }} is ready</h2>
 {% if through %}<p class="banner ok">{{ through }}. Scan this QR code on the device again, or import the WireGuard config: the one it has still sends as before.</p>{% endif %}
 {% if moved %}<p class="banner ok">{{ moved }}. Scan this QR code on the device again, or import the WireGuard config: the one it has no longer connects.</p>{% endif %}
 {{ qr_steps(shown, qr) }}
@@ -2253,7 +2253,7 @@ TEMPLATES["addbits.html"] = """{% macro qr_steps(name, qr, for_kiwi=True) %}{% i
 # Add device's end: the QR code or the WireGuard config, shown once (its steps are ui.add_device_place)
 TEMPLATES["addone.html"] = """{% extends "base.html" %}{% set bar = {"title": "Add device", "back": "/devices", "to": "Devices"} %}{% block main %}{% from "addbits.html" import qr_steps with context %}
 <style>.qr.big svg{width:320px;height:320px}</style>
-{% if made.link %}<div class="card"><h2 style="margin-top:0">{{ made.name }}: QR code</h2>
+{% if say %}<p class="banner warn">{{ say }}</p>{% endif %}{% if made.link %}<div class="card"><h2 style="margin-top:0">{{ made.name }}: QR code</h2>
 <p>{{ aw.KIWI_JOIN }}</p><div class="qr big">{{ qr }}</div>
 <p>VPN and controller, with one scan.{% if not made.vpn %} No VPN yet: it joins on your Wi-Fi.{% endif %}</p>
 <p class="muted small">Once, for 15 minutes. Do not send it around. <a href="/controllers?show=invites#invites">Revoke</a></p>
@@ -2459,7 +2459,7 @@ TEMPLATES["ctl-lost.html"] = ('{% extends "base.html" %}{% set bar = {"title": "
 # a place said once in kiwiserver.ui (Kiwi Server's Home, Controllers, a machine's Overview), drawn by uihtml
 TEMPLATES["ui.html"] = """{% extends "base.html" %}{% set bar = {"title": place.title, "sub": place.sub, "back": place.back.to if place.back else "",
 "to": place.back.label if place.back else ""} %}{% block acts %}{{ acts_html or "" }}{% endblock %}
-{% block main %}<div class="adw-clamp"><div class="adw-col">{% if say %}<p class="banner ok" role="status">{{ say }}</p>{% endif %}
+{% block main %}<div class="adw-clamp"><div class="adw-col">{% if say %}<p class="banner {{ 'warn' if caution else 'ok' }}" role="status">{{ say }}</p>{% endif %}
 {% if error %}<p class="banner bad" role="alert">{{ error }}</p>{% endif %}{{ said or "" }}{{ body }}</div></div>{% endblock %}"""
 
 TEMPLATES["unlock.html"] = """{% extends "base.html" %}{% set bar = {"title": "Disk unlock",
@@ -4965,7 +4965,7 @@ def make_app(control: Control):
         if made.get("config") and wgeasy.own_key(made["config"]):
             return devices_page(request, own=wgeasy.OWN_KEY % made["name"])
         return add_one_page(request, kind=kind, way=way, made=made,
-                            qr=markupsafe.Markup(control.qr_svg(made.get("link") or made.get("config") or "")))
+                            say=made.get("said"), qr=markupsafe.Markup(control.qr_svg(made.get("link") or made.get("config") or "")))
 
     def ticked(form):
         """The parts ticked in Add a machine's picker, those a node may run; None: the start's own
@@ -6963,6 +6963,8 @@ def make_app(control: Control):
                 say["ok"] = "Done. Go back: its page has Image ready, with Download and what follows."
         if j["action"] == "setup":
             say["ok"] = "Done. Go back for the next step."
+        if j.get("said"):           # a master that was not told (control._enroll_said): before the next step's word
+            say["ok"] = j["said"] + (" Go back for the next step." if j["action"] == "setup" else "")
         if j["action"] == "remove-erase" and j.get("kept"):        # (wipe.not_erased: the machine is out, and not called erased)
             from . import wipe
             say["ok"] = "%s is out of the network. %s. Erase that disk yourself." % (what, wipe.not_erased(j["kept"]))
@@ -8393,7 +8395,7 @@ def make_app(control: Control):
             return Response(config, media_type="text/plain; charset=utf-8", headers={
                 "Content-Disposition": 'attachment; filename="%s.conf"' % safe, "Cache-Control": "no-store"})
         return devices_page(request, config=config, shown=name, qr=markupsafe.Markup(control.qr_svg(config)),
-                            dns_domains=split_domains())
+                            dns_domains=split_domains(), say=control.device_said(name) if what == "add" else "")
 
     def split_domains():
         """The names a split config's computer asks the network for: its domain and the linked networks'
@@ -8430,7 +8432,7 @@ def make_app(control: Control):
         asked again with the same key it answers the same. `split` is then what an admin said, unless the person may
         change it: the answer says which it is. `masters`: [{name, ready}] in the config's order (control.device_ready): it answers
         once each master that answers has the key on its running VPN server; one with ready false gets it later, so a phone keeps
-        its one-time place until then."""
+        its one-time place until then. When a master was not reached, `said` names it and says why."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
@@ -8460,10 +8462,13 @@ def make_app(control: Control):
             return JSONResponse({"error": "the master made no config for %s" % name}, status_code=502)
         if key:             # a phone that joined with its one QR code: its one-time place goes two minutes from now
             control.phone_has_its_place(who)
-        return JSONResponse({"name": name, "config": config, "qr": "" if key else control.qr_svg(config),
-                             "dns_search": split_domains() if split else "", "split": split, "may_split": control.may_split(who, name),
-                             "masters": control.device_ready(name)},
-                            headers={"Cache-Control": "no-store"})
+        out = {"name": name, "config": config, "qr": "" if key else control.qr_svg(config),
+               "dns_search": split_domains() if split else "", "split": split, "may_split": control.may_split(who, name),
+               "masters": control.device_ready(name)}
+        said = control.device_said(name)
+        if said:
+            out["said"] = said
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/add")
     def api_add_kinds(request: Request):
@@ -10133,6 +10138,7 @@ def make_app(control: Control):
         net["desktops_seen"] = [{"name": c["name"], "kind": c.get("kind") or "", "report": c} for c in clients]
         place = uimod.devices(net, q)
         tok = markupsafe.Markup('<input type="hidden" name="csrf" value="%s">' % control.csrf(request.cookies.get(COOKIE)))
+        warning = kw.pop("say", "")
         common = dict(kw, tok=tok, leftover=control.leftover_places(), alone=alone(), now=time.time())
         def said(_p):           # (its anchor alone is no message: nothing, and no gap above the tables)
             text = env.get_template("dev-said.html").render(**common)
@@ -10142,7 +10148,7 @@ def make_app(control: Control):
         say = "%s%s." % (kw.get("through") or kw.get("moved"), new) if kw.get("through") or kw.get("moved") else \
             kw.get("own") or ("%s is ready to enrol." % kw["joining"] if kw.get("join") else
                               "The WireGuard config of %s is ready." % kw["shown"] if kw.get("config") else "")
-        resp = page("ui.html", request, "/devices", adw=True, place=place, body=body, say=say, error=kw.get("error"),
+        resp = page("ui.html", request, "/devices", adw=True, place=place, body=body, say=warning or say, caution=warning, error=kw.get("error"),
                     **{k: kw.get(k) for k in ("config", "shown", "qr", "join", "joining")})
         if kw.get("config") or kw.get("join"):
             resp.headers["Cache-Control"] = "no-store"
@@ -11185,12 +11191,18 @@ def make_app(control: Control):
                   # its place in the queue (docs/design/jobs.md): who it yields to, and while it waits how many are before it
                   "priority", "asked", "position", "waits")
 
+    def job_fields(j):
+        out = {k: j.get(k) for k in JOB_FIELDS}
+        if j.get("said"):
+            out["said"] = j["said"]
+        return out
+
     @app.get("/api/jobs")
     def api_jobs(request: Request):
         """The newest tasks (/api/v1/jobs): what each did, on which machines, how it ended. No output."""
         if not (user(request) or bearer(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
-        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(50)], "queue": control.queue()}
+        return {"jobs": [job_fields(j) for j in control.jobs(50)], "queue": control.queue()}
 
     @app.get("/api/applying")
     def api_applying(request: Request, job: str = ""):
@@ -11215,7 +11227,7 @@ def make_app(control: Control):
         j = control.job(jid)
         if not j:
             return JSONResponse({"error": "no such job"}, status_code=404)
-        return dict({k: j.get(k) for k in JOB_FIELDS}, retry=may_retry(request, j))
+        return dict(job_fields(j), retry=may_retry(request, j))
 
     @app.get("/api/machines/{name}")
     def api_machine(request: Request, name: str):
@@ -11240,7 +11252,7 @@ def make_app(control: Control):
         if not bearer(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         log = control.audit_tail(40, ssh="beside", addresses=allowed(request, "controllers"))
-        return {"jobs": [{k: j.get(k) for k in JOB_FIELDS} for j in control.jobs(15)], "entries": timeline.fold(log)}
+        return {"jobs": [job_fields(j) for j in control.jobs(15)], "entries": timeline.fold(log)}
 
     EVENT_QUIET = 20            # seconds: a comment then, so that no proxy closes a quiet stream
 

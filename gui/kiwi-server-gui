@@ -7365,6 +7365,9 @@ class DeviceDialog(Area):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="%s is ready" % name, xalign=0, css_classes=["title-2"]))
+        untold = jobsummary.untold_words(jobsummary.not_told(str(text or "").splitlines()))
+        if untold:              # a master enroll did not reach: it gets the device with its next update (as the page says it)
+            box.append(Gtk.Label(label=untold, wrap=True, xalign=0, css_classes=["warning"]))
         if self.own_key(conf):          # its key is on the phone: no code to scan, no file without its key
             box.append(Gtk.Label(label=wgeasy.OWN_KEY % name, wrap=True, xalign=0))
             close = Gtk.Button(label="Done", css_classes=["suggested-action"], halign=Gtk.Align.CENTER)

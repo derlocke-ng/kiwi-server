@@ -372,6 +372,9 @@ def job_ended(what, ok, said=""):
     what = str(what or "").rstrip("…. ") or "The job"
     lines = [x.strip() for x in str(said or "").splitlines() if x.strip()]
     if ok:          # (a machine removed whose data disk was not erased, wipe.not_erased, or whose network backup stays on its boot partition: never "done")
+        untold = jobsummary.not_told(lines)
+        if untold:
+            return what + ": " + jobsummary.untold_words(untold)
         kept = next((x[x.index(w):] for x in reversed(lines) for w in JOB_KEPT if w in x), "")
         return what + (": " + kept if kept else ": done")
     why = jobsummary.reason(lines) or jobsummary.plain(lines[-1] if lines else "")
@@ -442,6 +445,8 @@ def applying(jobs=(), engine=None, seen=(), now=None):
 def bar_ended(job):
     """What the toast says when the bar's job ended well (the bar goes then): "Applied to 9 machines", with the ones
     skipped (unreachable, asleep: the network applies them when they are back)."""
+    if job.get("said"):
+        return job["said"]
     done, _f, total, skipped = bar_steps(job)
     action = job.get("action") or ""
     if action not in BAR_DONE or not total:

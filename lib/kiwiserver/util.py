@@ -379,29 +379,32 @@ class Made:
         if os.path.lexists(path):
             was = (read_bytes(path), stat.S_IMODE(os.stat(path).st_mode))
         noted = [path, was, None]
-        tmp = tmp_name(path)                # (_write leaves it behind on a full disk)
+        tmp, half = tmp_name(path), None    # (_write leaves it behind on a full disk)
         if not os.path.lexists(tmp):
-            self.files.append([tmp, None, None])
+            half = [tmp, None, None]
+            self.files.append(half)
         self.files.append(noted)
         try:
             yield
         finally:
             noted[2] = self._which(path)
+            if half:
+                half[2] = self._which(tmp)  # (which file the writing left there, if any)
 
     def undo(self):
         """Taken back, the newest first, each on its own. Returns what could not be: [(path, what about it)]."""
         left = []
         for path, was, which in reversed(self.files):
             now = self._which(path)
-            if was is None and now is None:
-                continue
-            if now is None or (which and now != which):         # (moved, or another program's file by now)
+            if was is None and (now is None or which is None):
+                continue            # (gone again, or the writing never left a file there: one that is there now is not this run's)
+            if now is None or which is None or now != which:    # (moved, or another program's file by now)
                 left.append((path, "it was changed meanwhile, look at it"))
                 continue
             try:
                 if was is None:
                     os.remove(path)
-                elif read_bytes(path) != was[0]:
+                elif read_bytes(path) != was[0] or stat.S_IMODE(os.stat(path).st_mode) != was[1]:
                     write_bytes(path, *was)
             except OSError:
                 left.append((path, "delete it" if was is None else "it was there before and is not put back"))

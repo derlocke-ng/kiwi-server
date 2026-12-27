@@ -14432,6 +14432,25 @@ class TestMade(Base):
         self.assertEqual([n for n in os.listdir(self.tmp) if n.startswith("half")], [])
 
 
+    def test_a_file_this_run_never_made_is_not_its_own(self):
+        """A writing that failed before it left a file, and a file that lies at that path afterwards: another program's, it
+        stays. The same for the half file beside it. And a file of before whose bytes stayed but whose mode the run changed
+        gets its mode back."""
+        run, at = util.Made(), lambda *p: os.path.join(self.tmp, *p)
+        with self.assertRaises(OSError), run.file(at("never")):
+            raise OSError(28, "No space left on device")
+        write(at("never"), "another program's")
+        write(util.tmp_name(at("never")), "another program's too")
+        write(at("old"), "of before")
+        os.chmod(at("old"), 0o640)
+        with run.file(at("old")):
+            util.write_text(at("old"), "of before", 0o600)
+        self.assertEqual(run.undo(), [])
+        self.assertEqual(util.read_text(at("never")), "another program's")
+        self.assertEqual(util.read_text(util.tmp_name(at("never"))), "another program's too")
+        self.assertEqual((util.read_text(at("old")), os.stat(at("old")).st_mode & 0o777), ("of before", 0o640))
+
+
 class TestStore(StoreBase):
     def read_secret(self, *path):
         with open(os.path.join(self.secrets, *path)) as fh:

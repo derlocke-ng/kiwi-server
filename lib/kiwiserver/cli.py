@@ -1727,6 +1727,7 @@ def cmd_init(args):
         # own folder and not in one of its own moved here at the end: secrets/ may be there already, with a person's files,
         # and several moves are no single step either
         run, st, token = util.Made(), store.Store.for_fleet(dest), answers.get("provider_token")
+        copied = kept = None
         try:
             run.folder(fleet_dir)
             data, made = setupmod.make(answers, fleet_dir, run)
@@ -1738,6 +1739,7 @@ def cmd_init(args):
                 run.folder(os.path.dirname(kept))
                 with run.file(kept):
                     util.write_bytes(kept, util.read_bytes(token), 0o600)
+                copied = util.Made._which(token)    # (this file, and no other that lies there later, goes at the end)
             setupmod.write(dest, data, run)
             setupmod.trust(dest, run)
             util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
@@ -1762,7 +1764,7 @@ def cmd_init(args):
                 raise failed
             util.warn(str(failed))                  # Ctrl-C, or a fault of ours: it ends as it would have
             raise
-        if token and os.path.isfile(token):
+        if copied and util.Made._which(token) == copied and not os.path.samefile(token, kept):
             try:
                 os.remove(token)
             except OSError as e:

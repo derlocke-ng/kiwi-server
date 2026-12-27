@@ -2435,8 +2435,7 @@ class RebuildDialog(Adw.Dialog):
         def resp(_d, r):
             if r == "go":
                 self.close()
-                self.win.spawn(["next", self.win.doc.path, self.host, "--yes", "--install-again"],
-                               "Installing %s at %s…" % (self.host, provider))
+                self.win.spawn(["next", self.win.doc.path, self.host, "--yes"], "Installing %s at %s…" % (self.host, provider))
         dlg.connect("response", resp)
         dlg.present(self)
 
@@ -14735,8 +14734,8 @@ class Window(Adw.ApplicationWindow):
         dlg.add_response("go", "Install")
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.set_close_response("cancel")
-        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(       # (installed already: again, as asked here)
-            ["next", self.doc.path, host, "--yes", "--install-again"], "Installing %s at %s…" % (host, provider)))
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            ["next", self.doc.path, host, "--yes"], "Installing %s at %s…" % (host, provider)))
         dlg.present(self)
 
     def set_up_in_a_minute(self, args):
@@ -14744,7 +14743,7 @@ class Window(Adw.ApplicationWindow):
         set-up follows a minute later without anyone pressing a button (three times at most). Always
         with --set-up: the follow-up must never install anything (a server that is slow to start
         would be erased and installed again)."""
-        args = [a for a in args if a not in ("--set-up", "--install-again")] + ["--set-up"]
+        args = [a for a in args if a != "--set-up"] + ["--set-up"]
         host = args[2]
         tries = getattr(self, "_setup_tries", {})
         tries[host] = tries.get(host, 0) + 1

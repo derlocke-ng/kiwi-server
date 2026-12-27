@@ -2589,13 +2589,6 @@ def cmd_next(args):
     # a rented server that does not answer at this moment is installed anew at its hoster below: right
     # for "install it", wrong for a button that says "set it up" (the app, 1 Dec 2026).
     only = bool(getattr(args, "set_up", False))
-    where = (h.cfg.get("vps") or {}).get("provider")
-    # a rented server that its install media installed at its hoster already is set up from now on, by a plain
-    # `next --yes` too that finds it still starting; it is installed again only when asked (--install-again)
-    installed = where in providers.PROVIDERS and media_used(
-        fleet, h.name, media_of(os.path.join(media_dir_for(args, fleet), h.name, h.name + ".iso")))
-    again = bool(getattr(args, "install_again", False))
-    only = only or (installed and not again)
     if phase == "build":
         if only:
             phase = "install"           # its media were made elsewhere, or it runs already: only looked for
@@ -2649,6 +2642,7 @@ def cmd_next(args):
                 raise KiwiError("--address takes an address like 192.168.1.50 or a name like plum.fritz.box, not %r" % given)
             addr = given
     tgt = "%s@%s" % (h.admin["user"], addr) if addr else None
+    where = (h.cfg.get("vps") or {}).get("provider")
 
     def in_a_minute():
         # (a rented server still starting is offered another install by a plain `next`: the follow-up only sets it up)
@@ -2681,13 +2675,10 @@ def cmd_next(args):
             util.say("%s is set up. Run this again for the next machine" % h.name)
         return
     if only:
-        raise util.NamedError("not-answering-yet", "%s does not answer%s yet. %s%s" % (
+        raise util.NamedError("not-answering-yet", "%s does not answer%s yet. %s" % (
             h.name, " at %s" % addr if addr else "",
             "It may still be starting: set it up again in a minute." if where in providers.PROVIDERS else
-            "Start it from its install media, wait until it is on again, then set it up.",
-            "" if not installed else " " + util.do(
-                "Install at %s… installs it again and erases it." % providers.get(where).name,
-                "Installing it again erases it: kiwi-server next %s %s --install-again" % (typed_path(path), h.name))))
+            "Start it from its install media, wait until it is on again, then set it up."))
     if args.host and not built and not sys.stdin.isatty() and where not in providers.PROVIDERS:
         # asked for by a page or a script, with nobody to read the steps below: it is not there
         raise util.NamedError("not-answering-yet", "%s does not answer%s yet. Start it from its install media, wait "
@@ -15207,10 +15198,7 @@ def build_parser():
                    help="its IP address right now, for a machine on site that gets its address by DHCP "
                         "(your router's page lists it); --at is its old name")
     s.add_argument("--set-up", action="store_true", dest="set_up",
-                   help="LUKS password and set-up only: no media, no provider install (Kiwi Server's Set up)")
-    s.add_argument("--install-again", action="store_true", dest="install_again",
-                   help="a rented server its media installed already: make them again and install it again, which erases it "
-                        "(Kiwi Server's Install at …)")
+                   help="LUKS password and set-up only: no media, no provider install (Kiwi Server's Set up); --yes alone erases an unreachable rented server")
     s = sub("show", cmd_show); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s = sub("logins", cmd_logins); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s = sub("ssh-config", cmd_ssh_config); s.add_argument("fleet", metavar="network")

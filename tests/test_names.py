@@ -186,6 +186,14 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(sys.stdin, "isatty", lambda: False), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.raised(cli.offsite_host_key, "sftp://sftp.example.org:23/kiwi", None, Sftp({})), "offsite-host-key")
 
+    def test_switch_waits(self):
+        """A switch of a master's WireGuard key by hand while somebody has not fetched the new one: POST /api/jobs gives the name
+        as `reason`, and who it is as `waits` (test_rotate_ca_vpn has the route and the command)."""
+        from kiwiserver import rotate
+        for app in (True, False):
+            e = rotate.not_fetched("gate", [("a-phone", "why")], app=app)
+            self.assertEqual((e.name, e.waits), ("switch-waits", [("a-phone", "why")]))
+
     def test_offsite_busy(self):
         """A prune while the backup server's offsite copy holds its lock: its turn left out, no failure."""
         def busy(argv, input=None, capture_output=True):

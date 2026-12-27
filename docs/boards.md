@@ -30,7 +30,8 @@ On the control page or in Kiwi Server:
    what the disk gets and who unlocks it at boot: the site's Tang servers, the
    control node over Boot SSH, or you in Kiwi.
 3. **Add machine**. On its page: **Connect to VPN**, then **Build image**. The
-   build takes some minutes.
+   build takes some minutes if Armbian has the kernel ready; otherwise
+   [the job stops](#when-armbian-has-no-kernel-ready) and says so.
 4. **Image ready** shows the file (`NAME.img.xz`), its size and its SHA-256, and
    **Download** (on the page and in Kiwi for Android) or **Save…** (Kiwi Server).
    Write it to the SD card with any image writer: balenaEtcher, Raspberry Pi
@@ -41,14 +42,30 @@ On the control page or in Kiwi Server:
 
 The first apply replaces the one-time LUKS password with one of its own, binds
 the disk with Clevis to the Tang servers and grows the encrypted volume to the
-card's size. Its settings show it under **Armbian**: *LUKS encryption* and
-*Built on*.
+card's size. Its settings show it under **Armbian**: *LUKS encryption*,
+*Built on*, *Build version* and *Build kernel*.
 
 **Write card…** beside **Download**: [Write an SD card](write-card.md).
 
 **Accept unencrypted SD** on the form takes Armbian's own image from
 dl.armbian.com instead, with the first start written in: not encrypted, so
 whoever has the card can read its passwords and keys.
+
+### When Armbian has no kernel ready
+
+The builder takes the kernel from Armbian's cache, where Armbian's CI puts
+the kernels it builds. For some hours after a change to Armbian's kernel
+patches, the cache can have none for the newest state of the build framework.
+Then the job stops and says so: nothing is compiled unasked. In the board's
+**Settings**, under **Armbian**:
+
+- **Build version**: an older tag, or the full ID (40 hex digits) of an earlier
+  commit of [Armbian's build framework](https://github.com/armbian/build/commits/main/).
+  A commit from some hours before often finds its kernel in the cache.
+- **Build kernel**: on, the builder compiles the missing kernel. This takes
+  hours.
+
+Then **Save**, and **Build image** again.
 
 ### The same from the command line
 
@@ -84,6 +101,8 @@ of=/dev/sdX bs=4M conv=fsync`.
 | `armbian.board` | — | required |
 | `armbian.encrypt` | `false` | `true`: built encrypted on its builder (Add machine writes it) |
 | `armbian.builder` | — | `control`, a machine of the network, or an SSH name |
+| `armbian.build_ref` | `main` | **Build version** of Armbian's build framework, a branch, a tag or a full commit ID (40 hex digits) |
+| `armbian.kernel_build` | `false` | **Build kernel** on the builder if Armbian has none ready |
 | `armbian.release` | `trixie` | |
 | `armbian.branch` | `current` | |
 | `armbian.variant` | `minimal` | or `server` |

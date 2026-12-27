@@ -523,7 +523,7 @@ and installs it there by itself. <strong>Everything on that server is erased.</s
 <form method="post" action="/run" onsubmit="return confirm('Install {{ m.name }} at {{ m.provider }} now? EVERYTHING ON THAT SERVER IS ERASED.')">{{ tok }}
 <input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Install at {{ m.provider }}</button></form>
-{% elif m.phase == "build" and m.target == "armbian" %}{% set bb = board_build(m.builder) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span></p>
+{% elif m.phase == "build" and m.target == "armbian" %}{% set bb = board_build(m.builder, m.kernel_build) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">{{ board_words.build }}</button></form>
 {% elif m.phase == "build" %}<p>Next: its install media, a file of about 1 GB. <span class="muted">Making it takes a few minutes.</span></p>
@@ -3599,6 +3599,7 @@ def make_app(control: Control):
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
                         "target": h.get("target") or "",       # (a board's steps are its own: an image for its SD card)
                         "builder": h.get("builder") or "",
+                        "kernel_build": bool(h.get("kernel_build")),
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
@@ -7640,7 +7641,9 @@ def make_app(control: Control):
             acts = [{"label": "Install at %s" % p, "job": job("setup"),
                      "confirm": "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (name, p)}]
         elif ph == "build" and m.get("target") == "armbian":
-            title, text = addflow.board_build(m.get("builder"))
+            title, text, info = addflow.board_build(m.get("builder"), m.get("kernel_build"))
+            if info:
+                more["info"] = info
             acts = [{"label": addflow.BUILD_IMAGE, "job": job("build")}]
         elif ph == "build":
             title, text = "Next: its install media, a file of about 1 GB.", "Making it takes a few minutes."
@@ -8772,7 +8775,7 @@ def make_app(control: Control):
         media = control.media_state(name, building={name} if job else set())
         return shared_place(request, "/machines", uimod.media_place(name, media, disk=str(row.get("disk") or ""),
                                                                     target=str(row.get("target") or ""), job=job,
-                                                                    builder=str(row.get("builder") or "")))
+                                                                    builder=str(row.get("builder") or ""), kernel_build=row.get("kernel_build")))
 
     @app.get("/hosts/{name}/card")
     def card_page(request: Request, name: str, on: str = "", drive: str = ""):

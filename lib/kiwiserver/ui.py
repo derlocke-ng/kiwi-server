@@ -2556,17 +2556,18 @@ def submenu(key):
     return name, line, dict(entries)
 
 
-def board_image_parts(name, media, builder="", job=""):
+def board_image_parts(name, media, builder="", job="", kernel_build=False):
     """A board's disk image (backlog 539): Being built, or Image ready with its file, size and SHA-256, Download, and the three
     lines of what follows; Build image (again). `builder`: the machine that builds it encrypted ("": Armbian's own)."""
     state = media.get("state") or "none"
-    title, line = addflow.board_build(builder)
+    _title, line, info = addflow.board_build(builder, kernel_build)
     if state == "building":
-        return [group("", [row("Being built", "On %s, some minutes" % builder if builder else "Some minutes",
+        return [group("", [row("Being built", ("On %s" if kernel_build else "On %s, some minutes") % builder if builder else "Some minutes",
                                go="/jobs/%s" % job if job else None)])]
     build = row(addflow.BUILD_IMAGE, ("Encrypted, on %s" % builder) if builder else "Armbian's own, not encrypted",
+                info=info_of(line, info) if builder else "",
                 buttons=[button("Build again" if state == "ready" else "Build", "run:build:%s" % name,
-                                ask=["Build the disk image of %s?" % name, line, addflow.BUILD_IMAGE])])
+                                ask=["Build the disk image of %s?" % name, " ".join((line, info)).strip(), addflow.BUILD_IMAGE])])
     if state != "ready":
         return [group("", [build])]
     sha = media.get("sha256") or ""
@@ -2656,7 +2657,7 @@ def card_drive_place(board, on, d, image):
             "parts": parts}
 
 
-def media_place(name, media, disk="", target="", job="", builder=""):
+def media_place(name, media, disk="", target="", job="", builder="", kernel_build=False):
     """A machine's install media (its ⋮, Install media): made on the control node, kept in its memory, fetched from
     here. `media`: control.media_state ({state: none, building or ready, size, file, outdated}); `disk`, `target`: its
     settings' (without a disk no installer can be made, a board's or a RAM machine's needs none); `job`: the build
@@ -2665,7 +2666,7 @@ def media_place(name, media, disk="", target="", job="", builder=""):
     title, _line, words = submenu("media")
     if target == "armbian":
         return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
-                "parts": board_image_parts(name, media, builder, job) + [
+                "parts": board_image_parts(name, media, builder, job, kernel_build) + [
                     {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
     make = words["build"].rstrip("…")
     state = media.get("state") or "none"

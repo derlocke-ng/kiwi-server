@@ -209,7 +209,7 @@ class TestTheOneTimePasswordOfAnArmbianBuild(unittest.TestCase):
             f.write('#!/bin/sh\necho "$*" >> %s/log\ncase "$*" in *compile.sh*) exit 137 ;; esac\nexit 0\n' % d)
         os.chmod(os.path.join(d, "docker"), 0o755)
         os.makedirs(os.path.join(d, "dev"))
-        build = armbian_build.BUILD % {"c": armbian_build.CONTAINER, "args": "BOARD=x"}
+        build = armbian_build.BUILD % {"c": armbian_build.CONTAINER, "args": "BOARD=x", "kernel_build": "no"}
         r = subprocess.run(["bash", "-c", build], env=dict(os.environ, PATH=d + ":" + os.environ["PATH"], KIWI_DEV=os.path.join(d, "dev")),
                            capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 137, r.stderr)

@@ -1428,9 +1428,12 @@ class Store:
     def _file_digest_path(self):
         return os.path.join(self.runtime(), "file-sha256")
 
-    def _remember_file(self):
-        with open(self.file, "rb") as f:
-            digest = hashlib.sha256(f.read()).hexdigest()
+    def _remember_file(self, digest=None):
+        """The sha256 of secrets.age as this controller opened or wrote it: `digest` when it is known, not read again after
+        the moment (another controller's save in between would be taken for this one's)."""
+        if digest is None:
+            with open(self.file, "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()
         with open(self._file_digest_path(), "w") as f:
             f.write(digest)
 
@@ -1522,7 +1525,7 @@ class Store:
                 os.remove(tmp)
             raise
         if os.path.isdir(self.runtime()):
-            self._remember_file()
+            self._remember_file(hashlib.sha256(blob).hexdigest())
 
     def _decrypt(self, identity):
         r = _decrypt(identity, self.file)
@@ -1623,10 +1626,16 @@ class Store:
         self.recover_move()
         if os.path.exists(self.link) and not os.path.islink(self.link):     # (asked before anything is decrypted into RAM)
             raise KiwiError("%s exists and is not the secret store's link: move it away first" % self.link)
+        # (the file as it was before it is decrypted, as private_copy: a save in between is newer than what is opened, and the
+        # next save of this one is refused instead of going over it)
+        try:
+            on_disk = util.sha256_file(self.file)
+        except OSError:
+            on_disk = None              # (none there: the decrypt says so)
         data, pairs = self._decrypt(identity), answers.Answers(self)
         had = pairs._state()
         self._open(data)
-        self._remember_file()
+        self._remember_file(on_disk)
         if os.path.islink(self.link):
             os.remove(self.link)
         os.symlink(self._tree(), self.link)

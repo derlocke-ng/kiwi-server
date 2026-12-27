@@ -231,9 +231,9 @@ class TestRestoreSaysWhatIsNotBack(Base):
     def test_restore_all_with_a_server_that_did_not_answer(self):
         old = ("vault", "2026-12-20T03:00:00Z")
         rc, ran, said = self.ran(lines=[self.server("backup.lychee.kiwi", [old]), self.server("backup.quince.kiwi")])
-        self.assertEqual((rc, ran), (1, ["kiwi-stack restore vault"]))      # what came back stays
+        self.assertEqual((rc, ran), (1, ["KIWI_RESTORE_ALL=1 kiwi-stack restore vault"]))      # what came back stays
         self.assertIn("backup.quince.kiwi did not answer", said)
-        self.assertEqual(self.ran(lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["kiwi-stack restore vault"]))
+        self.assertEqual(self.ran(lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore vault"]))
 
     def test_the_time_holds_for_what_was_not_seen(self):
         old = ("vault", "2026-12-20T03:00:00Z")

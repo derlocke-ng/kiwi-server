@@ -29929,7 +29929,7 @@ class TestRecovery(Base):
                                                             "tags": ["git", "frozen"]}]) + "\n"
             self.assertEqual(cli.main(["backups", f.path, "papaya", "--restore"]), 1)
             self.assertEqual(cli.main(["backups", f.path, "papaya", "--restore", "--from", "quince"]), 1)
-        self.assertEqual(ran, ["kiwi-stack restore vault"])
+        self.assertEqual(ran, ["KIWI_RESTORE_ALL=1 kiwi-stack restore vault"])      # (the machine keeps what came another way)
         self.assertIn("papaya: not restored: git, vpn-server", out.getvalue())
         self.assertIn("the backup servers keep nothing of the apps it runs now", err.getvalue())
         self.assertIn("which app?", err.getvalue())

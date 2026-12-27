@@ -327,8 +327,8 @@ Then, on the new machine's page:
    no apply works. A desktop whose row says *Enrol it again* needs an enrolment code
    ([why](design/rotate-seed.md#a-network-that-is-older-than-its-machines)).
 
-The control node makes a network backup automatically every day, so the newest is at
-most a day old.
+The control node makes a network backup automatically every day while its secret store
+is open, so the newest is then at most a day old.
 
 - On a new machine: its first page, **Restore network…**
   ([Restore a network from a network backup](control-reference.md#restore-a-network-from-a-network-backup)).

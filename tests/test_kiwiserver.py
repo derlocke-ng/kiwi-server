@@ -3663,6 +3663,38 @@ class TestModules(Base):
         self.assertIn("wireguard", b.kernel_modules)
         self.assertEqual(b.files["docker-compose.yml"][1], 0o600)
 
+    def test_master_proxy_needs_no_way_in_through_the_exit(self):
+        _h, _r, spec = self.spec("gate", role="master", master=self.master())
+        # With a status page even a machine with no app asking for DNAT answers at its own name.
+        spec.module_config["reverse-proxy"]["machine_page"] = "https://status.kiwi/?machine=gate"
+        b = modmod.Renderer(self.ms).render(spec)
+        self.assertIn("return 302 https://status.kiwi/?machine=gate;", b.files["km-nginx/nginx.conf"][0])
+        self.assertNotIn("FIREWALL_VPN_INPUT_PORTS=", "\n".join(b.compose["services"]["km-vpn-client"]["environment"]))
+        post = b.files["km-vpn-client/post-rules.txt"][0]
+        self.assertNotIn("-j DNAT", post)
+        self.assertNotIn("-A FORWARD -i tun0 -m conntrack --ctstate DNAT -j ACCEPT", post)
+
+    def test_master_keeps_the_dnat_set_by_hand(self):
+        _h, _r, spec = self.spec("gate", role="master", master=self.master())
+        spec.module_config["reverse-proxy"]["machine_page"] = "https://status.kiwi/?machine=gate"
+        spec.module_config["vpn-client"].update(extra_dnat_rules=["2224/tcp:172.64.0.251:22"], vpn_input_ports="8080")
+        b = modmod.Renderer(self.ms).render(spec)
+        self.assertIn("FIREWALL_VPN_INPUT_PORTS=2224,8080", b.compose["services"]["km-vpn-client"]["environment"])
+        post = b.files["km-vpn-client/post-rules.txt"][0]
+        self.assertIn("-A PREROUTING -d 10.8.0.1 -p tcp --dport 2224 -j DNAT --to-destination 172.64.0.251:22", post)
+        self.assertEqual(post.count("-j DNAT"), 1)
+        self.assertIn("-A FORWARD -i tun0 -m conntrack --ctstate DNAT -j ACCEPT", post)
+
+    def test_node_proxy_alone_opens_the_tunnel(self):
+        _h, _r, spec = self.spec("sh3", role="node", node=self.node_cloud(preset="cloud"))
+        spec.module_config["vpn-client"]["mesh_ssh"] = False     # the proxy alone needs the FORWARD rule
+        b = modmod.Renderer(self.ms).render(spec)
+        self.assertIn("FIREWALL_VPN_INPUT_PORTS=80,443", b.compose["services"]["kn-vpn-client"]["environment"])
+        post = b.files["kn-vpn-client/post-rules.txt"][0]
+        for port in (80, 443):
+            self.assertIn("-A PREROUTING -d 10.8.0.25 -p tcp --dport %d -j DNAT --to-destination 172.128.0.5:%d" % (port, port), post)
+        self.assertIn("-A FORWARD -i tun0 -m conntrack --ctstate DNAT -j ACCEPT", post)
+
     def test_subnet_math_and_container_ip_checks(self):
         small = self.node_cloud(docker_subnet="10.200.4.128/25", modules=["vpn-client", "reverse-proxy", "vault"])
         small.pop("cloud")

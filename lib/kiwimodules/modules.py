@@ -846,6 +846,9 @@ class Renderer:
         for s in mod.settings:
             ctx.setdefault(s.key, s.default)
         ctx.update(_lower_keys(spec.module_config.get(name) or {}))
+        if name == "vpn-client" and spec.node_type == "master":
+            # The master's proxy shares vpn-server's wg0 and answers at the mesh address itself. This tunnel is the exit.
+            ctx["enable_vpn_dnat"] = False
         for key, data in spec.files.items():
             m, _, k = key.partition("/")
             if m == name:

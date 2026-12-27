@@ -14142,8 +14142,13 @@ def keyring_way(st, name):
     if store.keyring_read(sid) != (None, True):     # (something came meanwhile, or no answer now: nothing is put over it)
         return None, ("the keyring did not answer again, or holds a key for this secret store now: nothing was put in it. %s" % give)
     # (a put that timed out may have gone in all the same: what the keyring says decides)
-    if not store.keyring_put(sid, secret) and store.keyring_read(sid) != (secret, True):
-        return None, "no keyring took a controller key: opening the secret store will ask for the recovery key"
+    if not store.keyring_put(sid, secret):
+        now = store.keyring_read(sid)
+        if now == (None, True):
+            return None, "no keyring took a controller key: opening the secret store will ask for the recovery key"
+        if now != (secret, True):           # (no answer, or another key: what is in it now may open nothing)
+            return None, ("the keyring did not confirm the new controller key: it may hold one that does not open this "
+                          "secret store. %s" % give)
     try:
         st.add(name, public)
     except BaseException:

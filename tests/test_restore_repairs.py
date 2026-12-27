@@ -179,6 +179,22 @@ class TestTheKeyringOfARestore(tk.StoreBase):
         self.assertEqual((way, why), ("here", None))
         self.assertIn(store.public_of(store.keyring_get(self.sid)), [k for _n, k in self.st.ways()])
 
+    def test_a_put_that_is_not_confirmed_is_said_as_such(self):
+        """The put failed and the keyring does not say what it holds now (or holds another key): the store may be left
+        with a key in the keyring that opens nothing, so the sentence must not promise that the recovery key is asked."""
+        os.remove(os.path.join(self.keyring, "item"))
+        for after in ((None, False), ("AGE-SECRET-KEY-1OTHER", True)):
+            with mock.patch.object(store, "keyring_put", lambda sid, secret: False), \
+                    mock.patch.object(store, "keyring_read", side_effect=[(None, True), (None, True), after]):
+                way, why = cli.keyring_way(self.st, "here")
+            self.assertIsNone(way, after)
+            self.assertIn("did not confirm the new controller key: it may hold one that does not open", why, after)
+            self.assertNotIn("here", [n for n, _k in self.st.ways()], after)
+        with mock.patch.object(store, "keyring_put", lambda sid, secret: False), \
+                mock.patch.object(store, "keyring_read", side_effect=[(None, True), (None, True), (None, True)]):
+            way, why = cli.keyring_way(self.st, "here")
+        self.assertEqual((way, why), (None, "no keyring took a controller key: opening the secret store will ask for the recovery key"))
+
     def test_a_join_does_not_write_over_a_keyring_that_did_not_answer(self):
         item = os.path.join(self.keyring, "item")
         held = util.read_text(item)

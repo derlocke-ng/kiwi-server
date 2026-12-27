@@ -883,7 +883,7 @@ def script(win):
     # the same buttons as the control page's bar, each with a way here (22 Dec 2026: Update and a desktop's Restart were the page's alone)
     bar = gui.uimod.ticked_bar()
     menu = [e[1].replace("Apply again", "Apply") for e in win.ticked_menu() if e] + [
-        win.ticked_button(win.m_first_do)["label"].replace("Apply again", "Apply")]
+        win.ticked_button(win.m_first_do)["label"].replace("Apply again", "Apply")] if win.ticked or win.ticked_desks else []   # (else no bar)
     for what, mine in (("machines", win.ticked), ("desktops", win.ticked_desks)):
         want = sorted(b["label"] for b in bar[what]) if mine else []
         have = sorted(x for x in menu if x in [b["label"] for b in bar[what]])

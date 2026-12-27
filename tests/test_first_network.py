@@ -14,10 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 from kiwiserver import cli, config, control, starter, unlock  # noqa: E402
 
-GUIDE = (ROOT / "docs" / "first-network.md").read_text()
 # what the guide names that kiwi-server does not show: the words it defines, and Kiwi's own (the Android app)
 NOT_OURS = {"master", "node", "control node", "gateway", "This phone", "Add this phone", "Start a network", "Scan its QR code"}
 NAMES = ("papaya", "lychee", "sorbet", "netcup")         # the example machines and the provider, "%s" in the code
+
+
+def guide():
+    """The guide, read by each test (a test that reads docs/ is one of tests/run-parallel.py's DOCS_TESTS: not on loading)."""
+    return (ROOT / "docs" / "first-network.md").read_text()
 
 
 def code():
@@ -30,7 +34,7 @@ def code():
 def blocks():
     """The guide's paragraphs, list items and table rows: where a command and its button stand together."""
     out = []
-    for part in re.split(r"\n\s*\n", GUIDE):
+    for part in re.split(r"\n\s*\n", guide()):
         out += [b for b in re.split(r"\n(?=\s*(?:[-|]|\d+\.) )", part) if b.strip()]
     return out
 
@@ -38,7 +42,7 @@ def blocks():
 class FirstNetwork(unittest.TestCase):
     def test_every_name_it_gives_is_shown_by_the_product(self):
         shown = code()
-        names = {n.strip() for span in re.findall(r"(?<![*\w])\*([^*\n]+)\*(?![*\w])", GUIDE) for n in span.split("→")}
+        names = {n.strip() for span in re.findall(r"(?<![*\w])\*([^*\n]+)\*(?![*\w])", guide()) for n in span.split("→")}
         self.assertGreater(len(names), 60)
 
         def written(n):         # as the code writes it: "Back up to %s%s" % (name, " too")
@@ -49,7 +53,7 @@ class FirstNetwork(unittest.TestCase):
 
     def test_every_command_it_gives_is_one_kiwi_server_takes(self):
         parser = cli.build_parser()
-        commands = re.findall(r"`kiwi-server ([^`]+)`", GUIDE)
+        commands = re.findall(r"`kiwi-server ([^`]+)`", guide())
         self.assertGreater(len(commands), 5)
         for tail in commands:
             with self.subTest(command=tail):
@@ -64,7 +68,7 @@ class FirstNetwork(unittest.TestCase):
     def test_the_numbers_it_gives_are_the_codes(self):
         def defaults(app):
             return {s["key"]: s.get("default") for s in yaml.safe_load((ROOT / "modules" / app / "module.yaml").read_text())["settings"]}
-        said = " ".join(GUIDE.split())
+        said = " ".join(guide().split())
         for fact in ("TCP %d (SSH)" % config.DEFAULTS["admin"]["ssh_port"], "TCP %d (Boot SSH" % unlock.SSH_PORT["debian"],
                      "UDP %d (WireGuard)" % defaults("vpn-server")["wg_port"],
                      "at least %d GB" % (starter.MIN_DISK_BYTES // 1000 ** 3), "at least %d characters" % control.MIN_PASSWORD,

@@ -1644,6 +1644,33 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
     return errs
 
 
+def _tree_of(folder):
+    """Every path under a folder, files and folders, not into a link."""
+    out = set()
+    for here, dirs, files in os.walk(folder):
+        out.update(os.path.join(here, n) for n in dirs + files)
+    return out
+
+
+def _init_taken_back(folder, had, token, kept):
+    """A first run that failed before its secret store was made: what it wrote into `folder` goes again (the fleet file,
+    the keys made, the provider's login back where it was); said as it is now."""
+    if kept and os.path.isfile(kept) and token and not os.path.exists(token):
+        try:
+            util.write_bytes(token, util.read_bytes(kept), 0o600)
+        except OSError:
+            pass
+    for p in sorted(_tree_of(folder) - had, key=len, reverse=True):     # (a folder after what is in it)
+        try:
+            os.rmdir(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+        except OSError:
+            pass
+    left = sorted(os.path.relpath(p, folder) for p in _tree_of(folder) - had)
+    if left:
+        return "No secret store was made. Left in %s, and to be deleted: %s" % (shown_path(folder), ", ".join(left))
+    return "No secret store was made, and nothing of this run is left in %s: kiwi-server init starts again" % shown_path(folder)
+
+
 def cmd_init(args):
     """A new fleet: asked step by step in a terminal, from answers the app collected, or the
     commented example (--example)."""
@@ -1690,30 +1717,33 @@ def cmd_init(args):
                 raise KiwiError("stopped. Nothing was written; kiwi-server init starts again")
         fleet_dir = os.path.dirname(os.path.abspath(dest))
         os.makedirs(fleet_dir, mode=0o700, exist_ok=True)
-        data, made = setupmod.make(answers, fleet_dir)
         storing = not args.no_store and answers.get("store", True)
-        # the passwords and keys of the answers go into the secret store below, never into the fleet file on this disk
-        held = setupmod.take_secrets(data, modset()) if storing else []
-        token = answers.get("provider_token")
-        if token and os.path.isfile(token):     # the login made while asking belongs to this network now
-            keep = os.path.join(fleet_dir, providers.get(answers["master_where"]).token_file())
-            os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
-            util.write_bytes(keep, util.read_bytes(token), 0o600)
-            os.remove(token)
-        setupmod.write(dest, data)
-        setupmod.trust(dest)
-        util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
-        if storing:
-            st = store.Store.for_fleet(dest)
-            # the answers' passwords and keys go in with its first snapshot, from memory: once the store is made nothing
-            # is left to fail before its recovery key is shown
-            try:
+        had = _tree_of(fleet_dir)
+        token, kept = answers.get("provider_token"), None
+        try:
+            data, made = setupmod.make(answers, fleet_dir)
+            # the passwords and keys of the answers go into the secret store below, never into the fleet file on this disk;
+            # without a store (--no-store, "store": false: for a test) the fleet file is the only place for them
+            held = setupmod.take_secrets(data, modset()) if storing else []
+            if token and os.path.isfile(token):     # the login made while asking belongs to this network now
+                kept = os.path.join(fleet_dir, providers.get(answers["master_where"]).token_file())
+                os.makedirs(os.path.dirname(kept), mode=0o700, exist_ok=True)
+                util.write_bytes(kept, util.read_bytes(token), 0o600)
+                os.remove(token)
+            setupmod.write(dest, data)
+            setupmod.trust(dest)
+            util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
+            if storing:
+                st = store.Store.for_fleet(dest)
+                # the answers' passwords and keys go in with its first snapshot, from memory; until the store is made
+                # (Store.init takes back what it made when it fails) nothing of this run counts
                 recovery, saved = st.init(combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined",
                                           more=setupmod.first_pins(dest, held))
-            except KiwiError as e:
-                raise KiwiError("%s. The secret store was not made: %s is written without it%s. Start again in an empty "
-                                "folder" % (str(e).rstrip("."), dest, ", and holds none of the passwords and keys you gave"
-                                            if held else ""))
+        except (KiwiError, OSError) as e:
+            if not kept and not _tree_of(fleet_dir) - had:
+                raise                               # (nothing was written: said as it was)
+            raise KiwiError("%s. %s" % (str(e).rstrip(".") or type(e).__name__, _init_taken_back(fleet_dir, had, token, kept)))
+        if storing:
             util.say("the secret store is made (%s) and open while you work" % store.FILE)
             if not saved:
                 util.warn("no keyring took the controller key: opening the secret store will ask for the recovery key below")
@@ -15147,7 +15177,8 @@ def build_parser():
     s.add_argument("--provider-servers", metavar="FILE", help="the servers of the account whose token is in FILE, as JSON: for Kiwi Server")
     s.add_argument("--api", metavar="URL", help=argparse.SUPPRESS)
     s.add_argument("--all", action="store_true", help="also ask what has an answer that works: names, disks, the operating system, the domain")
-    s.add_argument("--no-store", action="store_true", help="no secret store: the keys stay plain files (for a test)")
+    s.add_argument("--no-store", action="store_true", help="no secret store: the keys stay plain files, and the passwords "
+                   "and keys you answer are written into the fleet file (for a test)")
     s = sub("names", cmd_names); s.add_argument("fleet", nargs="?", metavar="network")
     s = sub("add", cmd_add); s.add_argument("fleet", metavar="network"); s.add_argument("role", choices=["master", "node", "bare", "standby"],
                                                                      help="standby: a standby master")

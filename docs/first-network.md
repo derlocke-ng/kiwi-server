@@ -138,7 +138,7 @@ On virtual machines with a fast connection it took about 20 minutes:
 3. **A machine backup.** On *Backups*, press *Back up now* for `papaya`, then check that the job succeeded and that
    *Restore…* lists the new backup. It runs every night around 03:00; a weekly test restores one app.
 4. **A network backup.** The network's settings and keys, not your files: *Network backup → Back up now*
-   (`kiwi-server backup ~/kiwi/fleet.yaml`). The control node makes one every day; the backup server takes it
+   (`kiwi-server backup ~/kiwi/fleet.yaml`; the classic page's button is *Network backup* itself). The control node makes one every day; the backup server takes it
    into its offsite copy.
 5. **The offsite copy, the next day.** It starts at 05:30, starts no new file after 07:00, and the first one can take several nights.
    *Backups* says when it is complete and holds the network backup. Until then your files and their backup sit on

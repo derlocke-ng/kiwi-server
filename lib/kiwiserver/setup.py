@@ -872,7 +872,8 @@ def questions(found=None):
             {"id": "exit_address", "label": "Tunnel address", "required": True, "when": "exit in mullvad,surfshark,airvpn,windscribe,ivpn,fastestvpn,custom",
              "help": "The Address line of the same config, its IPv4 part, like 10.66.1.2/32."},
             {"id": "exit_psk", "label": "Pre-shared key", "secret": True, "when": "exit in airvpn,windscribe,custom",
-             "help": "The PresharedKey line of the same config. AirVPN and Windscribe have one; another provider's config may."},
+             "help": "The PresharedKey line of the same config. AirVPN and Windscribe have one; another provider's config may. "
+                     "It is kept in the secret store (a network made without one keeps it in its fleet file)."},
             {"id": "exit_peer", "label": "Server public key", "required": True, "when": "exit == 'custom'",
              "help": "The PublicKey line under [Peer] in the same config."},
             {"id": "exit_endpoint", "label": "Server address and port", "required": True, "when": "exit == 'custom'",
@@ -926,7 +927,7 @@ def questions(found=None):
         {"step": "Keys", "id": "keys",
          "intro": "Kiwi Server now makes every key and password of your network and keeps them in the secret store on "
                   "this controller. You get a recovery key, shown once: write it down. It opens the secret store if "
-                  "this controller is lost.",
+                  "this controller is lost. (kiwi-server init --no-store makes none: then they stay in plain files.)",
          "notes": ["If you have a master, set it up first. Put your phone or computer on its VPN before you set up the first node."],
          "questions": [
             {"id": "admin_account", "label": "Admin account", "default": admin_name(), "advanced": True,
@@ -1029,14 +1030,15 @@ def check(a):
     if a.get("exit") in EXITS:
         _exit_answers(a)
         name, needs_addr, needs_psk, where = EXITS[a["exit"]]
-        if not a.get("exit_key"):
+        # (a key is letters and digits: blanks around it are cut off here as in make, never kept as part of it)
+        if not str(a.get("exit_key") or "").strip():
             bad["exit_key"] = "The PrivateKey line of a WireGuard config is needed: %s." % where
         if needs_addr:
             try:
                 ipaddress.ip_interface(str(a.get("exit_address") or ""))
             except ValueError:
                 bad["exit_address"] = "The Address line of the same config is needed, like 10.66.1.2/32."
-        if needs_psk and not a.get("exit_psk"):
+        if needs_psk and not str(a.get("exit_psk") or "").strip():
             bad["exit_psk"] = "%s needs the PresharedKey line of the same config." % name
         if a["exit"] == "custom":
             if not re.fullmatch(r"[A-Za-z0-9+/]{42,43}=?", str(a.get("exit_peer") or "").strip()):
@@ -1381,11 +1383,12 @@ def take_secrets(data, ms):
 
 def first_pins(path, held):
     """What take_secrets took, as the secret store's pins file for the fleet file at `path` (hostname/module/key, as
-    `secrets keep` keeps them): {"pins.json": bytes} for Store.init(more=…), or {} when nothing was taken."""
+    `secrets keep` keeps them): {"pins.json": bytes} for Store.init(more=…), or {} when nothing was taken. A pins file
+    that is there already keeps its pins; one the answers set too takes the answer, as typed now."""
     if not held:
         return {}
     fleet = config.Fleet.load(path)
-    pins = {"%s/%s/%s" % (fleet.hosts[n].hostname, m, k): v for n, m, k, v in held}
+    pins = dict(fleet.pins(), **{"%s/%s/%s" % (fleet.hosts[n].hostname, m, k): v for n, m, k, v in held})
     return {"pins.json": (json.dumps(pins, indent=1, sort_keys=True) + "\n").encode()}
 
 
@@ -1510,7 +1513,8 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
             else:
                 prompt = "%s%s: " % (q["label"], " [%s]" % q["default"] if q.get("default") else "")
                 got = __import__("getpass").getpass(prompt) if q.get("secret") else read(prompt).strip()   # (a password as typed)
-                value = "" if got == "-" else (got or q.get("default", ""))
+                # "-" empties an answer with a default; a password is taken as typed, "-" too
+                value = "" if got == "-" and not q.get("secret") else (got or q.get("default", ""))
                 if q.get("required") and not value:
                     show("   This one is needed.")
                     continue

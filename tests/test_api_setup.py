@@ -29,9 +29,9 @@ from kiwiserver import config, control as controlmod, modules as modmod, roles a
 
 PW = "a long enough password"
 # a VPN provider's key, its pre-shared key and the offsite password, as the questions take them (made up); the
-# password with spaces at both ends: kept as typed
+# password with spaces at both ends: kept as typed; the key with blanks around it: a key is letters and digits, they go
 KEY, PSK, OFFSITE = "eXhpdC1rZXktb2YtYS10ZXN0LW5ldHdvcmstb25seQ=", "cHJlLXNoYXJlZC1rZXktb2YtYS10ZXN0LW5ldHdvcms=", " offsite pass "
-SECRET_ANSWERS = {"exit": "airvpn", "exit_key": KEY, "exit_psk": PSK, "exit_address": "10.66.1.2/32", "backup": "outside",
+SECRET_ANSWERS = {"exit": "airvpn", "exit_key": " %s " % KEY, "exit_psk": PSK, "exit_address": "10.66.1.2/32", "backup": "outside",
                   "backup_url": "sftp://u12345.example.org:23/kiwi", "backup_user": "u12345", "backup_password": OFFSITE}
 CLASSIC = {"master_where": "vps", "master_address": "203.0.113.7", "exit": "direct", "lan_subnet": "192.168.1.0/24",
            "lan_gateway": "192.168.1.1", "nodes": [{"preset": "cloud", "address": "192.168.1.30"}]}

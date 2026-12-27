@@ -1610,30 +1610,49 @@ class Store:
             raise KiwiError("there is no secrets/ directory in %s" % self.dir)
         pq = bool(combined)
         desktop, recovery = keygen(pq), keygen(pq)
-        fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        with os.fdopen(fd, "w") as f:
-            f.write("# who can open secrets.age: one public key per way of opening it\n"
-                    "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
-        self._write_copy_keys(self.link, copy_key_from(recovery[0]), recovery[1])     # the copies' signature, checked with the recovery key
-        data = with_files(snapshot(self.link), more) if more else snapshot(self.link)
+        # up to the link to RAM nothing of it counts: any failure (a full disk is an OSError, not a KiwiError) takes back
+        # all it made, so that no secrets.age is left whose recovery key nobody was shown, and secrets/ is as it was
+        aside, listed, saved = self.link + ".replaced", False, False
         try:
+            fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            listed = True
+            with os.fdopen(fd, "w") as f:
+                f.write("# who can open secrets.age: one public key per way of opening it\n"
+                        "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
+            self._write_copy_keys(self.link, copy_key_from(recovery[0]), recovery[1])     # the copies' signature, checked with the recovery key
+            data = with_files(snapshot(self.link), more) if more else snapshot(self.link)
             self._encrypt(data)
             for secret, _public in (desktop, recovery):
                 if self._decrypt(secret) != data:
                     raise KiwiError("the secret store did not decrypt to what went in; nothing was removed")
-        except KiwiError:
-            for leftover in (self.file, self.recipients, os.path.join(self.link, COPY_KEY), os.path.join(self.link, COPY_KEY_FOR)):
-                if os.path.exists(leftover):
-                    os.remove(leftover)
+            saved = keyring_put(self.store_id(), desktop[0])
+            self._open(data)
+            self._remember_file()
+            os.rename(self.link, aside)
+            os.symlink(self._tree(), self.link)
+        except BaseException:
+            self._init_undone(listed, saved, aside)
             raise
-        saved = keyring_put(self.store_id(), desktop[0])
-        self._open(data)
-        self._remember_file()
-        aside = self.link + ".replaced"
-        os.rename(self.link, aside)
-        os.symlink(self._tree(), self.link)
-        shutil.rmtree(aside)
+        shutil.rmtree(aside, ignore_errors=True)
+        if os.path.lexists(aside):
+            util.warn("%s is left in plain text: the secret store holds all of it, delete it" % aside)
         return recovery[0], saved
+
+    def _init_undone(self, listed, saved, aside):
+        """What a failed init made, taken back, each step on its own: secrets/ as it was, no secrets.age, no list of keys
+        (when it made it), no copy keys, no key in the keyring, nothing in RAM."""
+        steps = [lambda: os.path.islink(self.link) and os.remove(self.link),
+                 lambda: os.path.isdir(aside) and not os.path.lexists(self.link) and os.rename(aside, self.link),
+                 lambda: shutil.rmtree(self._home_runtime(), ignore_errors=True),
+                 lambda: saved and keyring_clear(list_id(util.read_text(self.recipients)))]
+        steps += [lambda f=f: os.path.lexists(f) and os.remove(f)
+                  for f in [self.file] + ([self.recipients] if listed else []) +
+                  [os.path.join(self.link, COPY_KEY), os.path.join(self.link, COPY_KEY_FOR)]]
+        for step in steps:
+            try:
+                step()
+            except Exception:       # (the next step still runs; the caller says what failed)
+                pass
 
     def unlock(self, identity):
         from . import answers

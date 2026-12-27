@@ -6243,6 +6243,23 @@ class TestSetup(Base):
         self.assertEqual(data["hosts"]["papaya"]["network"], {"dhcp": False, "address": "192.168.1.31/24", "gateway": "192.168.1.1"})
         self.assertEqual((data["hosts"]["papaya"]["disk"], data["defaults"]["locale"]), ("auto", "de_AT.UTF-8"))
 
+    def test_a_password_is_taken_as_typed_and_a_key_is_checked_as_it_is_used(self):
+        """Reviews of #1296: the terminal took "-" as an offsite password for "empty" and asked again, and a VPN key of
+        blanks passed the check (make cuts blanks off a key, so it became empty). A password is taken as typed, "-" and
+        blanks too; a key is checked without its blanks."""
+        typed = ["7", "2", "192.168.1.9", "vpn", "vpn.example.org", "", "", "3", "", "192.168.1.1", "10.0.0.5", "-", "n",
+                 "1", "2", "ftp://x", "sftp://box.example.org/kiwi", "u1"]       # (as the test below answers)
+        for given in ("-", " pass word "):
+            with self.subTest(given), mock.patch("getpass.getpass", side_effect=[given, "asked again"]):
+                a, _said = self.ask(typed)
+                self.assertEqual(a["backup_password"], given)
+        bad = setupmod.check(dict(TestSetup.ANSWERS, exit="airvpn", exit_key="   ", exit_psk=" ", exit_address="10.66.1.2/32"))
+        self.assertEqual(sorted(k for k in bad if k.startswith("exit_")), ["exit_key", "exit_psk"])
+        # Kiwi Server's wizard takes a password row's text as it is (nobody ran the app for this: its source)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")) as fh:
+            app = fh.read()
+        self.assertIn('get = (lambda r=row: r.get_text()) if q.get("secret") else (lambda r=row: r.get_text().strip())', app)
+
     def test_a_wrong_answer_is_asked_again_and_nothing_is_lost(self):
         with mock.patch("getpass.getpass", return_value="pw"):
             a, said = self.ask(["7", "2",                       # no such choice, then: a rented server elsewhere
@@ -14239,7 +14256,8 @@ class StoreBase(Base):
         tool = os.path.join(fakebin, "secret-tool")
         write(tool, '#!/bin/sh\n[ -e "$FAKE_KEYRING/broken" ] && exit 1\ncase $1 in\n'
                     '  store) cat > "$FAKE_KEYRING/item" ;;\n'
-                    '  lookup) [ -f "$FAKE_KEYRING/item" ] && cat "$FAKE_KEYRING/item" ;;\nesac\n')
+                    '  lookup) [ -f "$FAKE_KEYRING/item" ] && cat "$FAKE_KEYRING/item" ;;\n'
+                    '  clear) rm -f "$FAKE_KEYRING/item" ;;\nesac\n')
         os.chmod(tool, 0o755)
         # (the page's tests read its former templates, KIWI_UI=classic; the shared look's: tests/test_ui.py)
         env = mock.patch.dict(os.environ, dict({"XDG_RUNTIME_DIR": self.run_dir, "FAKE_KEYRING": self.keyring,
@@ -14375,9 +14393,10 @@ class TestStore(StoreBase):
                                            "offsite-pass-of-a-test")
 
     def first_run(self, name, **more):
-        """`init --answers` with a VPN provider's keys and an offsite login (made up), into its own folder: (rc, out, err, folder)."""
+        """`init --answers` with a VPN provider's keys and an offsite login (made up), into its own folder (made unless it is
+        there): (rc, out, err, folder)."""
         folder = os.path.join(self.tmp, name)
-        os.makedirs(folder)
+        os.makedirs(folder, exist_ok=True)
         answers = dict(dict(TestSetup.ANSWERS, store=True, exit="airvpn", exit_key=self.FIRST_KEY, exit_psk=self.FIRST_PSK,
                             exit_address="10.66.1.2/32", backup="outside", backup_url="sftp://u12345.example.org:23/kiwi",
                             backup_user="u12345", backup_password=self.FIRST_OFFSITE), **more)
@@ -14432,17 +14451,46 @@ class TestStore(StoreBase):
         self.assertEqual(rc, 0, err)
         pins = self.stored_pins(folder, re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", out).group(0))
         self.assertIn(self.FIRST_OFFSITE, pins.values())
-        # and when the store cannot be made, that is said, and the passwords are nowhere on the disk
-        with mock.patch.object(store.Store, "_encrypt", side_effect=KiwiError("no space left on device")):
-            rc, out, err, folder = self.first_run("none")
-        self.assertEqual(rc, 1, out)
-        self.assertIn("The secret store was not made", err)
-        self.assertIn("holds none of the passwords and keys you gave", err)
-        self.assertNotIn("AGE-SECRET-KEY-", out)
-        for here, _dirs, files in os.walk(folder):
-            for f in files:
-                if f != "answers.json":
-                    self.assertNotIn(self.FIRST_OFFSITE.encode(), util.read_bytes(os.path.join(here, f)), f)
+
+    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    def test_a_first_run_whose_store_fails_leaves_nothing_of_it(self):
+        """The second reviews of #1296: a full disk (an OSError, which nothing caught) left the list of keys and the copy
+        keys; a failure after secrets.age was written left a store whose recovery key nobody saw; and the provider's
+        login and the keys made stayed in plain files. At each point where making the store can fail now: no store, no
+        key shown, the folder as it was before (its answers file only), the login back where it was, no key in the
+        keyring, nothing in RAM."""
+        full = OSError(28, "No space left on device")
+        for point, fails in (("the snapshot", mock.patch.object(store, "snapshot", side_effect=full)),
+                             ("the encryption", mock.patch.object(store.Store, "_encrypt", side_effect=full)),
+                             ("the copy in RAM", mock.patch.object(store.Store, "_open", side_effect=full)),
+                             ("after the copy in RAM", mock.patch.object(store.Store, "_remember_file", side_effect=full))):
+            with self.subTest(point):
+                folder, login = os.path.join(self.tmp, "at-" + point.replace(" ", "-")), os.path.join(self.run_dir, "netcup.token")
+                os.makedirs(folder)
+                write(login, "a login of the hoster")
+                with fails:
+                    rc, out, err, _folder = self.first_run(os.path.basename(folder), provider_token=login)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("No space left on device. No secret store was made, and nothing of this run is left in", err)
+                self.assertNotIn("AGE-SECRET-KEY-", out)
+                self.assertEqual(sorted(os.listdir(folder)), ["answers.json"])
+                self.assertEqual(util.read_text(login), "a login of the hoster")
+                self.assertEqual(os.listdir(self.keyring), [])
+                for here, _dirs, files in os.walk(self.run_dir):
+                    for f in files:
+                        self.assertNotIn(self.FIRST_OFFSITE.encode(), util.read_bytes(os.path.join(here, f)), f)
+
+    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    def test_a_first_run_keeps_the_pins_that_are_there(self):
+        """A pins file in the folder before (a review of #1296): its pins stay; one the answers set too takes the answer."""
+        folder = os.path.join(self.tmp, "pinned")
+        write(os.path.join(folder, "secrets", "pins.json"), json.dumps({"old.home/cloud/admin_password": "kept",
+                                                                        "trifle.home/vpn-client/wireguard_private_key": "old"}))
+        rc, out, err, _folder = self.first_run("pinned")
+        self.assertEqual(rc, 0, err)
+        pins = self.stored_pins(folder, re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", out).group(0))
+        self.assertEqual((pins["old.home/cloud/admin_password"], pins["trifle.home/vpn-client/wireguard_private_key"]),
+                         ("kept", self.FIRST_KEY))
 
     @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
     def test_a_classic_key_when_asked_and_a_refused_key_changes_nothing(self):

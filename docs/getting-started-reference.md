@@ -120,7 +120,7 @@ answers where only you can look it up (the router's page lists it):
 `next fleet.yaml papaya --at 192.168.1.50`. With `--set-up` it only gives the
 machine its LUKS password and sets it up, and never makes install media or
 installs anything. A rented server that was installed at its hosting provider
-once is never installed again by `next`, with `--yes` or without: it is set up,
+or set up once is never installed again by `next`, with `--yes` or without: it is set up,
 or `next` says it does not answer yet. `--install-again` installs it again and
 erases it. A machine installed
 encrypted waits at its first start for the one-time LUKS password of its

@@ -15902,6 +15902,20 @@ class TestVps(Base):
         rc, out, err = self.run_cli("vps", "install", f.path, "x", "--yes")
         self.assertEqual(rc, 0, err)
 
+    def test_an_install_that_broke_off_is_on_record(self):
+        """The installer erased the disk and its end was not seen: `next` must not take that server for a new one."""
+        from kiwiserver import netcup
+        f = self.vps_fleet()
+        self.logged_in()
+        self.built()
+        write(os.path.join(self.tmp, "output", "x", "x.iso.id"), "0123456789abcdef\n")
+        with mock.patch.object(netcup.Netcup, "upload_iso", side_effect=KiwiError("away")):
+            self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
+        self.assertNotIn("x", cli.fleet_state(f).get("installed_media") or {})          # not begun: nothing was erased
+        with mock.patch.object(netcup, "INSTALL_TIMEOUT", 0):
+            self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
+        self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "0123456789abcdef"})
+
     def test_a_ram_master_boots_its_image_and_keeps_it_attached(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "x": {"role": "bare", "target": "coreos-ram", "vps": {"server": 7}}}})

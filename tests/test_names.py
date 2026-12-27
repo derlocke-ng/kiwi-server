@@ -552,14 +552,63 @@ class TestNames(unittest.TestCase):
         self.assertEqual((rc, calls), (0, ["apply"]), said)                     # it answers: set up
         rc, said, names, calls = ran("gate", "--yes", "--install-again", answers=True)
         self.assertEqual((rc, calls), (0, ["vps login", "vps install"]), said)  # asked for: installed, also while it answers
+        # what it says to do next erases nothing: "Run this again" was the same command, and a second erase
+        self.assertIn("kiwi-server next %s gate --set-up" % util.typed_path(self.path), said)
+        self.assertNotIn("Run this again", said)
+        self.assertEqual(names, ("set-up-in-a-minute",))
         with open(iso + ".id", "w") as f:
             f.write("m1\n")
         self.assertEqual(ran("gate", "--yes", "--install-again")[3], ["vps login", "build", "vps install"])   # media used: anew
         for argv, words in ((("--yes", "--install-again"), "about one machine"), (("gate", "--set-up", "--install-again"), "one of them"),
+                            (("gate", "--yes", "--install-again", "--at", "192.0.2.7"), "takes no --address"),
                             (("sh3", "--yes", "--install-again"), "is none")):
             rc, said, _names, calls = ran(*argv)
             self.assertEqual((rc, calls), (1, []), said)
             self.assertIn(words, said)
+
+    def rented(self, vps, state):
+        """gate as a rented server, what the network remembers of it, and what `next` runs of its own commands."""
+        real = cli.main
+        with open(self.path, "w") as f:
+            f.write(FLEET.replace("    role: master", "    role: master\n    vps: %s" % vps))
+        cli.change_state(config.Fleet.load(self.path), lambda st: st.update(state))
+
+        def ran(*argv, answers=False):
+            with mock.patch.object(cli, "main", return_value=0) as run, \
+                    mock.patch.object(remote, "_answers", return_value=answers), \
+                    mock.patch.object(remote, "speaks_ssh", return_value=answers):
+                rc, out, err = self.run_cli("next", self.path, *argv, main=real)
+            return rc, out + err, [" ".join(c.args[0][:2] if c.args[0][0] == "vps" else c.args[0][:1]) for c in run.call_args_list]
+        return ran
+
+    def test_a_server_set_up_once_is_installed_again_from_new_media(self):
+        """A control node drops the media once a machine is set up: a rebuild found none, and `vps install` ended there. Set
+        up once is enough for a plain next to leave it alone, also where no install is on record (an ISO sent by hand)."""
+        ran = self.rented("{provider: netcup}", {"applied": {"gate": 1}})
+        rc, said, calls = ran("gate", "--yes", "--install-again")
+        self.assertEqual((rc, calls), (0, ["vps login", "build", "vps install"]), said)
+        rc, said, calls = ran("gate", "--yes")
+        self.assertEqual((rc, calls), (1, []), said)
+        self.assertIn("does not answer", said)
+
+    def test_a_server_named_by_its_number_alone(self):
+        """vps.server without vps.provider: the page and the app offer Install at netcup for it, and next refused that. Without
+        the word nothing is installed there, as before."""
+        ran = self.rented("{server: 7}", {"applied": {"gate": 1}})
+        rc, said, calls = ran("gate", "--yes", "--install-again")
+        self.assertEqual((rc, calls), (0, ["vps login", "build", "vps install"]), said)
+        self.assertEqual(ran("gate", "--yes")[2], [])
+
+    def test_a_dry_run_says_what_the_command_would_do(self):
+        ran = self.rented("{provider: netcup}", {"applied": {"gate": 1}})
+        rc, said, calls = ran("gate", "--yes", "--install-again", "--dry-run")
+        self.assertEqual((rc, calls), (0, []), said)
+        self.assertIn("install it again at netcup: EVERYTHING ON THAT SERVER IS ERASED. Nothing done", said)
+        self.assertNotIn("is set up", said)
+        ran = self.rented("{provider: netcup}", {"applied": {}, "installed_media": {"gate": "m1"}})
+        rc, said, calls = ran("gate", "--yes", "--dry-run")         # (installed before, its media gone: nothing is made)
+        self.assertEqual((rc, calls), (0, []), said)
+        self.assertIn("nothing is installed. Nothing done", said)
 
     def test_install_at_asks_for_it_by_name_on_every_surface(self):
         """Install at … is the one act that installs a rented server installed before: the page's form and the steps
@@ -571,8 +620,11 @@ class TestNames(unittest.TestCase):
         self.assertNotIn("--install-again", c.argv("setup", ["gate"]))
         self.assertEqual([controlmod.not_taken(*a, **k) != "" for a, k in (
             (("setup", ["gate"]), {"again": True}), (("apply", ["gate"]), {"again": True}),
-            (("setup", ["gate"]), {"again": True, "only": True}), (("setup", ["gate", "sh3"]), {"again": True}))],
-            [False, True, True, True])
+            (("setup", ["gate"]), {"again": True, "only": True}), (("setup", ["gate", "sh3"]), {"again": True}),
+            (("setup", ["gate"]), {"again": True, "at": "192.0.2.7"}))], [False, True, True, True, True])
+        for more in ({"at": "192.0.2.7", "again": True}, {"only": True, "again": True}, {"again": "false"}, {"again": 1}):
+            with self.assertRaises(util.KiwiError):         # (it was dropped beside an address: a set-up ran instead)
+                c.argv("setup", ["gate"], **more)
         self.assertIn('<input type="hidden" name="again" value="1">\n<button class="primary">Install at {{ m.provider }}</button>',
                       "".join(web.TEMPLATES.values()))
         with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as f:

@@ -2499,6 +2499,8 @@ def cmd_next(args):
         raise KiwiError("--address, --set-up and --install-again are about one machine: kiwi-server next NETWORK MACHINE …")
     if anew and getattr(args, "set_up", False):
         raise KiwiError("--set-up installs nothing and --install-again installs it again: one of them")
+    if anew and getattr(args, "at", None):
+        raise KiwiError("--install-again installs the server at its hosting provider and takes no --address: that is where a set-up finds a machine")
     fleet, roles, ms = load(args)
     out_dir = out_dir_for(args, fleet)
     path = args.fleet
@@ -2543,10 +2545,29 @@ def cmd_next(args):
         util.say("a device on the VPN: kiwi-server device add %s phone (it shows a QR code for the Kiwi app)" % typed_path(path))
         return
     h, phase, text, errs, o = todo[0]
-    if anew and (h.cfg.get("vps") or {}).get("provider") not in providers.PROVIDERS:
+    # the hoster next installs at. Without the word only one that vps.provider names; asked for by name also one that vps.server
+    # alone names (h.provider(): what the page's and the app's Install at … go by)
+    where = h.provider() if anew else (h.cfg.get("vps") or {}).get("provider")
+    if anew and where not in providers.PROVIDERS:
         raise KiwiError("--install-again is for a server at a hosting provider kiwi-server installs at; %s is none: "
                         "start it from its install media" % h.name)
+    if anew and starter_host(fleet) == h.name:
+        raise KiwiError("%s is the machine this runs on: it cannot install itself again" % h.name)
+    # --set-up: this machine's key and its set-up, and nothing that erases anything (the app, 1 Dec 2026).
+    # a rented server installed at its hoster once (vps install keeps that from the moment the installer starts, whatever media
+    # lie here now), or set up once, is never installed again by a plain `next`, with --yes or without, by a retry or by the
+    # apps' follow-up: they set it up, or say it does not answer yet. Installing it again is asked for by name (--install-again).
+    # (A master in RAM is started from its image: that erases no disk, so being set up once does not keep it from that)
+    known = fleet_state(fleet)
+    installed = where in providers.PROVIDERS and (h.name in (known.get("installed_media") or {}) or (
+        h.name in (known.get("applied") or {}) and h.target != "coreos-ram"))
+    only = bool(getattr(args, "set_up", False)) or (installed and not anew)
     util.say("%s (%d of %d machines still to set up)" % (h.name, len(todo), len(fleet.hosts)))
+    if dry and phase in ("build", "install") and (anew or only and text):
+        util.say("its next step: %s. Nothing done" % (
+            "install it again at %s: EVERYTHING ON THAT SERVER IS ERASED" % providers.get(where).name if anew else
+            "set it up where it answers; nothing is installed"))
+        return
     if dry:
         util.say("its next step: %s. Nothing done" % text if text else
                  "%s is set up. Named, it is set up again, as after a new install. Nothing done" % h.name)
@@ -2580,16 +2601,6 @@ def cmd_next(args):
             run("enroll", path, h.name)
             util.say("done. Run this again for the next step")
         return
-    # --set-up: this machine's key and its set-up, and nothing that erases anything. With --yes alone
-    # a rented server that does not answer at this moment is installed anew at its hoster below: right
-    # for "install it", wrong for a button that says "set it up" (the app, 1 Dec 2026).
-    only = bool(getattr(args, "set_up", False))
-    # a rented server installed at its hoster once (vps install keeps that, whatever media lie here now) is never
-    # installed again by a plain `next`, with --yes or without, by a retry or by the apps' follow-up: they set it up,
-    # or say it does not answer yet. Installing it again is asked for by name (--install-again)
-    where = (h.cfg.get("vps") or {}).get("provider")   # (a hoster next installs at by itself; h.provider() names more)
-    installed = where in providers.PROVIDERS and h.name in (fleet_state(fleet).get("installed_media") or {})
-    only = only or (installed and not anew)
     if phase == "build":
         if only:
             phase = "install"           # its media were made elsewhere, or it runs already: only looked for
@@ -2672,9 +2683,10 @@ def cmd_next(args):
             h.name, " at %s" % addr if addr else "",
             "It may still be starting: set it up again in a minute." if where in providers.PROVIDERS else
             "Start it from its install media, wait until it is on again, then set it up.",
-            "" if not installed else " " + util.do(
-                "Rebuild… → Install at %s installs it again and erases it." % providers.get(where).name,
-                "Installing it again erases it: kiwi-server next %s %s --install-again" % (typed_path(path), h.name))))
+            "" if where not in providers.PROVIDERS else " " + util.do(
+                "Install at %s on its page installs it%s and erases it." % (providers.get(where).name, " again" if installed else ""),
+                "Installing it%s erases it: kiwi-server next %s %s --install-again" % (
+                    " again" if installed else "", typed_path(path), h.name))))
     if args.host and not built and not sys.stdin.isatty() and where not in providers.PROVIDERS:
         # asked for by a page or a script, with nobody to read the steps below: it is not there
         raise util.NamedError("not-answering-yet", "%s does not answer%s yet. Start it from its install media, wait "
@@ -2686,7 +2698,10 @@ def cmd_next(args):
     util.say("the install media for %s: %s" % (h.name, iso))
     if where in providers.PROVIDERS:        # a hoster kiwi-server can install at by itself
         who = providers.get(where)
-        by_hand = "upload the file as an ISO at %s and start the server from it, then run this again" % who.name
+        # (never "run this again" once it is installed as asked with --install-again: that would erase it a second time)
+        set_up = "kiwi-server next %s %s --set-up" % (typed_path(path), h.name)
+        by_hand = "upload the file as an ISO at %s and start the server from it, then %s" % (
+            who.name, set_up if anew else "run this again")
         if not os.path.isfile(fleet.resolve_path(who.token_file())):
             if not go("Log in to %s (it opens a page in your browser)?" % who.name):
                 util.say("without it: " + by_hand)
@@ -2701,12 +2716,16 @@ def cmd_next(args):
             raise KiwiError("installing %s erases the server at %s: run this in a terminal, or with --yes" % (h.name, who.name))
         if go("Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (h.name, who.name)):
             iso_path = os.path.join(media_dir_for(args, fleet), h.name, h.name + ".iso")
-            if media_used(fleet, h.name, media_of(iso_path)):
-                # media install a machine once (their guard): for a second install they are made anew
-                util.say("%s: its install media installed it once already: making them again" % h.name)
+            used = media_used(fleet, h.name, media_of(iso_path))
+            if used or not built and not thin.find(iso_path):
+                # media install a machine once (their guard): for a second install they are made anew. And a control
+                # node keeps them in memory until the machine is set up: for a rebuild there are none
+                util.say("%s: %s" % (h.name, "its install media installed it once already: making them again" if used else
+                                     "its install media are not here any more: making them again"))
                 run("build", path, h.name)
             run("vps", "install", path, h.name, "--yes")    # uploads, installs, takes the media out, switches it on
-            util.say("%s is installed and starting. Run this again in a minute to set it up" % h.name, "set-up-in-a-minute")
+            util.say("%s is installed and starting. %s" % (h.name, "Set it up in a minute: %s" % set_up if anew else
+                     "Run this again in a minute to set it up"), "set-up-in-a-minute")
         return
     elif is_master(h):
         util.say("a rented server: upload the file as an ISO at your hosting provider and start the server from it")
@@ -4142,9 +4161,10 @@ def vps_install(args, fleet, client, server):
                           "Build it again, then install: kiwi-server build %s %s" % (h.name, h.name, typed_path(fleet.path), h.name),
                           "%s's install media installed it already, and install media do not install a machine a second "
                           "time: Make its install media again, then install" % h.name)
-    netcup.install(client, server, media, _iso_key(h), lambda m: util.say("%s: %s" % (h.name, m)))
-    if mid:
-        change_state(fleet, lambda state: state.setdefault("installed_media", {}).__setitem__(h.name, mid))
+    # kept from the moment the installer starts: one cut off half way, or whose end was not seen, erased the disk too, and `next`
+    # installs no server a second time unasked
+    netcup.install(client, server, media, _iso_key(h), lambda m: util.say("%s: %s" % (h.name, m)), lambda: change_state(
+        fleet, lambda state: state.setdefault("installed_media", {}).__setitem__(h.name, mid)))
     addresses = [a["ip"] for a in server.get("ipv4Addresses") or []]
     known = fleet.resolve_path("secrets/known_hosts")
     if os.path.isfile(known):                          # the reinstall made new host keys, and this is why

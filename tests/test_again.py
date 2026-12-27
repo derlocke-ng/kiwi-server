@@ -1,6 +1,7 @@
 """A job run again (Retry), what a job may be asked for, and what a controller is told of both: Kiwi's session and a review,
 20 Dec 2026. The answers here are the examples Kiwi's own tests hold."""
 import contextlib
+import html
 import io
 import json
 import os
@@ -224,6 +225,55 @@ class TestTheRoutes(tk.WebBase):
             many = [("csrf", token), ("action", "desk-update")] + [("desk", "pc%d" % i) for i in range(HOSTS_MOST - 1)]
             self.assertIn("answer=", self.ask("/run-many", many)[1])
         self.assertEqual(len(started), 2)
+
+    def test_a_server_is_installed_again_only_when_asked_for_exactly(self):
+        """Any text counted as yes: again=false and again=0 erased a server nobody asked to erase; beside an address the word was
+        dropped, and a set-up ran instead."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        name = sorted(self.f.hosts)[0]
+        token = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines")[1]).group(1)
+        started = []
+        with mock.patch.object(self.c, "start", lambda action, hosts=(), **kw: started.append((action, list(hosts), kw["at"], kw["again"])) or "j1"), \
+                mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
+            form, body = {"csrf": token, "action": "setup", "host": name}, {"action": "setup", "hosts": [name]}
+            for again in ("false", "0", "no", "true"):
+                code, where = self.ask("/run", dict(form, again=again))
+                self.assertEqual(code, 303)
+                self.assertNotIn("/jobs/", where, again)
+            for again in ("false", "0", "1", "true", 0, 1, None, [False], {"a": 1}):
+                code, got = self.api(dict(body, again=again))
+                self.assertEqual(code, 400, again)
+                self.assertIn('"again" is true, or left out', got["error"])
+            self.assertNotIn("/jobs/", self.ask("/run", dict(form, again="1", at="192.0.2.7"))[1])
+            code, got = self.api(dict(body, again=True, at="192.0.2.7"))
+            self.assertEqual(code, 400)
+            self.assertIn('takes no "at"', got["error"])
+            self.assertEqual(started, [])
+            self.assertEqual(self.ask("/run", dict(form, again="1")), (303, "/jobs/j1"))
+            self.assertEqual(self.api(dict(body, again=True)), (200, {"job": "j1"}))
+            self.assertEqual(self.ask("/run", form), (303, "/jobs/j1"))
+            self.assertEqual(self.api(dict(body, again=False)), (200, {"job": "j1"}))
+        self.assertEqual(started, [("setup", [name], "", True)] * 2 + [("setup", [name], "", False)] * 2)
+
+    def test_retry_of_install_at_sets_up_and_says_so_first(self):
+        """The real jobs: Install at … that failed, its page's Retry with its question, and the command Retry starts."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        name, ran = sorted(self.f.hosts)[0], os.path.join(self.tmp, "ran")
+        self.c.kiwi = [sys.executable, "-c", "import json, sys; open(%r, 'a').write(json.dumps(sys.argv[1:]) + '\\n'); sys.exit(1)" % ran]
+        jid = self.c.start("setup", [name], wait=True, again=True)
+        ask = "Set up %s now? Retry does not install it. Install at … on its page does, and erases it." % name
+        self.assertEqual(self.c.retry(self.c.job(jid)), {"hosts": [name], "skip": [], "ask": ask})
+        page = html.unescape(self.ask("/jobs/" + jid)[1])
+        self.assertIn('return confirm(%s)' % json.dumps(ask), page.replace("…", "\\u2026"))
+        real = self.c.start
+        with mock.patch.object(self.c, "start", lambda *a, **kw: real(*a, **dict(kw, wait=True))):
+            token = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines")[1]).group(1)
+            code, where = self.ask("/jobs/%s/again" % jid, {"csrf": token})
+            self.assertEqual(code, 303)
+            self.c.again(self.c.start("setup", [name]))         # (asked for without the word: its Retry installs nothing either)
+        with open(ran) as fh:
+            cmds = [c[3:] for c in map(json.loads, fh) if c[0] == "next"]
+        self.assertEqual(cmds, [["--yes", "--install-again"], ["--yes", "--set-up"], ["--yes"], ["--yes", "--set-up"]])
 
     def test_an_erase_takes_every_ticked_part(self):
         parts, started = ["app%d@papaya" % i for i in range(130)], []

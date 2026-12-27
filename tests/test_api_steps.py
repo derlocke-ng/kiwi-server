@@ -329,7 +329,7 @@ class TestSteps(WebBase):
         csrf = re.search(r'name="csrf" value="([^"]+)"', home).group(1)
 
         def start(action, hosts=(), **kw):
-            started.append((action, list(hosts), kw.get("at") or "", bool(kw.get("only")), kw.get("module") or ""))
+            started.append((action, list(hosts), kw.get("at") or "", bool(kw.get("only")), kw.get("module") or "", kw.get("again") or False))
             return "j1"
         tried = 0
         for info, got, body in ((LATER, steps, home), (FIRST, first, home_first)):
@@ -356,6 +356,21 @@ class TestSteps(WebBase):
                     self.assertEqual(started[0], started[1], (name, a["label"]))
                     tried += 1
         self.assertEqual(tried, 10)           # fig, vps, plain, mango, lime, pear's two, nashi, ringo, and the master's in the first
+
+    def test_a_rented_server_whose_installation_failed_can_be_installed(self):
+        """Its media are made (or gone again) and its installation failed: Retry and Set up never install a server, so its card
+        has Install at … beside Set up, on the page and in the API."""
+        self.login()
+        hosts = [row("sorbet", "master", "install", provider="netcup"), row("kumquat", phase="install", provider="netcup")]
+        steps, _order, home = self.steps({"hosts": hosts})
+        for name in ("sorbet", "kumquat"):                      # with media here (SIZES), and without
+            last = steps[name]["actions"][-1]
+            self.assertEqual(last, {"label": "Install at netcup", "job": {"action": "setup", "hosts": [name], "again": True},
+                                    "confirm": "Install %s at netcup now? EVERYTHING ON THAT SERVER IS ERASED." % name})
+            self.assertIn({"action": "setup", "hosts": [name], "only": True}, [a.get("job") for a in steps[name]["actions"]])
+            form = next(f for f in cards(home)[name].split("<form ") if ">Install at netcup</button>" in f)
+            self.assertIn('name="again" value="1"', form)
+            self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", form)
 
     def test_a_starter_machine_whose_adoption_failed(self):
         """The lab, 16 Dec 2026: it installed its first system update just then, and its card said to make a USB stick for it."""

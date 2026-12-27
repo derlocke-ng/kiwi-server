@@ -564,7 +564,11 @@ only).{% endif %} When the machine is installed and on:</p>{% endif %}
 <label for="at-{{ m.name }}">IP address{{ info("Its DHCP lease: the address your router gave it.") }}</label><p class="muted" style="margin:0 0 4px">The
 router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }}" name="at" required>{% endif %}
 <button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set up</button></form>
-{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>{{ board_words.build if m.target == "armbian" else "Make install media" }}</button></form>{% endif %}</div>
+{% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>{{ board_words.build if m.target == "armbian" else "Make install media" }}</button></form>{% endif %}
+{#- a rented server whose installation failed, or is wanted again: Retry and Set up never install it -#}
+{% if m.provider and m.target != "armbian" %}<form class="inline" method="post" action="/run" onsubmit="return confirm('Install {{ m.name }} at {{ m.provider }} now? EVERYTHING ON THAT SERVER IS ERASED.')">{{ tok }}
+<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
+<button>Install at {{ m.provider }}</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
 
 # a popup menu (the owner, 8 Dec 2026): the + in the corner (areas.ADD, the same in Kiwi Server); a machine's,
@@ -2354,7 +2358,7 @@ TEMPLATES["logins.html"] = """{% if logins %}<h2 id="logins" style="scroll-margi
 TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" import step with context %}
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
-<p>{{ m.name }} installed anew, same name.{% if m.provider %} Not answering: erased and installed at {{ m.provider }}.{% else %} Its install media erase the disk.{% endif %}</p>
+<p>{{ m.name }} installed anew, same name.{% if m.provider %} Erased and installed at {{ m.provider }}.{% else %} Its install media erase the disk.{% endif %}</p>
 <p class="muted">{{ sentence(uimod.rebuild_data_words(m.name, m.modules, m.role)) }}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
 It gets back its last backup{% if m.facts.backup and m.facts.backup.age is not none %} ({{ age(m.facts.backup.age) }} old){% endif %}; newer changes are lost.</p>
@@ -6825,11 +6829,12 @@ def make_app(control: Control):
         need_job(request, action, at)
         if len(hosts) > 1 and action not in MANY:       # (the last one was taken alone, without a word: Kiwi's session, 20 Dec 2026)
             return went(request, from_page, error="%s takes one machine at a time, not %d" % (action, len(hosts)))
-        why_not = not_taken(action, hosts, at, module, bool(only), bool(again))
+        again = {"": False, "1": True}.get(again, again)       # (the form's own value; any other is refused below, never guessed)
+        why_not = not_taken(action, hosts, at, module, bool(only), again)
         if why_not:
             return went(request, from_page, error=why_not)
         try:
-            jid = control.start(action, hosts, user=u, at=at, module=module, only=bool(only), again=bool(again))
+            jid = control.start(action, hosts, user=u, at=at, module=module, only=bool(only), again=again)
         except KiwiError as e:
             if action == "backup":              # said where the button is
                 return went(request, "/backups", error="No backup was made: %s" % e)
@@ -6930,7 +6935,8 @@ def make_app(control: Control):
                "stopped": "Stopped. What it changed until then stays; Retry goes on with the machines left."}
         may_log = allowed(request, "jobs")      # (its log is asked for by who may read it; its state and summary by everyone)
         retry = may_retry(request, j)
-        if not retry:
+        goes_on = retry and not (j.get("ask") or {}).get("again")       # (of Install at … Retry is the set-up alone)
+        if not goes_on:
             say["stopped"] = "Stopped. What it changed until then stays."
         # cut before its end (research, 13 Dec 2026: it read, in green, as its own update done)
         cut = j["action"] != "self-update" and j.get("state") == "restarted" and any(
@@ -6942,7 +6948,7 @@ def make_app(control: Control):
                              "%d minutes, on the release it has." % (selfupdate.FALLBACK // 60))
         elif cut:
             say["restarted"] = "The control node restarted before this job was through.%s" % (
-                " Retry goes on with the machines left." if retry else "")
+                " Retry goes on with the machines left." if goes_on else "")
         if j["action"] == "plan":
             say["ok"] = "Done. Nothing was changed; the lines below say what Apply would do."
         write_mtu = None
@@ -7078,7 +7084,8 @@ def make_app(control: Control):
         if action in ("adopt-debian", "router"):        # each needs a password, which only these routes carry
             route = "/api/routers" if action == "router" else "/api/machines/adopt"
             return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
-        why_not = not_taken(action, hosts, at, module, bool(body.get("only")), bool(body.get("again")))
+        again = body.get("again", False)        # {"again": true}: Install at …, of one installed before too; no other value is taken
+        why_not = not_taken(action, hosts, at, module, bool(body.get("only")), again)
         if why_not:
             return JSONResponse({"error": why_not}, status_code=400)
         try:
@@ -7088,7 +7095,7 @@ def make_app(control: Control):
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = await run_in_threadpool(control.start, action, hosts, user=who, at=at, module=module,
                                           only=bool(body.get("only")),      # {"only": true}: set up, never install
-                                          again=bool(body.get("again")))    # {"again": true}: Install at …, installed before too
+                                          again=again)
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"job": jid}
@@ -7610,6 +7617,9 @@ def make_app(control: Control):
             return dict({"action": action, "hosts": [name]}, **more)
         settings = {"label": "Open settings", "href": "/hosts/%s/settings" % name}
         setup = {"label": "Set up", "job": job("setup", only=True)}
+        # (Install at …: the one job that installs a rented server again; Set up and a job's Retry never do)
+        install = [{"label": "Install at %s" % p, "job": job("setup", again=True),
+                    "confirm": "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (name, p)}] if p else []
         if m["address"] == "dhcp" and m["role"] != "master" and not m.get("over_vpn"):       # the card's field "IP address" (its DHCP lease)
             setup.update(needs=["at"], ask={"at": {"label": "IP address", "help": "The router's page lists it under the "
                                                    "name %s." % name}})
@@ -7639,8 +7649,7 @@ def make_app(control: Control):
         elif ph == "build" and p:
             title = "It is a rented server at %s: the control node makes its install media and installs it there by itself." % p
             text = "Everything on that server is erased. The first time, the job shows a page of %s to log in at." % p
-            acts = [{"label": "Install at %s" % p, "job": job("setup", again=True),
-                     "confirm": "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (name, p)}]
+            acts = install
         elif ph == "build" and m.get("target") == "armbian":
             title, text, info = addflow.board_build(m.get("builder"), m.get("kernel_build"))
             if info:
@@ -7701,12 +7710,13 @@ def make_app(control: Control):
             # Remove install media: no route of the API drops them, so the machine's page, where the card has the button
             acts = [{"label": "Fetch install media", "href": "/hosts/%s/media" % name},
                     {"label": "Remove install media", "href": "/hosts/%s" % name}] + (
-                [{"label": "Show LUKS password", "href": "/hosts/%s" % name}] if m.get("over_vpn") and m.get("luks_kept") else []) + [setup]
+                [{"label": "Show LUKS password", "href": "/hosts/%s" % name}] if m.get("over_vpn") and m.get("luks_kept") else []) + [setup] + install
         elif ph == "install":
             title = MEDIA_OLD if m.get("media_old") else "Its install media are not here any more (they are kept in memory only)."
             text = "When the machine is installed and on:"
             acts = [setup, {"label": addflow.BUILD_IMAGE if m.get("target") == "armbian" else "Make install media",
                             "job": job("build")}]     # /hosts/NAME/media/make: a build
+            acts += install if m.get("target") != "armbian" else []
         else:
             return None                             # set up, or a machine the fleet file no longer names
         return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,

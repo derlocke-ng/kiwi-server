@@ -143,7 +143,10 @@ WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d
 
 def not_taken(action, hosts, at="", module="", only=False, again=False):
     """Why a job is not started as it was asked for, or "": more machines, or more besides them, than its action takes.
-    `again`: setup's install again (Install at … of a rented server installed before), of one machine, never with `only`."""
+    `again`: setup's install again (Install at … of a rented server installed before), of one machine, never with `only` or an
+    address. It erases a server, so it is the value as it came, and True alone means it: "false", "0" and 1 are refused, not guessed."""
+    if again is not True and again is not False:
+        return "\"again\" is true, or left out: it installs a server again, which erases it"
     if len(hosts) > HOSTS_MOST:
         return "more than %d machines in one job" % HOSTS_MOST
     if hosts and action in WHOLE:
@@ -156,6 +159,8 @@ def not_taken(action, hosts, at="", module="", only=False, again=False):
             return "%s takes no \"%s\"" % (action, what)
     if again and only:
         return "setup: \"only\" installs nothing and \"again\" installs it again: one of them"
+    if again and at:
+        return "setup with \"again\" installs the server at its hosting provider and takes no \"at\": an address is where Set up finds it"
     if again and len(hosts) != 1:
         return "setup with \"again\" installs one machine: name it"
     return ""
@@ -4954,6 +4959,10 @@ class Control:
     def argv(self, action, hosts=(), at="", module="", only=False, why="", job="", again=False):
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
+        if again is not False:              # (it erases a server: never dropped, and never taken for something else)
+            why_not = not_taken(action, hosts, at, module, only, again)
+            if why_not:
+                raise KiwiError(why_not)
         if action == "update":              # every machine, one after the other: the maintenance button
             names = update_hosts((self.fleet_info() or {}).get("hosts") or [], hosts,
                                  {os.environ.get("KIWI_CONTROL_HOST")})    # this node last: its own apply may restart this page
@@ -5138,8 +5147,8 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             # `only` (the page's "Set up"): the machine's key and its set-up, nothing made and nothing
-            # installed (next --set-up). Without it next --yes installs a rented server anew when it does
-            # not answer at that moment: right behind "Install at …", wrong behind "Set up".
+            # installed (next --set-up). Without it next --yes installs a rented server that was never installed
+            # and does not answer at that moment: wrong behind "Set up".
             if at:      # it got its address from the router: the person at the page says which
                 try:
                     ipaddress.ip_address(at)
@@ -5360,7 +5369,7 @@ class Control:
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
-        join_wait = self.media_join_group(action, hosts, user, only)
+        join_wait = self.media_join_group(action, hosts, user, only, again)
         jid = job or self.job_id()
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
@@ -5369,7 +5378,8 @@ class Control:
                 "state": "waiting", "started": None, "ended": None, "rc": None,
                 "asked": self.clock(), "priority": "control" if user in self.OWN else "person",
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
-                "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
+                "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only)),
+                                                  ("again", again)) if v}}      # (`again`: for Retry's question, never run by it)
         if step:
             meta["step"] = True
         if join_wait:
@@ -8803,6 +8813,8 @@ class Control:
                 ask.get("module") or "everything", hosts[0] if hosts else "?", "its newest backup from before %s" % at if before else at)
         elif action == "remove":
             said = "Remove %s from the network for good?" % (hosts[0] if hosts else "?")
+        elif action == "setup" and ask.get("again"):        # (Install at …: again runs it without the installation)
+            said = "Set up %s now? Retry does not install it. Install at … on its page does, and erases it." % (hosts[0] if hosts else "?")
         elif action == "reboot" and len(hosts) == 1 and steps:      # (one alone is restarted without a look at the others)
             why = next((s.get("error") for s in steps if s["name"] == hosts[0]), "")
             said = "Reboot %s now?%s" % (hosts[0], " Last time: %s." % why.rstrip(".") if why else "")
@@ -8810,7 +8822,8 @@ class Control:
 
     def again(self, jid, user="admin", skip=False):
         """A job that did not end well, run again as it was asked: the same app, snapshot and limits, on the machines that are
-        left (retry). `skip`: without the one that failed. The new job's id."""
+        left (retry). `skip`: without the one that failed. The new job's id. A retry never erases a server: of a setup it is the
+        set-up alone (next --set-up), also of Install at …, whose question says so beforehand."""
         job = self.job(jid)
         if not job:
             raise KiwiError("no such job")
@@ -8822,7 +8835,7 @@ class Control:
             raise KiwiError("no machine is left to go on with")
         ask = self.asked_again(job)
         return self.start(job["action"], what["skip"] if skip else what["hosts"], user=user, at=ask.get("at") or "",
-                          module=ask.get("module") or "", only=bool(ask.get("only")))
+                          module=ask.get("module") or "", only=bool(ask.get("only")) or job["action"] == "setup")
 
     def stop(self, jid, user="admin", why=""):
         """Stop a running job (the research of 13 Dec 2026: a hung job held every other one, the look and the RAM masters'
@@ -12576,7 +12589,7 @@ class Control:
 
     JOIN_WAIT = 900         # seconds media with a one-time VPN key wait for the masters to take its group's rules, at most
 
-    def media_join_group(self, action, hosts, user="admin", only=False):
+    def media_join_group(self, action, hosts, user="admin", only=False, again=False):
         """Install media that carry a one-time VPN key (install.over_vpn): the group the key goes into (join.its_group: one that
         reaches nothing, else access.JOIN_GROUP, made here where the network has neither, as for the first phone code) has to be
         on every master first. In no group the key reaches everything; with the group's rules not taken yet
@@ -12594,8 +12607,8 @@ class Control:
         rows = {h["name"]: h for h in info.get("hosts") or []}
         for name in hosts:
             h = rows.get(name) or {}
-            if not h.get("over_vpn") or (action == "setup" and h.get("phase") != "build"):
-                continue            # (Set up makes its media only while it has none: `next`)
+            if not h.get("over_vpn") or (action == "setup" and h.get("phase") != "build" and not again):
+                continue            # (Set up makes its media only while it has none: `next`; installed again, it gets new ones)
             if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
                 continue            # made already: its media carry that one
             group = self._join_group_of(info)

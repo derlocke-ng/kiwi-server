@@ -104,12 +104,19 @@ def certificates(pem):
             for m in re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----\n?", str(pem or ""), re.S)]
 
 
+def _permitted(domains):
+    """The value of a name constraint that permits these domains and every name below them, as RFC 5280 (4.2.1.10) writes a
+    dNSName: without a leading dot. With one, OpenSSL and Go permit the names below, but the check Android has, and Java
+    before JDK-8311546, permits none: from the start of a rotation a phone refused the cross certificate (27 Dec 2026)."""
+    return ",".join("permitted;DNS:" + d for d in domains)
+
+
 def _ca_argv(key, subject, days, domains, digest):
     argv = ["req", "-x509", "-new", "-nodes", "-key", key] + digest + ["-days", str(days),
             "-subj", subject, "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign"]
     if domains:
-        argv += ["-addext", "nameConstraints=critical," + ",".join("permitted;DNS:." + d for d in domains)]
+        argv += ["-addext", "nameConstraints=critical," + _permitted(domains)]
     return argv
 
 
@@ -177,7 +184,7 @@ def _san(name):
 
 def ca_permitted(pem):
     """The domains a CA certificate (PEM text) may sign names under: its name constraint's
-    permitted DNS entries, without the leading dot. None: no constraint, it may sign any name."""
+    permitted DNS entries, without the leading dot some CAs write. None: no constraint, it may sign any name."""
     if "-----BEGIN CERTIFICATE-----" not in str(pem or ""):
         raise KiwiError("not a certificate")
     out = _openssl(["x509", "-noout", "-ext", "nameConstraints"], input=pem).stdout
@@ -439,7 +446,7 @@ def _sign_ca_key(issuer_key, issuer_pem, subject_pem, subject_key, domains, days
         _openssl(["x509", "-x509toreq", "-in", cert, "-signkey", subject_key, "-out", csr])
         util.write_text(ext, "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n"
                              "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n" +
-                        ("nameConstraints=critical,%s\n" % ",".join("permitted;DNS:." + d for d in domains) if domains else ""))
+                        ("nameConstraints=critical,%s\n" % _permitted(domains) if domains else ""))
         _openssl(["x509", "-req", "-in", csr, "-CA", issuer_pem, "-CAkey", issuer_key, "-CAcreateserial",
                   "-days", str(days)] + _digest(issuer_key) + ["-extfile", ext, "-out", out])
 

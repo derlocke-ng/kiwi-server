@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
-from kiwiserver import certs, clientagent, config, machineagent, rotate, util  # noqa: E402
+from kiwiserver import certs, clientagent, config, linkinfo, machineagent, rotate, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, write  # noqa: E402
 
@@ -35,6 +35,11 @@ def verify(ca_text, cert_path, chain_text=""):
         return subprocess.run(argv + [cert_path], capture_output=True).returncode == 0
     finally:
         shutil.rmtree(t, ignore_errors=True)
+
+
+def constraint(pem):
+    """The DNS entries of a CA certificate's name constraint, as they are written."""
+    return re.findall(r"DNS:(\S+)", certs._openssl(["x509", "-noout", "-ext", "nameConstraints"], input=pem).stdout)
 
 
 @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
@@ -93,6 +98,33 @@ class TestCaRotation(unittest.TestCase):
         self.assertTrue(verify(new, crt))
         with self.assertRaisesRegex(KiwiError, "nothing to undo"):
             certs.undo_rotation(self.d)
+
+    def test_a_name_constraint_is_written_as_rfc_5280_does_without_a_leading_dot(self):
+        """Android and older Java find no name inside `.lab`: a phone that trusted only the old CA refused every machine at the
+        cross certificate. What OpenSSL, Go and Java accept: tests/drills/ca-constraint.py."""
+        old = util.read_text(certs.ensure_ca(self.d, name_constraints=["lab", ".example"], key_type="ecdsa-p256")[1])
+        certs.begin_rotation(self.d, "ecdsa-p256", name_constraints=["lab", ".example"])
+        new, cross = certs.first_cert(util.read_text(os.path.join(self.d, "kiwiCA.pem"))), certs.chain(self.d)
+        for pem in (old, new, cross):
+            self.assertEqual((constraint(pem), certs.ca_permitted(pem)), (["lab", "example"], ["lab", "example"]))
+        # the domain's own name and those below it, no other
+        key, leaf = os.path.join(self.t, "leaf.key"), os.path.join(self.t, "leaf.pem")
+        certs._new_key(key, "ecdsa-p256")
+        for name, ok in (("web.lab", True), ("*.web.lab", True), ("lab", True), ("weblab", False), ("web.lab.test", False), ("web.test", False)):
+            util.write_text(leaf, certs.sign_for(self.d, key, [name]))
+            self.assertEqual((verify(old, leaf, cross), verify(new, leaf)), (ok, ok), name)
+
+    def test_a_ca_with_a_leading_dot_is_read_and_rotated(self):
+        with mock.patch.object(certs, "_permitted", lambda domains: ",".join("permitted;DNS:." + d for d in domains)):
+            _k, pem = certs.ensure_ca(self.d, name_constraints=["lab"], key_type="ecdsa-p256")
+        old = util.read_text(pem)
+        self.assertEqual((constraint(old), certs.ca_permitted(old)), ([".lab"], ["lab"]))
+        certs.ensure_host_cert(self.d, "deb2.lab")
+        certs.begin_rotation(self.d, "ecdsa-p256", name_constraints=["lab"])
+        new, cross = certs.first_cert(util.read_text(pem)), certs.chain(self.d)
+        self.assertEqual((constraint(new), constraint(cross)), (["lab"], ["lab"]))
+        self.assertTrue(verify(old, os.path.join(self.d, "hosts", "deb2.lab", "cert.pem"), cross))
+        self.assertEqual(linkinfo.next_ca(old, None, new, cross), (new, old))      # a linked network takes it: no more names
 
     def test_a_new_ca_is_of_the_kind_the_settings_name(self):
         _k, pem = certs.ensure_ca(self.d, key_type="ecdsa-p256")

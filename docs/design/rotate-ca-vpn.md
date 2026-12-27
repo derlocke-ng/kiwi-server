@@ -17,8 +17,9 @@ step: whatever has not learned the new one yet would stop reaching the machines.
 keeps both for a while (an overlap):
 
 1. **A new CA beside the old one.** It has its own key and its own name (`kiwiCA` and the time it
-   was made) and the same name constraints. The old CA signs a second certificate for the new
-   CA's key, a *cross certificate*.
+   was made) and the same name constraints, written without a leading dot (`home`, not `.home`):
+   Android and older Java refuse every name at a cross certificate written with one. The old CA
+   signs a second certificate for the new CA's key, a *cross certificate*.
 2. **Every machine's certificate is issued again by the new CA**, with the same key and the same
    names. A machine's chain is its certificate and the cross certificate. A client that trusts
    only the old CA follows the cross certificate to it; a client that trusts the new CA stops at

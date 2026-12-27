@@ -186,6 +186,15 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(sys.stdin, "isatty", lambda: False), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.raised(cli.offsite_host_key, "sftp://sftp.example.org:23/kiwi", None, Sftp({})), "offsite-host-key")
 
+    def test_being_written(self):
+        """A controller's fetch beside a push over SSH that does not end (GET /api/fleet answers it 503)."""
+        import fcntl
+        from kiwiserver import control
+        c = control.Control(self.path, run_dir=os.path.join(self.tmp, "run"))
+        with open(os.path.join(self.tmp, ".push.lock"), "a") as push, mock.patch.object(control.Control, "EXPORT_WAIT", 0.1):
+            fcntl.flock(push, fcntl.LOCK_EX)
+            self.assertEqual(self.raised(c.export), "being-written")
+
     def test_offsite_busy(self):
         """A prune while the backup server's offsite copy holds its lock: its turn left out, no failure."""
         def busy(argv, input=None, capture_output=True):

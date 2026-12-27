@@ -259,10 +259,11 @@ class TestTheRoutes(tk.WebBase):
 
     def test_a_wrong_again_makes_nothing(self):
         """Control.start: the group of a one-time VPN key was made for the media before the job was refused."""
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)         # (a closed store refuses every job)
         name = sorted(self.f.hosts)[0]
         with mock.patch.object(self.c, "media_join_group") as made:
             for more in ({"again": "false"}, {"again": 1}, {"again": True, "only": True}, {"again": True, "at": "192.0.2.7"}):
-                with self.assertRaises(util.KiwiError):
+                with self.assertRaisesRegex(util.KiwiError, "again"):
                     self.c.start("setup", [name], **more)
         made.assert_not_called()
 

@@ -16411,7 +16411,8 @@ class TestVps(Base):
             cli.change_state(f, lambda st: st.setdefault("installed_media", {}).__setitem__("x", "fedcba"))
         for what in (mock.patch.object(netcup.Netcup, "upload_iso", side_effect=meanwhile),
                      mock.patch.object(cli.statemod, "_write", side_effect=OSError(28, "No space left on device"))):
-            with what, mock.patch.object(netcup.Netcup, "power") as power, mock.patch.object(netcup.Netcup, "attach_iso") as attach:
+            with what, mock.patch.object(netcup, "INSTALL_TIMEOUT", 0), mock.patch.object(netcup.Netcup, "power") as power, \
+                    mock.patch.object(netcup.Netcup, "attach_iso") as attach:
                 try:
                     rc = self.run_cli("vps", "install", f.path, "x", "--yes")[0]
                 except OSError:

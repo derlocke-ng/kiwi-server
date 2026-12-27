@@ -380,6 +380,8 @@ class TestSteps(WebBase):
             shown = page_actions("kumquat", cards(home)["kumquat"])["Install at o&#39;net"]
             self.assertEqual(shown["confirm"], "Install kumquat at o'net now? EVERYTHING ON THAT SERVER IS ERASED.")
             self.assertEqual(steps["kumquat"]["actions"][-1]["confirm"], shown["confirm"])
+            asked = html.unescape(re.search(r'onsubmit="(return confirm\([^"]*Install kumquat[^"]*)"', cards(home)["kumquat"]).group(1))
+            self.assertEqual(json.loads(asked[len("return confirm("):-1]), shown["confirm"])      # (what the browser runs)
 
     def test_no_card_has_two_buttons_of_one_name(self):
         """The Kiwi app tells a card's buttons apart by their label."""

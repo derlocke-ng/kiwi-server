@@ -172,14 +172,20 @@ def _peer(fleet, master, wg_password, host, subnet, ssh, api, taken=()):
     """The join peer made on the master, with an address in `subnet` ("": the master's own choice) that no peer of it nor any in
     `taken` (the other masters') has: its WireGuard config."""
     tgt = None if wgplain.plain(master) or api else remote.reach(master, ssh)
+    from . import cli
+    taken = list(taken) + [cli.master_address(fleet, m) for m in fleet.masters()]     # (a master's own address is no peer's)
 
     def create(url):
         c_api = wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, wg_password).login()
         keys = _held(master, tgt, c_api)
         c = c_api.client(peer_name(host)) or c_api.create(peer_name(host))
         # (also one that an attempt before left without its address: outside every group it would reach everything)
-        if subnet and (not _within(c.get("address"), subnet) or c.get("address") in taken):
+        at = str(c.get("address") or "").split("/")[0]
+        if subnet and (not _within(at, subnet) or at in taken):
             c_api.set_address(c["id"], wgeasy.next_address(subnet, [x.get("address") for x in c_api.clients()] + list(taken)))
+        elif not subnet and at in taken:        # the master's own choice, but another master's address or one of its peers'
+            plain_net = str(((master.module_settings or {}).get("vpn-server") or {}).get("wg_subnet") or "10.8.0.0/24")
+            c_api.set_address(c["id"], wgeasy.next_address(plain_net, [x.get("address") for x in c_api.clients()] + list(taken)))
         raw = c_api.configuration(c["id"])
         _give_back(master, tgt, keys)
         return raw

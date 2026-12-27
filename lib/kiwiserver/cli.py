@@ -10894,7 +10894,9 @@ def cmd_access(args):
         only_exit = exit_to is not None and not (what or args.new or args.add or args.remove)
         new = accessmod.change(groups, args.who, found, domain, mesh, reach=None if (args.add or args.remove or only_exit) else what,
                                add=what if args.add else (), remove=what if args.remove else (), new=args.new, flags=flags,
-                               partners=list(partners), exit=exit_to, masters=in_use)
+                               partners=list(partners), exit=exit_to, masters=in_use,
+                               reserved=[(m.module_settings.get("vpn-server") or {}).get(k) for m in fleet.masters()
+                                         for k in ("wg_subnet", "isolated_subnet")])
         made = flags if args.new and args.who not in groups else None       # (--new of a group there is: a change of it)
         if access_on_node(fleet, args.who, new[args.who], groups.get(args.who) or {}, in_use, made=made):
             if made is not None:

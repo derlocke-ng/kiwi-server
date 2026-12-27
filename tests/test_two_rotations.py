@@ -193,6 +193,65 @@ class TestTwoAtOnce(Case):
         for n in self.f.hosts:
             self.assertTrue(any(k in self.keys_on(n) for k in have), n)
 
+    def test_parallel_saves_keep_removals_and_both_runs_progress(self):
+        state = self.notes()
+        state.update(seed_again=["a", "b"], rings={"house": {"begun": "then", "pending": ["a", "b"]}})
+        rotate._save(self.f, state)
+        state["seed_again"] = ["b", "a"]            # a retried last, no other writer
+        rotate._save(self.f, state)
+        self.assertEqual(self.notes()["seed_again"], ["b", "a"])
+        other = self.notes()
+        state["rings"]["house"]["pending"].remove("a")
+        state.pop("seed_again")
+        other["rings"]["house"]["pending"].remove("b")
+        rotate._save(self.f, other)
+        rotate._save(self.f, state)
+        self.assertNotIn("seed_again", self.notes())
+        self.assertEqual(self.notes()["rings"]["house"]["pending"], [])
+
+    def test_a_machine_without_a_network_ring_is_not_rebound(self):
+        rebound = []
+        with self.assertRaisesRegex(KiwiError, "bound to no Tang server"):
+            rotate.machine_tang(self.f, self.f.hosts["a"], {}, rebound.append, say=quiet)
+        self.assertEqual(rebound, [])
+
+    def test_only_the_requested_disk_is_rebound_even_if_retirement_fails(self):
+        said = []
+        with mock.patch.multiple(unlock, rotate_ring=self.rotate_ring, finish_ring=self.finish_ring), \
+                mock.patch.object(unlock, "retire", side_effect=KiwiError("off")):
+            left = rotate.ring(self.f, "house", {"house": (self.f.hosts["tang"], 7500)}, self.rebind,
+                               names=["a"], say=said.append)
+        self.assertEqual((left, self.bound), (["b"], {"a": 2, "b": 1}))
+        self.assertEqual(rotate.ring_pending(self.f, "house"), ["b"])
+        self.assertIn("key before stays on tang", " ".join(said))
+
+    def test_a_late_ring_run_cannot_retire_the_next_runs_keys(self):
+        def meanwhile(h):
+            self.rebind(h)
+            if h.name == "b":
+                self.assertEqual(self.tang(), [])
+                now[0] = "2026-12-21T11:00:00"
+
+                def away(host):
+                    raise KiwiError("offline")
+                self.assertEqual(self.tang(away), ["a", "b"])
+        now = ["2026-12-21T10:00:00"]
+        with mock.patch.object(rotate.time, "strftime", lambda *_a: now[0]):
+            self.assertEqual(self.tang(meanwhile), [])
+        self.assertEqual(rotate.ring_pending(self.f, "house"), ["a", "b"])
+        self.assertEqual(self.ring["hidden"], [2])
+
+    def test_adding_a_retry_does_not_restore_one_another_writer_finished(self):
+        state = self.notes()
+        state["seed_again"] = ["a", "b"]
+        rotate._save(self.f, state)
+        mine, other = self.notes(), self.notes()
+        other["seed_again"].remove("a")
+        rotate._save(self.f, other)
+        mine["seed_again"].append("c")
+        rotate._save(self.f, mine)
+        self.assertEqual(self.notes()["seed_again"], ["b", "c"])
+
 
 class TestCutOff(Case):
     def cuts(self, what, look, before=quiet, most=90):

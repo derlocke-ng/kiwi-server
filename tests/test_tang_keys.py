@@ -107,6 +107,137 @@ class TestTheScriptInTheContainer(unittest.TestCase):
         self.s = Sandbox(self)
         self.s.t("keys", "quince", "papaya", "quince.now")
 
+    def test_repeated_number_with_different_contents_replaces_the_list(self):
+        self.s.t("may", "4", "quince")
+        self.s.t("may", "4", "papaya")
+        self.assertFalse(self.s.answers("quince"))
+        self.assertTrue(self.s.answers("papaya"))
+
+    def test_first_peer_list_has_no_recent_local_confirmation(self):
+        self.s.t("heard", "1", "quince")
+        self.assertTrue(self.s.answers("quince"))
+        may = os.path.join(self.s.db(), "machines", "may")
+        self.assertLess(os.stat(may).st_mtime, 3 * 86400)
+
+    def test_rotating_during_a_grant_keeps_the_same_end_for_both_keys(self):
+        self.s.t("open", "5", "quince")
+        end = util.read_text(os.path.join(self.s.ram(), "quince.min"))
+        self.s.t("new", "quince")
+        for name in ("quince", "quince.old"):
+            self.assertEqual(util.read_text(os.path.join(self.s.ram(), name + ".min")), end)
+            self.assertTrue(self.s.answers(name))
+
+    def test_rotation_never_activates_either_silent_key(self):
+        self.s.t("new", "lime")
+        self.assertFalse(self.s.answers("lime"))
+        self.s.t("new", "lime")
+        self.assertFalse(self.s.answers("lime.old"))
+        self.assertFalse(self.s.answers("lime"))
+
+    def test_a_missing_thumbprint_names_nothing_to_delete(self):
+        other = os.path.join(self.s.db(), "..jwk")
+        util.write_text(other, "unrelated")
+        self.s.t("gone", "absent")
+        self.assertEqual(util.read_text(other), "unrelated")
+
+    def test_an_exchange_key_cannot_sign_a_new_advertisement(self):
+        util.write_text(os.path.join(self.s.db(), "sign.jwk"), '{"key_ops":["deriveKey"]}')
+        got = self.s.t("keys", "lime", ok=False)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("no signing key", got.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.s.db(), "machines", "lime.jwk")))
+
+    def test_close_only_touches_advertised_variants(self):
+        mark = os.path.join(self.s.ram(), "quince.old.min")
+        util.write_text(mark, "1234")
+        self.s.t("close", "quince")
+        self.assertEqual(util.read_text(mark), "1234")
+
+    def test_only_a_whole_machine_name_matches_the_list(self):
+        self.s.t("may", "1", "quince-tree")
+        self.assertFalse(self.s.answers("quince"))
+
+    def test_a_broken_deadline_expires_without_a_shell_error(self):
+        for command in ("fill", "ends"):
+            with self.subTest(command=command):
+                self.s.t("open", "5", "quince")
+                util.write_text(os.path.join(self.s.ram(), "quince.min"), "not-a-number")
+                got = self.s.t(command, "quince")
+                self.assertEqual(got.stderr, "")
+                self.assertFalse(self.s.answers("quince"))
+
+    def test_a_list_cannot_keep_an_emergency_key_when_minutes_end(self):
+        self.s.t("open", "1", "quince.now")
+        util.write_text(os.path.join(self.s.ram(), "quince.now.min"), "0")
+        self.s.t("may", "1", "quince.now")
+        self.assertFalse(self.s.answers("quince.now"))
+
+    def test_fill_does_not_even_read_emergency_key_material(self):
+        os.remove(os.path.join(self.s.db(), "machines", "quince.now.jwk"))
+        self.s.t("may", "1", "quince", "quince.now")
+        self.assertTrue(self.s.answers("quince"))
+        self.assertFalse(self.s.answers("quince.now"))
+
+    def test_open_and_lend_require_decimal_minutes(self):
+        for cmd in ("open", "lend"):
+            with self.subTest(command=cmd):
+                got = self.s.t(cmd, "-1", "quince", ok=False)
+                self.assertEqual(got.returncode, 2)
+                self.assertIn("minutes first", got.stderr)
+                self.assertFalse(self.s.answers("quince"))
+
+    def test_a_list_granted_during_a_loan_or_open_survives_its_end(self):
+        self.s.t("lend", "2", "quince")
+        self.s.t("open", "2", "papaya")
+        self.s.t("may", "1", "quince", "papaya")
+        self.s.t("unlend", "quince")
+        util.write_text(os.path.join(self.s.ram(), "papaya.min"), "0")
+        self.s.t("ends", "papaya")
+        self.assertTrue(self.s.answers("quince"))
+        self.assertTrue(self.s.answers("papaya"))
+
+    def test_a_missing_machine_key_stops_open(self):
+        os.remove(os.path.join(self.s.db(), "machines", "quince.jwk"))
+        got = self.s.t("open", "5", "quince", ok=False)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertNotIn("open quince", got.stdout)
+        self.assertFalse(self.s.answers("quince"))
+
+    def test_sweep_skips_a_link_with_no_key(self):
+        path = os.path.join(self.s.ram(), "quince.jwk")
+        os.symlink("missing", path)
+        self.s.t("fill")
+        self.assertTrue(os.path.islink(path))
+
+    def test_fill_skips_an_advertisement_that_is_not_there(self):
+        path = os.path.join(self.s.db(), "machines", "quince.adv")
+        os.remove(path)
+        os.symlink("missing", path)
+        self.s.t("may", "1", "quince")
+        self.assertFalse(self.s.answers("quince"))
+
+    def test_a_first_list_needs_no_previous_number(self):
+        self.assertEqual(self.s.t("may", "1", "quince").stderr, "")
+        self.assertTrue(self.s.answers("quince"))
+
+    def test_silent_without_a_list_or_any_active_keys(self):
+        self.assertEqual(self.s.t("said").stdout.strip(), "silent now: n:0")
+
+    def test_a_server_with_no_thumbprints_names_nobody(self):
+        empty = Sandbox(self)
+        self.assertEqual(empty.t("whose", "unmatched").stdout.strip(), "")
+
+    def test_fill_does_not_read_keys_of_machines_outside_the_list(self):
+        os.remove(os.path.join(self.s.db(), "machines", "papaya.jwk"))
+        self.s.t("may", "1", "quince")
+        self.assertTrue(self.s.answers("quince"))
+        self.assertFalse(self.s.answers("papaya"))
+
+    def test_a_timer_with_no_recorded_deadline_leaves_a_listed_key_alone(self):
+        self.s.t("may", "1", "quince")
+        self.s.t("ends", "quince")
+        self.assertTrue(self.s.answers("quince"))
+
     def test_a_key_and_its_advertisement_for_each_machine(self):
         said = self.s.t("keys", "quince").stdout.split(" ", 3)
         self.assertEqual(said[:2], ["key", "quince"])
@@ -288,6 +419,64 @@ class TestTheScriptOnTheMachine(unittest.TestCase):
         for c in ("kn-tang-infra", "kn-tang-home"):
             self.s.t("keys", "quince", "quince.now", "papaya", c=c)
 
+    def test_taking_a_list_requires_the_machine_agent_key(self):
+        os.remove(os.path.join(self.s.agent, "key"))
+        got = self.take(tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 9, ["quince"]) + "\n")
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("no machine agent", got.stderr)
+        self.assertFalse(self.s.answers("quince"))
+
+    def test_a_container_no_longer_configured_gets_no_list(self):
+        with open(self.s.conf, "w") as f:
+            f.write('run=rt\ncontainers="kn-tang-infra"\n')
+        line = tangkeys.line("k-lychee", "lychee", "kn-tang-home", 1, ["papaya"])
+        self.assertEqual(self.take(line + "\n").returncode, 0)
+        self.assertFalse(self.s.answers("papaya", "kn-tang-home"))
+
+    def test_a_bad_list_number_is_rejected_before_signature_verification(self):
+        got = self.take("tang lychee kn-tang-infra unknown quince bad\n")
+        self.assertEqual(got.returncode, 0)
+        self.assertNotIn("did not sign", got.stderr)
+        self.assertFalse(self.s.answers("quince"))
+
+    def test_a_peer_cannot_renew_the_local_confirmation(self):
+        self.s.t("may", "2", "papaya")
+        may = os.path.join(self.s.db(), "machines", "may")
+        os.utime(may, (1000, 1000))
+        self.started()
+        self.serve(tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 3, ["quince"]) + "\n")
+        got = self.s.h("timer")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertTrue(self.s.answers("quince"))
+        self.assertEqual(os.stat(may).st_mtime, 1000)
+
+    def test_a_running_host_does_not_consult_peers_again(self):
+        for c in ("kn-tang-infra", "kn-tang-home"):
+            self.s.t("may", "2", "papaya", c=c)
+        self.serve(tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 3, ["quince"]) + "\n")
+        self.assertEqual(self.s.h("timer").returncode, 0)
+        self.assertFalse(self.s.answers("quince"))
+        self.assertTrue(self.s.answers("papaya"))
+
+    def test_both_containers_waiting_ask_peers_only_once(self):
+        for c in ("kn-tang-infra", "kn-tang-home"):
+            self.s.t("may", "1", c=c)
+            self.started(c)
+        self.serve(tangkeys.line("other-key", "lychee", "kn-tang-infra", 2, ["quince"]) + "\n")
+        got = self.s.h("timer")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(got.stdout.count("did not sign"), 1)
+
+    def test_a_signed_list_with_an_invalid_name_is_refused_as_a_whole(self):
+        line = tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 5, ["quince", "bad_name"])
+        self.assertEqual(self.take(line + "\n").returncode, 0)
+        self.assertFalse(self.s.answers("quince"))
+        self.assertIn("n:0", self.s.t("said").stdout)
+
+    def test_an_empty_signed_list_records_no_machine_name(self):
+        self.assertEqual(self.take(tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 2, []) + "\n").returncode, 0)
+        self.assertEqual(util.read_text(os.path.join(self.s.db(), "machines", "may")), "")
+
     def test_minutes_end_by_a_timer_there(self):
         up = os.path.join(self.s.root, "uptime")
         with open(up, "w") as f:
@@ -441,6 +630,180 @@ class TestWhoMay(unittest.TestCase):
         hs.update({n: host(n, u) for n, u in hosts.items()})
         return types.SimpleNamespace(hosts=hs, defaults=defaults or {}, resolve_path=lambda rel: os.path.join(d, rel), dir=d,
                                      raw={"clients": {"yuzu": {"unlock": {"rings": ["home"], "at_boot": "on-demand"}}, "fig": {}}})
+
+    def test_operator_and_unselected_rings_are_not_contacted(self):
+        from kiwiserver import unlock
+        f = self.fleet()
+        servers = self.servers(f)
+        servers["operator"] = (unlock.OperatorRing(f), 0)
+        self.assertEqual(tangkeys.servers_of(servers, ["home", "operator"]), [("home", f.hosts["lychee"])])
+
+    def test_only_the_requested_machines_own_servers_are_asked(self):
+        f = self.fleet(quince={"rings": ["home"]}, papaya={"rings": ["infra"]})
+        with mock.patch.object(tangkeys, "ask") as ask:
+            self.assertEqual(tangkeys.shut(f, self.servers(f), ["quince", "absent"]), {})
+            ask.assert_called_once_with(f.hosts["lychee"], "home", "close", ["quince"])
+
+    def test_open_and_loan_minutes_have_different_limits(self):
+        f = self.fleet(quince={"rings": ["infra"]})
+        servers = {"infra": (f.hosts["lime"], 7500)}
+        for fn, command, limit in ((tangkeys.let, "open", 1440), (tangkeys.lend, "lend", 60)):
+            for minutes, expected in ((0, 1), (2000, limit)):
+                with self.subTest(command=command, minutes=minutes), mock.patch.object(tangkeys, "ask") as ask:
+                    fn(f, servers, ["quince"], minutes)
+                    ask.assert_called_once()
+                    self.assertEqual(ask.call_args.args[2], command)
+                    self.assertEqual(ask.call_args.args[-1], expected)
+
+    def test_a_refusal_without_a_counter_is_reported_once(self):
+        f = self.fleet()
+        with mock.patch.object(tangkeys, "ask", side_effect=KiwiError("cannot apply")) as ask:
+            failed = tangkeys.settle(f, self.servers(f), only=["infra"])
+        self.assertEqual(failed, {("infra", "lime"): "cannot apply"})
+        ask.assert_called_once()
+
+    def test_pending_deletions_are_done_before_sending_the_stopped_list(self):
+        f = self.fleet(quince={"rings": ["infra"]})
+        f.hosts["lime"].module_settings["tang"]["stopped"] = ["infra"]
+        util.write_text(f.resolve_path(tangkeys.GONE), json.dumps({"lime/infra": ["old"]}))
+        with mock.patch.object(tangkeys, "ask") as ask:
+            self.assertEqual(tangkeys.settle(f, self.servers(f), only=["infra"]), {})
+        self.assertEqual([c.args[2:] for c in ask.call_args_list], [("gone", ["old"]), ("may", [])])
+        self.assertEqual(tangkeys._gone(f), {})
+
+    def test_an_unreachable_server_needs_every_requested_advertisement_on_file(self):
+        f = self.fleet()
+        lime = f.hosts["lime"]
+        tangkeys.forget_heard()
+        self.addCleanup(tangkeys.forget_heard)
+        util.write_text(f.resolve_path(tangkeys.ADVS), json.dumps({"lime/infra": {"quince": "{}"}}))
+        with mock.patch.object(tangkeys, "ask", side_effect=KiwiError("away")):
+            self.assertEqual(tangkeys.advs(f, lime, "infra", ["quince"]), {"quince": "{}"})
+            with self.assertRaisesRegex(KiwiError, "away"):
+                tangkeys.advs(f, lime, "infra", ["quince", "papaya"])
+
+    def test_only_complete_requested_key_records_are_saved(self):
+        f = self.fleet()
+        lime = f.hosts["lime"]
+        tangkeys.forget_heard()
+        self.addCleanup(tangkeys.forget_heard)
+        for reply in ("note quince t {}", "key quince t {", "key other t {}", ""):
+            with self.subTest(reply=reply), mock.patch.object(tangkeys, "ask", return_value=reply):
+                with self.assertRaisesRegex(KiwiError, "no key for quince"):
+                    tangkeys.advs(f, lime, "infra", ["quince"])
+                self.assertEqual(tangkeys._known(f), {})
+
+    def test_fresh_advertisements_are_reused_and_unchanged_ones_not_rewritten(self):
+        f = self.fleet()
+        lime = f.hosts["lime"]
+        tangkeys.forget_heard()
+        self.addCleanup(tangkeys.forget_heard)
+        path = f.resolve_path(tangkeys.ADVS)
+        with mock.patch.object(tangkeys, "ask", return_value="key quince t {}") as ask, \
+                mock.patch.object(tangkeys.time, "monotonic", return_value=10) as clock:
+            tangkeys.advs(f, lime, "infra", ["quince"])
+            os.utime(path, (100, 100))
+            clock.return_value += 1
+            self.assertEqual(tangkeys.advs(f, lime, "infra", ["quince"]), {"quince": "{}"})
+            ask.assert_called_once()
+            clock.return_value += tangkeys._TTL
+            self.assertEqual(tangkeys.advs(f, lime, "infra", ["quince"]), {"quince": "{}"})
+            self.assertEqual(ask.call_count, 2)
+            self.assertEqual(os.stat(path).st_mtime, 100)
+
+    def test_forgetting_a_server_keeps_the_other_servers_cache(self):
+        f = self.fleet()
+        tangkeys.forget_heard()
+        self.addCleanup(tangkeys.forget_heard)
+        with mock.patch.object(tangkeys, "ask", return_value="key quince t {}") as ask:
+            for r, (s, _) in self.servers(f).items():
+                tangkeys.advs(f, s, r, ["quince"])
+            ask.reset_mock()
+            tangkeys.forget_heard(f.hosts["lime"])
+            for r, (s, _) in self.servers(f).items():
+                tangkeys.advs(f, s, r, ["quince"])
+            ask.assert_called_once_with(f.hosts["lime"], "infra", "keys", ["quince"])
+
+    def test_acknowledging_one_deletion_keeps_the_rest(self):
+        f = self.fleet()
+        util.write_text(f.resolve_path(tangkeys.GONE), json.dumps({"lime/infra": ["a", "b"]}))
+        tangkeys._gone_done(f, "lime/infra", ["a"])
+        self.assertEqual(tangkeys._gone(f), {"lime/infra": ["b"]})
+
+    def test_a_removed_server_is_never_asked_or_queued_to_delete_itself(self):
+        f = self.fleet()
+        util.write_text(f.resolve_path(tangkeys.GONE), json.dumps({"lime/infra": ["older"]}))
+        with mock.patch.object(tangkeys, "ask") as ask:
+            self.assertEqual(tangkeys.forget_machine(f, self.servers(f), "lime"), {})
+            ask.assert_called_once_with(f.hosts["lychee"], "home", "gone", ["lime"])
+        self.assertEqual(tangkeys._gone(f), {"lime/infra": ["older"]})
+
+    def test_a_removed_name_loses_both_cached_advertisements(self):
+        f = self.fleet()
+        lime = f.hosts["lime"]
+        tangkeys.forget_heard()
+        self.addCleanup(tangkeys.forget_heard)
+        names = ["quince", "quince.now"]
+        with mock.patch.object(tangkeys, "ask", return_value="key quince t {}\nkey quince.now u {}") as ask:
+            tangkeys.advs(f, lime, "infra", names)
+            tangkeys.forget_machine(f, self.servers(f), "quince")
+            ask.reset_mock()
+            tangkeys.advs(f, lime, "infra", names)
+            ask.assert_called_once_with(lime, "infra", "keys", names)
+
+    def test_invalid_client_and_binding_entries_do_not_count(self):
+        f = self.fleet()
+        f.raw["clients"]["broken"] = {"unlock": 1}
+        self.assertNotIn("broken", tangkeys.blocks(f, every=True))
+        util.write_text(f.resolve_path(tangkeys.APPLIED), json.dumps({"bad": 1, "quince": {"rings": ["home"]}}))
+        self.assertEqual(tangkeys.applied(f), {"quince": {"rings": ["home"], "threshold": 1}})
+
+    def test_empty_and_unchanged_bindings_need_no_write(self):
+        f = self.fleet()
+        path = f.resolve_path(tangkeys.APPLIED)
+        tangkeys.keep_applied(f)
+        self.assertFalse(os.path.exists(path))
+        tangkeys.applied_now(f, "quince", {"rings": []})
+        self.assertFalse(os.path.exists(path))
+        tangkeys.applied_now(f, "quince", {"rings": ["home"]})
+        os.utime(path, (100, 100))
+        tangkeys.applied_now(f, "quince", {"rings": ["home"]})
+        tangkeys.applied_now(f, "missing", None)
+        self.assertEqual(os.stat(path).st_mtime, 100)
+
+    def test_without_current_or_saved_rings_a_machine_is_not_bound(self):
+        f = self.fleet(quince={})
+        self.assertNotIn("quince", tangkeys._named(f))
+
+    def test_without_a_tang_server_install_writes_nothing(self):
+        run = mock.Mock()
+        tangkeys.install(host("quince"), "target", run=run)
+        run.assert_not_called()
+
+    def test_only_the_uncached_advertisement_is_requested(self):
+        f = self.fleet()
+        lime = f.hosts["lime"]
+        tangkeys.forget_heard()
+        self.addCleanup(tangkeys.forget_heard)
+        with mock.patch.object(tangkeys, "ask", side_effect=["key quince t {}", "key sloe u {}"]) as ask:
+            tangkeys.advs(f, lime, "infra", ["quince"])
+            tangkeys.advs(f, lime, "infra", ["quince", "sloe"])
+            ask.assert_called_with(lime, "infra", "keys", ["sloe"])
+
+    def test_a_bad_machine_block_still_uses_the_networks_policy(self):
+        self.assertEqual(tangkeys.mode("bad", {"unlock": {"at_boot": "planned"}}), "planned")
+
+    def test_the_binding_on_record_keeps_its_threshold(self):
+        f = self.fleet()
+        binding = {"rings": ["infra", "home"], "threshold": 2}
+        tangkeys.applied_now(f, "quince", binding)
+        self.assertEqual(tangkeys.applied(f)["quince"], binding)
+
+    def test_an_empty_selection_contacts_no_server(self):
+        f = self.fleet()
+        with mock.patch.object(tangkeys, "ask") as ask:
+            self.assertEqual(tangkeys.settle(f, self.servers(f), only=[]), {})
+        ask.assert_not_called()
 
     def test_a_machine_removed_loses_its_keys_everywhere_and_a_new_one_of_its_name_gets_its_own(self):
         """The outside review of 25 Dec 2026 (1.3): nothing called `gone`, and a new machine of a removed one's name got the

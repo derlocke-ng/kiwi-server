@@ -558,6 +558,76 @@ class TestSeedKept(Seeds):
             config.pin_aside(pins, "fig/disk//srv", v)
         self.assertEqual(sorted(pins.values()), ["a", "b", "c"])
 
+    def test_a_manual_password_is_reconsidered_at_the_next_seed(self):
+        before = self.admin()
+        self.has = "set by the person"
+        self.turn(before=before)
+        marker = rotate.THEIRS + "fig.kiwi/immich/admin_password"
+        self.assertIn(marker, self.now().pins())
+        rotate.seed_begin(self.now(), self.ms)
+        self.assertNotIn(marker, self.now().pins())
+        self.assertIn(("fig", "immich.admin_password"), rotate.stuck(self.now(), self.ms))
+
+    def test_an_explicit_password_refusal_tries_each_old_value_once(self):
+        self.admin()
+        f = self.now()
+        rotate.seed_begin(f, self.ms)
+        key = "fig.kiwi/immich/admin_password"
+        old = f.pins()[key]
+        new = derive_secret(f.seed(), "fig.kiwi", "immich", "admin_password")
+        # A previous attempt ended before its answer came back.
+        f.change_pins(lambda p: p.update({rotate.TRIED + key: " ".join([old, new, "unconfirmed"])}))
+        tried = []
+
+        def refused(_t, script, data):
+            if "change-password" in script:
+                tried.append(data.decode().splitlines()[1])
+                e = KiwiError("not a password this app accepts")
+                e.status = 77
+                raise e
+        self.changed(run=refused)
+        self.assertEqual(tried, ["unconfirmed", old])
+        self.assertEqual(f.pins()[key], old)
+        self.assertIn(rotate.THEIRS + key, f.pins())
+
+    def test_only_passwords_missing_from_the_old_seed_need_an_archive_entry(self):
+        self.one(["immich"])
+        g = self.now()
+        rotate.seed_begin(g, self.ms)
+        db = "fig.kiwi/immich/db_password"
+        g.change_pins(lambda p: p.update({db: "from a restored database"}))
+        self.changed()
+        archived = {k.split("/", 2)[2]: v for k, v in g.pins().items() if k.startswith("removed/") and "/immich/" in k}
+        self.assertEqual(archived, {db: "from a restored database"})
+        self.assertIn("from a restored database", g.older_secrets("fig.kiwi", "immich", "db_password"))
+
+    def test_a_returning_app_keeps_a_newer_password_on_the_same_machine(self):
+        self.one(["immich"])
+        f = self.now()
+        key = "fig.kiwi/immich/db_password"
+        f.change_pins(lambda p: p.update({config.MOVED + key: "before", key: "current"}))
+        rotate._moved_back(f, [f.hosts["fig"]])
+        self.assertEqual(f.pins()[key], "current")
+        self.assertNotIn(config.MOVED + key, f.pins())
+
+    def test_a_dormant_apps_current_pin_wins_over_its_last_delivery(self):
+        self.one([])
+        f = self.now()
+        key = "fig.kiwi/immich/db_password"
+        f.change_pins(lambda p: p.update({rotate.GIVEN + key: "delivered", key: "current"}))
+        rotate.seed_begin(f, self.ms)
+        self.assertEqual(f.pins()[key], "current")
+
+    def test_a_disabled_app_is_reported_only_after_its_machine_resolves(self):
+        self.one(["immich"])
+        self.fetches()
+        self.edit(lambda h: h["node"]["modules"].remove("immich"))
+        self.turn()
+        f = self.now()
+        self.assertEqual(rotate.left_behind(f, self.ms, unknown=["fig"]), [])
+        off = [state for what, state, _how in rotate.plan(f, (), self.ms) if what == "Passwords that no rotation reaches"]
+        self.assertEqual(off, ["fig immich (switched off)"])
+
 
 class TestDesktopKept(tn.TestDesktop):
     def refused(self, meanwhile):

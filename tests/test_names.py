@@ -638,7 +638,7 @@ class TestNames(unittest.TestCase):
         def refused(*_a, **_k):
             raise KiwiError("another master holds the network")
         node = types.SimpleNamespace(locked=lambda: False, controllers=lambda: [("pixel", "k")], lock=contextlib.nullcontext(),
-                                     fleet_path=self.path, store=types.SimpleNamespace(sync=lambda: None), _boot_keys_due=False,
+                                     fleet_path=self.path, store=types.SimpleNamespace(sync=lambda: None), _sync_store=lambda: None, _boot_keys_due=False,
                                      audit=lambda *a, **k: None, _allow_soon=lambda: None, start=refused)
         with mock.patch("kiwiserver.unlock.set_controller_key", lambda fleet, name, public: True), \
                 mock.patch("kiwiserver.cli.boot_systems", lambda fleet, names=(): [1]):

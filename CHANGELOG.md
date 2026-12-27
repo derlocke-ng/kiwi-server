@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.444.0 — 2.444.0: write a board's SD card
+
+- Write card… beside a board's Download: its SD card written in this computer or in a card reader of a machine of the network, read back after the write; only plainly removable cards are offered, never a disk in use or one the network knows, and anything else only with its name typed (`kiwi-server card`).
+- secrets autolock and secrets screen-watch ask about this computer and need no network; a bare machine with a plain system disk is no longer refused over a data disk key it never gets; the move plan lists only encrypted data disks; docs/words.md names the machine agent and Kiwi Agent.
+- adding a device or setting up a machine names the master that was not told and why (the page, Kiwi, Kiwi Server, the control node's log); before, enroll's warnings were dropped when it ended well.
+- a master's WireGuard endpoint in both forms: the unlock gate reads IPv6 handshakes, an IPv6 master is written in brackets in configs, the masters' link and the standby list, the OpenWrt script takes one; a Tang server at an IPv6 VPN address gets no IPv4 forward, with a warning.
+
 ## 2.443.0 — 2.443.0: hardening
 
 - Hardening: the kernel settings of the security baseline are written on every server, on Fedora CoreOS, CoreOS in RAM and uCore too (before: Debian and Armbian). New in it: no answers to broadcast pings, `secure_redirects` off.

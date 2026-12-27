@@ -1533,8 +1533,8 @@ update itself then helps the same update. The audit log shows *Updating the cont
 first*; the page is away for a moment, and the control node that comes back on the newer
 release starts the network's update automatically, in the name of whoever pressed the button. If
 the control node does not restart (the newer release did not arrive), the network's update
-starts ten minutes later on the release it has. The control node asks for the newest
-release as above; when neither answers, the update runs as before.
+starts twenty minutes after the control node's own update job ended, on the release it has. The
+control node asks for the newest release as above; when neither answers, the update runs as before.
 
 ### Many machines
 

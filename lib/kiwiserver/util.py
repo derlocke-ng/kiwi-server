@@ -168,15 +168,15 @@ def forwarded_allow():
 _held = __import__("threading").local()
 
 
-def dir_lock(d):
-    """One writer at a time in folder `d`, across processes and threads (flock on d/.kiwi-lock).
+def dir_lock(d, name=".kiwi-lock"):
+    """One writer at a time in folder `d`, across processes and threads (flock on d/.kiwi-lock by default).
     The same thread may take it again inside (a certificate that makes the CA first)."""
     import contextlib
     import fcntl
 
     @contextlib.contextmanager
     def held():
-        key = os.path.realpath(d)
+        key = os.path.realpath(d), name
         mine = getattr(_held, "dirs", None)
         if mine is None:
             mine = _held.dirs = set()
@@ -185,7 +185,7 @@ def dir_lock(d):
             return
         guard_store_dir(d)                  # never the store's folder on disk (a locked store)
         os.makedirs(d, mode=0o700, exist_ok=True)
-        fd = os.open(os.path.join(d, ".kiwi-lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(os.path.join(d, name), os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             mine.add(key)

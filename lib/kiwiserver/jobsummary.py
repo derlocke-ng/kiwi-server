@@ -14,6 +14,7 @@ _PREFIX = re.compile(r"^(?:::\s+|warning:\s+|error:\s+)")
 _ORDER = re.compile(r"^one after the other, each asked before the next: (.+)$")
 _SENDING = re.compile(r"^([a-z0-9-]+): sending the role script")
 _OK = re.compile(r"^([a-z0-9-]+): (?:its \d+ services? answers?|it has no service to ask|back from its reboot|not waited for)")
+_POSTPONED = re.compile(r"^([a-z0-9-]+): its OS update waits for a reboot, but (.+): not rebooted")
 _REBOOTING = re.compile(r"^([a-z0-9-]+): (?:its OS update waits for a reboot|rebooting$)")
 _KEPT = re.compile(r"^([a-z0-9-]+): not rebooted: (.+)$")
 _SKIPPED = re.compile(r"^([a-z0-9-]+) is (unreachable|asleep|the only master left): skipped, nothing changed there(?: \((.*)\))?")
@@ -111,6 +112,10 @@ def summarize(hosts, lines, state="running"):
             if s["state"] in ("waiting", "running"):
                 s.update(state="running", step=STEP["running"])
             continue
+        m = _POSTPONED.match(line) or _KEPT.match(line)
+        if m:
+            at(m.group(1)).update(state="failed", step="", error=_one_line(m.group(2)))
+            continue
         m = _REBOOTING.match(line)
         if m:
             at(m.group(1)).update(state="running", step=STEP["rebooting"])
@@ -118,10 +123,6 @@ def summarize(hosts, lines, state="running"):
         m = _OK.match(line)
         if m:
             at(m.group(1)).update(state="ok", step="")
-            continue
-        m = _KEPT.match(line)
-        if m:
-            at(m.group(1)).update(state="failed", step="", error=_one_line(m.group(2)))
             continue
         m = _SKIPPED.match(line)
         if m:

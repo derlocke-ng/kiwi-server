@@ -89,22 +89,35 @@ def _gaps(tz):
     return out
 
 
+def problems(u):
+    """The same bounds for the fleet, the planner and what the machine agent can read."""
+    errors = []
+    if not isinstance(u, dict):
+        return ["updates must be a mapping"]
+    for key in ("enabled", "release"):
+        if key in u and not isinstance(u[key], bool):
+            errors.append("updates.%s must be true or false" % key)
+    days = u.get("days")
+    if days is None:                # (days: with nothing after it in YAML: every day, as before)
+        days = []
+    if not isinstance(days, list) or any(str(d) not in DAYS for d in days):
+        errors.append("updates.days must be a list of %s" % "/".join(DAYS))
+    if not _TIME.fullmatch(str(u.get("time") or "")):
+        errors.append("updates.time must be HH:MM (24h)")
+    length = str(u.get("length_minutes"))
+    if not re.fullmatch("[0-9]{1,4}", length) or not 0 < int(length) <= DAY:
+        errors.append("updates.length_minutes must be an integer from 1 to %d" % DAY)
+    return errors
+
+
 def parse(u):
     """(day numbers, start in minutes, length in minutes) of an updates block, or None: off, or written in a way
     nobody can read (validate says so). No days: every day."""
-    u = u if isinstance(u, dict) else {}
-    if not u.get("enabled", True):
+    if problems(u) or not u.get("enabled", True):
         return None
     days = u.get("days") or []
-    if not isinstance(days, list) or any(str(d) not in DAYS for d in days):
-        return None
-    m = _TIME.match(str(u.get("time") or ""))
-    try:
-        length = int(u.get("length_minutes") or 0)
-    except (TypeError, ValueError):
-        return None
-    if not m or not 0 < length <= DAY:
-        return None
+    m = _TIME.match(str(u["time"]))
+    length = int(u["length_minutes"])
     return ([DAYS.index(str(d)) for d in days] or list(range(7)), int(m.group(1)) * 60 + int(m.group(2)), length)
 
 

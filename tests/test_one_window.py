@@ -83,6 +83,31 @@ class TestOneWindow(Base):
         # one master in use, and a standby master: as any machine
         self.assertIsNone(self.at(self.net(), "gate"))
 
+    def test_window_values_agree(self):
+        from kiwiserver import pieces
+        for key, value in (("length_minutes", 1441), ("length_minutes", 1.5), ("enabled", "false"), ("release", "false"), ("days", "")):
+            with self.subTest(key=key):
+                u = dict(WED, **{key: value})
+                h = self.net(updates=u).hosts["sh3"]
+                self.assertTrue(any("updates." + key in e for e in h.validate(self.roles)))
+                self.assertIsNone(windows.parse(u))
+                self.assertEqual(pieces.window_of(u), "-")
+                valid = self.net(updates=WED).hosts["sh3"]
+                role = self.prepare(valid)
+                valid.cfg["updates"][key] = value
+                with self.assertRaises(rolesmod.KiwiError):
+                    rolesmod.render_script(valid, role, VERSION)
+
+    def test_no_days_is_every_day(self):
+        self.assertEqual(windows.problems(dict(WED, days=None)), [])
+        self.assertEqual(windows.parse(dict(WED, days=None))[0], list(range(7)))
+
+    def test_a_short_window_caps_the_delay(self):
+        from kiwiserver.targets import coreos, debian
+        h = self.net(updates=dict(WED, length_minutes=1)).hosts["sh3"]
+        for timer in (coreos.staged_reboot_units(h)[1]["contents"], debian.reboot_units(h)[1]):
+            self.assertIn("RandomizedDelaySec=0min", timer)
+
     def test_the_times_of_two_masters_meet_or_not(self):
         self.assertTrue(windows._meet((6, 0, 120), (6, 60, 120)))
         self.assertFalse(windows._meet((6, 0, 120), (6, 120, 120)))

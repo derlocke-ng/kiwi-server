@@ -605,6 +605,7 @@ class Control:
         self._opened_beside = {}              # machine -> the restart (its last report's time) Unlock disk was started for
         self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
         self._pieces_stamp = None             # the network as it was when they were made last
+        self._pieces_missing = set()          # the machines whose bundles could not be made at the last run
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
         self._orders_lock = threading.Lock()  # orders.json
         self._kept_seen = {}                  # machine -> what it said it keeps of an app's data from before (_note_kept)
@@ -1634,8 +1635,10 @@ class Control:
     def _save(self):
         """What is open, onto the disk. When that fails the loop does it again (save_again)."""
         try:
-            self.save_fleet()
-            self.store.sync()
+            # a controller's push over SSH holds the same lock while it puts its files in (controlsync.push): never half of each
+            with util.dir_lock(self.fleet_dir, ".push.lock"):
+                self.save_fleet()
+                self.store.sync()
         except OSError as e:
             self._unsaved = e.strerror or "the disk did not take them"
             raise
@@ -1689,7 +1692,11 @@ class Control:
     def save_fleet(self):
         """A fleet file a job changed, encrypted back to disk (needs the public keys only). KiwiError: a controller's push lies
         there that this node did not open yet, and nothing is saved over it."""
-        def beside(name, path):         # (a push over SSH takes no lock of this node: looked at right before the rename too)
+        with util.dir_lock(self.fleet_dir, ".push.lock"):      # (as a push over SSH: controlsync.push)
+            self._save_fleet()
+
+    def _save_fleet(self):
+        def beside(name, path):         # (a push over SSH waits for the lock above: looked at right before the rename too)
             if name in self._age and (not os.path.isfile(path + ".age") or util.sha256_file(path + ".age") != self._age[name]):
                 raise util.Unsaved("not-saved", self.NOT_SAVED % self.IN_BETWEEN)
         for name, was in list(self._saved.items()):
@@ -2945,7 +2952,7 @@ class Control:
         return {"running": VERSION, "newest": newest, "asked": asked, "answered": answered,
                 "newer": selfupdate.takes(VERSION, newest),
                 "major": major if selfupdate.newer(VERSION, major) and not selfupdate.takes(VERSION, major) else "",
-                "silent": bool(asked) and asked - (answered or got.get("since", asked)) >= 2 * self.RELEASE_EVERY}
+                "silent": got.get("misses", 0) >= 2}
 
     def release_tick(self, now=None):
         """Is a newer kiwi-server release out (asked every RELEASE_EVERY)? Overview says so with Update network. With
@@ -2957,10 +2964,10 @@ class Control:
         if now - got.get("asked", -1e12) >= self.RELEASE_EVERY:
             newest = self.newest_release()
             major = self.newest_major() if newest else ""
-            # (no answer: what it knew stays, and since when nobody answers is kept: Home says so after the second time)
+            # (no answer: what it knew stays, and the questions in a row nobody answered are counted: Home says so after the second)
             self._release = got = {"newest": newest or got.get("newest") or "", "major": major or got.get("major") or "",
                                    "asked": now, "answered": now if newest else got.get("answered", 0),
-                                   "since": got.get("since", now)}
+                                   "misses": 0 if newest else got.get("misses", 0) + 1}
         state = self.release_state()
         if not state["newer"] or self.locked() or getattr(self, "_release_started", "") == state["newest"]:
             return None
@@ -4538,7 +4545,7 @@ class Control:
         from . import controlsync
         if set(files) - set(controlsync.ON_NODE) or not {"secrets.age", "secrets.recipients", "fleet.yaml.age"} <= set(files):
             raise KiwiError("not network data: %s" % ", ".join(sorted(files)))
-        with self.lock.anyway():
+        with self.lock.anyway(), util.dir_lock(self.fleet_dir, ".push.lock"):
             self._change_begins()
             if not self.locked():
                 if not self._key():             # (it would be shelved, and what is changed here meanwhile lost)
@@ -5354,6 +5361,7 @@ class Control:
         join_wait = self.media_join_group(action, hosts, user, only)
         jid = job or self.job_id()
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid)
+        network = action == "update" and not hosts
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user, "person": self.person_of(user),
@@ -5361,6 +5369,8 @@ class Control:
                 "asked": self.clock(), "priority": "control" if user in self.OWN else "person",
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
+        if network:                 # the whole network, its machines filled in above: no try for the machines of the book
+            meta["network"] = True
         if step:
             meta["step"] = True
         if join_wait:
@@ -9121,14 +9131,15 @@ class Control:
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()
         before = json.dumps(data, sort_keys=True)
-        own = meta.get("user") == "control"
+        # a try this node made by itself for the machines of the book; not its update of the whole network (its window, a release)
+        own = meta.get("user") == "control" and not meta.get("network") and bool(meta.get("hosts"))
         if meta["action"] == "update" and not own:
             # an update in steps that stopped stays stopped: the machines after the stop are "not touched", and no
             # apply comes for them a minute later (kiwi2, 13 Dec 2026: damson was applied after every stop at
             # crumble). Only who was away or asleep waits, for its update
             wanted = [h for h in wanted if h in away]
-        for h in list(data):
-            if h in done or h not in names:
+        for h in list(data):        # (an apply does not end an update that waits: its images and its reboot)
+            if h not in names or (h in done and (meta["action"] == "update" or data[h].get("action") != "update")):
                 del data[h]
         for h in wanted:
             if h in done:
@@ -9137,6 +9148,8 @@ class Control:
                 continue                    # meanwhile (applied by a person, or given up): it stays out
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "",
                                 "action": "update" if meta["action"] == "update" else "apply"}
+            if meta["action"] == "update":      # an apply that waited becomes the update: never the other way
+                e["action"] = "update"
             if own and h not in kept:
                 e["tries"] = int(e.get("tries") or 0) + 1
             if e["tries"] >= self.RETRIES:
@@ -9262,10 +9275,17 @@ class Control:
                 if r.returncode != 0:
                     self._pieces_failed = time.monotonic()
                     util.warn("control: the machines' bundles: %s" % (r.stderr.strip().splitlines() or ["?"])[-1][:300])
+                    # the last good bundles stay; their sums cannot say that a machine has a change that was not made: it
+                    # shows as failed, and the run is tried again (a review, 27 Dec 2026)
+                    missing = re.search(r"no bundle for: ([a-z0-9, -]+)$", r.stderr.strip(), re.M)
+                    if missing:
+                        self._pieces_missing = set(missing.group(1).split(", "))
                     if not r.stdout.strip():        # nothing was made at all: tried again; else the rest holds
                         return
                 if self._pieces_stamp is making:
-                    self._pieces_stamp = stamp
+                    if not r.returncode:
+                        self._pieces_stamp = stamp
+                        self._pieces_missing = set()
                     noted = self._rev() != stamp[1]
                 # each machine whose pieces this run made (`NAME PLAIN SECRET`), also when another one's failed: what changed before
                 # the run began is in them (_join_rules)
@@ -9278,7 +9298,8 @@ class Control:
                 self._pieces_making.release()
             if noted and more:      # it noted what the machines get (rotate.note_given): on the disk, and settled before one comes for it
                 try:
-                    self.store.sync()
+                    with util.dir_lock(self.fleet_dir, ".push.lock"):      # (as _save)
+                        self.store.sync()
                 except (KiwiError, OSError) as e:
                     util.warn("control: what the machines were given is not on the disk yet: %s" % e)
                 run(block, more=False)
@@ -9334,6 +9355,8 @@ class Control:
                 told = dict(told, held=[])
             st = pieces.state(pieces.read_sums(self.pieces_dir, name), told)
             if st:
+                if name in self._pieces_missing:
+                    st.update(state="failed", said="its bundle could not be made")
                 # one that has not reported for a while follows only once it is back (the research of 13 Dec 2026:
                 # "it follows within a minute" stood for ever under a machine that was off, asleep or refused)
                 if st["state"] == "follows" and self.clock() - came > self.ENGINE_AWAY:

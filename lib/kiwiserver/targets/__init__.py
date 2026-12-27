@@ -185,6 +185,10 @@ if command -v flock >/dev/null 2>&1; then
     n=$(left); [ "$n" -gt 0 ] || n=1
     if ! flock -w "$n" 8; then echo "$why, but an apply ran until the window's end: the next window"; stay; fi
 fi
+# a backup or a firmware update may have begun while it waited for the lock, and the window may be over (a review, 27 Dec 2026)
+who=$(held); job=$(busy)
+if [ -n "$who$job" ]; then echo "$why, but ${who:-$job} holds the restart back: the next window"; stay; fi
+if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
 rm -f %(held)s %(skipped)s
 echo "$why, rebooting"
 mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down

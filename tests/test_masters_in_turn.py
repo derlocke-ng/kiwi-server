@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import careful, cli, connect as connectmod, control as controlmod, jobsummary, remote, util  # noqa: E402
+from kiwiserver import careful, cli, connect as connectmod, control as controlmod, jobsummary, remote, turns, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_careful import host  # noqa: E402
 from test_kiwiserver import Base, StoreBase, apart, eventually, have  # noqa: E402
@@ -137,8 +137,8 @@ class TestAMasterIsBack(unittest.TestCase):
             return "is unreachable"
         both = [gate, gateb]
         self.assertEqual(careful.other_masters_gone(gateb, both, {"gate": "is not back"}, look), {"gate": "is not back"})
-        self.assertEqual(careful.other_masters_gone(gateb, both, {"gate": ""}, look), {})        # taken, and well
-        self.assertEqual(looked, [])
+        self.assertEqual(careful.other_masters_gone(gateb, both, {"gate": ""}, look), {"gate": "is unreachable"})
+        self.assertEqual(looked, ["gate"])     # it was well when its turn ended, and went away since
         self.assertEqual(careful.other_masters_gone(gate, both, {}, look), {"gate-b": "is unreachable"})     # not taken yet: asked
         self.assertEqual(careful.other_masters_gone(node, both, {"gate": "is unreachable"}, look), {})       # any other machine goes on
         self.assertEqual(careful.other_masters_gone(gate, [], {}, look), {})                                 # one master
@@ -202,6 +202,8 @@ class TestUpdateTakesThemInTurn(Base):
         def role(tgt, script, prefix="", **k):
             name = tgt.split("@")[-1].split(".")[0]
             self.events.append("role " + name)
+            if script == cli.UPDATE_IMAGES:
+                return getattr(self, "image_result", 0)
             if self.agent:
                 self.agent(name)
             return 0
@@ -228,8 +230,53 @@ class TestUpdateTakesThemInTurn(Base):
     def test_the_second_one_after_the_first_is_back(self):
         rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(self.events, ["look gate-b", "role gate", "back gate", "role gate-b", "back gate-b"])
+        self.assertEqual(self.events, ["look gate-b", "look gate-b", "role gate", "back gate", "look gate", "look gate", "role gate-b", "back gate-b"])
         self.assertIn("gate: its VPN server and its Pi-hole are back, 1 peer shook hands with it", out)
+
+    def test_failed_image_update_stops_the_job(self):
+        self.image_result = 1
+        rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--update", "gate", "gate-b")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("container images were not updated", err)
+        self.assertNotIn("role gate-b", self.events)
+
+    def test_no_turn_no_apply(self):
+        with self.assertRaises(KiwiError):
+            careful.claim(self.f.hosts["gate"], answers(KiwiError("no turn")), lambda h: h.name)
+        self.assertNotIn("|| true", careful.CLAIM)
+        self.assertTrue(careful.CLAIM.startswith("[ ! -f %s ] || " % turns.PATH))      # (a master without a window of its own yet)
+        with mock.patch.object(careful, "claim", side_effect=KiwiError("gate could not claim its turn: no answer")):
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("gate could not claim its turn: no answer. Stopped here. Not touched: gate, gate-b", err)
+            self.assertEqual([e for e in self.events if e.startswith("role")], [])
+            # asked for by itself: a person's word, applied all the same
+            self.events = []
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "gate")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("gate could not claim its turn: no answer: applied all the same, asked for by itself", err)
+            self.assertIn("role gate", self.events)
+
+    def test_no_reboot_when_the_other_master_left_during_the_role(self):
+        self.agent = lambda name: self.away.add("gate-b")
+        with mock.patch.object(careful, "needs_restart", lambda h, tgt, **k: (True, "boot-1")), \
+                mock.patch.object(careful, "kept_from_restart", lambda *a, **k: ""), \
+                mock.patch.object(careful, "held_from_restart", lambda *a, **k: ""), \
+                mock.patch.object(careful, "restart_and_wait", lambda h, *a, **k: self.events.append("reboot " + h.name)):
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--update", "--reboot", "gate", "gate-b")
+        self.assertNotIn("reboot gate", self.events)
+        self.assertIn("gate: its OS update waits for a reboot, but gate-b is unreachable: not rebooted (its maintenance window "
+                      "reboots it)", out)
+
+    def test_a_reboot_waits_for_a_backup(self):
+        with mock.patch.object(careful, "needs_restart", lambda h, tgt, **k: (True, "boot-1")), \
+                mock.patch.object(careful, "kept_from_restart", lambda *a, **k: ""), \
+                mock.patch.object(careful, "held_from_restart", lambda h, *a, **k: "its backup runs (kn-backup.service)" if h.name == "gate" else ""), \
+                mock.patch.object(careful, "restart_and_wait", lambda h, *a, **k: self.events.append("reboot " + h.name)):
+            rc, out, err = self.run_cli("apply", self.f.path, "--careful", "--reboot", "gate", "gate-b")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("gate: its OS update waits for a reboot, but its backup runs (kn-backup.service): not rebooted", out)
+        self.assertEqual([e for e in self.events if e.startswith("reboot")], ["reboot gate-b"])
 
     def test_a_first_one_that_is_not_back_stops_it_before_the_second(self):
         self.back["gate"] = ["its VPN server is not up", "its Pi-hole does not answer"]
@@ -261,8 +308,8 @@ class TestUpdateTakesThemInTurn(Base):
         with mock.patch.object(careful, "claim", lambda h, *a: self.events.append("claim " + h.name)), \
                 mock.patch.object(careful, "unclaim", lambda h, *a: self.events.append("unclaim " + h.name)):
             self.assertEqual(self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")[0], 0)
-            self.assertEqual(self.events, ["claim gate", "look gate-b", "role gate", "back gate", "unclaim gate",
-                                           "claim gate-b", "role gate-b", "back gate-b", "unclaim gate-b"])
+            self.assertEqual(self.events, ["claim gate", "look gate-b", "claim gate", "look gate-b", "role gate", "back gate", "unclaim gate",
+                                           "claim gate-b", "look gate", "claim gate-b", "look gate", "role gate-b", "back gate-b", "unclaim gate-b"])
             self.events, self.away = [], {"gate"}                   # left alone: it lets go of it
             self.run_cli("apply", self.f.path, "--careful", "gate", "gate-b")
             self.assertEqual(self.events, ["claim gate-b", "unclaim gate-b"])
@@ -424,7 +471,7 @@ class TestUpdateTakesThemInTurn(Base):
         self.assertEqual(rc, 1)
         self.assertIn("gate is the only master left: skipped, nothing changed there (gate-b is not well (it still says that it stops);", err)
         # its own turn: the first carries everyone and is well, so it is applied, and then not back
-        self.assertEqual(self.events, ["look gate-b", "look gate", "role gate-b", "back gate-b"])
+        self.assertEqual(self.events, ["look gate-b", "look gate", "look gate", "role gate-b", "back gate-b"])
         self.assertIn("gate-b is applied, and it still says that it stops. Stopped here. Not touched: none", err)
 
     def test_asked_for_by_itself_it_is_applied(self):
@@ -447,7 +494,7 @@ class TestUpdateTakesThemInTurn(Base):
         self.back.clear()
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_OWN": "1"}):             # the other one well: it gets its update
             rc, _out, err = self.run_cli("apply", self.f.path, "--careful", "gate")
-        self.assertEqual((rc, self.events), (0, ["look gate-b", "role gate", "back gate"]), err)
+        self.assertEqual((rc, self.events), (0, ["look gate-b", "look gate-b", "role gate", "back gate"]), err)
 
     def test_one_master_is_asked_nothing_new(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": {"role": "master", "master": self.master()}}})
@@ -506,7 +553,11 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
         # the other master answers, with something wrong: it may carry nobody, and this one waits on
         c._retrying.clear()
         self.assertIsNone(c._apply_who_is_back({"gate": {"state": "bad"}, "gate-b": {"state": "ok"}}))
-        self.assertTrue(c._apply_who_is_back({"gate": {"state": "warn"}, "gate-b": {"state": "bad"}}))     # (itself: as any machine)
+        new = c._apply_who_is_back({"gate": {"state": "warn"}, "gate-b": {"state": "bad"}})     # (itself: as any machine)
+        self.assertTrue(new)
+        # Its thread also writes the waiting book. Keep the network's files until that is done.
+        eventually(lambda: c.job(new), lambda j: j["state"] not in ("waiting", "running"))
+        self.assertEqual(c.waiting()["gate-b"]["action"], "update")
 
     def test_its_own_job_tells_the_command_that_nobody_asked(self):
         seen = os.path.join(self.tmp, "seen")
@@ -527,7 +578,10 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
         c.fleet_info = lambda *a, **k: {"hosts": [{"name": "gate-b", "phase": "applied"}], "masters": [{"name": "gate-b"}]}
         c._retrying.clear()
         c._write_waiting({"gate-b": {"since": 1, "tries": 0, "user": "admin", "action": "apply"}})
-        self.assertEqual(c.job(c._apply_who_is_back({"gate-b": {"state": "ok"}}))["hosts"], ["gate-b"])
+        new = c._apply_who_is_back({"gate-b": {"state": "ok"}})
+        self.assertEqual(c.job(new)["hosts"], ["gate-b"])
+        eventually(lambda: c.job(new), lambda j: j["state"] not in ("waiting", "running"))
+        self.assertEqual(c.waiting()["gate-b"]["tries"], 0)
 
 
 if __name__ == "__main__":

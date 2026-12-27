@@ -211,6 +211,15 @@ class TestTurns(Base):
         self.assertTrue(1800 <= self.waited() < 1860 + 200, self.waited())
         self.assertIn("systemctl start --no-block kiwi-stack-update.service", util.read_text(self.d + "/calls"))
 
+    def test_a_long_apply_keeps_its_turn(self):
+        self.machine()
+        self.assertEqual(self.run_it("claim", 90)[0], 0)
+        self.assertIn("done idle", util.read_text(self.d + "/calls"))
+        self.then("bin/systemctl", 'if [ "$1" = is-active ] && [ ! -f looked ]; then touch looked; exit 0; fi; exit 1')
+        self.assertEqual(self.run_it("done", "idle")[0], 0)
+        self.assertGreater(self.waited(), 0)
+        self.assertFalse(self.word())
+
     def test_a_turn_from_before_the_machines_start_is_over(self):
         self.machine()
         self.run_it("claim", 90)

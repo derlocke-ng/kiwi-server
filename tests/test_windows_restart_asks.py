@@ -275,6 +275,12 @@ class TestTheRestartAsksFirst(unittest.TestCase):
         self.assertLessEqual(len(facts.WORDS["restart-held-standby"][1]), 50)
         self.assertLessEqual(len(facts.HINTS["restart-held-standby"]), 140)
 
+    def test_a_backup_or_the_end_of_the_window_while_waiting_for_the_lock(self):
+        for changed in ("echo 9999999999 > %s/now" % self.tmp, "touch %s/backup" % self.tmp):
+            self.fake("flock", changed)
+            said, restarted, _ = self.window(0, gate=False, edit=(("busy() {", "busy() { if [ -e %s/backup ]; then echo backup; return; fi;" % self.tmp),))
+            self.assertFalse(restarted, said)
+
     def test_an_apply_ends_before_the_restart_and_none_begins(self):
         """The review of 26 Dec 2026: the window's restart came in the middle of an apply over SSH (its role, a disk's binding,
         its boot system made anew). It takes the apply lock first, as the machine agent's apply does, and holds it into the reboot."""

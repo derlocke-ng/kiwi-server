@@ -621,6 +621,7 @@ class Control:
         self._ident = None                    # the key the password made, while the store is open (_identity)
         self._key_lock = threading.RLock()    # it is set, or the store closes: one of them (after answers.steady, never before)
         self._unsaved = ""                    # why the last save failed: the loop saves again, Overview says so until then
+        self._replaced = None                 # when a controller's network data replaced changes that were never saved
         self._held_closed = False             # a person pressed Lock: it stays closed until a login or a restart
         self._saved = {}                      # name -> sha256 of the fleet file as it was last saved or opened
         self._age = {}                        # name -> sha256 of its encrypted file on disk, as this process left it
@@ -1609,6 +1610,7 @@ class Control:
                   "Nothing was changed"
     NOT_SAVED = "not saved on the control node's disk: %s"
     IN_BETWEEN = "a controller's network data came in between. Do it again"
+    REPLACED_SAID = 86400       # seconds Overview says that changes never saved were replaced
 
     def _waits(self):
         """Why nothing may change here now, "" when it may: a controller's push lies on the disk that this node cannot open.
@@ -1643,6 +1645,7 @@ class Control:
 
     PUSH_WAIT = 20      # seconds a change here waits for a push over SSH that is under way, at most (it may have stalled)
     SYNC_RUNS = "a controller's sync is not finished"
+    CAME_IN = "a controller's network data came in between"
 
     def _push_lock(self, timeout=None):
         """The lock a controller's push over SSH holds while it puts the encrypted files in (controlsync.push, flock on
@@ -1658,8 +1661,8 @@ class Control:
         try:
             with self._push_lock():
                 yield
-        except util.LockBusy:
-            self._unsaved = self.SYNC_RUNS
+        except util.LockBusy:           # (one sync came in while this waited, and the next one stalls: it is not saved any more)
+            self._unsaved = self.CAME_IN if self._pushed() else self.SYNC_RUNS
             raise
 
     def _sync_store(self):
@@ -1667,20 +1670,32 @@ class Control:
         with self._saving():
             return self.store.sync()
 
+    def _changed_here(self):
+        """Is something open here that the encrypted files do not have?"""
+        return any(os.path.isfile(self._fleet_file(n)) and util.sha256_file(self._fleet_file(n)) != sha for n, sha in self._saved.items()) \
+            or self.store.changed()
+
+    def _write_both(self):
+        """The fleet files and the store as one revision, _push_lock held: both, or none beside a push that came in (it may have
+        replaced only one of them, and the other one was written over it)."""
+        if self._pushed() and self._changed_here():
+            raise util.Unsaved("not-saved", self.NOT_SAVED % self.IN_BETWEEN)
+        self.save_fleet()
+        self._sync_store()
+
     def _save(self):
         """What is open, onto the disk. When that fails the loop does it again (save_again)."""
         try:
             # a controller's push over SSH holds the same lock while it puts its files in (controlsync.push): never half of each
             with self._saving():
-                self.save_fleet()
-                self._sync_store()
+                self._write_both()
         except util.LockBusy:       # (_saving noted it)
             raise
         except OSError as e:
             self._unsaved = e.strerror or "the disk did not take them"
             raise
         except KiwiError:
-            self._unsaved = "a controller's network data came in between" if self._pushed() else "they could not be encrypted"
+            self._unsaved = self.CAME_IN if self._pushed() else "they could not be encrypted"
             raise
         if self._unsaved:
             self._unsaved = ""
@@ -1704,14 +1719,19 @@ class Control:
             return None
         if self._waits():
             return {"title": "Network data waits", "text": "A controller sent it. Log in with the network password to open it."}
-        return {"title": "Changes not saved", "text": "In memory only: %s. Saving is tried again every minute." % self._unsaved} if self._unsaved else None
+        if self._unsaved:
+            return {"title": "Changes not saved", "text": "In memory only: %s. Saving is tried again every minute." % self._unsaved}
+        if self._replaced is not None and self.clock() - self._replaced < self.REPLACED_SAID:
+            return {"title": "Changes not saved", "text": "A controller's network data replaced them. Make them again."}
+        return None
 
     CANNOT_OPEN = "log in on the control page with the network password first: after its restart it cannot open what is synced " \
                   "to it. Nothing was taken"
 
     def _can_change(self):
         """For a change that takes no lock (a desktop's enrolment): as _change_begins, before anything of it counts."""
-        self.reload_if_pushed(timeout=self.EXPORT_WAIT)
+        if self.reload_if_pushed(timeout=self.EXPORT_WAIT) == "busy":
+            raise util.Unsaved("sync-running", self.SYNC_RUNS + ": nothing was changed. Try again in a moment")
         if self.locked():           # (what was pushed has another network password: it closed)
             raise util.Unsaved("login-first", "the secret store is closed: log in")
         if self._pushed():
@@ -3417,7 +3437,8 @@ class Control:
         (The push refuses when this node changed its own since the last sync.) When the
         password changed with it, the old key opens nothing: locked until the new one logs in.
         `wait=False`: only when nothing else holds the lock now (a job about to start);
-        `timeout`: seconds to wait for it at most. "busy": a push over SSH did not end in that time, and nothing was opened."""
+        `timeout`: seconds to wait for it at most. "busy": a push over SSH did not end in what was left of them, or in PUSH_WAIT
+        (every change here waits meanwhile), and nothing was opened."""
         end = None if timeout is None else time.monotonic() + timeout
         if self.locked() or not self._key():
             return None
@@ -3428,7 +3449,7 @@ class Control:
         try:
             if not self._pushed():
                 return None
-            return self._reload(0 if not wait else None if end is None else max(0, end - time.monotonic()))
+            return self._reload(0 if not wait else None if end is None else min(self.PUSH_WAIT, max(0, end - time.monotonic())))
         except util.LockBusy:
             return "busy"
         finally:
@@ -3440,17 +3461,27 @@ class Control:
             return self._reload_held()
 
     def _reload_held(self):
+        lost = bool(self._unsaved)              # (the push wins; whoever was told "saving is tried again" hears it)
+        with contextlib.suppress(KiwiError, OSError):
+            lost = lost and self._changed_here()
         try:
             self._open(self._identity)
             self._unsaved = ""
             self.audit("control", "took the pushed network data")
+            self._say_replaced(lost)
             self._answers_own()
             return "reloaded"
         except KiwiError:
             self.answers.keep_own()
             self._close()
             self.audit("control", "closed: the pushed secret store does not open with the old password")
+            self._say_replaced(lost)
             return "locked"
+
+    def _say_replaced(self, lost):
+        if lost:
+            self._replaced = self.clock()
+            self.audit("control", "the changes that were not saved are gone: a controller's network data replaced them")
 
     # ---- controllers: the computers that can open the store ------------------------------
     # (design/controllers.md, step 1: every controller is fully trusted.) A controller is one
@@ -4570,22 +4601,21 @@ class Control:
             return {name: util.read_bytes(os.path.join(self.fleet_dir, name)) for name in controlsync.ON_NODE
                     if os.path.isfile(os.path.join(self.fleet_dir, name))}
         try:
-            if self.lock.acquire(timeout=self.EXPORT_WAIT):
-                try:
-                    with self._push_lock(self.EXPORT_WAIT):         # (one revision: not half of a push over SSH)
-                        if not self.locked() and not self._pushed():
+            alone = self.lock.acquire(timeout=self.EXPORT_WAIT)
+            try:
+                until = time.monotonic() + self.EXPORT_WAIT
+                for _ in range(10):
+                    with self._push_lock(max(0, until - time.monotonic())), contextlib.suppress(FileNotFoundError):
+                        if alone and not self.locked() and not self._pushed():
                             self.save_fleet()
-                        return controlsync.node_digest(self.fleet_dir), read()
-                finally:
+                        files = read()
+                        revision = controlsync.node_digest(self.fleet_dir)
+                        if read() == files:     # (a command, a job's too, does not take this lock: no file was replaced meanwhile)
+                            return revision, files
+                    time.sleep(0.3)
+            finally:
+                if alone:
                     self.lock.release()
-            until = time.monotonic() + self.EXPORT_WAIT
-            for _ in range(10):
-                with self._push_lock(max(0, until - time.monotonic())), contextlib.suppress(FileNotFoundError):
-                    files = read()
-                    revision = controlsync.node_digest(self.fleet_dir)
-                    if read() == files:     # (a job's own command does not take this lock: no file was replaced meanwhile)
-                        return revision, files
-                time.sleep(0.3)
         except util.LockBusy:
             pass
         raise util.NamedError("being-written", self.BEING_WRITTEN)
@@ -5733,7 +5763,8 @@ class Control:
     # waited behind the update that waited for the disk)
     FREE = ("unlock", "address-allow", "wake", "vps-restart")
 
-    PUSHED_WAIT = 300       # seconds a job waits for the lock to take a copy pushed over SSH
+    PUSHED_WAIT = 300       # seconds a job waits for the node's lock to take a copy pushed over SSH (for a push that is not
+    #                         finished: PUSH_WAIT, as every change; it holds the node's lock meanwhile)
 
     def _run(self, meta, argv, secret=None):
         ASKS.set(False)                 # (a job waits for its turn, never refused as a request is: Gate.WAITERS)
@@ -6695,8 +6726,7 @@ class Control:
             try:
                 if not self.locked():
                     with self._push_lock():     # (one revision, as _save; never for ever either)
-                        self.save_fleet()
-                        self._sync_store()
+                        self._write_both()
             except (KiwiError, OSError) as e:       # (it goes on: the other one is the control node already)
                 util.warn("control: the network data here was not saved before that: %s" % e)
                 self.audit("control", "the network data here was not saved before %s took over" % theirs["name"])
@@ -6704,8 +6734,15 @@ class Control:
             has = os.path.join(self.dir, "spare-has")
             work = os.path.join(self.run, "spare")
             os.makedirs(work, mode=0o700, exist_ok=True)
-            with contextlib.suppress(OSError):
-                takeover.keep_unsent(self.fleet_dir, work, util.read_text(has).strip() if os.path.isfile(has) else "", self.clock())
+
+            def keep():
+                with contextlib.suppress(OSError):
+                    takeover.keep_unsent(self.fleet_dir, work, util.read_text(has).strip() if os.path.isfile(has) else "", self.clock())
+            try:
+                with self._push_lock(self.EXPORT_WAIT):
+                    keep()
+            except util.LockBusy:       # (a push replaces the files at its very end: one that stalled has not yet)
+                keep()
             known, noted = self.pages(), chargemod.holders(self.fleet_dir).get(theirs["name"]) or {}
             if known != chargemod.pages(self.fleet_dir):        # (a damaged note, a restored copy: its spare's page says where to go on)
                 chargemod.note_holder(self.fleet_dir, theirs["name"], [known[1], known[0]], noted.get("at") or [])

@@ -107,6 +107,22 @@ class TestOneWindow(Base):
                 self.assertEqual(pieces.window_of(u), "-")
         self.assertEqual(pieces.window_of(None), "-")
         self.assertEqual(pieces.window_of(dict(WED, days=[])), "Mon,Tue,Wed,Thu,Fri,Sat,Sun@03:30+90")
+        for key in ("time", "length_minutes"):                      # (a block without one of them: no window, no error)
+            self.assertEqual(pieces.window_of({k: v for k, v in WED.items() if k != key}), "-")
+
+    def test_what_a_machine_renders_with_is_the_window_its_agent_gets(self):
+        """Read as a fleet file is, with what sh3 inherits; "sun" is no day of the fleet file's, though the agent's window reads it."""
+        from kiwiserver import pieces
+        for updates, own, window in ((dict(WED, days=[]), None, "Mon,Tue,Wed,Thu,Fri,Sat,Sun@03:30+90"), (WED, {"time": "22:15"}, "Wed@22:15+90"),
+                                     (WED, {"days": ["Sat", "Sun"], "length_minutes": 1}, "Sat,Sun@03:30+1"), (WED, {"enabled": False}, "-")):
+            with self.subTest(updates=updates, own=own):
+                h = self.net(updates=updates, own={"updates": own} if own else None).hosts["sh3"]
+                role = self.prepare(h)
+                self.assertFalse([e for e in h.validate(self.roles) if "updates" in e])
+                self.assertTrue(rolesmod.render_script(h, role, VERSION))
+                self.assertEqual(pieces.window_of(h.updates()), window)
+        h = self.net(updates=dict(WED, days=["sun"])).hosts["sh3"]
+        self.assertTrue([e for e in h.validate(self.roles) if "updates.days" in e])
 
     def test_what_our_own_forms_write_is_never_refused(self):
         """An apply refuses an updates block with a mistake (roles.render_script). What the settings form and the API (the same code)
@@ -114,7 +130,7 @@ class TestOneWindow(Base):
         import copy
         import itertools
         import yaml
-        from kiwiserver import config, form, setup
+        from kiwiserver import config, form, pieces, setup
         from test_app_changes import TARGETS, schema
         typed = {"enabled": ("yes", "no"), "days": ("", " ", "Sun", "Mon Tue Wed Thu Fri Sat Sun", " Sat  Sun "),
                  "time": ("", "00:00", "03:30", "22:15", " 23:59 "), "length_minutes": ("", "1", " 90 ", "0090", "+90", "1440", 90),
@@ -140,6 +156,7 @@ class TestOneWindow(Base):
                     u = dict(config.DEFAULTS["updates"], **(saved["defaults"].get("updates") or {}))
                     u.update((saved["hosts"]["sh3"].get("updates") or {}))
                     self.assertEqual(windows.problems(u), [], (host, had, dict(zip(keys, values))))
+                    self.assertEqual(pieces.window_of(u) == "-", not u["enabled"], u)       # (the agent reads it too)
         self.assertEqual(windows.problems(config.DEFAULTS["updates"]), [])
         made, _files = setup.make({"domain": "papaya.example", "timezone": "UTC", "keyboard": "us", "admin_key": "generate",
                                     "master_address": "203.0.113.7"}, self.tmp)

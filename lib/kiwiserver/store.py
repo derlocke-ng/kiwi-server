@@ -1778,6 +1778,13 @@ class Store:
                 f.write(digest)
             return True
 
+    def changed(self):
+        """Is something in the open store that secrets.age does not have?"""
+        if not self.is_open():
+            return False
+        with util.dir_lock(self.runtime()), open(self._digest_file()) as f:
+            return f.read() != hashlib.sha256(snapshot(self._tree())).hexdigest()
+
     def seal(self):
         """secrets.age encrypted anew for the keys on its list now, whether something changed or not: a network backup that is
         all that is left of a network takes it so (netdelete.keep_backup). The store has to be open."""

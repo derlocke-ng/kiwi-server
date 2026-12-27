@@ -165,6 +165,64 @@ class Update(unittest.TestCase):
                              "a controller's sync is not finished: nothing was changed. Try again in a moment")
             opened.assert_not_called()
 
+    def test_a_sync_that_came_in_while_a_save_waited_for_the_next_one(self):
+        """The change cannot be saved any more: the answer and Overview give the same reason."""
+        c = self.node()
+        c.PUSH_WAIT = 0.2
+        c.locked, c._pushed = lambda: False, lambda: True
+        with self.stalled():
+            e = self.ends(c._change_ends)
+        self.assertEqual(str(e), "not saved on the control node's disk: a controller's network data came in between. Do it again")
+        self.assertEqual(c._unsaved, "a controller's network data came in between")
+
+    def test_nothing_is_written_over_half_of_a_push(self):
+        """A push that replaced only one of the files, in the moment before the lock: the other one is not written either."""
+        c = self.node()
+        c.locked, c._pushed, c._unsaved = lambda: False, mock.Mock(side_effect=[False, True, True]), "No space left on device"
+        with mock.patch.object(c, "_save_fleet") as fleet:
+            c.save_again()                      # (it looks before it has the lock, and after)
+            fleet.assert_not_called()
+        c.store.sync.assert_not_called()
+        self.assertEqual(c._unsaved, "a controller's network data came in between")
+        c._pushed, c.store.changed.return_value = lambda: True, False
+        with mock.patch.object(c, "_save_fleet"):
+            c._save()                           # nothing changed here: nothing to refuse
+
+    def test_a_job_waits_for_a_push_no_longer_than_a_change_does(self):
+        """It holds the node's lock meanwhile. Its 300 seconds are for that lock, which another job may hold."""
+        c = self.node()
+        c.PUSH_WAIT = 0.2
+        c.locked, c._pushed, c._key = lambda: False, lambda: True, lambda: "key"
+        with self.stalled():
+            self.assertEqual(self.ends(lambda: c.reload_if_pushed(timeout=c.PUSHED_WAIT)), "busy")
+
+    def test_an_enrolment_beside_a_stalled_push_names_it(self):
+        c = self.node()
+        c.PUSH_WAIT = c.EXPORT_WAIT = 0.2
+        c.locked, c._pushed, c._key = lambda: False, lambda: True, lambda: "key"
+        with self.stalled():
+            e = self.ends(c._can_change)
+        self.assertIsInstance(e, util.Unsaved)
+        self.assertEqual(str(e), "a controller's sync is not finished: nothing was changed. Try again in a moment")
+
+    def test_an_export_reads_again_when_a_file_goes_meanwhile(self):
+        """Also when no job runs: a command on the control node does not hold the page's lock."""
+        from kiwiserver import controlsync
+        c = self.node()
+        c.locked = lambda: True
+        name = controlsync.ON_NODE[0]
+        (self.d / name).write_bytes(b"x")
+        real, went = util.read_bytes, []
+
+        def read(path, *a):
+            if not went:
+                went.append(path)
+                raise FileNotFoundError(path)
+            return real(path, *a)
+        with mock.patch.object(util, "read_bytes", read):
+            self.assertEqual(c.export()[1], {name: b"x"})
+        self.assertFalse(c.lock.locked())
+
     def test_an_export_beside_a_stalled_push_says_so(self):
         c = self.node()
         c.EXPORT_WAIT = 0.2

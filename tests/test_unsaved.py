@@ -190,6 +190,10 @@ class Restarted(WebBase):
             fcntl.flock(push, fcntl.LOCK_EX)
             self.assertEqual(self.call("GET", "/api/fleet"),
                              (503, {"error": "the network data is being written just now: ask again in a moment"}))
+            files = {n: base64.b64encode(util.read_bytes(os.path.join(self.c.fleet_dir, n))).decode()
+                     for n in ("secrets.age", "secrets.recipients", "fleet.yaml.age")}
+            self.assertEqual(self.call("PUT", "/api/fleet", {"base": self.c.revision(), "files": files}), (503, {
+                "error": "not saved on the control node's disk: a controller's sync is not finished. Try again in a moment"}))
             status, got = self.call("POST", "/api/devices", {"name": "probe-eight"})
             self.assertNotEqual(status, 200)
             self.assertIn("a controller's sync is not finished", got["error"])
@@ -319,6 +323,41 @@ class Restarted(WebBase):
         self.c.lock_store()
         self.assertTrue(self.c.login(self.PW, "10.0.0.9"))
         self.assertTrue(self.has("devices/probe-eight.conf"))
+
+    def test_a_push_that_replaces_what_was_never_saved_is_said(self):
+        """Overview had said that saving is tried again: the push wins, and that is said too, on every surface."""
+        from kiwiserver import auditwords
+        gone = "the changes that were not saved are gone: a controller's network data replaced them"
+        self.restart()
+        path = self.c.store.file
+        mine = util.read_bytes(path)
+        self.pushed_over_ssh()                  # (made before the change here, and in only after it)
+        theirs = util.read_bytes(path)
+        util.write_bytes(path, mine, 0o600)
+        with self.full_disk():
+            self.assertNotEqual(self.call("POST", "/api/devices", {"name": "probe-eight"})[0], 200)
+        util.write_bytes(path, theirs, 0o600)
+        self.assertEqual(self.c.reload_if_pushed(), "reloaded")
+        self.assertTrue(self.has("pushed.conf"))
+        self.assertFalse(self.has("devices/probe-eight.conf"))
+        self.assertIn(gone, self.said())
+        self.assertEqual(auditwords.said({"what": gone})["title"], "Changes not saved")
+        self.assertEqual(self.call("GET", "/api/status")[1]["unsaved"],         # (Kiwi Server and phones read it there)
+                         {"title": "Changes not saved", "text": "A controller's network data replaced them. Make them again."})
+        self.ask("/login", {"password": self.PW})
+        with mock.patch.dict(os.environ, {"KIWI_UI": "shared"}):
+            self.assertIn("network data replaced them", self.ask("/")[1])
+        now = self.c.clock()
+        with mock.patch.object(self.c, "clock", lambda: now + self.c.REPLACED_SAID + 60):
+            self.assertIsNone(self.c.unsaved())
+
+    def test_a_push_beside_a_failed_save_of_nothing_loses_nothing(self):
+        self.restart()
+        self.c._unsaved = "a controller's sync is not finished"         # (a save that waited for it, with nothing to save)
+        self.pushed_over_ssh()
+        self.assertEqual(self.c.reload_if_pushed(), "reloaded")
+        self.assertFalse([w for w in self.said() if "are gone" in w])
+        self.assertIsNone(self.c.unsaved())
 
     def test_the_loop_saves_again(self):
         self.restart()

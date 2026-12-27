@@ -151,8 +151,11 @@ claim)
     claim ;;
 done)
     if [ "${2:-}" = boot ] && grep -qs "$boot" "$file"; then exit 0; fi
-    systemctl stop kiwi-master-turn-over.timer >/dev/null 2>&1
-    if grep -q '^[0-9]' "$file" 2>/dev/null; then unclaim; gone; fi
+    if grep -q '^[0-9]' "$file" 2>/dev/null; then
+        unclaim || exit 0           # (not written, a full disk: its timer stays, and tries again)
+        systemctl stop kiwi-master-turn-over.timer >/dev/null 2>&1
+        gone
+    else systemctl stop kiwi-master-turn-over.timer >/dev/null 2>&1; fi
     exit 0 ;;
 *) sed -n '4,8s/^# *//p' "$0"; exit 2 ;;
 esac

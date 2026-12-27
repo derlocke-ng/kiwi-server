@@ -230,6 +230,22 @@ class TestTurns(Base):
         self.run_it("done")
         self.assertFalse(self.word())
 
+    def test_a_word_that_could_not_be_taken_back_keeps_its_timer(self):
+        """`done` stopped the timer first: with a full disk the word stayed for good, and the other master never had a turn."""
+        self.machine()
+        self.run_it("claim", 90)
+        names, calls = self.d + "/docker/km-pihole/names", self.d + "/calls"
+        write(self.d + "/bin/mktemp", "#!/bin/bash\nexit 1\n")
+        os.chmod(self.d + "/bin/mktemp", 0o755)
+        write(calls, "")
+        self.assertEqual(self.run_it("done")[0], 0)
+        self.assertTrue(self.word())
+        self.assertNotIn("stop kiwi-master-turn-over.timer", util.read_text(calls))
+        os.remove(self.d + "/bin/mktemp")
+        self.run_it("done")
+        self.assertFalse(self.word(), names)
+        self.assertIn("stop kiwi-master-turn-over.timer", util.read_text(calls))
+
     def test_a_turn_from_before_the_machines_start_is_over(self):
         self.machine()
         self.run_it("claim", 90)

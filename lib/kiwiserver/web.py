@@ -11508,6 +11508,8 @@ def make_app(control: Control):
             body = await request.json()
             files = {str(n): base64.b64decode(b) for n, b in (body.get("files") or {}).items()}
             new = await run_in_threadpool(control.replace, str(body.get("base") or ""), files, who, str(body.get("since") or ""))
+        except util.LockBusy as e:          # (another controller's push over SSH is not finished: this one took nothing)
+            return JSONResponse({"error": str(e)}, status_code=503, headers={"Retry-After": "5", "Cache-Control": "no-store"})
         except (ValueError, KiwiError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         if new is None:

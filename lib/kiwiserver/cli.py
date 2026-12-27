@@ -5304,6 +5304,8 @@ def secrets_store(args):
                        "It is shown once, and without it a lost keyring means lost secrets:\n\n  %s\n",
                        combined=bool(getattr(args, "combined_keys", False))
                        or (not getattr(args, "classic_keys", False) and store.pq_possible()))
+        except OSError as e:            # (a full disk: a sentence, after the recovery key where the store exists)
+            raise KiwiError("%s: %s" % ("the secret store is made, and a step after it failed" if st.made else "no secret store was made", e))
         finally:
             for path, why in st.left:
                 util.warn("left of this try: %s (%s)" % (path, why))

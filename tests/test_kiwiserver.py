@@ -1457,7 +1457,10 @@ class TestAdopt(Base):
         # a machine that could not say: as the network writes it (Debian with encrypt: true)
         self.assertIsNone(atrest.refusal(self.host(role="node", debian={"encrypt": True}), ""))
         self.assertIsNotNone(atrest.refusal(self.host(role="node"), ""))
-        self.assertIsNotNone(atrest.refusal(self.host(mounts=["LABEL=data /mnt/data"]), ""))    # a data disk's key is one
+        # A bare machine gets a data disk's key only when its system disk is meant to be encrypted.
+        mounts = ["LABEL=data /mnt/data"]
+        self.assertIsNone(atrest.refusal(self.host(mounts=mounts), ""))
+        self.assertIsNotNone(atrest.refusal(self.host(mounts=mounts, debian={"encrypt": True}), "none"))
         self.assertEqual(atrest.said(b"Warning: banner\nkiwi-disk luks\n"), "luks")
         self.assertEqual(atrest.said(b"kiwi-disk whatever\n"), "")
         p = os.path.join(self.tmp, "probe.sh")
@@ -9516,7 +9519,8 @@ class TestCompletion(unittest.TestCase):
 class TestMovePlan(Base):
     def test_the_plan_says_what_a_move_changes_and_changes_nothing(self):
         f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.9.0.0/16"}), "hosts": {
-            "gate": {"role": "master", "target": "debian", "master": self.master()},
+            "gate": {"role": "master", "target": "debian", "master": self.master(),
+                     "mounts": ["LABEL=logs /mnt/logs xfs"]},       # a plain system disk: no data disk password to keep
             "papaya": {"role": "node", "network": {"dhcp": False, "address": "192.168.2.30/24", "gateway": "192.168.2.1"},
                        "mounts": ["LABEL=data /mnt/data"],
                        "node": {"vpn-client": {"wireguard_config": "secrets/wg.conf"}, "vpn_ip": "10.9.0.25", "preset": "minimal"}}}})

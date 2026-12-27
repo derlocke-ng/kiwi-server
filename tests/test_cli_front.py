@@ -444,6 +444,19 @@ class TestTheDefaultIsNeverSilent(Home):
                       ["vps", "install", net, "sorbet", "--yes"]):
             self.assertEqual(self.said(*words), (words, ""))                     # named: as before, byte for byte
 
+    def test_the_screen_lock_and_idle_time_are_this_computers(self):
+        for action in ("autolock", "screen-watch"):
+            words = ["secrets", action]
+            got, err = self.said(*words, answer="n")
+            self.assertIsInstance(got, KiwiError)
+            self.assertEqual(err, "kiwi-server secrets %s acts on this computer. Go on? [y/N] " % action)
+            self.assertEqual(self.said(*words, answer="y")[0], words + ["-"])
+            self.assertEqual(self.said(*words, "-"), (words + ["-"], ""))
+        self.network()
+        got, err = self.said("secrets", "autolock", "--idle", "15m", answer="y")
+        self.assertEqual(err, "kiwi-server secrets autolock acts on this computer. Go on? [y/N] ")
+        self.assertEqual(got, ["secrets", "autolock", "-", "--idle", "15m"])
+
     def test_what_acts_without_yes_asks_with_the_networks_path(self):
         net = self.network()
         for words in (["remove", "papaya"], ["data", "restore", "papaya", "nextcloud"], ["update"], ["rotate", "ssh"],

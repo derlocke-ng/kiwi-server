@@ -46,11 +46,21 @@ KIND = {"master": "Master", "node": "Node", "node-gw": "Gateway node", "node-clo
 
 
 
-def not_adopted(h):
-    """Is this row of `list --porcelain` a machine that runs Debian already and was added to be adopted, which has not
-    happened yet? No disk of ours to erase is named for it (setup.add_home_machine, as_is)."""
+def as_it_runs(h):
+    """Is this row of `list --porcelain` a machine added to be adopted with the Debian it runs, never installed from media?
+    No disk of ours to erase is named for it (setup.add_home_machine, as_is)."""
     return (h.get("role") == "node" and h.get("target") == "debian" and not h.get("disk") and not h.get("provider")
-            and h.get("phase") in ("enroll", "build", "invalid") and str(h.get("address") or "dhcp") != "dhcp")
+            and str(h.get("address") or "dhcp") != "dhcp")
+
+
+def not_adopted(h):
+    """...and its adoption has not happened yet."""
+    return as_it_runs(h) and h.get("phase") in ("enroll", "build", "invalid") and not h.get("adopted")
+
+
+def not_set_up(h):
+    """...or it is adopted, and its first apply is missing: Set up is its next step, never install media (27 Dec 2026)."""
+    return as_it_runs(h) and h.get("phase") == "install" and bool(h.get("adopted"))
 
 
 def kind(role, standby_of=""):

@@ -22,7 +22,7 @@ import urllib.parse
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
-from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
+from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, machtable, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import careful as carefulmod, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from . import osimage as osimagemod, renew as renewmod, selfunlock
@@ -2210,7 +2210,7 @@ def cmd_remove(args):
     # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
     # of that name counted as set up)
     def forget(state):
-        for key in ("applied", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
+        for key in ("applied", "adopted", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
                     "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", "erase", renewmod.KEY, renewmod.FAILED):
             if isinstance(state.get(key), dict):
                 state[key].pop(name, None)
@@ -2394,6 +2394,7 @@ def cmd_list(args):
                      "on_done": "" if h.target == "armbian" else (h.cfg.get("install") or {}).get("on_done", "poweroff"),
                      "admin_user": h.admin["user"],
                      "applied": (fleet_state(fleet).get("applied") or {}).get(h.name),
+                     "adopted": (fleet_state(fleet).get("adopted") or {}).get(h.name),      # taken over as it runs, and when
                      "lost": h.name in (fleet_state(fleet).get("lost") or {}),      # restored: another machine takes its place
                      "modules": list(h.modules), "disk": None if h.target == "armbian" else h.cfg.get("disk"),
                      "address": h.cfg["network"].get("address") if not h.cfg["network"].get("dhcp", True) else "dhcp",
@@ -2642,6 +2643,8 @@ def cmd_next(args):
     if phase == "build":
         if only:
             phase = "install"           # its media were made elsewhere, or it runs already: only looked for
+        elif machtable.as_it_runs(_adopt_row(h)):       # (install media would erase what it runs)
+            raise KiwiError("%s is not adopted yet. %s" % (h.name, text[:1].upper() + text[1:]))
         elif go("Make the install media for %s (a file of about 1 GB; this takes a few minutes)?" % h.name):
             run("build", path, h.name)
             phase, built = "install", True
@@ -2875,6 +2878,14 @@ def record_applied(fleet, *names, only_new=False):
     except OSError:
         if not only_new:
             raise
+
+
+def record_adopted(fleet, name):
+    """Remember that this machine was adopted: whatever fails after it, its next step is Set up."""
+    try:
+        change_state(fleet, lambda state: state.setdefault("adopted", {}).update({name: int(time.time())}))
+    except OSError as e:
+        util.warn("that %s is adopted could not be noted: %s" % (name, e))
 
 
 def record_control_url(fleet, ms, name):
@@ -3365,6 +3376,13 @@ def not_installed(fleet, status=None):
     return sorted(n for n in fleet.hosts if n not in done)
 
 
+def _adopt_row(h):
+    """The fields of its row in `list --porcelain` that machtable.as_it_runs reads."""
+    net = h.cfg["network"]
+    return {"role": h.role, "target": h.target, "disk": h.cfg.get("disk"), "provider": h.provider(),
+            "address": net.get("address") if not net.get("dhcp", True) else "dhcp"}
+
+
 def next_step(fleet, roles, host, errors, out):
     """(phase, what to do next) for a machine, from what this computer knows: the fleet file
     and the output. `status` knows whether it runs; the app combines the two."""
@@ -3388,6 +3406,13 @@ def next_step(fleet, roles, host, errors, out):
     if starter_host(fleet) == host.name:
         return "install", util.do("It is the machine this runs on: Set up", "it is the machine this runs on: kiwi-server next %s %s "
                                   "sets it up" % (fname, host.name))
+    if machtable.as_it_runs(_adopt_row(host)):       # adopted with the Debian it runs: nothing is installed on it
+        at = str(host.cfg["network"].get("address")).split("/")[0]
+        if (fleet_state(fleet).get("adopted") or {}).get(host.name):
+            return "install", util.do("It is adopted: Set up", "it is adopted: kiwi-server next %s %s --set-up sets it up"
+                                      % (fname, host.name))
+        return "build", util.do("Adopt it with the password of its login: Adopt machine",
+                                "adopt it: kiwi-server adopt %s %s --as USER@%s" % (fname, host.name, at))
     board = host.target == "armbian"
     if not out.status()["iso"]:
         if (host.cfg.get("vps") or {}).get("server") or host.role in roles and roles[host.role].node_type == "master":
@@ -6760,7 +6785,8 @@ def cmd_adopt(args):
         script, _b = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet)).script(hosts[0])
         tgt = adoptmod.run_coreos(hosts[0], getattr(args, "as"), script, key=args.key)
     else:
-        tgt = adoptmod.run(hosts[0], getattr(args, "as"), new_host_key=args.new_host_key, password=password)
+        tgt = adoptmod.run(hosts[0], getattr(args, "as"), new_host_key=args.new_host_key, password=password,
+                            taken=lambda: record_adopted(fleet, hosts[0].name))
     util.say("%s: adopted; now its role" % hosts[0].name)
     args.hosts, args.ssh, args.no_run = [hosts[0].name], tgt, False
     cmd_apply(args)

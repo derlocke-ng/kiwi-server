@@ -1,11 +1,11 @@
 # Other ways to start
 
-[Your first network](first-network.md) starts with a USB stick and a phone. These are the other ways. All of them ask
-the same questions and lead through the same steps: the master first, then one machine after the other.
+[Your first network](first-network.md) shows how to start with a phone, a browser or Linux.
+With the starter stick the first node runs the control page. On Linux you set it up separately.
 
 | You have | Start with |
 |---|---|
-| a Linux computer | [Kiwi Server](gui.md#start-a-network): *Start a new network* |
+| a Linux computer | [Kiwi Server](gui.md#start-a-network), *New network* |
 | a terminal | [two commands](#make-a-network) |
 | only a phone or a Windows PC | [the starter stick](#without-a-linux-computer-the-starter-stick) |
 | a server at netcup | [no trip to its web panel](#a-server-at-netcup) |
@@ -21,6 +21,9 @@ Measured on the test network, with a margin:
 | Smaller apps (XMPP, git, a paste service) | 2 | 4 GB | 64 GB |
 | Gateway (DNS, the way into the VPN) | 2 | 2 GB | 32 GB |
 
+These are sizes for running the machines. To encrypt the disk, CoreOS and uCore need TPM 2.0 switched on
+and about 4 GB at first boot.
+
 ## Without a Linux computer: the starter stick
 
 The starter stick is one file, the same for everyone, and holds no secret. A machine started from it installs itself
@@ -33,7 +36,8 @@ and waits until your network takes it in.
    something, or there are several, it asks first: on its screen and at `http://kiwi.local`.
 3. Its screen then shows an address, a setup code and a QR code. Scan it with Kiwi, or open the address in a browser.
 
-The disk is encrypted. Until the machine belongs to a network, its TPM unlocks it, later your network's Tang servers do.
+Use the encrypted install. The TPM unlocks the disk until setup. Afterwards a machine alone on site can need
+its LUKS password. Write it down from *Logins…* and keep it away from the machine.
 
 ## Make a network
 
@@ -46,11 +50,10 @@ kiwi-server next
 ```
 
 `init` asks where the master runs, its public IP address, how your devices reach the Internet, what the first node does
-and where backups go. Everything else it finds out or decides for you. At the end it shows the recovery key once: write
-it down.
+and where backups go. *Later* leaves your files without a backup. Write down the recovery key at the end.
 
-`next` does the next step and says what it did. Run it again until every machine is set up. Where you have to act, such
-as writing a USB stick, it says exactly what to do.
+`next` does one step at a time. After an install at a hosting provider, `next --set-up` sets that server up;
+installing again erases it again.
 
 You have no server yet? Answer *No master yet*. The machines then work on your local network only, and a master can come
 later.

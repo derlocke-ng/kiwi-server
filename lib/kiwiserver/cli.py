@@ -1644,6 +1644,37 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
     return errs
 
 
+def init_store(st, head, key_text, **how):
+    """Store.init, and its recovery key shown whatever fails once the store exists, Ctrl-C too (`st.made`; a failure
+    before that has taken back what it made). Returns the recovery key."""
+    def show(recovery, saved):
+        try:
+            util.say(head)
+            if not saved:
+                util.warn("no keyring took the controller key: opening the secret store will ask for the recovery key below")
+        finally:
+            print(key_text % recovery)
+    try:
+        st.init(**how)
+    except BaseException:
+        if st.made:
+            show(*st.made)
+        raise
+    show(*st.made)
+    return st.made[0]
+
+
+def _first_run_failed(e, folder, storing, left):
+    """The error of a first run that failed before its network was there: what went wrong, and what of the run is left
+    (`left`: util.Made.undo and Store.left), each with its place."""
+    what = "%s. %s" % (str(e).rstrip(".") or type(e).__name__, "No secret store was made" if storing else "No network was made")
+    if left:
+        return KiwiError("%s. Left of this run: %s"
+                         % (what, "; ".join("%s (%s)" % (shown_path(p), why) for p, why in left)))
+    return util.Worded("%s, and nothing of this run is left in %s: kiwi-server init starts again" % (what, shown_path(folder)),
+                       "%s, and nothing of this run is left in %s: start again" % (what, shown_path(folder)))
+
+
 def cmd_init(args):
     """A new fleet: asked step by step in a terminal, from answers the app collected, or the
     commented example (--example)."""
@@ -1689,27 +1720,57 @@ def cmd_init(args):
             except (EOFError, KeyboardInterrupt):
                 raise KiwiError("stopped. Nothing was written; kiwi-server init starts again")
         fleet_dir = os.path.dirname(os.path.abspath(dest))
-        os.makedirs(fleet_dir, mode=0o700, exist_ok=True)
-        data, made = setupmod.make(answers, fleet_dir)
-        token = answers.get("provider_token")
-        if token and os.path.isfile(token):     # the login made while asking belongs to this network now
-            keep = os.path.join(fleet_dir, providers.get(answers["master_where"]).token_file())
-            os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
-            util.write_bytes(keep, util.read_bytes(token), 0o600)
-            os.remove(token)
-        setupmod.write(dest, data)
-        setupmod.trust(dest)
-        util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
-        if not args.no_store and answers.get("store", True):
-            st = store.Store.for_fleet(dest)
-            recovery, saved = st.init(combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined")
-            util.say("the secret store is made (%s) and open while you work" % store.FILE)
-            if not saved:
-                util.warn("no keyring took the controller key: opening the secret store will ask for the recovery key below")
-            print("\nYour recovery key. Write it down now, on paper or in a password manager that runs on none of the network's machines.\n"
-                  "It is shown once. If this controller is lost, it is the only way back into your secret store:\n\n  %s\n" % recovery)
-            if asking:
-                typed_back(recovery)
+        storing = not args.no_store and answers.get("store", True)
+        setupmod.pins_there(fleet_dir)
+        # Before the store exists (without one: before the last file is written) a failure takes back what this run made,
+        # each path noted in `run` as it is made; once it exists nothing is, and the recovery key is shown. In the network's
+        # own folder and not in one of its own moved here at the end: secrets/ may be there already, with a person's files,
+        # and several moves are no single step either
+        run, st, token = util.Made(), store.Store.for_fleet(dest), answers.get("provider_token")
+        copied = kept = None
+        try:
+            run.folder(fleet_dir)
+            data, made = setupmod.make(answers, fleet_dir, run)
+            # the passwords and keys of the answers go into the secret store below, never into the fleet file on this disk;
+            # without a store (--no-store, "store": false: for a test) the fleet file is the only place for them
+            held = setupmod.take_secrets(data, modset()) if storing else []
+            if token and os.path.isfile(token):     # the login made while asking: this network has a copy, the original stays
+                kept = os.path.join(fleet_dir, providers.get(answers["master_where"]).token_file())
+                run.folder(os.path.dirname(kept))
+                with run.file(kept):
+                    util.write_bytes(kept, util.read_bytes(token), 0o600)
+                copied = util.Made._which(token)    # (this file, and no other that lies there later, goes at the end)
+            setupmod.write(dest, data, run)
+            setupmod.trust(dest, run)
+            util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
+            if storing:     # the answers' passwords and keys go in with its first snapshot, from memory
+                recovery = init_store(
+                    st, "the secret store is made (%s) and open while you work" % store.FILE,
+                    "\nYour recovery key. Write it down now, on paper or in a password manager that runs on none of the network's machines.\n"
+                    "It is shown once. If this controller is lost, it is the only way back into your secret store:\n\n  %s\n",
+                    combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined",
+                    more=setupmod.first_pins(dest, held))
+        except BaseException as e:
+            if st.made:
+                if isinstance(e, OSError):
+                    raise KiwiError("the network is made, with the recovery key above, but %s" % (e.strerror or e))
+                raise
+            wrote = bool(run.files)
+            left = list(st.left) + run.undo()
+            if not wrote and not left:
+                raise                               # (nothing was written: said as it was)
+            failed = _first_run_failed(e, fleet_dir, storing, left)
+            if isinstance(e, (KiwiError, OSError)):
+                raise failed
+            util.warn(str(failed))                  # Ctrl-C, or a fault of ours: it ends as it would have
+            raise
+        if copied and util.Made._which(token) == copied and not os.path.samefile(token, kept):
+            try:
+                os.remove(token)
+            except OSError as e:
+                util.warn("the login at the hosting provider is still in %s too (%s): delete it" % (token, e.strerror or e))
+        if storing and asking:
+            typed_back(recovery)
         print("\n".join(setupmod.next_steps(typed_path(dest))))
         return
     text = util.read_text(os.path.join(util.home_dir(), "examples", "fleet.yaml"))
@@ -2634,6 +2695,16 @@ def cmd_next(args):
                 raise KiwiError("--address takes an address like 192.168.1.50 or a name like plum.fritz.box, not %r" % given)
             addr = given
     tgt = "%s@%s" % (h.admin["user"], addr) if addr else None
+    where = (h.cfg.get("vps") or {}).get("provider")
+
+    def in_a_minute():
+        # (a rented server still starting is offered another install by a plain `next`: the follow-up only sets it up)
+        if where not in providers.PROVIDERS:
+            return "Run this again in a minute to set it up"
+        return util.do("Set it up in a minute. Do not install it again.",
+                       "In a minute, set it up without installing again: kiwi-server next %s %s --set-up%s" % (
+                           typed_path(path), h.name, " --at " + shlex.quote(given) if given else ""))
+
     if addr and luks.at_first_boot(h) and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
             and not remote.speaks_ssh(addr, remote.ssh_port(h)):
         # installed encrypted, its first start waits for the one-time key of its media (its initramfs
@@ -2641,7 +2712,7 @@ def cmd_next(args):
         if go("%s waits for its LUKS password at %s. Give it the one-time LUKS password of its install media?" % (h.name, addr)):
             run("unlock", path, h.name, "--manual", *(["--address", addr] if given else []))
             if not _has_started(h, addr):
-                util.say("%s starts now. Run this again in a minute to set it up" % h.name, "set-up-in-a-minute")
+                util.say("%s starts now. %s" % (h.name, in_a_minute()), "set-up-in-a-minute")
                 return
         else:
             return
@@ -2656,7 +2727,6 @@ def cmd_next(args):
                 run("apply", path, h.name, "--ssh", tgt, "--new-host-key")
             util.say("%s is set up. Run this again for the next machine" % h.name)
         return
-    where = (h.cfg.get("vps") or {}).get("provider")
     if only:
         raise util.NamedError("not-answering-yet", "%s does not answer%s yet. %s" % (
             h.name, " at %s" % addr if addr else "",
@@ -2671,10 +2741,9 @@ def cmd_next(args):
     after = ("it turns itself off when it is done: take the media out and power it on again" if on_done == "poweroff"
              else "it reboots by itself when it is done")
     util.say("the install media for %s: %s" % (h.name, iso))
-    where = (h.cfg.get("vps") or {}).get("provider")
     if where in providers.PROVIDERS:        # a hoster kiwi-server can install at by itself
         who = providers.get(where)
-        by_hand = "upload the file as an ISO at %s and start the server from it, then run this again" % who.name
+        by_hand = "upload the file as an ISO at %s and start the server from it; %s. %s" % (who.name, after, in_a_minute())
         if not os.path.isfile(fleet.resolve_path(who.token_file())):
             if not go("Log in to %s (it opens a page in your browser)?" % who.name):
                 util.say("without it: " + by_hand)
@@ -2694,7 +2763,7 @@ def cmd_next(args):
                 util.say("%s: its install media installed it once already: making them again" % h.name)
                 run("build", path, h.name)
             run("vps", "install", path, h.name, "--yes")    # uploads, installs, takes the media out, switches it on
-            util.say("%s is installed and starting. Run this again in a minute to set it up" % h.name, "set-up-in-a-minute")
+            util.say("%s is installed and starting. %s" % (h.name, in_a_minute()), "set-up-in-a-minute")
         return
     elif is_master(h):
         util.say("a rented server: upload the file as an ISO at your hosting provider and start the server from it")
@@ -5231,13 +5300,15 @@ def secrets_store(args):
         return secrets_forget(args.fleet, st, args.host, args.setting)
     if args.action == "init":
         # (hybrid unless asked for classic, where age makes them: the owner, 12 Dec 2026)
-        recovery, saved = st.init(combined=bool(getattr(args, "combined_keys", False))
-                                  or (not getattr(args, "classic_keys", False) and store.pq_possible()))
-        util.say("secrets/ is now %s, and open in memory" % store.FILE)
-        if not saved:
-            util.warn("no keyring took the controller key: opening will ask for the recovery key below")
-        print("\nYour recovery key. Save it somewhere safe now, on paper or in a password manager.\n"
-              "It is shown once, and without it a lost keyring means lost secrets:\n\n  %s\n" % recovery)
+        try:
+            init_store(st, "secrets/ is now %s, and open in memory" % store.FILE,
+                       "\nYour recovery key. Save it somewhere safe now, on paper or in a password manager.\n"
+                       "It is shown once, and without it a lost keyring means lost secrets:\n\n  %s\n",
+                       combined=bool(getattr(args, "combined_keys", False))
+                       or (not getattr(args, "classic_keys", False) and store.pq_possible()))
+        finally:
+            for path, why in st.left:
+                util.warn("left of this try: %s (%s)" % (path, why))
     elif not st.exists():
         if args.action == "status":
             if args.porcelain:
@@ -15206,7 +15277,8 @@ def build_parser():
     s.add_argument("--provider-servers", metavar="FILE", help="the servers of the account whose token is in FILE, as JSON: for Kiwi Server")
     s.add_argument("--api", metavar="URL", help=argparse.SUPPRESS)
     s.add_argument("--all", action="store_true", help="also ask what has an answer that works: names, disks, the operating system, the domain")
-    s.add_argument("--no-store", action="store_true", help="no secret store: the keys stay plain files (for a test)")
+    s.add_argument("--no-store", action="store_true", help="no secret store: the keys stay plain files, and the passwords "
+                   "and keys you answer are written into the fleet file (for a test)")
     s = sub("names", cmd_names); s.add_argument("fleet", nargs="?", metavar="network")
     s = sub("add", cmd_add); s.add_argument("fleet", metavar="network"); s.add_argument("role", choices=["master", "node", "bare", "standby"],
                                                                      help="standby: a standby master")

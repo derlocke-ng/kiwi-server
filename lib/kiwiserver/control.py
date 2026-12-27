@@ -948,6 +948,10 @@ class Control:
             os.makedirs(tmp, mode=0o700)
             try:
                 data, _made = setupmod.make(answers, tmp)
+                # the answers' passwords and keys go into the secret store, not into the fleet data that every
+                # controller of the network gets (as kiwi-server init keeps them)
+                from . import modules as modmod
+                held = setupmod.take_secrets(data, modmod.discover())
                 setupmod.write(os.path.join(tmp, "fleet.yaml"), data)
                 setupmod.trust(os.path.join(tmp, "fleet.yaml"))
                 _first_ca(tmp, data)
@@ -956,7 +960,8 @@ class Control:
                     os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
                     util.write_bytes(keep, util.read_bytes(login), 0o600)
                 st = storemod.Store(tmp)
-                recovery, _saved = st.init(combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined")
+                recovery, _saved = st.init(combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined",
+                                           more=setupmod.first_pins(os.path.join(tmp, "fleet.yaml"), held))
                 made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
                 made.set_password(password)
                 st.remove("desktop")            # a keyring's way: there is no keyring on a node

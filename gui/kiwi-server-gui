@@ -6230,8 +6230,17 @@ def store_made(rc, out, err):
     key = key.group(0) if key else ""
     if rc == 0 and key:
         return key, ""
-    text = err.strip() or (out.replace(key, "(the recovery key)") if key else out).strip()
+    text = err.strip() or out.strip()
+    if key:                             # never the key a second time, whichever stream carried it
+        text = text.replace(key, "(the recovery key)")
     return key, re.sub(r"^(error|warning): ", "", (text.splitlines() or ["?"])[-1].strip())
+
+
+def made_with_errors(error):
+    """The sentence of a store that is made while a step after it failed: the command's own words where it says so already."""
+    if error.lower().startswith("the secret store is made"):
+        return error[0].upper() + error[1:]
+    return "The secret store is made, then a step failed: %s" % error
 
 
 def typed_back(key, button):
@@ -6255,7 +6264,7 @@ class RecoveryKeyDialog(Adw.Dialog):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="Made with errors" if error else "Your recovery key", xalign=0, css_classes=["title-2"]))
-        box.append(Gtk.Label(label="The secret store is made, then a step failed: %s" % error if error else
+        box.append(Gtk.Label(label=made_with_errors(error) if error else
                                    "The secret store is encrypted now. This controller opens it when you "
                                    "are logged in.", wrap=True, xalign=0, selectable=bool(error)))
         box.append(Gtk.Label(label=KEEP_KEY, wrap=True, xalign=0, css_classes=["warning"]))
@@ -6595,13 +6604,15 @@ class ControlSetupDialog(Adw.Dialog):
                     rc, out = r.returncode, (r.stdout + r.stderr)
                 except (OSError, subprocess.TimeoutExpired) as e:
                     rc, out = 1, str(e)
+                if args[:2] == ["secrets", "init"]:     # a key in its output: the store exists, also when the step failed
+                    recovery = store_made(rc, out, "")[0] or recovery
                 if rc != 0:
                     GLib.idle_add(mark, i, "✗")
+                    if recovery:                # shown once, below: never a second time in what went wrong
+                        out = out.replace(recovery, "(the recovery key)")
                     why = [ln for ln in out.replace("error: ", "").strip().splitlines() if ln.strip()]
                     GLib.idle_add(self.finish, False, (why or ["It did not work."])[-1], host, recovery)
                     return
-                if args[:2] == ["secrets", "init"]:
-                    recovery = next((w for w in out.split() if w.startswith("AGE-SECRET-KEY-")), "")
                 GLib.idle_add(mark, i, "✓")
             GLib.idle_add(self.finish, True, "", host, recovery)
         threading.Thread(target=work, daemon=True).start()

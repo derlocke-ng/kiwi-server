@@ -331,7 +331,7 @@ def _write(path, data, mode, binary):
             f.write(data)
         os.chmod(tmp, mode)
         settle(tmp, path)
-    except OSError:                 # a full disk: the half-written file goes, `path` is as it was
+    except BaseException:           # a full disk, or stopped half way: the half-written file goes, `path` is as it was
         with contextlib.suppress(OSError):
             os.remove(tmp)
         raise

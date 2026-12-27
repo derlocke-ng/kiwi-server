@@ -109,6 +109,39 @@ class InKiwiServer(unittest.TestCase):
         done = ast.unparse(next(n for n in ast.walk(protect) if isinstance(n, ast.FunctionDef) and n.name == "done"))
         self.assertIn("(key, error) = store_made(rc, out, err)\n    if key:\n        RecoveryKeyDialog(key, error)", done.replace("key, error = ", "(key, error) = "))
 
+    def test_the_key_is_never_shown_twice_whichever_stream_carried_it(self):
+        with open(os.path.join(HERE, "..", "gui", "kiwi-server-gui")) as f:
+            app = ast.parse(f.read())
+        fns = [n for n in app.body if isinstance(n, ast.FunctionDef) and n.name in ("store_made", "made_with_errors")]
+        where = {"re": re}
+        exec(compile(ast.Module(fns, []), "kiwi-server-gui", "exec"), where)
+        made, said = where["store_made"], where["made_with_errors"]
+        self.assertEqual(made(1, ":: made\n  %s\n" % KEY, "error: cannot keep %s\n" % KEY), (KEY, "cannot keep (the recovery key)"))
+        # the command's own sentence is not said twice
+        self.assertEqual(said("the secret store is made, and a step after it failed: no space left"),
+                         "The secret store is made, and a step after it failed: no space left")
+        self.assertEqual(said("the keyring did not take it"), "The secret store is made, then a step failed: the keyring did not take it")
+
+    def test_the_control_nodes_setup_keeps_the_key_of_a_store_whose_step_failed(self):
+        """Its worker read the key only from a step that ended well: a store was made and nobody had its recovery key."""
+        with open(os.path.join(HERE, "..", "gui", "kiwi-server-gui")) as f:
+            app = ast.parse(f.read())
+        work = [ast.unparse(n) for n in ast.walk(app) if isinstance(n, ast.FunctionDef) and n.name == "work"
+                and "['secrets', 'init']" in ast.unparse(n)]                       # the one that makes a store
+        self.assertEqual(len(work), 1)
+        src = work[0]
+        self.assertIn("recovery = store_made(rc, out, '')[0] or recovery", src)
+        self.assertLess(src.index("store_made(rc, out, '')"), src.index("if rc != 0"))           # read before the step's failure ends it
+        self.assertIn("out = out.replace(recovery, '(the recovery key)')", src)                   # and never in what went wrong
+        self.assertNotIn("startswith('AGE-SECRET-KEY-')", src)                                    # one reading of a key, store_made's
+
+    def test_a_write_that_is_stopped_half_way_leaves_nothing_beside_the_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "f")
+            with mock.patch.object(util, "settle", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                util._write(path, "x", 0o600, False)
+            self.assertEqual(os.listdir(d), [])
+
     def test_the_first_key_says_when_it_is_needed_again(self):
         with open(os.path.join(HERE, "..", "gui", "kiwi-server-gui")) as f:
             done = f.read().split("class SetupWizard", 1)[1].split('label="Details"', 1)[0]

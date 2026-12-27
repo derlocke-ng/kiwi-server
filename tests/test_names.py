@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
-from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, merge, remote, store, takeover, util  # noqa: E402
+from kiwiserver import backup, cli, config, control as controlmod, controlsync, form as formmod, merge, remote, store, takeover, util  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -518,6 +518,72 @@ class TestNames(unittest.TestCase):
             rc, out, err = self.run_cli("next", self.path, "gate", "--set-up", "--yes", main=real)
         self.assertEqual((rc, err.names), (0, ("set-up-in-a-minute",)), out + err)
         self.assertIn("Run this again in a minute", out)
+
+    def test_a_rented_server_installed_once_is_never_installed_again_by_a_plain_next(self):
+        """Two reviews of #1296: a plain `next --yes` on a master installed at netcup that was still starting made its
+        media again and installed it again; a guard on the media in the folder let rebuilt media or none through.
+        "Installed" is the recorded install of the machine: a plain next, with --yes or without, sets it up or says it
+        does not answer yet. Installing again is asked by name, and it then installs whatever answers there."""
+        real = cli.main
+        with open(self.path, "w") as f:
+            f.write(FLEET.replace("    role: master", "    role: master\n    vps: {provider: netcup}"))
+        iso = os.path.join(self.tmp, "output", "gate", "gate.iso")
+        cli.change_state(config.Fleet.load(self.path), lambda st: st.setdefault("installed_media", {}).__setitem__("gate", "m1"))
+
+        def ran(*argv, answers=False):
+            with mock.patch.object(cli, "main", return_value=0) as run, \
+                    mock.patch.object(remote, "_answers", return_value=answers), \
+                    mock.patch.object(remote, "speaks_ssh", return_value=answers):
+                rc, out, err = self.run_cli("next", self.path, *argv, main=real)
+            return rc, out + err, err.names, [" ".join(c.args[0][:2] if c.args[0][0] == "vps" else c.args[0][:1])
+                                              for c in run.call_args_list]
+        for media in ("none", "m2"):                    # no media in the folder, then media made again since
+            with self.subTest(media):
+                if media != "none":
+                    os.makedirs(os.path.dirname(iso), exist_ok=True)
+                    for name, text in ((iso, "iso"), (iso + ".id", media + "\n")):
+                        with open(name, "w") as f:
+                            f.write(text)
+                for argv in (("gate", "--yes"), ("gate",), ("--yes",)):
+                    rc, said, names, calls = ran(*argv)
+                    self.assertEqual((rc, names, calls), (1, ("not-answering-yet",), []), (argv, said))     # nothing built or installed
+                    self.assertIn("kiwi-server next %s gate --install-again" % util.typed_path(self.path), said)
+        rc, said, names, calls = ran("gate", "--yes", answers=True)
+        self.assertEqual((rc, calls), (0, ["apply"]), said)                     # it answers: set up
+        rc, said, names, calls = ran("gate", "--yes", "--install-again", answers=True)
+        self.assertEqual((rc, calls), (0, ["vps login", "vps install"]), said)  # asked for: installed, also while it answers
+        with open(iso + ".id", "w") as f:
+            f.write("m1\n")
+        self.assertEqual(ran("gate", "--yes", "--install-again")[3], ["vps login", "build", "vps install"])   # media used: anew
+        for argv, words in ((("--yes", "--install-again"), "about one machine"), (("gate", "--set-up", "--install-again"), "one of them"),
+                            (("sh3", "--yes", "--install-again"), "is none")):
+            rc, said, _names, calls = ran(*argv)
+            self.assertEqual((rc, calls), (1, []), said)
+            self.assertIn(words, said)
+
+    def test_install_at_asks_for_it_by_name_on_every_surface(self):
+        """Install at … is the one act that installs a rented server installed before: the page's form and the steps
+        API's job carry "again", the control node's setup job passes --install-again, Kiwi Server's two Install
+        buttons pass it, its follow-up a minute later never does, and Rebuild's commands name it."""
+        from kiwiserver import recovery, web
+        c = controlmod.Control(self.path)
+        self.assertEqual(c.argv("setup", ["gate"], again=True)[-5:], ["next", self.path, "gate", "--yes", "--install-again"])
+        self.assertNotIn("--install-again", c.argv("setup", ["gate"]))
+        self.assertEqual([controlmod.not_taken(*a, **k) != "" for a, k in (
+            (("setup", ["gate"]), {"again": True}), (("apply", ["gate"]), {"again": True}),
+            (("setup", ["gate"]), {"again": True, "only": True}), (("setup", ["gate", "sh3"]), {"again": True}))],
+            [False, True, True, True])
+        self.assertIn('<input type="hidden" name="again" value="1">\n<button class="primary">Install at {{ m.provider }}</button>',
+                      "".join(web.TEMPLATES.values()))
+        with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as f:
+            self.assertIn('"Install at %s" % p, "job": job("setup", again=True)', f.read())
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as f:
+            app = f.read()
+        self.assertEqual(app.count('"--yes", "--install-again"]'), 2)
+        self.assertIn('a not in ("--set-up", "--install-again")', app.split("def set_up_in_a_minute", 1)[1].split("\n    def ", 1)[0])
+        h = config.Fleet.load(self.path).hosts["gate"]
+        h.cfg["vps"] = {"provider": "netcup"}
+        self.assertEqual(recovery.rebuild_commands(h, "~/kiwi/fleet.yaml"), "kiwi-server next ~/kiwi/fleet.yaml gate --yes --install-again")
 
     def test_tools_missing(self):
         tc = Toolchain()

@@ -521,7 +521,7 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 and installs it there by itself. <strong>Everything on that server is erased.</strong>
 <span class="muted">The first time, the job shows a page of {{ m.provider }} to log in at.</span></p>
 <form method="post" action="/run" onsubmit="return confirm('Install {{ m.name }} at {{ m.provider }} now? EVERYTHING ON THAT SERVER IS ERASED.')">{{ tok }}
-<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}">
+<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
 <button class="primary">Install at {{ m.provider }}</button></form>
 {% elif m.phase == "build" and m.target == "armbian" %}{% set bb = board_build(m.builder, m.kernel_build) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
@@ -6813,7 +6813,7 @@ def make_app(control: Control):
 
     @app.post("/run")
     def run(request: Request, action: str = Form(...), host: list[str] = Form([]), csrf: str = Form(""), at: str = Form(""),
-            module: str = Form(""), only: str = Form("")):
+            module: str = Form(""), only: str = Form(""), again: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -6825,11 +6825,11 @@ def make_app(control: Control):
         need_job(request, action, at)
         if len(hosts) > 1 and action not in MANY:       # (the last one was taken alone, without a word: Kiwi's session, 20 Dec 2026)
             return went(request, from_page, error="%s takes one machine at a time, not %d" % (action, len(hosts)))
-        why_not = not_taken(action, hosts, at, module, bool(only))
+        why_not = not_taken(action, hosts, at, module, bool(only), bool(again))
         if why_not:
             return went(request, from_page, error=why_not)
         try:
-            jid = control.start(action, hosts, user=u, at=at, module=module, only=bool(only))
+            jid = control.start(action, hosts, user=u, at=at, module=module, only=bool(only), again=bool(again))
         except KiwiError as e:
             if action == "backup":              # said where the button is
                 return went(request, "/backups", error="No backup was made: %s" % e)
@@ -7078,7 +7078,7 @@ def make_app(control: Control):
         if action in ("adopt-debian", "router"):        # each needs a password, which only these routes carry
             route = "/api/routers" if action == "router" else "/api/machines/adopt"
             return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
-        why_not = not_taken(action, hosts, at, module, bool(body.get("only")))
+        why_not = not_taken(action, hosts, at, module, bool(body.get("only")), bool(body.get("again")))
         if why_not:
             return JSONResponse({"error": why_not}, status_code=400)
         try:
@@ -7087,7 +7087,8 @@ def make_app(control: Control):
                     raise KiwiError("which desktop?")
                 return {"job": await run_in_threadpool(control.desk_media, hosts[0], who)}
             jid = await run_in_threadpool(control.start, action, hosts, user=who, at=at, module=module,
-                                          only=bool(body.get("only")))      # {"only": true}: set up, never install
+                                          only=bool(body.get("only")),      # {"only": true}: set up, never install
+                                          again=bool(body.get("again")))    # {"again": true}: Install at …, installed before too
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"job": jid}
@@ -7638,7 +7639,7 @@ def make_app(control: Control):
         elif ph == "build" and p:
             title = "It is a rented server at %s: the control node makes its install media and installs it there by itself." % p
             text = "Everything on that server is erased. The first time, the job shows a page of %s to log in at." % p
-            acts = [{"label": "Install at %s" % p, "job": job("setup"),
+            acts = [{"label": "Install at %s" % p, "job": job("setup", again=True),
                      "confirm": "Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (name, p)}]
         elif ph == "build" and m.get("target") == "armbian":
             title, text, info = addflow.board_build(m.get("builder"), m.get("kernel_build"))

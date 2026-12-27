@@ -2494,8 +2494,11 @@ def cmd_next(args):
     """The next step of building the network, done: the master first, then one machine after the
     other. Run it again until it says that everything runs. The app's Getting started list
     is the same steps as buttons."""
-    if not args.host and (getattr(args, "at", None) or getattr(args, "set_up", False)):
-        raise KiwiError("--address and --set-up are about one machine: kiwi-server next NETWORK MACHINE …")
+    anew = bool(getattr(args, "install_again", False))       # (`again` below is the machine named)
+    if not args.host and (getattr(args, "at", None) or getattr(args, "set_up", False) or anew):
+        raise KiwiError("--address, --set-up and --install-again are about one machine: kiwi-server next NETWORK MACHINE …")
+    if anew and getattr(args, "set_up", False):
+        raise KiwiError("--set-up installs nothing and --install-again installs it again: one of them")
     fleet, roles, ms = load(args)
     out_dir = out_dir_for(args, fleet)
     path = args.fleet
@@ -2540,6 +2543,9 @@ def cmd_next(args):
         util.say("a device on the VPN: kiwi-server device add %s phone (it shows a QR code for the Kiwi app)" % typed_path(path))
         return
     h, phase, text, errs, o = todo[0]
+    if anew and (h.cfg.get("vps") or {}).get("provider") not in providers.PROVIDERS:
+        raise KiwiError("--install-again is for a server at a hosting provider kiwi-server installs at; %s is none: "
+                        "start it from its install media" % h.name)
     util.say("%s (%d of %d machines still to set up)" % (h.name, len(todo), len(fleet.hosts)))
     if dry:
         util.say("its next step: %s. Nothing done" % text if text else
@@ -2578,6 +2584,12 @@ def cmd_next(args):
     # a rented server that does not answer at this moment is installed anew at its hoster below: right
     # for "install it", wrong for a button that says "set it up" (the app, 1 Dec 2026).
     only = bool(getattr(args, "set_up", False))
+    # a rented server installed at its hoster once (vps install keeps that, whatever media lie here now) is never
+    # installed again by a plain `next`, with --yes or without, by a retry or by the apps' follow-up: they set it up,
+    # or say it does not answer yet. Installing it again is asked for by name (--install-again)
+    where = (h.cfg.get("vps") or {}).get("provider")   # (a hoster next installs at by itself; h.provider() names more)
+    installed = where in providers.PROVIDERS and h.name in (fleet_state(fleet).get("installed_media") or {})
+    only = only or (installed and not anew)
     if phase == "build":
         if only:
             phase = "install"           # its media were made elsewhere, or it runs already: only looked for
@@ -2631,7 +2643,9 @@ def cmd_next(args):
                 raise KiwiError("--address takes an address like 192.168.1.50 or a name like plum.fritz.box, not %r" % given)
             addr = given
     tgt = "%s@%s" % (h.admin["user"], addr) if addr else None
-    if addr and luks.at_first_boot(h) and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
+    if anew:
+        pass                            # installed again as asked: what answers there now is erased, not set up
+    elif addr and luks.at_first_boot(h) and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
             and not remote.speaks_ssh(addr, remote.ssh_port(h)):
         # installed encrypted, its first start waits for the one-time key of its media (its initramfs
         # answers, its system not yet; that initramfs's key is on record only after the first apply)
@@ -2642,7 +2656,7 @@ def cmd_next(args):
                 return
         else:
             return
-    if addr and (remote._answers(addr, 22) or remote._answers(addr, remote.ssh_port(h))):
+    if not anew and addr and (remote._answers(addr, 22) or remote._answers(addr, remote.ssh_port(h))):
         if go("%s answers at %s. Set it up now (a few minutes; it downloads what it runs)?" % (h.name, addr)):
             if h.target == "armbian" and luks.at_first_boot(h):
                 # a board from the encrypted image built for it (targets/armbian_build.py): Armbian's own system with the
@@ -2653,12 +2667,14 @@ def cmd_next(args):
                 run("apply", path, h.name, "--ssh", tgt, "--new-host-key")
             util.say("%s is set up. Run this again for the next machine" % h.name)
         return
-    where = (h.cfg.get("vps") or {}).get("provider")
     if only:
-        raise util.NamedError("not-answering-yet", "%s does not answer%s yet. %s" % (
+        raise util.NamedError("not-answering-yet", "%s does not answer%s yet. %s%s" % (
             h.name, " at %s" % addr if addr else "",
             "It may still be starting: set it up again in a minute." if where in providers.PROVIDERS else
-            "Start it from its install media, wait until it is on again, then set it up."))
+            "Start it from its install media, wait until it is on again, then set it up.",
+            "" if not installed else " " + util.do(
+                "Rebuild… → Install at %s installs it again and erases it." % providers.get(where).name,
+                "Installing it again erases it: kiwi-server next %s %s --install-again" % (typed_path(path), h.name))))
     if args.host and not built and not sys.stdin.isatty() and where not in providers.PROVIDERS:
         # asked for by a page or a script, with nobody to read the steps below: it is not there
         raise util.NamedError("not-answering-yet", "%s does not answer%s yet. Start it from its install media, wait "
@@ -2668,7 +2684,6 @@ def cmd_next(args):
     after = ("it turns itself off when it is done: take the media out and power it on again" if on_done == "poweroff"
              else "it reboots by itself when it is done")
     util.say("the install media for %s: %s" % (h.name, iso))
-    where = (h.cfg.get("vps") or {}).get("provider")
     if where in providers.PROVIDERS:        # a hoster kiwi-server can install at by itself
         who = providers.get(where)
         by_hand = "upload the file as an ISO at %s and start the server from it, then run this again" % who.name
@@ -15179,7 +15194,9 @@ def build_parser():
                    help="its IP address right now, for a machine on site that gets its address by DHCP "
                         "(your router's page lists it); --at is its old name")
     s.add_argument("--set-up", action="store_true", dest="set_up",
-                   help="LUKS password and set-up only: no media, no provider install (Kiwi Server's Set up); --yes alone erases an unreachable rented server")
+                   help="LUKS password and set-up only: no media, no provider install (Kiwi Server's Set up)")
+    s.add_argument("--install-again", action="store_true", dest="install_again",
+                   help="a rented server installed at its hoster before: install it again, which erases it (Rebuild… → Install at …)")
     s = sub("show", cmd_show); s.add_argument("fleet", metavar="network"); s.add_argument("host", metavar="machine")
     s = sub("logins", cmd_logins); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s = sub("ssh-config", cmd_ssh_config); s.add_argument("fleet", metavar="network")

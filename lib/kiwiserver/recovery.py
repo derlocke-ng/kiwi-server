@@ -183,7 +183,7 @@ def rebuild_commands(h, fleet_arg):
     router gives an address is set up at the address it has right now."""
     f = fleet_arg
     if (h.cfg.get("vps") or {}).get("provider") in providers.PROVIDERS:
-        return "kiwi-server next %s %s --yes" % (f, h.name)        # makes the media and installs it there
+        return "kiwi-server next %s %s --yes --install-again" % (f, h.name)     # makes the media and installs it there
     if _lan_ip(h) or h.role == "master":
         last = "kiwi-server next %s %s --yes" % (f, h.name)
     else:

@@ -153,7 +153,7 @@ erased.
 - In a terminal:
 
 ```bash
-kiwi-server next ~/kiwi/fleet.yaml sorbet --yes
+kiwi-server next ~/kiwi/fleet.yaml sorbet --yes --install-again
 ```
 
 Another master is installed from its install media, as a machine above: at a

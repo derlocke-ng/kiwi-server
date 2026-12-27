@@ -91,7 +91,8 @@ def page_actions(name, card):
         hidden = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', inner))
         hidden.pop("csrf")
         a = {"label": label, "job": dict({"action": hidden.pop("action"), "hosts": [hidden.pop("host")]},
-                                         **dict({"only": True} if hidden.pop("only", "") else {}, **({"at": hidden.pop("at")} if "at" in hidden else {})))}
+                                         **dict({"only": True} if hidden.pop("only", "") else {}, **({"at": hidden.pop("at")} if "at" in hidden else {}),
+                                                **({"again": True} if hidden.pop("again", "") else {})))}
         assert not hidden, hidden
         asked = re.search(r"confirm\('([^']*)'\)", tag)
         if asked:
@@ -238,7 +239,8 @@ class TestSteps(WebBase):
                                                     "job": {"action": "setup", "hosts": ["fig"]}}])
         # a rented server: installed there, after the question the page asks
         self.assertEqual(steps["vps"]["provider"], "netcup")
-        self.assertEqual(steps["vps"]["actions"], [{"label": "Install at netcup", "job": {"action": "setup", "hosts": ["vps"]},
+        # (installed again too, when it was before: Install at … asks for it by name, a plain set-up never does)
+        self.assertEqual(steps["vps"]["actions"], [{"label": "Install at netcup", "job": {"action": "setup", "hosts": ["vps"], "again": True},
                                                     "confirm": "Install vps at netcup now? EVERYTHING ON THAT SERVER IS ERASED."}])
         self.assertEqual(steps["plain"]["actions"], [{"label": "Make install media", "job": {"action": "build", "hosts": ["plain"]}}])
         self.assertNotIn("provider", steps["plain"])

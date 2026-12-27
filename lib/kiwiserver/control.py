@@ -141,17 +141,23 @@ WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d
 
 
 
-def not_taken(action, hosts, at="", module="", only=False):
-    """Why a job is not started as it was asked for, or "": more machines, or more besides them, than its action takes."""
+def not_taken(action, hosts, at="", module="", only=False, again=False):
+    """Why a job is not started as it was asked for, or "": more machines, or more besides them, than its action takes.
+    `again`: setup's install again (Install at … of a rented server installed before), of one machine, never with `only`."""
     if len(hosts) > HOSTS_MOST:
         return "more than %d machines in one job" % HOSTS_MOST
     if hosts and action in WHOLE:
         return "%s is not for single machines: name none" % action
     if action == "unlock" and at in INTERNAL_UNLOCK:
         return "unlock: %s is the control node's own (its planned restarts)" % at
-    for what, given in (("at", at and action not in WITH_AT), ("module", module and action not in WITH_MODULE), ("only", only and action != "setup")):
+    for what, given in (("at", at and action not in WITH_AT), ("module", module and action not in WITH_MODULE), ("only", only and action != "setup"),
+                        ("again", again and action != "setup")):
         if given:
             return "%s takes no \"%s\"" % (action, what)
+    if again and only:
+        return "setup: \"only\" installs nothing and \"again\" installs it again: one of them"
+    if again and len(hosts) != 1:
+        return "setup with \"again\" installs one machine: name it"
     return ""
 
 
@@ -4945,7 +4951,7 @@ class Control:
         return out
 
     # ---- jobs -----------------------------------------------------------------------
-    def argv(self, action, hosts=(), at="", module="", only=False, why="", job=""):
+    def argv(self, action, hosts=(), at="", module="", only=False, why="", job="", again=False):
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
         if action == "update":              # every machine, one after the other: the maintenance button
@@ -5143,7 +5149,9 @@ class Control:
                     raise KiwiError("no such machine: %s" % hosts[0])
                 # (next, not apply: a machine that waits at its first start gets its disk's key at that address first)
                 return list(self.kiwi) + ["next", self.fleet_path, hosts[0], "--yes", "--set-up", "--at", at]
-            return list(self.kiwi) + ["next", self.fleet_path, hosts[0], "--yes"] + (["--set-up"] if only else [])
+            # `again` (Install at … of a rented server): installed again although it was before; a plain next never does
+            return list(self.kiwi) + ["next", self.fleet_path, hosts[0], "--yes"] + (["--set-up"] if only else []) + (
+                ["--install-again"] if again else [])
         if action == "restore":             # a part of a machine back to a snapshot, or all of it to the newest
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -5324,14 +5332,15 @@ class Control:
     AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
 
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True, job=None, step=False, until=0):
+              self_first=True, job=None, step=False, until=0, again=False):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
         updates itself first and the network's update follows after its restart (selfupdate.py; `self_first`
         False: the update itself, as handed over). `job`: its id, made beforehand (job_id) by who names it
         somewhere before it can end. `step`: of an offboarding, which goes on also without who began it (_may_no_more).
-        `until`: when the maintenance window it was started in ends (image_tick)."""
+        `until`: when the maintenance window it was started in ends (image_tick). `again`: setup installs a rented
+        server again although it was installed before (next --install-again: Install at … asks for it by name)."""
         # a copy pushed over SSH a moment ago is the one this job works with, not the one still open
         # here (lab, 8 Dec 2026: an apply right after a push rendered the machine without its new part)
         self.reload_if_pushed(wait=False)
@@ -5353,7 +5362,7 @@ class Control:
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
         join_wait = self.media_join_group(action, hosts, user, only)
         jid = job or self.job_id()
-        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid)
+        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user, "person": self.person_of(user),

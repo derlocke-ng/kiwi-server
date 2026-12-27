@@ -10170,7 +10170,7 @@ def wait_for_backup(name, tgt):
         raise KiwiError("%s: a backup or a restore still runs there after %d minutes: try again when it is done" % (name, BACKUP_WAIT // 60))
 
 
-def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=None, after=None):
+def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=None, after=None, every=False):
     """`parts` on `dst` from the copies `src` made of them (a part that moved, partmove.py): `src`'s
     way into its backups goes to `dst` on standard input for this one run and is not kept there.
     `after` (seconds, by `src`'s clock): only what was made since then, or nothing at all (a move: its last
@@ -10181,7 +10181,9 @@ def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=N
         raise KiwiError("%s runs no backup app: there are no backups of it to take from" % src.name)
     env = partmove.way_in(src.module_settings.get("backup"), src)
     when = (" --after %d" % after if after else "") + (" --at %s" % shlex.quote(at) if at else "")
-    script = "kiwi-stack restore --from %s%s %s" % (shlex.quote(src.hostname), when, " ".join(shlex.quote(m) for m in parts))
+    # (`every`: Restore all, which leaves an app whose data came another way and is newer, as below in cmd_backups)
+    script = "%skiwi-stack restore --from %s%s %s" % ("KIWI_RESTORE_ALL=1 " if every else "", shlex.quote(src.hostname), when,
+                                                     " ".join(shlex.quote(m) for m in parts))
     tgt = tgt or remote.reach(dst, None)
     wait_for_backup(dst.name, tgt)
     # everything it says, and its exit status in the last line: when it fails, the reason is in the
@@ -10253,7 +10255,7 @@ def cmd_backups(args):
         if not bs or not bs.get("offsite_url"):
             raise KiwiError("%s keeps no offsite copy (backup-server.offsite_url)" % h.name)
         for n in args.from_offsite:
-            if not re.match(r"^[A-Za-z0-9._-]+$", n):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", n):     # (re.match's $ lets a newline at the end through)
                 raise KiwiError("%r is not a machine's name (its hostname, like lime.home)" % n)
         script = "%s/kiwi/backup-offsite.sh" % (h.role_settings.get("docker_dir") or "/home/user/docker")
         util.say("%s: its repositories from the offsite copy at %s%s" % (h.name, bs["offsite_url"],
@@ -10262,8 +10264,9 @@ def cmd_backups(args):
             shlex.quote(script), " ".join(shlex.quote(n) for n in args.from_offsite)))
         if rc != 0:
             raise KiwiError("%s: not everything was restored from the offsite copy (exit %d)" % (h.name, rc))
-        util.say("%s: restored from the offsite copy. Each machine restores from it as before (kiwi-server backups %s MACHINE --restore)"
-                 % (h.name, typed_path(fleet.path)))
+        # (one this store has already is left as it is: "restored" said that of it too)
+        util.say("%s: the repositories it did not have came back from the offsite copy; those it had are as they were. Each machine "
+                 "restores from them as before (kiwi-server backups %s MACHINE --restore)" % (h.name, typed_path(fleet.path)))
         return
     if "backup" not in (h.modules or []):
         raise KiwiError("%s runs no backup app" % h.name)
@@ -10324,17 +10327,22 @@ def cmd_backups(args):
             seen = {m for m, _then in snaps}
             since |= {m for m in parts if m not in seen or not all(sv["ok"] for sv in listed)}
         moved = {} if args.at else broke_off_from(h, parts, tgt)
+        # Restore all: the machine leaves an app whose data came there another way and is newer (not_over: the control node's
+        # network data), as its own restore after a rebuild does. Only the machine can tell
+        every = not args.modules
         for src in sorted(set(moved.values())):     # (it moved here and its data did not: this machine's own copy of it is the older one)
             s = next((x for x in fleet.hosts.values() if x.hostname == src), None)
             if s is None:
                 raise KiwiError("the data of %s is in the backups of %s, which is not in the network any more" % (
                     ", ".join(m for m in parts if moved.get(m) == src), src))
-            sys.stdout.write(restore_from(fleet, roles, ms, h, s, [m for m in parts if moved.get(m) == src], at=args.before or None, tgt=tgt))
+            sys.stdout.write(restore_from(fleet, roles, ms, h, s, [m for m in parts if moved.get(m) == src], at=args.before or None,
+                                          tgt=tgt, every=every))
         rc = 0
         for when, some in ((at, [m for m in parts if m not in moved and m not in since]),
                            (" --at %s" % shlex.quote(args.before or ""), [m for m in parts if m not in moved and m in since])):
             if some:
-                rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (when, " ".join(shlex.quote(m) for m in some))) or rc
+                rc = remote.run_stream(tgt, "%skiwi-stack restore%s %s" % ("KIWI_RESTORE_ALL=1 " if every else "", when,
+                                                                          " ".join(shlex.quote(m) for m in some))) or rc
         if unread and not rc:           # (what came back stays: the apps only those servers keep were not seen, and are not back)
             raise KiwiError("%s: not every app was restored: %s did not answer, and what only %s keeps is not back. Restore again "
                             "once %s answers" % (h.name, ", ".join(unread), "it" if len(unread) == 1 else "they",
@@ -14098,7 +14106,7 @@ def cmd_prune(args):
             moved = [dict(x, later=later_of(h, x["part"], x["since"])) for x in partmove.left_behind(state, client.name)]
             try:
                 r = backupmod.prune_repository(tgt, *repo_of(h, client), keep, args.dry_run, moved=moved, fewer=(
-                    "[ ! -x %(f)s ] || %(f)s fewer %(n)s </dev/null || :" % {"f": shlex.quote(offsite), "n": shlex.quote(name)}),
+                    "[ ! -x %(f)s ] || KIWI_PRUNED=1 %(f)s fewer %(n)s </dev/null || :" % {"f": shlex.quote(offsite), "n": shlex.quote(name)}),
                     lock=lock if cfg.get("offsite_url") else "")
             except KiwiError as e:
                 if util.named(e, "offsite-busy"):           # (no failure: its record stays as it was, the next try prunes)
@@ -14121,25 +14129,80 @@ def cmd_prune(args):
 
 def keyring_way(st, name):
     """A key of its own for this computer, kept in its keyring, as one more way to open the
-    open store. The way's name; None when no keyring took a key."""
+    open store. (the way's name, None) or, when there is none, (None, what to say). What the
+    keyring holds for this store already is never written over, nor is a keyring that did not
+    answer: it may open another copy of this network, and one with a password keeps its
+    password (a raw key in its place took that off)."""
     ways, sid = st.ways(), st.store_id()
-    held = store.keyring_get(sid)
-    if held:
+    give = util.do("Open the secret store with the recovery key", "Open the secret store with the recovery key (--identity FILE)")
+    held, answered = store.keyring_read(sid)
+    if not answered:
+        if not shutil.which("secret-tool"):
+            return None, "no keyring took a controller key: opening the secret store will ask for the recovery key"
+        return None, ("the keyring did not answer: nothing was put in it, and what it holds for this secret store stays as it is. "
+                      "%s" % give)
+    public = None
+    if held is not None:
         try:
-            mine = next((n for n, k in ways if k == store.public_of(held)), None)
-        except KiwiError:
-            mine = None
-        if mine:
-            return mine                     # it could open this store before
-    secret, public = store.keygen(st.pq())
-    if not store.keyring_put(sid, secret):
-        return None
+            key = store.keyring_key(sid, held)          # (its password is asked when it has one)
+        except (KiwiError, ValueError):     # (no password given, or a wrong one: it stays as it is)
+            return None, ("this controller's key in its keyring has a password, and none that opens it was given: the key is kept "
+                          "as it is. Opening the secret store asks for that password, and opens with it if this network backup "
+                          "lists the key; else: %s" % (give[:1].lower() + give[1:]))
+        if not key:                         # (a blank item: it stays as it is)
+            return None, "the keyring did not give this controller's key: nothing was put in it. %s" % give
+        try:
+            public = store.public_of(key)
+        except store.NotAKey:
+            return None, ("this controller's keyring holds something for this secret store that is not a controller key: it is kept "
+                          "as it is. %s. Not needed? Delete \"kiwi-server secret store %s\" in the keyring (Passwords and Keys): then "
+                          "opening the secret store asks for the recovery key" % (give, sid))
+        except KiwiError as e:              # (age itself: too old for a hybrid key, or not there)
+            return None, "age could not read this controller's key in its keyring (%s): the key is kept as it is. %s" % (
+                str(e).rstrip("."), give)
     name = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:24] or "computer"
     base, n = name, 2
-    while any(w == name for w, _k in ways):
+    while name in NOT_REMOVED or any(w == name for w, _k in ways):      # (emergency, recovery, control: not a computer's)
         name, n = "%s-%d" % (base, n), n + 1
-    st.add(name, public)
-    return name
+    if public:
+        mine = next((w for w, k in ways if k == public), None)
+        if mine:
+            return mine, None               # it could open this store before
+        if any(k == store.key_sum(public) and not back for (k, _tag), back in store.list_removed(util.read_text(st.recipients)).items()):
+            # removed from the network before this backup: not let in again by a restore
+            return None, ("this controller's key in its keyring was removed from this network before this network backup: it is "
+                          "kept as it is and not let in again. %s" % give)
+        try:
+            st.add(name, public)            # (the network backup is older than this computer's key)
+        except store.KindError:             # (a classic key and a hybrid store, or the other way round: it stays as it is)
+            return None, ("this controller's key in its keyring is %s and this secret store's keys are %s: the key is kept as it is "
+                          "and does not open this store. %s"
+                          % ((("hybrid", "classic") if store.is_pq(public) else ("classic", "hybrid")) + (give,)))
+        return name, None
+    secret, public = store.keygen(st.pq())
+    if store.keyring_read(sid) != (None, True):     # (something came meanwhile, or no answer now: nothing is put over it)
+        return None, ("the keyring did not answer again, or holds a key for this secret store now: nothing was put in it. %s" % give)
+    # (a put that timed out may have gone in all the same: what the keyring says decides)
+    if not store.keyring_put(sid, secret):
+        now = store.keyring_read(sid)
+        if now == (None, True):
+            return None, "no keyring took a controller key: opening the secret store will ask for the recovery key"
+        if now != (secret, True):           # (no answer, or another key: what is in it now may open nothing)
+            return None, ("the keyring did not confirm the new controller key: it may hold one that does not open this "
+                          "secret store. %s" % give)
+    try:
+        st.add(name, public)
+    except BaseException:
+        now, answered = store.keyring_read(sid)
+        if not answered:
+            util.warn("the controller key made for this secret store may still be in this controller's keyring (it did not answer): "
+                      "if \"kiwi-server secret store %s\" there does not open the secret store, delete it in the keyring "
+                      "(Passwords and Keys)" % sid)
+        elif now == secret and not store.keyring_clear(sid):
+            util.warn("the controller key made for this secret store is still in this controller's keyring and opens nothing: "
+                      "delete \"kiwi-server secret store %s\" in the keyring (Passwords and Keys)" % sid)
+        raise
+    return name, None
 
 
 def restore_copy(args, name, data, into):
@@ -14165,11 +14228,16 @@ def restore_copy(args, name, data, into):
     if backupmod.roles_restored(fleet_path, st) == "again":
         util.say("this network backup knows no controller's person: on the control page, log in with the network password and set "
                  "them under Controllers. Until then only the network password and the recovery key are an admin's")
-    way = keyring_way(st, socket.gethostname().split(".")[0])
+    try:
+        way, why = keyring_way(st, socket.gethostname().split(".")[0])
+    except (KiwiError, OSError) as e:       # (the network is back and its store open: a key of its own is one more way to open it)
+        way, why = None, "this controller got no key of its own for the secret store: %s. %s" % (
+            str(getattr(e, "strerror", None) or e).rstrip("."), util.do(
+            "Open it with the recovery key", "Open it with the recovery key (--identity FILE)"))
     if way:
         util.say("the secret store is open, and this controller's keyring holds a controller key for it now (%s)" % way)
     else:
-        util.warn("no keyring took a controller key: opening the secret store will ask for the recovery key")
+        util.warn(why)
     if any(f.startswith("outside/") for f in files):
         util.say("files that lived outside the fleet file's folder are under %s/outside — point the settings at them" % into)
     util.say("next: kiwi-server list %s — are these your machines?" % typed_path(fleet_path))
@@ -14231,12 +14299,13 @@ def keep_offsite_host_key(fleet_path, url, line):
     from . import offsite as offsitemod
     try:
         text, names = offsitemod.keep_host_key(util.read_text(fleet_path), url, line)
+        if text is not None and names:
+            util.write_text(fleet_path, text, 0o600)
     except OSError:
-        return
+        text = None
     if text is None:
         util.warn("the SFTP host key could not be written into %s: set Offsite host key yourself: %s" % (fleet_path, line))
     elif names:
-        util.write_text(fleet_path, text, 0o600)
         util.say("%s keeps the confirmed SFTP host key of its offsite host" % ", ".join(names))
 
 

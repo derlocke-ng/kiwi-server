@@ -9,6 +9,7 @@ for something only Kiwi Server does), ctx.slot(name, part) draws what is not mov
 form's hidden token.
 """
 import html
+import json
 import os
 import re
 
@@ -90,7 +91,9 @@ def choice(c, ctx, title):
 
 def posted(a, ask, button, ctx, cls="adw-f"):
     """A button that posts: in a form of its own; inside another form (Settings) the form goes after it, and the
-    button names it (HTML has no form in a form)."""
+    button names it (HTML has no form in a form). `then`: the fields' values once its question was answered (ALERT)."""
+    if a.get("then"):
+        ask += ' data-then="%s"' % esc(json.dumps(a["then"]))
     inner = str(ctx.tok) + "".join('<input type="hidden" name="%s" value="%s">' % (esc(k), esc(v)) for k, v in a.get("fields", {}).items())
     outside = getattr(ctx, "outside", None)
     if outside is not None:
@@ -1303,7 +1306,8 @@ ALERT = """<dialog id="adw-alert" class="adw-alert" aria-labelledby="adw-alert-h
 function ask(a,then){d.querySelector('h2').textContent=a[0];var p=d.querySelector('p');p.textContent=a[1]||'';p.hidden=!a[1];
 sn=a[4]&&a[4].name||'';sw.hidden=!sn;sw.querySelector('span').textContent=sn?a[4].label:'';on.checked=false;
 v.textContent=a[2]||'OK';v.className='adw-btn verb '+(a[3]?'destructive-t':'suggested-t');go=then;d.showModal();v.focus()}
-function put(f){if(sn&&on.checked&&f){var h=document.createElement('input');h.type='hidden';h.name=sn;h.value='1';f.appendChild(h)}}
+function put(f){if(f&&f.dataset.then){var t=JSON.parse(f.dataset.then);for(var k in t)f.elements[k].value=t[k]}
+if(sn&&on.checked&&f){var h=document.createElement('input');h.type='hidden';h.name=sn;h.value='1';f.appendChild(h)}}
 d.querySelector('.cancel').onclick=function(){d.close()};v.onclick=function(){var g=go;d.close();if(g)g()};
 d.addEventListener('close',function(){go=null});window.adwAsk=ask;
 document.addEventListener('submit',function(e){var f=e.target;if(!f.dataset||!f.dataset.ask)return;e.preventDefault();var s=e.submitter;

@@ -109,8 +109,13 @@ looks after takes it by itself:
    while somebody has not fetched the new key, it names them and asks (command line: refused without `--anyway`),
    because they are cut off from the VPN until they have it. One function decides who that is, for the control
    page, its API and the command line (`rotate.switch_waits`). When it cannot know (a list that cannot be read, a
-   control node that does not say it), the switch is refused and says what is not known; the control node does not
-   switch by itself then either. The master is asked which key its running VPN server has
+   control node that does not say it), the switch is refused and says what is not known, and `--anyway` or the
+   question's answer does it; the control node does not switch by itself then either. The step that changes the master
+   asks once more itself, under the rotation's lock, and refuses when somebody is behind whom nobody confirmed:
+   `--anyway=NAME,NAME@BEGUN` (the page's and Kiwi Server's *Switch now…*, `at: switch-anyway:NAME,NAME@BEGUN` over the
+   API) carries whom the question named and when that rotation began (its digits), `*` in place of the names that this
+   was not known. `at: switch-anyway` alone (an older Kiwi) means those who are behind when it is asked for; `--anyway`
+   alone, typed by a person, whoever it is. The master is asked which key its running VPN server has
    (`wg show wg0 public-key`) and whether the file it starts from names the same one: before the switch, where a
    master that cannot say its key, or has one the network does not know, is left as it is; and after it, for up to
    five minutes where the connection ended with the old key. The master's VPN server takes the new key (wg-easy
@@ -118,8 +123,10 @@ looks after takes it by itself:
    same way; no config changes, and the switch fails and says what the master answered with. Only when the master
    is known to have the new key do the network data's copy of its VPN server, its standby masters (asked too) and
    every WireGuard config the network keeps get it. From before the master is touched until then a mark is on the
-   disk (`put` in `secrets/rotation.json`): a switch that was cut off is switched again, a way back that was cut
-   off is gone back again, and until then neither *Cancel* nor *Finish* is possible. The machines'
+   disk (`put` in `secrets/rotation.json`), with the control node and its spare too where they answer: a switch that was
+   cut off is switched again or cancelled, a way back that was cut off is gone back again, and until then *Finish* is
+   not possible. While the mark stands, the master gets the key whatever its VPN server says, and a stopped one is
+   started with it: only the machine itself has to answer. The machines'
    tunnels to it are gone until they follow (step 3): about 3 to 4 minutes, which is why it waits for the window.
 3. **Follow.** A machine or desktop whose tunnel to that master stays silent for 150 seconds takes
    the other of the two keys and starts the tunnel again (the machine agent; on a desktop the
@@ -131,8 +138,8 @@ looks after takes it by itself:
    and its standby masters with it (*Finish now*: at once). The announcement leaves the pieces
    and profiles. Refused while one of them is behind.
 
-**The way back:** before the switch, *Cancel* forgets the new key (refused when a switch was cut off and
-the master may have the new one: switch it again first). After it, *Back to the old
+**The way back:** before the switch, *Cancel* forgets the new key. After a switch that was cut off it puts the
+old key on the master first, checked the same way, and forgets the new one only once the master has the old one. After it, *Back to the old
 key* puts the old key on the master again (checked the same way), and the machines and desktops that took the new one
 go back the same way: silent for 150 seconds, the other key. The control node does not switch
 again by itself after that: *Switch now* does.
@@ -196,7 +203,7 @@ on Controllers).
   their own.
 
 The command line: `kiwi-server rotate NETWORK ca [--key-type KIND] [--finish | --undo]` and
-`kiwi-server rotate NETWORK wireguard MASTER [--switch [--anyway] | --finish | --back | --cancel]`.
+`kiwi-server rotate NETWORK wireguard MASTER [--switch [--anyway[=NAME,…]] | --finish | --back | --cancel]`.
 
 ## Open
 

@@ -2474,7 +2474,7 @@ class Control:
                 e = (state.get("wireguard") or {}).get(m) or {}
                 # (a Kiwi phone told the new key follows by itself: not a device to update)
                 masters.append(dict({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m),
-                                     "devices": [d for d in self._plain_devices(e.get("new") if e.get("switched") else e.get("old"), data)
+                                     "cut_off": bool(e.get("put")), "devices": [d for d in self._plain_devices(e.get("new") if e.get("switched") else e.get("old"), data)
                                                  if not e.get("new") or e["new"] not in phones.get(d, [])]},
                                     **((steps.get("wireguard") or {}).get(m) or {})))
         return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
@@ -2624,7 +2624,7 @@ class Control:
                 continue
             h = fleet.hosts[master]
             window = pieces.window_of(h.updates())
-            row = {"window": pieces.window_words(window), "switches": None, "finishes": None, "switch_waits": [], "waits": []}
+            row = {"window": pieces.window_words(window), "switches": None, "finishes": None, "switch_waits": [], "waits": [], "begun": e.get("begun")}
             if not e.get("switched"):
                 try:                    # (with the Kiwi phones, which follow once told: kiwi-app #100)
                     row["switch_waits"] = [{"name": n, "why": w} for n, w in rotatemod.switch_waits(
@@ -5039,6 +5039,15 @@ class Control:
         return out
 
     # ---- jobs -----------------------------------------------------------------------
+    def _announced(self, master):
+        """Whether a new WireGuard key of this master is announced; None: the notes cannot be read."""
+        try:
+            return bool((json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json"))).get("wireguard") or {}).get(master))
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, AttributeError):
+            return None
+
     def argv(self, action, hosts=(), at="", module="", only=False, why="", job=""):
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
@@ -5170,23 +5179,33 @@ class Control:
             return list(self.kiwi) + ["rotate", self.fleet_path, "ca"] + (["--" + at] if at else []) + (
                 ["--key-type", module] if module and not at else []) + auto
         if action == "rotate-wireguard":    # module: the master; at: "" (announce), switch, switch-anyway, finish, back, cancel
-            # (switch-anyway:NAME,NAME: the ones a person was asked about, and nobody else)
-            at, _c, asked = at.partition(":") if re.fullmatch(r"switch-anyway:[a-z0-9,-]+", at) else (at, "", "")
+            # (switch-anyway:NAME,NAME@BEGUN: the ones a person was asked about, of the rotation that began then, and nobody else
+            # (rotate.anyway_of); without names, as an older Kiwi sends it: those who are behind now, while it is asked for)
+            at, _c, asked = at.partition(":") if re.fullmatch(r"switch-anyway:(\*|[a-z0-9,-]+)(@[0-9]+)?", at) else (at, "", "")
             if not MODULE.match(module or "") or at not in ("", "switch", "switch-anyway", "finish", "back", "cancel"):
                 raise KiwiError("which master, and which step?")
             if at == "finish":              # refused while a machine, desktop or standby master is on the old key
                 waits = ((self.rotation_steps().get("wireguard") or {}).get(module) or {}).get("waits")
                 if waits:
                     raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
-            if at == "switch" or asked:     # refused while somebody has not fetched the new key: named, and switch-anyway does it
+            step = ["--" + at] if at else []
+            if at in ("switch", "switch-anyway"):   # refused while somebody has not fetched the new key: named, and switch-anyway does it
                 from . import rotate as rotatemod
                 row = (self.rotation_steps().get("wireguard") or {}).get(module) or {}
-                if row.get("switch_waits") is None:
-                    raise rotatemod.not_known(module, row.get("switch_unknown") or "no new key of it is announced, or the network data cannot be read")
-                if any(w["name"] not in asked.split(",") for w in row["switch_waits"]):
-                    raise rotatemod.not_fetched(module, [(w["name"], w["why"]) for w in row["switch_waits"]], app=True)
-            return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (
-                ["--switch", "--anyway"] if at == "switch-anyway" else ["--" + at] if at else []) + auto
+                if not row and self._announced(module) is False:
+                    raise KiwiError("announce the new WireGuard key of %s first" % module)
+                names, _at, mark = asked.partition("@")
+                if mark and row and mark != rotatemod.mark_of(row.get("begun")):
+                    raise KiwiError("%s is not switched: another new WireGuard key of it was announced since it was asked about" % module)
+                waits, whoever = row.get("switch_waits"), at == "switch-anyway" and names in ("", "*")
+                if waits is None and not whoever:
+                    raise rotatemod.not_known(module, row.get("switch_unknown") or "the network data cannot be read")
+                if not whoever and any(w["name"] not in names.split(",") for w in waits):
+                    raise rotatemod.not_fetched(module, [(w["name"], w["why"]) for w in waits], app=True)
+                # (the job runs later, after others: it asks again, and goes on for these only (rotate._may_cut_off))
+                known = None if waits is None or names == "*" else names.split(",") if names else [w["name"] for w in waits]
+                step = ["--switch"] + (["--anyway=" + rotatemod.anyway_of(known, row.get("begun"))] if at == "switch-anyway" and known != [] else [])
+            return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + step + auto
         if action == "rotate-machine-key":  # hosts: these (none: all that wait, else all); at "skip": they stay as they are
             if at not in ("", "skip") or at and not hosts:
                 raise KiwiError("which machine?")

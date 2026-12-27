@@ -1846,10 +1846,11 @@ desktops follow by themselves within a few minutes. Finish, a day after they all
 {% elif not w.switched %}{# the form asks for a checked switch; only the question's OK makes it switch-anyway, for the ones it named #}
 {% set behind = w.switch_waits|default([], true)|map(attribute="name")|join(",") %}
 {% set ask = "Switch " ~ w.name ~ " to its new WireGuard key now? Its VPN server starts again, and machines lose their tunnel to it for a few minutes; " ~ ((w.devices|join(", ") ~ " need their new WireGuard config.") if w.devices else "every machine and desktop that has the new key follows by itself.") ~ ((" Not fetched yet: " ~ behind|replace(",", ", ") ~ ". They are cut off from the VPN until they have it.") if behind else (" It is not known who has fetched the new key: " ~ w.switch_unknown ~ ". Whoever has not is cut off from the VPN until they have it.") if w.switch_unknown else "") %}
-{% set anyway = ("switch-anyway:" ~ behind) if behind else "switch-anyway" if w.switch_unknown else "switch" %}
+{% set anyway = switch_step(w) %}
 <form class="inline" method="post" action="/run" onsubmit="if(!confirm({{ ask|tojson|forceescape }}))return false;this.elements.at.value={{ anyway|tojson|forceescape }}">{{ tok }}
 <input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="switch"><button class="small">Switch now</button></form>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="rotate-wireguard"><input type="hidden" name="module" value="{{ w.name }}"><input type="hidden" name="at" value="cancel"><button class="small">Cancel</button></form>
+{% if w.cut_off %}<p class="small" style="margin:4px 0 0">The last switch did not end: Switch now tries again, Cancel puts the old key back and forgets the new one.</p>{% endif %}
 {% if w.switch_unknown %}<p class="small" style="margin:4px 0 0">It is not known who has fetched the new key: {{ w.switch_unknown }}.</p>
 {% elif w.switch_waits %}<p class="small" style="margin:4px 0 0">The switch waits for: {% for x in w.switch_waits %}<strong>{{ x.name }}</strong> ({{ x.why }}){{ ", " if not loop.last }}{% endfor %}.</p>
 {% elif w.switches_words %}<p class="small" style="margin:4px 0 0">Switches by itself {{ "in its maintenance window, " if w.window }}on {{ w.switches_words }}.</p>{% endif %}
@@ -2959,7 +2960,7 @@ def make_app(control: Control):
     env.globals.update(version=VERSION, ago=ago, age=age, hint=hint, words=lambda s: WORDS.get(s, s),
                        kind=lambda r, standby_of="": ("Standby master of %s" % standby_of) if standby_of else KIND.get(r, r), verb=lambda a: VERB.get(a, a), jobword=lambda s: JOBWORD.get(s, s),
                        to_text=formmod.to_text, icon=icon, size=size, navitems=NAV, yesno=lambda v: "" if v is None else "yes" if v else "no")
-    env.globals.update(hhmm=hhmm, said_at=timeline.said_at, checked_line=checked_line, place_name=place_name)
+    env.globals.update(hhmm=hhmm, switch_step=uimod.switch_step, said_at=timeline.said_at, checked_line=checked_line, place_name=place_name)
 
     # ---- roles (may.py; docs/design/controllers.md, Roles): one gate before every route. It only ever refuses: who is
     # not logged in gets each route's own answer, as before. -------------------------------------------------------------
@@ -6836,7 +6837,7 @@ def make_app(control: Control):
 
     def refused(e):
         """A job that was not started, for a controller: {error}, and for a switch of a master's WireGuard key that somebody has not
-        fetched (rotate.not_fetched) also {reason: "switch-waits", waits: [{name, why}]}: at "switch-anyway" does it all the same."""
+        fetched (rotate.not_fetched) also {reason: "switch-waits", waits: [{name, why}]}: at "switch-anyway" does it all the same, for those who are behind when it is asked for."""
         waits = getattr(e, "waits", None)
         return dict({"error": str(e)}, **({"reason": e.name, "waits": [{"name": n, "why": w} for n, w in waits]} if waits else {}))
 
@@ -9893,6 +9894,8 @@ def make_app(control: Control):
                 return run(rest.split(":")[0])
             if verb == "rotate":            # Rotate keys' steps (kiwiserver.ui.rotate_job): /run as the page's buttons
                 j = uimod.rotate_job(rest)
+                if j and str(j["fields"].get("at")).startswith("switch-anyway"):    # (without JavaScript no question: a checked switch)
+                    return {"post": "/run", "fields": dict(j["fields"], at="switch"), "then": {"at": j["fields"]["at"]}}
                 return {"post": "/run", "fields": j["fields"]} if j else None
             if verb == "remove-erase":
                 machine, _c, seen = rest.partition(":")

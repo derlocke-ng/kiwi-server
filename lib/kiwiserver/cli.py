@@ -10496,11 +10496,12 @@ def shared_too(fleet_path, keep):
     return both
 
 
-def _rotation_waits(args, fleet, what, master=None, step="finish"):
+def _rotation_waits(args, fleet, what, master=None, step="finish", begun=None):
     """[(name, why)]: who finishing a rotation of the CA (what "ca") or of a master's WireGuard key waits for (`step`
     "switch": who its switch waits for, rotate.switch_waits), as the control node knows it from its agents' reports: on the
     control node itself (KIWI_AGENT_REPORTS), or asked over its API. Without a control node there are no agents, and nobody to
-    wait for. `--skip` leaves machines out of a finish. A switch is refused when it is not known who has fetched the new key."""
+    wait for. `--skip` leaves machines out of a finish. A switch is refused when it is not known who has fetched the new key; `begun`:
+    the rotation it is of, which the control node has to have too."""
     from . import controlsync, rotate
     skip = set(args.waive or [])
     reports = os.environ.get("KIWI_AGENT_REPORTS")
@@ -10514,10 +10515,17 @@ def _rotation_waits(args, fleet, what, master=None, step="finish"):
         except KiwiError as e:
             raise rotate.not_known(master, e)
     if step == "switch" and controlsync.remote_of(fleet_dir):
-        row = next((m for m in controlsync.rotation_api(fleet_dir).get("wireguard") or [] if m.get("name") == master), {})
-        if not isinstance(row.get("switch_waits"), list):
+        try:
+            rows = controlsync.rotation_api(fleet_dir).get("wireguard")
+        except (KiwiError, OSError) as e:
+            raise rotate.not_known(master, e)
+        row = next((m for m in rows if isinstance(m, dict) and m.get("name") == master), {}) if isinstance(rows, list) else {}
+        got = row.get("switch_waits")
+        if not isinstance(got, list) or not all(isinstance(w, dict) and w.get("name") and isinstance(w["name"], str) for w in got):
             raise rotate.not_known(master, row.get("switch_unknown") or "the control node does not say it")
-        return [(str(w.get("name")), str(w.get("why"))) for w in row["switch_waits"]]
+        if row.get("begun") != begun:
+            raise rotate.not_known(master, "the control node has another rotation of it")
+        return [(w["name"], str(w.get("why") or "")) for w in got]
     if reports is not None:
         try:
             seen = json.loads(util.read_text(os.environ.get("KIWI_AGENTS_SEEN") or ""))
@@ -10696,37 +10704,46 @@ def cmd_rotate(args):
         return
     if args.action in ("wireguard", "vpn-key"):     # a master's WireGuard key: announced, switched, finished
         masters = [h.name for h in fleet.hosts.values() if "vpn-server" in (h.modules or []) and not getattr(h, "standby_of", None)]
+        if args.anyway in masters and not args.hosts:       # (--anyway MASTER: the master, no name that was confirmed)
+            args.hosts, args.anyway = [args.anyway], ""
         if not args.hosts and len(masters) == 1:
             args.hosts = masters
         if len(args.hosts) != 1:
             raise KiwiError("which master? kiwi-server rotate %s wireguard <master> (%s)" % (args.fleet, ", ".join(masters) or "none"))
         if sum(bool(x) for x in (args.switch, args.finish, args.back, args.cancel)) > 1:
             raise KiwiError("one of --switch, --finish, --back, --cancel")
-        if args.anyway and not args.switch:
+        if args.anyway is not None and not args.switch:
             raise KiwiError("--anyway goes with --switch")
         if args.waive and args.switch:
             raise KiwiError("--skip goes with --finish: --switch --anyway switches also while somebody has not fetched the new WireGuard key")
-        if args.switch or args.back:
+        if args.switch or args.back or args.cancel:
             ssh_configure(fleet)
         waits = _rotation_waits(args, fleet, "wireguard", args.hosts[0]) if args.finish else []
-        # a switch by hand cuts off whoever has not fetched the new key: named, and --anyway does it
-        if args.switch and not args.anyway and args.hosts[0] in rotate.wireguard_under_way(fleet) \
-                and not rotate.wireguard_under_way(fleet)[args.hosts[0]].get("switched"):
-            behind = _rotation_waits(args, fleet, "wireguard", args.hosts[0], step="switch")
-            if behind:
-                raise rotate.not_fetched(args.hosts[0], behind)
         master = fleet.hosts.get(args.hosts[0])
         window = piecesmod.window_words(piecesmod.window_of(master.updates())) if master is not None else ""
         st = store.Store.for_fleet(fleet.path)
-        devices = rotate.wireguard(fleet, args.hosts[0], switch=args.switch, finish=args.finish, back=args.back,
-                                   cancel=args.cancel, why=args.why or "", waits=waits, window=window,
-                                   keep=lambda: st.exists() and st.sync())
-        if args.tell and (args.switch or args.finish):
-            _rotation_tell(fleet, "%s %s" % (args.hosts[0], "has its new WireGuard key" if args.switch else
-                                             "finished the rotation of its WireGuard key"),
-                           (args.why or "") + (". Machines and desktops follow by themselves within a few minutes" +
-                                               ("; these devices need their new WireGuard config: %s" % ", ".join(devices)
-                                                if devices else "") + "." if args.switch else "."))
+        shared, kept = shared_too(args.fleet, lambda: st.exists() and st.sync()), []
+
+        def keep():
+            kept.append(1)
+            return shared()
+        try:                # (a switch by hand cuts off whoever has not fetched the new key: named there, and --anyway does it)
+            devices = rotate.wireguard(fleet, args.hosts[0], switch=args.switch, finish=args.finish, back=args.back,
+                                       cancel=args.cancel, why=args.why or "", waits=waits, window=window, keep=keep, anyway=args.anyway,
+                                       behind=lambda begun: _rotation_waits(args, fleet, "wireguard", args.hosts[0], "switch", begun))
+            if args.tell and (args.switch or args.finish):
+                _rotation_tell(fleet, "%s %s" % (args.hosts[0], "has its new WireGuard key" if args.switch else
+                                                 "finished the rotation of its WireGuard key"),
+                               (args.why or "") + (". Machines and desktops follow by themselves within a few minutes" +
+                                                   ("; these devices need their new WireGuard config: %s" % ", ".join(devices)
+                                                    if devices else "") + "." if args.switch else "."))
+        except Exception:
+            if kept:        # how it ended, where the mark went: whether it stands decides what the control page may do there
+                try:
+                    spread(args.fleet)
+                except (KiwiError, OSError) as e:
+                    util.warn("the control node does not know how it ended: %s" % e)
+            raise
         if spread(args.fleet):
             util.say("the other controllers and the control node have the result: the machines and desktops follow with "
                      "their next pieces and profile")
@@ -15756,8 +15773,8 @@ def build_parser():
     s.add_argument("--undo", action="store_true", help="ca: back to the old CA while the rotation is under way")
     s.add_argument("--switch", action="store_true", help="wireguard: the master takes its new WireGuard key now; refused "
                    "while a machine or device has not fetched it")
-    s.add_argument("--anyway", action="store_true", help="wireguard --switch: also while a machine or device has not fetched the new "
-                   "WireGuard key; it is cut off from the VPN until it has it")
+    s.add_argument("--anyway", nargs="?", const="", metavar="NAME,NAME", help="wireguard --switch: also while a machine or device has "
+                   "not fetched the new WireGuard key; it is cut off from the VPN until it has it. With names (--anyway=a,b): only these")
     s.add_argument("--back", action="store_true", help="wireguard: after the switch, the old WireGuard key on the master again")
     s.add_argument("--cancel", action="store_true", help="wireguard: before the switch, the new WireGuard key forgotten")
     s.add_argument("--tell", action="store_true", help="ca, wireguard: say the step on the network's notification channels "

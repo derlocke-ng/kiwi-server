@@ -302,10 +302,13 @@ def push(host, tgt, runner=subprocess.run, loaded=None, state=None):
         text, state = server_conf(state, owner(host)).encode(), (json.dumps(state, indent=2) + "\n").encode()
     f = shlex.quote(_conf_on(host))
     j = shlex.quote(_conf_on(host)[:-len(".conf")] + ".json")
+    # (both whole there, or neither is moved into place: a full disk or a connection that ends leaves a part)
     script = ('mkdir -p "$(dirname %s)"\numask 077\nhead -c %d > %s.new\ncat > %s.new\n'
-              'cmp -s %s.new %s || mv %s.new %s\nrm -f %s.new\n'
-              'if cmp -s %s.new %s; then rm -f %s.new; echo same; else mv %s.new %s; echo put; fi\n'
-              % (f, len(state), j, f, j, j, j, j, j, f, f, f, f, f)) + LOADED_SH.replace("@CONF@", f)
+              '[ "$(wc -c < %s.new)" -eq %d ] && [ "$(wc -c < %s.new)" -eq %d ] || '
+              '{ rm -f %s.new %s.new; echo "the VPN server\'s files did not arrive whole" >&2; exit 1; }\n'
+              'cmp -s %s.new %s || mv %s.new %s || exit 1\nrm -f %s.new\n'
+              'if cmp -s %s.new %s; then rm -f %s.new; echo same; else mv %s.new %s || exit 1; echo put; fi\n'
+              % (f, len(state), j, f, j, len(state), f, len(text), j, f, j, j, j, j, j, f, f, f, f, f)) + LOADED_SH.replace("@CONF@", f)
     out = remote.run(tgt, script, state + text, runner=runner)
     if loaded is not None:
         loaded[host.name] = b"loaded" in out

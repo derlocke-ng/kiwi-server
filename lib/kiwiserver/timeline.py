@@ -38,7 +38,7 @@ VERBS = {"disk unlocked": "Unlocked the disk", "disk password refused": "LUKS pa
          "self-unlock-on": "Turned self-unlock on:", "self-unlock-off": "Turned self-unlock off:", "self-unlock over": "Self-unlock ended:",
          "erase": "Erased a person everywhere", "netboot": "Started a reinstall over the network",
          "netboot-cancel": "Cancelled a reinstall over the network", "export": "Exported a person's data",
-         "ai-load": "Loaded a model on", "ssh login": "Logged in by SSH", "ssh sudo": "Ran with sudo",
+         "ai-load": "Loaded a model on", "card": "Wrote the SD card of", "ssh login": "Logged in by SSH", "ssh sudo": "Ran with sudo",
          "ssh logins left out": "SSH logins left out"}
 # what failed, as one word for the thing (kiwi2, 13 Dec 2026: a failed update read "Updated", and the owner read it as
 # nothing happened); others keep their word and the mark that says it did not work
@@ -50,7 +50,7 @@ FAILED = {"update": "Update failed", "self-update": "Control node update failed"
           "vps-revert": "Server snapshot not put back", "vps-rescue": "Rescue system not switched", "reboot": "Reboot failed",
           "self-unlock-on": "Self-unlock not on", "self-unlock-off": "Self-unlock still on",
           "remove-erase": "Erase not finished", "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
-          "firmware-now": "Firmware update failed", "netboot": "Reinstall failed"}
+          "firmware-now": "Firmware update failed", "netboot": "Reinstall failed", "card": "SD card not written"}
 # while it runs or waits (the control page's words since 2.200)
 DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
         "backup": "Backing up the network", "watch": "Checking for rebooted masters", "save": "Backing up",
@@ -76,14 +76,14 @@ DOING = {"status": "Checking", "plan": "Previewing", "apply": "Applying to", "ch
         "erase": "Erasing a person everywhere", "export": "Exporting a person's data",
         "netboot": "Preparing a reinstall over the network of",
         "netboot-cancel": "Cancelling a reinstall over the network of", "mtu": "Measuring the MTU of", "mtu-write": "Writing the MTU found for",
-        "ai-load": "Loading a model on"}
+        "ai-load": "Loading a model on", "card": "Writing the SD card of"}
 KIND_OF = {"apply": "change", "setup": "change", "restore": "change", "move": "change", "move-gone": "change", "switch": "change", "switch-gone": "change", "remove": "change", "remove-erase": "change",
            "old-data": "change",
            "adopt": "change", "rotate": "change", "rotate-seed": "change", "rotate-ring": "change", "rotate-luks": "change", "rotate-machine-key": "change", "update": "update",
            "self-update": "update",
            "backup": "backup", "save": "backup", "prune": "backup", "start-new": "backup", "start-anyway": "start", "backup-to": "change", "reboot": "start", "wake": "start",
            "poweroff": "start", "self-unlock-on": "change", "self-unlock-off": "change", "self-unlock over": "change", "unlock": "start", "address-allow": "change", "boot-key-accept": "change", "router": "change", "rotate-ca": "change", "rotate-wireguard": "change", "vps-revert": "change", "vps-rescue": "change", "disk unlocked": "start", "disk password refused": "start", "boot key differs": "start", "erase": "change", "firmware": "update", "firmware-now": "update",
-           "netboot": "change", "netboot-cancel": "change", "ai-load": "change",
+           "netboot": "change", "netboot-cancel": "change", "ai-load": "change", "card": "change",
            "ssh login": "task", "ssh sudo": "task"}     # (somebody at a machine: no change of the network's own)
 # what a machine told of who logged in there (Control.ssh_logins): folded in a list for people (fold), and with what is
 # said about them not counted where the newest lines are asked for (Control.audit_tail): they push nothing else out

@@ -22,7 +22,7 @@ import urllib.parse
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
-from . import machineagent as agentmod, stick as stickmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
+from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import careful as carefulmod, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from . import osimage as osimagemod, renew as renewmod, selfunlock
@@ -1413,7 +1413,10 @@ class Renderer:
         thin.drop(o.iso)        # made anew, and maybe the other way than before (another operating system)
         if host.target == "armbian":        # (a board's image of the other kind, encrypted or not, would be found first)
             for end in (".img", ".img.xz"):
-                thin.drop(os.path.join(o.media, host.name + end))
+                previous = os.path.join(o.media, host.name + end)
+                thin.drop(previous)
+                if os.path.isfile(previous + ".sha256"):
+                    os.unlink(previous + ".sha256")
         if host.target == "armbian" and host.cfg["armbian"].get("encrypt") and host.cfg["armbian"].get("builder"):
             # encrypted: built with Armbian's framework on its builder; the rest comes with adopt and apply
             armbian_build.image(host, o.iso)
@@ -1428,6 +1431,8 @@ class Renderer:
                 raise util.Worded("%s: no Ignition config — butane is needed (see kiwi-server doctor)" % host.name,
                                   "%s: no Ignition config: butane is missing here (Check tools, under Help)" % host.name)
             isomod.coreos_iso(self.tc, host, o.ign, o.iso, cache_dir)
+        if host.target == "armbian":
+            util.write_text(o.iso + ".sha256", cardmod.file_sum(o.iso) + "\n", 0o600)
         # what the ISO carries, kept beside it: the rendered role may be gone with the tmpfs
         if "KS_STACK=0" in util.read_text(o.script):
             util.write_text(o.bare_mark, "this ISO carries no role and none of its secrets\n", 0o644)
@@ -14396,6 +14401,103 @@ def cmd_stick(args):
         os.path.basename(args.file), shown, written // 10 ** 6))
 
 
+def card_lines(d):
+    """A drive as the card command says it: what it is, then what is on it."""
+    out = ["%s: %s %s (%s)%s" % (d["name"], d["size_said"], "SD card" if d["kind"] == "card" else "drive", d["model"],
+                                 ", serial %s" % d["serial"] if d["serial"] else "")]
+    out += ["    %s: %s" % (a, b) for a, b in cardmod.on_it(d)] or ["    no partitions"]
+    return out
+
+
+def cmd_card(args):
+    """A board's disk image onto its SD card (card.py, backlog 542): the card in this computer (through UDisks2, as Write
+    stick…), or with --on the card in a reader of a machine of the network (over its SSH, as root). Without a drive: the
+    drives there and what becomes of each."""
+    fleet, _roles, _ms = load(args, need_roles=False)
+    board = fleet.select([args.board])[0]
+    if board.target != "armbian":
+        raise util.Worded("%s is no board: its install media go onto a USB stick (kiwi-server stick)" % board.name,
+                          "%s is no board: its install media go onto a USB stick (Write stick…)" % board.name)
+    image = args.image_file or Outputs(out_dir_for(args, fleet), board, media_dir_for(args, fleet)).iso
+    if not os.path.isfile(image):
+        raise util.Worded("%s has no disk image here: kiwi-server build %s %s makes it" % (board.name, typed_path(args.fleet), board.name),
+                          "%s has no disk image here: Build image on its page makes it" % board.name)
+    on = fleet.select([args.on])[0] if args.on else None
+    if on is not None and on.name == board.name:
+        raise KiwiError("%s cannot write its own SD card" % board.name)
+    tgt, where = (remote.reach(on), on.name) if on is not None else ("", "this computer")
+    from . import controlsync
+    known = cardmod.known_names(fleet.data)
+    if args.known_stdin:        # the page or the desktop passes what the machines reported, off the command line
+        known.update(json.load(sys.stdin))
+    reports = os.environ.get("KIWI_AGENT_REPORTS")
+    if reports:             # a report can be newer than the control node's last look
+        for host in fleet.hosts:
+            report = agentmod.fresh_report(reports, host)
+            if report:
+                known.update(cardmod.known_names({}, {host: facts.parse(facts.split(report)[1])}))
+    elif not args.known_stdin and controlsync.remote_of(fleet.dir):
+        status = controlsync.status_api(fleet.dir)
+        known.update(cardmod.known_names({}, {h["host"]: h.get("facts") for h in status["hosts"]}))
+    if not args.drive:
+        total = cardmod.unpacked_size(image)
+        got = cardmod.probe_on(tgt) if tgt else cardmod.here()
+        found = cardmod.drives(*got, known=known, need=total) if got is not None else None
+        if args.porcelain:
+            print(json.dumps({"board": board.name, "image": os.path.basename(image), "total": total, "on": on.name if on else "",
+                              "drives": found}, indent=2))
+            return
+        if found is None:
+            util.say("the drives of %s could not be listed (lsblk)" % where)
+            return
+        if not found:
+            util.say("no SD card or USB drive in %s right now" % where)
+        for d in found:
+            for line in card_lines(d):
+                util.say(line)
+            util.say("    " + ("NOT WRITTEN: %s" % d["refused"] if d["refused"] else "written with its name typed: %s" % d["ask"]
+                                if d["ask"] else "an SD card: kiwi-server card %s %s %s%s" % (
+                                    typed_path(args.fleet), board.name, d["id"], " --on " + on.name if on else "")))
+        return
+    if not cardmod.BY_ID.fullmatch(args.drive) and not args.drive.startswith("/dev/"):
+        raise KiwiError("which drive? Its name as /dev/disk/by-id/… (or /dev/sdX in a terminal)")
+    expected = args.sha256 or ""
+    built = os.path.realpath(os.path.join(media_dir_for(args, fleet), board.name, board.name))
+    if not args.image_file or os.path.realpath(image) in (built + ".img", built + ".img.xz") or os.path.exists(image + ".sha256"):
+        digest = cardmod.build_sum(image)
+        if expected and expected.lower() != digest:
+            raise KiwiError("The image's SHA-256 is not the one its build took. Nothing was written")
+        expected = digest
+    total, checked = cardmod.check_image(image, expected)
+    ident, typed = args.drive, args.typed or ""
+    if not args.erase:
+        if not sys.stdin.isatty():          # erasing a card is never taken for granted
+            raise KiwiError("writing erases everything on %s: run this in a terminal, or with --erase" % args.drive)
+        got = cardmod.probe_on(tgt) if tgt else cardmod.here()
+        found = cardmod.drives(*(got or ("", {})), known=known, need=total)
+        real = os.path.realpath(args.drive) if not tgt else args.drive
+        d = next((x for x in found if args.drive in (x["id"], x["dev"]) or real == x["dev"]), None)
+        if d is None:
+            raise KiwiError("%s: no SD card or USB drive of that name in %s" % (args.drive, where))
+        for line in card_lines(d):
+            util.say(line)
+        cardmod.allowed(dict(d, ask=""), args.seen)       # (refused: said now, before any question)
+        ident = d["id"]
+        if d["ask"]:
+            util.say("%s is not plainly an SD card: %s" % (d["name"], d["ask"].lower()))
+            typed = input("Type its name, %s, to write %s's image onto it. EVERYTHING ON IT IS ERASED: " % (d["name"], board.name)).strip()
+        elif input("Write %s's image onto it? EVERYTHING ON IT IS ERASED. [y/N]: " % board.name).strip().lower() not in ("y", "yes"):
+            util.say("nothing written")
+            return
+        args.seen = args.seen or d["seen"]
+    elif not args.seen:
+        raise KiwiError("--erase writes a drive only as it was shown: give the mark it was shown with (--seen)")
+    done = cardmod.write(image, ident, tgt=tgt, where=where, seen_as=args.seen or "", typed=typed, sha256=checked,
+                         known=known, progress=lambda n, t: util.say("%d %% written" % (n * 100 // t)))
+    d = done["drive"]
+    util.say("Written and read back: %s's image is on the %s %s in %s (%s); SHA-256 of the image %s" % (
+        board.name, d["size_said"], "SD card" if d["kind"] == "card" else "drive", where, d["model"], done["sum"]))
+
 def cmd_doctor(args):
     checks = []
 
@@ -14927,6 +15029,10 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
   kiwi-server toolchain [status|build]          the build tools: butane / coreos-installer / xorriso, native or container
   kiwi-server stick <file> [device] [--erase]   install media onto a USB stick (everything on it is erased);
                                                 without a device: the USB sticks plugged in now
+  kiwi-server card <fleet> <board> [drive] [--on MACHINE] [--erase --seen MARK]
+                                                a board's disk image onto its SD card, here or in a machine's
+                                                reader (everything on it is erased, read back after);
+                                                without a drive: the drives there and what becomes of each
   kiwi-server doctor                            is everything here?
 
 The same commands by what they act on (the names above keep working; kiwi-server <noun> lists its own):
@@ -14954,12 +15060,12 @@ options, where a command reads them (kiwi-server <command> --help says which):
 # 1 Dec 2026, item 7). Every command still takes all seven, as before: a call that names one where it means nothing
 # runs. tests/test_cli_common.py holds each row to what the command's handler reads.
 COMMON = {
-    "output_dir": "access adopt apply build bundle check connect device list move mtu netboot next old-data onion openwrt power preview "
+    "output_dir": "access adopt apply build bundle card check connect device list move mtu netboot next old-data onion openwrt power preview "
                   "ram-watch remove render renumber script status switchover take-in update vps",
     "cache": "adopt apply build desktop netboot ram-watch render take-in update",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
                  "take-in toolchain update",
-    "porcelain": "access ai apply backups ca control delete-network desktop device disks doctor enroll firmware history list logins masters modules "
+    "porcelain": "access ai apply backups ca card control delete-network desktop device disks doctor enroll firmware history list logins masters modules "
                  "move mtu nbde netboot network notify onion parts power preview recovery remove renumber roles rotate runbook "
                  "secrets show sources status targets toolchain unlock update validate vps warm-standby",
     "verbose": "modules roles",     # (and where --toolchain means something: the build tools' command lines)
@@ -15712,6 +15818,15 @@ def build_parser():
     s.add_argument("file", nargs="?", metavar="fleet file", help="use: the network's fleet file, or its folder")
     sub("targets", cmd_targets)
     sub("toolchain", cmd_toolchain).add_argument("action", nargs="?", choices=("status", "build"))
+    s = sub("card", cmd_card); s.add_argument("fleet"); s.add_argument("board", help="the board whose disk image is written")
+    s.add_argument("drive", nargs="?", help="the SD card, as /dev/disk/by-id/… (without: the drives there and what becomes of each)")
+    s.add_argument("--on", help="the machine of the network whose card reader holds it (else: this computer)")
+    s.add_argument("--known-stdin", action="store_true", help=argparse.SUPPRESS)
+    s.add_argument("--seen", help="the mark of the drive as it was shown (--porcelain's seen): another one is not written")
+    s.add_argument("--typed", help="its name as typed, for a drive that is not plainly an SD card")
+    s.add_argument("--erase", action="store_true", help="write without asking: everything on the card is erased")
+    s.add_argument("--file", dest="image_file", help="the disk image (default: the board's built one)")
+    s.add_argument("--sha256", help="the image's SHA-256 as its build named it: another file is not written")
     s = sub("stick", cmd_stick); s.add_argument("file", help="the install media: an .iso or .img file")
     s.add_argument("device", nargs="?", help="the USB stick, as /dev/sdX (without: the sticks plugged in now)")
     s.add_argument("--erase", action="store_true", help="write without asking first: everything on the stick is erased")
@@ -15792,6 +15907,8 @@ def main(argv=None):
     except KeyboardInterrupt:
         rc = 130
     except BrokenPipeError:
+        if args.cmd == "card":
+            rc = 1
         # `kiwi-server roles -v | head`: the reader went away, which is fine
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     finally:

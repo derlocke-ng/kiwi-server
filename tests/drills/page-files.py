@@ -17,6 +17,9 @@ former templates (the tests' default, which drew a machine's problems without th
 -e KIWI_SHOTS_FOLLOW=N: every machine fetches a saved change itself, N of them have not got it yet.
 -e KIWI_SHOTS_CHANGE=FIELD: the page as after a person changed that setting (a switch turned), for the Settings foot.
 -e KIWI_PREVIEW_BOARD=/tmp/loquat.img.xz: a board, loquat, whose encrypted image is built (Image ready, backlog 539).
+-e KIWI_PREVIEW_CARDS=1: papaya reports an SD card in its card reader, a USB stick and a mounted backup disk (Write card…, backlog 542),
+   and KIWI_PREVIEW_BOARD, when it is a file there (an .img.xz), is loquat's image;
+-e KIWI_SHOTS_CARD=done|failed: loquat's image written onto it, ended so (its job page).
 post:/refresh?back=/machines: the form sent as the page's button sends it, and the page it leads to, with its answer on top.
 """
 import json
@@ -122,8 +125,12 @@ def main():
     if os.environ.get("KIWI_PREVIEW_BOARD"):                # loquat's image, made up (madeup.py): its file here, its sum taken
         image = os.path.join(case.c.media_dir(), "loquat", "loquat.img.xz")
         os.makedirs(os.path.dirname(image), exist_ok=True)
-        with open(image, "wb") as fh:
-            fh.truncate(312 << 20)
+        if os.environ.get("KIWI_PREVIEW_CARDS") and os.path.isfile(os.environ["KIWI_PREVIEW_BOARD"]):
+            import shutil                                   # (Write card… unpacks the image's size from its xz index: a real one)
+            shutil.copyfile(os.environ["KIWI_PREVIEW_BOARD"], image)
+        else:
+            with open(image, "wb") as fh:
+                fh.truncate(312 << 20)
         case.c.media_state("loquat", sha=True)
     case.c.refresh_status()
     os.makedirs(os.path.join(case.f.dir, "secrets", "devices"), exist_ok=True)
@@ -140,6 +147,21 @@ def main():
                                       for n, x in zip(names, states)], "stopped": "", "left": []}}
         case.c.jobs = lambda n=20: [made]
         case.c.job = lambda jid: made if jid == made["id"] else None
+    if os.environ.get("KIWI_SHOTS_CARD"):                   # (Write card…: loquat's image written onto the SD card in papaya, ended so)
+        ok = os.environ["KIWI_SHOTS_CARD"] == "done"
+        card = {"id": "20261226-203110-card", "action": "card", "hosts": ["loquat", "papaya"], "user": "anna",
+                "state": "ok" if ok else "failed", "started": time.time() - 95, "ended": time.time() - 40,
+                "at": "/dev/disk/by-id/usb-Generic_SD_MMC_000000000101-0:0", "module": "seen-0123456789abcdef"}
+        log = os.path.join(case.c.jobs_dir, card["id"] + ".log")
+        os.makedirs(case.c.jobs_dir, exist_ok=True)
+        with open(log, "w") as fh:
+            fh.write("".join(":: %d %% written\n" % n for n in range(5, 101, 5)) + (
+                ":: Written and read back: loquat's image is on the 32 GB SD card in papaya (Generic SD/MMC); "
+                "SHA-256 of the image 705e17d6103b56ff6836e6140f23c4b086d9503f437f3eba271c6c5cbac4ae2f\n" if ok else
+                "error: the card does not read back as written (SHA-256 9b1f04c2e7aa…, written 705e17d6103b…): it is not usable; "
+                "its partition table was cleared. Try another card\n"))
+        case.c.jobs = lambda n=20: [card]
+        case.c.job = lambda jid: card if jid == card["id"] else None
     if os.environ.get("KIWI_SHOTS_FOLLOW"):                 # (a saved change: the machines fetch it, so many not yet)
         behind = int(os.environ["KIWI_SHOTS_FOLLOW"])
         case.c.engine = lambda: {n: {"state": "follows" if i < behind else "current", "held": [], "window": "", "whole": True}
@@ -156,6 +178,12 @@ def main():
             code, body = case.ask(where) if where.startswith("/") else (0, where)
         else:
             code, body = case.ask(path)
+        if re.fullmatch(r"/jobs/[\w.-]+", path):           # (a job's page reads its log from here: what it answers, kept in the file)
+            log = case.ask("/api/jobs/%s/log?offset=0" % path.rsplit("/", 1)[1])[1]
+            body = body.replace("<head>", "<head><script>window.fetch=function(u){return String(u).indexOf('/api/jobs/')==0&&String(u)"
+                                ".indexOf('offset=0')>0?Promise.resolve(new Response(%s,{status:200,headers:{'Content-Type':"
+                                "'application/json'}})):new Promise(function(){})}</script>" % json.dumps(log).replace("</", "<\\/"), 1)
+            body = body.replace("<details ><summary>Log</summary>", "<details open><summary>Log</summary>", 1)   # (opened, as by a click)
         write(out, n, path, code, body)
     case.doCleanups()
     case.tearDown()

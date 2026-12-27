@@ -13,8 +13,9 @@ Every app's container image has arm64 builds.
 
 A board's disk is encrypted with LUKS, as every machine's: its disk image is
 built with Armbian's build framework on a machine of your network, the
-builder. The network builds the image and never writes it to a card:
-you download it and write it with any image writer.
+builder. You download the image and write it with any image writer, or
+let Kiwi Server or a machine of your network write the card
+([Write an SD card](write-card.md)). Nothing writes a card unasked.
 
 On the control page or in Kiwi Server:
 
@@ -43,6 +44,8 @@ the disk with Clevis to the Tang servers and grows the encrypted volume to the
 card's size. Its settings show it under **Armbian**: *LUKS encryption* and
 *Built on*.
 
+**Write card…** beside **Download**: [Write an SD card](write-card.md).
+
 **Accept unencrypted SD** on the form takes Armbian's own image from
 dl.armbian.com instead, with the first start written in: not encrypted, so
 whoever has the card can read its passwords and keys.
@@ -53,7 +56,9 @@ whoever has the card can read its passwords and keys.
 kiwi-server add ~/kiwi/fleet.yaml node opi --home --os armbian --board orangepi4-lts \
     --builder lime --address 192.168.1.67/24 --gateway 192.168.1.1 --dns 192.168.1.20
 kiwi-server next ~/kiwi/fleet.yaml opi     # its VPN, then its image: output/opi/opi.img.xz
-xzcat output/opi/opi.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+kiwi-server card ~/kiwi/fleet.yaml opi     # the SD cards in this computer, and what becomes of each
+kiwi-server card ~/kiwi/fleet.yaml opi /dev/disk/by-id/usb-Generic_SD_MMC_0001-0:0     # asks, writes, reads back
+kiwi-server card ~/kiwi/fleet.yaml opi --on lime     # the card reader of the machine lime
 kiwi-server next ~/kiwi/fleet.yaml opi     # at its first start: unlock, adopt, apply
 ```
 
@@ -69,10 +74,10 @@ opi:
 ```
 
 `--accept-plain-disk` in place of `--builder` writes `armbian: { board: … }`
-alone: Armbian's own image, `output/opi/opi.img`, which
-`kiwi-server stick output/opi/opi.img /dev/sdX` writes to a card in a USB
-reader of this computer. The encrypted `.img.xz` goes through an image writer,
-or `xzcat` as above.
+alone: Armbian's own image, `output/opi/opi.img`. `kiwi-server card` writes
+either one, `kiwi-server stick output/opi/opi.img /dev/sdX` the plain `.img`
+as before; or any image writer, or `xzcat output/opi/opi.img.xz | sudo dd
+of=/dev/sdX bs=4M conv=fsync`.
 
 | Setting | Default | |
 |---|---|---|

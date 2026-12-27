@@ -564,6 +564,10 @@ def answers():
             first = next(w for w in said if w["host"] == "sorbet")
             first.update(ok=False, state="down", problems=[{"level": "bad", "text": "It does not answer.", "key": "unreachable"}],
                          facts={})
+    if os.environ.get("KIWI_PREVIEW_CARDS"):    # Write card… (backlog 542): papaya's card reader with an old card, a USB stick, a backup disk
+        for w in said:
+            if w["host"] == "papaya" and w.get("facts"):
+                w["facts"] = dict(w["facts"], cards=cards())
     if os.environ.get("KIWI_PREVIEW_BOARD"):    # a board added and its encrypted image built (backlog 539): Image ready
         image = os.environ["KIWI_PREVIEW_BOARD"]       # (the image file, made up: KIWI_PREVIEW_BOARD=PATH of loquat.img.xz)
         hosts.append({"name": "loquat", "hostname": "loquat.example", "role": "node", "modules": ["mesh", "reverse-proxy"],
@@ -727,6 +731,38 @@ def fleet_yaml():
     # people's computers (clients() says how they are)
     lines += ["clients:", "  annas-laptop: {}", "  pentest-stick: {}", "  office-pc: {kind: managed}"]
     return "\n".join(lines) + "\n"
+
+
+def lsblk_cards(here=False):
+    """lsblk's JSON (-J -b -O, cut to what card.py reads) of made-up removable drives: an SD card in a USB card reader with
+    an old card's partitions, a USB stick, and a USB disk with a backup on it, mounted. `here`: the ones of the computer
+    beside Kiwi Server instead (an SD card in its own reader, nothing else)."""
+    def disk(name, size, vendor, model, serial, ident, rm, children):
+        return {"name": name, "path": "/dev/" + name, "type": "disk", "tran": "usb", "rm": rm, "hotplug": True, "ro": False, "size": size,
+                "vendor": vendor, "model": model, "serial": serial, "fstype": None, "label": None, "uuid": None, "mountpoints": [None],
+                "id-link": ident, "children": children}
+
+    def part(name, size, fstype, label, uuid, mounts=()):
+        return {"name": name, "path": "/dev/" + name, "type": "part", "tran": "usb", "rm": False, "hotplug": True, "ro": False,
+                "size": size, "fstype": fstype, "label": label, "uuid": uuid, "mountpoints": list(mounts) or [None]}
+    if here:
+        return {"blockdevices": [disk("sdb", 31914983424, "Generic", "SD/MMC", "000000000201", "usb-Generic_SD_MMC_000000000201-0:0", True,
+                                      [part("sdb1", 31913934848, "vfat", "PHOTOS", "1A2B-3C4D", ["/run/media/anna/PHOTOS"])])]}
+    return {"blockdevices": [
+        disk("sda", 31914983424, "Generic", "SD/MMC", "000000000101", "usb-Generic_SD_MMC_000000000101-0:0", True,
+             [part("sda1", 268435456, "ext4", "armbi_boot", "6f0c1e2a-0000-4000-8000-000000000001"),
+              part("sda2", 3221225472, "crypto_LUKS", None, "6f0c1e2a-0000-4000-8000-000000000002")]),
+        disk("sdb", 16008609792, "Made Up", "Stick", "0000000000000102", "usb-Made_Up_Stick_0000000000000102-0:0", True,
+             [part("sdb1", 16007561216, "exfat", "STICK", "64E2-0102")]),
+        disk("sdc", 500107862016, "Made Up", "SSD", "0000000000000103", "usb-Made_Up_SSD_0000000000000103-0:0", False,
+             [part("sdc1", 500106813440, "ext4", "backup", "6f0c1e2a-0000-4000-8000-000000000003", ["/mnt/backup"])])]}
+
+
+def cards(here=False):
+    """lsblk_cards() as a machine's report has them (card.drives)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+    from kiwiserver import card
+    return card.drives(json.dumps(lsblk_cards(here)))
 
 
 def hidden():

@@ -26,6 +26,7 @@ pages:
   - network.md: The network
   - machines.md: Machines
   - boards.md: Boards
+  - write-card.md: Write an SD card
   - backups.md: Backups
   - recovery.md: Recovery
   - security.md: Security

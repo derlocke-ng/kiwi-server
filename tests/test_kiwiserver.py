@@ -6172,8 +6172,8 @@ class TestSetup(Base):
         del ran[:]
         with mock.patch.object(remote, "run", lambda tgt, script, data=None, **kw: (ran.append((tgt, script, data)), b"ok\nkiwi-rc=0\n")[1]):
             cli.restore_from(moved, roles, ms2, moved.hosts["fig"], moved.hosts["quince"], ["paste"], tgt="core@fig", after=1797600000)
-        self.assertIn("restore --from quince.home --after 1797600000 paste", ran[-1][1])
-        cli.restore_from(moved, roles, ms2, moved.hosts["fig"], moved.hosts["quince"], ["paste"], tgt="core@fig", every=True)
+            self.assertIn("restore --from quince.home --after 1797600000 paste", ran[-1][1])
+            cli.restore_from(moved, roles, ms2, moved.hosts["fig"], moved.hosts["quince"], ["paste"], tgt="core@fig", every=True)
         self.assertTrue(ran[-1][1].startswith("KIWI_RESTORE_ALL=1 kiwi-stack restore --from quince.home paste"), ran[-1][1])
         self.assertEqual(ran[-1][2].decode(), way)                                   # on standard input, not in the command
         self.assertIn("put on fig", said)

@@ -6613,11 +6613,16 @@ def make_app(control: Control):
 
     def api_fields(groups, buttons=None):
         """The form's groups for a controller: a secret field says only whether it is set. `buttons`: {field: its buttons},
-        given to a field that has some (field_buttons)."""
+        given to a field that has some (field_buttons). A setting of the kind object (Tagged VLANs …) has, beside its
+        `value` and `inherited`, their `text` and `inherited_text`: the YAML the page's form shows, which POST
+        /api/settings takes back (form.to_text; backlog 596: Kiwi could show such a setting and not change it)."""
         out, buttons = [], buttons or {}
         for g in groups:
             g = dict(g)
             g["fields"] = [dict(f, value=None, inherited=None) if f.get("secret") else f for f in g.get("fields") or []]
+            g["fields"] = [dict(f, text=formmod.to_text("object", f.get("value")),
+                                inherited_text=formmod.to_text("object", f.get("inherited")))
+                           if f.get("type") == "object" and not f.get("secret") else f for f in g["fields"]]
             g["fields"] = [dict(f, buttons=buttons[f["name"]]) if buttons.get(f["name"]) else f for f in g["fields"]]
             out.append(g)
         return out

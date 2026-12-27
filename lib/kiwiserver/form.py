@@ -52,7 +52,7 @@ BASE_GROUPS = [
              help="Machines are <name>.<domain>, services <service>.<name>.<domain>. .home, .internal, .corp, .mail stay private; not .local, not a public TLD"),
         dict(path=("names",), type="enum", label="App naming", options=["machine", "service"], default="machine",
              labels={"machine": "Per machine", "service": "Per service"},
-             help="Per machine: paste.quince.home. Per service: single-instance apps get paste.home, kept when moved. Apply after a change"),
+             help="Per machine: paste.<name>.<domain>. Per service: single-instance apps get paste.<domain>, kept when moved. Apply after a change"),
         dict(path=("timezone",), type="string", label="Time zone", default="UTC", help="An IANA name, e.g. Europe/Berlin: the clock of logs, backups and the reboot time"),
         dict(path=("locale",), type="string", label="Locale", default="en_US.UTF-8", help="Language and formats of the system, e.g. de_DE.UTF-8"),
         dict(path=("keyboard",), type="string", label="Keyboard layout", default="us",
@@ -232,6 +232,17 @@ BASE_GROUPS = [
         dict(path=("debian", "packages"), type="list", label="Extra packages", default=[], help="Space separated"),
         dict(path=("debian", "proxy"), type="string", label="APT proxy", default="", help="An HTTP proxy for the installer's downloads, e.g. http://192.168.1.5:3142. Empty: none"),
     ]),
+    ("Armbian", [         # a board (backlog 539): the same keys as Add machine's Board form writes, and how its build goes
+        dict(path=("armbian", "board"), type="string", label="Board", default="", help="Its name at Armbian, like orangepi4-lts"),
+        dict(path=("armbian", "encrypt"), type="bool", label="LUKS encryption", default=False,
+             help="Its image built encrypted on the machine below; unlocked by its Tang servers (NBDE) or its LUKS password."),
+        dict(path=("armbian", "builder"), type="string", label="Built on", default="",
+             help="The machine of the network that builds its encrypted image: 4 GB RAM, 30 GB free. Needs LUKS encryption."),
+        dict(path=("armbian", "build_ref"), type="string", label="Build version", default="main",
+             help="Branch, tag or full commit ID of Armbian's build framework. An older one may find its kernel in Armbian's cache."),
+        dict(path=("armbian", "kernel_build"), type="bool", label="Build kernel", default=False,
+             help="If Armbian has no kernel ready, the job stops. Turn this on to build the kernel on the builder instead. This takes hours."),
+    ]),
     ("CoreOS (advanced)", [
         dict(path=("coreos", "stream"), type="string", label="Stream", default="stable", help="Fedora CoreOS' update stream: stable, testing or next"),
         dict(path=("coreos", "kernel_arguments"), type="list", label="Kernel arguments", default=[], help="Added to the kernel command line, space separated, e.g. mitigations=auto"),
@@ -247,7 +258,7 @@ BASE_GROUPS = [
 
 
 # the target groups a host shows only for its own target
-SECTION_TARGETS = {"uCore": ("ucore",), "RAM": ("coreos-ram",), "Debian": ("debian",), "Firewall": ("debian", "armbian", "coreos", "coreos-ram", "ucore"),
+SECTION_TARGETS = {"uCore": ("ucore",), "RAM": ("coreos-ram",), "Debian": ("debian",), "Armbian": ("armbian",), "Firewall": ("debian", "armbian", "coreos", "coreos-ram", "ucore"),
                    "CoreOS (advanced)": ("coreos", "ucore", "coreos-ram")}
 # the groups a settings page shows open; the others are for the rare case
 MAIN_GROUPS = ("Machine", "LAN", "OS updates")

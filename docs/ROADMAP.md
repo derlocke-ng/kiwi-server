@@ -826,10 +826,9 @@ non-expert":
 - A fleet file version and a `migrate` command; today's renames are
   handled by aliases.
 - Secrets rotation that knows the cloud database is initialised once.
-- A security baseline per target: a firewall on each Debian machine by
-  default, a brute-force guard on SSH, a sysctl baseline. *Built for Debian and
-  Armbian, not yet released or tested on real hardware
-  ([design](design/debian-baseline.md)).*
+- A [security baseline](design/debian-baseline.md) per target. Every server gets
+  the same kernel settings (sysctl). Debian, Armbian and Fedora CoreOS, also in
+  RAM, get a firewall and an SSH guard. uCore keeps firewalld.
 - An audit of what leaves the network: the machine's own traffic (updates,
   image pulls, the Mullvad list, backups) uses the raw ISP link; make that
   visible and optionally route it too.

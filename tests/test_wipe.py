@@ -54,6 +54,8 @@ if me == "cryptsetup":
             print("  %d: luks2\n\tKey: 512 bits" % n)
         print("Tokens:\n  0: clevis\nDigests:\n  0: pbkdf2")
     elif a[0] == "luksErase":
+        with open(path + ".log", "a") as f:         # (whether its network backup is still on the boot partition then)
+            f.write(json.dumps(["copy-there", os.path.exists(os.environ["FAKE_COPY"])]) + "\n")
         if s.get("hangup"):
             os.kill(os.getppid(), 1)
         if a[-1] in s.get("refuse", []):
@@ -75,8 +77,19 @@ elif me == "lsblk":
         for d in under(a[-1]):
             kind = "crypt" if d.startswith("/dev/mapper/luks") else "part"
             print({"NAME": d, "TYPE": kind, "NAME,TYPE": d + " " + kind}[a[a.index("-o") + 1]])
+elif me == "unshare":          # (a mount namespace of its own: here the command alone)
+    rest = a[a.index("private") + 1:]
+    os.execvp(rest[0], rest)
+elif me == "mount":
+    sys.exit(32 if s.get("mount_fails") else 0)
+elif me == "mountpoint":        # (the boot partition, and what is mounted at its folder: "bootcopy")
+    sys.exit(0 if a[-1] in s.get("mountpoints", ["/boot"]) or a[-1].endswith("/bootcopy") and "bootcopy" in s.get("mountpoints", []) else 32)
+elif me == "sync":
+    sys.exit(1 if s.get("sync_fails") else 0)
 elif me == "findmnt":
-    if "FSTYPE" in a:
+    if any("VFS-OPTIONS" in x for x in a):
+        print("%s %s %s" % (s.get("bootfs", "ext4"), s.get("bootopts", "rw,relatime rw,seclabel"), s.get("bootroot", "/")))
+    elif "FSTYPE" in a:
         print("tmpfs" if s.get("ram") else "xfs")
     elif "SOURCE,TARGET" in a:
         for at, src in s["mounts"].items():
@@ -117,7 +130,7 @@ class Machine:
         self.tmp, self.path, self.whose = tmp, os.path.join(tmp, "disks.json"), whose
         self.set(state)
         os.makedirs(os.path.join(tmp, "bin"), exist_ok=True)
-        for name in ("cryptsetup", "lsblk", "findmnt", "blkid", "readlink", "systemd-run", "systemctl", "lvs", "pvs"):
+        for name in ("cryptsetup", "lsblk", "findmnt", "blkid", "readlink", "systemd-run", "systemctl", "lvs", "pvs", "unshare", "mount", "mountpoint", "sync"):
             p = os.path.join(tmp, "bin", name)
             write(p, TOOL.replace("@PY@", sys.executable))
             os.chmod(p, 0o755)
@@ -128,6 +141,7 @@ class Machine:
         self.between = None     # what happens between the look and the erase
         self.ostree = False     # a CoreOS machine
         self.boot = "0b0b0b0b-1111"     # the start it is in
+        self.lock_wait = 60             # (seconds for backup.py's lock on the boot partition)
 
     def set(self, state):
         write(self.path, json.dumps(state))
@@ -156,12 +170,14 @@ class Machine:
         if self.ostree:
             write(os.path.join(self.tmp, "ostree"), "")
         write(os.path.join(self.tmp, "boot_id"), self.boot + "\n")
-        for a, b in (("/proc/sys/kernel/random/boot_id", "boot_id"), ("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
+        script = script.replace("exec sleep 300", "exec true").replace("flock -w 60 ", "flock -w %d " % self.lock_wait)
+        for a, b in (("/boot/kiwi-network-backup", "bootcopy"), ("/run/kiwi-boot-copy.lock", "bootcopy.lock"), ("/proc/sys/kernel/random/boot_id", "boot_id"), ("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
                      ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose"),
                      ("/etc/kiwi-server/disks/table", "table")):
             script = script.replace(a, os.path.join(self.tmp, b))
         r = subprocess.run(["sh", "-c", script], input=data, capture_output=True,
-                           env={"PATH": os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"], "FAKE_DISKS": self.path})
+                           env={"PATH": os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"], "FAKE_DISKS": self.path,
+                                "FAKE_COPY": os.path.join(self.tmp, "bootcopy")})
         if r.returncode:
             raise KiwiError(r.stderr.decode())
         if self.cut == kind:
@@ -223,7 +239,7 @@ class OnMachine(unittest.TestCase):
         """The system last: 25 Dec 2026, a machine in the lab lost its power between the two disks. It did not start any more, which is what an
         erased one does, and its data disk still had its key."""
         m = self.machine()
-        self.assertEqual(self.erase(), {"gone": [DATA, SYS], "left": [], "unsure": []})
+        self.assertEqual(self.erase(), {"gone": [DATA, SYS], "left": [], "unsure": [], "copy": "none"})
         self.assertEqual(m.slots(), {SYS: 0, DATA: 0, USB: 1})
         self.assertEqual([w[-1] for w in m.ran("cryptsetup") if w[1] == "luksErase"], ["/dev/sdb1", "/dev/vda4"])
         self.assertIn("poweroff", m.ran("systemd-run")[0])
@@ -238,10 +254,15 @@ class OnMachine(unittest.TestCase):
         self.assertEqual(self.look()["missing"], ["/mnt/data"])
         found = self.look({"data": {"/mnt/data": DATA}})
         self.assertEqual([(d["dev"], d["slots"]) for d in found["data"]], [("/dev/sdb1", 0)])
-        self.assertEqual(self.erase(found), {"gone": [DATA, SYS], "left": [], "unsure": []})
+        self.assertEqual(self.erase(found), {"gone": [DATA, SYS], "left": [], "unsure": [], "copy": "none"})
         self.assertEqual(m.slots(), {SYS: 0, DATA: 0, USB: 1})
 
     # ---- which machine it is ----
+    def test_the_last_login_also_requires_a_known_host_key(self):
+        with mock.patch.object(remote, "run") as run:
+            wipe.reached(self.host, "core@quince", ["-p", "2222"])
+        run.assert_called_once_with("core@quince", "true", options=["-p", "2222"], timeout=mock.ANY, strict=True)
+
     def test_both_go_over_a_strict_connection_of_their_own(self):
         m = self.machine()
         self.erase()
@@ -295,6 +316,15 @@ class OnMachine(unittest.TestCase):
         got = self.fates(mounts={"/": "/dev/vda4", "/home": "/dev/mapper/luks-home"}, links={"/dev/mapper/luks-home": "/dev/dm-0"},
                          slaves={"dm-0": ["sdc1"]}, crypttab="", types={"/dev/vda4": "ext4"}, luks={"/dev/sdc1": at_home["/dev/sdc1"]})
         self.assertEqual(got, {"/dev/vda4": ("readable", "system"), "/dev/sdc1": ("stays", "other"), "/mnt/data": ("stays", "missing")})
+
+    def test_a_machine_without_a_system_disk_is_refused_unless_it_runs_in_ram(self):
+        found = {"ram": False, "open": [], "system": [], "tool": True}
+        self.assertIn("did not say what its system is on", wipe.cannot(self.host, found))
+        self.assertEqual(wipe.cannot(self.host, dict(found, ram=True)), "")
+
+    def test_an_encrypted_system_still_needs_cryptsetup_to_erase_it(self):
+        found = {"ram": False, "open": [], "system": [{"uuid": SYS}], "tool": False}
+        self.assertIn("has no cryptsetup", wipe.cannot(self.host, found))
 
     def test_a_system_disk_in_the_clear_is_never_erased(self):
         self.machine(mounts={"/": "/dev/vda4", "/home": "/dev/mapper/luks-root"}, types={"/dev/vda4": "ext4"},
@@ -392,6 +422,25 @@ class OnMachine(unittest.TestCase):
         self.machine(fails={"blkid": [["-o device", 2]]}, luks={}, types={})       # (2 and nothing: there is no device)
         self.assertEqual(self.look()["other"], [])
 
+    def test_only_a_luks_id_can_be_sent_back_for_a_missing_data_disk(self):
+        for before, want in ((DATA, DATA), ("wrong-id", ""), (DATA + "\n/mnt/other", "")):
+            with self.subTest(before), mock.patch.object(remote, "run", return_value=b"whose ours\nlooked\n") as run:
+                self.look({"data": {"/mnt/data": before}})
+                self.assertEqual(run.call_args.args[2].decode(), "%s\n/mnt/data\tLABEL=data\t%s\n" % (MARK, want))
+
+    def test_a_disk_list_cut_after_a_complete_row_still_stops_the_look(self):
+        said = "whose ours\ntool\nsystem /dev/vda4 %s 2\n" % SYS
+        with mock.patch.object(remote, "run", return_value=said.encode()):
+            with self.assertRaisesRegex(KiwiError, "did not say which disks"):
+                self.look()
+
+    def test_a_disk_with_an_invalid_luks_id_stops_the_look(self):
+        for uid in ("1234567", "1234567g", "a" * 65):
+            answer = "whose ours\nsystem /dev/vda4 %s 2\nlooked\n" % uid
+            with self.subTest(uid), mock.patch.object(remote, "run", return_value=answer.encode()):
+                with self.assertRaisesRegex(KiwiError, "does not say its LUKS id"):
+                    self.look()
+
     def test_a_line_of_a_luks_disk_reads_whole_or_not_at_all(self):
         """The same review: the place of a data disk is its last field, all of it; a line without it does not read."""
         for line, got in (("data /dev/sdb1 %s 1 /mnt/my data" % DATA, "/mnt/my data"), ("data /dev/sdb1 %s 1" % DATA, None),
@@ -455,7 +504,7 @@ class OnMachine(unittest.TestCase):
 
     def test_a_data_disk_that_does_not_go_is_said(self):
         m = self.machine(refuse=["/dev/sdb1"])
-        self.assertEqual(self.erase(), {"gone": [SYS], "left": [DATA], "unsure": []})
+        self.assertEqual(self.erase(), {"gone": [SYS], "left": [DATA], "unsure": [], "copy": "none"})
         self.assertEqual(len(m.ran("systemd-run")), 1)
 
     def test_a_header_that_does_not_read_is_never_taken_for_an_erased_one(self):
@@ -475,12 +524,12 @@ class OnMachine(unittest.TestCase):
 
     def test_a_connection_that_ends_does_not_stop_it_halfway(self):
         m = self.machine(hangup=True)
-        self.assertEqual(self.erase(), {"gone": [DATA, SYS], "left": [], "unsure": []})
+        self.assertEqual(self.erase(), {"gone": [DATA, SYS], "left": [], "unsure": [], "copy": "none"})
         self.assertEqual(len(m.ran("systemd-run")), 1)
 
     def test_a_machine_in_ram_whose_data_disk_does_not_go_powers_off_all_the_same(self):
         m = self.machine(ram=True, mounts={"/": "tmpfs", "/mnt/data": "/dev/mapper/luks-data"}, refuse=["/dev/sdb1"])
-        self.assertEqual(self.erase(), {"gone": [], "left": [DATA], "unsure": []})
+        self.assertEqual(self.erase(), {"gone": [], "left": [DATA], "unsure": [], "copy": "none"})
         self.assertEqual(len(m.ran("systemd-run")), 1)
 
     def test_a_copy_of_the_data_disk_is_not_taken_for_it(self):
@@ -491,6 +540,13 @@ class OnMachine(unittest.TestCase):
         self.assertIn("/dev/sda1", [d["dev"] for d in got["other"]])
         self.erase(got)
         self.assertEqual((m.state["luks"]["/dev/sda1"]["slots"], m.state["luks"]["/dev/sdb1"]["slots"]), ([0], []))
+
+    def test_a_second_device_with_the_data_disks_id_is_no_former_data_disk(self):
+        """Review of #1268: the data disk is in NAME.data too, so the copy beside it (or its second path) read "Former data disk"."""
+        luks = disks()["luks"]
+        self.machine(luks=dict({"/dev/sda1": {"uuid": DATA, "slots": [0]}}, **luks))
+        rows = dict(ui.disk_rows({"disks": wipe.fates(self.look(), had=[DATA]), "rented": False}))
+        self.assertEqual(rows["/dev/sda1, 20G"], "LUKS, not set up by Kiwi: stays as it is")
 
     def test_two_with_its_id_and_none_open_are_both_left(self):
         s = disks()
@@ -529,6 +585,185 @@ class OnMachine(unittest.TestCase):
         q = {"tgt": "x", "found": found, "server": None}
         fleet = mock.Mock(machine_mark=lambda h: "m")
         self.assertNotEqual(wipe.shown_as(fleet, None, q), wipe.shown_as(fleet, None, dict(q, found=dict(found, also=["/dev/vg/thin"]))))
+
+    def test_a_volume_list_that_could_not_be_read_stops_the_look(self):
+        """Backlog 516: lvs and pvs exit 0 with no volume group, with one whose volume is missing and with a copy of one (Debian 13 and
+        Fedora CoreOS 45 on lab VMs, 26 Dec 2026). Another exit is a list that was not read: a volume that is not active would go unnamed."""
+        for tool, lvm, word in (("lvs", [("", "vg", "archive", "/dev/mapper/luks-root(2560)")], "lv_active"), ("pvs", [("", "vg", "thin", "")], "pv_name")):
+            m = self.machine(lvs=lvm, pvs={"vg": ["/dev/mapper/luks-root"]}, fails={tool: [[word, 5]]})
+            with self.assertRaisesRegex(KiwiError, r"its disks could not all be listed \(%s failed\)" % tool):
+                self.look()
+            self.assertEqual(m.slots()[SYS], 2)
+        self.machine(lvs=[])            # (no volume group: nothing, and exit 0)
+        self.assertEqual(self.look()["also"], [])
+
+    def copy_on_boot(self):
+        """Its network backup on the boot partition (backup.store_boot)."""
+        d = os.path.join(self.tmp, "bootcopy")
+        os.makedirs(d, exist_ok=True)
+        write(os.path.join(d, "20261226T030000Z.age"), "age-encryption.org/v1\n")
+        return d
+
+    def test_the_network_backup_on_its_boot_partition_goes_before_the_first_key_slot(self):
+        """Backlog 516: an erase left it there, readable, beside the boot files."""
+        m = self.machine()
+        copy = self.copy_on_boot()
+        self.assertEqual(self.erase(), {"gone": [DATA, SYS], "left": [], "unsure": [], "copy": "gone"})
+        self.assertFalse(os.path.exists(copy))
+        self.assertEqual(m.ran("copy-there"), [["copy-there", False]] * 2)
+        self.assertEqual(m.ran("mount"), [])
+        self.assertEqual(self.erase()["copy"], "none")      # (none there now)
+
+    def test_a_read_only_boot_partition_is_written_only_where_that_mount_alone_is_read_only(self):
+        # (VFS-OPTIONS, FS-OPTIONS: Fedora CoreOS 45 has "ro,nosuid,nodev,relatime rw,seclabel", the lab VM, 26 Dec 2026)
+        for opts, mounted, said in (("ro,nosuid,nodev,relatime rw,seclabel", True, "gone"), ("ro ro", False, "stays")):
+            m = self.machine(bootopts=opts)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(m.path + ".log")          # (what the one before ran)
+            copy = self.copy_on_boot()
+            self.assertEqual(self.erase()["copy"], said, opts)
+            self.assertEqual((os.path.exists(copy), bool(m.ran("mount"))), (said == "stays", mounted), opts)
+            if mounted:
+                self.assertEqual(m.ran("mount")[0][1:], ["-o", "remount,bind,rw", "/boot"])      # (that mount's own flag alone)
+        m = self.machine(bootopts="ro rw", mount_fails=True)
+        self.copy_on_boot()
+        self.assertEqual(self.erase()["copy"], "stays")
+        self.assertEqual(m.slots()[SYS], 0)                 # (it is said, and the erase goes on)
+
+    def test_only_its_own_files_go_from_the_boot_partition(self):
+        """Review of #1268: the folder went with everything in it (rm -rf). Only backup.py's files go, by their names; what else is in
+        that folder is somebody's, and a link is not followed."""
+        m = self.machine()
+        copy, elsewhere = self.copy_on_boot(), os.path.join(self.tmp, "elsewhere")
+        write(os.path.join(copy, ".incoming.Ab12Cd"), "age-encr")             # (one that was cut off while it was written)
+        write(os.path.join(copy, "notes.txt"), "mine")
+        write(os.path.join(copy, "20261226T040000Z.age", "inside"), "mine")    # (a folder with such a name)
+        write(os.path.join(elsewhere, "20261226T030000Z.age"), "age-encryption.org/v1\n")
+        os.symlink(os.path.join(elsewhere, "20261226T030000Z.age"), os.path.join(copy, "20261226T050000Z.age"))
+        self.assertEqual(self.erase()["copy"], "gone")
+        self.assertEqual(sorted(os.listdir(copy)), ["20261226T040000Z.age", "20261226T050000Z.age", "notes.txt"])
+        self.assertTrue(os.path.exists(os.path.join(copy, "20261226T040000Z.age", "inside")))
+        self.assertTrue(os.path.exists(os.path.join(elsewhere, "20261226T030000Z.age")))
+        self.assertEqual(m.slots()[SYS], 0)
+
+    def test_a_subdirectory_mounted_at_boot_keeps_its_files(self):
+        self.machine(bootroot="/somebody-else")
+        copy = self.copy_on_boot()
+        got = self.erase({"system": [], "data": []})
+        self.assertEqual(got["copy"], "unseen")
+        self.assertTrue(os.path.isfile(os.path.join(copy, "20261226T030000Z.age")))
+
+    def test_what_is_not_its_folder_on_its_boot_partition_is_not_touched(self):
+        """Review of #1268: a file system mounted at that folder, a link in its place, a boot partition that is not mounted, or a
+        findmnt that says nothing: nothing is deleted, and the answer says that it was not looked at ("unseen")."""
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        for case, more in (("mounted there", {"mountpoints": ["/boot", "bootcopy"]}), ("a link", {}), ("no boot partition", {"mountpoints": []}),
+                           ("findmnt says nothing", {"fails": {"findmnt": [["VFS-OPTIONS", 1]]}}), ("a kind it is not written to", {"bootfs": "tmpfs"})):
+            m = self.machine(**more)
+            shutil.rmtree(os.path.join(self.tmp, "bootcopy"), ignore_errors=True)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(self.tmp, "bootcopy"))
+            if case == "a link":
+                write(os.path.join(elsewhere, "20261226T030000Z.age"), "age-encryption.org/v1\n")
+                os.symlink(elsewhere, os.path.join(self.tmp, "bootcopy"))
+                there = os.path.join(elsewhere, "20261226T030000Z.age")
+            else:
+                there = os.path.join(self.copy_on_boot(), "20261226T030000Z.age")
+            self.assertEqual(self.erase()["copy"], "unseen", case)
+            self.assertTrue(os.path.exists(there), case)
+            self.assertEqual(m.slots()[SYS], 0, case)               # (the erase goes on)
+
+    def test_a_deletion_that_did_not_reach_the_disk_is_not_called_done(self):
+        """Review of #1268: a failed sync read as "gone"; now it is "unsure", and a copy that a lock held back too."""
+        self.machine(sync_fails=True)
+        copy = self.copy_on_boot()
+        self.assertEqual(self.erase()["copy"], "unsure")
+        self.assertFalse(os.path.exists(copy))
+        if not shutil.which("flock"):
+            self.skipTest("no flock here")
+        m = self.machine()
+        m.lock_wait = 1
+        copy = self.copy_on_boot()
+        import fcntl
+        with open(os.path.join(self.tmp, "bootcopy.lock"), "w") as held:      # (a network backup being put there now)
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.erase()["copy"], "unsure")
+        self.assertTrue(os.path.exists(copy))
+
+    def test_a_first_copy_being_written_is_waited_for_before_its_folder_is_looked_at(self):
+        """Review of #1275: no folder yet was "copy none" before the lock: a writer that held it could put the first copy there after."""
+        if not shutil.which("flock"):
+            self.skipTest("no flock here")
+        m = self.machine()
+        m.lock_wait = 1
+        import fcntl
+        with open(os.path.join(self.tmp, "bootcopy.lock"), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.erase()["copy"], "unsure")
+
+    def test_what_stays_of_it_on_record_is_said(self):
+        """copy_left: a word of the erase against the network's record of one there."""
+        self.assertEqual([wipe.copy_left(w, "20261226T030000Z.age") for w in ("gone", "none", "stays", "unsure", "unseen", "")],
+                         ["", "", "stays", "unknown", "unknown", "unknown"])
+        self.assertEqual([wipe.copy_left(w, "") for w in ("gone", "none", "stays", "unsure", "unseen", "")], ["", "", "stays", "unknown", "", ""])
+
+    def test_a_disk_that_went_away_leaves_the_network_backup_on_its_boot_partition(self):
+        m = self.machine()
+        copy, found = self.copy_on_boot(), self.look()
+        m.set(dict(m.state, luks={k: v for k, v in m.state["luks"].items() if k != "/dev/sdb1"}))
+        with self.assertRaisesRegex(wipe.Nothing, "Nothing was erased, it works as before$"):
+            self.erase(found)
+        self.assertTrue(os.path.exists(copy))
+
+    def test_a_system_disk_that_keeps_its_keys_says_that_the_network_backup_went(self):
+        m = self.machine(refuse=["/dev/vda4", "/dev/sdb1"])
+        self.copy_on_boot()
+        with self.assertRaisesRegex(wipe.Nothing, "Nothing was erased, it works as before. " + wipe.COPY_GONE):
+            self.erase()
+        self.assertEqual(m.slots()[SYS], 2)
+
+    def test_where_the_network_backup_stays_on_its_boot_partition_it_is_named(self):
+        found = self.look_of()
+        rest = wipe.remains(found, copy="stays")
+        self.assertIn(wipe.COPY_STAYS, rest)
+        self.assertIn(wipe.BOOT_STAYS.replace(wipe.BOOT_NO_DATA, "") % "/dev/vda3", rest)
+        self.assertNotIn(wipe.BOOT_STAYS % "/dev/vda3", rest)
+        self.assertEqual([x for x in wipe.remains(found, copy="") if "network backup" in x], [])
+        # (one that stays is named also where the look saw no boot partition: it said so itself)
+        self.assertIn(wipe.COPY_STAYS, wipe.remains(dict(found, boot=[]), copy="stays"))
+        self.assertIn(wipe.COPY_UNKNOWN, wipe.remains(dict(found, boot=[]), copy="unknown"))
+
+    def test_a_disk_seen_twice_is_not_called_a_copy(self):
+        """Backlog 516: with multipath one disk shows on two paths, and "one is a copy" was untrue."""
+        found = dict(self.look_of(), data=[], twice=["/mnt/data"], sought=[DATA])
+        said = " ".join(wipe.remains(found)) + str(wipe.kept(found)) + str(ui.disk_rows({"disks": wipe.fates(found), "rented": False}))
+        self.assertNotIn("is a copy", said)
+        self.assertNotIn("both stay", said)
+        self.assertIn("Not erased: the data disk at /mnt/data. Two devices have its LUKS id: a copy of it, or one disk on two paths.", said)
+
+    def test_a_machine_that_answers_but_whose_disks_were_not_listed_is_not_called_silent(self):
+        """Review of #1275: its look failed (an error of lsblk, a machine not marked as this network's) and the row said it does not answer."""
+        disks = wipe.fates(None, had=["4f3a9c2e-1111-2222-3333-444455556666"])
+        said = {a: dict(ui.disk_rows({"disks": disks, "rented": False, "host": "fig", "answers": x}))["LUKS UUID 4f3a9c2e-1111-2222-3333-444455556666"]
+                for a, x in (("silent", False), ("answers", True))}
+        self.assertEqual(said, {"silent": "Not known: fig does not answer", "answers": "Not known: fig's disks could not be listed"})
+
+    def test_a_disk_by_its_whole_luks_uuid_is_shortened_also_after_the_erase(self):
+        """Review of #1275: the rows of what an erase left (kept_rows) had the whole UUID in the title, past its length; upper case hex too."""
+        for uuid in ("4f3a9c2e-1111-2222-3333-444455556666", "4F3A9C2E-1111-2222-3333-444455556666"):
+            r = ui.kept_rows([{"disk": "LUKS UUID " + uuid, "why": wipe.UNKNOWN}], "quince")[0]
+            self.assertEqual((r["title"], r.get("info")), ("quince: LUKS UUID " + uuid[:8], "quince: LUKS UUID " + uuid), uuid)
+            self.assertLessEqual(len(r["title"]), ui.TEXT_LIMITS["title"])
+
+    def test_a_data_disk_known_only_from_its_luks_password_is_shown_before(self):
+        """Backlog 516: one that only the record of its LUKS password names (NAME.data) was named after the erase, never before it."""
+        found, drawer = self.look_of(), "44444444-dddd"
+        rows = dict(ui.disk_rows({"disks": wipe.fates(found, had=[DATA, USB, drawer]), "rented": False}))
+        self.assertEqual((rows["/dev/sdc1, 20G"], rows["LUKS UUID " + drawer]), ("Former data disk: stays as it is", "Not attached: stays as it is"))
+        self.assertNotIn("LUKS UUID " + DATA, rows)         # (attached and in its settings: it goes)
+        rented = {d["dev"]: d["fate"] for d in wipe.fates(found, provider=True, had=[USB, drawer])}
+        self.assertEqual((rented["/dev/sdc1"], rented["LUKS UUID " + drawer]), (wipe.GOES, wipe.STAYS))      # (as kept and formatted say)
+        self.assertEqual([d["disk"] for d in wipe.kept(found, had=[USB, drawer])], ["LUKS UUID " + drawer, "/dev/sdc1"])
 
     def test_what_else_is_on_the_systems_disk_is_named(self):
         s = disks()
@@ -634,6 +869,36 @@ class TestRemoveAndErase(Base):
             self.assertIn(words, said)
         self.assertTrue(self.there(f))
         self.assertEqual(self.rec(f), {})
+
+    def test_a_data_disk_known_only_from_its_record_is_shown_while_the_machine_does_not_answer(self):
+        """Backlog 516: one that NAME.data names had no row before the erase when the machine did not answer (fates(None) was [])."""
+        f, self.up = self.net(), False
+        wipe.luks.note_data(f.hosts["quince"], [DATA])
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "--dry-run", "--porcelain")
+        self.assertEqual(rc, 0, said)
+        q = json.loads(said)
+        self.assertEqual(ui.disk_rows(q), [("LUKS UUID " + DATA, "Not known: quince does not answer")])
+        disks_ = next(p for p in ui.remove_place(q)["parts"] if p.get("title") == "Disks")
+        self.assertEqual([(r["title"], r["sub"]) for r in disks_["rows"]], [("LUKS UUID " + DATA, "Not known: quince does not answer")])
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 1, said)
+        self.assertIn("LUKS UUID %s: Not known: quince does not answer" % DATA, said)
+        self.assertTrue(self.there(f))
+        self.assertEqual(self.m.slots()[DATA], 1)              # (it changes nothing about what is erased)
+        # erased already: its record says what its erase left, no row of its own beside it
+        wipe.note(f, f.hosts["quince"], wipe.ERASED, kept=[{"disk": "LUKS UUID " + DATA, "why": wipe.AWAY}])
+        q = json.loads(self.cli("remove", f.path, "quince", "--erase", "--dry-run", "--porcelain")[1])
+        self.assertEqual((q["disks"], [d["disk"] for d in q["kept"]]), ([], ["LUKS UUID " + DATA]))
+
+    def test_a_disk_named_by_its_whole_luks_uuid_fits_its_row(self):
+        got = ui.disk_row("LUKS UUID 9b2c4e1a-5d3f-4a8e-b6c7-0e1f2a3b4c5d", "Not known: quince does not answer")
+        self.assertEqual((got["title"], got["info"]), ("LUKS UUID 9b2c4e1a", "LUKS UUID 9b2c4e1a-5d3f-4a8e-b6c7-0e1f2a3b4c5d"))
+        self.assertEqual(ui.disk_row("/dev/sdb1", "x"), ui.row("/dev/sdb1", "x"))
+
+    def test_a_silent_rented_server_s_disk_from_its_record_is_not_called_formatted(self):
+        got = wipe.fates(None, provider=True, had=[DATA])
+        self.assertEqual([(d["dev"], d["fate"], d["what"]) for d in got], [("LUKS UUID " + DATA, wipe.STAYS, "unknown")])
+        self.assertEqual(ui.disk_rows({"host": "quince", "disks": got, "rented": True}), [("LUKS UUID " + DATA, "Not known: quince does not answer")])
 
     def test_cut_off_before_its_answer_it_is_shown_and_the_same_command_ends_it(self):
         f = self.net()
@@ -789,7 +1054,7 @@ class TestRemoveAndErase(Base):
         root, two = {"/": "/dev/mapper/luks-root"}, dict(luks, **{"/dev/sda1": {"uuid": DATA, "slots": [0]}})
         for words, now, stays in (("every disk of it went", of(luks), ""),
                                   ("not attached", of({k: v for k, v in luks.items() if k != "/dev/sdb1"}, mounts=root), "Not attached, so not erased: the data disk at /mnt/data"),
-                                  ("a copy of it beside it", of(two, mounts=root, slaves={"dm-0": ["vda4"]}), "Two disks have its LUKS id"),
+                                  ("a copy of it beside it", of(two, mounts=root, slaves={"dm-0": ["vda4"]}), "Two devices have its LUKS id"),
                                   ("a data disk taken out of the settings", of(dict(luks, **{own: {"uuid": USB, "slots": [0]}})), "the LUKS disk /dev/sdc1")):
             for cut in (False, True):
                 with self.subTest(words, cut=cut):
@@ -875,6 +1140,136 @@ class TestRemoveAndErase(Base):
         self.m.set(disks())
         self.assertEqual(self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)[0], 0)
         self.assertNotIn(wipe.KEPT, cli.fleet_state(f))
+
+    def failing_state(self, when):
+        """cli.change_state that fails as a full disk does for the changes `when` picks (a probe of the state, changed)."""
+        real = cli.change_state
+
+        def change(fleet, fn):
+            probe = {"applied": {"quince": 1}}
+            with contextlib.suppress(Exception):
+                fn(probe)
+            if when(probe):
+                raise OSError(28, "No space left on device")
+            return real(fleet, fn)
+        return mock.patch.object(cli, "change_state", change)
+
+    def test_a_kept_disk_that_cannot_be_noted_keeps_the_machine_in_the_network(self):
+        """Backlog 516: a failed write of the network's state was passed over, and the note of a data disk that kept its keys was lost: a
+        Delete network that went on called the machine erased."""
+        f = self.net()
+        self.m.set(disks(refuse=["/dev/sdb1"]))
+        with self.failing_state(lambda s: wipe.KEPT in s):
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, self.there(f)), (1, True), said)
+        self.assertIn("quince: what its erase did not take could not be noted ([Errno 28] No space left on device). Not erased: data disk "
+                      "/mnt/data (still opens with its LUKS key). It is still in the network: the same command goes on", said)
+        self.up = False
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)     # (it went on: the machine is off by now)
+        self.assertEqual((rc, self.there(f)), (0, False), said)
+        self.assertEqual([d["disk"] for d in cli.fleet_state(f)[wipe.KEPT]["quince"]["disks"]], ["/mnt/data"])
+
+    def test_what_the_state_forgets_of_it_failing_is_said_and_the_kept_note_stays(self):
+        f = self.net()
+        self.m.set(disks(refuse=["/dev/sdb1"]))
+        with self.failing_state(lambda s: "quince" not in s.get("applied", {})):
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, self.there(f)), (0, False), said)
+        self.assertIn("what the network remembers of quince could not be cleared ([Errno 28] No space left on device)", said)
+        self.assertEqual([d["disk"] for d in cli.fleet_state(f)[wipe.KEPT]["quince"]["disks"]], ["/mnt/data"])
+
+    def on_boot(self, f, name="20261226T030000Z.age"):
+        """The network's record of the network backup on quince's boot partition (cli.BootCopies), and the file there."""
+        cli.change_state(f, lambda s: s.setdefault("copy", {}).setdefault("boot", {}).__setitem__("quince", {"at": 1, "name": name}))
+        d = os.path.join(self.tmp, "bootcopy")
+        os.makedirs(d, exist_ok=True)
+        write(os.path.join(d, name), "age-encryption.org/v1\n")
+        return d
+
+    def test_remove_alone_names_the_network_backup_on_its_boot_partition(self):
+        """Backlog 516 (from 365, piece 3): it stays there with Remove alone, encrypted, as old as that day."""
+        f = self.net()
+        d = self.on_boot(f)
+        q = json.loads(self.cli("remove", f.path, "quince", "--erase", "--dry-run", "--porcelain")[1])
+        self.assertIn(ui.REMOVE_BOOT_COPY % "20261226T030000Z.age", [p.get("text") for p in ui.remove_place(q)["parts"]])
+        rc, said = self.cli("remove", f.path, "quince", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertIn("quince keeps a network backup on its boot partition (/boot/kiwi-network-backup/20261226T030000Z.age), encrypted for "
+                      "the secret store's keys: it stays there", said)
+        self.assertTrue(os.path.exists(d))
+
+    def test_remove_and_erase_deletes_it_there_and_names_one_that_stays(self):
+        f = self.net()
+        d = self.on_boot(f)
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertFalse(os.path.exists(d))
+        self.assertNotIn("network backup on its boot partition", said)
+        self.assertEqual(cli.boot_copy_of(cli.fleet_state(f), "quince"), "")
+        f = self.net()
+        d = self.on_boot(f)
+        self.m.set(disks(bootopts="ro ro"))         # (a file system that is read-only for everybody: not written)
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertTrue(os.path.exists(d))
+        self.assertIn(wipe.COPY_STAYS, said)
+        self.assertIn(wipe.BOOT_STAYS.replace(wipe.BOOT_NO_DATA, "") % "/dev/vda3", said)
+        self.assertEqual(cli.boot_copy_of(cli.fleet_state(f), "quince"), "20261226T030000Z.age")
+        f = self.net()
+        d = self.on_boot(f)
+        self.m.set(disks(refuse=["/dev/vda4", "/dev/sdb1"]))        # (no key went: it stays in the network, without that file)
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, self.there(f), os.path.exists(d)), (1, True, False), said)
+        self.assertIn("Nothing was erased, it works as before. " + wipe.COPY_GONE, said)
+        self.assertEqual(cli.boot_copy_of(cli.fleet_state(f), "quince"), "")
+
+    def test_a_copy_on_record_that_was_not_seen_is_named_and_stays_on_record(self):
+        """Review of #1268: with its boot partition not mounted (or a sync that failed) nothing was said, and the record went with the next
+        clean-up: the copy stayed on the boot partition, unnamed."""
+        for case, more in (("not mounted", {"mountpoints": []}), ("its sync failed", {"sync_fails": True})):
+            f = self.net()
+            self.on_boot(f)
+            self.m.set(disks(**more))
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+            self.assertEqual(rc, 0, said)
+            self.assertIn(wipe.COPY_UNKNOWN, said, case)
+            self.assertEqual(cli.boot_copy_of(cli.fleet_state(f), "quince"), "20261226T030000Z.age", case)
+            self.assertEqual(ui.job_ended("Removing quince…", True, said), "Removing quince: " + wipe.COPY_UNKNOWN, case)
+        f = self.net()                  # (none on record, and no boot partition of its own: nothing to say)
+        cli.change_state(f, lambda s: s.pop("copy", None))
+        self.m.set(disks(mountpoints=[]))
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual(rc, 0, said)
+        self.assertNotIn("network backup", said)
+        self.assertEqual(ui.job_ended("Removing quince…", True, said), "Removing quince: done")
+
+    def test_a_copy_deleted_before_an_erase_that_stopped_is_off_the_record(self):
+        """Review of #1268: its data disk went, then its system disk kept its keys: the copy was gone, its record and the words said nothing."""
+        f = self.net()
+        d = self.on_boot(f)
+        self.m.set(disks(refuse=["/dev/vda4"]))
+        rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, self.there(f), os.path.exists(d)), (1, True, False), said)
+        self.assertIn("Remove and erase it again. " + wipe.COPY_GONE, said)
+        self.assertEqual(cli.boot_copy_of(cli.fleet_state(f), "quince"), "")
+
+    def test_a_record_of_the_copy_that_cannot_be_cleared_does_not_leave_the_machine_told_to_erase(self):
+        """Review of #1268: a full disk here, then: the untouched machine stayed "Erase not confirmed" and off."""
+        f = self.net()
+        self.on_boot(f)
+        self.m.set(disks(refuse=["/dev/vda4", "/dev/sdb1"]))
+        real = cli.change_state
+
+        def change(fleet, fn):          # (that one write fails, as on a full disk)
+            if "_copy_gone" in getattr(fn, "__qualname__", ""):
+                raise OSError(28, "No space left on device")
+            return real(fleet, fn)
+        with mock.patch.object(cli, "change_state", change):
+            rc, said = self.cli("remove", f.path, "quince", "--erase", "quince", *self.LOSE)
+        self.assertEqual((rc, self.there(f)), (1, True), said)
+        self.assertIn("that quince has no network backup on its boot partition any more could not be noted", said)
+        self.assertEqual(self.rec(f), {})
+        self.assertNotIn("quince", cli.fleet_state(f).get("off") or {})
 
     def test_a_data_disk_that_is_not_attached_is_named_once(self):
         f = self.net()
@@ -969,6 +1364,18 @@ class TestRemoveAndErase(Base):
         self.assertEqual((rc, asked), (1, ["quince"]))
         self.assertIn("quince does not answer. Nothing was erased", said)
         self.assertEqual(self.m.asked, [])
+
+    def test_the_erase_question_already_refuses_the_control_node(self):
+        f = self.net()
+        with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "quince"}):
+            self.assertIn("control node", self.question(f)["can"])
+        self.assertEqual(self.m.slots()[SYS], 2)
+
+    def test_a_control_node_is_protected_before_its_settings_are_resolved(self):
+        host = self.net().hosts["quince"]
+        host.modules = []
+        host.role_settings_raw["modules"] = ["control"]
+        self.assertIn("control node", wipe.never(host))
 
     def test_never_the_control_node(self):
         f = self.net()
@@ -1142,6 +1549,11 @@ class TestRemoveAndErase(Base):
         self.assertIn("vpn.example.org", wipe._written(h))
         h.standby_of, h.standby_endpoint = "crumble", "203.0.113.8"             # (it carries its master's name)
         self.assertEqual([a for a in wipe._written(h) if a], ["192.168.2.9/24", "203.0.113.8"])
+
+    def test_a_server_protected_by_address_is_refused_before_formatting(self):
+        f, api = self.rented()
+        with mock.patch.dict(os.environ, {"KIWI_NEVER": "203.0.113.9"}):
+            self.refused(f, api, "KIWI_NEVER")
 
     def test_a_server_that_is_not_surely_this_machine_is_never_touched(self):
         (f, api), self.up = self.rented(), False

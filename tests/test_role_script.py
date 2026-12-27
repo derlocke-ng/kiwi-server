@@ -66,6 +66,35 @@ class TestTwoApplies(unittest.TestCase):
         self.assertEqual(self.said(), ["first", "second"])
         self.assertFalse(os.path.exists(self.path))     # (it holds the machine's secrets: gone once the last one has run)
 
+    def role(self, body):
+        """A role script's own end as lib.sh has it (ks_drop_script), with `body` before it: its folder the test's."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "roles", "common", "lib.sh")) as f:
+            lib = f.read().replace("KS_STATE_DIR=/var/lib/kiwi-server", "KS_STATE_DIR=" + self.dir)
+        return lib + "\n" + body + "\nks_drop_script\n"
+
+    def test_the_first_ones_own_end_leaves_the_second_ones_script(self):
+        """The simulated network, 25 Dec 2026: `apply` of three machines at once ended with 'role.sh: No such file' for one.
+        The role script removes itself at its end (lib.sh): by its path, which held the next apply's script by then."""
+        out, go = os.path.join(self.dir, "out"), os.path.join(self.dir, "go")
+        self.put(self.role("echo first >> %s; while [ ! -e %s ]; do sleep 0.05; done" % (out, go)))
+        first = self.start()
+        self.until(lambda: self.said() == ["first"])
+        self.put(self.role("echo second >> %s" % out))
+        second = self.start()
+        time.sleep(0.5)
+        open(go, "w").close()
+        self.assertEqual((first.wait(20), second.wait(20)), (0, 0))
+        self.assertEqual(self.said(), ["first", "second"])
+        self.assertFalse(os.path.exists(self.path))
+        # one that is not the copy an apply put there (install media, a copy by hand) stays, for its owner's eyes only
+        other = os.path.join(self.dir, "copy.sh")
+        with open(other, "w") as f:
+            f.write(self.role("true"))
+        os.chmod(other, 0o644)
+        self.assertEqual(subprocess.run(["bash", other], env=self.env).returncode, 0)
+        self.assertEqual(os.stat(other).st_mode & 0o777, 0o600)
+
     def test_one_alone_takes_its_script_away(self):
         self.put("true\n")
         self.assertEqual(self.start().wait(20), 0)

@@ -46,8 +46,10 @@ tunnel WAN or not is a kiwi one usually."
   the Devices page.
 - `POST /api/devices` `{name, public_key, group, split}` (8 December 2026): the device with the
   WireGuard key the phone made. The phone sends the public key only (44 letters and digits ending in `=`). The
-  answer is `{name, config, qr, dns_search}`: the config's `PrivateKey =` line is empty and the phone
-  fills in its own private key; `qr` is empty. With two masters in use, each gets the same public key.
+  answer is `{name, config, qr, dns_search, masters}`: the config's `PrivateKey =` line is empty and the phone
+  fills in its own private key; `qr` is empty. With two masters in use, each gets the same public key. The answer comes
+  once each master that answers has the key on its running VPN server; `masters` is `[{name, ready}]` in the config's
+  order, and Kiwi keeps its one-time place for a master whose `ready` is false (off, or slow to load it).
   `kiwi-server enroll FLEET NAME --public-key KEY` does the same. A public key that is on the VPN
   already is refused before anything is made; when the key cannot be written, the device made for
   it is removed again.
@@ -129,7 +131,13 @@ it to Kiwi and to no other app. `f` is the part after the `#`, encoded; Kiwi rea
   that apply when nothing else waits on those machines, and otherwise asks you to apply
   them first. No code is made until every master and that machine are known to have
   its rules: that apply ended well for each, or each was applied since the group was
-  made. The group is never offered as a choice. Of the master itself it reaches only
+  made. A machine's one-time VPN key (Install over VPN) goes into a group that reaches
+  nothing and has no Internet through the VPN (`internet: false`), else into `kiwi-join`:
+  its install media make that group where the network has neither, and wait without an apply
+  until every master runs its rules, which they take within minutes
+  without an apply (26 December 2026); the key is on every master in use, as a phone's is. A group
+  that reaches nothing but the Internet does not count: the key could use the master as
+  its exit. The group is never offered as a choice. Of the master itself it reaches only
   the names (DNS) and ping ([network.md](../network-reference.md#access-rules)).
 - **Its name.** A device name ending in `-join` is a one-time VPN key's: no device or
   desktop may have one.

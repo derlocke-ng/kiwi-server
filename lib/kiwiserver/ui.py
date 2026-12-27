@@ -52,7 +52,7 @@ import re
 import time
 import urllib.parse
 
-from . import addflow, addone, areas, bootopen, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, scim, selfunlock, timeline, util
+from . import addflow, addone, areas, bootopen, card, facts, health, jobsummary, luks as luksmod, machtable, may, partstandby, scim, selfunlock, timeline, util
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
@@ -365,13 +365,19 @@ def job_failed(job):
     return "Failed: %s%s" % (job["error"], "" if job["error"].endswith((".", "?", "!")) else ".")
 
 
+JOB_KEPT = ("Not erased: data disk ", "Not deleted: the network backup", "Not known whether deleted: the network backup")      # (wipe's words)
+
+
 def job_ended(what, ok, said=""):
     """How a job ended, in one line, from what it was said to do ("Backing up papaya…"): done, or failed and why, its last
     `error:` or else its last line."""
     what = str(what or "").rstrip("…. ") or "The job"
     lines = [x.strip() for x in str(said or "").splitlines() if x.strip()]
-    if ok:          # (a machine removed whose data disk was not erased: wipe.not_erased, never "done")
-        kept = next((x[x.index("Not erased: data disk "):] for x in reversed(lines) if "Not erased: data disk " in x), "")
+    if ok:          # (a machine removed whose data disk was not erased, wipe.not_erased, or whose network backup stays on its boot partition: never "done")
+        untold = jobsummary.not_told(lines)
+        if untold:
+            return what + ": " + jobsummary.untold_words(untold)
+        kept = next((x[x.index(w):] for x in reversed(lines) for w in JOB_KEPT if w in x), "")
         return what + (": " + kept if kept else ": done")
     why = jobsummary.reason(lines) or jobsummary.plain(lines[-1] if lines else "")
     return what + ": failed" + (": " + why if why else "")
@@ -381,9 +387,10 @@ def job_ended(what, ok, said=""):
 # the owner, 26 Dec 2026, on the drawn pictures: "The discard save and then ... applying 7 of 12, 1 failed, open job ...
 # I like the applying bar ... that it gets blue"
 BAR_DOING = {"apply": "Applying", "update": "Updating", "self-update": "Updating", "setup": "Setting up",
-             "remove": "Removing", "remove-erase": "Removing"}
+             "remove": "Removing", "remove-erase": "Removing",
+             "boot-keys": "Boot SSH keys"}     # (a controller's key came or went: the boot systems get it, docs/design/unlock-kit.md)
 BAR_DONE = {"apply": "Applied", "update": "Updated", "self-update": "Updated", "setup": "Set up",
-            "remove": "Removed", "remove-erase": "Removed"}
+            "remove": "Removed", "remove-erase": "Removed", "boot-keys": "Boot SSH keys"}
 BAR_KEEP = 86400            # seconds a failed job's bar stays unopened; then Activity has it
 
 
@@ -440,11 +447,13 @@ def applying(jobs=(), engine=None, seen=(), now=None):
 def bar_ended(job):
     """What the toast says when the bar's job ended well (the bar goes then): "Applied to 9 machines", with the ones
     skipped (unreachable, asleep: the network applies them when they are back)."""
+    if job.get("said"):
+        return job["said"]
     done, _f, total, skipped = bar_steps(job)
     action = job.get("action") or ""
     if action not in BAR_DONE or not total:
         return job_ended(timeline.DOING.get(action, capital(action)), True)
-    said = {"apply": "Applied to %s"}.get(action, BAR_DONE[action] + " %s")
+    said = {"apply": "Applied to %s", "boot-keys": "Boot SSH keys on %s"}.get(action, BAR_DONE[action] + " %s")
     if skipped:
         return (said % "%d of %d" % (total - len(skipped), total)) + " · %s when back" % facts.listed(skipped, 24)
     return said % ("%d machines" % total if total > 1 else (job.get("hosts") or ["1 machine"])[0])
@@ -1374,8 +1383,10 @@ def first_step(m, first=""):
     for and the button that leads there. No warning: nothing is wrong with it. `first`: a master that is not installed
     either, which gives it its WireGuard config."""
     name, phase = m["name"], m["phase"]
-    media = button("Install media", "machine:media:%s" % name, "suggested")
-    words, act = {"build": ("Waits for its install media", media), "install": ("Next: boot its install media", media)}.get(
+    board = m.get("target") == "armbian"        # (a board: its disk image, written to its SD card; backlog 539)
+    media = button("Disk image" if board else "Install media", "machine:media:%s" % name, "suggested")
+    words, act = {"build": ("Waits for its %s" % ("disk image" if board else "install media"), media),
+                  "install": ("Next: write its image to its SD card" if board else "Next: boot its install media", media)}.get(
         phase, ("Waits for its settings", button("Settings", "/hosts/%s/settings" % name, "suggested")))
     if phase == "enroll" and first:
         words, act = "The master comes first", button(first, "/hosts/%s" % first, "suggested")
@@ -1517,6 +1528,69 @@ def disks_group(drives, host=""):
             [button("Disks…", "disks:" + host, "flat")] if host and d.get("is") == "data" else []))
     return group("Disks", rows or [row("No disk reported yet")],
                  info="From the last status report. A data disk separates app data from the system.")
+
+
+
+# a machine's Disks place (/hosts/NAME/disks) and its Use for data… (/hosts/NAME/disks/use), as data for a controller: the
+# page draws its own templates of them, with the same buttons (tests/test_datadisk_surfaces.py holds the two side by side)
+DISK_WAYS = {"use": "Use it", "keep": "Keep its data", "erase": "Erase it"}
+DISKS_SAID_NOTHING = "It said nothing about its disks."
+ERASE_UNDONE = "Erasing cannot be undone."
+
+
+def disks_place(host, got, added="", free_info=""):
+    """The disks a machine has, as it answered just now (control.disks: {drives, disks, mounts}): each whole disk with
+    Use for data… where it can be one, each filesystem that is not mounted with Add data disk; Apply after one was added
+    (`added`: its line)."""
+    parts = []
+    if added:
+        parts.append(group("", [row("Data disk added", "Apply mounts it", buttons=[button("Apply %s" % host, "run:apply:" + host, "suggested")])]))
+    drives = [d for d in got.get("drives") or [] if d.get("is") != "usb"]
+    rows = []
+    for d in drives:
+        pill = DISK_IS.get(d.get("is")) or (d.get("is") or "?", "dim")
+        on_it = d.get("what") if d.get("is") in ("empty", "has-data", "unreadable") else ""
+        why = d.get("why") if not d.get("ways") and d.get("is") in ("empty", "has-data", "unreadable") else ""
+        rows.append(row(d.get("model") or d.get("name") or "Disk", d.get("type_name") or d.get("path") or "", pills=[pill],
+                        value=size_word(d.get("size")) if d.get("size") else None, lines=0,
+                        info=info_of("On it: %s." % on_it if on_it else "", (why[:1].upper() + why[1:] + ".") if why else ""),
+                        buttons=[button("Use for data…", "/hosts/%s/disks/use?disk=%s" % (host, urllib.parse.quote(d.get("type_name") or "", safe="")))]
+                        if d.get("ways") else []))
+    if rows:
+        parts.append(group("Disks", rows))
+    set_up = {m[0] for m in got.get("mounts") or []}
+    rows = []
+    for r in got.get("disks") or []:
+        line = r.get("mounts") or ""
+        sub = " · ".join(x for x in (r.get("SIZE"), r.get("TYPE"), r.get("FSTYPE"), r.get("LABEL"),
+                                     ("at " + r["MOUNTPOINT"]) if r.get("MOUNTPOINT") else "") if x)
+        free = line and line.split()[0] not in set_up
+        rows.append(row(r.get("NAME") or "?", sub + (" · a data disk" if line and not free else ""),
+                        buttons=[button("Add data disk", "data-disk:%s:%s" % (line, host))] if free else []))
+    if rows:
+        parts.append(group("Block devices", rows, info=free_info))
+    if not parts:
+        parts.append({"kind": "note", "text": DISKS_SAID_NOTHING, "links": []})
+    return {"key": "disks", "title": "Disks", "sub": host, "back": {"to": "/hosts/%s/settings" % host, "label": "Settings"}, "parts": parts}
+
+
+def disk_use_place(host, d):
+    """Use for data… of one disk (a drive of control.disks with its `ways`): what is on it, and a form for each way, with
+    what it does under its title; Erase it takes the disk's name typed. Each sends the mark of what was shown (datadisk.py)."""
+    name = d.get("type_name") or ""
+    parts = [group("", [row("Name", name)]), {"kind": "note", "text": "On it: %s." % (d.get("what") or "nothing known"), "links": []}]
+    for w in d.get("ways") or []:
+        said = (d.get("lines") or {}).get(w) or {}
+        do = "disk-use:%s:%s:%s:%s" % (w, d.get("mark") or "", urllib.parse.quote(name, safe=""), host)
+        erase = w == "erase"
+        # (what it does, as its form's line under the way's name, as the page's line under each choice: a note above
+        # the form read as the end of the way before it on a phone)
+        parts.append({"kind": "form", "title": DISK_WAYS[w], "desc": said.get("text") or "", "key": "use-" + w, "do": do,
+                      "info": info_of(ERASE_UNDONE if erase else "", said.get("info") or ""),
+                      "fields": [{"name": "typed", "label": "Its name", "hint": name, "required": True, "pattern": re.escape(name)}] if erase else [],
+                      "submit": button("Use for data", do, "destructive" if erase else "suggested")})
+    return {"key": "disk-use", "title": "Use for data", "sub": d.get("title") or name,
+            "back": {"to": "/hosts/%s/disks" % host, "label": "Disks"}, "parts": parts}
 
 
 # ---- Machines ----
@@ -2522,12 +2596,118 @@ def submenu(key):
     return name, line, dict(entries)
 
 
-def media_place(name, media, disk="", target="", job=""):
+def board_image_parts(name, media, builder="", job="", kernel_build=False):
+    """A board's disk image (backlog 539): Being built, or Image ready with its file, size and SHA-256, Download, and the three
+    lines of what follows; Build image (again). `builder`: the machine that builds it encrypted ("": Armbian's own)."""
+    state = media.get("state") or "none"
+    _title, line, info = addflow.board_build(builder, kernel_build)
+    if state == "building":
+        return [group("", [row("Being built", ("On %s" if kernel_build else "On %s, some minutes") % builder if builder else "Some minutes",
+                               go="/jobs/%s" % job if job else None)])]
+    build = row(addflow.BUILD_IMAGE, ("Encrypted, on %s" % builder) if builder else "Armbian's own, not encrypted",
+                info=info_of(line, info) if builder else "",
+                buttons=[button("Build again" if state == "ready" else "Build", "run:build:%s" % name,
+                                ask=["Build the disk image of %s?" % name, " ".join((line, info)).strip(), addflow.BUILD_IMAGE])])
+    if state != "ready":
+        return [group("", [build])]
+    sha = media.get("sha256") or ""
+    ready = [row(media.get("file") or name, "Outdated: made before its keys were rotated" if media.get("outdated") else
+                 "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),
+                 icon=["dialog-warning-symbolic", "warn", "Build it again"] if media.get("outdated") else None,
+                 buttons=[button("Download", "media-file:%s" % name, "suggested"), button(WRITE_CARD, "/hosts/%s/card" % name),
+                          button("Remove", "media-drop:%s" % name, "flat")])]
+    if sha:
+        ready.append(row("SHA-256", sha, copy=True, lines=0, buttons=[button("Copy", "copy:" + sha, icon="edit-copy-symbolic")]))
+    return [group(addflow.IMAGE_READY, ready), group("Then", [row(x, lines=0) for x in addflow.board_steps(builder)]), group("", [build])]
+
+
+# Write card… beside a board's Download (backlog 542): its SD card written in this computer (Kiwi Server) or in a machine of the
+# network that has it in a reader (the page, Kiwi Server, Kiwi); card.py says what is offered and why
+WRITE_CARD = "Write card…"
+CARD_NONE = "No card found"
+CARD_NONE_LINE = "Put it into a card reader of a machine."
+CARD_ASK_DESC = "%s. Everything on it is erased."
+CARD_ASK_INFO = "A drive that is not plainly an SD card is written only with its name typed, never by one click."
+CARD_INFO = "Read back after the write. A write that is cut off leaves no partition table."
+
+
+def card_refused(d):
+    """Why a drive is not written, as a line says it, and the place it is mounted at for its tooltip (a line names no file)."""
+    why = d["refused"]
+    return ("Mounted, in use", why) if why.startswith("Mounted at ") else (why, "")
+
+
+def card_rows(board, on, drives):
+    """A source's drives as rows: what each is, and why it is not written; one that may be opens its own place."""
+    out = []
+    for d in drives:
+        what = "%s %s" % (d["size_said"], "SD card" if d["kind"] == "card" else "USB drive")
+        parts = d.get("parts") or []
+        why, where = card_refused(d) if d["refused"] else ("", "")
+        line = why or "%s · %s" % (d["model"], "%d partition%s" % (len(parts), "" if len(parts) == 1 else "s") if parts else "empty")
+        out.append(row(what, line[:60], mark=("drive", d["name"]),              # (where it is mounted: the icon's tooltip)
+                       icon=["process-stop-symbolic", "dim", where or why] if why else None,
+                       go=None if d["refused"] else "card-drive:%s:%s:%s" % (board, on, d["id"])))
+    return out
+
+
+def card_place(board, image, here=False, machines=None):
+    """Write card…: where the board's SD card can be written. `image`: {file, total} (its bytes unpacked); `here`: the drives of
+    this computer (Kiwi Server's alone: None where lsblk did not answer, False on the page); `machines`: {machine: its drives}
+    as they last reported (card.drives, judged). A drive that may be written opens card_drive_place."""
+    parts = [{"kind": "note", "text": "%s needs %s on the card." % (image.get("file") or board, card.size_said(image.get("total"))),
+              "links": []}]
+    if here is not False:
+        parts.append(dict(group("This computer", card_rows(board, "", here or []) or [
+            row("No card here", "Put it into a card reader of this computer") if here is not None else
+            row("Not listed", "lsblk did not answer")]), where="app"))
+    listed = sorted(m for m, drives in (machines or {}).items() if drives)
+    parts += [group(m, card_rows(board, m, machines[m])) for m in listed]
+    if not listed:
+        parts.append(dict(group("", [row(CARD_NONE, CARD_NONE_LINE)]), where="page"))
+    parts.append({"kind": "note", "text": CARD_INFO, "links": []})
+    return {"key": "card", "title": "Write SD card", "sub": board, "back": {"to": "/hosts/%s/install-media" % board, "label": addflow.IMAGE_READY},
+            "parts": parts}
+
+
+def card_drive_place(board, on, d, image):
+    """One drive before it is written: what it is and what is on it, then Write (asked first), or for one that is not plainly an
+    SD card its name typed (card.allowed). `on`: the machine whose reader holds it ("": this computer)."""
+    what = "SD card" if d["kind"] == "card" else "USB drive"
+    where = on or "this computer"
+    do = "card:%s:%s:%s:%s" % (board, on, d["seen"], d["id"])
+    parts = [group("Drive", [row("Model", d["model"], property=True), row("Size", d["size_said"], property=True),
+                             row("Serial", d["serial"] or "None", property=True),
+                             row("Name", "%s · %s" % (d["name"], d["id"].rsplit("/", 1)[-1]), property=True, lines=0)]),
+             group("On it", [row(a, b) for a, b in card.on_it(d)] or [row("Nothing", "No partitions")])]
+    if d["refused"]:
+        parts.append({"kind": "note", "text": "Not written: %s." % card_refused(d)[0], "links": []})
+    elif d["ask"]:
+        parts.append({"kind": "form", "title": "Write", "do": do, "key": "card", "complete": True, "desc": CARD_ASK_DESC % d["ask"],
+                      "info": CARD_ASK_INFO,
+                      "fields": [{"name": "typed", "label": "Type %s" % d["name"], "required": True, "pattern": re.escape(d["name"])}],
+                      "submit": button("Write", do, "destructive")})
+    else:
+        parts.append(group("", [row("Write %s's image" % board, "Everything on it is erased",
+                                    buttons=[button("Write", do, "destructive",
+                                                    ask=["Write the SD card?", "%s's image onto the %s %s in %s (%s). Everything on it "
+                                                         "is erased." % (board, d["size_said"], what, where, d["model"]), "Write"])])],
+                                info=CARD_INFO))
+    return {"key": "card", "title": what, "sub": where, "back": {"to": "/hosts/%s/card" % board, "label": "Write SD card"},
+            "parts": parts}
+
+
+def media_place(name, media, disk="", target="", job="", builder="", kernel_build=False):
     """A machine's install media (its ⋮, Install media): made on the control node, kept in its memory, fetched from
     here. `media`: control.media_state ({state: none, building or ready, size, file, outdated}); `disk`, `target`: its
     settings' (without a disk no installer can be made, a board's or a RAM machine's needs none); `job`: the build
-    that makes them now. Kiwi Server makes them on the computer and opens their folder instead."""
+    that makes them now; `builder`: a board's (board_image_parts). Kiwi Server makes them on the computer and opens their
+    folder instead."""
     title, _line, words = submenu("media")
+    if target == "armbian":
+        return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
+                "parts": board_image_parts(name, media, builder, job, kernel_build) + [
+                    {"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
     make = words["build"].rstrip("…")
     state = media.get("state") or "none"
     rows = []
@@ -3165,6 +3345,7 @@ def luks_new_place(m):
 
 
 REMOVE_INFO = "Off the VPN and out of the settings. Its disk keeps its data and its secrets."
+REMOVE_BOOT_COPY = "Its boot partition keeps a network backup (%s): Remove alone leaves it there, Remove and erase deletes it."
 ERASE_INFO = "Permanent: its disks lose their LUKS keys, and it is told to power off. No LUKS password opens them again."
 ERASE_RENTED_INFO = "Permanent: its disks are formatted at its hosting provider, and its server snapshots are deleted."
 ERASE_ASKING = "Asking it for its disks, and its backup servers for their copies…"
@@ -3189,11 +3370,13 @@ def disk_rows(q):
     command line."""
     words = {"system": "System: its LUKS keys go, nothing opens it", "data": "Data disk: its LUKS keys go, nothing opens it",
              "other": "LUKS, not set up by Kiwi: stays as it is", "plain": "Not encrypted: stays readable",
-             "missing": "Not attached: stays as it is", "twice": "Two disks have its LUKS id: both stay as they are", "boot": "Boot partition: stays readable, no data on it"}
+             "missing": "Not attached: stays as it is", "twice": "Two devices have its LUKS id: stays as it is", "boot": "Boot partition: stays readable, no data on it"}
     out = []
     for d in q["disks"]:
-        sub = ("Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
-               "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else words[d["what"]])
+        sub = (("Not known: %s does not answer" if not q.get("answers") else ERASE_UNREAD) % q.get("host") if d["what"] == "unknown" else
+               "Not encrypted: cannot be made unreadable" if d["what"] == "system" and d["fate"] == "readable" else
+               "Formatted at its hosting provider" if q["rented"] and d["fate"] == "goes" else
+               "Former data disk: stays as it is" if d.get("former") else words[d["what"]])
         out.append((", ".join(x for x in (d["dev"], d["at"] if d["what"] != "system" else "", d["size"] if d["size"] != "-" else "") if x), sub))
     for x in q.get("provider") or [] if not q.get("can") else []:
         out.append(("Disk " + ", ".join(w for w in (x["name"], x["size"]) if w), "At its hosting provider: formatted") if x["what"] == "disk" else
@@ -3201,9 +3384,13 @@ def disk_rows(q):
     return out
 
 
+# (a machine that answers whose disks could not be listed: wipe.fates "unknown" with an answer)
+ERASE_UNREAD = "Not known: %s's disks could not be listed"
+
+
 def kept_rows(kept, host=""):
-    """The data disks that an erase did not take (wipe.kept), as rows; `host`: the machine's name before each one."""
-    return [row(("%s: " % host if host else "") + d["disk"], d["why"][:1].upper() + d["why"][1:]) for d in kept]
+    """The data disks that an erase did not take (wipe.kept), as rows (disk_row); `host`: the machine's name before each one."""
+    return [disk_row(("%s: " % host if host else "") + d["disk"], d["why"][:1].upper() + d["why"][1:]) for d in kept]
 
 
 def erase_fields(q):
@@ -3221,6 +3408,8 @@ def remove_place(q):
               "submit": dict(button("Remove", "run:remove:" + name, "destructive"),
                              ask=["Remove %s?" % name, "It leaves the network for good. Its disk stays as it is.", "Remove"])}]
     place = {"key": "remove", "title": "Remove", "sub": name, "back": {"to": "/hosts/" + name, "label": name}, "parts": parts}
+    if q.get("boot_copy"):
+        parts.append({"kind": "note", "text": REMOVE_BOOT_COPY % q["boot_copy"], "links": []})
     if q.get("asking"):
         parts.append({"kind": "note", "text": ERASE_ASKING, "links": []})
         return place
@@ -3233,7 +3422,7 @@ def remove_place(q):
     if q.get("kept"):
         parts.append(group("Not erased", kept_rows(q["kept"])))
     if disk_rows(q):
-        parts.append(group("Disks", [row(a, b) for a, b in disk_rows(q)]))
+        parts.append(group("Disks", [disk_row(a, b) for a, b in disk_rows(q)]))
     if q["others"]:
         parts.append(group("Counts on it", [row(x["who"], x["what"]) for x in q["others"]]))
     if q["can"] and not q["answers"]:
@@ -3278,10 +3467,16 @@ def _stays_rows(q, leave=(), kept=None):
     disks its erase did not take} (wipe.kept, the deletion's record); they stand in for what the look said of that machine's data disks."""
     kept = dict({r["host"]: r["kept"] for r in q["rows"] if r.get("kept")}, **(kept or {}))
     rows = [row(r["host"], DELETE_STATES["unsure" if r.get("unsure") else "stays"]) for r in q["rows"] if r["host"] in leave]
-    rows += [row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
+    rows += [disk_row("%s: %s" % (r["host"], a), b) for r in q["rows"] if not r["erased"] and r["host"] not in leave
              for (a, b), d in zip(disk_rows(r), r["disks"]) if d["fate"] != "goes" and d["what"] != "boot"
-             and not (r["host"] in kept and (d["what"] in ("missing", "twice") or d["what"] == "other" and d["dev"] in [x["disk"] for x in kept[r["host"]]]))]
+             and not (r["host"] in kept and (d["what"] in ("missing", "twice", "unknown") or d["what"] == "other" and d["dev"] in [x["disk"] for x in kept[r["host"]]]))]
     return rows + [x for n, disks in kept.items() if n not in leave for x in kept_rows(disks, n)]
+
+
+def _copies_of(q):
+    """{machine: "stays" or "unknown"} of the machines erased already whose network backup stays on the boot partition (netdelete.look's
+    rows, from the erase's record)."""
+    return {r["host"]: r["copy"] for r in q["rows"] if r["erased"] and r.get("copy")}
 
 
 def delete_place(q):
@@ -3293,6 +3488,8 @@ def delete_place(q):
         parts.append({"kind": "note", "text": "This network is deleted. Its folder is still on this controller.", "links": []})
         if began.get("kept"):
             parts.append(group("Not erased", [x for n, disks in sorted(began["kept"].items()) for x in kept_rows(disks, n)]))
+        if copy_rows(began.get("copies")):
+            parts.append(group("Left", copy_rows(began["copies"])))
         return place
     if began:
         parts.append({"kind": "banner", "title": "Deletion not finished", "level": "warn", "button": button("Keep the rest", "keep-rest:", ask=[
@@ -3322,7 +3519,7 @@ def delete_place(q):
     parts.append({"kind": "note", "text": DELETE_OWN, "links": []})
     if q["outside"]:
         parts.append({"kind": "note", "text": DELETE_OUTSIDE, "links": []})
-    stays = _stays_rows(q, kept=began.get("kept"))        # (with the ones that went before a cut)
+    stays = _stays_rows(q, kept=began.get("kept")) + copy_rows(dict(_copies_of(q), **(began.get("copies") or {})))   # (with the ones that went before a cut)
     if stays:
         parts.append(group("Not erased", stays))
     if q["desktops"]:
@@ -3353,10 +3550,32 @@ def delete_key_place(q, said=""):
     return {"key": "delete-network", "title": "Delete network", "sub": q["name"], "parts": parts}
 
 
-def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=False, stayed=None):
+DELETE_COPIES = {"stays": "Network backup stays on its boot partition", "unknown": "Network backup: not known whether deleted"}
+DELETE_COPIES_INFO = {   # (wipe.COPY_STAYS and COPY_UNKNOWN, in an ⓘ's length; backup.BOOT, BOOT_FOLDER)
+    "stays": "Not deleted: /boot/kiwi-network-backup. Encrypted for the secret store's keys. Delete it yourself.",
+    "unknown": "Not known whether deleted: /boot/kiwi-network-backup. Encrypted for the secret store's keys. Delete it yourself where it is there."}
+
+
+def copy_rows(copies):
+    """The network backups that stay, or may stay, on a machine's boot partition after its erase (the deletion's record, wipe.copy_left:
+    {machine: "stays" or "unknown"}), a row each: the machine's own row still says Erased, its disks were."""
+    return [row(n, DELETE_COPIES[c], info=DELETE_COPIES_INFO[c]) for n, c in sorted((copies or {}).items()) if c in DELETE_COPIES]
+
+
+def disk_row(title, sub):
+    """A row of disk_rows. A disk named by its whole LUKS UUID is longer than a row's title: there it is named by the UUID's first
+    part, as such ids are shortened, and the whole of it is behind the ⓘ."""
+    if len(title) <= TEXT_LIMITS["title"]:
+        return row(title, sub)
+    short = re.sub(r"\b([0-9a-fA-F]{8})-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", r"\1", title)
+    return row(short, sub, info=title) if short != title else row(title, sub)
+
+
+def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=False, stayed=None, copies=None):
     """The same window while it runs and when it has ended. `states`: {machine: begins, done, kept, left}; `ended`: "" (it runs), "done", "stopped"
     (`said`: why); `kept`: the file of the network backup, `opened`: whether the recovery key opened it; `stayed`: {machine: the data disks
-    its erase did not take} (the deletion's record, wipe.kept)."""
+    its erase did not take} (the deletion's record, wipe.kept); `copies`: {machine: what stays of its network backup on the boot partition}
+    (the deletion's record, copy_rows)."""
     stayed = stayed or {}
     left = {r["host"]: ("unsure" if r.get("unsure") else "stays") if r["host"] in leave else ("kept" if r.get("kept") else "done") if r["erased"] else "waits"
             for r in q["rows"]}
@@ -3374,13 +3593,15 @@ def delete_progress(q, states, leave=(), ended="", kept="", said="", opened=Fals
         parts.insert(0, {"kind": "note", "text": "Stopped: %s" % said if said else "Stopped.", "links": []})
         if stayed:
             parts.append(group("Not erased", [x for n, disks in sorted(stayed.items()) for x in kept_rows(disks, n)]))
+        if copy_rows(dict(_copies_of(q), **(copies or {}))):
+            parts.append(group("Left", copy_rows(dict(_copies_of(q), **(copies or {})))))
         parts.append({"kind": "note", "text": "The machines that are left still work. Delete network goes on from here.", "links": []})
         return place
     parts.insert(0, {"kind": "note", "text": "%s is deleted." % q["name"], "links": []})
     key = row("Recovery key", DELETE_KEY_CHECKED if opened else DELETE_KEY_NOT, dot="ok" if opened else "warn")
     parts.append(group("Left", ([row("Network backup", kept, info=DELETE_OPENED if opened else DELETE_KEPT), key] if kept else []) +
                        [row("Network folder", q["folder"])] +
-                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave, stayed) +
+                       ([row("Synced folder", q["synced"])] if q.get("synced") else []) + _stays_rows(q, leave, stayed) + copy_rows(dict(_copies_of(q), **(copies or {}))) +
                        [row(n, "Rented: cancel it at its hosting provider") for n in q["rented"]]))
     return place
 

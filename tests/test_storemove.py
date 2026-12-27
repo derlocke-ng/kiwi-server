@@ -1699,12 +1699,13 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
         encrypt, others = store.Store._encrypt, []
 
         def slow(st, data):
-            encrypt(st, data)
+            written = encrypt(st, data)         # (the sum of what it wrote: the caller notes it)
             if not others and os.path.exists(st.changing):
                 others.append(subprocess.Popen([sys.executable, "-c", "import sys; from kiwiserver import store; store.Store(sys.argv[1]).sync()", st.dir],
                                                env=dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(store.__file__)))))
                 with contextlib.suppress(subprocess.TimeoutExpired):        # (it waits for this change to end)
                     others[0].wait(3)
+            return written
         with mock.patch.object(store.Store, "_encrypt", slow):
             yield others
         self.assertEqual([p.wait(60) for p in others], [0])
@@ -1843,6 +1844,198 @@ class TestStoreMovePage(Cuts, Moves, WebBase):
         for key in (secret, rec):
             self.assertEqual(store.decrypt_file(key, st.file), data)
         self.assertEqual(util.read_text(os.path.join(st._tree(), store.COPY_KEY)).strip(), store.copy_key_from(rec))
+
+
+class TestRekeyFiles(StoreBase):
+    """Files left by an interrupted move. Deciding what to restore needs no new hybrid key."""
+    def setUp(self):
+        super().setUp()
+        self.st = store.Store(self.tmp)
+        self.manifest = os.path.join(self.tmp, store.OLD_LIST)
+        self.journal = os.path.join(self.tmp, store.JOURNAL)
+        self.key = os.path.join(self.tmp, "controller.key")
+
+    def test_a_journal_records_an_external_file_by_its_absolute_name(self):
+        path = os.path.abspath(os.path.join(self.tmp, "..", "external.key"))
+        self.assertEqual(self.st._rel(path), path)
+        self.assertEqual(self.st._journal_files({"files": [{"path": path, "had": True}]}), [(path, True)])
+
+    def test_bad_metadata_cannot_start_a_move_or_delete_a_key(self):
+        push = os.path.join(self.tmp, store.PUSH_WAITS)
+        for path in (push, self.journal, self.manifest):
+            util.write_text(path, "{")
+        self.assertIsNone(self.st.recover_move())
+        self.assertEqual(self.st.delete_old(), [])
+        self.assertIsNone(self.st.key_before())
+        self.assertFalse(self.st.drop_before())
+        self.assertTrue(os.path.isfile(push))
+        util.write_text(self.manifest, "[]")
+        self.assertEqual(self.st.old_files(), [])
+
+    def test_the_pending_push_does_not_use_an_empty_identity_file(self):
+        util.write_text(self.key, "# no keys")
+        util.write_text(os.path.join(self.tmp, store.PUSH_WAITS), json.dumps({"keyfile": self.key}))
+        self.assertIsNone(self.st.key_before())
+
+    @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+    def test_recovery_keeps_the_open_tree_if_its_digest_is_lost(self):
+        self.init()
+        os.remove(self.st._digest_file())
+        self.st._write_journal({"phase": "done"})
+        with mock.patch.object(util, "warn") as warned:
+            self.assertEqual(self.st.recover_move(), "finished")
+        warned.assert_called_once()
+        self.assertTrue(self.st.is_open())
+
+    def test_only_listed_classic_files_under_the_fleet_are_deleted(self):
+        other = os.path.join(self.tmp, "other.classic")
+        for path in ("saved.classic", "current", "other.classic", "unlisted.classic"):
+            util.write_text(os.path.join(self.tmp, path), "keep")
+        names = ["saved.classic", "current", other, "secrets/../unlisted.classic", "missing.classic", None]
+        util.write_text(self.manifest, json.dumps({"files": names}))
+        self.assertEqual(self.st.old_files(), ["saved.classic"])
+        self.assertEqual(self.st.delete_old(), ["saved.classic"])
+        self.assertFalse(os.path.exists(self.manifest))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "saved.classic")))
+        self.assertEqual(self.st.delete_old(), [])
+        for name in ("current", "other.classic", "unlisted.classic"):
+            self.assertEqual(util.read_text(os.path.join(self.tmp, name)), "keep")
+
+    def test_journal_skips_empty_and_parent_relative_names(self):
+        j = {"files": [{"path": p} for p in ("", "control/../settings", "settings")]}
+        self.assertEqual(self.st._journal_files(j), [(os.path.join(self.tmp, "settings"), False)])
+
+    def test_a_list_is_not_a_move_journal(self):
+        util.write_text(self.journal, "[]")
+        self.assertIsNone(self.st.recover_move())
+        self.assertTrue(os.path.isfile(self.journal))
+
+    def test_undo_is_recorded_before_the_first_file_is_restored(self):
+        j = {"phase": "swapping", "files": [{"path": "settings", "had": True}]}
+        self.st._write_journal(j)
+        path = os.path.join(self.tmp, "settings")
+        util.write_text(path + store.OLD, "before")
+        with mock.patch.object(util, "write_bytes", side_effect=Crash), self.assertRaises(Crash):
+            self.st._move_undo(j)
+        saved = json.loads(util.read_text(self.journal))
+        self.assertEqual(saved["phase"], "undoing")
+        self.assertTrue(saved["renamed"])
+
+    def test_undo_restores_replaced_files_and_removes_only_new_ones(self):
+        j = {"phase": "swapping", "keyfile": self.key,
+             "files": [{"path": "settings", "had": True}, {"path": "new"}, {"path": "untouched", "had": True}]}
+        self.st._write_journal(j)
+        util.write_text(self.manifest, "{}")
+        for path, data in (("settings", "after"), ("settings.classic", "before"), ("new", "added"),
+                           ("untouched", "latest"), ("untouched.classic", "old"), ("untouched.pq-new", "staged")):
+            util.write_text(os.path.join(self.tmp, path), data)
+        util.write_text(self.key, "after")
+        util.write_text(self.key + store.KEPT, "before")
+        self.st._move_undo(j)
+        self.assertEqual(util.read_text(os.path.join(self.tmp, "settings")), "before")
+        self.assertEqual(util.read_text(os.path.join(self.tmp, "untouched")), "latest")
+        self.assertEqual(util.read_text(self.key), "before")
+        for path in ("new", "settings.classic", "untouched.classic", "untouched.pq-new", self.key + store.KEPT,
+                     self.journal, self.manifest):
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, path)), path)
+
+    def test_an_unstarted_swap_does_not_undo_files_it_never_replaced(self):
+        self.st._write_journal({"phase": "staging", "files": [{"path": "settings"}], "keyfile": self.key})
+        path = os.path.join(self.tmp, "settings")
+        util.write_text(path, "appeared since")
+        util.write_text(self.key, "original")
+        util.write_text(self.key + store.NEW, "partial")
+        self.assertEqual(self.st.recover_move(), "undone")
+        self.assertEqual(util.read_text(path), "appeared since")
+        self.assertEqual(util.read_text(self.key), "original")
+        self.assertFalse(os.path.exists(self.key + store.NEW))
+
+    def test_recovery_finishes_the_remaining_renames_and_keeps_the_old_key_for_push(self):
+        self.st._write_journal({"phase": "swapping", "keyfile": self.key, "keep_before": True,
+                                "files": [{"path": "settings", "had": True}]})
+        path = os.path.join(self.tmp, "settings")
+        for name in (path, self.key):
+            util.write_text(name, "before")
+            util.write_text(name + store.NEW, "after")
+        util.write_text(self.key + store.KEPT, "before")
+        self.assertEqual(self.st.recover_move(), "finished")
+        self.assertEqual(util.read_text(path), "after")
+        self.assertEqual(util.read_text(self.key), "after")
+        self.assertTrue(self.st.before_kept())
+        self.assertEqual(util.read_text(self.key + store.KEPT), "before")
+        self.assertTrue(self.st.drop_before())
+        self.assertFalse(os.path.exists(self.key + store.KEPT))
+
+    def test_a_missing_new_key_keeps_the_previous_key_even_after_push(self):
+        j = {"phase": "done", "keyring": True, "store": "absent"}
+        self.st._write_journal(j)
+        with mock.patch.object(util, "warn") as warned:
+            self.st._move_ended(j)
+        warned.assert_called_once()
+        util.write_text(os.path.join(self.tmp, store.PUSH_WAITS), json.dumps(j))
+        self.assertFalse(self.st.drop_before())
+        self.assertTrue(self.st.before_kept())
+
+    def test_an_active_move_is_left_to_its_writer(self):
+        self.st._write_journal({"phase": "staging"})
+        folder = os.path.join(self.tmp, store.SWAP)
+        os.mkdir(folder)
+        store._MOVING.add(self.st.dir)
+        self.addCleanup(store._MOVING.discard, self.st.dir)
+        self.assertIsNone(self.st.recover_move())
+        self.assertTrue(os.path.isdir(folder))
+        self.assertTrue(os.path.isfile(self.journal))
+
+    def test_an_unwritten_swap_list_leaves_no_staging_directory(self):
+        with mock.patch.object(util, "write_text", side_effect=OSError("disk full")), self.assertRaisesRegex(KiwiError, "nothing changed"):
+            self.st.swap({self.key: (b"new", 0o600)})
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, store.SWAP)))
+        self.assertFalse(os.path.exists(self.key))
+
+    @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+    def test_a_move_requires_an_existing_open_classic_store(self):
+        with self.assertRaisesRegex(KiwiError, "no secret store"):
+            self.st.move_pq({})
+        recovery = self.init()
+        self.st.lock()
+        with self.assertRaisesRegex(KiwiError, "closed"):
+            self.st.move_pq({})
+        self.st.unlock(recovery)
+        self.st._write_ways([("recovery", "age1pq1" + "q" * 1952)], self.st.store_id())
+        with self.assertRaisesRegex(KiwiError, "hybrid already"):
+            self.st.move_pq({})
+        self.assertFalse(os.path.exists(self.journal))
+
+    @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+    def test_the_pending_push_reads_the_classic_identity_from_its_file(self):
+        secret = store.keygen()[0]
+        util.write_text(self.key, secret + "\n", 0o600)
+        util.write_text(os.path.join(self.tmp, store.PUSH_WAITS), json.dumps({"keyfile": self.key}))
+        self.assertEqual(self.st.key_before(), secret)
+
+    @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+    def test_recovery_keeps_unsaved_edits_and_an_undone_moves_tree(self):
+        self.init()
+        self.st._write_journal({"phase": "staging"})
+        self.assertEqual(self.st.recover_move(), "undone")
+        self.assertTrue(self.st.is_open())
+        path = os.path.join(self.st.link, "new")
+        util.write_text(path, "changed")
+        self.st._write_journal({"phase": "done"})
+        with mock.patch.object(util, "warn") as warned:
+            self.assertEqual(self.st.recover_move(), "finished")
+        warned.assert_called_once()
+        self.assertEqual(util.read_text(path), "changed")
+
+    @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
+    def test_an_old_age_stops_the_move_before_it_considers_replacements(self):
+        if store.pq_possible():
+            self.skipTest("hybrid keys are available here")
+        self.init()
+        before = util.read_bytes(self.st.file)
+        with self.assertRaisesRegex(store.AgeTooOld, "hybrid keys need"):
+            self.st.move_pq({"desktop": "invalid"})
+        self.assertEqual(util.read_bytes(self.st.file), before)
 
 
 if __name__ == "__main__":

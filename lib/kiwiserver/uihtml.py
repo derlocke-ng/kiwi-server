@@ -66,7 +66,7 @@ def control(b, ctx, cls="adw-btn"):
             cls, style, esc(b["label"]), esc(b["label"]), esc(_js(a["copy"])), label))
     if "href" in a:
         return '<a class="%s%s" href="%s"%s>%s</a>' % (cls, style, esc(a["href"]),
-                                                     ' download="%s"' % esc(a["download"]) if a.get("download") else
+                                                     ' download="%s"' % esc(a.get("name") or a["download"]) if a.get("download") else
                                                      ' target="_blank" rel="noopener"' if a["href"].startswith("http") else "", label)
     return posted(a, asks(None if a.get("confirm") else b.get("ask"), a.get("confirm") or "", b["label"]),
                   '<button class="%s%s">%s</button>' % (cls, style, label), ctx)

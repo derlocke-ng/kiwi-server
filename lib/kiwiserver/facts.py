@@ -9,7 +9,7 @@ what is wrong; the app shows that and decides nothing of its own.
 import json
 import re
 import time
-from . import atrest, bootopen, firmware, osimage, selfunlock, util
+from . import atrest, bootopen, card, firmware, osimage, selfunlock, util
 
 MARK = "--- kiwi-facts ---"
 
@@ -38,7 +38,7 @@ kv swap "$kiwi_swap"
 # a machine's whole disks with what is on each (disks_of reads it). UUID and PTUUID: what datadisk.mark_of marks.
 # No ID-LINK: that column came with util-linux 2.39, and with an older lsblk (Debian 12) the whole answer was an
 # error and the machine showed no disk at all. The by-id names are read from /dev/disk/by-id (DRIVES_BYID).
-DRIVES_LSBLK = "lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,RM,MODEL,SERIAL,WWN,FSTYPE,LABEL,MOUNTPOINTS,UUID,PTUUID"
+DRIVES_LSBLK = "lsblk -J -b -o " + card.COLUMNS
 DRIVES_BYID = 'for p in /dev/disk/by-id/*; do [ -e "$p" ] && %s "${p##*/} $(readlink -f "$p")"; done 2>/dev/null'
 
 PROBE = r"""
@@ -172,9 +172,11 @@ fi
 # its disks, as data (docs/design/disks.md): each whole disk with what is on it, and the name of it that does not change
 # (by-id, else by-path: a virtual disk without a serial)
 if command -v lsblk >/dev/null 2>&1; then
+    """ + card.GENERATIONS + r"""
     kv blockdevs "$(""" + DRIVES_LSBLK + r""" 2>/dev/null | tr -d '\n' | tr -s ' ')"
     for p in /dev/disk/by-path/*; do [ -e "$p" ] && kv bypath "${p##*/} $(readlink -f "$p")"; done 2>/dev/null
     """ + DRIVES_BYID % "kv byid" + r"""
+    printf '%s\n' "$kiwi_cards"
 fi
 if [ -s /var/lib/kiwi-server/engine/rings ]; then kv engine_rings "$(head -c 300 /var/lib/kiwi-server/engine/rings | tr '\n' ' ')"; fi
 if [ -f /etc/kiwi-server/stack.env ]; then
@@ -713,6 +715,7 @@ def parse(data, local_now=None):
     tang_said = {}                  # ...and whom they answer for: {ring: {silent, always, now, n}} (tangkeys.py)
     tang_asks = set()               # ...and the machines whose boot system asks them in vain now: they wait for unlock
     bypath = {}                     # /dev/NAME -> its by-path name
+    cardseq = []
     byid_pairs = []                 # (a by-id name, its device): by_id picks one for each disk
     boot_lines, tang_opened = [], []        # the logins to its boot system; when its Tang servers opened a disk (bootopen.py)
     near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
@@ -738,6 +741,8 @@ def parse(data, local_now=None):
         elif key == "service":
             name, _, state = value.partition(" ")
             units.append((name, state.strip() or "unknown"))
+        elif key == "cardseq":
+            cardseq.append(value)
         elif key == "byid":
             name, _, dev = value.partition(" ")
             byid_pairs.append((name, dev))
@@ -1011,6 +1016,20 @@ def parse(data, local_now=None):
         out["data_disks"] = data_disks_of(raw["datadisks"])
     if raw.get("blockdevs"):            # (not "disks": that is its filesystems and how full they are)
         out["drives"] = disks_of(raw["blockdevs"], bypath, None, by_id(byid_pairs))
+        # its SD cards and USB drives, and what card.py makes of each (Write card…, backlog 542); the network's own disks
+        # are refused where they are listed (card.known_names), and a write looks at the drive again before its first byte
+        links = {}
+        for name, dev in byid_pairs:
+            links.setdefault(dev, []).append(name)
+        try:
+            text = card.generations(raw["blockdevs"], cardseq)
+            disks = {d.get("name"): d for d in json.loads(text).get("blockdevices") or []}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            text, disks = raw["blockdevs"], {}
+        for drive in out["drives"]:     # (every name of each partition: holds is for the page, cut at 32)
+            if drive["is"] in ("system", "data") and drive["name"] in disks:
+                drive["aliases"] = card.report_aliases(drive["is"], disks[drive["name"]], links)
+        out["cards"] = card.drives(text, links)
     if raw.get("engine_rings"):         # ok, bound AT, or waits WHY: its agent and the Tang servers its pieces name
         out["rings_bind"] = raw["engine_rings"].strip()[:300]
     if raw.get("swap"):                 # ok, or "plain WHERE": memory can land on a disk in the clear there

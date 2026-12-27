@@ -1,7 +1,6 @@
-"""The security baseline of a Debian or Armbian machine (docs/design/debian-baseline.md, backlog 35): a firewall for
-what reaches the machine itself, a guard against SSH logins in bulk, and a sysctl baseline. Fedora CoreOS, also in RAM,
-gets the firewall and the guard: it ships none (backlog 157); its sysctl stays Fedora's. Nothing of it is rendered for
-uCore, which has firewalld.
+"""The security baseline of a server (docs/design/debian-baseline.md, backlog 35). Every server gets the same kernel
+settings (sysctl). Debian, Armbian and Fedora CoreOS, also in RAM, get a firewall for what reaches the machine itself
+and a guard against SSH logins in bulk. uCore keeps firewalld and gets neither. Managed desktops get none of this.
 
 The role script carries the texts (roles.baseline_setting_lines) and writes them at every apply, a small step of its
 own after the role's (roles.baseline_lines, ks_baseline): /etc/kiwi-server/firewall.nft, loaded at once and at every
@@ -18,7 +17,7 @@ import re
 from . import modules as modmod
 
 TARGETS = ("debian", "armbian", "coreos", "coreos-ram")
-SYSCTL_TARGETS = ("debian", "armbian")
+SYSCTL_TARGETS = ("debian", "armbian", "coreos", "coreos-ram", "ucore")
 TABLE = "inet kiwi"
 NFT_PATH = "/etc/kiwi-server/firewall.nft"
 UNIT = "kiwi-firewall.service"
@@ -40,7 +39,7 @@ _PORT = re.compile(r"^(\d{1,5})(?:-(\d{1,5}))?/(tcp|udp)$")
 
 
 def applies(host):
-    """Is the baseline rendered for this machine at all? Not on uCore, whose firewalld kiwi-stack sets up."""
+    """Does the machine get the nftables firewall and its SSH guard? On uCore kiwi-stack sets up firewalld."""
     return host.target in TARGETS
 
 
@@ -219,7 +218,8 @@ def ruleset(host, bundle, ssh_ports=None):
     return "\n".join(L)
 
 
-# one comment line per value: what it does, and why this value
+# Keep the original heading so the Debian and Armbian roles change only when their settings do.
+# One comment line per value: what it does, and why this value.
 SYSCTL = """# kiwi-server: the sysctl baseline of a Debian or Armbian machine (docs/design/debian-baseline.md).
 # Its role writes this at every apply. A file of your own later in /etc/sysctl.d (90-…) overrides a value.
 # net.ipv4.ip_forward is not here: podman, docker and the gateway set it as they need it.
@@ -229,9 +229,13 @@ net.ipv4.conf.all.rp_filter = 2
 net.ipv4.conf.default.rp_filter = 2
 # SYN cookies: a flood of half-open connections does not fill the queue.
 net.ipv4.tcp_syncookies = 1
+# No answers to broadcast pings: one request cannot make the whole LAN send replies.
+net.ipv4.icmp_echo_ignore_broadcasts = 1
 # No ICMP redirects taken: nobody on the LAN changes this machine's routes.
 net.ipv4.conf.*.accept_redirects = 0
 net.ipv6.conf.*.accept_redirects = 0
+# No need to check redirects against the list of known gateways: all redirects are refused above.
+net.ipv4.conf.*.secure_redirects = 0
 # No ICMP redirects sent: a gateway never tells its LAN clients a way around itself, and so around the VPN.
 net.ipv4.conf.*.send_redirects = 0
 # No source-routed packets: the sender does not choose the way through this machine.
@@ -250,5 +254,5 @@ fs.protected_regular = 2
 
 
 def sysctl_text(host):
-    """Its sysctl baseline; "" on Fedora CoreOS, which keeps Fedora's."""
+    """The same kernel settings on every server, whatever keeps its firewall."""
     return SYSCTL if host.target in SYSCTL_TARGETS else ""

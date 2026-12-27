@@ -9,7 +9,7 @@ from unittest import mock
 import yaml
 
 from test_kiwiserver import KEY, Base, have, write
-from kiwiserver import backup, cli, config, sshca, util
+from kiwiserver import backup, baseline, cli, config, sshca, util
 from kiwiserver.targets import ram
 from kiwiserver.util import KiwiError
 
@@ -36,6 +36,8 @@ class TestRam(Base):
         h, bu = self.butane(self.ram_fleet())
         files = self.files(bu)
         self.assertNotIn("/var/lib/kiwi-server/role.sh", files)
+        # systemd-sysctl reads it on every boot, even while the machine waits for its role
+        self.assertEqual(files[baseline.SYSCTL_PATH]["contents"]["inline"], baseline.SYSCTL)
         self.assertEqual(files[ram.HOST_KEY]["mode"], 0o600)
         self.assertIn("OPENSSH PRIVATE KEY", files[ram.HOST_KEY]["contents"]["inline"])
         self.assertEqual(files[ram.SSHD_DROP_IN]["contents"]["inline"], "HostKey %s\n" % ram.HOST_KEY)

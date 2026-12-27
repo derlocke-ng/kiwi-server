@@ -250,6 +250,17 @@ class TestErase(unittest.TestCase):
         self.assertEqual(self.done(), [])                      # asking erases nothing
         self.assertTrue(all(erasemod.KEY.match(k) for k in rows), list(rows))
 
+    def test_immich_marks_and_signs_out_only_the_selected_user_or_nobody(self):
+        """No PostgreSQL here: the statements are read. Each takes only that user, and one that fails undoes them all."""
+        ms, _acc = self.machines()
+        script = erasemod.erase_script("immich", ms[0], "dora", UUID)
+        update = next(line for line in script.splitlines() if line.startswith('update "user"'))
+        self.assertIn(" -v ref=" + UUID, script)
+        self.assertTrue(update.endswith(" where id = :'ref';"), update)
+        self.assertIn("delete from session where \"userId\" = :'ref';", script)
+        self.assertIn("-v ON_ERROR_STOP=1", script)
+        self.assertIn("--single-transaction", script)
+
     def test_the_ticked_parts_are_erased_then_the_account(self):
         said = []
         got = self.erase(said=said)
@@ -298,6 +309,31 @@ class TestErase(unittest.TestCase):
         self.assertEqual([d for d in self.done() if d[0] == "xmpp"], [["xmpp", "kn-xmpp-public", "dora@chat.example.org"]])
         self.assertIn("xmpp:jabber.lychee.kiwi@lychee", got["kept"])
 
+    def test_a_local_forgejo_login_that_matches_the_id_is_not_theirs(self):
+        self.parts["git"] = [dict(forgejo(5, "dora", DORA), source_id=0)]
+        self.save()
+        row = next(r for r in self.where()["parts"] if r["part"] == "git")
+        self.assertEqual((row["tick"], row["why"]), (False, "own"))
+
+    def test_incomplete_organisation_ownership_blocks_forgejo_erasure(self):
+        api = self.parts["git_api"]
+        api.update({"users/dora/orgs?limit=50&page=1": [org("acme")], "users/dora/orgs?limit=50&page=2": []})
+        for missing in ("teams", "members"):
+            with self.subTest(missing):
+                if missing == "members":
+                    api["orgs/acme/teams?limit=50"] = [team(7, "Owners", "acme")]
+                self.save()
+                row = next(r for r in self.where()["parts"] if r["part"] == "git")
+                self.assertIn("404", row.get("error", ""))
+                self.assertTrue(row["blocks"])
+
+    def test_a_forgejo_server_error_is_not_an_absent_user(self):
+        self.parts["git_error"] = True
+        self.save()
+        row = self.rows()["git@lychee"]
+        self.assertIn("Forgejo answered 500", row["error"])
+        self.assertTrue(row["blocks"])
+
     def test_organisations_they_own_alone_are_named_and_never_purged_by_themselves(self):
         self.parts["git_api"] = {
             "users/dora/orgs?limit=50&page=1": [org("acme"), org("band")], "users/dora/orgs?limit=50&page=2": [],
@@ -327,6 +363,27 @@ class TestErase(unittest.TestCase):
         self.assertEqual((git["found"], git["blocks"]), (None, True))
         self.assertIn("404", git["error"])
 
+    def test_a_delete_that_fails_after_discovery_keeps_the_account(self):
+        def run(tgt, script, **kw):
+            if "occ user:delete" in script:
+                raise KiwiError("Nextcloud refused deletion")
+            return self.run_here(tgt, script, **kw)
+        ms, acc = self.machines()
+        acc["host"].modules = ["cloud"]
+        got = erasemod.erase(ms, acc, "dora", run=run, reach=lambda h, o=None: h.name, say=lambda s: None)
+        self.assertEqual(got["failed"], ["cloud:7c9e6679@lychee"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "forgotten")))
+
+    def test_a_stopped_app_cannot_answer_for_its_users(self):
+        ms, _acc = self.machines()
+        self.parts["running"] = []
+        self.save()
+        for part in ("cloud", "paperless", "git"):
+            with self.subTest(part):
+                script = erasemod.find_script(part, ms[0], "dora")
+                self.assertEqual(self.run_here("lychee", script), b"KIWI-DOWN\n")
+
     def test_a_part_that_does_not_answer_keeps_the_account(self):
         self.parts["running"].remove("kn-immich-db")
         self.save()
@@ -347,6 +404,14 @@ class TestErase(unittest.TestCase):
         got = self.erase()
         self.assertEqual(got["failed"], [])
         self.assertIn("accounts@lychee", got["erased"])
+
+    def test_a_stopped_page_is_reported_as_stopped(self):
+        self.parts["running"].remove("kn-signup")
+        self.parts["stopped"] = ["kn-signup"]
+        self.save()
+        row = self.rows()["signup@lychee"]
+        self.assertIn("does not run there", row["error"])
+        self.assertTrue(row["blocks"])
 
     def test_a_stopped_sign_up_page_is_said_not_skipped(self):
         self.parts["running"].remove("kn-signup")
@@ -513,6 +578,17 @@ class TestErase(unittest.TestCase):
                 self.assertEqual(sorted({x[2] for x in self.done()}), sorted([DORA, "5 dora1", "00000000-0000-4000-8000-000000000000", "5"]))
                 self.assertEqual(self.text("deleted").split(), ["dora"])
 
+    def test_a_failed_account_delete_keeps_the_name_on_record(self):
+        def run(tgt, script, **kw):
+            if 'sh "$S" delete "$name"' in script:
+                raise KiwiError("account deletion refused")
+            return self.run_here(tgt, script, **kw)
+        ms, acc = self.machines()
+        acc["host"].modules = ["accounts"]
+        got = erasemod.erase(ms, acc, "dora", run=run, reach=lambda h, o=None: h.name, say=lambda s: None)
+        self.assertEqual(got["failed"], ["accounts@lychee"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "forgotten")))
+
     def test_the_name_is_somebody_elses_before_the_account_goes(self):
         asked = []
 
@@ -545,6 +621,32 @@ class TestErase(unittest.TestCase):
             self.assertTrue(rows[part]["label"].endswith(", owner not known"), rows[part])
         self.assertNotIn("not known", rows["accounts"]["label"] + rows["signup"]["label"])
 
+    def test_an_accepted_request_with_another_name_stays(self):
+        other = {"name": "emil", "state": "accepted", "why": "his words"}
+        self.signup["kn-signup"] = [self.signup["kn-signup"][0], other]
+        self.save()
+        ms, _acc = self.machines()
+        self.run_here("lychee", erasemod.erase_script("signup", ms[0], "dora", {"signup": "accepted"}))
+        self.assertEqual(json.loads(self.text("kn-signup-signup.json"))["requests"], [other])
+
+    def test_a_waiting_request_cannot_be_forgotten_by_the_erase_script(self):
+        ms, _acc = self.machines()
+        for part in ("signup", "xmpp-join"):
+            with self.subTest(part), self.assertRaisesRegex(KiwiError, "not a request that is answered"):
+                erasemod.erase_script(part, ms[0], "dora", {"signup": "waiting"})
+
+    def test_a_pending_request_is_left_to_the_accounts_page(self):
+        self.signup["kn-signup"] = [{"name": "dora", "state": "waiting"}]
+        self.save()
+        got = self.erase(only=["signup:waiting@lychee"])
+        self.assertIn("signup:waiting@lychee", got["by_hand"])
+        self.assertEqual(self.requests("kn-signup"), ["dora"])
+
+    def test_an_incomplete_sign_up_count_is_no_answer(self):
+        out = "KIWI-SIGNUP accepted 1\nKIWI-SIGNUP denied 0\n"
+        with self.assertRaisesRegex(KiwiError, "sign-up page did not answer"):
+            erasemod.read_answer("signup", out, "dora", {"ids": []})
+
     def test_a_request_that_waits_is_nobodys(self):
         """Dora is deleted, somebody new asks for the name: only a person at the Accounts page answers that."""
         self.people, self.earlier = [{"name": ["emil"]}], [{"until": "2026-11-02", "id": DORA}]
@@ -564,6 +666,13 @@ class TestErase(unittest.TestCase):
         self.save()
         self.assertIn("signup@lychee", self.erase()["erased"])
         self.assertEqual([r["state"] for r in json.loads(self.text("kn-signup-signup.json"))["requests"]], ["waiting", "denied"])
+
+    def test_the_lookup_script_waits_for_the_account_ids(self):
+        ms, _acc = self.machines()
+        m = dict(ms[0], ids_error="accounts unavailable")
+        for part in erasemod.BY_ID:
+            with self.subTest(part), self.assertRaisesRegex(KiwiError, "accounts unavailable"):
+                erasemod.find_script(part, m, "dora")
 
     def test_requests_wait_while_the_ids_are_not_known(self):
         self.people = []
@@ -610,6 +719,16 @@ class TestErase(unittest.TestCase):
         m = {"ids": [{"id": DORA, "until": ""}], "names": {DORA: "dora", self.MIRA: "mira-k"}}
         self.assertEqual(erasemod.theirs("paperless", out, "dora", m), (None, "not taken: another account's"))
 
+    def test_two_accounts_with_the_same_short_id_are_not_one_choice(self):
+        other = DORA[:8] + BEFORE[8:]
+        self.earlier = [{"id": other, "until": "2026-11-02"}]
+        self.parts["cloud"][other] = {"user_id": other, "backend": "user_oidc"}
+        self.save()
+        got = self.erase(only=["cloud:%s@lychee" % DORA[:8]])
+        self.assertIn("cloud@lychee", got["failed"])
+        self.assertEqual(self.done(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))
+
     def test_nextcloud_is_asked_by_the_accounts_id(self):
         """An earlier dora's files are hers alone: shown apart, not ticked while somebody has the name now, and found by the id
         after her account was deleted too."""
@@ -645,6 +764,44 @@ class TestErase(unittest.TestCase):
         self.assertEqual((row["found"], row["blocks"], row["error"]), (None, True, "the accounts gave an id that is none"))
         self.assertIn("cloud@lychee", self.erase()["failed"])
 
+    def test_a_complete_account_row_without_the_end_is_no_answer(self):
+        out = "KIWI-LIST " + json.dumps(self.people)
+        with self.assertRaisesRegex(KiwiError, "accounts app did not answer"):
+            erasemod.read_answer("accounts", out, "dora", {})
+
+    def test_a_list_cut_before_its_end_is_not_an_empty_app(self):
+        for part in ("cloud", "git", "xmpp"):
+            with self.subTest(part), self.assertRaisesRegex(KiwiError, "did not answer"):
+                erasemod.read_answer(part, "", "dora", {"ids": []})
+
+    def test_an_app_without_a_user_list_has_not_answered(self):
+        for part in ("immich", "paperless"):
+            with self.subTest(part), self.assertRaisesRegex(KiwiError, "did not answer"):
+                erasemod.read_answer(part, "a warning\n", "dora", {"ids": []})
+
+    def test_the_current_list_alone_does_not_say_who_had_the_name(self):
+        _ms, acc = self.machines()
+
+        def run(tgt, script, **kw):
+            return ("KIWI-LIST " + json.dumps(self.people) + "\nKIWI-END\n").encode()
+        with self.assertRaisesRegex(KiwiError, "did not say the person's id"):
+            erasemod.ids(acc, "dora", run, lambda h, o=None: h.name)
+
+    def test_a_named_account_without_its_id_blocks_erasure(self):
+        del self.people[0]["uuid"]
+        self.save()
+        row = self.rows()["cloud@lychee"]
+        self.assertEqual((row.get("blocks"), row.get("error")), (True, "the accounts did not say the person's id"))
+        self.assertFalse(self.done())
+
+    def test_invalid_user_json_stops_the_lookup(self):
+        with self.assertRaisesRegex(KiwiError, "could not be read"):
+            erasemod.users("immich", "KIWI [{", "dora", {"ids": []})
+
+    def test_a_broken_directory_answer_is_no_list_of_accounts(self):
+        with self.assertRaisesRegex(KiwiError, "could not be read"):
+            erasemod.read_answer("accounts", "KIWI-LIST [{\nKIWI-END\n", "dora", {})
+
     def test_an_empty_list_of_accounts_is_no_answer(self):
         """accounts.sh lists [] when Kanidm's list fails: not taken for "no account"."""
         self.people = []
@@ -652,6 +809,20 @@ class TestErase(unittest.TestCase):
         row = self.rows()["accounts@lychee"]
         self.assertEqual((row["found"], row["blocks"]), (None, True))
         self.assertIn("accounts@lychee", self.erase()["failed"])
+
+    def test_an_explicit_choice_that_has_disappeared_is_skipped(self):
+        self.parts["cloud"] = {}
+        self.save()
+        got = self.erase(only=["cloud@lychee"])
+        self.assertFalse(got["failed"])
+        self.assertNotIn("cloud@lychee", got["erased"] + got["kept"])
+        self.assertFalse(self.done())
+
+    def test_an_absent_account_does_not_get_a_delete_command(self):
+        ms, _acc = self.machines()
+        script = erasemod.erase_script("accounts", ms[0], "dora", {"account": False})
+        self.run_here("lychee", script)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "deleted")))
 
     def test_someone_deleted_before_and_someone_nobody_knows(self):
         self.people = [{"name": ["emil"]}]
@@ -673,6 +844,48 @@ class TestErase(unittest.TestCase):
         got = self.where()
         self.assertFalse([r for r in got["parts"] if r.get("found")])
         self.assertEqual(got["backups"], {"days": 0, "text": "", "at": ""})     # nothing found: no backup holds it
+
+    def test_a_nextcloud_user_cannot_be_an_occ_option(self):
+        ms, _acc = self.machines()
+        with self.assertRaisesRegex(KiwiError, "not a Nextcloud user"):
+            erasemod.erase_script("cloud", ms[0], "dora", "--help")
+
+    def test_forgejo_refuses_an_invalid_login_even_with_a_user_id(self):
+        ms, _acc = self.machines()
+        for login in ("", "dora/other", "x" * 41):
+            with self.subTest(login), self.assertRaisesRegex(KiwiError, "not a Forgejo user"):
+                erasemod.erase_script("git", ms[0], "dora", {"id": 5, "login": login})
+
+    def test_forgejo_requires_a_positive_id_even_with_a_login(self):
+        ms, _acc = self.machines()
+        for uid in (0, -1):
+            with self.subTest(uid), self.assertRaisesRegex(KiwiError, "not a Forgejo user"):
+                erasemod.erase_script("git", ms[0], "dora", {"id": uid, "login": "dora"})
+
+    def test_a_jabber_address_needs_a_valid_container_too(self):
+        ms, _acc = self.machines()
+        with self.assertRaisesRegex(KiwiError, "not an XMPP address"):
+            erasemod.erase_script("xmpp", ms[0], "dora", {"container": "kn xmpp", "domain": "jabber.lychee.kiwi"})
+
+    def test_nextcloud_refuses_an_invalid_user_reference(self):
+        ms, _acc = self.machines()
+        for ref in ("", "dora/other", "x" * 65):
+            with self.subTest(ref), self.assertRaisesRegex(KiwiError, "not a Nextcloud user"):
+                erasemod.erase_script("cloud", ms[0], "dora", ref)
+
+    def test_a_part_not_supported_here_is_neither_asked_nor_erased(self):
+        ms, _acc = self.machines()
+        with self.assertRaisesRegex(KiwiError, "not asked"):
+            erasemod.find_script("unknown", ms[0], "dora")
+        with self.assertRaisesRegex(KiwiError, "not asked"):
+            erasemod.read_answer("unknown", "", "dora", ms[0])
+        with self.assertRaisesRegex(KiwiError, "not erased here"):
+            erasemod.erase_script("unknown", ms[0], "dora", {})
+
+    def test_paperless_requires_a_numeric_user_reference(self):
+        ms, _acc = self.machines()
+        with self.assertRaises((ValueError, KiwiError)):
+            erasemod.erase_script("paperless", ms[0], "dora", "dora")
 
     def test_the_scripts_take_the_trash_too_and_check_what_they_get(self):
         ms, acc = self.machines()

@@ -126,7 +126,8 @@ class TestTheNewestOfThatDay(tk.Base):
         self.assertEqual(self.ran("vault", snaps=[old, new])[:2], (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
         self.assertEqual(self.ran("vault", snaps=[old])[:2], (0, ["kiwi-stack restore vault"]))
         self.assertEqual(self.ran(snaps=[old, new, proxy])[:2],
-                         (0, ["kiwi-stack restore reverse-proxy", "kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
+                         (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy",
+                              "KIWI_RESTORE_ALL=1 kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
 
     def test_an_app_whose_first_backup_came_since(self):
         new, proxy = ("vault", "2026-12-21T03:00:00Z"), ("reverse-proxy", "2026-12-20T03:00:00Z")
@@ -134,7 +135,7 @@ class TestTheNewestOfThatDay(tk.Base):
         self.assertEqual((rc, ran), (1, []))
         self.assertIn("papaya: no backup from ", said)
         rc, ran, said = self.ran(snaps=[new, proxy])
-        self.assertEqual((rc, ran), (0, ["kiwi-stack restore reverse-proxy"]))
+        self.assertEqual((rc, ran), (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy"]))
         self.assertIn("papaya: not restored: vault (no backup from ", said)
 
     def test_it_goes_with_no_other_time(self):
@@ -183,6 +184,23 @@ class TestTheRoutes(tk.WebBase):
         except urllib.error.HTTPError as e:
             with e:
                 return e.code, json.loads(e.read())
+
+    def test_unlock_all_takes_as_many_machines_as_the_api(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        token = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines")[1]).group(1)
+        names = ["m%d" % i for i in range(HOSTS_MOST)]
+        with mock.patch.object(self.c, "start", return_value="j1") as start, \
+                mock.patch.object(self.c, "controller", lambda t: "pixel" if t == "tok" else None):
+            self.assertEqual(self.ask("/unlock/all", {"csrf": token, "hosts": ",".join(names)}), (303, "/jobs/j1"))
+            self.assertEqual(start.call_args[0], ("unlock", names))
+            many = names + ["extra"]
+            status, where = self.ask("/unlock/all", {"csrf": token, "hosts": ",".join(many)})
+            self.assertEqual(status, 303)
+            self.assertTrue(where.startswith("/unlock?answer="), where)
+            code, got = self.api({"action": "unlock", "hosts": many})
+            self.assertEqual(code, 400)
+            self.assertIn('<p class="banner bad" role="alert">%s</p>' % got["error"].capitalize(), self.ask(where)[1])
+            start.assert_called_once()
 
     def test_the_page_and_the_api_start_what_was_asked_or_nothing(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)

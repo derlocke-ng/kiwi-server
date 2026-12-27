@@ -402,8 +402,11 @@ if [[ -z $only ]]; then
     words
     # also while the copies below take long: the timer starts no second run meanwhile, and a machine that came back would wait
     # for its word until another one's big database is here. (It holds the lock like the copies: a take waits for its end)
-    ( while sleep "${KIWI_STANDBY_WORDS:-60}" >/dev/null 2>&1 9>&-; do words; done ) & words=$!
-    trap 'kill $words 2>/dev/null' EXIT
+    # At the end a word on its way is said to its end first: killed in the middle, its ssh went on alone, held the lock and said
+    # its word after the run (test_a_word_on_its_way_at_the_end_ends_with_the_run). The pause between them ends at once
+    ( trap 'kill $nap 2>/dev/null; exit 0' TERM
+      while sleep "${KIWI_STANDBY_WORDS:-60}" >/dev/null 2>&1 9>&- & nap=$!; wait $nap; do words; done ) & words=$!
+    trap 'kill $words 2>/dev/null; wait $words 2>/dev/null' EXIT
 fi
 # A database's folder is made beside the one that is here (FOLDER.kiwi-next; what did not change is linked, not copied) and
 # takes its place when the whole part has come. So what is here is of one moment at any time: written in place, a copy that

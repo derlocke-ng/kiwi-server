@@ -164,7 +164,8 @@ DEFAULTS = {
         # armbian_build.py). It gets the board's one-time disk key on a tmpfs and public keys only.
         "builder": None,
         "builder_dir": "/var/tmp/kiwi-armbian-build",
-        "build_ref": "main",     # the build framework's tag or branch
+        "build_ref": "main",     # the build framework's branch, tag or full commit id
+        "kernel_build": False,   # true: a kernel Armbian's cache does not have is compiled on the builder (hours); false: the build stops
         "passphrase": None,      # empty with a builder: a one-time key, replaced at the first apply
     },
     "unlock": {
@@ -328,6 +329,16 @@ _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", re.I)
 _USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _KEY_PREFIXES = ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-", "sk-ssh-ed25519@", "sk-ecdsa-sha2-")
+
+
+def armbian_build_ref(ref):
+    """One name for git fetch, never an option or a refspec. A short commit id cannot be fetched by id."""
+    if not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./+-]*", ref):
+        return False
+    if re.fullmatch(r"[a-fA-F0-9]{7,}", ref):
+        return len(ref) == 40
+    return ".." not in ref and not ref.endswith(".") and all(p and not p.startswith(".") and not p.endswith(".lock")
+                                                             for p in ref.split("/"))
 
 
 # the blocks whose keys are fixed: a misspelled one is an error, not a silently ignored line
@@ -727,6 +738,10 @@ class Host:
                 errs.append("armbian.board is missing (its name at dl.armbian.com, e.g. odroidn2 or odroidm1)")
             if ab.get("variant") not in ("minimal", "server"):
                 errs.append("armbian.variant must be minimal or server")
+            if not armbian_build_ref(ab.get("build_ref")):
+                errs.append("armbian.build_ref must be a branch, a tag or a full commit ID (40 hex digits)")
+            if not isinstance(ab.get("kernel_build"), bool):
+                errs.append("armbian.kernel_build must be true or false")
             if not isinstance(ab.get("encrypt", False), bool):
                 errs.append("armbian.encrypt must be true or false")
             elif ab.get("builder") and not re.fullmatch(r"[A-Za-z0-9._@-]+", str(ab["builder"])):
@@ -789,8 +804,11 @@ class Host:
         if "systemd_units" in c["coreos"]:
             errs.append("coreos.systemd_units: the key is coreos.units")
         t = c.get("tls") or {}
-        if not isinstance(t.get("name_constraints") or [], list):
-            errs.append("tls.name_constraints must be a list of domains")
+        from .certs import constraint_domains
+        try:
+            constraint_domains(t.get("name_constraints"))
+        except KiwiError as e:
+            errs.append(str(e))
         if str(t.get("ca_key") or "rsa4096").strip().lower() not in ("rsa4096", "ecdsa-p384", "ecdsa-p256", "ed25519"):
             errs.append("tls.ca_key must be rsa4096, ecdsa-p384, ecdsa-p256 or ed25519")
         for k in ("days", "cert_days"):

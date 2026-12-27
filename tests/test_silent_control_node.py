@@ -72,11 +72,27 @@ class TangServersAway(unittest.TestCase):
         with mock.patch.object(unlock, "rings_bound", lambda *_a: bound), mock.patch.object(unlock, "_initramfs_ssh", boot), \
                 mock.patch.object(unlock, "boot_network_kargs", lambda _h: ["rd.neednet=1"]), \
                 mock.patch.object(unlock, "drop_standin", lambda *_a: did.append("standin")), \
+                mock.patch.object(unlock, "boot_ssh_off", lambda *_a: did.append("boot ssh off")), \
                 mock.patch.object(cli.remote, "run", lambda _t, script, *_a: did.append(
                     "boot network" if script == unlock.BOOT_NETWORK_COREOS else "key only") or b""), \
                 mock.patch.object(cli.util, "warn", said.append):
             cli.tang_away(h, "t", {"home": 1}, util.KiwiError("papaya: timed out"))
         return did, said
+
+    def test_a_bound_machine_says_which_step_failed(self):
+        h = types.SimpleNamespace(name="lemonaide", target="debian", cfg={"unlock": {"ssh": True, "rings": ["home"], "threshold": 1}})
+        for step, why in (("tree", "not all of its Tang servers answered"), ("_initramfs_ssh", "its Boot SSH was not updated")):
+            with self.subTest(step=step), mock.patch.object(unlock, "tree", return_value={}), \
+                    mock.patch.object(unlock.luks, "current_key", return_value="k"), mock.patch.object(unlock, "leash_script", return_value=""), \
+                    mock.patch.object(unlock, "_ip_setting", return_value=""), mock.patch.object(cli.remote, "run", return_value=b""), \
+                    mock.patch.object(unlock, "_rebind", return_value=True), mock.patch.object(unlock, "rings_bound", return_value=["2"]), \
+                    mock.patch.object(cli, "renew_boot_ssh"), mock.patch.object(cli.util, "warn") as warn, \
+                    mock.patch.object(unlock, step, side_effect=util.KiwiError("timed out")):
+                # Either step can time out. The words of the error alone cannot tell which one did.
+                with self.assertRaises(util.KiwiError) as caught:
+                    unlock.bind(h, "t", {})
+                cli.tang_away(h, "t", {}, caught.exception)
+                warn.assert_called_once_with("lemonaide: %s (timed out): its disk's Clevis binding stays as it was; the next apply checks it again" % why)
 
     def test_a_bound_machine_gets_its_boot_ssh(self):
         for target in ("ucore", "coreos", "debian", "armbian"):
@@ -91,7 +107,8 @@ class TangServersAway(unittest.TestCase):
         self.assertEqual(self.run_it("ucore", [])[0], ["standin", "boot network", ("boot ssh", "t", {"home": 1})])
 
     def test_without_boot_ssh_nothing_is_put_there(self):
-        self.assertEqual(self.run_it("ucore", ["2"], ssh=False)[0], [])
+        # (and what an earlier apply put there goes: backlog 535, test_unlock_hardening)
+        self.assertEqual(self.run_it("ucore", ["2"], ssh=False)[0], ["boot ssh off"])
 
     def test_a_boot_system_that_was_not_updated_is_said(self):
         did, said = self.run_it("ucore", ["2"], fails=True)
@@ -100,31 +117,25 @@ class TangServersAway(unittest.TestCase):
 
 
 class TheBootSystemsRebuild(unittest.TestCase):
-    """Debian's: a rebuild that failed is done again, never taken for done (the script for real, its tools stand-ins)."""
+    """Debian's: a rebuild that failed is done again, never taken for done (the script for real, its tools stand-ins as the
+    real ones behave: test_unlock_hardening). Since backlog 535 each kernel's image is looked at, not a mark of the run."""
     def test_a_failed_rebuild_is_repeated(self):
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp)
-        os.makedirs(tmp + "/bin")
-        os.makedirs(tmp + "/etc")
-        for name, does in (("dpkg", "exit 0"), ("dropbearkey", "echo 'ssh-ed25519 AAAA x'"), ("dropbear", "echo v2025.88"),
-                           ("update-initramfs", 'echo x >> "%s/tries"; [ ! -e "%s/full" ]' % (tmp, tmp))):
-            with open("%s/bin/%s" % (tmp, name), "w") as f:
-                f.write("#!/bin/sh\n%s\n" % does)
-            os.chmod("%s/bin/%s" % (tmp, name), 0o755)
-        script = (unlock.PREPARE_DROPBEAR % ("conf", tmp + "/hook", "hook", "")).replace("/etc/dropbear/initramfs", tmp + "/etc") \
-            .replace("/var/lib/kiwi-server", tmp + "/state")
+        import test_unlock_hardening as uh
+        m = uh.BootSystem(self, uh.DEBIAN_TOOLS)
+        os.makedirs(m.path("lib", "modules", "6.12"))
+        open(m.path("boot", "vmlinuz-6.12"), "w").close()
+        script = unlock.BOOT_IMAGES + unlock.PREPARE_DROPBEAR % ("conf", m.path("hook"), "hook", "")
 
         def run():
-            r = subprocess.run(["bash", "-c", script], input="key", capture_output=True, text=True,
-                               env={"PATH": "%s/bin:%s" % (tmp, os.environ["PATH"])})
-            with open(tmp + "/tries") as f:
-                return r.returncode, len(f.readlines())
-        open(tmp + "/full", "w").close()
-        self.assertEqual(run(), (1, 1))
-        self.assertEqual(run(), (1, 2))         # the files are right by now, the boot system is not
-        os.unlink(tmp + "/full")
-        self.assertEqual(run(), (0, 3))
-        self.assertEqual(run(), (0, 3))         # done: not again
+            out = m.run(script, b"key")
+            with open(m.path("state", "built")) as f:
+                return [ln for ln in out.decode().splitlines() if ln.startswith("image ")][0].split()[2], len(f.readlines())
+        open(m.path("state", "full-6.12"), "w").close()
+        self.assertEqual(run(), ("failed", 1))
+        self.assertEqual(run(), ("failed", 2))       # the files are right by now, the boot system is not
+        os.unlink(m.path("state", "full-6.12"))
+        self.assertEqual(run(), ("made", 3))
+        self.assertEqual(run(), ("ok", 3))           # done: not again
 
 
 class EachAsItAnswers(unittest.TestCase):

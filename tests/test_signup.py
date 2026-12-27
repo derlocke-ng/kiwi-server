@@ -37,6 +37,162 @@ class TestSignup(unittest.TestCase):
         self.t = [1_800_000_000.0]
         self.s = signupmod.Signup(tempfile.mkdtemp(), id_host="id.example.org", opener=self.k, clock=lambda: self.t[0])
 
+    def test_revoking_one_invite_leaves_the_other_usable(self):
+        with mock.patch.object(signupmod, "_code", side_effect=["kiwi-1111-2222-3333", "kiwi-1111-2222-4444"]):
+            first, other = self.s.invite(), self.s.invite()
+        self.assertEqual(self.s.revoke(first[-4:]), 1)
+        with self.assertRaisesRegex(KiwiError, "not good"):
+            self.s.join(first, "anna")
+        self.assertEqual(self.k.calls, [])
+        self.assertEqual([i["used"] for i in self.s.invites()], [0])
+        self.s.join(other, "bert")
+        self.assertEqual(list(self.k.people), ["bert"])
+
+    def test_only_unspent_unexpired_invites_are_live(self):
+        code = self.s.invite(days=2)
+        self.s.invite(days=1)
+        self.s.invite(days=3)
+        self.s.join(code, "anna")
+        self.t[0] += 86400
+        self.assertEqual([i["live"] for i in self.s.invites()], [False, False, True])
+
+    def test_only_the_named_waiting_request_can_be_answered(self):
+        with mock.patch.object(signupmod, "_code", side_effect=["ask-1111-2222-3333", "ask-1111-2222-4444"]):
+            first = self.s.ask("anna", "Anna from the club")
+            other = self.s.ask("bert", "Bert from the club")
+        self.assertEqual(self.s.answer(other[-4:], False), "denied")
+        self.assertEqual(self.s.status(first), ("waiting", {}))
+        for hint in (other[-4:], "5555"):
+            with self.assertRaisesRegex(KiwiError, "no waiting request"):
+                self.s.answer(hint, True)
+        self.assertEqual(self.k.calls, [])
+        self.assertEqual(self.s.status(other), ("denied", {}))
+
+    def test_only_an_accepted_request_with_a_link_shows_it(self):
+        code = self.s.ask("anna", "Anna from the club")
+        self.s.answer(code[-4:], True)
+        self.assertTrue(self.s.requests()[0]["has_link"])
+        self.assertNotIn("link", self.s.requests()[0])
+        # Even if the saved fields disagree, neither a denial nor an empty link is a credential.
+        state = self.s.load()
+        request = state["requests"][0]
+        request["state"] = "denied"
+        self.s.save(state)
+        self.assertEqual(self.s.status(code), ("denied", {}))
+        request.update(state="accepted", link="")
+        self.s.save(state)
+        self.assertEqual(self.s.status(code), ("expired", {}))
+
+    def test_no_reset_token_does_not_spend_the_invite(self):
+        code = self.s.invite()
+        self.s.opener = lambda method, path, body: {}
+        with self.assertRaisesRegex(KiwiError, "gave no link"):
+            self.s.join(code, "anna")
+        self.assertEqual(self.s.invites()[0]["used"], 0)
+
+    def test_requests_and_invites_keep_identity_service_names_free(self):
+        code = self.s.invite()
+        with self.assertRaisesRegex(KiwiError, "kept for the network"):
+            self.s.ask(" IDM_robot ", "I would like to join")
+        with self.assertRaisesRegex(KiwiError, "kept for the network"):
+            self.s.join(code, "idm_robot")
+        self.assertEqual(self.s.requests(), [])
+        self.assertEqual(self.k.calls, [])
+
+    def test_a_denied_name_can_be_requested_again_but_an_accepted_one_cannot(self):
+        why = "Anna from the club"
+        code = self.s.ask("anna", why)
+        self.s.answer(code[-4:], False)
+        again = self.s.ask("anna", why)
+        self.s.answer(again[-4:], True)
+        with self.assertRaisesRegex(KiwiError, "asked for that name"):
+            self.s.ask("anna", why)
+
+    def test_answering_a_request_frees_room_in_the_queue(self):
+        with mock.patch.object(signupmod, "PENDING_MAX", 1):
+            code = self.s.ask("anna", "Anna from the club")
+            with self.assertRaisesRegex(KiwiError, "Too many requests are waiting"):
+                self.s.ask("bert", "Bert from the club")
+            self.s.answer(code[-4:], False)
+            self.s.ask("bert", "Bert from the club")
+        self.assertEqual([r["name"] for r in self.s.requests(waiting_only=True)], ["bert"])
+
+    def test_open_registration_never_makes_a_network_account(self):
+        self.s.ways["captcha"] = True
+        pid, letters = self.s.picture_test()
+        with self.assertRaisesRegex(KiwiError, "not made here"):
+            self.s.open_join(pid, letters, "anna", "a long password")
+        self.assertEqual(self.k.calls, [])
+
+    def test_kanidm_errors_stop_registration(self):
+        import urllib.error
+        with tempfile.NamedTemporaryFile() as token:
+            s = signupmod.Signup(self.s.dir, kanidm="https://accounts.example.org", token_file=token.name)
+            for status, body, why in ((409, b"", "taken"), (400, b"Duplicate name", "taken"),
+                                      (400, b"already exists", "taken"), (503, b"busy", "did not take it")):
+                error = urllib.error.HTTPError(s.kanidm_url, status, "", {}, io.BytesIO(body))
+                with mock.patch("urllib.request.urlopen", side_effect=error), self.assertRaisesRegex(KiwiError, why):
+                    s.kanidm("POST", "/v1/person", {})
+
+    def test_long_notes_and_reasons_are_bounded_on_disk(self):
+        self.s.invite(note="a" * 81)
+        self.s.ask("anna", "b" * 401)
+        self.assertEqual(self.s.invites()[0]["note"], "a" * 80)
+        self.assertEqual(self.s.requests()[0]["why"], "b" * 400)
+
+    def serve(self):
+        try:
+            import uvicorn  # noqa: F401
+        except ImportError:
+            self.skipTest("uvicorn not installed")
+        import http.client
+        import urllib.parse
+        from test_kiwiserver import serve_app
+        _server, port = serve_app(self, signupmod.make_app(self.s), log_level="error")
+
+        def ask(path, form=None, cookie=""):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            self.addCleanup(c.close)
+            c.request("POST" if form else "GET", path, body=urllib.parse.urlencode(form) if form else None,
+                      headers={"Content-Type": "application/x-www-form-urlencoded", "Cookie": cookie})
+            r = c.getresponse()
+            return r.status, r.headers, r.read().decode()
+        return ask
+
+    def test_closed_signup_routes_do_not_take_forms(self):
+        self.s.ways.update(invites=False, requests=False)
+        code = self.s.invite()
+        ask = self.serve()
+        self.assertIn("Invite codes are not taken", ask("/join/invite", {"name": "anna", "code": code})[2])
+        self.assertIn("Requests are not taken", ask("/join/ask", {"name": "anna", "why": "Anna from the club"})[2])
+        self.assertEqual(ask("/join/picture/missing")[0], 404)
+        self.assertEqual(self.k.calls, [])
+        self.assertEqual(self.s.requests(), [])
+        self.assertEqual(self.s.invites()[0]["used"], 0)
+
+    def test_join_forms_keep_the_callers_address_and_only_jabber_takes_a_password(self):
+        ask = self.serve()
+        self.assertEqual(ask("/join")[0], 200)
+        self.assertEqual(self.s.pictures, {})
+        ask("/join/ask", {"name": "anna", "why": "Anna from the club"})
+        self.assertEqual(list(self.s.load()["asked"]), [signupmod._digest("127.0.0.1")])
+        ask("/join/invite", {"code": self.s.invite(), "name": "bert", "password": "short"})
+        self.assertEqual(list(self.k.people), ["bert"])
+
+    def test_display_name_needs_a_code_and_a_signed_in_person(self):
+        self.s.name_client = "kiwi-display-name"
+        self.s.signed_in = mock.Mock(return_value="anna")
+        ask = self.serve()
+        _, headers, _ = ask("/display-name/signin")
+        state = re.search(r"[?&]state=([^&]+)", headers["Location"]).group(1)
+        cookie = headers["Set-Cookie"].split(";")[0]
+        self.assertIn("did not finish", ask("/display-name/back?state=" + state, cookie=cookie)[2])
+        self.s.signed_in.assert_not_called()
+        # Even a matching form token cannot stand in for the missing session.
+        form = {"display": "Anna", "csrf": signupmod.play.csrf(self.s.key, "")}
+        self.assertEqual(ask("/display-name", form)[1]["Location"], "/display-name")
+        self.assertEqual(self.k.calls, [])
+
     def test_the_name_of_a_deleted_account_is_taken(self):
         """accounts.sh notes it in a folder the sign-up page only reads: Forgejo and Immich keep it for that person."""
         noted = os.path.join(tempfile.mkdtemp(), "used-names")
@@ -223,6 +379,72 @@ class TestJabberSignup(unittest.TestCase):
         self.s = signupmod.Signup(tempfile.mkdtemp(), opener=self.e, ejabberd={
             "jabber.medlar.home": {"api": "http://kn-xmpp:5281/api", "host": "medlar.home"},
             "xmpp.example.org": {"api": "http://kn-xmpp-public:5281/api", "host": "xmpp.example.org"}})
+
+    def test_open_registration_checks_the_name_and_password(self):
+        self.s.ways["captcha"] = True
+        for name, password, why in (("admin", "a long password", "kept for the network"), ("anna", "short", "10 characters")):
+            pid, text = self.s.picture_test()
+            with self.assertRaisesRegex(KiwiError, why):
+                self.s.open_join(pid, text, name, password)
+        self.assertEqual(self.e.calls, [])
+
+    def test_a_picture_expires_both_for_viewing_and_for_joining(self):
+        now = [1_800_000_000.0]
+        self.s.clock = lambda: now[0]
+        self.s.ways["captcha"] = True
+        pid, text = self.s.picture_test()
+        now[0] += signupmod.PICTURE_SECONDS
+        self.assertIsNone(self.s.picture_text(pid))
+        with self.assertRaisesRegex(KiwiError, "did not match"):
+            self.s.open_join(pid, text, "anna", "a long password")
+        self.assertEqual(self.e.calls, [])
+
+    def test_only_live_pictures_take_up_space(self):
+        now = [1_800_000_000.0]
+        self.s.clock = lambda: now[0]
+        with mock.patch.object(signupmod, "PICTURES_MAX", 1):
+            self.s.picture_test()
+            with self.assertRaisesRegex(KiwiError, "Too many people"):
+                self.s.picture_test()
+            now[0] += signupmod.PICTURE_SECONDS
+            pid, text = self.s.picture_test()
+            self.assertEqual(self.s.picture_text(pid), text)
+
+    def test_an_address_can_join_again_after_ten_minutes(self):
+        now = [1_800_000_000.0]
+        self.s.clock = lambda: now[0]
+        self.s.ways["captcha"] = True
+        for name in ("anna", "bert"):
+            pid, text = self.s.picture_test()
+            self.s.open_join(pid, text, name, "a long password", "203.0.113.1")
+            now[0] += signupmod.OPEN_EVERY
+        self.assertEqual(len(self.e.users), 2)
+
+    def test_jabber_http_errors_and_existing_users_stop_before_register(self):
+        import urllib.error
+        self.s.opener = None
+        code = self.s.invite()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"0")) as ask:
+            with self.assertRaisesRegex(KiwiError, "taken"):
+                self.s.join(code, "anna")
+            self.assertEqual(ask.call_count, 1)
+        for status, body, why in ((409, b"", "taken"), (400, b"Already exists", "taken"), (503, b"busy", "did not take it")):
+            error = urllib.error.HTTPError("http://kn-xmpp:5281/api/check_account", status, "", {}, io.BytesIO(body))
+            with mock.patch("urllib.request.urlopen", side_effect=error), self.assertRaisesRegex(KiwiError, why):
+                self.s.join(code, "anna")
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+            with self.assertRaisesRegex(KiwiError, "does not answer"):
+                self.s.join(code, "anna")
+        self.assertEqual(self.s.invites()[0]["used"], 0)
+
+    def test_a_picture_cannot_be_used_under_another_id(self):
+        self.s.ways["captcha"] = True
+        pid, letters = self.s.picture_test()
+        self.assertIsNone(self.s.picture_text("missing"))
+        with self.assertRaisesRegex(KiwiError, "did not match"):
+            self.s.open_join("missing", letters, "anna", "a long password")
+        self.assertEqual(self.s.picture_text(pid), letters)
+        self.assertEqual(self.e.calls, [])
 
     def test_an_invite_makes_a_jabber_address_with_the_persons_password(self):
         made = self.s.join(self.s.invite(uses=2), "anna", page="xmpp.example.org", password="a long password")

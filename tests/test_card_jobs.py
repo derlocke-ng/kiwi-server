@@ -1,0 +1,150 @@
+"""Write card through Control.start and the command it queues. No SSH or real devices."""
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_card import CARD, MB, card, sample, util  # noqa: E402
+from kiwiserver import cli, control  # noqa: E402
+
+
+class Jobs(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = tmp.name
+        self.path = os.path.join(self.folder, "fleet.yaml")
+        util.write_text(self.path, "hosts: {}\n")
+        self.image = os.path.join(self.folder, "output", "loquat", "loquat.img")
+        os.makedirs(os.path.dirname(self.image))
+        util.write_bytes(self.image, b"i" * MB, 0o600)
+        self.sha = hashlib.sha256(b"i" * MB).hexdigest()
+        util.write_text(self.image + ".sha256", self.sha + "\n")
+        self.look = sample(6 * MB)
+        self.mark = card.drives(*self.look)[0]["seen"]
+        # Real CLI, with just the fleet lookup and the reader simulated. A write here would say WRONG and succeed.
+        code = """
+import sys, types
+sys.path.insert(0, %r)
+from kiwiserver import cli, card
+fleet = types.SimpleNamespace(data={}, hosts={"fig": None}, dir=%r, select=lambda names: [types.SimpleNamespace(target='armbian', name=names[0])])
+cli.load = lambda *a, **k: (fleet, None, None)
+cli.save_store = lambda args: True
+cli.remote.reach = lambda host: host.name
+card.probe_on = lambda tgt: %r
+def wrong(*a, **k):
+    print("WRONG")
+    return "bad"
+card.write_on = wrong
+sys.exit(cli.main(sys.argv[1:]))
+""" % (os.path.dirname(os.path.dirname(card.__file__)), self.folder, self.look)
+        self.c = control.Control(self.path, kiwi_cmd=[sys.executable, "-c", code], run_dir=os.path.join(self.folder, "run"))
+        self.c.locked = lambda: False
+        self.c.status = lambda: {"hosts": [{"host": "fig", "facts": {"drives": [{"is": "data", "serial": "C542CARD"}]}}]}
+
+    def test_control_at_either_end_keeps_order_and_reported_disks(self):
+        for me in ("loquat", "lime"):
+            with self.subTest(me=me), mock.patch.dict(os.environ, KIWI_CONTROL_HOST=me):
+                jid = self.c.start("card", ["loquat", "lime"], at=CARD, module="seen-" + self.mark, wait=True)
+                job = self.c.job(jid)
+                log = self.c.log(jid, 0)[0]
+                self.assertEqual(job["hosts"], ["loquat", "lime"])
+                self.assertIn("A disk of the network (fig)", log)
+                self.assertNotIn("WRONG", log)
+                self.assertEqual(job["state"], "failed")
+
+    def test_report_newer_than_the_page_also_protects_the_disk(self):
+        from kiwiserver import facts
+        self.c.status = lambda: {"hosts": [{"host": "lime", "facts": {}}]}
+        os.makedirs(self.c.reports_dir, exist_ok=True)
+        other = {"name": "sdb", "type": "disk", "serial": "C542CARD", "mountpoints": ["/"]}
+        util.write_text(os.path.join(self.c.reports_dir, "fig.txt"), facts.MARK + "\nblockdevs=" + json.dumps({"blockdevices": [other]}))
+        jid = self.c.start("card", ["loquat", "lime"], at=CARD, module="seen-" + self.mark, wait=True)
+        self.assertIn("A disk of the network (fig)", self.c.log(jid, 0)[0])
+        self.assertEqual(self.c.job(jid)["state"], "failed")
+
+    def test_control_requires_the_build_sum(self):
+        os.unlink(self.image + ".sha256")
+        with self.assertRaises(util.KiwiError):
+            self.c.argv("card", ["loquat", "lime"], CARD, "seen-" + self.mark)
+        util.write_text(self.image + ".sha256", "0" * 64)
+        with self.assertRaises(util.KiwiError):
+            self.c.argv("card", ["loquat", "lime"], CARD, "seen-" + self.mark)
+
+    def test_cli_build_sum_cannot_be_overridden(self):
+        fleet = mock.Mock(dir=self.folder, path=self.path, data={})
+        board = mock.Mock(target="armbian", cfg={"armbian": {}})
+        board.name = "loquat"
+        fleet.select.return_value = [board]
+        util.write_text(self.image + ".sha256", "0" * 64)
+        with mock.patch.object(cli, "load", return_value=(fleet, None, None)), mock.patch.object(card, "write") as writer:
+            for extra in ([], ["--file", self.image, "--sha256", self.sha]):
+                args = cli.build_parser().parse_args(["card", self.path, "loquat", CARD, "--erase", "--seen", self.mark] + extra)
+                with self.assertRaisesRegex(util.KiwiError, "SHA-256"):
+                    cli.cmd_card(args)
+            writer.assert_not_called()
+
+    def test_card_broken_pipe_fails(self):
+        with mock.patch.object(cli, "cmd_card", side_effect=BrokenPipeError), mock.patch.object(cli, "save_store"), \
+                mock.patch.object(os, "dup2"), mock.patch.object(os, "open", return_value=19):
+            self.assertNotEqual(cli.main(["card", self.path, "loquat", CARD]), 0)
+
+    def test_lab_stops_before_setup_on_wrong_or_extra_disk(self):
+        import runpy
+        import subprocess
+        drill = os.path.join(os.path.dirname(__file__), "drills", "card-lab.py")
+        for fault in ("extra", "refused", "other", "changed"):
+            plain = sample(2 << 30)
+            text, links = plain
+            data = json.loads(text)
+            disk = data["blockdevices"][0]
+            if fault == "extra":
+                data["blockdevices"].append(dict(disk, name="sdb", path="/dev/sdb"))
+            if fault == "refused":
+                disk["ro"] = True
+            if fault == "other":
+                disk.update(serial="OTHER", **{"id-link": "usb-Generic_SD_MMC_OTHER-0:0"})
+                links = {disk["path"]: [disk["id-link"]]}
+            if fault == "changed":
+                disk.update(diskseq="49")
+            got = (json.dumps(data), links)
+            looks = [plain, got] if fault == "changed" else [got, got]
+            with self.subTest(fault=fault), mock.patch.object(sys, "argv", [drill, "conf", "vm", self.image, "refused"]), \
+                    mock.patch.object(card, "probe_on", side_effect=looks), mock.patch.object(card, "write") as writer, \
+                    mock.patch("kiwiserver.remote.ssh_opts"), mock.patch("kiwiserver.remote._strict"), mock.patch("kiwiserver.remote._reused"), \
+                    mock.patch.object(subprocess, "run", side_effect=AssertionError("setup ran")), mock.patch("builtins.print"):
+                with self.assertRaises((SystemExit, util.KiwiError)):
+                    runpy.run_path(drill)
+                writer.assert_not_called()
+
+    def test_build_and_fetch_keep_the_build_sum(self):
+        from kiwiserver import controlsync
+        board = mock.Mock(target="armbian", cfg={"armbian": {}})
+        board.name = "loquat"
+        out = cli.Outputs(self.folder, board, os.path.join(self.folder, "output"))
+        util.write_text(out.script, "KS_STACK=0\n")
+        renderer = mock.Mock()
+        renderer.render.return_value = (out, None)
+        def made(*args):
+            util.write_bytes(out.iso, b"z" * MB, 0o600)
+        with mock.patch.object(cli.isomod, "room_for"), mock.patch.object(cli.armbian_t, "base_image"), mock.patch.object(cli.armbian_t, "image", made):
+            cli.Renderer.build(renderer, board, self.folder)
+        digest = hashlib.sha256(b"z" * MB).hexdigest()
+        self.assertEqual(card.build_sum(out.iso), digest)
+        api = mock.Mock()
+        api.fetch.return_value = MB
+        with mock.patch.object(controlsync, "run_api", return_value=True), mock.patch.object(controlsync, "api_for", return_value=(api, "key")):
+            state = self.c.media_state("loquat", sha=True)
+            self.assertEqual(state["build_sha256"], digest)
+            for wrong in ("", "1" * 64):
+                api.call.return_value = 200, dict(state, build_sha256=wrong)
+                with self.assertRaises(util.KiwiError):
+                    controlsync.media_api(self.folder, "fleet.yaml", "loquat", os.path.dirname(out.media))
+            api.call.return_value = 200, state
+            os.unlink(out.iso + ".sha256")
+            controlsync.media_api(self.folder, "fleet.yaml", "loquat", os.path.dirname(out.media))
+        self.assertEqual(card.build_sum(out.iso), digest)

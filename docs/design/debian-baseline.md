@@ -1,14 +1,13 @@
-# The security baseline of a Debian machine (design, 14 December 2026)
+# The security baseline of a server (design, 14 December 2026)
 
-A Debian or Armbian machine had no firewall at all: every port that something
-listened on was open to its LAN, and a master's to the Internet. This baseline
-gives Debian and Armbian machines three things by default, from the
-[Roadmap](../ROADMAP.md)'s "security baseline per target": a firewall, a guard
-against SSH logins in bulk, and a set of kernel settings (sysctl). Fedora CoreOS,
-also in RAM, gets the firewall and the guard since 17 December 2026: it ships no
-firewall. Its kernel settings stay Fedora's. uCore runs firewalld and is not
-changed. Status: released for Debian and Armbian in December 2026. The code is `lib/kiwiserver/baseline.py` and the role's
-step `ks_baseline` (`roles.baseline_lines`).
+Every server gets the same kernel settings (sysctl). Debian, Armbian and Fedora
+CoreOS, also in RAM, get a firewall and a guard against SSH logins in bulk.
+Without them every port that something listened on was open to the LAN, and a
+master's to the Internet. uCore keeps firewalld and gets neither the nftables
+table nor its SSH guard. Managed desktops get none of this.
+
+The code is `lib/kiwiserver/baseline.py` and the role's step `ks_baseline`
+(`roles.baseline_lines`).
 
 ## The firewall
 
@@ -73,7 +72,9 @@ limited.
 |---|---|---|
 | `rp_filter` (all, default) | 2, loose | drops packets from an address no route leads back to. Strict (1) breaks the paths of the VPN client, the gateway and the mesh, which the gateway's own script already sets loose |
 | `tcp_syncookies` | 1 | a flood of half-open connections does not fill the queue |
+| `icmp_echo_ignore_broadcasts` (IPv4) | 1 | a ping to the whole LAN gets no reply from this machine |
 | `accept_redirects` (IPv4, IPv6) | 0 | nobody on the LAN changes the machine's routes |
+| `secure_redirects` (IPv4) | 0 | there is no need to check the list of known gateways when `accept_redirects` already refuses all redirects |
 | `send_redirects` | 0 | see below |
 | `accept_source_route` (IPv4, IPv6) | 0 | the sender does not choose the way through the machine |
 | `kernel.kptr_restrict`, `kernel.dmesg_restrict` | 1 | kernel addresses and the kernel log for root only |
@@ -81,6 +82,13 @@ limited.
 
 `net.ipv4.ip_forward` is not in it: podman, docker and the gateway module set it
 as they need it. A file of your own later in `/etc/sysctl.d` overrides a value.
+
+The role writes the file when it is missing or has changed and loads it at once
+with `systemd-sysctl` or `sysctl -p`. At boot, `systemd-sysctl` reads it again.
+On [CoreOS in RAM](ram-master.md), every boot starts with a fresh `/etc`.
+Ignition puts the file there from the live image before the machine waits for
+its role. On an older image the role writes and loads it when `ram-watch` or
+`apply` sends the role after each boot.
 
 `send_redirects` is 0 on gateways too. A gateway that sends ICMP redirects tells its LAN clients to send to the router
 directly when its own route leads back out of the LAN card. That happens when

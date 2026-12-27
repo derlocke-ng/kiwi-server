@@ -97,6 +97,7 @@ JOBS = {
     "rotate-ca": "controllers", "rotate-wireguard": "controllers", "boot-keys": "controllers", "boot-key-accept": "controllers",
     "address-allow": "controllers",     # past the gate that keeps a stolen machine out
     "vps-rescue": "secrets",            # its provider's rescue system: a root password of its own comes with it
+    "card": "secrets",                  # a board's disk image (its secrets in it) onto an SD card: who may fetch the file
 }
 
 # ---- orders for a machine's agent and for Kiwi Agent (machineagent.ORDERS, clientagent.ORDERS) ------------------------
@@ -272,6 +273,8 @@ ROUTES[("GET", "/api/credential-reset")] = SELF
 ROUTES.update(_routes(
     "secrets",
     "GET:/api/fleet GET:/backups/network.tar GET:/hosts/{name}/media GET:/desktops/{name}/media",
+    # Write card…: the drives a board's image may go to, and the write itself (its job's own rule, JOBS["card"])
+    "GET:/hosts/{name}/card POST:/hosts/{name}/card",
     "GET:/api/hosts/{name}/luks-password GET:/api/hosts/{name}/rescue-password GET:/api/hosts/{name}/logins",
     "GET:/api/machines/{name}/logins GET:/api/unlock/kit GET:/api/unlock/{name}/tunnel POST:/api/unlock/key POST:/api/unlock/done",
     "POST:/api/sshca/sign",

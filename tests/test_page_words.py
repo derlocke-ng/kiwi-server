@@ -320,6 +320,7 @@ CLI_ONLY = {
     ("front.py", "which network? Name its fleet file"): FRONT,
     ("front.py", "which network? kiwi-server network use"): FRONT,
     ("front.py", "which network? The default"): FRONT,
+    ("front.py", "kiwi-server secrets %s wants a yes at a terminal"): FRONT,
     ("front.py", "kiwi-server help all lists them"): FRONT,
 }
 

@@ -46,6 +46,7 @@ over SSH. Its command is `kiwi-server`; its desktop app is **Kiwi Server**
 |---|---|
 | [Machines](machines.md) | operating systems, install media, first boot, updates |
 | [Boards](boards.md) | an Odroid or another arm64 board |
+| [Write an SD card](write-card.md) | a board's disk image onto its SD card, here or in a machine |
 | [The network](network.md) | the VPN, the way to the Internet, DNS, access rules, linked networks |
 | [Routers](routers.md) | a whole LAN on the VPN through its router |
 

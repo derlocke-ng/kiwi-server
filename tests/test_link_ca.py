@@ -533,6 +533,11 @@ class TestLinkedCa(unittest.TestCase):
                 break
         self.assertGreater(n, 3)
 
+    def test_a_new_ca_names_the_networks_that_need_it(self):
+        said = []
+        rotate.ca(self.one.fleet, say=said.append)
+        self.assertIn("linked networks (corp, two)", "\n".join(said))
+
 
 @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
 class TestTheControlNodeHears(Base):

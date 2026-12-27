@@ -1029,7 +1029,7 @@ def link(fleet, host):
     turn = rotate.wireguard_under_way(fleet).get(other.name) or {}
     theirs = (getattr(other, "module_settings", None) or {}).get("vpn-server") or (other.role_settings_raw or {}).get("vpn-server") or {}
     vs["other_master"] = {"name": other.name, "address": seen["address"], "public_key": key,
-                          "endpoint": "%s:%d" % (seen["wg_host"], int(theirs.get("masters_port") or LINK_PORT)),
+                          "endpoint": "%s:%d" % (util.bracketed(seen["wg_host"]), int(theirs.get("masters_port") or LINK_PORT)),
                           "next_key": next((k for k in (turn.get("new"), turn.get("old")) if k and k != key), "")}
     vs["other_master_psk"] = near.psk(fleet, host, other)
 
@@ -1090,7 +1090,7 @@ def give_places(fleet, args, master_name):
                          ("api", None), ("ssh", getattr(args, "ssh", None)), ("same_key", None)):
                 setattr(one, k, v)
             try:
-                cli.cmd_enroll(one)
+                cli.enroll_one(one)         # (the --porcelain of this command is its own answer)
                 done.append(name)
             except (KiwiError, OSError) as e:
                 failed.append({"name": name, "error": str(e).splitlines()[-1][:300] if str(e) else type(e).__name__})

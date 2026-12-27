@@ -112,7 +112,10 @@ network changes. The control page gets changes pushed instead of loading itself 
 6 seconds.
 
 **The control page and Kiwi Server offer the same.** What one can do, the other can too; a gap
-in either is a bug (15 November 2026).
+in either is a bug (15 November 2026). Two are Kiwi Server's alone: *Render every machine* and
+*Make all media…* work on the controller's own computer with the network's files. The control node
+writes no machine's rendered secrets to its disk and makes install media for one machine at a time.
+The page leaves them out, and its place as JSON does not send them to Kiwi (26 December 2026).
 
 **One API under all of it.** `/api/v1/machines`, `/machines/{name}`, `/events`, `/jobs`: the
 control page renders the same data Kiwi and a later Windows app read. Kiwi Server reads the

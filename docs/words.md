@@ -67,8 +67,8 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | `kiwi-server` | the program and its command line | |
 | Kiwi Server | the desktop app for controllers (GTK, `kiwi-server-gui`) | |
 | Kiwi | the Android app: the network on a phone, and the phone's VPN | |
-| Kiwi Agent | the app on a desktop | |
-| machine agent | the background service on a machine or desktop that reports and runs jobs | [Zabbix agent](https://www.zabbix.com/documentation/current/en/manual/concepts/agent) |
+| Kiwi Agent | the app on a person's computer that joins the network and shows what the machine agent says | |
+| machine agent | the background service Kiwi Server puts on each machine and managed desktop: it reports to the control node and runs jobs | [Zabbix agent](https://www.zabbix.com/documentation/current/en/manual/concepts/agent) |
 
 "The app" alone is never one of these three: it is always named.
 

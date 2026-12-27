@@ -230,13 +230,16 @@ class TestAnswersForReal(unittest.TestCase):
             status, body, _kind, _where = self.net._ask("/run-many", "application/json", dict(fields, desk=["lime"]))
             self.assertEqual((status, json.loads(body)["error"]), (400, "Nothing was ordered: not for lime: no such machine: lime; Look again."))
 
-    def test_where_the_page_is_no_place(self):
-        """Kiwi cannot draw it (406): the words are there all the same."""
+    def test_a_machines_disks_have_the_words_and_apply(self):
+        """Add data disk as Kiwi sends it: the Disks place it is led to says it, with Apply (it was no place until backlog
+        527, a 406 with the words)."""
         with mock.patch.object(self.net.control, "add_data_disk"):
             where = self.sent("/hosts/papaya/disks", line="/dev/sdb1 /var/mnt/data")
         with mock.patch.object(self.net.control, "disks", create=True, return_value={}):
             status, body, _kind, _where = self.net._ask(where, "application/json")
-        self.assertEqual((status, json.loads(body)["said"]), (406, "/dev/sdb1 is a data disk now: Apply mounts it."))
+        got = json.loads(body)
+        self.assertEqual((status, got["said"], got["place"]["key"]), (200, "/dev/sdb1 is a data disk now: Apply mounts it.", "disks"))
+        self.assertEqual(got["acts"]["run:apply:papaya"]["fields"], {"action": "apply", "host": "papaya"})
 
     def test_the_page_draws_its_own_row_once(self):
         """Saved: the page's row with its Apply, and no banner above it with the same words."""

@@ -341,6 +341,32 @@ class FirstUse(unittest.TestCase):
         self.assertFalse(remote.leads_nowhere("127.0.0.1"))
         self.assertFalse(remote.leads_nowhere("localhost"))
 
+    def test_a_name_no_dns_server_answers_is_given_up_in_seconds(self):
+        """The simulated network, 26 Dec 2026 (backlog 523, finding 26): after a power cut at home every DNS server waited,
+        and `ring` reached a machine whose LAN address the network has after 8 minutes. Its name is given up after
+        NAME_WAIT seconds, and not asked again for a minute; an address is tried as before."""
+        import threading
+        import time
+        from unittest import mock
+        from kiwiserver import remote
+        never, asked = threading.Event(), []
+        self.addCleanup(never.set)
+
+        def hangs(*a, **k):
+            asked.append(a[0])
+            never.wait(10)
+            return []
+        with mock.patch("socket.getaddrinfo", hangs), mock.patch.object(remote, "NAME_WAIT", 0.3), \
+                mock.patch.object(remote, "_slow", {}):
+            began = time.monotonic()
+            self.assertTrue(remote.leads_nowhere("sudachi.internal"))
+            self.assertFalse(remote._answers("sudachi.internal", 22, timeout=1))
+            self.assertFalse(remote._answers("sudachi.internal", 2222, timeout=1))
+            self.assertLess(time.monotonic() - began, 2)
+            self.assertEqual(asked, ["sudachi.internal"])                       # (once: not again within the minute)
+            self.assertFalse(remote.leads_nowhere("10.86.0.13"))                 # an address: no name to ask
+        self.assertEqual(asked, ["sudachi.internal"])
+
     def test_the_control_node_knows_its_own_machine(self):
         """The starter's page takes its machine over as 127.0.0.1. Its key counts for the machine's own addresses then:
         its name leads back into the container, and the control node could not log in to its own machine."""

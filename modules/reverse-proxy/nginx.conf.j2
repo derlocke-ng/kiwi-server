@@ -157,9 +157,12 @@ http {
     }
 
     # the log has the path of a request and not what follows its "?": there are links in there that log somebody in (a password's
-    # reset, a share, an app's code), and more people read this log than may use them
+    # reset, a share, an app's code), and more people read this log than may use them. Nor a desktop's enrolment code, which
+    # is part of the path on the control page (kiwi-server: /api/client/join/CODE, /api/desktops/enrol/CODE)
     map $request $kiwi_request {
         default $request;
+        "~^(?<kiwi_coded>\S+ /api/(?:client/join|desktops/enrol)/)\S* (?<kiwi_coded_http>HTTP/[0-9.]+)$" "$kiwi_coded... $kiwi_coded_http";
+        "~^(?<kiwi_coded_part>\S+ /api/(?:client/join|desktops/enrol)/)" "$kiwi_coded_part...";
         "~^(?<kiwi_asked>[^?]*)\?.* (?<kiwi_http>HTTP/[0-9.]+)$" "$kiwi_asked?... $kiwi_http";
         "~^(?<kiwi_part>[^?]*)\?" "$kiwi_part?...";
     }

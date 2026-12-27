@@ -100,8 +100,8 @@ def written(host):
 def carries_secrets(host):
     """True when what this machine gets holds a secret: the stack of a role, or the key of a data disk.
     A bare machine (its system, its admin's keys, nothing else) gets none, so its disk is not asked about."""
-    from . import config
-    return host.role != "bare" or any(enc for _d, _at, _f, enc in config.mounts_of(host.cfg))
+    from . import unlock
+    return host.role != "bare" or bool(unlock.data_rows(host))
 
 
 def accepted(host):

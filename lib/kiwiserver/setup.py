@@ -60,7 +60,7 @@ def router_on_record(data):
 
 
 def add_home_machine(path, preset, address="", name="", target="", gateway="", dry=False, modules=None, as_is=False,
-                     arch="", board="", accept_plain=False):
+                     arch="", board="", accept_plain=False, builder="", dns=""):
     """A machine on site, added to the fleet file as the first run's questions add one: its name
     (made up when none is given). `address`: its fixed address at home, with the prefix and gateway
     of the machines the file has. `gateway`: the router's address, typed by the person: needed with a
@@ -70,7 +70,10 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     ticked for it (Add a machine), in place of the preset's; its VPN connection comes with them
     while the network has a master. `as_is`: a machine that runs its system already and is taken over
     (adopt): nothing is installed, so no disk to erase and no install key for its disk. `accept_plain`:
-    a person accepted that its disk is not encrypted (atrest.py): without, such a machine gets no secret."""
+    a person accepted that its disk is not encrypted (atrest.py): without, such a machine gets no secret. A board
+    (target armbian) is encrypted as every machine: its image is built on `builder`, a machine of the network (targets/
+    armbian_build.py); Armbian's own image, not encrypted, only with `accept_plain`. `dns`: the DNS server of a machine with
+    a static IP address (network.dns), else its default gateway's."""
     import ipaddress
     import yaml
     if preset not in PRESETS:
@@ -79,9 +82,21 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         raise KiwiError("the operating system is ucore or debian")
     if target == "armbian" and not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,40}", board or ""):
         raise KiwiError("which board? Its name at dl.armbian.com, like odroidm1 or rockpi-e")
+    builder = (builder or "").strip().lower()
+    if target == "armbian" and not accept_plain and not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", builder):
+        raise KiwiError("Which machine builds its encrypted image? One with 4 GB RAM and 30 GB free, set up; or "
+                        "accept an unencrypted SD card.")
     data = yaml.safe_load(util.read_text(path)) or {}
     taken = set(data.get("hosts") or {})
+    if target == "armbian" and not accept_plain and builder not in taken and builder != "control":
+        raise KiwiError("The machine that builds its encrypted image is one of this network: there is no %s." % builder)
     name = (name or "").strip().lower() or free_name("node", taken)
+    dns = (dns or "").strip()
+    if dns:
+        try:
+            dns = str(ipaddress.ip_address(dns))
+        except ValueError:
+            raise KiwiError("A DNS server looks like 192.168.1.1.")
     nets = [h.get("network") or {} for h in (data.get("hosts") or {}).values() if isinstance(h, dict)]
     typed = (gateway or "").strip()
     if typed:
@@ -124,7 +139,7 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
             raise KiwiError("The default gateway %s is not in the machine's network %s. (A larger local network: "
                             "write the machine's address with its size, like %s/16.)" % (
                                 typed, ipaddress.ip_interface("%s/%d" % (ip.ip, prefix)).network, ip.ip))
-        net = "{ dhcp: false, address: %s/%d, gateway: %s }" % (ip.ip, prefix, gateway)
+        net = "{ dhcp: false, address: %s/%d, gateway: %s%s }" % (ip.ip, prefix, gateway, ", dns: [%s]" % dns if dns else "")
     if alone(data):         # no master: off the VPN, so its address at home is where it answers
         if not net:
             raise KiwiError("Without a master, a machine needs its static IP address on site: its services answer there.")
@@ -132,7 +147,8 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
             raise KiwiError("A gateway node leads the site into the VPN: it comes with a master.")
     more = [] if target in ("coreos", "armbian") or as_is else ["    disk: auto"]    # a starter's system is installed already
     if target == "armbian":         # an image written to its card, made for its board (docs/boards.md)
-        more.append("    armbian: { board: %s }" % board)
+        more.append("    armbian: { board: %s }" % board if accept_plain else
+                    "    armbian: { board: %s, encrypt: true, builder: %s }" % (board, builder))
     # encrypted, as every machine: the network's ring at home opens it at boot (both on the LAN with
     # fixed addresses); without, the key for its screen (docs/design/encryption.md)
     at_home = rings_at_home(data) if net else {}
@@ -142,7 +158,13 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
     serves = "home" in at_home and "house" not in at_home and target != "armbian" and not (as_is and target == "debian")
     if net:
         more.append("    network: %s" % net)
-    if target == "debian" and not as_is:
+    if target == "armbian" and not accept_plain:
+        # its image is made with a one-time LUKS password, which Unlock disk gives its boot system at the first start
+        # (Boot SSH); the first apply binds it to the Tang servers at home
+        more.append("    unlock: { ssh: true%s }" % (", rings: [%s]" % ring if ring else ""))
+    elif target == "armbian":
+        pass                # (not encrypted: nothing to bind, and rings on a plain board do not validate)
+    elif target == "debian" and not as_is:
         # encrypted, as every machine. Debian has no TPM to stand in: it is installed with a one-time
         # key, which `next` gives it over SSH in its boot system at its first start, as a master.
         # (Written with the ring alone the file no longer validated; without a ring it was plain.)
@@ -209,7 +231,11 @@ def add_standby(path, address, name=""):
     if not config._LABEL.match(name):
         raise KiwiError("%r is not a machine name: lowercase letters, digits and hyphens" % name)
     have = dict((hosts[master] or {}).get("standby") or {})
-    have[name] = {"endpoint": ip}
+    # its own disk and unlock, as a master's block has them (add_host): without, it got no install media ("disk: is
+    # required to build an ISO"), and once written in, media without Boot SSH, which waited at its console for a LUKS
+    # password while Set up said nothing of it (the simulated network, 25 Dec 2026, backlog 523)
+    in_ram = ((hosts[master] or {}).get("target") or (data.get("defaults") or {}).get("target")) == "coreos-ram"
+    have[name] = {"endpoint": ip} if in_ram else {"endpoint": ip, "disk": "auto", "unlock": master_unlock(list(rings_at_home(data)))}
     text = fleettext.put(util.read_text(path), ["hosts", master, "standby"], have)
     if text is None:
         raise KiwiError("the fleet file could not be changed in place: add standby: {%s: {endpoint: %s}} to %s"
@@ -1167,10 +1193,11 @@ def make(answers, fleet_dir):
     made = []
     a["nodes"] = with_accounts(a.get("nodes") or [], a.get("accounts", True) is not False)
     first_admin = str(a.get("admin_account") or "").strip().lower()
-    if first_admin and any("accounts" in machine_modules(n) for n in a["nodes"]):
+    if first_admin:
         if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", first_admin):
             raise KiwiError("admin account: lowercase letters, digits, - and _, starting with a letter")
-        # (the control node makes it once the Accounts app answers: control.first_admin_tick)
+        # (the control node makes it once the Accounts app answers: control.first_admin_tick). Also without the app among
+        # the answers: it comes later (the simulated network, 26 Dec 2026: added later, it had no admin account)
         pending = os.path.join(fleet_dir, "secrets", "accounts", "first-admin")
         os.makedirs(os.path.dirname(pending), mode=0o700, exist_ok=True)
         util.write_text(pending, first_admin + "\n", 0o600)

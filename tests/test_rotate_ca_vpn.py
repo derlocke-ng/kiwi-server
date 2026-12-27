@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
-from kiwiserver import certs, clientagent, config, machineagent, rotate, util  # noqa: E402
+from kiwiserver import certs, clientagent, config, linkinfo, machineagent, rotate, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_kiwiserver import Base, WebBase, _have_web, write  # noqa: E402
 
@@ -35,6 +35,11 @@ def verify(ca_text, cert_path, chain_text=""):
         return subprocess.run(argv + [cert_path], capture_output=True).returncode == 0
     finally:
         shutil.rmtree(t, ignore_errors=True)
+
+
+def constraint(pem):
+    """The DNS entries of a CA certificate's name constraint, as they are written."""
+    return re.findall(r"DNS:(\S+)", certs._openssl(["x509", "-noout", "-ext", "nameConstraints"], input=pem).stdout)
 
 
 @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
@@ -94,6 +99,57 @@ class TestCaRotation(unittest.TestCase):
         with self.assertRaisesRegex(KiwiError, "nothing to undo"):
             certs.undo_rotation(self.d)
 
+    def test_a_name_constraint_is_written_as_rfc_5280_does_without_a_leading_dot(self):
+        """Android and older Java find no name inside `.lab`: a phone that trusted only the old CA refused every machine at the
+        cross certificate. What OpenSSL, Go and Java accept: tests/drills/ca-constraint.py."""
+        old = util.read_text(certs.ensure_ca(self.d, name_constraints=["lab", ".example"], key_type="ecdsa-p256")[1])
+        certs.begin_rotation(self.d, "ecdsa-p256", name_constraints=["lab", ".example"])
+        new, cross = certs.first_cert(util.read_text(os.path.join(self.d, "kiwiCA.pem"))), certs.chain(self.d)
+        for pem in (old, new, cross):
+            self.assertEqual((constraint(pem), certs.ca_permitted(pem)), (["lab", "example"], ["lab", "example"]))
+        # the domain's own name and those below it, no other
+        key, leaf = os.path.join(self.t, "leaf.key"), os.path.join(self.t, "leaf.pem")
+        certs._new_key(key, "ecdsa-p256")
+        for names, ok in (("web.lab", True), ("*.web.lab", True), ("lab", True), ("web.example", True), ("weblab", False),
+                          ("web.lab.test", False), ("web.test", False), ("web.lab web.test", False)):
+            util.write_text(leaf, certs.sign_for(self.d, key, names.split()))
+            self.assertEqual((verify(old, leaf, cross), verify(new, leaf)), (ok, ok), names)
+
+    def test_a_ca_with_a_leading_dot_is_read_and_rotated(self):
+        with mock.patch.object(certs, "_permitted", lambda domains: ",".join("permitted;DNS:." + d for d in domains), create=True):
+            _k, pem = certs.ensure_ca(self.d, name_constraints=["lab"], key_type="ecdsa-p256")
+        old = util.read_text(pem)
+        self.assertEqual((constraint(old), certs.ca_permitted(old)), ([".lab"], ["lab"]))
+        certs.ensure_host_cert(self.d, "deb2.lab")
+        certs.begin_rotation(self.d, "ecdsa-p256", name_constraints=["lab"])
+        new, cross = certs.first_cert(util.read_text(pem)), certs.chain(self.d)
+        self.assertEqual((constraint(new), constraint(cross)), (["lab"], ["lab"]))
+        self.assertTrue(verify(old, os.path.join(self.d, "hosts", "deb2.lab", "cert.pem"), cross))
+        self.assertEqual(linkinfo.next_ca(old, None, new, cross), (new, old))      # a linked network takes it: the same domain
+        # the domain's own name: the old root still refuses it, the new one permits it
+        leaf = os.path.join(self.t, "leaf.pem")
+        util.write_text(leaf, certs.sign_for(self.d, os.path.join(self.d, "hosts", "deb2.lab", "privkey.pem"), ["lab"]))
+        self.assertEqual((verify(old, leaf, cross), verify(new, leaf)), (False, True))
+
+    def test_a_name_constraint_that_is_no_domain_is_refused_before_a_key_is_made(self):
+        """`home,permitted;DNS:example.com` let the CA sign for example.com too, "  " made one without a constraint, and "." left
+        a kiwiCA.key without its certificate behind."""
+        self.assertEqual(certs.constraint_domains(["home", " .my.corp ", "Lab-2.home", "xn--bcher-kva.example"]),
+                         ["home", "my.corp", "Lab-2.home", "xn--bcher-kva.example"])
+        self.assertEqual((certs.constraint_domains([]), certs.constraint_domains(None)), ([], []))       # no constraint
+        certs.ensure_ca(self.d, name_constraints=["lab"], key_type="ecdsa-p256")
+        before = sorted(os.listdir(self.d))
+        fresh = os.path.join(self.t, "fresh")
+        for bad in ("", "  ", ".", "..home", "home.", "my..corp", "*.home", "*", "home,permitted;DNS:example.com", "home corp",
+                    "home\nfoo=bar", "home\n.corp", "-home", "home-", "my_corp", "b\u00fccher", "a" * 64, "a." * 127 + "a", None, 7, ["home"]):
+            for make in (lambda c: certs.ensure_ca(fresh, name_constraints=c), lambda c: certs.begin_rotation(self.d, name_constraints=c)):
+                with self.assertRaisesRegex(KiwiError, "^tls.name_constraints: .* is not a domain like home", msg=repr(bad)):
+                    make(["home", bad])
+        with self.assertRaisesRegex(KiwiError, "must be a list of domains"):
+            certs.ensure_ca(fresh, name_constraints="home")
+        self.assertFalse(os.path.exists(os.path.join(fresh, "kiwiCA.key")))
+        self.assertEqual(sorted(os.listdir(self.d)), before)
+
     def test_a_new_ca_is_of_the_kind_the_settings_name(self):
         _k, pem = certs.ensure_ca(self.d, key_type="ecdsa-p256")
         self.assertEqual(certs.key_kind(util.read_text(pem)), "ecdsa-p256")
@@ -102,6 +158,31 @@ class TestCaRotation(unittest.TestCase):
 
 
 class TestCaRotationCommand(Base):
+    def test_a_setting_that_is_no_list_is_no_request_for_no_constraint(self):
+        """tls.name_constraints left out or an empty list: no constraint, on purpose. Anything else that is no list
+        ("", false, 0, {}) is refused: it must never end as a CA that may sign any name."""
+        self.assertEqual(certs.constraint_domains(None), [])
+        self.assertEqual(certs.constraint_domains([]), [])
+        for bad in ("", False, 0, {}, "home"):
+            with self.assertRaises(KiwiError, msg=repr(bad)) as c:
+                certs.constraint_domains(bad)
+            self.assertIn("must be a list of domains", str(c.exception))
+        d = os.path.join(tempfile.mkdtemp(), "ca")
+        self.addCleanup(shutil.rmtree, os.path.dirname(d), True)
+        with self.assertRaises(KiwiError):
+            certs.ensure_ca(d, name_constraints=["home."])
+        self.assertFalse(os.path.exists(os.path.join(d, "kiwiCA.key")))        # refused before a key is made: none is left behind
+
+    def test_the_fleet_files_check_names_a_name_constraint_that_is_no_domain(self):
+        def said(value):
+            f = self.fleet({"defaults": dict(self.base_defaults(), tls={"name_constraints": value}), "hosts": {"papaya": {"role": "bare"}}})
+            return [e for e in f.hosts["papaya"].validate(self.roles) if "name_constraints" in e]
+        self.assertEqual([said(v) for v in ([], None, ["kiwi", ".my.corp"])], [[], [], []])
+        self.assertEqual(said("kiwi"), ["papaya: tls.name_constraints must be a list of domains"])
+        self.assertEqual(said(["kiwi", "kiwi,permitted;DNS:example.com"]),
+                         ["papaya: tls.name_constraints: 'kiwi,permitted;DNS:example.com' is not a domain like home or my.corp (letters, digits "
+                          "and hyphens between single dots; no wildcard, no dot at the end)"])
+
     def test_rotate_ca_begins_says_what_waits_and_finishes(self):
         f = self.fleet({"defaults": dict(self.base_defaults(), tls={"name_constraints": ["kiwi"], "ca_key": "ecdsa-p384"}),
                         "hosts": {"papaya": {"role": "bare"}}})
@@ -131,6 +212,12 @@ class TestCaRotationCommand(Base):
     def test_a_kind_of_key_that_does_not_exist_is_refused_in_the_settings(self):
         f = self.fleet({"defaults": dict(self.base_defaults(), tls={"ca_key": "dsa1024"}), "hosts": {"papaya": {"role": "bare"}}})
         self.assertTrue(any("tls.ca_key" in e for e in f.hosts["papaya"].validate(self.roles)))
+
+    def test_ca_exceptions_need_an_active_rotation(self):
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {"a": {}}})
+        with self.assertRaisesRegex(KiwiError, "no rotation of the CA"):
+            rotate.ca_skip(f, ["other"])
+        self.assertNotIn("ca", rotate.load(f))
 
 
 class TestWireguardRotation(Base):
@@ -214,6 +301,82 @@ class TestWireguardRotation(Base):
             rotate.wireguard(self.f, "gate", switch=True)
         with self.assertRaisesRegex(KiwiError, "not a master of this network"):
             rotate.wireguard(self.f, "papaya")
+
+    def test_only_a_known_active_vpn_master_can_start(self):
+        for name in ("unknown", "gate"):
+            if name == "gate":
+                self.f.hosts[name].standby_of = "another"
+            with self.assertRaisesRegex(KiwiError, "not a master of this network"):
+                rotate.wireguard(self.f, name)
+        self.assertFalse(os.path.exists(self.f.resolve_path("secrets/rotation.d/wireguard-unknown")))
+        self.assertFalse(rotate.wireguard_under_way(self.f))
+
+    def test_announcement_needs_both_server_state_and_an_address(self):
+        self.f.hosts["gate"].module_settings["vpn-server"]["server_ip"] = ""
+        with self.assertRaisesRegex(KiwiError, "VPN address"):
+            rotate.wireguard(self.f, "gate")
+        os.remove(self.f.resolve_path("secrets/wg-easy/gate.json"))
+        with self.assertRaisesRegex(KiwiError, "state is not in the network data"):
+            rotate.wireguard(self.f, "gate")
+        self.assertFalse(os.path.exists(self.f.resolve_path("secrets/wg-easy/gate.next.key")))
+
+    def test_an_announcement_can_only_be_cancelled_before_switching(self):
+        said = []
+        path = self.f.resolve_path("secrets/wg-easy/gate.next.key")
+        with self.assertRaisesRegex(KiwiError, "no rotation"):
+            rotate.wireguard(self.f, "gate", cancel=True)
+        rotate.wireguard(self.f, "gate", say=said.append)
+        announced = util.read_bytes(path)
+        rotate.wireguard(self.f, "gate", say=said.append)
+        self.assertEqual(util.read_bytes(path), announced)
+        with self.assertRaisesRegex(KiwiError, "nothing to go back from"):
+            rotate.wireguard(self.f, "gate", back=True)
+        rotate.wireguard(self.f, "gate", cancel=True, say=said.append)
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_switched_key_is_neither_switched_twice_nor_cancelled(self):
+        from kiwiserver import remote
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        with mock.patch.object(remote, "run", self.fake_run):
+            rotate.wireguard(self.f, "gate", switch=True, reach=lambda h: "root@gate", say=lambda *a: None)
+            self.scripts.clear()
+            rotate.wireguard(self.f, "gate", switch=True, reach=lambda h: "root@gate", say=lambda *a: None)
+            self.assertEqual(self.scripts, [])
+        with self.assertRaisesRegex(KiwiError, "has its new WireGuard key already"):
+            rotate.wireguard(self.f, "gate", cancel=True)
+        self.assertTrue(rotate.wireguard_under_way(self.f)["gate"]["switched"])
+
+    def test_an_unacknowledged_switch_keeps_the_old_config(self):
+        from kiwiserver import remote
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        before = util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json"))
+
+        def silent(tgt, script, data=None, **kw):
+            return b"" if data else self.fake_run(tgt, script, **kw)
+        with mock.patch.object(remote, "run", silent), self.assertRaisesRegex(KiwiError, "did not take"):
+            rotate.wireguard(self.f, "gate", switch=True, reach=lambda h: "root@gate")
+        self.assertIsNone(rotate.wireguard_under_way(self.f)["gate"]["switched"])
+        self.assertEqual(util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json")), before)
+        self.assertIn(self.old, util.read_text(self.f.resolve_path("secrets/devices/phone.conf")))
+
+    def test_only_visible_device_configs_require_a_new_qr_code(self):
+        for name in (".hidden.conf", "saved.conf.old"):
+            write(self.f.resolve_path("secrets/devices/" + name), "[Peer]\nPublicKey = %s\n" % self.old)
+        self.assertEqual(rotate.plain_devices(self.f, self.old), ["phone"])
+
+    def test_only_saved_master_state_is_a_rotation_target(self):
+        for name in (".hidden.json", "old.json.bak", "gate.next.key"):
+            write(self.f.resolve_path("secrets/wg-easy/" + name), "not a master")
+        self.assertEqual([m["name"] for m in rotate.overview(self.f)["wireguard"]], ["gate"])
+
+    def test_the_announcement_warns_which_device_will_need_a_new_config(self):
+        said = []
+        rotate.wireguard(self.f, "gate", say=said.append)
+        self.assertIn("after the switch, devices with a plain WireGuard app need their new WireGuard config: phone", said)
+
+    def test_manual_configs_still_need_attention_if_the_desktop_list_is_invalid(self):
+        self.f.raw["clients"] = ["invalid"]
+        self.assertIn("phone", rotate.plain_devices(self.f, self.old))
 
 
 def _functions(script, names):
@@ -471,6 +634,19 @@ class TestAgentsSayWhatTheyHave(unittest.TestCase):
         t = rotate.desk_told(r.stdout)
         self.assertEqual((t["agent"], t["wg"], t["next"]), (clientagent.VERSION, [self.old], [self.new]))
 
+    def test_only_machine_agent_records_can_claim_an_updated_key(self):
+        facts = rotate.told("kiwi-engine agent 3\nkiwi-engine server old\nother server new\nother ca new\n")
+        self.assertEqual(facts["server"], "old")
+        self.assertIsNone(facts["ca"])
+
+    def test_a_bad_certificate_body_cannot_stand_in_for_a_trusted_ca(self):
+        bad = "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----\n"
+        self.assertEqual(rotate.pem_prints(bad + self.both), rotate.pem_prints(self.both))
+
+    def test_empty_lines_in_a_desktop_report_do_not_hide_its_ca(self):
+        report = rotate.desk_told("agent 20\n  \nca current\n")
+        self.assertEqual((report["agent"], report["ca"]), (20, ["current"]))
+
 
 class _Rotations(Base):
     """A network with a master (gate) and its standby master (gateb), machines that were applied (one of them without a
@@ -631,6 +807,76 @@ class TestWhoARotationWaitsFor(_Rotations):
         self.assertEqual(self.cli("rotate", self.f.path, "wireguard", "gate", "--finish"), 0)
         self.assertEqual(rotate.wireguard_under_way(self.f), {})
 
+    def test_switch_and_rollback_reach_only_the_master_and_its_standby(self):
+        from kiwiserver import remote
+        reached = []
+        state = util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json"))
+
+        def run(tgt, script, data=None, **kw):
+            return state if script.startswith("cat ") and data is None else b"given restored\n"
+
+        def reach(h):
+            reached.append(h.name)
+            return "root@" + h.name
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        with mock.patch.object(remote, "run", run):
+            for action in ("switch", "back"):
+                reached.clear()
+                rotate.wireguard(self.f, "gate", reach=reach, say=lambda *a: None, **{action: True})
+                self.assertEqual(reached, ["gate", "gateb"])
+
+    def test_wireguard_finish_waits_for_current_reports_even_from_the_standby(self):
+        def waiting(**machines):
+            return dict(rotate.wireguard_waits(self.f, "gate", machines, {}))
+        self.assertEqual(waiting(), {})
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        new = rotate.wireguard_under_way(self.f)["gate"]["new"]
+        old_agent = "kiwi-engine agent 1\nkiwi-engine server " + new
+        blocked = waiting(gate=old_agent)
+        self.assertIn("older than agent 2", blocked["gate"])
+        self.assertIn("standby master has not reported", blocked["gateb"])
+        good = "kiwi-engine agent 3\nkiwi-engine server " + new
+        self.assertEqual(rotate.wireguard_waits(self.f, "gate", {"gate": good}, {}, skip=["gateb"]), [])
+
+    def test_wireguard_switch_waits_for_unreported_and_outdated_clients(self):
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        reports = {"gate": None, "gateb": None, "off": None, "ctl": "kiwi-engine agent 1", "deb2": None}
+        waiting = dict(rotate.wireguard_waits(self.f, "gate", reports, {"desk1": None}, skip=["deb2"], step="switch"))
+        self.assertEqual(set(waiting), {"off", "ctl", "desk1"})
+        self.assertIn("older than agent 2", waiting["ctl"])
+        for name in ("off", "desk1"):
+            self.assertIn("has not reported", waiting[name])
+
+    def test_a_standby_that_cannot_follow_a_switch_or_rollback_is_named(self):
+        from kiwiserver import remote
+        state = util.read_bytes(self.f.resolve_path("secrets/wg-easy/gate.json"))
+
+        def run(tgt, script, data=None, **kw):
+            return state if script.startswith("cat ") and data is None else b"given restored\n"
+
+        def reach(h):
+            if h.name == "gateb":
+                raise KiwiError("not reachable")
+            return "root@" + h.name
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        with mock.patch.object(remote, "run", run):
+            for action, warning in (("switch", "waits"), ("back", "still has the new WireGuard key")):
+                said = []
+                rotate.wireguard(self.f, "gate", reach=reach, say=said.append, **{action: True})
+                self.assertIn("gateb (its standby master) %s: not reachable" % warning, "\n".join(said))
+
+    def test_only_the_active_master_is_a_wireguard_rotation_target(self):
+        targets = [how for _what, _when, how in rotate.plan(self.f) if how.startswith("rotate wireguard ")]
+        self.assertEqual(targets, ["rotate wireguard gate"])
+
+    def test_seen_agents_still_count_when_inventory_and_state_are_unreadable(self):
+        from kiwiserver import fleetstate
+        self.f.raw["clients"] = ["invalid"]
+        self.report("gate", "kiwi-engine agent 3")
+        with mock.patch.object(fleetstate, "read", side_effect=OSError("cannot read state")):
+            machines, desktops = rotate.agent_reports(self.f, self.reports, seen=["deb2"])
+        self.assertEqual(machines, {"gate": "kiwi-engine agent 3\n", "deb2": None})
+        self.assertEqual(desktops, {})
 
 
 class TestMaintenanceWindows(unittest.TestCase):

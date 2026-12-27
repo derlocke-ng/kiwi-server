@@ -30,6 +30,8 @@ if "--remove" in argv:
     os.remove(path); sys.exit(0)
 open(path, "w").write("[Interface]\nPrivateKey =%s\nAddress = 10.9.3.7/32\n\n[Peer]\nPublicKey = x\nAllowedIPs = %s\n" % (
     "" if "--public-key" in argv or "--existing" in argv else " made-by-the-master", "10.9.0.0/16" if "--split" in argv else "0.0.0.0/0"))
+if "--porcelain" in argv:           # whether each master's running VPN server has the key now
+    print('{"name": "%s", "ready": {"gate": true, "gate-b": false}}' % argv[2])
 '''
 
 
@@ -89,7 +91,7 @@ class OwnDeviceTest(WebBase):
         self.assertEqual(status, 200)
         self.assertEqual({k: got[k] for k in ("name", "qr", "split", "may_split")},
                          {"name": "viks-phone", "qr": "", "split": False, "may_split": False})      # (an admin said full, whatever it asks)
-        self.assertEqual(self.runs(), ["viks-phone --group family --public-key " + KEY])
+        self.assertEqual(self.runs(), ["viks-phone --group family --public-key " + KEY + " --porcelain"])
         self.assertEqual(self.make("viks-phone", group="family"), (status, got))        # the answer got lost: the same again
         self.assertEqual(len(self.runs()), 1)
         self.assertEqual(self.make("viks-phone", public_key=OTHER)[0], 409)
@@ -190,6 +192,18 @@ class OwnDeviceTest(WebBase):
         self.assertEqual(self.c._phone_codes(), {})
         self.assertEqual(self.call("DELETE", "/api/devices/viks-phone-join", "viks-phone")[0], 200)         # gone already
         self.assertEqual(self.call("DELETE", "/api/devices/viks-phone-join", "lime")[0], 404)               # (an admin's: as before)
+
+    def test_the_answer_says_which_master_has_the_key(self):
+        """A phone switches to its own key when the answer comes: it keeps its one-time place for a master that does not have
+        it yet (backlog 543: the masters took the new key 10 to 15 s after the answer)."""
+        self.join()
+        had = self.c.device_info
+        self.c.device_info = lambda n: dict(had(n), masters=[{"name": "gate"}, {"name": "gate-b"}]) if had(n) else None
+        status, got = self.make("viks-phone")
+        self.assertEqual((status, got["masters"]), (200, [{"name": "gate", "ready": True}, {"name": "gate-b", "ready": False}]))
+        self.assertEqual(self.make("viks-phone"), (status, got))                    # the answer got lost: the same again
+        self.c._ready = {}                                                          # ... after the control node started anew
+        self.assertEqual(self.make("viks-phone")[1]["masters"], [{"name": "gate", "ready": None}, {"name": "gate-b", "ready": None}])
 
     def test_a_master_that_does_not_answer_and_a_place_taken_away(self):
         self.join()

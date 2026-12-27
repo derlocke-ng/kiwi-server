@@ -7,7 +7,7 @@ import glob
 import ipaddress
 import os
 
-from . import certs, config, federation as fedmod, rotate, roles as rolesmod, util
+from . import certs, config, federation as fedmod, rotate, roles as rolesmod, unlock, util
 from .util import KiwiError
 
 
@@ -57,7 +57,7 @@ def plan(fleet, roles, ms, mesh=None, domain=None):
         if domain and h.hostname.endswith("." + old_domain):
             row["hostname_to"] = h.hostname[:-len(old_domain)] + domain
         machines.append(row)
-        enc = [at for _d, at, _f, e in config.mounts_of(h.cfg) if e]
+        enc = [at for at, _way in unlock.data_rows(h)]
         if enc:
             disks.append({"name": h.name, "mounts": enc})
         net = h.cfg.get("network") or {}

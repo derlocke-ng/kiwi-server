@@ -836,6 +836,8 @@ class TestTheControlNode(StoreBase):
         with mock.patch.object(self.c, "start", side_effect=lambda a, h, **kw: self.jobs.append((a, h, kw))):
             self.assertIsNone(self.c.report(name, when, boot, agent.signature(agent.key(self.fl, self.fl.hosts[name]), name, when, boot, body), body))
 
+    # (asked within its maintenance window; outside it: test_unlock_hardening)
+    @mock.patch("kiwiserver.pieces.window_ends", lambda *a: 1800000000)
     def test_a_window_that_asks_has_it_turned_on_once_where_the_settings_say_so(self):
         self.report("damson", "self_ask=" + QUESTION)
         self.report("damson", "self_ask=" + QUESTION)

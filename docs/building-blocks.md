@@ -24,7 +24,7 @@ Components, automation and access control.
 |---|---|---|
 | OS updates | Zincati on CoreOS, staged deployments on uCore, unattended-upgrades on Debian ([Machines](machines.md#updates)) | fetched all the time; the reboot happens in the machine's maintenance window |
 | App updates | `kiwi-stack update` by a timer; on a machine with the `backup` app a backup first (when it fails, nothing is updated) | every week |
-| Backups | each machine with the `backup` app sends its data to its backup servers, encrypted with restic | every night; a failed run is tried again an hour later, three more times |
+| Backups | each machine with the `backup` app sends its data to its backup servers, encrypted with restic | every night; a failed run is tried again an hour later, then at most every eight hours |
 | Network backup | the fleet file and the secret store, encrypted, as one file, sent to the machines in `backup.hosts`; each keeps the newest ten | after every render or build, when `backup.hosts` names machines |
 | Network unlock (NBDE): disks at boot | a disk asks its Tang servers at boot and unlocks when enough of them answer (*Required responses*); for a rented master the control node brings its Tang server | at every boot |
 | Reboot of a master | the control node powers it off and on at its hosting provider, when the runbook in `recovery` allows it | after the minutes the fleet file sets; not twice in an hour unless it answered in between, at most three times a day |

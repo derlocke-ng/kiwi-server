@@ -20,6 +20,8 @@ _SKIPPED = re.compile(r"^([a-z0-9-]+) is (unreachable|asleep|the only master lef
 _STOPPED = re.compile(r"^([a-z0-9-]+) (failed|is applied, and|is back from its reboot, and)(.*?)\.?\s*Stopped here\.? Not touched: (.+?)\.?$",
                       re.I)
 _FAILED_LIST = re.compile(r"failed: ([a-z0-9, -]+)\s*$")
+_NOT_TOLD = re.compile(r"^warning: ([a-z0-9-]+): its VPN server gets the new peers with its next update \(not reached now: (.+)\)$")
+_STANDBY = re.compile(r"^warning: ([a-z0-9-]+) \(standby master\) not reached: it has the master's devices as of before \((.+)\); ")
 
 # (the book of waiting applies reads these: control._note_applied)
 _APPLIED = re.compile(r"^([a-z0-9-]+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)")
@@ -32,7 +34,8 @@ def counts(line):
     restarted, skipped, the stop), the ones the book of waiting applies reads (applied), and a command's words as JSON
     (a move's record, what an erase or an export did)."""
     text = _PREFIX.sub("", line.strip())
-    return line.startswith('{"') or any(p.match(text) for p in (_ORDER, _SENDING, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED))
+    return line.startswith('{"') or bool(_NOT_TOLD.match(line) or _STANDBY.match(line)) or any(
+        p.match(text) for p in (_ORDER, _SENDING, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED))
 
 
 class Kept:
@@ -162,6 +165,25 @@ _SSH = re.compile(r"(?:(?P<name>[a-z0-9-]+): )?[\w-]+@(?P<at>[\w.:-]+?): ssh: .*
 _NAMES_ONLY = re.compile(r"^failed: [a-z0-9, -]+$")             # which ones, and no reason: each has an `error:` of its own before it
 _SKIPPED_ALL = re.compile(r"^were unreachable and skipped: ([a-z0-9, -]+)$")
 _STORE_PATH = re.compile(r"\s*\((?:secrets|control|output)/[^()\s]*\)")     # where the control node keeps it: of no use to who reads this
+
+
+def not_told(lines, other=None):
+    """{master: why} from enroll (wgplain.push_all, cli.keep_identity). A master that took the file but has not loaded
+    it yet says ready false too: only a failed push says it was not told. `other` takes the rest of stderr when asked."""
+    out = {}
+    for line in lines:
+        m = _NOT_TOLD.match(line) or _STANDBY.match(line)
+        if m:
+            name, why = m.groups()
+            out[name] = why
+        elif other is not None and line.strip():
+            other.append(line)
+    return out
+
+
+def untold_words(untold):
+    """not_told's {master: why} as the page, Kiwi and Kiwi Server say it: one sentence a master."""
+    return " ".join("%s was not told: %s." % (name, _one_line(plain(why, name)).rstrip(".")) for name, why in untold.items())
 
 
 def reason(lines, host=""):

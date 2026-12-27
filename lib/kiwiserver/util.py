@@ -48,6 +48,15 @@ class Unsaved(NamedError):
     no file: the page says it to whoever asked."""
 
 
+class Busy(Exception):
+    """Too many of the page's requests wait for the control node's lock already (control.Gate.WAITERS): this one is
+    answered at once, 503, and not held. No KiwiError: a route's own `except KiwiError` does not take it for a refusal."""
+    TEXT = "A job is running: try again in a moment."
+
+    def __init__(self):
+        super().__init__(self.TEXT)
+
+
 NOT_INSTALLED = "not-installed"         # (a machine without its WireGuard config: its master has not issued it yet)
 
 

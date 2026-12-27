@@ -392,6 +392,22 @@ class OffboardTest(WebBase):
         self.assertEqual((said[0], said[-1]), (("offboarding finished", None), ("offboarding begun", "anna")))
         self.assertEqual(self.get("/api/fleet", "annas-pixel"), 200)        # and who offboarded is still in
 
+    def test_an_account_cannot_begin_its_own_offboarding(self):
+        o = offboard.Offboarding(self.c)
+        with self.assertRaisesRegex(KiwiError, "This is you"):
+            o.begin(" Carla ", [], "account:carla")
+        self.assertIsNone(o.under_way("carla"))
+        self.assertNotIn("carla", self.c.barred()[1])
+        self.assertNotIn("carlas-pc", self.c.barred()[0])
+
+    def test_a_second_begin_after_the_same_preview_cannot_replace_the_first(self):
+        o = offboard.Offboarding(self.c)
+        preview = o.view("carla")
+        first = o.begin("carla", ["ssh"], "annas-pixel")
+        with mock.patch.object(o, "view", return_value=preview), self.assertRaisesRegex(KiwiError, "being offboarded already"):
+            o.begin("carla", [], "admin")
+        self.assertEqual(o.under_way(), [first])
+
     def test_not_oneself_and_nobody_unknown(self):
         self.assertEqual(self.call("office-pc", {"rotate": []}, logged_in="anna"), (403, {"error": "role", "needs": "admin"}))
         self.c.set_roles(False)                             # (with the roles on a shared controller is an operator at most)
@@ -981,6 +997,18 @@ class OffboardTest(WebBase):
         self.assertEqual(self.call("annas-pixel", {"key": "ssh", "what": "skip"})[0], 200)
         self.assertEqual(self.states()["ssh"], "skipped")
 
+    def test_takeover_during_an_account_removal_stops_the_next_rotation(self):
+        o = offboard.Offboarding(self.c)
+        o.begin("carla", ["ssh"], "annas-pixel")
+
+        def accounts(*argv, **kw):
+            self.accounts(*argv, **kw)
+            self.c.charge.over = (1, "quince")
+        self.c.accounts = accounts
+        self.assertEqual(o.tick(asked=True), [])
+        self.assertIn(("disable", "carla"), self.asked)
+        self.assertEqual((self.jobs, self.states()["ssh"]), ({}, "waiting"))
+
     def test_8_one_rotation_at_a_time_over_everybody(self):
         self.people.append(person("dora"))
         self.c.audit("account:dora", "downloaded a network backup")
@@ -1070,6 +1098,17 @@ class OffboardTest(WebBase):
         with self.assertRaises(KiwiError):
             self.c.argv("rotate-luks", ["a"], at="--yes")
 
+    def test_a_shared_controller_cannot_begin_an_offboarding_for_a_barred_person(self):
+        o = offboard.Offboarding(self.c)
+        o.begin("carla", [], "admin")
+        token = controlmod.SAID_PERSON.set("carla")
+        try:
+            with self.assertRaisesRegex(KiwiError, "being offboarded yourself"):
+                o.begin("anna", [], "office-pc")
+        finally:
+            controlmod.SAID_PERSON.reset(token)
+        self.assertIsNone(o.under_way("anna"))
+
     def test_a1_a_shared_controller_is_no_way_in_for_who_is_being_offboarded(self):
         self.c.set_roles(False)                             # (with the roles on a shared controller is an operator at most)
         self.assertEqual(self.get("/api/fleet", "office-pc", logged_in="carla"), 200)
@@ -1157,6 +1196,34 @@ class OffboardTest(WebBase):
         n = len(cut)
         o.cut()
         self.assertEqual((self.states()["device:carlas-pc"], len(cut)), ("ok", n))      # removed: nothing left to cut
+
+    def test_a_cut_answer_after_skip_cannot_change_the_new_state(self):
+        o = offboard.Offboarding(self.c)
+        self.c.devices = lambda: ["carlas-pc"]
+        o.begin("carla", [], "annas-pixel")
+
+        def during_cut(name):
+            o.mark("carla", "device:" + name, "skip", "annas-pixel")
+            return {"papaya": True}
+        self.c.device_cut = during_cut
+        o.cut()
+        step = next(s for s in o.under_way("carla")["steps"] if s["key"] == "device:carlas-pc")
+        self.assertEqual((step["state"], step["back"]), ("skipped", False))
+        self.assertNotIn("cut", step)
+
+    def test_a_device_removed_by_hand_is_not_put_back_on_the_vpn(self):
+        o = offboard.Offboarding(self.c)
+        devices = ["carlas-pc"]
+        self.c.devices = lambda: devices
+        with mock.patch.object(self.c, "device_cut", return_value={"papaya": True}) as cut:
+            o.begin("carla", [], "annas-pixel")
+            o.cut()
+            o.mark("carla", "device:carlas-pc", "skip", "annas-pixel")
+            devices.clear()
+            o.cut()
+        cut.assert_called_once_with("carlas-pc")
+        step = next(s for s in o.under_way("carla")["steps"] if s["key"] == "device:carlas-pc")
+        self.assertIs(step["back"], True)
 
     def test_a5_a_skipped_vpn_device_is_on_the_vpn_again(self):
         """Skip says that it stays as it is: the masters load its key again, and the offboarding is over once each has."""
@@ -1288,12 +1355,45 @@ class OffboardTest(WebBase):
                 cli.device_cut(fleet, "nobody", run=run)
         self.assertTrue(wgeasy.is_public_key(keys["carlas-pc"]))
 
+    def test_removing_roles_leaves_unrelated_groups_alone(self):
+        self.people = [person("anna", "admins"), person("carla", "operators", "jabber", "family")]
+        o = offboard.Offboarding(self.c)
+        o.begin("carla", [], "annas-pixel")
+        o.tick()
+        self.assertEqual(self.asked, [("disable", "carla"), ("member", "operators", "carla", "off")])
+        self.assertEqual(self.states()["account"], "ok")
+
     def test_no_group_that_gives_a_role_is_left(self):
         """An operator leaves: out of that group too, so that the account has no role should it be enabled again."""
         self.people.append(person("olga", "operators"))
         self.assertEqual(self.call("annas-pixel", {"rotate": []}, name="olga")[0], 200)
         self.assertEqual(self.asked, [("disable", "olga"), ("member", "operators", "olga", "off")])
         self.assertEqual(self.states("olga")["account"], "ok")
+
+    def test_somebody_being_offboarded_cannot_skip_another_persons_removal(self):
+        o = offboard.Offboarding(self.c)
+        o.begin("carla", [], "admin")
+        before = o.begin("anna", [], "admin")
+        for who in ("account:carla", "carlas-pc"):
+            with self.subTest(who=who), self.assertRaisesRegex(KiwiError, "being offboarded yourself"):
+                o.mark("anna", "controller:annas-pixel", "skip", who)
+        self.assertEqual(o.under_way("anna"), before)
+        self.assertIn("annas-pixel", self.c.barred()[0])
+
+    def test_a_controller_named_while_mark_waits_cannot_skip_its_own_removal(self):
+        o = offboard.Offboarding(self.c)
+        self.c.set_person("carlas-pc", "anna")
+        barred = o._barred_self
+
+        def meanwhile(user):
+            was = barred(user)
+            self.c.set_person("carlas-pc", "carla")
+            offboard.Offboarding(self.c).begin("carla", [], "admin")
+            return was
+        with mock.patch.object(o, "_barred_self", meanwhile), self.assertRaisesRegex(KiwiError, "This is you"):
+            o.mark("carla", "controller:carlas-pc", "skip", "carlas-pc")
+        self.assertEqual(self.states()["controller:carlas-pc"], "waiting")
+        self.assertIn("carlas-pc", self.c.barred()[0])
 
     def test_c_two_who_offboard_each_other(self):
         self.assertEqual(self.call("annas-pixel", {"rotate": []})[0], 200)

@@ -13,7 +13,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "lib"), os.path.join(ROOT, "tests", "drills"), os.path.join(ROOT, "tests")]
 
-from kiwiserver import bootrelay, form, ui, uihtml, util  # noqa: E402
+from kiwiserver import bootrelay, datadisk, form, ui, uihtml, util  # noqa: E402
 import madeup  # noqa: E402
 
 
@@ -333,9 +333,20 @@ def places():
     yield ui.remove_place(q), ("page",)
     yield ui.remove_place(dict(q, lost=[], others=[])), ("page",)
     yield ui.remove_place(dict(q, can="quince does not answer", answers=False, disks=[], instead=["Power it on and erase it then."])), ("page",)
+    yield ui.remove_place(dict(q, can="quince does not answer", answers=False, instead=["Power it on and erase it then."], disks=[      # (its NAME.data)
+        {"dev": "LUKS UUID 9b2c4e1a-5d3f-4a8e-b6c7-0e1f2a3b4c5d", "at": "", "size": "", "fate": "stays", "what": "unknown"}])), ("page",)
     yield ui.remove_place(dict(q, can="The system disk of quince is not encrypted (/dev/vda1)",
                                disks=[dict(disk, dev="/dev/vda1", at="/", fate="readable", what="system")])), ("page",)
     yield ui.remove_place(dict(q, erased=True, answers=False, disks=[])), ("page",)
+    # a machine's Disks and Use for data… as Kiwi draws them (the page has its own templates: tests/test_place_json_gaps.py)
+    import test_datadisk_surfaces as dd
+    got = dict(dd.canned(), disks=[{"NAME": "sdc", "SIZE": "3.6T", "TYPE": "disk", "FSTYPE": "xfs", "LABEL": "archive", "MOUNTPOINT": "",
+                                    "mounts": "/dev/disk/by-uuid/6666 /mnt/data xfs"}])
+    yield ui.disks_place("quince", got, added="/dev/disk/by-uuid/6666 /mnt/data xfs", free_info=datadisk.FREE_INFO), ("page",)
+    yield ui.disks_place("quince", {"drives": [], "disks": [], "mounts": []}), ("page",)
+    for d in got["drives"]:
+        if d.get("ways"):
+            yield ui.disk_use_place("quince", d), ("page",)
     # a rented server that is silent, whose other losses are what nobody could look at
     yield ui.remove_place(dict(q, rented=True, server="v2202612", answers=False, disks=[], provider=[
         {"what": "disk", "name": "vda", "size": "256 GB"}, {"what": "snapshot", "name": "before-update", "at": "2026-12-01"}], lost=[
@@ -345,6 +356,19 @@ def places():
     yield ui.remove_place(dict(q, part=True, rented=True, server="v2202612", answers=False, disks=[], can="quince is erased, its server at the provider is not",
                                instead=["The provider does not answer. Try it again later."])), ("page",)
     yield ui.remove_place({"host": "quince", "asking": True}), ("page",)
+    # Write card… (backlog 542): the lab's card reader as lsblk listed it, refused and asked-for variants of it
+    from kiwiserver import card
+    with open(os.path.join(ROOT, "tests", "lsblk", "vm-automount.txt")) as fh:
+        sd = card.drives(*card.parse_probe(fh.read()))[0]
+    stick_ = dict(sd, name="sdb", kind="drive", model="QEMU HARDDISK", ask="Not an SD card: a USB drive")
+    refused = dict(sd, name="sdc", refused="Mounted at /srv/x")
+    image = {"file": "loquat.img.xz", "total": 3360 * 2 ** 20}
+    for sides, here in ((("app",), [sd, stick_]), (("app",), None), (("app",), []), (("page",), False)):
+        yield ui.card_place("loquat", image, here, {"lime": [sd, refused], "fig": []}), sides
+    yield ui.card_place("loquat", image, False, {}), ("page",)
+    for d in (sd, stick_, refused):
+        yield ui.card_drive_place("loquat", "lime", d, image), ("app", "page")
+        yield ui.card_drive_place("loquat", "", d, image), ("app",)
     # Delete network… (Kiwi Server's alone: a network is deleted from a controller), before, while and after
     net = {"name": "orchard", "outside": True, "desktops": ["office-pc"], "began": None, "shown": "fig=0123456789abcdef", "folder": "~/orchard", "rented": ["plum"],
            "rows": [dict(q, why="", lost=[{"what": "cloud", "why": "No backup outside the network"}, {"what": "chat", "why": "No backup outside the network"},
@@ -362,6 +386,8 @@ def places():
     yield ui.delete_progress(net, {"quince": "done", "lime": "begins"}, ["fig"]), ("app",)
     yield ui.delete_progress(net, {"quince": "left", "lime": "done"}, ["fig"], "stopped", "", "Not erased: quince"), ("app",)
     yield ui.delete_progress(net, {"quince": "done", "lime": "done"}, ["fig"], "done", "~/Documents/fleet.tar"), ("app",)
+    yield ui.delete_progress(net, {"quince": "done", "lime": "done"}, ["fig"], "done", "~/Documents/fleet.tar",
+                             copies={"quince": "stays", "lime": "unknown"}), ("app",)
     # SCIM token… (Accounts ⋮): none yet, one made, a new one shown once
     yield ui.scim_place({"url": "https://control.papaya.example/scim/v2", "made": None}), ("app", "page")
     steps = [{"key": "ssh", "title": "SSH keys", "why": "They held the network's data", "on": True},

@@ -358,6 +358,26 @@ class TestDesktopSet(NodeBase):
         self.assertIn("does not answer", err)
         self.assertEqual(util.read_text(self.copy), before)
 
+    def test_one_the_control_node_enrolled_since_the_last_sync(self):
+        """The simulated network, 26 Dec 2026 (backlog 523, finding 25): a managed desktop enrolled on the control node;
+        `desktop list` (the control node's) named it, `desktop set` right after said "no desktop called user3" until a
+        `control pull`. This copy follows the control node first."""
+        text = util.read_text(self.copy)
+
+        def pull(d, n, **kw):
+            self.steps.append("pull")
+            util.write_text(self.copy, text.replace("clients:\n", "clients:\n  user3: {kind: managed}\n", 1), 0o600)
+            return 0
+        with mock.patch.object(controlsync, "pull_api", pull), mock.patch.object(controlsync, "settings_api", self.node()):
+            rc, _out, err = self.run_cli("desktop", "set", self.copy, "user3", "rings=")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.sent, [{"desktop": "user3", "settings": {"rings": []}}])
+        self.assertEqual(self.steps[0], "pull")
+        # one the control node does not know either: said as before
+        rc, _out, err = self.run_cli("desktop", "set", self.copy, "nobody", "rings=")
+        self.assertEqual(rc, 1)
+        self.assertIn("no desktop called nobody", err)
+
     def test_kiwi_no_forward_keeps_it_here_with_the_same_checks(self):
         os.environ["KIWI_NO_FORWARD"] = "1"
         with mock.patch.object(controlsync, "settings_api", mock.Mock(side_effect=AssertionError("sent"))):

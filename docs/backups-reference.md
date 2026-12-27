@@ -54,10 +54,19 @@ newest, and a new one is written before the one before it goes. None where
 `/boot` is no partition of its own, and none where the system would have too
 little room left for its next update: 64 MB beside its largest file there on
 Debian, 16 MB on Fedora CoreOS, whose updates make room by dropping the older
-deployment. A read-only `/boot`, as on Fedora CoreOS, stays read-only; one that
-the system made read-only itself is not written. What does not work there is a warning in the
+deployment. A read-only `/boot`, as on Fedora CoreOS, stays read-only: it is
+written in a mount namespace of its own, where only that mount's flag is lifted.
+A `/boot` mounted `ro` (fstab's `ro` on Debian or Armbian) is read-only in its
+file system too. For the moment of the write that file system is made writable,
+as before, for every mount of it that has no read-only flag of its own; `/boot`
+keeps its own. It is read-only again afterwards, also when the copy does not fit
+or the write fails or is stopped; one stopped outright is put back by the next
+backup or a restart. Where it cannot be made read-only again (a file open for
+writing there), the backup's output says so. A file system read-only after an
+error is not written. What does not work there is a warning in the
 backup's output, never a failed backup. A machine that leaves the network keeps
-its last one, also after *Remove and erase*: encrypted, but as old as that day.
+its last one, encrypted, but as old as that day: `remove` names it. *Remove and
+erase* deletes it before the disks lose their keys.
 
 ### What a network backup holds
 
@@ -235,7 +244,10 @@ there with restic, encrypted, every night and on `sudo kiwi-stack backup`:
 With two backup servers each backs up to the other, and every other machine
 to both: `servers: [https://backup.lychee.home, https://backup.papaya.home]`
 gives each backup server a full repository of its own, and a restore takes the
-freshest.
+freshest. So both have to answer: while one does not, a machine restores none of
+the apps asked for from its own backups, as that server may hold the newer
+backup. The restore after a rebuild tries again at the next run; one by hand
+is started again once that server answers.
 
 A rebuilt machine finds itself in the backups at its first apply and restores
 every app automatically before it backs up again (restore after rebuild).
@@ -254,6 +266,8 @@ every app automatically before it backs up again (restore after rebuild).
   readable by root alone, and is kept with the database's files (see
   [A newer PostgreSQL](#a-newer-postgresql)). A dump that fails makes the
   run fail, and the app's files are stored all the same.
+- Nextcloud's external storage directory (`nextcloud_mount`) is not in its
+  backup. Back up what lies there in another way.
 - The download client keeps the settings of Transmission and JDownloader,
   with their torrents and lists. The downloads themselves are kept only with
   `downloader: { backup_downloads: true }`, as they can be a lot of data.
@@ -343,6 +357,8 @@ What is pruned here frees space there only 30 days after such a night.
 **The network backups go there too.** Each network backup (`kiwi-server backup`,
 the control node's daily one) also goes to every backup server with an offsite
 copy, whatever `backup.hosts` says, into `/var/lib/kiwi-server/backups/offsite`.
+One made only into a folder (`--local DIR`, no machines) and **Backup to file** on the
+control page do not.
 There it is encrypted once more, whole, with `age` for the recovery key and the
 controllers' keys, and named by its time only (`20261225T030000Z.age`): its list
 of files names the network, its controllers and its version, and the offsite host
@@ -427,7 +443,8 @@ can be restored.
 
 A backup can be older than the last rotation of the service secrets. After the restore the machine
 sets the database and admin passwords in force in the app, before it counts as restored. It knows the
-earlier ones from the last apply. The backups hold none of them, only a keyed sum that shows which one an app has.
+earlier ones from the last apply. What the backup says of them is a keyed sum that shows which one an app has; the app's
+own files hold them too (its database's password in its settings, say), in the backup as on the machine.
 
 - **An app that does not take them yet** runs with its data. Its machine's row says *older secrets*, and
   the next backup or start of the stack tries again.
@@ -791,6 +808,7 @@ controls one cannot destroy them.
 ## When a run fails
 
 A database is paused while restic reads it, for ten minutes at most. A run
-that fails tries again an hour later, three more times. When the backup
+that fails is tried again an hour later, then less often, at most every eight hours, until one
+goes through. When the backup
 server is Unreachable or full the run stops rather than pause each app in turn.
 `kiwi-server status` says when the last backup is late.

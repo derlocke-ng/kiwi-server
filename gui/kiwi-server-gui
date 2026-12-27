@@ -17,6 +17,7 @@ Comments in a fleet file are not kept when the GUI saves it.
 """
 import copy
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -5728,7 +5729,8 @@ class AddMachineDialog(Adw.Dialog):
             from kiwiserver import providers as providersmod, setup as setupmod
             presets = addflow.starts(getattr(self.win, "roles", None) or []) or [("minimal", "VPN only", [])]
             at = providersmod.PROVIDERS.get(w["key"])
-            fields = addflow.fields(w["form"], setupmod.router_on_record(self.win.doc.data), presets, provider=(at.id, at.name) if at else None)
+            fields = addflow.fields(w["form"], setupmod.router_on_record(self.win.doc.data), presets, provider=(at.id, at.name) if at else None,
+                                    board=self.win.board_context() if w["form"] == "board" else None)
             given = dict({} if w["form"] == "router" else {"name": self.free_name(w["form"])}, **self.given)
         place = uimod.add_machine_place(kind, w, not self.master, self.master, fields,
                                         [dict(v, name=k) for k, v in (self.win.module_schemas or {}).items()], given)
@@ -7363,6 +7365,9 @@ class DeviceDialog(Area):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         box.append(Gtk.Label(label="%s is ready" % name, xalign=0, css_classes=["title-2"]))
+        untold = jobsummary.untold_words(jobsummary.not_told(str(text or "").splitlines()))
+        if untold:              # a master enroll did not reach: it gets the device with its next update (as the page says it)
+            box.append(Gtk.Label(label=untold, wrap=True, xalign=0, css_classes=["warning"]))
         if self.own_key(conf):          # its key is on the phone: no code to scan, no file without its key
             box.append(Gtk.Label(label=wgeasy.OWN_KEY % name, wrap=True, xalign=0))
             close = Gtk.Button(label="Done", css_classes=["suggested-action"], halign=Gtk.Align.CENTER)
@@ -9464,10 +9469,187 @@ class Window(Adw.ApplicationWindow):
         elif self.is_host():
             self.on_host_tab()
 
+    def board_context(self):
+        """Add machine's Board form, as the control page fills it in (addflow.board_context): the machines that can build its
+        encrypted image as they last reported, who unlocks it, its default gateway and DNS server."""
+        said = {n: (l or {}).get("facts") or {} for n, l in self.live.items()}
+        return addflow.board_context(list(self.status.values()), said, self.doc.data, self.control_host() or "")
+
+    def board_image(self, h):
+        """A board's disk image on this computer, when it is built: {path, file, size}, or None."""
+        st = self.status.get(h) or {}
+        path = st.get("iso") or ""
+        if st.get("target") != "armbian" or not (st.get("status") or {}).get("iso") or not os.path.isfile(path):
+            return None
+        return {"path": path, "file": os.path.basename(path), "size": os.path.getsize(path)}
+
+    def board_image_groups(self, h):
+        """Image ready (backlog 539), as the control page has it: the file, its size and SHA-256, Save… (a file chooser: then
+        written with any image writer, here or on another computer), the three lines, Set up."""
+        im, builder = self.board_image(h), (self.status.get(h) or {}).get("builder") or ""
+        g = Adw.PreferencesGroup(title=addflow.IMAGE_READY)
+        top = Adw.ActionRow(use_markup=False, title=im["file"], subtitle="%d MB · it holds its secrets" % max(1, im["size"] >> 20))
+        save = Gtk.Button(label="Save…", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+        save.connect("clicked", lambda *_: self.save_board_image(h))
+        top.add_suffix(save)
+        card = Gtk.Button(label=uimod.WRITE_CARD, valign=Gtk.Align.CENTER)       # (backlog 542: beside Save…, which stays)
+        card.connect("clicked", lambda *_: self.write_card(h))
+        top.add_suffix(card)
+        g.add(top)
+        sums = self.__dict__.setdefault("_image_sums", {})
+        st = os.stat(im["path"])
+        key = (im["path"], st.st_size, st.st_mtime_ns)     # (taken once per image: it is made anew, never changed)
+        sha = Adw.ActionRow(use_markup=False, title="SHA-256", subtitle=sums.get(key) or "Taken…", subtitle_selectable=True)
+        sha.add_css_class("property")
+        g.add(sha)
+
+        def summed():
+            digest = hashlib.sha256()
+            try:
+                with open(im["path"], "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        digest.update(chunk)
+                text = sums[key] = digest.hexdigest()
+            except OSError as e:
+                text = str(e)
+            GLib.idle_add(lambda: (sha.set_subtitle(text), False)[1])
+        if not sums.get(key):
+            threading.Thread(target=summed, daemon=True).start()
+        then = Adw.PreferencesGroup(title="Then")
+        for line in addflow.board_steps(builder):
+            then.add(Adw.ActionRow(use_markup=False, title=line, title_lines=3))
+        go = Adw.PreferencesGroup()
+        row = Adw.ActionRow(use_markup=False, title="Board started", subtitle="Its first start waits for Set up")
+        b = Gtk.Button(label="Set up", valign=Gtk.Align.CENTER)
+        b.connect("clicked", lambda *_: self.confirm_apply(h))
+        row.add_suffix(b)
+        go.add(row)
+        return [g, then, go]
+
+    def write_card(self, h):
+        """Write card… of Image ready (backlog 542): the board's SD card in this computer (through UDisks2, the computer's
+        password dialog asks, as Write stick…) or in a card reader of a machine of the network (over its SSH): the control
+        page's places (uimod.card_place, card_drive_place) with the same rules (card.py). `kiwi-server card` writes it and
+        looks at the drive again first."""
+        from kiwiserver import card as cardmod
+        im, path = self.board_image(h), self.doc.path
+        if not im or not self.ensure_saved():
+            return
+        try:
+            total = cardmod.unpacked_size(im["path"])
+            digest = cardmod.build_sum(im["path"])
+        except (OSError, KiwiError) as e:
+            return self.toast("Not written: %s" % e, "warning")
+        image = {"file": im["file"], "total": total}
+        dlg = Adw.Dialog(title="Write SD card", content_width=600, content_height=720)
+        view, head = Adw.ToolbarView(), Adw.HeaderBar()
+        title = Adw.WindowTitle(title="Write SD card", subtitle=h)
+        head.set_title_widget(title)
+        back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Back", visible=False)
+        again = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Check now")
+        head.pack_start(back)
+        head.pack_end(again)
+        view.add_top_bar(head)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=12, margin_bottom=24, margin_start=18, margin_end=18)
+        view.set_content(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
+        dlg.set_child(view)
+        seen = {"here": None, "machines": {}}
+
+        def disks():
+            """(what the machines reported, the network's own disks: card.known_names), a fresh pair at each call (the
+            look runs in a thread of its own)."""
+            said = {n: (l or {}).get("facts") or {} for n, l in self.live.items()}
+            return said, cardmod.known_names(self.doc.data, said)
+
+        def machines():
+            """The other machines' drives as they last reported them, the network's own disks refused (card.judged)."""
+            said, known = disks()
+            return {n: [cardmod.judged(d, known, total) for d in f.get("cards") or []] for n, f in said.items()
+                    if n != h and n in self.status}
+
+        def write(rest, typed=None):            # (card:BOARD:MACHINE:SEEN:BY-ID; a by-id name may hold ':')
+            _b, on, mark, ident = (rest.split(":", 3) + ["", "", ""])[:4]
+            name = str((typed or {}).get("typed") or "").strip()
+            dlg.close()
+            where = on or "this computer"
+            self.spawn(["card", path, h, ident, "--seen", mark, "--erase", "--file", im["path"], "--sha256", digest, "--known-stdin"]
+                       + (["--on", on] if on else []) + (["--typed", name] if name else []),
+                       "Writing the SD card of %s in %s…" % (h, where), secret=json.dumps(disks()[1]))
+
+        def drive(rest):                        # (card-drive:BOARD:MACHINE:BY-ID)
+            _b, on, ident = (rest.split(":", 2) + ["", ""])[:3]
+            d = next((x for x in (seen["machines"].get(on) if on else seen["here"]) or [] if x["id"] == ident), None)
+            if d is not None:
+                draw(uimod.card_drive_place(h, on, d, image))
+
+        def draw(place):
+            while box.get_first_child() is not None:
+                box.remove(box.get_first_child())
+            title.set_title(place["title"])
+            title.set_subtitle(place.get("sub") or h)
+            back.set_visible(place["back"]["to"].endswith("/card"))
+            for w in self.ui_draw(place["parts"], local={"card": write, "card-drive": drive}):
+                box.append(w)
+            return False
+
+        def listed():
+            draw(uimod.card_place(h, image, seen["here"], seen["machines"]))
+
+        def look():
+            def work():
+                got = cardmod.here()            # (this computer's lsblk, the computer's own in the Flatpak)
+                found = cardmod.drives(*got, known=disks()[1], need=total) if got is not None else None
+                GLib.idle_add(lambda: (seen.update(here=found, machines=machines()), listed(), False)[-1])
+            threading.Thread(target=work, daemon=True).start()
+        back.connect("clicked", lambda *_: listed())
+        again.connect("clicked", lambda *_: look())
+        seen["machines"] = machines()
+        listed()
+        look()
+        dlg.present(self)
+        return dlg
+
+    def save_board_image(self, h):
+        """Save… of Image ready: a copy of the board's disk image where the person picks (a USB drive, a folder another
+        computer syncs), never kept by anything else of Kiwi Server's."""
+        im = self.board_image(h)
+        if not im:
+            return self.toast("No disk image of %s here" % h)
+        dlg = Gtk.FileDialog(title="Save the disk image of %s" % h, initial_name=im["file"])
+
+        def picked(d, res):
+            try:
+                to = d.save_finish(res)
+            except GLib.Error:
+                return              # (closed without a choice)
+            dest = to.get_path() if to else ""
+            if not dest:
+                return
+
+            def copy():
+                try:
+                    shutil.copyfile(im["path"], dest)
+                    os.chmod(dest, 0o600)
+                    said = "Saved %s" % os.path.basename(dest)
+                except OSError as e:
+                    said = "Not saved: %s" % e
+                GLib.idle_add(lambda: (self.toast(said), False)[1])
+            threading.Thread(target=copy, daemon=True).start()
+        dlg.save(self, None, picked)
+
     def guide_step(self, h):
         """(what to do, in a sentence; the button; what it does) for a machine that is not set up yet. The sentence is
         text, or a sentence of kiwiserver.ui with its links (a list)."""
         phase = self.phase_of(h)
+        st0 = self.status.get(h) or {}
+        if st0.get("target") == "armbian" and phase in ("build", "install"):
+            # a board (backlog 539): its image built, saved and written with any image writer; its first start unlocked by Set up
+            if phase == "build" or not self.board_image(h):
+                title, line, _info = addflow.board_build(st0.get("builder") or "", st0.get("kernel_build"))
+                return ("%s %s" % (title, line), addflow.BUILD_IMAGE, lambda: self.confirm_build(h))
+            im = self.board_image(h)
+            return ("%s: %s, %d MB. %s" % (addflow.IMAGE_READY, im["file"], im["size"] >> 20, " ".join(addflow.board_steps(st0.get("builder") or ""))),
+                    "Set up", lambda: self.confirm_apply(h))
         if phase == "enroll":
             return ("It has to be put on the VPN first. The master has to be running for that.", "Connect to VPN",
                     lambda: self.spawn(["enroll", self.doc.path, h], "Connecting %s to the VPN…" % h))
@@ -12689,6 +12871,8 @@ class Window(Adw.ApplicationWindow):
             return g
 
         def next_step(p):
+            if self.board_image(name) and self.phase_of(name) == "install":
+                return self.board_image_groups(name)          # Image ready, as the control page's
             text, label, action = self.guide_step(name)
             g = Adw.PreferencesGroup(title=p["title"])
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
@@ -14369,7 +14553,7 @@ class Window(Adw.ApplicationWindow):
                 rec = began() or {}
                 again.set_sensitive(True)
                 draw(uimod.delete_progress(q, states, leave, "done" if rec.get("done") else "stopped", rec.get("backup") or "", self._said_last,
-                                           bool(rec.get("opened")), rec.get("kept") or {}))
+                                           bool(rec.get("opened")), rec.get("kept") or {}, rec.get("copies") or {}))
                 self.open_path(path, sync=False)
             # (the recovery key on its stdin, never among the arguments: `spawn` logs those)
             secret = held[0] if held else None
@@ -14437,6 +14621,19 @@ class Window(Adw.ApplicationWindow):
 
     def confirm_build(self, host):
         if not self.ensure_saved():
+            return
+        if host and (self.status.get(host) or {}).get("target") == "armbian":
+            # a board: nothing is wiped by its image; it is built on its builder, or Armbian's own is fetched (backlog 539)
+            st = self.status.get(host) or {}
+            words = addflow.board_build(st.get("builder") or "", st.get("kernel_build"))     # (minutes, or why it may stop)
+            dlg = Adw.AlertDialog(heading="Build the disk image of %s?" % host, body=" ".join(words).strip())
+            dlg.add_response("cancel", "Cancel")
+            dlg.add_response("build", addflow.BUILD_IMAGE)
+            dlg.set_response_appearance("build", Adw.ResponseAppearance.SUGGESTED)
+            dlg.set_close_response("cancel")
+            dlg.connect("response", lambda _d, r: r == "build" and self.spawn(["build", self.doc.path, host],
+                                                                             "Building the disk image of %s…" % host))
+            dlg.present(self)
             return
         names = [host] if host else self.doc.hosts()
         lines = []

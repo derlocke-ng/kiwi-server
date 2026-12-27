@@ -1,4 +1,4 @@
-"""The security baseline of a Debian or Armbian machine (lib/kiwiserver/baseline.py, docs/design/debian-baseline.md;
+"""The security baseline of a server (lib/kiwiserver/baseline.py, docs/design/debian-baseline.md;
 backlog 35): what its firewall opens, per kind of machine, from the render; the ruleset (checked by nft where nft can
 check here); the sysctl file; the role's baseline step, run with nft, systemctl and sshd stood in for and the
 machine's files under a folder of the test (KS_BASELINE_ROOT): written and loaded only where it differs, old rules
@@ -21,7 +21,7 @@ os.environ["KIWI_SERVER_HOME"] = ROOT
 import yaml  # noqa: E402
 
 import test_golden  # noqa: E402
-from kiwiserver import baseline, cli, config, roles as rolesmod, sshport  # noqa: E402
+from kiwiserver import baseline, cli, clientagent, config, roles as rolesmod, sshport  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 
 
@@ -40,6 +40,8 @@ class TestWhatIsOpen(unittest.TestCase):
                                    "firewall": False, "admin": {"ssh_port": 2222}}
         fleet["hosts"]["ucore"] = {"role": "bare"}
         fleet["hosts"]["fcos"] = {"target": "coreos", "role": "bare"}
+        fleet["hosts"]["ram"] = {"target": "coreos-ram", "role": "bare"}
+        fleet["clients"] = {"desk": {"kind": "managed"}}
         path = os.path.join(cls.g.tmp, "fleet.yaml")
         with open(path, "w") as f:
             yaml.safe_dump(fleet, f, sort_keys=False)
@@ -92,20 +94,18 @@ class TestWhatIsOpen(unittest.TestCase):
             self.assertLess(text.index("iifname {"), text.index("@ssh_new4 {"), name)
             self.assertLess(text.index("@ssh_new6 {"), text.index('tcp dport @ssh_ports accept comment "ssh"'), name)
 
-    def test_fedora_coreos_gets_the_firewall_and_keeps_its_sysctl(self):
+    def test_fedora_coreos_gets_the_firewall_and_guard_also_in_ram(self):
         """It ships no firewall (backlog 157): everything that listened there was open to its LAN."""
-        for name in ("fcos", "min"):            # with apps and without
+        for name in ("fcos", "min", "ram"):            # with apps and without
             s = self.out[name][0]
             self.assertIn("KS_BASELINE_NFT=$'# kiwi-server: what may reach", s)
             self.assertIn("KS_BASELINE_FIREWALL=1", s)
-            self.assertIn("KS_BASELINE_SYSCTL=$''\n", s)
-            self.assertNotIn("the sysctl baseline of a", s)
+            self.assertIn("update @ssh_new4", s)
+            self.assertIn("update @ssh_new6", s)
+            self.assertIn("KS_BASELINE_SYSCTL=$'# kiwi-server: the sysctl baseline", s)
             self.assertTrue(s.endswith('ks_main "$@"\nks_update_window\nks_os_updates\nks_baseline\n'))
             self.assertEqual(subprocess.run(["bash", "-n"], input=s, capture_output=True, text=True).returncode, 0)
         self.assertIn("KS_BASELINE_OPEN='udp:51830 tcp:80 tcp:443'", self.out["min"][0])
-        ram = types.SimpleNamespace(target="coreos-ram", cfg={})
-        self.assertTrue(baseline.firewall_on(ram))          # a master in RAM stands at a hosting provider
-        self.assertEqual(baseline.sysctl_text(ram), "")
 
     def test_the_role_script_carries_it_on_debian_and_armbian(self):
         for name in ("gate", "m1", "plain", "board"):
@@ -120,12 +120,26 @@ class TestWhatIsOpen(unittest.TestCase):
         self.assertIn("KS_BASELINE_FIREWALL=0", self.out["board"][0])
         self.assertIn("KS_BASELINE_SSH='2222'", self.out["board"][0])
         self.assertIn("KS_BASELINE_OPEN='tcp:53 udp:53 udp:123 udp:67 tcp:80 tcp:443 tcp:2224'", self.out["m1"][0])
-        # uCore has firewalld: the ports its settings open, nothing else of it
+
+    def test_ucore_gets_sysctl_and_keeps_firewalld_without_the_ssh_guard(self):
         s = self.out["ucore"][0]
+        self.assertIn("KS_BASELINE_SYSCTL=$'# kiwi-server: the sysctl baseline", s)
         self.assertNotIn("KS_BASELINE_NFT", s)
         self.assertNotIn("ks_baseline_firewall", s)
+        self.assertNotIn("ssh_new4", s)
+        self.assertNotIn("ssh_new6", s)
         self.assertIn("KS_BASELINE_PORTS=''\n", s)
         self.assertEqual(subprocess.run(["bash", "-n"], input=s, capture_output=True, text=True).returncode, 0)
+
+    def test_a_managed_desktop_gets_none_of_the_servers_baseline(self):
+        # A desktop is a client with a profile, never a host with a role.
+        self.assertNotIn("desk", self.out)
+        managed = clientagent.managed_of(clientagent.names(self.fleet)["desk"], "https://accounts.home")
+        profile = clientagent.profile(self.fleet, "desk", managed=managed).decode()
+        self.assertIn("kind managed\n", profile)
+        for text in (profile, clientagent.SCRIPT):
+            for part in (baseline.SYSCTL_PATH, baseline.NFT_PATH, "ks_baseline", "ssh_new4", "ssh_new6"):
+                self.assertNotIn(part, text)
 
     def test_firewall_false_is_a_small_step_and_a_change_of_what_the_network_says(self):
         h = self.fleet.hosts["plain"]
@@ -253,8 +267,11 @@ class TestSysctl(unittest.TestCase):
         self.assertEqual(values["net.ipv4.conf.all.rp_filter"], "2")           # loose: never strict
         self.assertEqual(values["net.ipv4.conf.default.rp_filter"], "2")
         self.assertEqual(values["net.ipv4.tcp_syncookies"], "1")
+        self.assertEqual(values["net.ipv4.icmp_echo_ignore_broadcasts"], "1")
         self.assertEqual(values["net.ipv4.conf.*.accept_redirects"], "0")
         self.assertEqual(values["net.ipv6.conf.*.accept_redirects"], "0")
+        self.assertEqual(values["net.ipv4.conf.*.secure_redirects"], "0")
+        self.assertNotIn("log_martians", text)
         self.assertEqual(values["net.ipv4.conf.*.send_redirects"], "0")
         self.assertEqual(values["kernel.kptr_restrict"], "1")
         self.assertEqual(values["kernel.dmesg_restrict"], "1")
@@ -293,6 +310,7 @@ systemctl() {
 sshd() { [[ -f $T/sshd-ports ]] && sed 's/^/port /' "$T/sshd-ports"; }
 ss() { [[ -f $T/listening ]] && cat "$T/listening"; }
 loader() { echo "sysctl-load $*"; }
+firewall-cmd() { echo "fw $*"; [[ ! -f $T/fw-refuses ]]; }
 ks_say() { echo "say $*"; }
 ks_warn() { echo "warn $*"; }
 ks_apt() { echo "ks_apt $*"; return 1; }
@@ -322,8 +340,7 @@ class TestTheStep(unittest.TestCase):
 
     def step(self, script):
         values = [ln for ln in script.splitlines() if ln.startswith("KS_BASELINE_")]
-        fn = script[script.index("ks_baseline() {"):]
-        fn = fn[:fn.index("\n}\n", fn.index("ks_baseline_closed() {")) + 3]
+        fn = script[script.index("ks_baseline() {"):script.index("# ---- data disks (fleet.yaml mounts)")]
         sh = ("set -euo pipefail\nT=%s\n" % shlex.quote(self.t) + STUBS + "\n".join(values) + "\n" + fn +
               "KS_BASELINE_ROOT=%s\nKS_SYSCTL_TOOL=loader\nks_baseline\n" % shlex.quote(self.root))
         r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
@@ -337,6 +354,18 @@ class TestTheStep(unittest.TestCase):
     def touch(self, name, text=""):
         with open(os.path.join(self.t, name), "w") as f:
             f.write(text)
+
+    def test_every_server_writes_and_loads_its_sysctl_file(self):
+        for target in ("debian", "armbian", "coreos", "coreos-ram", "ucore"):
+            with self.subTest(target=target):
+                self.root = os.path.join(self.tmp, target)
+                s = self.script(target=target)
+                self.assertTrue(s.endswith('if [[ ${1:-} == --window ]]; then ks_update_window; ks_os_updates; ks_baseline; exit 0; fi\n'
+                                           'ks_main "$@"\nks_update_window\nks_os_updates\nks_baseline\n'))
+                said = self.step(s)
+                self.assertIn("sysctl-load %s/etc/sysctl.d/60-kiwi-baseline.conf" % self.root, said)
+                self.assertEqual(self.read(baseline.SYSCTL_PATH), baseline.SYSCTL)
+                self.assertFalse(any(x.startswith("sysctl-load ") for x in self.step(s)))
 
     def test_written_and_loaded_once_then_left_alone(self):
         s = self.script()
@@ -457,17 +486,10 @@ class TestTheStep(unittest.TestCase):
         self.assertNotIn("8123", (self.step(self.script()), self.read(baseline.NFT_PATH))[1])       # off the list: closed again
 
     def test_on_ucore_they_go_into_firewalld(self):
-        def step(open_files=True, **cfg):
-            s = self.script(target="ucore", **cfg)
-            fn = s[s.index("ks_baseline() {"):]
-            fn = fn[:fn.index("\n}\n") + 3]
-            sh = ("set -euo pipefail\nT=%s\n" % shlex.quote(self.t) + STUBS + 'firewall-cmd() { echo "fw $*"; [[ ! -f $T/fw-refuses ]]; }\n'
-                  + "\n".join(ln for ln in s.splitlines() if ln.startswith("KS_BASELINE_")) + "\n" + fn
-                  + "KS_BASELINE_ROOT=%s\nks_baseline\n" % shlex.quote(self.root))
-            r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            return [ln for ln in r.stdout.splitlines() if not ln.startswith("systemctl")]
+        def step(**cfg):
+            return [ln for ln in self.step(self.script(target="ucore", **cfg)) if not ln.startswith("systemctl")]
         self.touch("firewalld")
+        self.assertIn("sysctl-load %s%s" % (self.root, baseline.SYSCTL_PATH), step())
         self.assertEqual(step(), [])                                                # nothing named: nothing asked
         self.assertEqual(step(open_ports=["8123/tcp", "5000-5010/udp"]), [
             "fw -q --permanent --add-port=8123/tcp", "fw -q --add-port=8123/tcp", "say its firewall opens 8123/tcp, as its settings say",

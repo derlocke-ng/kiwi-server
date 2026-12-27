@@ -141,6 +141,21 @@ class TestRecovery(unittest.TestCase):
             copylogin.note(d, "ssh-ed25519 BBBB")                           # another password since
             self.assertIsNone(recovery.fetch_from(fleet, state))
 
+    def test_fetch_after_losing_the_control_node(self):
+        with tempfile.TemporaryDirectory() as d:
+            public = "ssh-ed25519 AAAA"
+            copylogin.note(d, public)
+            state = {"copy": {"hosts": {"papaya": 5, "gone": 5}}}
+            for name in state["copy"]["hosts"]:
+                copylogin.stored(state, name, public)
+            h = types.SimpleNamespace(name="papaya", modules=["control"], admin={"user": "core"},
+                                      role_settings_raw={}, cfg={"network": {"dhcp": False, "address": "192.168.1.30/24"}})
+            fleet = types.SimpleNamespace(resolve_path=lambda rel: d, hosts={"papaya": h})
+            self.assertIsNone(recovery.fetch_from(fleet, state))
+            h.modules = []                 # a surviving backup server with the same login
+            self.assertEqual(recovery.restore_command(fleet, state, [(5, h.name)]),
+                             "kiwi-server restore --fetch 192.168.1.30 --into ~/kiwi")
+
 
 if __name__ == "__main__":
     unittest.main()

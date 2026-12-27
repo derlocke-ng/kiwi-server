@@ -80,7 +80,7 @@ ACTIONS = {
     },
     "device": {
         "add": ("<name>", "a device on the VPN: its WireGuard config goes to secrets/devices/ (old name: enroll)",
-                "--group --address --split --reuse-peer --mtu --public-key --master --ssh --qr --this-computer"),
+                "--group --address --split --reuse-peer --mtu --public-key --master --ssh --qr --this-computer --porcelain"),
         "remove": ("<name>", "a device off the VPN: its WireGuard key stops working (old name: enroll --remove)",
                    "--master --ssh --this-computer"),
         "list": ("", "the devices on the VPN: VPN group, VPN address, split or full tunnel", "--porcelain --output-dir"),

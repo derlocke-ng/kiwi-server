@@ -5,7 +5,7 @@ Two things are backed up, and you need both to get everything back:
 | | What it is | When |
 |---|---|---|
 | **Your data** | files, documents, passwords and databases on each machine | every night |
-| **The network backup** | the network's own settings and keys, in one small encrypted file | every day, and whenever you press the button |
+| **The network backup** | the network's own settings and keys, in one small encrypted file | every day while the control node's secret store is open, and whenever you press the button |
 
 ## Set it up
 
@@ -38,7 +38,7 @@ If you have a machine at another site, make it a second backup server instead. T
 ### The file you keep yourself
 
 On the control page, open **Backups** and press **Back up…** at *Backup to file*. Put the file on a USB stick away from your machines. Keep your
-**recovery key** on paper: only that key opens the file.
+**recovery key** on paper: it opens the file, and so does the controller key of each controller the network had then.
 
 ## Bring something back
 

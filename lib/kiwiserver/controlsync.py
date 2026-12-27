@@ -1034,7 +1034,7 @@ def join(fleet_dir, link, name, address=None, key_file=None):
     status, out = api.call("GET", "/api/ca")
     if status != 200 or not out.get("store"):
         raise KiwiError("%s is not a control node, or has no CA to show yet" % url)
-    held = storemod.keyring_get(out["store"])
+    held = storemod.keyring_held(out["store"]) if not key_file else None     # (no answer: no new key over what it may hold)
     # one of the other kind is from before the store moved to combined keys: it opens nothing new, and is replaced
     if not key_file and held and storemod.held_pq(held) == bool(out.get("pq")):
         raise KiwiError("a controller key for this network is in this controller's keyring already (it holds the network "
@@ -1949,7 +1949,17 @@ def media_api(fleet_dir, fleet_name, host, folder, key=None):
         if size and got * 10 // size > said[0]:
             said[0] = got * 10 // size
             util.say("%s: fetched %d of %d MB" % (host, got >> 20, size >> 20))
-    return dest, api.fetch(path, dest, progress)
+    image = dest.endswith((".img", ".img.xz"))
+    sha = info.get("build_sha256")
+    if image and (not sha or info.get("sha256") != sha):
+        raise KiwiError("The image does not match its build's SHA-256. Build it again")
+    size = api.fetch(path, dest, progress)
+    if image:
+        if util.sha256_file(dest) != sha:
+            os.unlink(dest)
+            raise KiwiError("The image does not match the SHA-256 the control node gave")
+        util.write_text(dest + ".sha256", sha + "\n", 0o600)
+    return dest, size
 
 
 def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0):
@@ -1996,7 +2006,7 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
     write = write or say
     if api is None:
         api, _key = api_for(fleet_dir, key)
-    offset, state, away = 0, "waiting", None
+    offset, state, away, waits = 0, "waiting", None, None
     while True:
         try:
             status, out = api.call("GET", "/api/jobs/%s/log?offset=%d" % (jid, offset))
@@ -2025,6 +2035,9 @@ def follow_job(fleet_dir, jid, api=None, key=None, write=None, wait=1.0):
         if status != 200:
             raise KiwiError("the control node lost job %s (%d)" % (jid, status))
         away = None
+        if out.get("waits") and out["waits"] != waits:     # why it waits, each time that changes (install media: for the masters)
+            util.say("job %s waits: %s" % (jid, out["waits"]))
+        waits = out.get("waits")
         if out.get("text"):
             write(out["text"])
         offset, state = out.get("offset", offset), out.get("state") or state
@@ -2662,7 +2675,7 @@ def request_join(fleet_dir, folder, name, key_file=None):
         raise KiwiError("a controller called %s can open this network already: choose another name (--name)" % name)
     if key_file and os.path.isfile(key_file):
         raise KiwiError("%s exists: a controller key file is written once" % key_file)
-    held = storemod.keyring_get(st.store_id())
+    held = storemod.keyring_held(st.store_id()) if not key_file else None    # (no answer: no new key over what it may hold)
     if not key_file and held and storemod.held_pq(held) == st.pq():      # (the other kind: from before a move)
         raise KiwiError("a controller key for this network is in this controller's keyring already (it holds the network "
                         "somewhere, or asked before): %s" % util.do("open its fleet file, then Sync now", "kiwi-server control pull %s --dir %s"

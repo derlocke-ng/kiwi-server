@@ -3,11 +3,12 @@
 
     tests/drills/machine-over-vpn.py FLEET up|down [--name nashi] [--vmhost sh3] [--vmdir DIR] [--mb 2048] [--target debian|coreos|ucore]
 
-Needs a test network with a control node this computer is joined to, and the group that reaches nothing (a new network's `pentest`).
+Needs a test network with a control node this computer is joined to.
 
-    up      added with Install over VPN, its media made by the control node. Its one-time VPN key has an address in the group that
-            reaches nothing, and the control node gets through to it all the same: the machine is set up over it, answers at its own
-            VPN address afterwards, and the key is gone from the master
+    up      added with Install over VPN, its media made by the control node. Its one-time VPN key has an address in a group that
+            reaches nothing, not the Internet either, or in kiwi-join (made with the media where there is neither, a new network's
+            pentest has the Internet), and the control node gets through to it all the same: the machine is set up over it, answers
+            at its own VPN address afterwards, and the key is gone from the master
     down    the machine and its VM are gone
 
 One PASS or FAIL line per check. The media hold secrets: they are in XDG_RUNTIME_DIR here and deleted on VMHOST after the install."""
@@ -108,18 +109,24 @@ def up():
         "install.over_vpn": "yes", "install.on_done": "reboot", "disk": "/dev/vda", "target": a.target}, **net)})
     check(s == 200, "installed over the VPN: its settings")
     path = "/api/machines/%s/media" % a.name
-    for _ in range(3):                  # (a step each: its place on the VPN, then its media)
+    for _ in range(40):                 # (a step each: its place on the VPN, then its media)
         state, said = job({"action": "setup", "hosts": [a.name]})
+        if state == "refused" and "the group kiwi-join" in said:     # the masters and the control node take kiwi-join first
+            print("         (%s)" % said)
+            time.sleep(30)
+            continue
         if state != "ok" or api("GET", path + "?info=1")[1].get("state") == "ready":
             break
     if not check(api("GET", path + "?info=1")[1].get("state") == "ready", "the control node made its install media (%s)" % state):
         return print(last(said))
     m = re.search(r"join-%s at ([0-9.]+)" % a.name, said)
     groups = {g["name"]: g for g in api("GET", "/api/access")[1].get("who") or [] if g.get("kind") == "group"}
-    closed = [g for g in groups.values() if not g.get("reach") and g.get("peers") is False]
+    closed = [g for g in groups.values() if (not g.get("reach") and g.get("peers") is False and g.get("internet") is False)
+              or g["name"] == "kiwi-join"]
     nets = [x.get("subnet") or x.get("range") for x in closed if x.get("subnet") or x.get("range")]
     if m and nets:
-        check(any(ipaddress.ip_address(m.group(1)) in ipaddress.ip_network(n) for n in nets), "its one-time key is in a group that reaches nothing (%s)" % m.group(1))
+        check(any(ipaddress.ip_address(m.group(1)) in ipaddress.ip_network(n) for n in nets),
+              "its one-time key is in a group that reaches nothing, or kiwi-join (%s)" % m.group(1))
     else:
         print("         (its one-time address: %s; closed groups: %s)" % (m and m.group(1), nets))
     box = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid(), "kiwi-managed")

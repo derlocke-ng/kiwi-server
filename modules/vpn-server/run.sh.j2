@@ -11,12 +11,22 @@
 # A peer that was cut off (kiwi-server device cut: somebody leaves) stands in wg0.conf until it is out of the network's data.
 # cut-keys beside wg0.conf names it, a line "ID KEY" with the ID of the comment above its [Peer]: it is not loaded, at a start
 # or with a change. The same key added again has another ID and works
+#
+# kiwi-server puts a changed wg0.conf here when a device or machine joins or leaves (wgplain.push) and sends USR1: it is loaded at
+# once, not after the pause. /run/kiwi-wg0.loaded holds the SHA-256 of the wg0.conf wg0 has: kiwi-server waits for it, and answers
+# a join only once each master has the key
 set -u
 conf=/etc/wireguard/wg0.conf
 cut=/etc/wireguard/cut-keys
 ready=/dev/shm/kiwi-wg0/wg0.conf        # (holds the master's key: in memory only)
+loaded=/run/kiwi-wg0.loaded
 down() { wg-quick down "$conf" >/dev/null 2>&1; exit 0; }
 trap down TERM INT
+asked='' nap=''
+trap 'asked=1; [ -z "$nap" ] || kill "$nap" 2>/dev/null' USR1
+said() {        # SUM: wg0 has the wg0.conf with this SHA-256 now (the one looked at before it was loaded: a newer one is loaded next)
+  printf '%s\n' "$1" > "$loaded.new" && mv -f "$loaded.new" "$loaded"
+}
 if [ ! -s "$conf" ]; then
   echo "vpn-server: $conf is missing: kiwi-server renders it from the network's data (secrets/wg-easy/<name>.conf)" >&2
   sleep 30
@@ -48,6 +58,7 @@ from=$(to_load)
 wg-quick up "$from" || { [ "$from" != "$conf" ] && wg-quick up "$conf"; } || exit 1
 rm -f "$ready"
 drop
+said "${have%% *}"
 declare -A seen=()      # KEY: the bytes it had sent at the last look
 declare -A at=()        # OLD: the key that has the address. wg0.conf names the first one: a changed one is loaded without moving it
 declare -A tie=()       # OLD: both shook hands in the same second: nobody knows which came last
@@ -85,13 +96,19 @@ next() {        # each machine with a next key: its address to the key that sent
 next
 echo "vpn-server: wg0 is up with $(wg show wg0 peers | grep -c .) peers"
 while :; do
-  if grep -q '^# Next = ' "$conf" 2>/dev/null; then sleep 2 & else sleep 10 & fi
-  wait $!
+  if [ -z "$asked" ]; then
+    if grep -q '^# Next = ' "$conf" 2>/dev/null; then sleep 2 & else sleep 10 & fi
+    nap=$!
+    [ -z "$asked" ] || kill "$nap" 2>/dev/null       # (USR1 came while the pause began)
+    wait "$nap"
+  fi
+  asked='' nap=''
   now=$(look) || continue
   if [ "$now" = "$have" ]; then next; drop; continue; fi
   if wg syncconf wg0 <(wg-quick strip "$(to_load)"); then
     drop
     have=$now
+    said "${have%% *}"
     next            # (the conf put each address back on the first key: it goes to the one that had it)
     [ ! -s /etc/wireguard/home.conf ] || bash /etc/wireguard/home.sh again      # (and a PC's at home to its node)
     echo "vpn-server: wg0 has the peers of $conf now ($(wg show wg0 peers | grep -c .))"

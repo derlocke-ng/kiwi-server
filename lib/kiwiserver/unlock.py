@@ -27,14 +27,183 @@ from .util import KiwiError
 
 DEBIAN_PACKAGES = "clevis clevis-luks clevis-initramfs"
 
+# Debian and Armbian: every kernel the boot menu offers starts with a boot system made from what is on the disk now (backlog
+# 535; a test machine, 26 Dec 2026: `update-initramfs -u` makes the newest kernel's only, and after Boot SSH off and on again the older
+# kernel's had none: started with that one, the machine waited at its screen). Each image is looked at, never what a run
+# changed: SUM_HOOK marks it with the fingerprint of what kiwi-server puts into boot systems, and one without the mark of now is
+# made again, so a machine an older release left so is put right by its next apply. One that is not made (a full /boot:
+# update-initramfs keeps the old image) is said with why, and the others are made all the same. An image read once is kept in
+# BOOT_SEEN by its inode, size and time with its mark: an apply that changes nothing reads none.
+SUM_HOOK_PATH = "/etc/initramfs-tools/hooks/kiwi-boot-sum"
+BOOT_SEEN = "/var/lib/kiwi-server/boot-images"
+BOOT_LOCK = "/var/lib/kiwi-server/boot-images.lock"
+SUM_HOOK = r'''#!/bin/sh
+# kiwi-server: this boot system's mark, the fingerprint of what kiwi-server puts into it (backlog 535). With `sum`: the one of now
+[ "$1" = prereqs ] && exit 0
+export LC_ALL=C
+sum() {
+    for f in /etc/initramfs-tools/hooks/kiwi-* /etc/initramfs-tools/scripts/*/kiwi-* /etc/initramfs-tools/conf.d/kiwi-* \
+             /etc/dropbear/initramfs/authorized_keys /etc/dropbear/initramfs/dropbear.conf /etc/dropbear-initramfs/authorized_keys \
+             /etc/dropbear-initramfs/config /etc/kiwi-server/boot-relay/targets /etc/kiwi-server/boot-relay/hosts/*; do
+        if [ -f "$f" ]; then echo "$f"; cat "$f"; fi
+    done
+    # (keys by their public half: nothing private goes into a fingerprint; one dropbearkey cannot read by its size and time)
+    for k in /etc/dropbear/initramfs/dropbear_*_host_key /etc/dropbear-initramfs/dropbear_*_host_key /etc/kiwi-server/boot-relay/key; do
+        if [ -f "$k" ]; then echo "$k"; dropbearkey -y -f "$k" 2>/dev/null | grep '^ssh-' || stat -c 'unread %s %Y' "$k"; fi
+    done
+    # the hooks there are, by name: a package that came or went (dropbear-initramfs, clevis's), not its version, which makes
+    # its own boot system; and the TPM's part of Clevis (Self-unlock), which clevis's hook takes when it is there
+    ls -1 /usr/share/initramfs-tools/hooks /etc/initramfs-tools/hooks 2>/dev/null || true
+    if [ -e /usr/bin/clevis-decrypt-tpm2 ]; then echo tpm2; fi
+}
+mark=$(sum | sha256sum | cut -c1-32)
+if [ "${1:-}" = sum ]; then echo "$mark"; exit 0; fi
+mkdir -p "$DESTDIR/etc/kiwi-boot"
+: > "$DESTDIR/etc/kiwi-boot/$mark"
+'''
+# One boot system made at a time on the machine: kiwi-server's scripts take BOOT_LOCK before they change what goes into one
+# (boot_lock) and hold it to their end; every other mkinitramfs, apt's and unattended-upgrades' (a new kernel, a package's
+# trigger) too, takes it by this file, which mkinitramfs reads at its start (initramfs.conf(5)), and holds it while it makes
+# its image. Ours are told by KIWI_BOOT_LOCKED. At boot, where the file is read again, there is no such folder. Not covered:
+# what runs after mkinitramfs in an update-initramfs of apt's (its post-update hooks: Armbian's uInitrd), which the check of
+# each image finds at the next apply.
+LOCK_CONF_PATH = "/etc/initramfs-tools/conf.d/kiwi-boot-lock"
+LOCK_CONF = r'''# kiwi-server: one boot system made at a time (backlog 535), kiwi-server's and apt's alike. Not at boot: no such folder there
+if [ -z "${KIWI_BOOT_LOCKED:-}" ] && [ -w @DIR@ ] && [ -w @LOCK@ ] && command -v flock >/dev/null 2>&1; then
+    exec 8>>@LOCK@
+    flock -w 900 8 || true
+    # (got or waited out: what runs below, a hook that sources conf.d again, never waits for the lock its parent holds)
+    KIWI_BOOT_LOCKED=1
+    export KIWI_BOOT_LOCKED
+fi
+'''.replace("@DIR@", os.path.dirname(BOOT_LOCK)).replace("@LOCK@", BOOT_LOCK)
+# The shell functions boot_lock (see above; in a script before its first file for the boot system) and boot_images: stdout
+# "image VERSION ok|made" or "image VERSION failed FREE-KB SSH WHY" for each kernel, then "image-boots VERSION", the one it
+# starts by default; it fails when one was not made. SSH: "ssh" when the image it has (the one before) holds Boot SSH's server, else "-". WHY: full
+# (the boot partition), said TEXT (update-initramfs's last line), unread (lsinitramfs failed on it), unmarked, uinitrd (the
+# board's copy is not that image), modules (gone: nothing to make it from), link (/boot/uInitrd); for "-": none, busy, sum;
+# for "?": name. A failed boot_lock (15 minutes) fails the script. Armbian's kernel package links /boot/Image to the kernel installed last, its post-update hook (99-uboot)
+# links /boot/uInitrd to the uInitrd made last: that kernel's is made last, and the link set back to it after another kernel's
+# (the board's own hook, read on an Orange Pi 4 LTS, 26 Dec 2026). GRUB starts the newest.
+BOOT_IMAGES = r'''
+boot_lock() {
+    [ -z "${KIWI_BOOT_LOCKED:-}" ] || return 0
+    mkdir -p @DIR@
+    exec 9>>@LOCK@
+    if ! flock -w 900 9; then echo "another apply makes its boot systems now (15 minutes waited): the next apply tries again" >&2; return 1; fi
+    KIWI_BOOT_LOCKED=1; export KIWI_BOOT_LOCKED
+}
+pkg_state() { dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true; }
+pkg_in() {      # PACKAGE...: each in, not only known (a purge that stopped halfway leaves "config-files"); its triggers may wait
+    for p; do case $(pkg_state "$p") in installed|triggers-awaited|triggers-pending) ;; *) return 1 ;; esac; done
+}
+dpkg_left() {   # before boot_lock: what a full /boot left half done (the lab, 26 Dec 2026: initramfs-tools "half-configured"
+    # after its trigger failed; apt's next run ends it, an apply with nothing to install ran none)
+    case $(pkg_state initramfs-tools) in half-configured|triggers-pending|triggers-awaited)
+        DEBIAN_FRONTEND=noninteractive dpkg --configure --pending >/dev/null 2>&1 </dev/null || true ;;
+    esac
+}
+boot_images() {
+    boot_lock || return 1
+    mkdir -p /etc/initramfs-tools/hooks /etc/initramfs-tools/conf.d
+    put() {     # FILE MODE, its text on stdin
+        cat > "$1.new"
+        if cmp -s "$1.new" "$1" && [ "$(stat -c %a "$1")" = "$2" ]; then rm -f "$1.new"; else chmod "$2" "$1.new"; mv -f "$1.new" "$1"; fi
+    }
+    put @HOOK@ 755 <<'KIWI_SUM_EOF'
+@SUM_HOOK@KIWI_SUM_EOF
+    put @LOCKCONF@ 644 <<'KIWI_SUM_EOF'
+@LOCK_CONF@KIWI_SUM_EOF
+    now=$(sh @HOOK@ sum) || now=
+    [ -n "$now" ] || { echo "image - failed 0 - sum"; return 1; }
+    touch @SEEN@
+    rm -f /boot/initrd.img-*.new        # (an update-initramfs cut halfway: its image beside the old one, never the one started)
+    boots=
+    if [ -L /boot/Image ]; then boots=$(readlink /boot/Image); boots=${boots##*/}; boots=${boots#vmlinuz-}; fi
+    uboot=
+    if [ -e /etc/initramfs/post-update.d/99-uboot ] || [ -L /boot/uInitrd ]; then uboot=1; fi
+    t=$(mktemp -d)
+    kernels() {
+        for f in /boot/vmlinuz-* /boot/initrd.img-*; do
+            [ -e "$f" ] || continue
+            v=${f#/boot/vmlinuz-}; v=${v#/boot/initrd.img-}
+            case $v in *.bak|*.new|*.dpkg-bak|*.dpkg-*|*.old-dkms) continue ;; esac
+            printf '%s\n' "$v"
+        done | sort -uV > "$t/all"
+        { grep -vxF -e "$boots" "$t/all" || true; grep -xF -e "$boots" "$t/all" || true; } > "$t/order"
+    }
+    room() { stat -f -c '%f %S' /boot/ | awk '{ print int($1 * $2 / 1024) }'; }
+    look() { { stat -c '%i.%s.%Y' "$i" || echo -; if [ -n "$uboot" ]; then stat -c '%i.%s.%Y' "$u" || echo -; fi; } 2>/dev/null | tr '\n' /; }
+    has() {     # 0: read whole, with the mark of now, and the board's copy is that image; 1 no mark, 2 unread, 3 the copy
+        lsinitramfs "$i" > "$t/list" 2>/dev/null </dev/null || return 2
+        grep -qxF "etc/kiwi-boot/$now" "$t/list" || return 1
+        [ -z "$uboot" ] || { [ -f "$u" ] && [ "$(stat -c %s "$u")" = "$(( $(stat -c %s "$i") + 64 ))" ] && [ "$(tail -c +65 "$u" | sha256sum)" = "$(sha256sum < "$i")" ]; } || return 3
+    }
+    note() { awk -v v="$1" '$1 != v' @SEEN@ > @SEEN@.new; echo "$1 $2" >> @SEEN@.new; mv -f @SEEN@.new @SEEN@; }
+    back() {    # Armbian: /boot/uInitrd to the image of the kernel it starts, after another one's was made
+        if [ -n "$boots" ] && [ -L /boot/uInitrd ] && [ -f "/boot/uInitrd-$boots" ]; then
+            l=$(readlink /boot/uInitrd); [ "${l##*/}" = "uInitrd-$boots" ] || ln -sfn "uInitrd-$boots" /boot/uInitrd
+        fi
+    }
+    one() {
+        v=$1 i=/boot/initrd.img-$1 u=/boot/uInitrd-$1 state='' why=''
+        case $v in -*|*[!A-Za-z0-9._+~-]*) grep -q '^image ? ' "$t/res" || echo "image ? failed $(room) - name" >> "$t/res"; return ;; esac
+        if [ ! -d "/lib/modules/$v" ]; then echo "image $v failed $(room) - modules" >> "$t/res"; return; fi
+        st=$(look)
+        if awk -v v="$v" -v s="$st $now" '$1 == v && substr($0, length(v) + 2) == s { f = 1 } END { exit !f }' @SEEN@; then state=ok
+        elif ! awk -v v="$v" '$1 == v && $2 == "due" { f = 1 } END { exit !f }' @SEEN@ && has; then state=ok
+        else
+            if update-initramfs -u -k "$v" > "$t/out" 2>&1 </dev/null; then
+                has; r=$?
+                case $r in 0) state=made ;; 1) why=unmarked ;; 2) why=unread ;; *) why=uinitrd ;; esac
+            elif grep -q 'No space left on device' "$t/out"; then why=full
+            else why="said $(grep -v '^update-initramfs: Generating\|^I: \|^W: ' "$t/out" | tail -n 1 | tr -cd '[:print:]' | cut -c1-120)"
+            fi
+            [ "$v" = "$boots" ] || back
+        fi
+        if [ -z "$state" ]; then
+            note "$v" due
+            ssh=-; if lsinitramfs "$i" 2>/dev/null </dev/null | grep -qx 'usr/sbin/dropbear'; then ssh=ssh; fi
+            echo "image $v failed $(room) $ssh $why" >> "$t/res"; return
+        fi
+        note "$v" "$(look) $now"
+        echo "image $v $state" >> "$t/res"
+    }
+    : > "$t/res"
+    kernels
+    while IFS= read -r v; do one "$v"; done < "$t/order"
+    # (apt, waiting for this to end, may have put in or taken out a kernel meanwhile: one that came is looked at too, one that
+    # went altogether is not said)
+    kernels
+    while IFS= read -r v; do grep -qF "image $v " "$t/res" || one "$v"; done < "$t/order"
+    awk 'NR == FNR { here[$1]; next } $3 != "failed" || $6 != "modules" || ($2 in here)' "$t/all" "$t/res" > "$t/said"
+    back
+    if [ -n "$boots" ] && [ -L /boot/uInitrd ] && [ "$(readlink /boot/uInitrd | sed 's#.*/##')" != "uInitrd-$boots" ]; then
+        echo "image $boots failed $(room) - link" >> "$t/said"
+    fi
+    [ -s "$t/said" ] || echo "image - failed $(room) - none" > "$t/said"
+    cat "$t/said"
+    echo "image-boots ${boots:-$(tail -n 1 "$t/all")}"
+    bad=$(grep -c ' failed ' "$t/said" || true)
+    rm -rf "$t"
+    [ "$bad" = 0 ]
+}
+'''.replace("@SUM_HOOK@", SUM_HOOK).replace("@LOCK_CONF@", LOCK_CONF).replace("@HOOK@", SUM_HOOK_PATH).replace("@SEEN@", BOOT_SEEN) \
+    .replace("@LOCKCONF@", LOCK_CONF_PATH).replace("@LOCK@", BOOT_LOCK).replace("@DIR@", os.path.dirname(BOOT_LOCK))
+
 # Debian's initramfs has no network unless told. stdin: the IP= value, with IFACE for the
 # interface that holds the default route.
 PREPARE_DEBIAN = r'''
 set -eu
 IFS= read -r ip
 IFS= read -r want_dev || true      # network.interface, or nothing
-if ! dpkg -s clevis-initramfs >/dev/null 2>&1; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q %s >/dev/null
+# (before its packages: what they put in or take out goes into the mark, the lab of 26 Dec 2026)
+boot_lock || exit 1
+dpkg_left
+# (its install makes the running kernel's boot system at once, which fails on a full /boot once the packages are in: every
+# kernel's is looked at below. apt may run already: it is waited for)
+if ! pkg_in %s; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o DPkg::Lock::Timeout=300 %s >/dev/null </dev/null || pkg_in %s
 fi
 dev=$want_dev
 [ -n "$dev" ] || dev=$(ip -4 route show default | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)
@@ -66,12 +235,10 @@ w=/etc/initramfs-tools/hooks/kiwi-clevis-word
 cat > "$w.new" <<'KIWI_EOF'
 CLEVIS_HOOK_HEREKIWI_EOF
 if [ "$(cat "$w.new")" = "$(cat "$w" 2>/dev/null)" ]; then rm -f "$w.new"; else chmod 0755 "$w.new"; mv -f "$w.new" "$w"; changed=1; fi
-if [ -n "$changed" ]; then
-    update-initramfs -u >/dev/null 2>&1
-    echo updated
-fi
-''' % DEBIAN_PACKAGES
-PREPARE_DEBIAN = PREPARE_DEBIAN.replace("CLEVIS_HOOK_HERE", bootopen.CLEVIS_HOOK)
+boot_images || true
+if [ -n "$changed" ]; then echo updated; fi
+''' % ((DEBIAN_PACKAGES,) * 3)
+PREPARE_DEBIAN = BOOT_IMAGES + PREPARE_DEBIAN.replace("CLEVIS_HOOK_HERE", bootopen.CLEVIS_HOOK)
 
 # stdin: the disk's key, what it opened the last time (luks.known_opens, may be empty). stdout:
 # `device DEV`, `header SUM` and what is bound to it, or none; several DEV...: its system is on more than one (atrest.OWN_DISKS).
@@ -110,6 +277,15 @@ if [ -z "$bound" ]; then
     # advertisement): the old one first, while the key opens the disk, then the new one
     cryptsetup open --test-passphrase --key-file="$d/key" "$dev" >/dev/null 2>&1 || exit 1
     [ -n "$old" ] || exit 1
+    # the new one cannot be tried in the header before the old one goes: the same tree is tried here instead, a secret of no
+    # use sealed with it and opened again from this machine, as its boot system asks (no cmp: not every image has diffutils)
+    if [ -n "$prove" ]; then
+        head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$d/try"
+        if ! clevis encrypt sss "$tree" -y < "$d/try" > "$d/try.jwe" 2>/dev/null \
+                || ! timeout 40 clevis decrypt < "$d/try.jwe" > "$d/try.back" 2>/dev/null || [ "$(cat "$d/try")" != "$(cat "$d/try.back")" ]; then
+            echo "the new binding did not give the disk's key from here: the one before stays" >&2; exit 3
+        fi
+    fi
     echo "no room beside the old binding: it goes first, and the LUKS password opens the disk meanwhile"
     for slot in $old; do clevis luks unbind -f -d "$dev" -s "$slot" || exit 1; done
     clevis luks bind -y -k "$d/key" -d "$dev" sss "$tree" || { echo "the disk opens only with its key now" >&2; exit 1; }
@@ -181,17 +357,19 @@ LOOPBACK_PATH = "/etc/initramfs-tools/scripts/init-premount/kiwi-loopback"
 PREPARE_DROPBEAR = r'''
 set -eu
 keys=$(cat)
-if ! dpkg -s dropbear-initramfs >/dev/null 2>&1; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q dropbear-initramfs >/dev/null
+# (before its package: what it puts in goes into the mark, the lab of 26 Dec 2026)
+boot_lock || exit 1
+dpkg_left
+# (in, not only known: a purge that stopped halfway leaves it "config-files". Its install makes the running kernel's boot
+# system at once, which fails on a full /boot once the package is in: every kernel's is looked at below and said by its name)
+if ! pkg_in dropbear-initramfs; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o DPkg::Lock::Timeout=300 dropbear-initramfs >/dev/null </dev/null \
+        || pkg_in dropbear-initramfs
 fi
 d=/etc/dropbear/initramfs
-# the files below first, then the boot system made with them: the mark stays until that worked. Without it a second run after a
-# failed update-initramfs (/boot full) or a cut found the files right and said all is well (the review of 24 Dec 2026)
-due=/var/lib/kiwi-server/boot-ssh.due
-mkdir -p /var/lib/kiwi-server
+# the files below first, then every kernel's boot system made with them where it lacks them (boot_images: a failed
+# update-initramfs, /boot full, or a cut is found by the image, not by what this run changed; the review of 24 Dec 2026)
 changed=
-[ ! -e $due ] || changed=1
-: > $due
 if [ "$(cat $d/authorized_keys 2>/dev/null)" != "$keys" ]; then
     printf '%%s\n' "$keys" > $d/authorized_keys; chmod 0600 $d/authorized_keys; changed=1
 fi
@@ -205,8 +383,8 @@ if [ "$(cat $h 2>/dev/null)" != "$hook" ]; then
     printf '%%s\n' "$hook" > $h; chmod 0755 $h; changed=1
 fi
 %s
-[ -z "$changed" ] || { update-initramfs -u >/dev/null 2>&1; echo updated >&2; }
-rm -f $due
+[ -z "$changed" ] || echo "its files for the boot system changed" >&2
+boot_images || true
 dropbearkey -y -f $d/dropbear_ed25519_host_key | grep '^ssh-ed25519' | cut -d' ' -f1,2
 v=$(dropbear -V 2>&1 | grep -o 'v[0-9][0-9.]*' | head -1); echo "dropbear ${v#v}"
 '''
@@ -449,10 +627,30 @@ exit 3'''
 GIVEN = "kiwi-unlock-given"
 PREPARE_DRACUT_SSHD = (PREPARE_DRACUT_SSHD.replace("RING_TIMEOUT_FILES_HERE", RING_TIMEOUT_FILES.strip())
                        .replace("BOOT_UNLOCK_HERE", BOOT_UNLOCK))
-RING_TIMEOUTS_COREOS = "set -eu" + RING_TIMEOUT_FILES + r'''
+# CoreOS: what the deployment that boots next holds, the first that rpm-ostree lists (a staged or pending one, else the booted one).
+# The others, the booted one and the rollback, keep what they had until an OS update pushes them out: a look at the whole status
+# found them too (the lab proofs of 26 Dec 2026). `status --jsonpath` (never with --json: rpm-ostree refuses both) answers an
+# array of one, here on one line. No answer: said, and nothing done
+NEXT_DEPLOYMENT = r'''
+next_deployment() {
+    local got
+    got=$(rpm-ostree status --jsonpath '$.deployments[0]' 2>/dev/null | tr -d ' \n') || got=
+    case $got in
+        '[{'*'"booted":'*'}]') printf '%s' "$got" ;;
+        *) echo "rpm-ostree did not say what its next boot holds (status --jsonpath)" >&2; return 1 ;;
+    esac
+}
+field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\[\([^]]*\)\].*/\1/p"; }
+'''
+RING_TIMEOUTS_COREOS = "set -eu" + RING_TIMEOUT_FILES + NEXT_DEPLOYMENT + r'''
 set -- --track /etc/kiwi-curl/.curlrc --track /etc/systemd/system/clevis-luks-askpass.service.d/kiwi.conf
 [ -f /etc/systemd/system.conf.d/50-kiwi-watchdog.conf ] && set -- "$@" --track /etc/systemd/system.conf.d/50-kiwi-watchdog.conf
-if ! rpm-ostree status --json 2>/dev/null | grep -q 'kiwi-curl'; then
+# already in the next boot's: carried in (initramfs-etc), or taken in by its own regeneration (Boot SSH's)
+nx=$(next_deployment) || { echo unknown; exit 0; }
+have=
+case $(field "$nx" initramfs-etc) in *kiwi-curl*) have=1 ;; esac
+case $nx in *'"regenerate-initramfs":true'*) case $(field "$nx" initramfs-args) in *kiwi-curl*) have=1 ;; esac ;; esac
+if [ -z "$have" ]; then
     n=0
     until out=$(rpm-ostree initramfs-etc "$@" 2>&1); do
         case $out in
@@ -468,6 +666,69 @@ fi
 
 _CONNECTED = "kiwi-unlock-connected"
 SSH_PORT = {"debian": 2222, "armbian": 2222}      # else 22: CoreOS's initramfs sshd takes the normal port
+
+
+# why boot_images did not make a kernel's boot system, as a person reads it
+IMAGE_WHY = {"full": "the boot partition is full", "unread": "lsinitramfs could not read it", "unmarked": "kiwi-server's part "
+             "did not go into it", "uinitrd": "its uInitrd is not that image", "modules": "its kernel's modules are gone",
+             "link": "/boot/uInitrd points at another kernel's image", "left": "it still has Boot SSH's server"}
+NOT_LOOKED = {"none": "no kernel in /boot with its modules", "sum": "kiwi-server's mark for them could not be worked out",
+              "name": "a kernel in /boot has a name kiwi-server does not take"}
+
+
+def images_said(host, out, said=None):
+    """What boot_images said of a Debian or Armbian machine's boot systems (stdout of a script with BOOT_IMAGES): each one that
+    was not made is said by its kernel and why, once an apply (`said`: the kernels said already). The kernels whose boot system
+    is not as set ("-": not looked at), and whether the one it starts by default is one of them; kept for the apply's end
+    (images_left)."""
+    text = out.decode(errors="replace").splitlines()
+    lines = [ln.split() for ln in text if ln.startswith("image ")]
+    boots = next((ln.split()[1] for ln in text if ln.startswith("image-boots ") and len(ln.split()) > 1), "")
+    left = [w[1] for w in lines if w[2:3] == ["failed"]]
+    said = set() if said is None else said
+    on = host.cfg["unlock"].get("ssh")
+    for w in lines:
+        if w[2:3] != ["failed"] or w[1] in said:
+            continue
+        said.add(w[1])
+        why = w[5:] or [""]
+        if w[1] in ("-", "?"):
+            util.warn("%s: %s: its boot systems were not looked at. The next apply tries again"
+                      % (host.name, NOT_LOOKED.get(why[0], "they were not read")))
+            continue
+        room = (int(w[3]) >> 10) if len(w) > 3 and w[3].isdigit() else None
+        if why[0] == "said":
+            what = "update-initramfs failed%s" % (": " + " ".join(why[1:]) if why[1:] else "")
+        else:
+            what = IMAGE_WHY.get(why[0], "it was not read")
+        if why[0] == "full" and room is not None:
+            what += " (%d MB free)" % room
+        after = (" Started with that kernel, Unlock disk may not reach it." if on
+                 else " Started with that kernel, it still has Boot SSH." if w[4:5] == ["ssh"] else "")
+        util.warn("%s: its boot system for kernel %s was not made anew: %s.%s The next apply tries again"
+                  % (host.name, w[1], what, after))
+    host._boot_left = (left, bool(left) and (left == ["-"] or boots in left or "-" in left or "?" in left))
+    return host._boot_left
+
+
+def images_left(host):
+    """After an apply's steps for its disk: the kernels whose boot system the last look found not as set ("-": not looked at),
+    and whether the one it starts by default is among them. ([], False) on a machine whose boot systems were not to be made."""
+    return getattr(host, "_boot_left", None) or ([], False)
+
+
+def forget_images(host):
+    """Before an apply's steps for its disk (images_left)."""
+    host._boot_left = None
+
+
+def _boot_run(host, tgt, script, data=None):
+    """remote.run of a script with BOOT_IMAGES: one that fails leaves its boot systems not looked at (images_left)."""
+    try:
+        return remote.run(tgt, script, data)
+    except KiwiError:
+        host._boot_left = (["-"], True)
+        raise
 
 
 def debian_like(host):
@@ -668,7 +929,7 @@ def relays(fleet, servers, mesh_ip):
     from .cli import fleet_state, reported_sites
     moved = reported_sites(fleet)
     applied = (fleet_state(fleet).get("applied") or {}) if moved else {}
-    out = {}
+    out, ipv6 = {}, set()
     for h in fleet.hosts.values():
         if h.standby_of:
             continue
@@ -684,6 +945,11 @@ def relays(fleet, servers, mesh_ip):
                 continue
             ip = mesh_ip(server)
             if not ip:
+                continue
+            if ":" in str(ip):          # (the master forwards with an IPv4 DNAT rule, vpn-server's start.sh: no binding to a forward it cannot make)
+                if ring not in ipv6:
+                    util.warn("%s: no Tang port forward through the master: its VPN address %s is IPv6, and the forward is IPv4 only" % (ring, ip))
+                    ipv6.add(ring)
                 continue
             e = out.setdefault(ring, {"port": relay_port(ring), "to": "%s:%d" % (ip, int(port)), "clients": [], "kept": []})
             e["kept" if kept else "clients"].append(h)
@@ -1288,21 +1554,24 @@ def boot_ssh(host, tgt):
     _initramfs_ssh(host, tgt)
 
 
-def _initramfs_ssh(host, tgt, servers=None):
+def _initramfs_ssh(host, tgt, servers=None, images=None):
     """SSH in the initramfs, and its host key on record while the machine can vouch for it:
-    the boot partition is not encrypted, so that key is the only proof of who answers."""
+    the boot partition is not encrypted, so that key is the only proof of who answers. The kernels whose boot system was not
+    made with it (Debian, Armbian; images_said, `images` as there)."""
     from . import bootrelay
     # the masters its boot system dials, so that it is reached from outside its LAN too (backlog 209, 18 Dec 2026)
     relay = bootrelay.boot_targets(host)
     if debian_like(host):
-        script = PREPARE_DROPBEAR % (dropbear_conf(host), LOOPBACK_PATH, LOOPBACK_HOOK, bootrelay.debian_part(host, relay))
+        script = BOOT_IMAGES + PREPARE_DROPBEAR % (dropbear_conf(host), LOOPBACK_PATH, LOOPBACK_HOOK, bootrelay.debian_part(host, relay))
     else:
         part, say = bootrelay.coreos_part(host, relay)
         script = PREPARE_DRACUT_SSHD.replace("# KIWI_RELAY_PART", part).replace("# KIWI_RELAY_SAY", say)
     keys = ("\n".join(authorized_lines(host, servers)) + "\n").encode()
     if not debian_like(host):       # CoreOS: the script leaves early when it set the machine up with exactly this before
         script = "MARK=%s\n" % hashlib.sha256(script.encode() + b"\0" + keys).hexdigest()[:32] + script
-    out = remote.run(tgt, script, keys).decode(errors="replace").splitlines()
+    raw = _boot_run(host, tgt, script, keys) if debian_like(host) else remote.run(tgt, script, keys)
+    out = raw.decode(errors="replace").splitlines()
+    left = images_said(host, raw, images)[0] if debian_like(host) else []
     key = next((ln.strip() for ln in out if ln.startswith("ssh-ed25519 ")), "")
     if not key:
         raise KiwiError("%s: the initramfs has no SSH host key" % host.name)
@@ -1319,8 +1588,9 @@ def _initramfs_ssh(host, tgt, servers=None):
         lines = [ln for ln in lines if not ln.startswith(name + " ")] + ["%s %s" % (name, key)]
     lines = bootrelay.named(host, lines, key)       # and under its boot name (docs/design/one-address.md)
     util.write_bytes(path, ("\n".join(lines) + "\n").encode(), 0o600)
-    # which controllers' keys its boot system has now: the kit says `ready` by it
-    if takes_password(host):
+    # which controllers' keys its boot system has now: the kit says `ready` by it (a kernel's that was not made has the ones of
+    # before, and may still let a controller in that is gone)
+    if takes_password(host) and not left:
         got = _json_at(host.fleet, CONTROLLER_KEYS_IN)
         now = sorted(key_print(k) for k in controller_keys(host.fleet).values())
         if got.get(host.name) != now:
@@ -1328,6 +1598,7 @@ def _initramfs_ssh(host, tgt, servers=None):
             util.write_text(host.fleet.resolve_path(CONTROLLER_KEYS_IN), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
     # its tunnel key on record, and on the masters it dials (backlog 209)
     bootrelay.took(host, out, relay)
+    return left
 
 
 def _coreos_key(host, tgt, servers):
@@ -1498,6 +1769,136 @@ def boot_network_kargs(host):
     return coreos_t._unlock_kargs(host, [True])
 
 
+# Boot SSH turned off (unlock.ssh: false; backlog 535, the owner of 26 Dec 2026: "completely removed or just disabled?"): out of
+# the boot system with the next apply. What PREPARE_DROPBEAR and the tunnel (bootrelay.DEBIAN_PART) put there goes, and every
+# kernel's boot system is made again without it: its SSH server, the keys that may log in, its host key, the tunnel's key and
+# its dial scripts. Each image is looked at every time (boot_images: one an older release made, or one a run cut off left, is
+# found by itself), and "removed" is said once, when every kernel's image was read without Boot SSH's server, the copies
+# update-initramfs keeps of an image before (backup_initramfs=yes: initrd.img-VERSION.bak) that still hold it are gone, and
+# the package is purged. Until then the mark stays and the next apply tries again. stdout: "removed", "purge failed WHY",
+# and boot_images's lines.
+REMOVE_DROPBEAR = BOOT_IMAGES + r'''
+set -eu
+it=/etc/initramfs-tools
+due=/var/lib/kiwi-server/boot-ssh-off.due
+files="@LOOPBACK@ $it/hooks/kiwi-relay $it/scripts/init-premount/kiwi-relay $it/scripts/init-bottom/kiwi-relay $it/conf.d/kiwi-relay @POST_UPDATE@"
+# (all of it under the lock: a second apply waits and finds it gone, its package's purge changes what goes into the mark)
+boot_lock || exit 1
+dpkg_left
+there=
+case $(pkg_state dropbear-initramfs) in ''|not-installed) ;; *) there=1 ;; esac
+for f in $files /etc/dropbear/initramfs /etc/dropbear-initramfs @ON_MACHINE@ $due; do if [ -e "$f" ]; then there=1; fi; done
+if [ -n "$there" ]; then : > $due; fi
+# (its purge makes the running kernel's boot system at once: on a full /boot that fails once its hook is gone, the package left
+# "config-files" for the next apply. Every kernel's is looked at below and said by its name)
+purged=yes e=$(mktemp)
+case $(pkg_state dropbear-initramfs) in ''|not-installed) ;; *)
+    if ! DEBIAN_FRONTEND=noninteractive apt-get purge -y -q -o DPkg::Lock::Timeout=300 dropbear-initramfs >/dev/null 2>"$e" </dev/null; then
+        purged="$(grep -v '^W: ' "$e" | tail -n 1 | tr -cd '[:print:]' | cut -c1-120)"
+        [ -n "$purged" ] || purged="apt-get failed"
+        # its hook still there: every boot system made now would have it again
+        if [ -e /usr/share/initramfs-tools/hooks/dropbear ]; then rm -f "$e"; echo "purge failed $purged"; exit 0; fi
+    fi ;;
+esac
+# (Debian 12 and later keep its files in /etc/dropbear/initramfs, older ones and Armbian's in /etc/dropbear-initramfs)
+rm -rf /etc/dropbear/initramfs /etc/dropbear-initramfs @ON_MACHINE@
+for f in $files; do rm -f "$f"; done
+whole=1
+boot_images || whole=
+[ -n "$whole" ] || { rm -f "$e"; exit 0; }
+# when it had it: what each image holds, read: no SSH server in any (the mark says what went in); a copy of one before that
+# has it goes
+for f in /boot/initrd.img-*; do
+    [ -n "$there" ] && [ -f "$f" ] || continue
+    case $f in *.new) continue ;; esac
+    why=
+    if ! lsinitramfs "$f" 2>/dev/null </dev/null > "$e"; then why=unread
+    elif grep -qx 'usr/sbin/dropbear' "$e"; then why=left
+    fi
+    [ -n "$why" ] || continue
+    case $f in
+        *.bak|*.dpkg-bak) rm -f "$f" ;;
+        *) v=${f#/boot/initrd.img-}; note "$v" due; echo "image $v failed 0 ssh $why"; whole= ;;
+    esac
+done
+rm -f "$e"
+[ -n "$whole" ] || exit 0
+if [ "$purged" != yes ]; then echo "purge failed $purged"; exit 0; fi
+rm -f $due
+if [ -n "$there" ]; then echo removed; fi
+'''
+# The same on CoreOS and uCore: the boot system rpm-ostree makes with dracut-sshd (PREPARE_DRACUT_SSHD) gives way to the
+# image's own from the next boot on, and dracut-sshd, its keys, its host key and the tunnel go. RING_TIMEOUTS_COREOS carries
+# Clevis's time limits in after it (rpm-ostree does not do both). stdout: "removed" when something went.
+REMOVE_DRACUT_SSHD = OSTREE_WAITS + NEXT_DEPLOYMENT + r'''
+set -eu
+d=/etc/dracut-sshd k=/etc/ssh/dracut_ssh_host_ed25519_key r=@ON_MACHINE@ mf=/etc/kiwi-server/unlock-boot.mark
+there= regen=
+# what the next boot holds counts, not the rollback's (that has it until an OS update pushes it out). Not known: nothing done
+nx=$(next_deployment) || exit 1
+# (its own regeneration, which PREPARE_DRACUT_SSHD turned on: by its files there, or by what it took in)
+case $nx in *'"regenerate-initramfs":true'*)
+    if [ -e $d ] || case $(field "$nx" initramfs-args) in *kiwi-*) true ;; *) false ;; esac; then regen=1 there=1; fi ;;
+esac
+layered() { case $(field "$1" requested-packages) in *'"dracut-sshd"'*) true ;; *) false ;; esac; }
+if layered "$nx"; then there=1; fi
+for f in $d $k $k.pub $r $mf; do if [ -e "$f" ]; then there=1; fi; done
+[ -n "$there" ] || exit 0
+if [ -n "$regen" ] && ! out=$(ostree_waits initramfs --disable 2>&1); then
+    case $out in *"already disabled"*) ;; *) printf '%s\n' "$out" >&2; exit 1 ;; esac
+fi
+if layered "$nx"; then
+    if ! out=$(ostree_waits uninstall dracut-sshd 2>&1); then
+        case $out in *"not currently requested"*|*"not requested"*) ;; *) printf '%s\n' "$out" >&2; exit 1 ;; esac
+    fi
+fi
+rm -rf "${d:?}" "${r:?}"; rm -f $k $k.pub $mf
+echo removed
+# another deployment, kept for a rollback, still has it in its boot system on /boot (the next one: no longer)
+nx=$(next_deployment) || exit 0
+had() { tr -d ' \n' | grep -o '"requested-packages":\[[^]]*\]' | grep -c '"dracut-sshd"' || true; }
+if [ "$(rpm-ostree status --json 2>/dev/null | had)" -gt "$(printf '%s' "$nx" | had)" ]; then echo "kept for a rollback"; fi
+'''
+
+
+def boot_ssh_off(host, tgt, images=None):
+    """Boot SSH is off (unlock.ssh: false): none of it stays in its boot system after this apply, and its tunnel key goes from
+    the masters (backlog 535). Its default stays as it is (on for an encrypted machine). True when something went; a failure is
+    said, and the next apply tries again: a kernel's boot system that was not made by its kernel (images_said, `images` as
+    there)."""
+    from . import bootrelay
+    if host.cfg["unlock"].get("ssh") or host.target not in ("debian", "armbian", "coreos", "ucore") or _way(host) == "not encrypted":
+        return False            # (a disk that is not encrypted never had it)
+    script = (REMOVE_DROPBEAR if debian_like(host) else REMOVE_DRACUT_SSHD).replace("@ON_MACHINE@", bootrelay.ON_MACHINE) \
+        .replace("@LOOPBACK@", LOOPBACK_PATH).replace("@POST_UPDATE@", bootrelay.POST_UPDATE_PATH)
+    try:
+        out = _boot_run(host, tgt, script) if debian_like(host) else remote.run(tgt, script)
+        went = b"removed" in out.splitlines()
+        purge = next((ln[len("purge failed "):] for ln in out.decode(errors="replace").splitlines() if ln.startswith("purge failed ")), None)
+        if purge is not None:       # (its hook still there: nothing else was changed)
+            util.warn("%s: its Boot SSH is off, but dropbear-initramfs was not purged (%s)%s. The next apply tries again"
+                      % (host.name, purge[:120], "" if b"image " in out else ": it is still in its boot systems"))
+        if debian_like(host):
+            left, default = images_said(host, out, images) if b"image " in out else (["-"] if purge is not None else [], True)
+            host._boot_left = (left or (["dropbear-initramfs"] if purge is not None else []), default)
+    except KiwiError as e:
+        util.warn("%s: its Boot SSH is off, but still in its boot system: %s. The next apply tries again" % (host.name, str(e).splitlines()[-1][:160]))
+        return False
+    bootrelay.no_boot_ssh(host)
+    got = _json_at(host.fleet, CONTROLLER_KEYS_IN)          # (no controller's key is in its boot system any more)
+    if host.name in got:
+        del got[host.name]
+        util.write_text(host.fleet.resolve_path(CONTROLLER_KEYS_IN), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
+    if went:
+        util.say("%s: Boot SSH is out of its boot system%s" % (host.name, "" if debian_like(host) else " from its next boot on" + (
+            "; its previous deployment, kept for a rollback, has it until the next OS update" if b"kept for a rollback" in out else "")))
+    return went
+
+
+class BootSSHFailed(KiwiError):
+    """The binding was made or checked before Boot SSH failed."""
+
+
 def bind(host, tgt, servers, force=False):
     """Bind the disk to the host's rings; what is already right stays as it is. `force`: bound
     again even so, to the rings' keys as they are now (a ring's keys were rotated)."""
@@ -1510,11 +1911,12 @@ def bind(host, tgt, servers, force=False):
     wanted_tree = tree(host, servers)
     leash = leash_script(host, wanted_tree)     # (a leash that cannot work is refused before the disk changes)
     iface = str((host.cfg.get("network") or {}).get("interface") or "")     # a board with two ports: the one named
-    if not coreos and b"updated" in remote.run(tgt, PREPARE_DEBIAN, (_ip_setting(host) + "\n" + iface + "\n").encode()):
-        util.say("%s: the initramfs now brings up the network at boot" % host.name)
+    said = set()        # (the kernels whose boot system was not made, said once: the steps below try them again)
+    if not coreos:
+        out = _boot_run(host, tgt, PREPARE_DEBIAN, (_ip_setting(host) + "\n" + iface + "\n").encode())
+        if not images_said(host, out, said)[0] and b"updated" in out:
+            util.say("%s: the initramfs now brings up the network at boot" % host.name)
     changed = _rebind(host, tgt, key, wanted_tree, force=force, servers=servers)
-    from . import tangkeys          # (the Tang servers it was bound to before answer for it no longer: tangkeys.allowed)
-    tangkeys.applied_now(host.fleet, host.name, tangkeys.binding(host.cfg["unlock"]))
     if coreos and b"updated" in remote.run(tgt, BOOT_NETWORK_COREOS, ("\n".join(boot_network_kargs(host)) + "\n").encode()):
         util.say("%s: its boot brings up the network for its Tang servers from the next boot on" % host.name)
     # (CoreOS too: one that stood alone first opened with its password only, and never rebooted for updates again once it
@@ -1533,10 +1935,19 @@ def bind(host, tgt, servers, force=False):
         util.say("%s: the leash is on: when the Tang servers of its site are gone for a while it reboots locked" % host.name)
     elif b"removed" in remote.run(tgt, REMOVE_LEASH):
         util.say("%s: the leash is off" % host.name)
-    if coreos and not host.cfg["unlock"].get("ssh") and b"updated" in remote.run(tgt, RING_TIMEOUTS_COREOS):
+    if not host.cfg["unlock"].get("ssh"):      # (first: on CoreOS its own boot system gives way before the time limits go in)
+        boot_ssh_off(host, tgt, said)
+    timeouts = remote.run(tgt, RING_TIMEOUTS_COREOS) if coreos and not host.cfg["unlock"].get("ssh") else b""
+    if b"updated" in timeouts:
         util.say("%s: the unlock at boot gives a silent Tang server seconds, not minutes, from the next boot on" % host.name)
+    elif b"unknown" in timeouts:
+        util.warn("%s: rpm-ostree did not say what its next boot holds: Clevis's time limits stay as they are. The next apply "
+                  "asks again" % host.name)
     if host.cfg["unlock"].get("ssh"):
-        _initramfs_ssh(host, tgt, servers)
+        try:
+            _initramfs_ssh(host, tgt, servers, said)
+        except KiwiError as e:
+            raise BootSSHFailed(str(e)) from e
         if coreos:
             util.say("%s: SSH in the initramfs comes with the next boot" % host.name)
     try:        # its data disks: bound to the same keys, its LUKS password in a second key slot
@@ -1551,6 +1962,12 @@ def bind(host, tgt, servers, force=False):
     left = sorted(at for at, words in got.items() if words not in DATA_FINE + ("missing",))
     if force and left:
         raise KiwiError("%s: its data disk at %s is still bound to the old Tang keys: %s" % (host.name, left[0], got[left[0]]))
+    # its binding on record once every disk of it has it: the Tang servers it was bound to before answer for it no longer
+    # (tangkeys.allowed). Before its data disks, a data disk still bound to them stayed locked at its next start (the review of
+    # 26 Dec 2026); one that was not looked at, or did not take it, keeps them answering until the next apply
+    from . import tangkeys
+    if not left and (got or not data_rows(host)):
+        tangkeys.applied_now(host.fleet, host.name, tangkeys.binding(host.cfg["unlock"]))
     return changed
 
 
@@ -1835,12 +2252,12 @@ def data_disks(host, tgt, wanted_tree=None, servers=None, password_only=False, a
     lines = ["%s %s %s" % (at, w, util.b64(data_key(host, at)) if w == "file" else marks.get(at, "-")) for at, w in rows]
     from . import tangkeys
     if prove:
-        tangkeys.let(host.fleet, servers, [host.name], 2, person=False)
+        tangkeys.lend(host.fleet, servers, [host.name], 2)
     try:
         said = remote.run(tgt, DATA_SCRIPT, ("\n".join(head + lines) + "\n").encode()).decode(errors="replace")
     finally:
         if prove:
-            tangkeys.shut(host.fleet, servers, [host.name])
+            tangkeys.unlend(host.fleet, servers, [host.name])
     out, has_it = {}, []
     for ln in said.splitlines():
         if not ln.startswith("data "):
@@ -1974,13 +2391,13 @@ def _rebind(host, tgt, key, wanted_tree, force=False, servers=None):
     from . import tangkeys
     prove = bool(old) and servers is not None and not _forwarded_rings(host) and OPERATOR not in [str(r) for r in host.cfg["unlock"]["rings"]]
     if prove:
-        tangkeys.let(host.fleet, servers, [host.name], 2, person=False)
+        tangkeys.lend(host.fleet, servers, [host.name], 2)
     data = "%s\n%s\n%s\n%s\n%s\n" % (key, dev, json.dumps(wanted_tree, separators=(",", ":")), old, "prove" if prove else "")
     try:
         said = remote.run(tgt, BIND_SCRIPT, data.encode())
     finally:
         if prove:
-            tangkeys.shut(host.fleet, servers, [host.name])
+            tangkeys.unlend(host.fleet, servers, [host.name])
     if b"self-unlock off" in said:
         util.warn("%s: Self-unlock is off: its LUKS header has no room for both" % host.name)
     if b"no room beside the old binding" in said:
@@ -2103,7 +2520,15 @@ def locked_advice(host, fleet_path, app=None):
         typed = ("kiwi-server unlock %s %s --manual sends its LUKS password" % (util.typed_path(fleet_path), host.name) if ssh
                  else "type the LUKS password in secrets/luks/%s.key at its console" % host.name)
     if not host.cfg["unlock"].get("rings"):
-        return typed[0].upper() + typed[1:]
+        return typed if typed.startswith("kiwi-server ") else typed[0].upper() + typed[1:]     # (a command as it is typed)
+    if waits_for_a_person(host):
+        # its Tang servers are silent for it on purpose: nobody has to power anything on (the lab, 26 Dec 2026: an On demand
+        # machine was told its machines were unreachable)
+        from . import tangkeys
+        why = {"on-demand": "At boot: On demand", "planned": "At boot: Planned restarts"}.get(
+            tangkeys.mode(host.cfg.get("unlock"), getattr(host.fleet, "defaults", None)), "automatic unlock is paused")
+        return "it waits for a person (%s): %s" % (why, "Unlock disk opens it" if app else
+                                                    "kiwi-server unlock %s %s opens it" % (util.typed_path(fleet_path), host.name))
     who = []
     try:
         servers = ring_servers(host.fleet, lambda x: None)
@@ -2477,9 +2902,38 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
     if elsewhere:
         deadline = min(deadline, clock() + 30)
     # tunnels where another key answered: nothing sent there, and not asked again; the others and the LAN are tried on,
-    # one wrong tunnel does not stop the unlock (the review of 18 Dec 2026)
-    wrong, doubts = {}, {}
+    # one wrong tunnel does not stop the unlock (the review of 18 Dec 2026). So on its LAN too: its name answered with the key of
+    # another machine (the lab, 26 Dec 2026: NAME.home led to `::`, the host's own port 2222), and its fixed address is tried on.
+    # A new installation of it gets the one-time password there, once no way of it answers with the key on record
+    wrong, doubts, strangers = {}, {}, []
+
+    def took(r, a, sshport, via):
+        """True: the disk is open; None: no try was counted, go on; else raises."""
+        nonlocal last
+        if r.returncode == 0:
+            util.say("%s: the disk is open; the machine goes on booting" % host.name)
+            return True
+        if r.returncode == 255 and GIVEN.encode() in (r.stdout or b""):
+            # CoreOS: it handed over to the system, and took the session with it, before the last word came. Or the
+            # connection was lost: its boot system has the password and counts the tries, so it is never sent twice
+            why = _over(host, (a, sshport, via), deadline, clock, sleep)
+            if why:
+                raise _not_known(host, why, "its boot system has the LUKS password")
+            util.say("%s: the disk is open; the machine goes on booting" % host.name)
+            return True
+        if r.returncode == 255:         # ssh's own failure: no session, so no try was counted
+            last = _last_words(r)
+            return None
+        said = r.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["no message"]
+        # Debian 13's cryptroot-unlock can give up waiting for its own helper after the disk
+        # opened (an Armbian board, 23 Nov 2026: "Timeout reached while waiting for PID"):
+        # a boot system that goes away has opened the disk
+        if "Timeout reached" in said[0] and not _over(host, (a, sshport, via), clock(), clock, sleep):
+            util.say("%s: the disk is open; the machine goes on booting" % host.name)
+            return True
+        raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again" % (host.name, said[0]))
     while clock() < _until(ways, wrong, doubts, deadline):
+        answered = False
         for a, sshport, via in ways:
             if (a, sshport) in wrong or not remote._answers(a, sshport):
                 continue
@@ -2491,41 +2945,28 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
             except subprocess.TimeoutExpired:
                 raise KiwiError("%s: its boot system took the connection and did not open the disk within %d s: type the LUKS "
                                 "password at its console, then update it" % (host.name, TYPED_TAKES))
-            if _key_not_on_record(r) and via:
-                # through a tunnel only the boot key on record: a stranger there gets nothing, not even the one-time key
-                wrong[(a, sshport)] = via
-                util.warn("%s: at %s an SSH host key that is not on record answers: nothing sent there" % (host.name, via))
-                continue
             if _key_not_on_record(r):
-                r = _as_new_installation(host, a, sshport, runner)
-            if r.returncode == 0:
-                util.say("%s: the disk is open; the machine goes on booting" % host.name)
-                return True
-            if r.returncode == 255 and GIVEN.encode() in (r.stdout or b""):
-                # CoreOS: it handed over to the system, and took the session with it, before the last word came. Or the
-                # connection was lost: its boot system has the password and counts the tries, so it is never sent twice
-                why = _over(host, (a, sshport, via), deadline, clock, sleep)
-                if why:
-                    raise _not_known(host, why, "its boot system has the LUKS password")
-                util.say("%s: the disk is open; the machine goes on booting" % host.name)
-                return True
-            if r.returncode == 255:         # ssh's own failure: no session, so no try was counted
-                last = _last_words(r)
+                # (through a tunnel only the boot key on record: a stranger there gets nothing, not even the one-time key)
+                wrong[(a, sshport)] = via or a
+                strangers += [] if via else [(a, sshport)]
+                util.warn("%s: at %s an SSH host key that is not on record answers: nothing sent there" % (host.name, via or a))
                 continue
-            said = r.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["no message"]
-            # Debian 13's cryptroot-unlock can give up waiting for its own helper after the disk
-            # opened (an Armbian board, 23 Nov 2026: "Timeout reached while waiting for PID"):
-            # a boot system that goes away has opened the disk
-            if "Timeout reached" in said[0] and not _over(host, (a, sshport, via), clock(), clock, sleep):
-                util.say("%s: the disk is open; the machine goes on booting" % host.name)
+            answered = True
+            if took(r, a, sshport, via):
                 return True
-            raise KiwiError("%s: the initramfs did not take the LUKS password (%s) — it counts tries; see the console before trying again" % (host.name, said[0]))
+        if strangers and not answered and luks.one_time_key(host):
+            a, sshport = strangers.pop(0)
+            if took(_as_new_installation(host, a, sshport, runner), a, sshport, None):
+                return True
         sleep(3)
     if doubts:
         raise KiwiError("%s: nothing sent: %s" % (host.name, next(iter(doubts.values()))[2]))
     if wrong:
         raise KiwiError("%s: at %s an SSH host key that is not on record answered, and nowhere else did its boot system: "
-                        "nothing sent" % (host.name, " and ".join(sorted(set(wrong.values())))))
+                        "nothing sent%s" % (host.name, " and ".join(sorted(set(wrong.values()))),
+                                            "" if not strangers or luks.one_time_key(host) else
+                                            ". If it was reinstalled, build its install media again: there is no one-time LUKS "
+                                            "password (%s) for a new installation" % luks.once_file(host)))
     if elsewhere:
         raise util.NamedError("boot-unreachable", "%s: boot system unreachable from the control node (site %s). Unlock it from "
                               "its site, via a Tang server, or at its console." % (host.name, _site(host)))

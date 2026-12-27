@@ -89,11 +89,12 @@ class Bus:
     def unmount(self, path):
         self._call(path, FS, "Unmount", "(a{sv})", ({},), "()")
 
-    def open_for_writing(self, path):
-        """The block device open for writing, as a file descriptor of this process (O_EXCL: refused while in use)."""
+    def open_for_writing(self, path, mode="w"):
+        """The block device open for writing, as a file descriptor of this process (O_EXCL: refused while in use); `mode`
+        "rw" to read it back too (an SD card, card.py)."""
         GLib = self.GLib
         flags = GLib.Variant("i", os.O_EXCL | os.O_CLOEXEC)
-        (index,), fds = self._call(path, BLOCK, "OpenDevice", "(sa{sv})", ("w", {"flags": flags}), "(h)", fds=True)
+        (index,), fds = self._call(path, BLOCK, "OpenDevice", "(sa{sv})", (mode, {"flags": flags}), "(h)", fds=True)
         fd = fds[index]
         for other in fds:
             if other != fd:

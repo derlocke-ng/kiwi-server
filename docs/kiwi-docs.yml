@@ -26,6 +26,7 @@ pages:
   - network.md: The network
   - machines.md: Machines
   - boards.md: Boards
+  - write-card.md: Write an SD card
   - backups.md: Backups
   - recovery.md: Recovery
   - security.md: Security
@@ -101,4 +102,4 @@ pages:
   - design/two-accounts.md: "Design: two accounts apps"
   - design/website.md: "Design: a public website"
   - design/disks.md: "Design: data disks, picked not typed"
-  - design/debian-baseline.md: "Design: the security baseline of a Debian machine"
+  - design/debian-baseline.md: "Design: the security baseline of a server"

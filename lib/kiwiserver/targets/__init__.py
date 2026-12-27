@@ -46,6 +46,7 @@ AGENT = "/usr/local/sbin/kiwi-agent"                  # machineagent.SCRIPT_PATH
 TANG_ASK = "/run/kiwi-server/tang.ask"                  # its maintenance window asks the control node to let its Tang servers answer
 KEY_ONLY = "/usr/local/sbin/kiwi-key-only"             # unlock.KEY_ONLY_PATH (as RINGS_ANSWER)
 GATE = "/usr/local/sbin/kiwi-standby"                  # partstandby.GATE_PATH (as RINGS_ANSWER)
+APPLY_LOCK = "/run/kiwi-apply.lock"                   # machineagent.APPLY_LOCK: held by whatever applies there
 GATE_ASKS = "kiwi-standby heard 2"                     # partstandby.HEARD: a gate that answers the window's question
 # the backup jobs a restart waits for (modules backup and backup-server): running, not waiting to try again
 BACKUP_JOBS = "kn-backup.service kn-backup-test.service '*-backup-offsite.service'"
@@ -177,6 +178,13 @@ fi
 if [ -x %(rings)s ] && ! %(rings)s; then echo "$why, but the rings that open its disk do not answer: a later window"; stay; fi
 if [ -x %(key)s ] && ! %(key)s; then echo "$why, but nobody would unlock its disk: a later window"; stay; fi
 if [ "$(date +%%s)" -ge "$end" ]; then echo "$why, but its update window is over: the next window"; stay; fi
+# an apply over SSH or the machine agent's own (they hold %(lock)s) ends first, and none begins until the reboot: one cut off
+# in its middle left a disk's binding or its boot system half made (the review of 26 Dec 2026)
+if command -v flock >/dev/null 2>&1; then
+    exec 8>>%(lock)s
+    n=$(left); [ "$n" -gt 0 ] || n=1
+    if ! flock -w "$n" 8; then echo "$why, but an apply ran until the window's end: the next window"; stay; fi
+fi
 rm -f %(held)s %(skipped)s
 echo "$why, rebooting"
 mkdir -p /run/kiwi-server && echo "an update (its update window)" > /run/kiwi-server/going-down
@@ -217,7 +225,7 @@ def window_restart_sh(host):
                              "self": "updates" if itself else "", "unlock": selfunlock.PATH,
                              "ask": selfunlock.ASK, "asked": selfunlock.ASKED, "firmware": selfunlock.FIRMWARE, "key": KEY_ONLY, "agent": AGENT,
                              "awk": FWUPD_LOCK_AWK, "held": HELD_FILE, "rings": RINGS_ANSWER, "tang_ask": TANG_ASK, "jobs": BACKUP_JOBS,
-                             "skipped": SKIPPED_FILE, "gate": GATE, "asks": GATE_ASKS,
+                             "skipped": SKIPPED_FILE, "gate": GATE, "asks": GATE_ASKS, "lock": APPLY_LOCK,
                              # the control node itself: its own answer says nothing about the time after its boot
                              "only": " standby" if "control" in (getattr(host, "modules", None) or ()) else "",
                              "turn": WINDOW_TURN % {"path": turns.PATH, "held": HELD_FILE} if two else "",

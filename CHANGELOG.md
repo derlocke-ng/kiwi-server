@@ -1,5 +1,89 @@
 # Changelog
 
+## 2.446.0 — 2.446.0: a CA rotation no longer locks phones out
+
+- A CA rotation no longer locks phones and older Java clients out: a new CA and the cross certificate of a rotation carry the name constraint without a leading dot (home, not .home), as RFC 5280 writes it. Android 16, Java 21.0.1 and Java 17.0.9 refused the dotted form (measured); OpenSSL, Go and Java 21.0.13 take both. The domain's own name is now permitted too. A rotation begun before this release keeps its dotted cross certificate: undo it and begin another one.
+- tls.name_constraints is checked entry by entry before any key is made: an empty entry, a dot at the end, a wildcard, a comma or a line break inside, and a value that is no list are refused with a sentence that names the entry. Left out or an empty list still means no constraint.
+- Every node refuses its admin pages to a group without the admin switch however the group reaches it; a new group never gets a master's plain or isolated subnet; with two masters, access changes give both the same groups and say when they differ; reach, LAN group subnets and plain peers take IPv4 only, and never a master's or a boot name's address; federation.yaml's share and from are lists.
+- The Flatpak build names GNU's mirrors as further tries for xorriso and cpio; the pinned checksums are unchanged.
+- Tests: 394 new tests for safety checks that no test noticed (secret store, backups, erase, network delete, recovery, access, sign-up); a test of shown times no longer depends on the order the tests run in.
+
+## 2.445.0 — 2.445.0: a board's build stops instead of compiling a kernel
+
+- A board's image build stops with a plain sentence when Armbian's cache has no kernel for it, instead of compiling one for hours; its settings offer Build version (armbian.build_ref: branch, tag or full commit ID) and Build kernel (armbian.kernel_build).
+
+## 2.444.0 — 2.444.0: write a board's SD card
+
+- Write card… beside a board's Download: its SD card written in this computer or in a card reader of a machine of the network, read back after the write; only plainly removable cards are offered, never a disk in use or one the network knows, and anything else only with its name typed (`kiwi-server card`).
+- secrets autolock and secrets screen-watch ask about this computer and need no network; a bare machine with a plain system disk is no longer refused over a data disk key it never gets; the move plan lists only encrypted data disks; docs/words.md names the machine agent and Kiwi Agent.
+- adding a device or setting up a machine names the master that was not told and why (the page, Kiwi, Kiwi Server, the control node's log); before, enroll's warnings were dropped when it ended well.
+- a master's WireGuard endpoint in both forms: the unlock gate reads IPv6 handshakes, an IPv6 master is written in brackets in configs, the masters' link and the standby list, the OpenWrt script takes one; a Tang server at an IPv6 VPN address gets no IPv4 forward, with a warning.
+
+## 2.443.0 — 2.443.0: hardening
+
+- Hardening: the kernel settings of the security baseline are written on every server, on Fedora CoreOS, CoreOS in RAM and uCore too (before: Debian and Armbian). New in it: no answers to broadcast pings, `secure_redirects` off.
+- Hardening: a master's VPN client opens nothing towards its exit tunnel (kiwi-modules 0.238.1).
+- /unlock/all takes at most as many machine names as /api/jobs, with the same answer. An apply whose Boot SSH update failed says "its Boot SSH was not updated", no longer "not all of its Tang servers answered".
+- A desktop's agent keeps watching its connection when the system bus goes at the moment a round ends (agent 62).
+
+## 2.442.1 — 2.442.1: a board's image builds on a Podman machine
+
+- Fixed: a board's image builds on a machine that runs Podman and also has Docker installed (uCore). Before, the build ended at once with "failed to connect to the docker API". The builder takes the container runtime the machine's stack runs under, if it answers; else the one that answers.
+
+## 2.442.0 — 2.442.0: installs over the VPN finish again, a board's image to download, the control node answers during jobs
+
+- Fixed: an install over the VPN finishes without a hand on the machine again. With two masters the one-time VPN key is on both, so a control node behind the second master reaches the machine. Install media made right after the key's group was made or changed wait until the masters have its rules, and say so, where they asked for applies before. A one-time key that cannot be taken off a master that does not answer is said and taken off at that master's next apply. (kiwi-stack 0.9.98, kiwi-modules 0.238.0 with mesh 0.10.2)
+- Fixed: Boot SSH and Clevis's time limits for a silent Tang server reach every kernel's boot system on Debian and Armbian, not only one. A machine started with an older kernel from the boot menu waited at its screen. Each image is checked at every apply and made again where it lacks what is set, so a machine in that state is put right by its next apply.
+- New: a kernel whose boot system could not be made (a full boot partition, a failed hook) is named in the apply's output, with why. The others are made all the same, the apply ends as not all applied, and the next apply tries again. An update does not restart a machine while the boot system of the kernel it starts is not as set.
+- Fixed: on an Armbian board, /boot/uInitrd is the boot system of the kernel /boot/Image names, also after another kernel's was made.
+- Fixed: a look at the machines writes what it found within its turn, so a slower look before it no longer puts back an older answer (the Local AI page could show a machine as not running). kiwi-standby-pull ends after the word on its way.
+- Changed: the audit log's row shows what was set: At boot's value, whether automatic unlock was paused or resumed, and which Tang server was switched or rotated.
+- API: GET /api/settings gives a field its own buttons as the settings place has them, each with its act; Use for data…'s place gives what each way does as its form's desc.
+- New: Add a machine > Board ends in a built image to download. It is encrypted (LUKS) by default and built on a machine of the network that has 4 GB RAM and 30 GB free; the form names those machines, the default gateway and the DNS server. Image ready shows file, size and SHA-256 with Download on the page, Save… in Kiwi Server, and the same for Kiwi. Set up unlocks, adopts and applies its first start. Orange Pi 4 LTS is suggested.
+- Changed: the page and the apps show no kiwi-server commands as a machine's next step. A controller's Download of install media is an act with the file's address, name, size and SHA-256.
+- Fixed: the control node answers every request while a job runs. Before, a phone that set its key for the boot systems and then asked for its watch token held every request (the agents' reports, the page, the app) until that job ended. At most 16 requests wait for a running job; one more is answered at once with "A job is running: try again in a moment."
+- Fixed: a controller whose join answer did not arrive gets it again with the same invite and key, also while its request waits for a yes.
+- Fixed: the network backup on a boot partition: the copy before it stays until the new one is read back; the writer removes only its own files there; a /boot that is read-only gets the copy and is read-only again afterwards on every way out (before, a file system mounted ro stayed read-write); a boot partition not mounted for a moment keeps the record of its copy.
+- New: Delete network's end names, in Left, each machine whose network backup stays or may stay on its boot partition. Before an erase, a data disk known only from the record of a machine that does not answer has its row.
+
+## 2.441.0 — 2.441.0: Boot SSH really off, Erase and joining hardened
+
+- New: Boot SSH that is turned off is removed from a machine's boot system at the next apply: its SSH server, its keys and its relay, and its tunnel key on the masters. On Fedora CoreOS and uCore from the next boot on; the previous deployment, kept for a rollback, has it until the next OS update.
+- New: Remove and erase deletes the network backup on a machine's boot partition before the first key slot goes (its own files alone), and names a copy that stays or may stay, also at the end of Delete network; Remove alone names it.
+- New: install media of a machine installed over the VPN make the group kiwi-join where the network has no group for its one-time VPN key, as the first phone code does.
+- Changed: Delete network runs once at a time on a controller: a second run says which one runs. At its end it names a removal by the control node that did not come back, with its data disks as not known.
+- Changed: the question before an erase shows data disks known only from their LUKS password's record; a disk seen twice is no longer called a copy.
+- Fixed: Remove keeps the note of a data disk its erase did not take; when it cannot be written, the machine stays and the command says so. Delete network keeps what a removal noted across a cut.
+- Fixed: a machine that opens only at its screen and does not answer is said to perhaps wait for its LUKS password there; a person's Reboot opens the disk as long as a planned restart does.
+- API: the CA certificate's Download is a download act ({download, name, size, sha256}); a machine's Disks and Use for data… answer a controller as places; a place's JSON leaves out buttons and menu entries the page has no way for.
+- Hardening after outside reviews: Disk unlock (Unlock disk minutes, new bindings, restarts in the maintenance window, the audit log), Erase and Remove, and joining (a machine's one-time VPN key, the first run).
+
+## 2.440.0 — 2.440.0: a phone's key is on the masters before its join is answered
+
+- Fixed: a phone's own WireGuard key is on each master before its join is answered (it took 10 to 15 s after, because each master loaded a changed config only every 10 s); the answer of POST /api/devices says per master whether it has it (`masters: [{name, ready}]`), and a join with a master off no longer waits 15 s for it (kiwi-modules 0.237.0, vpn-server 1.17.0).
+- Fixed: a Pi-hole no longer loses the network's names when an apply moves them between its names file and the zone's view (kiwi-stack 0.9.97).
+- Fixed: with a second master in use, machines without their place on it yet keep their names on every Pi-hole.
+- Fixed: two applies of one machine at once: the first one's end no longer removes the second one's role script (kiwi-stack 0.9.97).
+- Fixed: a standby master added with Add gets install media with Boot SSH (and the Tang servers at home), as a master does.
+- Fixed: the first admin account is made when the Accounts app comes later, also when the first-run answers had no Accounts.
+- Fixed: `desktop set` on a controller finds a desktop the control node enrolled since the last sync.
+- Fixed: a machine's name that no DNS server answers no longer holds a command for minutes: after 3 s its addresses are tried.
+- Fixed: App naming's help no longer shows another network's name as its example.
+- Tests: the app's walk waits until Access rules has read its rules; a failed wait of the quiet watch's test says whether the watch still runs; a drill that measures a join in a simulated network with two masters.
+
+## 2.439.0 — 2.439.0: Review for sign-ups, settings set where shown, Kiwi Server as a Flatpak
+
+- New: Accounts: a sign-up request has one button, Review; it opens the request (who, their words, when, what Accept makes) with Deny and Accept inside.
+- New: a machine's Overview, its Next step and Rebuild…, and Erase everywhere lead from the words that name a setting to where it is set (Restart scheduled, Suspended and Wake-on-LAN, After install, Role, Restore after rebuild, Apps, the backup server's retention); a muted warning has Unmute, a data disk Disks…, and the Apps chips on Machines open a machine's apps.
+- New: Machines: the load's three bars stand under CPU, RAM and DISK; on a phone and in a narrow Kiwi Server the same as a line under each machine.
+- New: Kiwi Server as a Flatpak does what the installed app does on this computer (Connect, Kiwi Agent, kill switch, timers, operator Tang, certificates) and has the build tools of install media; `kiwi-server stick`, and Write stick… in the app, write install media onto a USB stick through UDisks2.
+- New: Kiwi Server shows the bar of a job on the control node that someone else started, and its sidebar counts a machine waiting for unlock.
+- Changed: a rotation of the service secrets ends the desktop enrolment codes that are out; make new ones after it.
+- Changed: words: Power on (was Wake), Kiwi (was Kiwi app), Use old key (was Restore old key and Revert key).
+- API: /api/home has waiting, waiting_all and each fact's to; /api/watch has restarted; /api/v1/events sends applying; POST /api/settings answers with said; /api/steps carries links; a sign-up request row has opens.
+- Hardening after an outside review: joining (enrolment codes, controller invites, one-time VPN keys, the first contact), and what the reverse proxy's log keeps of a request (kiwi-modules 0.236.1).
+- Tests: the drills of Disk unlock run on the VM host they are given.
+
 ## 2.438.0 — 2.438.0: Disk unlock with one setting and one button; a master at home; the applying bar
 
 - New: Disk unlock: one setting, At boot (Automatic, Planned restarts, On demand), for every machine and PC, asked in the first-run wizard and every Add; one button, Unlock disk (also Unlock all), on Overview, Machines, a machine's page and Disk unlock, in Kiwi and the CLI. Each machine has a key of its own on each Tang server, so a Tang server is silent for one machine without a change to its disk; Pause automatic unlock for the whole network; a Tang server's own switch; Rotate keys per machine. A machine's Tang servers, Required responses, Boot SSH, Allowed networks and Reboot on Tang loss are set in its row of Disk unlock too. Where Tang is silent the control node sends the LUKS password over Boot SSH on its LAN. A restart nobody planned sends a message.

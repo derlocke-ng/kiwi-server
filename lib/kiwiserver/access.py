@@ -71,7 +71,7 @@ def machines(fleet, roles, records, admin=None, words=None):
 def name_problem(name):
     """Why a new group cannot have this name, in a sentence, or ""."""
     if str(name) in RESERVED:
-        return "%s is not a group's name: access rules use the words %s for what a group may reach" % (name, ", ".join(RESERVED))
+        return "%s is not a name for a group: access rules use the words %s for what a group may reach" % (name, ", ".join(RESERVED))
     return "" if NAME.match(str(name)) else "a group's name: lowercase letters, digits and hyphens"
 
 

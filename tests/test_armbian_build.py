@@ -59,7 +59,7 @@ class TestBoardBuild(unittest.TestCase):
                 "target": "armbian", "admin": {"password": "pw"},
                 "armbian": {"board": "rockpi-e", "encrypt": True, "builder": "lime", "reencrypt": value}}}})
             host = fleet.hosts["opi"]
-            self.assertEqual(host.validate({}), [], value)
+            self.assertEqual(host.validate(None), [], value)
             util.write_text(luks.once_file(host), "one-time")
             ran = []
 

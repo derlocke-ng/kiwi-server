@@ -7238,9 +7238,9 @@ class TestAccess(Base):
     def test_special_reach_words_are_not_group_names(self):
         for name in ("all", "nodes", "nothing", "apps"):
             with self.subTest(name=name):
-                with self.assertRaisesRegex(KiwiError, "%s is not a group's name: .*access rules" % name):
+                with self.assertRaisesRegex(KiwiError, "%s is not a name for a group: .*access rules" % name):
                     accessmod.change({}, name, self.FOUND, "home", "10.8.0.0/16", new=True)
-                with self.assertRaisesRegex(KiwiError, "%s is not a group's name: .*access rules" % name):
+                with self.assertRaisesRegex(KiwiError, "%s is not a name for a group: .*access rules" % name):
                     accessmod.change_argv({"master": "gate", "who": []}, {}, new=name)
                 self.assertIn("access rules", " ".join(accessmod.lan_problems({name: {"subnet": "192.168.20.0/24"}})))
         # one that a fleet file has already goes on, and can be changed

@@ -5966,7 +5966,8 @@ class SetupWizard(Adw.Dialog):
         else:
             row = (Adw.PasswordEntryRow if q.get("secret") else Adw.EntryRow)(title=q["label"])
             row.set_text(str(q.get("default") or ""))
-            get = lambda r=row: r.get_text().strip()
+            # (a password as typed, blanks too: setup.make cuts them off a key, never off a password)
+            get = (lambda r=row: r.get_text()) if q.get("secret") else (lambda r=row: r.get_text().strip())
             self.entries[q["id"]] = row
         if q.get("help") and not plain:
             row.add_suffix(help_button(q["help"], DOCS + "README.md"))
@@ -6168,11 +6169,14 @@ class SetupWizard(Adw.Dialog):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18,
                       margin_start=18, margin_end=18)
         ok = rc == 0
-        box.append(Gtk.Label(label="Your network is ready" if ok else "It was not made", xalign=0,
-                             css_classes=["title-2"]))
-        key = re.search(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", out) if ok else None
+        # a recovery key in the output: the store is made, also when a step after it failed; it is shown this once
+        key = re.search(r"AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+", out)
+        made = ok or bool(key)
+        box.append(Gtk.Label(label="Your network is ready" if ok else "Made with errors" if key else "It was not made",
+                             xalign=0, css_classes=["title-2"]))
         if key:
-            box.append(Gtk.Label(label=KEEP_KEY, wrap=True, xalign=0, css_classes=["warning"]))
+            box.append(Gtk.Label(label=KEEP_KEY + " If the keyring could not keep the controller key, you need this recovery key to open the secret store.",
+                                 wrap=True, xalign=0, css_classes=["warning"]))
             shown = Gtk.Label(label=key.group(0), selectable=True, wrap=True, wrap_mode=2, xalign=0,
                               css_classes=["monospace", "card"], margin_top=4, margin_bottom=4)
             shown.set_margin_start(2)
@@ -6190,13 +6194,13 @@ class SetupWizard(Adw.Dialog):
         details = Gtk.Expander(label="Details" if ok else "What went wrong", expanded=not ok)
         details.set_child(Gtk.ScrolledWindow(child=tv, vexpand=True, min_content_height=220))
         box.append(details)
-        b = Gtk.Button(label="First step" if ok else "Back", css_classes=["suggested-action", "pill"],
+        b = Gtk.Button(label="First step" if made else "Back", css_classes=["suggested-action", "pill"],
                        halign=Gtk.Align.CENTER)
-        b.connect("clicked", lambda *_: (self.close(), ok and self.win.open_path(self.path)))
+        b.connect("clicked", lambda *_: (self.close(), made and self.win.open_path(self.path)))
         if key:     # the key is shown this once: the way on asks for its end, as the terminal and Protect do
             box.append(typed_back(key.group(0), b))
         box.append(b)
-        self.nav.push(Adw.NavigationPage(title="Done" if ok else "Not made", child=box, can_pop=not ok))
+        self.nav.push(Adw.NavigationPage(title="Done" if made else "Not made", child=box, can_pop=not made))
         return False
 
 
@@ -6256,9 +6260,9 @@ class RecoveryKeyDialog(Adw.Dialog):
 
 class CopyDialog(Adw.Dialog):
     """Save a copy of the network (its settings and keys) as one encrypted file, or bring one back."""
-    INTRO = ("For a network whose control node is gone. Its other machines keep the network backup, encrypted.",
-             "For a network whose every machine is gone. The offsite host keeps the network backup. "
-             "Its login plus the recovery key open it; one alone opens nothing.")
+    INTRO = ("Use the file you kept or a machine that received the encrypted network backup and lets a new machine fetch it.",
+             "Use this if the offsite copy includes a network backup, even if every machine is gone. "
+             "You need both the offsite login and the recovery key. One alone opens nothing.")
 
     def __init__(self, win, restore=False):
         super().__init__(title="Restore network" if restore else "Back up the network to a file",
@@ -9695,6 +9699,16 @@ class Window(Adw.ApplicationWindow):
         if b:
             row.add_suffix(b)
 
+    def set_up_button(self, h):
+        """Set up beside Install at … of a rented server whose install media are made: it may be installed and starting,
+        and is then set up only, never installed again (`next --set-up`, as the page's Set up). None for any other."""
+        st = self.status.get(h) or {}
+        if self.phase_of(h) != "install" or not st.get("provider") or st.get("target") == "armbian":
+            return None
+        b = Gtk.Button(label="Set up", valign=Gtk.Align.CENTER)
+        b.connect("clicked", lambda *_: self.confirm_apply(h))
+        return b
+
     def stick_button(self, h):
         """The Write stick… button of a machine that waits for its install and has its media here, or None."""
         media = self.media_file(h) if self.phase_of(h) == "install" and self.group_of(h) != "Masters" else None
@@ -9762,6 +9776,9 @@ class Window(Adw.ApplicationWindow):
             b.connect("clicked", lambda _b, a=action: a())
             row.add_suffix(b)
             self.add_stick(row, h)
+            s = self.set_up_button(h)
+            if s:
+                row.add_suffix(s)
             g.add(row)
         return g
 
@@ -12877,7 +12894,7 @@ class Window(Adw.ApplicationWindow):
             g = Adw.PreferencesGroup(title=p["title"])
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
-            g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name)) if w]))
+            g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name), self.set_up_button(name)) if w]))
             return g
 
         def details(_p):            # (its settings are the fold's Settings group above: ui.system_settings)
@@ -13135,7 +13152,7 @@ class Window(Adw.ApplicationWindow):
             g = Adw.PreferencesGroup(title="Next step")
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
-            g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name)) if w]))
+            g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name), self.set_up_button(name)) if w]))
             parts.append(g)
         if problems:
             parts.append(self.attention_group([(name, lv, t) for lv, t in problems], False))

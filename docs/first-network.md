@@ -1,9 +1,8 @@
 # Your first network
 
-This guide is for your first Kiwi network. It starts with one rented server and one machine on site, in your office or
-at home, that keeps your files, leads the local network into the VPN and backs up to an outside provider every night.
-From there it grows: a second machine, then a machine at another site. Each part ends with a network that works, so you
-can stop after any of them.
+This guide starts with one rented server and one machine on site, in your office or at home. It keeps your files,
+leads the local network into the VPN and backs up to an outside provider. Later you can add a second machine, then
+a machine at another site.
 
 A *master* is the one machine reachable from the Internet. A *node* is a machine that runs your apps. Every machine
 and every device opens a WireGuard tunnel to the master, and together they are your VPN.
@@ -12,82 +11,110 @@ and every device opens a WireGuard tunnel to the master, and together they are y
 
 | | For the first network | Good to know |
 |---|---|---|
-| A rented server, the master | 1–2 cores, 2 GB of memory, 20 GB of disk, a public IPv4 address, Debian-capable | at netcup kiwi-server installs it automatically; anywhere else you upload an ISO file |
-| A machine on site, the node | 4 cores, 8 GB of memory, 256 GB of disk or more, a network cable | it stays on; everything on its disk is erased |
+| A rented server, the master | 1–2 cores, 2 GB of memory, 20 GB of disk, a public IPv4 address, Debian | the provider lets TCP 22 (SSH), TCP 2222 (Boot SSH, to unlock its disk) and UDP 51820 (WireGuard) through |
+| A machine on site, the node | 4 cores, 8 GB of memory, 256 GB of disk or more, TPM 2.0 switched on, a network cable | it stays on; everything on its disk is erased |
 | A USB stick | 4 GB or more | one is enough, one machine after the other |
-| A place for backups | any SFTP account (a storage box) or WebDAV folder (a Nextcloud) | it only ever sees encrypted files |
-| Your router's page | its address, and your local network, like `192.168.1.1` and `192.168.1.0/24` | it is often printed on the router |
-| Paper or a password manager | for the recovery key | it is shown once; not a password manager on one of these machines |
+| A place for backups | a writable SFTP account or WebDAV folder over HTTPS, with enough space | it only sees encrypted files |
+| Your router's page | its address and your local network, like `192.168.1.1` and `192.168.1.0/24` | often printed on the router |
+| Paper or a password manager away from these machines | for the recovery key, the network password, the offsite login and each machine's LUKS password | you need them when the machines are off |
 
-Sizes for other uses: [What the machines need](getting-started.md#what-the-machines-need).
+[What the machines need](getting-started.md#what-the-machines-need) lists other sizes. To encrypt its disk, a uCore or
+CoreOS node needs TPM 2.0 and about 4 GB of memory at first boot, a small gateway too.
 
 ## Choose where you start
 
-All three ways ask the same questions and make the same network.
+**Phone or browser.** The starter stick installs the first node, which then runs the control page (it is the
+*control node*). Use a phone or computer on the same local network.
 
-| You have | Start |
-|---|---|
-| a phone with Android | Kiwi, version 0.1.285 or later: *Start a network* |
-| any computer with a browser, Windows too | the page of the first machine, `https://kiwi.local` |
-| a computer with Linux | Kiwi Server: *Start a new network*, or `kiwi-server init` in a terminal |
+1. [Get `kiwi-starter.iso`](getting-started.md#without-a-linux-computer-the-starter-stick),
+   [check the file](getting-started-reference.md#the-starter-stick) and write it to the USB stick.
+2. Start the machine from the stick. **One blank disk is erased at once.** With several disks, or one that holds
+   something, it asks at `http://kiwi.local`: check the disk before you type `ERASE` or press *Erase this disk and install*.
+3. If it cannot encrypt the disk, switch TPM 2.0 on in the firmware or give it more memory, and start again.
+   **Do not choose PLAIN:** Kiwi then sends no secrets to that machine, and setup can stop later.
+4. Take the stick out when asked. The machine downloads the control page, which takes a few minutes. Open
+   `https://kiwi.local` and compare the start of the certificate's SHA-256 fingerprint with the screen; the screen
+   shows the setup code too. On Android with Kiwi 0.1.285 or later: *Start a network*, *Scan its QR code*.
 
-**Phone or browser: the first machine comes first.** Write the
-[starter stick](getting-started.md#without-a-linux-computer-the-starter-stick), start your machine on site from it and
-wait until its screen shows an address, a setup code and a QR code. The machine is then installed and waits for its
-network. On the phone, *Scan its QR code* finds it. In a browser, open the address on its screen. The phone or the
-computer has to be in the same local network as the machine.
+**Linux.** You answer the questions first, then install the machines; the control node comes at the end.
 
-**Linux: the questions come first.** kiwi-server makes install media for every machine afterwards.
+1. [Install Kiwi Server](install.md) and press *Check tools* (`kiwi-server doctor`). The keys need OpenSSH and age.
+2. On the welcome page press *New network* (in the menu: *Start a new network…*), or run `kiwi-server init` in a
+   terminal (`init --all` shows the advanced settings too).
+3. *New network* puts it into `~/kiwi`, or `~/kiwi-2` and so on when that folder holds a network.
+   `kiwi-server init` writes `~/kiwi/fleet.yaml` and stops when it exists: name another one, like
+   `kiwi-server init ~/kiwi-2/fleet.yaml`. If creation failed, start again in an empty folder.
+
+Use your own fleet file and machine names in the commands below.
 
 ## Answer the questions
 
-Take these answers for the first network. Everything else has an answer that works.
-
 | Question | Answer |
 |---|---|
-| Where it runs (the master) | *A rented server at netcup*, or *A rented server somewhere else* |
-| Public IP address | a DNS name of yours that points at the server, or the IPv4 address your hosting provider shows. Only with a name do your machines and devices find the server at another IP address. With a login at netcup you pick the server from a list |
-| How your devices reach the Internet on the VPN | *Through the master's own connection* is the fastest. Riseup hides the master's address and is slower |
-| Preset of the machine on site | *Files, passwords and gateway (one machine does both)*. Take *Files and passwords* when your router should stay in charge of the local network |
-| Apps | the preset's are ticked, and *accounts* on the first machine that keeps files. Tick what else the machine runs: `immich` for photos, `paperless` for documents, `git`, `games` and more ([what each one does](apps.md)). You can add and remove apps later too |
-| Static IP address | take the suggestion. A machine from the starter stick keeps the address it has |
-| Where backups go | *An outside provider* |
-| Offsite URL, user name, password | for a Hetzner Storage Box `sftp://u12345.your-storagebox.de:23/kiwi`, `u12345` and its password. Other providers: [An offsite copy](backups-reference.md#an-offsite-copy) |
+| Your local network, Default gateway | check both against your router: the page may have guessed `/24` and a router ending in `.1` |
+| Where it runs | *A rented server at netcup*, or *A rented server somewhere else* |
+| Your server there | at netcup *Log in, pick…* (on the page: the setup code, then *Log in, pick*), and pick the server |
+| Public IP address | the provider's IPv4 address, like `203.0.113.7`, or a DNS name of yours that points at it, like `vpn.example.org`. Not a local address |
+| How your devices reach the Internet on the VPN | *Through the master's own connection (simplest)*. Riseup hides the master's address and is slower |
+| On site | add the machine: *Add machine* in Kiwi Server, yes at `Add machine? [Y/n]` in a terminal. On the starter page *This machine* must be listed with its address |
+| Preset | *Files, passwords and gateway (one machine does both)*. Keep *Files and passwords* when your router stays in charge |
+| Apps | Accounts stays ticked on the machine with your files. Tick any [other apps](apps.md); in a terminal type `?` at *More apps, by name*. For `games`, [add a server](game-servers.md) afterwards |
+| Static IP address | a free one; the starter keeps the address it has. Reserve it on your router or keep it out of its DHCP range |
+| Where backups go | *An outside provider (a storage box, a WebDAV folder)*. **Later, the default, makes no backup** |
+| Offsite URL, Offsite user name, Offsite password | for a Hetzner Storage Box `sftp://u12345.your-storagebox.de:23/kiwi`, `u12345` and its password; [WebDAV](backups-reference.md#an-offsite-copy) with `https://`. Nextcloud with a second factor needs an app password. The login is tested later, not here |
+| Admin account | under *More settings* on the page, *Advanced* in Kiwi Server. The page cannot see your user name: give one, like `anna`, or add an admin later |
+| On the page | the *Setup code* from the machine's screen, and a *Network password* of at least 12 characters, twice |
 
-A *gateway* answers for names on the local network, blocks ads and leads the devices there into the VPN. Nothing uses it
-until you tell your router so, at the end of this guide.
+A *gateway* answers for names on the local network, blocks ads and leads the devices there into the VPN once you
+change your router's settings (below).
 
-**Your admin account** in the Accounts app is named after your user on this computer (*More settings* on the page, *Advanced* in Kiwi Server, changes it).
-Once that machine is set up, Controllers → Admins shows it with **Set password**; from then on you log in to the control
-page with it and its second factor. The network password stays for emergencies.
+**The recovery key.** Press *Create my network* in Kiwi Server or *Start network* on the page, and write down the
+whole **recovery key** before you close anything. It opens the secret store when every controller is lost; keep it
+away from your machines. Type its last 8 characters when asked (*First step* in Kiwi Server, *Continue* on the page).
+On the phone, save the key even if the login fails: starting again does not show it again.
 
-At the end the **recovery key** is shown once. Write it down; the control page and Kiwi Server then ask for its last 8
-characters. It is the only way back when every device that manages the network is lost, so keep it on paper, or in a
-password manager that runs on none of the network's machines. The same goes for a **network backup** (*Backups →
-Backup to file*): the recovery key opens it, and the two together are the whole network.
+**A network backup file.** Making the network gives you none: *Backups → Backup to file → Back up…* makes one
+(`kiwi-server backup ~/kiwi/fleet.yaml --local /run/media/you/stick`). Keep it away from the machines.
 
 ## Build the machines
 
-Now the network is described, and the steps lead through it, the master first. You find them as *Setup steps* in Kiwi
-Server and in Kiwi, on *Overview* of the control page, and as `kiwi-server next` in a terminal: run it again until it says
-that every machine is set up.
+Follow *Setup steps* on *Overview*, or run `kiwi-server next ~/kiwi/fleet.yaml` for each step. *Open settings*
+means a setting is missing.
 
-1. **The master at netcup**: *Install at netcup*. Log in on the page it opens. The server is erased and installed
-   without you.
-   **The master somewhere else**: *Make install media*, then upload the file as an ISO at your hosting provider and
-   start the server from it. It installs itself and switches itself off. Take the ISO out and start it again.
-2. **Set up**: the step for the master, once it is on again. It takes a few minutes.
-3. **This phone or computer onto the VPN.** Do it before the next step: that one moves the control page onto the VPN, and
-   the step waits until a device that may open the page has connected.
-   In Kiwi: the kiwi at the top left, *This phone*, *VPN*, *Add this phone*. In a browser: *Devices*, *Add device*,
-   then open the file or the QR code it shows in the WireGuard app. In a terminal on Linux: `kiwi-server connect`.
-   Choose the group `devices` for your own one. The group `family`, offered first, opens the apps, and not the control page.
-   More: [Get a device onto the network](add-devices.md).
-4. **The machine on site.** From the starter stick it is installed already: *Set up*. The control page then moves to
-   `https://control.home` (with your network's domain). Otherwise *Make install media*, write the file to the USB stick, start
-   the machine from it, take the stick out when the machine has switched itself off, start it again, then *Set up*.
+Install media hold the machine's secrets and erase its disk: delete downloaded copies afterwards. With more than
+one disk, choose *Its disk* under *Advanced* before building.
 
-A step that says a machine does not answer yet is no fault: wait a minute and press it again.
+1. **The master at netcup.** *Install at netcup* erases and installs the server. Log in if asked.
+   **The master somewhere else.** *Make install media* (on the page *Fetch install media*; on Linux the file is
+   `~/kiwi/output/sorbet/sorbet.iso` for a master called `sorbet`). Upload it as an ISO at your provider and start the
+   server from it. When it switches off, take the ISO out and start it again.
+2. **Set up the master.** Answer yes when asked to give it the one-time LUKS password of its media.
+   **Never install again to retry: that erases the server again.** Give it a minute and press *Set up*
+   (`kiwi-server next ~/kiwi/fleet.yaml sorbet --set-up`). After an install at netcup, or a LUKS password at its
+   start, Kiwi Server tries *Set up* again automatically, three times at most.
+3. **Put this phone or computer on the VPN, in the group `devices`.** It is suggested for the first device; `family`
+   opens the apps and not the control page.
+   - In Kiwi: the kiwi at the top left, *This phone*, *VPN*, *Add this phone*.
+   - On the page: **+**, *Smartphone* with *Controller* unticked, or *PC or laptop → VPN only*. Scan the QR code or
+     import the file; it stays valid until the device is removed. With *Controller* ticked the phone gets an
+     invitation for Kiwi instead, which works once, within 15 minutes.
+   - In Kiwi Server: *Devices → Connect…*. Without NetworkManager, import the file into WireGuard yourself.
+
+   A device with WireGuard alone needs the CA certificate too: *Devices → CA certificate → Download*, then trust
+   `kiwiCA.pem`. Turn the VPN on and check that the master answers before you go on, even where *Set up anyway* is offered.
+4. **The machine on site.** First *Connect to VPN* on its card, also for the machine from the starter stick. Then:
+   - **Starter stick:** *Set up*. The page moves to `https://control.home` (your domain) on the VPN: log in there
+     again. *Its set-up stopped*: fix the cause and press *Try again*.
+   - **Linux:** *Make install media*, then *Write stick…* (the whole stick is erased; Fedora Media Writer does it
+     too). Start the machine from the stick; when it switches off, take the stick out, start it again and press
+     *Set up*. *Where does it answer?* asks for its DHCP address, from your router's page.
+5. **Finish.** Apply what is left on the master and the backup server (*Apply them now?*, *Tell it now?*) until
+   every machine is set up.
+6. **On Linux, the control node.** In Kiwi Server, *Next steps → Set up control node → Set up…*: pick the node on
+   site and choose a network password. Check that `https://control.home` opens on the VPN.
+
+**Write down each machine's LUKS password** as soon as it is set up: its *Services → Logins…*. The first node has
+no other machine to unlock it: after a power cut it waits for that password, and the control page may run there.
 
 On virtual machines with a fast connection it took about 20 minutes:
 
@@ -102,78 +129,85 @@ On virtual machines with a fast connection it took about 20 minutes:
 
 ## Look at what you have
 
-1. *Logins* (`kiwi-server logins`) lists the address, user name and password of every service.
-2. Open `https://cloud.papaya.home` and log in to Nextcloud. Put a file there.
-3. On *Backups*, press *Back up now* for the machine. Later it happens every night, and once a week an automated
-   restore test runs.
-4. Open *Recovery plan* (`kiwi-server recovery`). It lists what is still missing. After this guide one gap is left:
-   *No network backup has been made yet*. *Back up to a file* writes one; keep it on a USB stick, away from your
-   machines.
+1. **The admin account.** Once Accounts is applied, *Controllers → Admins* lists it: *Set password* within a day,
+   set up the second factor and log in with it. *No admins yet*: *Add admin…*. The network password stays for
+   *Daily login* unless you switch it to *Emergency only*.
+2. **Nextcloud.** *Services → Logins…* (`kiwi-server logins ~/kiwi/fleet.yaml`) lists the logins Kiwi made; *Show password* shows one.
+   Open `https://cloud.papaya.home` and log in as `admin`. Passwords you change in an app, and Vaultwarden
+   accounts, are not in that list.
+3. **A machine backup.** On *Backups*, press *Back up now* for `papaya`, then check that the job succeeded and that
+   *Restore…* lists the new backup. It runs every night around 03:00; a weekly test restores one app.
+4. **A network backup.** The network's settings and keys, not your files: *Network backup → Back up now*
+   (`kiwi-server backup ~/kiwi/fleet.yaml`; the classic page's button is *Network backup* itself). The control node makes one every day; the backup server takes it
+   into its offsite copy.
+5. **The offsite copy, the next day.** It starts at 05:30, starts no new file after 07:00, and the first one can take several nights.
+   *Backups* says when it is complete and holds the network backup. Until then your files and their backup sit on
+   one disk.
+6. **The recovery key, in full:** *Recovery plan → Try…* (the 8 characters did not test it). Then read *Recovery plan*
+   (`kiwi-server recovery ~/kiwi/fleet.yaml`): a gap needs work, *None noted on this controller* means Kiwi cannot tell.
 
 ## Let the local network use the gateway
 
-Only with a gateway, and only when the steps before work. Your router tells every device there which DNS server and which
-default gateway to use (by DHCP). Change that in one of two ways:
+Only with a working gateway. Your router names the DNS server and default gateway for every device (by DHCP):
 
-- **Your router can name another one**: in its DHCP settings, enter the static IP address of your machine as the DNS
-  server and as the default gateway. Its DHCP server stays on.
-- **Your router cannot**: let the machine do it. In its settings, under the app `dns`, switch *DHCP server* on, give the
-  first and the last address it may hand out (`192.168.1.100` and `192.168.1.250`, say) and the machine's own address as
-  *Default gateway*, then *Apply*. **Only then** switch the DHCP server of your router off. Two at once hand out different
-  answers, and none at all leaves every device without a network.
+- **Your router can name another one:** enter the gateway machine's static IP address as DNS server and as default
+  gateway in its DHCP settings. Its DHCP server stays on.
+- **Your router cannot:** in the machine's settings under `dns`, switch *DHCP server* on, set *First address* and
+  *Last address* (`192.168.1.100` and `192.168.1.250`, say, outside your static addresses) and the machine's own
+  address as *Default gateway*, then *Save and apply*. **Only when that job succeeded** switch your router's DHCP
+  server off. Two at once hand out different answers, and none leaves every device without a network.
 
-If your router also advertises IPv6, switch that off as well. The gateway carries IPv4 only, so devices without the VPN
-send their IPv6 traffic by your router, past the VPN. The gateway's page says *IPv6 bypasses VPN* for as long as it hears
-such a router, and so does `kiwi-server status`. If your router has no such switch, use the VPN on the device itself.
+If your router advertises IPv6, switch that off too: the gateway carries IPv4 only, and devices without the VPN send
+IPv6 past it. The gateway's page says *IPv6 bypasses VPN* for as long as it hears such a router. Without such a
+switch, use the VPN on the device itself.
 
-Switch the Wi-Fi of your phone off and on, then open `https://cloud.papaya.home` with Kiwi's VPN off: it opens, because
-the whole local network is on the VPN now. When the machine is off one day, undo the change on your router, and
-everything works as before.
+Reconnect your phone to Wi-Fi, then open `https://cloud.papaya.home` with Kiwi's VPN off (the phone needs the CA
+certificate). If the gateway is ever down, undo the change on your router.
 
 ## Add a second machine on site
 
-For more room, or to split the work: one machine as gateway and backup server, the other with your files.
+Knowing that from the start: on the page or in Kiwi Server add both machines in the questions, the first with
+*Gateway*, the second with *Files and passwords*, and answer *Another machine on site*. Each then keeps the other's
+backups. Both stand in one building, so keep an [offsite copy](backups.md#a-copy-at-another-place) as well.
 
-When you know that from the start, add both machines in the questions, the first with the preset *Gateway*, the second
-with *Files and passwords*, and answer *Another machine on site* for the backups. Each then keeps the backups of the
-other.
+Later, from the network you have:
 
-Later, add it from the network you have:
-
-1. **+**, *Node* in Kiwi Server, in Kiwi and on the control page, or `kiwi-server add ~/kiwi/fleet.yaml node --home`
-   in a terminal. A machine that runs Debian already is adopted as it is, with the password of its login. Any other one
-   is installed from a USB stick. Give it a static IP address beside the first one's.
-2. Tick the apps *Backup* and *Backup server* with its other apps. Its own backups go to the backup server your network
-   has.
-3. Follow its setup steps, as for the first machine. An adopted one sets itself up at once, in a few minutes.
-4. On *Backups*, open the ⋮ of the first machine and choose *Back up to lychee too*. It keeps the backup server it has:
-   two are better than one. In a terminal: `kiwi-server backups ~/kiwi/fleet.yaml papaya --to lychee`.
-
-Both machines stand in the same building. A fire or a break-in takes both, so keep the outside provider, or go on with
-the next part.
+1. **+ → Node**, then the *Install method*: *Install media*, *Starter stick*, *Debian* (adopted as it runs) or *Bare*.
+   Give it a free static address. Debian needs SSH with *User name* and *Password* (sudo unless root), a plain disk
+   *Accept unencrypted disk*.
+2. Tick *Backup client (restic)* and *Backup server (restic)*.
+3. Follow its *Setup steps*. An adoption that failed: fix the cause and press *Adopt again*.
+   In a terminal: `kiwi-server add ~/kiwi/fleet.yaml node lychee --home --address 192.168.1.31 --modules reverse-proxy,backup,backup-server`.
+4. On *Backups*, open the ⋮ of the machine with your files and choose *Back up to lychee too*
+   (`kiwi-server backups ~/kiwi/fleet.yaml papaya --to lychee`). The first destination stays.
 
 ## Add a machine at another site
 
-A machine at a branch office keeps your backups offsite, and can be the gateway there too.
-
-1. Add a machine as above, with the preset *Gateway*, or *VPN only* when it only keeps backups. Give it a static IP
-   address **of the other site** and that site's router as its default gateway, or leave the address empty for a machine with
-   *VPN only*.
-2. In its settings, set *Site* to a name for that place, such as `branch`. kiwi-server then knows that it stands elsewhere.
-3. Install it here or at the other site. It needs nothing from the other router but a connection to the
-   Internet: it opens the tunnel to the master itself.
-4. On *Backups*, open the ⋮ of the machine with your files and choose *Back up to*, with the new machine's name.
-5. Look at *Recovery plan*: *Every machine with data keeps two copies of it, one of them elsewhere*.
+1. Add a node with *Install media* and the preset *LAN gateway*, or *Minimal* when it only keeps backups.
+2. Give it a static address on the other site's network and, in its settings, that site's router as *Default
+   gateway* (the form may have kept your home router), or DHCP for *Minimal*. Set *Site* to a name like `branch`.
+3. Switch *Install over VPN* on before *Make install media*, unless you reach the new machine over SSH: its media
+   then bring it onto the VPN from there.
+4. When its setup is done: on *Backups*, open the ⋮ of the machine with your files and choose *Back up to* with the
+   new machine's name. That adds *Backup server* there.
+   *Recovery plan* then says whether every machine with data has two fresh copies, one of them elsewhere.
 
 ## When something does not work
 
 | You see | What to do |
 |---|---|
-| `kiwi.local` does not open | type the address from the machine's screen, with `https://` in front |
-| A machine *does not answer yet* | it may still start. Wait a minute, then press the step again |
-| *Try again in a while*, with the name of a VPN provider | the provider is away at the moment. Nothing is wrong in your network |
-| *This page opens on the VPN only* | switch the VPN on this device on. When it is on, the device is in a group that may not open the page: *Devices* changes that |
-| A service does not open | is the VPN on on this device? *Devices* lists its VPN address and its group |
-| A machine waits after a power cut | type its LUKS password (the key of its encrypted disk) at its screen. It is among the machine's logins. The other machines then unlock automatically; *Disk unlock* says which one needs it |
+| `kiwi.local` does not open | type the address from the machine's screen, with `http://` while it asks for a disk, `https://` after |
+| The starter finds no disk | it needs one of at least 16 GB that is not USB, removable or read-only |
+| The install stopped: another disk has a boot or root partition | take that disk out, or erase it if it is not needed |
+| Installed, but the system does not start | take the starter stick out and start it again |
+| *That is not the setup code* | after five wrong codes from one address, wait ten minutes |
+| Making install media failed | check free space and the download. Missing tools: Kiwi Server offers to build them |
+| A machine *does not answer yet* | wait a minute, then *Set up* again. Check its screen: it may wait for its LUKS password |
+| The switch to uCore takes long | it restarts twice and can take 30 minutes; its page shows the role's log |
+| *try again in a while*, with a VPN provider's name | the provider is away; nothing is wrong in your network |
+| *This page opens on the VPN only*, or a service does not open | turn the VPN on. *Devices* lists the device's address and group; after a new group, import its new config |
+| *Last copy failed*, *Offsite host full: copy stopped* | check the login, write access and space at the provider |
+| *Network backup not copied* | make a network backup, and check the next offsite copy |
+| A machine waits after a power cut | type its LUKS password at its screen. *Disk unlock* says which other machines wait |
 
-More: [Using your network](using.md), [Recovery](recovery.md), [Example setups](examples.md) with pictures.
+More in [Using your network](using.md), [Recovery](recovery.md) and [Example setups](examples.md) with pictures.

@@ -14,7 +14,7 @@ import shlex
 import subprocess
 import time
 
-from .. import remote, sshca, util
+from .. import baseline, remote, sshca, util
 from ..util import KiwiError
 from . import ROLE_DIR, ROLE_MARKER, ROLE_SCRIPT
 from . import coreos as coreos_t
@@ -131,6 +131,8 @@ def build_butane(host):
     f = coreos_t._file
     user = coreos_t.admin_user(host)
     coreos_t.base_system(host, files, links)
+    # Nothing in /etc survives a restart. Give systemd-sysctl the file at boot, even before home sends the role.
+    files.append(f(baseline.SYSCTL_PATH, baseline.sysctl_text(host)))
     private, public = host_key(host)
     files += [f(HOST_KEY, private, mode=0o600), f(HOST_KEY + ".pub", public + "\n"),
               # this key and no other: the ones the image would make at every boot would be new each time

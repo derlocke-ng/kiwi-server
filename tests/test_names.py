@@ -516,8 +516,31 @@ class TestNames(unittest.TestCase):
                 mock.patch.object(remote, "ssh_port", lambda h: 22), mock.patch.object(cli, "STARTS_IN", 0), \
                 mock.patch.object(remote, "speaks_ssh", lambda addr, port: port == 2222):    # its initramfs answers, its system not yet
             rc, out, err = self.run_cli("next", self.path, "gate", "--set-up", "--yes", main=real)
+            self.assertEqual((rc, err.names), (0, ("set-up-in-a-minute",)), out + err)
+            self.assertIn("Run this again in a minute", out)
+            with open(self.path, "w") as f:
+                f.write(text.replace("    role: master\n", "    role: master\n    vps: {provider: netcup}\n    unlock: {ssh: true}\n", 1))
+            rc, out, err = self.run_cli("next", self.path, "gate", "--set-up", "--yes", "--at", "192.168.1.2", main=real)
         self.assertEqual((rc, err.names), (0, ("set-up-in-a-minute",)), out + err)
-        self.assertIn("Run this again in a minute", out)
+        self.assertIn("kiwi-server next %s gate --set-up --at 192.168.1.2" % util.typed_path(self.path), out)
+
+    def test_after_install_the_retry_only_sets_up(self):
+        real = cli.main
+        with open(self.path, "w") as f:
+            f.write(FLEET.replace("    role: master", "    role: master\n    vps: {provider: netcup}"))
+        with mock.patch.object(cli, "main", return_value=0) as run, mock.patch.object(remote, "_answers", return_value=False), \
+                mock.patch.object(remote, "speaks_ssh", return_value=False):
+            rc, out, err = self.run_cli("next", self.path, "gate", "--yes", main=real)
+        self.assertEqual((rc, err.names), (0, ("set-up-in-a-minute",)), out + err)
+        self.assertEqual(run.call_args.args[0][:2], ["vps", "install"])
+        self.assertIn("kiwi-server next %s gate --set-up" % util.typed_path(self.path), out)
+        # If login failed and the person uploaded the ISO, plain next could still offer to install again.
+        with mock.patch.object(cli, "main", side_effect=lambda argv: int(argv[:2] == ["vps", "login"])), \
+                mock.patch.object(remote, "_answers", return_value=False), mock.patch.object(remote, "speaks_ssh", return_value=False):
+            rc, out, err = self.run_cli("next", self.path, "gate", "--yes", main=real)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("upload the file as an ISO", out)
+        self.assertIn("kiwi-server next %s gate --set-up" % util.typed_path(self.path), out)
 
     def test_tools_missing(self):
         tc = Toolchain()

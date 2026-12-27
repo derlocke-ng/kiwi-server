@@ -14077,6 +14077,42 @@ class TestStore(StoreBase):
         with open(os.path.join(self.secrets, *path)) as fh:
             return fh.read()
 
+    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    def test_the_first_run_keeps_the_answers_passwords_in_the_store_not_in_the_fleet_file(self):
+        """The first-run setup on Linux wrote the VPN provider's WireGuard key and the offsite password into fleet.yaml in
+        plain text, while its questions said they are kept in the secret store (a review of the first network, Dec 2026)."""
+        key, psk, offsite = "eXhpdC1rZXktb2YtYS10ZXN0LW5ldHdvcmstb25seQ=", "cHJlLXNoYXJlZC1rZXktb2YtYS10ZXN0LW5ldHdvcms=", "offsite-pass-of-a-test"
+        folder = os.path.join(self.tmp, "new")
+        os.makedirs(folder)
+        answers = dict(TestSetup.ANSWERS, store=True, exit="airvpn", exit_key=key, exit_psk=psk, exit_address="10.66.1.2/32",
+                       backup="outside", backup_url="sftp://u12345.example.org:23/kiwi", backup_user="u12345", backup_password=offsite)
+        write(os.path.join(folder, "answers.json"), json.dumps(answers))
+        dest = os.path.join(folder, "fleet.yaml")
+        rc, out, err = self.run_cli("init", dest, "--answers", os.path.join(folder, "answers.json"))
+        self.assertEqual(rc, 0, err)
+        text = util.read_text(dest)
+        for secret in (key, psk, offsite):
+            self.assertNotIn(secret, text)
+        hosts = yaml.safe_load(text)["hosts"]
+        self.assertEqual(hosts["trifle"]["master"]["vpn-client"]["vpn_provider"], "airvpn")          # the rest stays
+        server = next(n for n, h in hosts.items() if (h.get("node") or {}).get("backup-server", {}).get("offsite_user") == "u12345")
+        fleet = config.Fleet.load(dest)
+        self.assertEqual({k: v for k, v in fleet.pins().items() if v in (key, psk, offsite)},
+                         {"trifle.home/vpn-client/wireguard_private_key": key, "trifle.home/vpn-client/wireguard_preshared_key": psk,
+                          "%s.home/backup-server/offsite_password" % server: offsite})
+        self.assertEqual(cli.literal_module_secrets(fleet, cli.modset(fleet)), [])
+        # in the store's file, not only in RAM: closed and opened again with the recovery key, they are there
+        st = store.Store.for_fleet(dest)
+        st.lock()
+        st.unlock(re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", out).group(0))
+        self.assertEqual(config.Fleet.load(dest).pins()["%s.home/backup-server/offsite_password" % server], offsite)
+        # without a store (init --no-store, store: false) the file is the only place: they stay in it
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        write(os.path.join(plain, "answers.json"), json.dumps(dict(answers, store=False)))
+        self.assertEqual(self.run_cli("init", os.path.join(plain, "fleet.yaml"), "--answers", os.path.join(plain, "answers.json"))[0], 0)
+        self.assertIn(offsite, util.read_text(os.path.join(plain, "fleet.yaml")))
+
     @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
     def test_a_classic_key_when_asked_and_a_refused_key_changes_nothing(self):
         """age 1.4 makes post-quantum keys by default and does not encrypt for both kinds at once
@@ -25558,6 +25594,8 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(status, 200)
         self.assertIn("Public IP address", body)
         self.assertNotIn("Key to your machines", body)          # one answer: not asked
+        self.assertIn("lets a new machine fetch it", body)
+        self.assertIn("if the offsite copy includes a network backup", body)
         # what is missing is said where it is asked; nothing is made
         status, body, _ = self.ask("/setup", dict(self.FORM, master_address="", password=self.PW, again=self.PW))
         self.assertIn("The master&#39;s address is needed", body)
@@ -25575,6 +25613,8 @@ class TestFirstRunPage(StoreBase):
         # its last characters typed back once, before the way on (backlog 224); it is shown again until they are right
         key = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", body).group(0)
         self.assertIn("outside the machines it opens", body)
+        self.assertIn("before you leave this page", body)
+        self.assertIn("on the VPN before you set up the first node", body)
         self.assertNotIn(">Continue</a>", body)
         kept = {"csrf": re.search(r'name="csrf" value="([^"]+)"', body).group(1), "typed": "ABCDEFGH"}
         self.assertEqual(self.ask("/recovery-kept", dict(kept, typed=key[-8:]))[:2], (303, "/login"))     # (not without its session)
@@ -26842,7 +26882,7 @@ class TestFirstRunPage(StoreBase):
         # the copy: only for someone who is logged in, made in memory, nothing of it kept here
         self.assertEqual(self.ask("/backups/network.tar")[:2], (303, "/login"))
         self.assertIn("Backup to file", self.ask("/backups", cookie=cookie)[1])
-        self.assertIn("A network backup and your recovery key are the whole network", self.ask("/backups", cookie=cookie)[1])
+        self.assertIn("Your files need a machine backup too", self.ask("/backups", cookie=cookie)[1])
         status, headers, data = self.fetch("/backups/network.tar", cookie)
         self.assertEqual(status, 200)
         self.assertRegex(headers["content-disposition"], r'^attachment; filename="fleet-fleet-\d{8}T\d{6}Z\.tar"$')

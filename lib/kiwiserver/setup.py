@@ -802,7 +802,8 @@ def questions(found=None):
          "notes": ["A master: the one machine that is reachable from the Internet and that everything connects to. A "
                    "small rented server for a few euros a month is the usual choice. Your files are kept on site, not on it. "
                    "It can come later: until then your services open on site only.",
-                   "A node: a machine on site that stays on, for your files: a mini PC or an old laptop. It can come later.",
+                   "A node: a machine on site that stays on, for your files: a mini PC or an old laptop. It can come later. For "
+                   "an encrypted install of uCore or CoreOS it needs TPM 2.0 switched on and 4 GB of memory at first boot.",
                    "A USB stick (4 GB or more) for the install media of each machine on site, and about an hour.",
                    "Found on this computer: time zone %s, keyboard %s, %s."
                    % (found["timezone"], found["keyboard"], lan)],
@@ -908,7 +909,7 @@ def questions(found=None):
              "options": [{"value": v, "label": label, "sub": line} for v, label, line in unlock_words.AT_BOOT],
              "help": "First machine here: you unlock it in Kiwi. A second machine here adds Tang for this one."}]},
         {"step": "Backups", "id": "backups",
-         "intro": "Your files need a second place. Every night each machine that keeps files sends what is new there, encrypted.",
+         "intro": "Choose where to keep your encrypted nightly backups. Later leaves your files with no backup.",
          "questions": [
             {"id": "backup", "label": "Where backups go", "type": "choice", "default": "later",
              "options": [{"value": "machine", "label": "Another machine on site"},
@@ -925,8 +926,7 @@ def questions(found=None):
          "intro": "Kiwi Server now makes every key and password of your network and keeps them in the secret store on "
                   "this controller. You get a recovery key, shown once: write it down. It opens the secret store if "
                   "this controller is lost.",
-         "notes": ["After that you get a list of steps, one machine after the other: the master first (if there is one), "
-                   "then the machines on site, then your phone."],
+         "notes": ["If you have a master, set it up first. Put your phone or computer on its VPN before you set up the first node."],
          "questions": [
             {"id": "admin_account", "label": "Admin account", "default": admin_name(), "advanced": True,
              "help": "Your account in the Accounts app: logs in to the control page, admin in its apps. Empty: none."}]},
@@ -1361,6 +1361,20 @@ def make(answers, fleet_dir):
                 and not (h["node"].get("control") or {}).get("controller_lans"):
             h["node"].setdefault("control", {})["controller_lans"] = [str(ipaddress.ip_network(str(a["lan_subnet"]), strict=False))]
     return {"defaults": defaults, "hosts": hosts}, made
+
+
+def take_secrets(data, ms):
+    """The passwords and keys the answers wrote for the machines' apps (a VPN provider's WireGuard key, the offsite
+    password), taken out of `data`: [(machine, app, key, value)]. They go into the secret store and never into the fleet
+    file on the controller's disk (cli.cmd_init), as `secrets keep` moves them for a file that has them."""
+    out = []
+    for name, h in (data.get("hosts") or {}).items():
+        for m, given in (h.get(h.get("role")) or {}).items():
+            mod = ms.get(m) if isinstance(given, dict) else None
+            for st in mod.settings if mod else []:
+                if st.type == "secret" and given.get(st.key) not in (None, ""):
+                    out.append((name, m, st.key, str(given.pop(st.key))))
+    return out
 
 
 def write(path, data):

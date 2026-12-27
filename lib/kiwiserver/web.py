@@ -632,8 +632,8 @@ proves that this is your machine.</p><input id="h-code" autocomplete="off">
 <p class="hoster-say muted" aria-live="polite"></p></div>{% endmacro %}
 <p class="muted">First-run setup: nothing is set up on this machine yet. The suggestions are fine for most networks.</p>
 <details class="card"{% if back_error or back_offsite %} open{% endif %}><summary>Restore network…</summary>
-<p>{% if back_offsite %}For a network whose every machine is gone. Its offsite host keeps the network backup.{% else %}For a network whose
-control node is gone. Its other machines keep the network backup.{% endif %}</p>
+<p>{% if back_offsite %}Use the offsite login and the recovery key that goes with the backup.{% else %}
+Choose a machine that received the network backup and lets a new machine fetch it.{% endif %}</p>
 {% if back_error and not back_file and not back_offsite %}<p class="banner bad">{{ back_error }}</p>{% endif %}
 <form method="post" action="/setup/fetch" autocomplete="off">
 <label for="f-at">Address of one of its machines</label><p class="muted" style="margin:0 0 4px">The rented server's, for example: 203.0.113.40.
@@ -683,7 +683,7 @@ The network password from before stops working.</p>
 <p class="muted">When it is back, look at the machines' names on the first page: they should be yours.</p>
 <div class="actions"><button class="primary">Restore network</button></div></form></details>
 <details{% if back_offsite %} open{% endif %}><summary>From offsite copy…</summary>
-<p>When every machine is gone. A backup server's offsite copy holds the newest network backups.</p>
+<p>Use this if the offsite copy includes a network backup, even if every machine is gone.</p>
 <p>You need its <strong>login</strong> and the <strong>recovery key</strong>. One alone opens nothing.</p>
 {% if back_offsite and back_offsite.error %}<p class="banner bad">{{ back_offsite.error }}</p>{% endif %}
 <form method="post" action="/setup/offsite" autocomplete="off">
@@ -843,8 +843,8 @@ the secret store after every reboot of this machine.</p>
 </script>{% endblock %}""",
     "recovery.html": """{% extends "base.html" %}{% set bar = {"title": "Your network is restored" if restored else "Your network is made"} %}{% block main %}
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
-<div class="card"><p><strong>{{ "New r" if restored else "R" }}ecovery key. Write it down now</strong>, on paper or in a password manager.
-It is shown once. If you forget the network password, it is the only way back into the secret store.</p>
+<div class="card"><p><strong>{{ "New r" if restored else "R" }}ecovery key. Write it down before you leave this page</strong>, on paper or in a password manager.
+If you forget the network password, it is the only way back into the secret store.</p>
 <p>Keep it outside the machines it opens: a password manager that runs on one of them is lost with it.</p>
 {% if restored %}<p>The network backup had no secret store: this machine made one. From now on this key opens your network
 backups, not the backup passphrase.</p>{% endif %}
@@ -854,8 +854,8 @@ backups, not the backup passphrase.</p>{% endif %}
 <label for="rk-typed">Its last 8 characters</label><input id="rk-typed" name="typed" required minlength="8" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false">
 <div class="actions"><button class="primary">Continue</button></div></form>{% else %}<div class="actions"><a class="btn primary" href="/">Continue</a></div>{% endif %}</div>
 {% if restored %}<p class="muted">Next, on the page that follows: are these your machines?</p>{% else %}
-<p class="muted">Next, on the page that follows: the machines, one after the other{% if not alone %}. The master first, then the
-nodes, then your phone{% endif %}.</p>{% endif %}{% endblock %}""",
+<p class="muted">Next, set up the machines one after the other.{% if not alone %} Start with the master.
+Put your phone or computer on the VPN before you set up the first node.{% endif %}</p>{% endif %}{% endblock %}""",
     "recover.html": """{% extends "base.html" %}{% set bar = {"title": "A new password with the recovery key", "back": "/login", "to": "Log in"} %}{% block main %}
 <form method="post" action="/recover" class="card" autocomplete="off">
 <label for="rk">Recovery key</label><p class="muted" style="margin:0 0 4px">It starts with AGE-SECRET-KEY-.</p>
@@ -1551,8 +1551,8 @@ backs that up instead (the old backups stay until the retention policy prunes th
 <h2>Network backup</h2>
 {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
 <div class="list"><div class="row"><span class="rt">The network's settings and keys, as one encrypted file.
-<small><strong>A network backup and your recovery key are the whole network</strong>, so keep one somewhere else than on this machine:
-a USB stick, another computer.</small></span>
+<small>Keep the file and your recovery key away from this machine, on a USB stick or another computer.
+<strong>Your files need a machine backup too.</strong></small></span>
 <span class="ra"><a class="btn primary" href="/backups/network.tar">Backup to file</a>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="backup"><button>Network backup</button></form></span></div></div>
 <p class="muted small" style="margin:-8px 0 0">"Backup to file" gives you the file as it is now. "Network backup" puts one on each of your machines that is

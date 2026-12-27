@@ -1691,6 +1691,9 @@ def cmd_init(args):
         fleet_dir = os.path.dirname(os.path.abspath(dest))
         os.makedirs(fleet_dir, mode=0o700, exist_ok=True)
         data, made = setupmod.make(answers, fleet_dir)
+        storing = not args.no_store and answers.get("store", True)
+        # the passwords and keys of the answers go into the secret store below, never into the fleet file on this disk
+        held = setupmod.take_secrets(data, modset()) if storing else []
         token = answers.get("provider_token")
         if token and os.path.isfile(token):     # the login made while asking belongs to this network now
             keep = os.path.join(fleet_dir, providers.get(answers["master_where"]).token_file())
@@ -1700,9 +1703,14 @@ def cmd_init(args):
         setupmod.write(dest, data)
         setupmod.trust(dest)
         util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
-        if not args.no_store and answers.get("store", True):
+        if storing:
             st = store.Store.for_fleet(dest)
             recovery, saved = st.init(combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined")
+            if held:        # as `secrets keep` keeps them: pins, hostname/module/key
+                fleet = config.Fleet.load(dest)
+                fleet.change_pins(lambda now: now.update(
+                    {"%s/%s/%s" % (fleet.hosts[n].hostname, m, k): v for n, m, k, v in held}))
+                st.sync()
             util.say("the secret store is made (%s) and open while you work" % store.FILE)
             if not saved:
                 util.warn("no keyring took the controller key: opening the secret store will ask for the recovery key below")
@@ -2631,6 +2639,16 @@ def cmd_next(args):
                 raise KiwiError("--address takes an address like 192.168.1.50 or a name like plum.fritz.box, not %r" % given)
             addr = given
     tgt = "%s@%s" % (h.admin["user"], addr) if addr else None
+    where = (h.cfg.get("vps") or {}).get("provider")
+
+    def in_a_minute():
+        # (a rented server still starting is offered another install by a plain `next`: the follow-up only sets it up)
+        if where not in providers.PROVIDERS:
+            return "Run this again in a minute to set it up"
+        return util.do("Set it up in a minute. Do not install it again.",
+                       "In a minute, set it up without installing again: kiwi-server next %s %s --set-up%s" % (
+                           typed_path(path), h.name, " --at " + shlex.quote(given) if given else ""))
+
     if addr and luks.at_first_boot(h) and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
             and not remote.speaks_ssh(addr, remote.ssh_port(h)):
         # installed encrypted, its first start waits for the one-time key of its media (its initramfs
@@ -2638,7 +2656,7 @@ def cmd_next(args):
         if go("%s waits for its LUKS password at %s. Give it the one-time LUKS password of its install media?" % (h.name, addr)):
             run("unlock", path, h.name, "--manual", *(["--address", addr] if given else []))
             if not _has_started(h, addr):
-                util.say("%s starts now. Run this again in a minute to set it up" % h.name, "set-up-in-a-minute")
+                util.say("%s starts now. %s" % (h.name, in_a_minute()), "set-up-in-a-minute")
                 return
         else:
             return
@@ -2653,7 +2671,6 @@ def cmd_next(args):
                 run("apply", path, h.name, "--ssh", tgt, "--new-host-key")
             util.say("%s is set up. Run this again for the next machine" % h.name)
         return
-    where = (h.cfg.get("vps") or {}).get("provider")
     if only:
         raise util.NamedError("not-answering-yet", "%s does not answer%s yet. %s" % (
             h.name, " at %s" % addr if addr else "",
@@ -2668,10 +2685,9 @@ def cmd_next(args):
     after = ("it turns itself off when it is done: take the media out and power it on again" if on_done == "poweroff"
              else "it reboots by itself when it is done")
     util.say("the install media for %s: %s" % (h.name, iso))
-    where = (h.cfg.get("vps") or {}).get("provider")
     if where in providers.PROVIDERS:        # a hoster kiwi-server can install at by itself
         who = providers.get(where)
-        by_hand = "upload the file as an ISO at %s and start the server from it, then run this again" % who.name
+        by_hand = "upload the file as an ISO at %s and start the server from it; %s. %s" % (who.name, after, in_a_minute())
         if not os.path.isfile(fleet.resolve_path(who.token_file())):
             if not go("Log in to %s (it opens a page in your browser)?" % who.name):
                 util.say("without it: " + by_hand)
@@ -2691,7 +2707,7 @@ def cmd_next(args):
                 util.say("%s: its install media installed it once already: making them again" % h.name)
                 run("build", path, h.name)
             run("vps", "install", path, h.name, "--yes")    # uploads, installs, takes the media out, switches it on
-            util.say("%s is installed and starting. Run this again in a minute to set it up" % h.name, "set-up-in-a-minute")
+            util.say("%s is installed and starting. %s" % (h.name, in_a_minute()), "set-up-in-a-minute")
         return
     elif is_master(h):
         util.say("a rented server: upload the file as an ISO at your hosting provider and start the server from it")

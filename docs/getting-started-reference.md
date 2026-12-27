@@ -59,10 +59,9 @@ setup and makes the network.
 
 The machine from the starter stick is the network's first machine on site: the
 first-run setup lists it as "This machine", it keeps the IP address the router
-gave it, and nothing is installed again. When the master runs, "Set up" on
-the page gives it its apps. The page then moves, like every service, onto the
-VPN: `https://control.<domain>`. Put the phone on the VPN first (with
-Kiwi, the Android app, or under Devices on the page).
+gave it, and nothing is installed again. When the master runs, put your phone or computer
+on the VPN in the group `devices`. On the node's card press *Connect to VPN*, then *Set up*.
+The page moves to `https://control.<domain>` on the VPN.
 
 Tried on 15 November 2026 in a virtual machine with a rented server as the
 master (`tests/drills/starter-vm.sh first-node`): from the starter stick to a running
@@ -101,9 +100,9 @@ it finds on your controller (the computer you run it on) or decides for you:
 
 A wrong answer is asked again with a sentence that says what is wrong.
 `init --all` also asks what has an answer that works (names, the operating
-system, the disk, the name ending). `init --example` writes the commented
-example instead. Kiwi Server's **Start a new network** runs the same first-run
-setup.
+system, the disk, the name ending). Kiwi Server's **New network** runs the same first-run setup.
+`init --example` and `init --domain` write an example instead. They give you no recovery key.
+Neither does `init --no-store` or an answers file with `store: false`. Those leave the keys in plain files.
 
 When the master runs at a hosting provider kiwi-server knows (netcup so far),
 `init` offers to log in there and lists your servers: you pick one, and its

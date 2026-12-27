@@ -603,10 +603,10 @@ class Renderer:
         self.prepare(master)
         vs = master.module_settings.get("vpn-server") or {}
         port = int(vs.get("wg_port") or 51820)
-        ends = ["%s:%d:%d" % (vs.get("wg_host"), port, int(master.admin.get("ssh_port") or 22))]
+        ends = ["%s:%d:%d" % (util.bracketed(vs.get("wg_host")), port, int(master.admin.get("ssh_port") or 22))]
         for s in standbys:
             if s.standby_endpoint:
-                ends.append("%s:%d:%d" % (s.standby_endpoint, port, int(s.admin.get("ssh_port") or 22)))
+                ends.append("%s:%d:%d" % (util.bracketed(s.standby_endpoint), port, int(s.admin.get("ssh_port") or 22)))
         return ends if len(ends) > 1 else []
 
     def prepare(self, host, second=True):
@@ -821,7 +821,7 @@ class Renderer:
             for ring, e in self._relays.items():
                 for c in e["clients"]:
                     c.cfg["unlock"] = dict(c.cfg["unlock"], via=dict(c.cfg["unlock"].get("via") or {},
-                                                                     **{ring: "http://%s:%d" % (public_host, e["port"])}))
+                                                                     **{ring: "http://%s:%d" % (util.bracketed(public_host), e["port"])}))
         self._records, self._needs_ca, self._master_ip = recs, needs_ca, master_ip
 
     def dns_records(self):

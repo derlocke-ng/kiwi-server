@@ -81,6 +81,7 @@ def openwrt_script(domain, master_ip, mesh_subnet, wg=None, via=None, full=False
     if wg is not None:
         i, p = wg["interface"], wg["peers"][0]
         host, port = p["endpoint"].rsplit(":", 1)
+        host = host[1:-1] if host.startswith("[") and host.endswith("]") else host     # (OpenWrt puts an IPv6 one in brackets itself)
         allowed = ["0.0.0.0/0"] if full else [mesh_subnet]
         mode = "everything (full tunnel)" if full else "the VPN %s (split tunnel)" % mesh_subnet
         L += ["# WireGuard: the router is on the VPN; LAN devices reach %s through it" % mode,

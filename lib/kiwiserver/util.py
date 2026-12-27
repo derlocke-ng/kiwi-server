@@ -8,6 +8,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import time
 import warnings
 
 
@@ -46,6 +47,13 @@ PARENT_SAVES = "KIWI_PARENT_SAVES"      # in the environment of a command the co
 class Unsaved(NamedError):
     """A change on the control node that was refused before it began, or was not saved at its end (control.Gate). Its text names
     no file: the page says it to whoever asked."""
+
+
+class LockBusy(Unsaved):
+    """A lock another process holds was not free in the time its caller had for it (dir_lock)."""
+
+    def __init__(self, message="another process holds the lock"):
+        super().__init__("lock-busy", message)
 
 
 class Busy(Exception):
@@ -168,9 +176,10 @@ def forwarded_allow():
 _held = __import__("threading").local()
 
 
-def dir_lock(d, name=".kiwi-lock"):
+def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the lock"):
     """One writer at a time in folder `d`, across processes and threads (flock on d/.kiwi-lock by default).
-    The same thread may take it again inside (a certificate that makes the CA first)."""
+    The same thread may take it again inside (a certificate that makes the CA first). `timeout`: seconds to wait for it at
+    most (0: one look), then LockBusy, which says `busy`, and nothing inside it ran."""
     import contextlib
     import fcntl
 
@@ -187,7 +196,19 @@ def dir_lock(d, name=".kiwi-lock"):
         os.makedirs(d, mode=0o700, exist_ok=True)
         fd = os.open(os.path.join(d, name), os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            if timeout is None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:
+                end = time.monotonic() + timeout
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        left = end - time.monotonic()
+                        if left <= 0:
+                            raise LockBusy(busy) from None
+                    time.sleep(min(0.1, left))
             mine.add(key)
             yield
         finally:
@@ -238,7 +259,6 @@ def walk(root):
 def whole(root, read):
     """read(root), a folder that others write into, with every file of it: when one goes away on the way (another writer renamed or
     removed it), all is read once more. After five times, or when the folder itself is gone: FileNotFoundError, never a part."""
-    import time
     for left in (4, 3, 2, 1, 0):
         try:
             was = os.stat(root)

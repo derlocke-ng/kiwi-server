@@ -11436,7 +11436,12 @@ def make_app(control: Control):
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)
-        revision, files = control.export()
+        try:
+            revision, files = control.export()
+        except util.NamedError as e:
+            if e.name != "being-written":
+                raise
+            return JSONResponse({"error": str(e)}, status_code=503, headers={"Retry-After": "5", "Cache-Control": "no-store"})
         from . import controlsync
         controlsync.note_known(control.fleet_dir, revision)
         control.audit(who, "fetched the fleet", address=address(request))

@@ -186,22 +186,13 @@ def window_of(updates):
     """A machine's update window as its agent reads it: "Sun,Sat@03:30+90" (those days, from that time, for
     that many minutes), or "-" when the machine has none (updates off, or written in a way nobody can read).
     No days: every day, as its timer and Zincati take it (an agent got "-" there, and never had a window)."""
-    u = updates or {}
-    days = [str(d)[:3].capitalize() for d in (u.get("days") or [])] or list(DAYS)
-    at = str(u.get("time") or "")
-    try:
-        length = int(u.get("length_minutes") or 0)
-    except (TypeError, ValueError):
-        length = 0
     from . import windows
-    # the bounds validate has (windows.problems: "false" in quotes is no false), its day names as they were read here
-    # ("sun" too)
-    given = u.get("days") if isinstance(u, dict) else None
-    if not isinstance(u, dict) or windows.problems(dict(u, days=days if isinstance(given, list) else given)) \
-            or not u.get("enabled", True) \
-            or any(d not in DAYS for d in days) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) or not 0 < length <= 24 * 60:
+    u = updates or {}
+    if isinstance(u, dict) and isinstance(u.get("days"), list):
+        u = dict(u, days=[str(d).capitalize() for d in u["days"]])      # ("sun" too, as it was always read here)
+    if windows.problems(u) or not u.get("enabled", True):       # (the bounds validate has)
         return "-"
-    return "%s@%s+%d" % (",".join(days), at, length)
+    return "%s@%s+%d" % (",".join(u.get("days") or DAYS), u["time"], int(u["length_minutes"]))
 
 
 def _window_starts(window, now, tz):

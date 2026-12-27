@@ -65,6 +65,7 @@ WORDS = (
     (r"said that this is the control node: (.+)", "Control node confirmed", "{0}"),
     (r"this spare control node took over", "Spare took over", "It is the control node now"),
     (r"(.+) took over: this machine is the spare control node now", "Now the spare", "{0} took over"),
+    (r"the network data here was not saved before (.+) took over", "Data not saved", "{0} took over. The last changes here may be missing"),
     # controllers
     (r"made a controller invite(?: for (.+))?", "Controller invite made", "For {0}"),
     (r"withdrew the controller invite(?: for (.+))?", "Controller invite withdrawn", "For {0}"),

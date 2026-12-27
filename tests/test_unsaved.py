@@ -181,6 +181,33 @@ class Restarted(WebBase):
         self.assertEqual(self.c.job(jid)["state"], "failed")
         self.assertIn("log in", self.c.log(jid)[0])
 
+    def test_the_page_beside_a_push_over_ssh_that_stalled(self):
+        """The push holds .push.lock and does not go on: each request is answered, with what is so."""
+        import fcntl
+        self.restart()
+        self.c.PUSH_WAIT = self.c.EXPORT_WAIT = self.c.PUSHED_WAIT = 0.3
+        with open(os.path.join(self.c.fleet_dir, ".push.lock"), "a") as push:
+            fcntl.flock(push, fcntl.LOCK_EX)
+            self.assertEqual(self.call("GET", "/api/fleet"),
+                             (503, {"error": "the network data is being written just now: ask again in a moment"}))
+            status, got = self.call("POST", "/api/devices", {"name": "probe-eight"})
+            self.assertNotEqual(status, 200)
+            self.assertIn("a controller's sync is not finished", got["error"])
+            self.assertFalse([w for w in self.said() if "added the device" in w])
+            self.assertIn("a controller's sync is not finished", self.call("GET", "/api/status")[1]["unsaved"]["text"])
+        self.c.save_again()
+        self.assertIsNone(self.c.unsaved())
+        self.assertEqual(self.call("GET", "/api/fleet")[0], 200)
+        self.pushed_over_ssh()                  # (its files are in, and it still holds the lock)
+        with open(os.path.join(self.c.fleet_dir, ".push.lock"), "a") as push:
+            fcntl.flock(push, fcntl.LOCK_EX)
+            jid = self.c.start("apply", ["a"], user="admin", wait=True)     # never on the older data
+            self.assertEqual(self.c.job(jid)["state"], "failed")
+            self.assertIn("a controller's sync is not finished: try again in a moment", self.c.log(jid)[0])
+            self.assertEqual(self.c.job(self.c.start("unlock", ["a"], user="admin", wait=True))["state"], "ok")
+        self.assertEqual(self.c.job(self.c.start("apply", ["a"], user="admin", wait=True))["state"], "ok")
+        self.assertTrue(self.has("pushed.conf"))
+
     def test_what_a_job_changed_and_could_not_be_saved_is_said(self):
         self.restart()
         real = self.c._wait

@@ -1,16 +1,19 @@
 """What an update says and keeps when a part of it does not work: a bundle that was not made, a reboot held back, a save
 beside a push (a review of the updates, 27 Dec 2026)."""
+import contextlib
+import fcntl
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from kiwiserver import control, facts, jobsummary  # noqa: E402
+from kiwiserver import control, facts, jobsummary, util  # noqa: E402
 
 
 class Update(unittest.TestCase):
@@ -70,7 +73,6 @@ class Update(unittest.TestCase):
             self.assertEqual(c.release_state()["silent"], silent, i)
 
     def test_push_cannot_split_a_save(self):
-        import fcntl
         c = self.node()
         with (self.d / ".push.lock").open("a") as push:
             def check():
@@ -84,7 +86,6 @@ class Update(unittest.TestCase):
 
     def test_every_store_sync_and_read_waits_for_a_push(self):
         """Every store sync of the page, its reload of a push and its export hold the lock the SSH push holds (Gemini F)."""
-        import fcntl
         import inspect
         c = self.node()
         src = inspect.getsource(control.Control)
@@ -107,6 +108,115 @@ class Update(unittest.TestCase):
         with mock.patch("kiwiserver.controlsync.node_digest", look):
             c.export()
         self.assertEqual(held, [True, True, True])
+
+    @contextlib.contextmanager
+    def stalled(self):
+        """A push over SSH that holds its lock and does not go on."""
+        with (self.d / ".push.lock").open("a") as push:
+            fcntl.flock(push, fcntl.LOCK_EX)
+            yield
+
+    def ends(self, do):
+        """What `do` raised, or gave. It has to end while the push still holds the lock."""
+        got = []
+
+        def run():
+            try:
+                got.append(do())
+            except Exception as e:      # noqa: BLE001 - looked at by the caller
+                got.append(e)
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        t.join(8)
+        self.assertTrue(got, "it still waits for the push")
+        return got[0]
+
+    def test_a_stalled_push_holds_no_save_for_ever(self):
+        c = self.node()
+        c.PUSH_WAIT = 0.2
+        c.locked, c._pushed = lambda: False, lambda: False
+        said = "not saved on the control node's disk: a controller's sync is not finished. Try again in a moment"
+        with self.stalled(), mock.patch.object(c, "_save_fleet") as fleet, mock.patch.object(c, "_reload_held") as opened:
+            for do in (c.save_fleet, c._sync_store, c._save, c._change_ends, c._reload):
+                c._unsaved = ""
+                e = self.ends(do)
+                self.assertIsInstance(e, util.Unsaved, do)      # (the page says it: web.not_done)
+                self.assertEqual(str(e), said)
+                self.assertEqual(bool(c._unsaved), do != c._reload)
+            c._unsaved = "a controller's sync is not finished"
+            self.ends(c.save_again)
+            self.assertEqual(c.unsaved()["text"], "In memory only: a controller's sync is not finished. Saving is tried again every minute.")
+            for x in (fleet, c.store.sync, opened):             # never without the lock
+                x.assert_not_called()
+        with mock.patch.object(c, "_save_fleet"):
+            c.save_again()                                      # the push ended: the loop's next round
+        self.assertEqual((c._unsaved, c.store.sync.call_count), ("", 1))
+
+    def test_a_stalled_push_and_what_it_brings(self):
+        """The files it replaces are not opened meanwhile, and nothing is changed on the older ones."""
+        c = self.node()
+        c.PUSH_WAIT = 0.2
+        c.locked, c._pushed, c._key, c._waits = lambda: False, lambda: True, lambda: "key", lambda: ""
+        with self.stalled(), mock.patch.object(c, "_reload_held") as opened:
+            for how in ({}, {"wait": False}, {"timeout": 0.3}):
+                self.assertEqual(self.ends(lambda: c.reload_if_pushed(**how)), "busy")
+                self.assertFalse(c.lock.locked())
+            self.assertEqual(str(self.ends(c._change_begins)),
+                             "a controller's sync is not finished: nothing was changed. Try again in a moment")
+            opened.assert_not_called()
+
+    def test_an_export_beside_a_stalled_push_says_so(self):
+        c = self.node()
+        c.EXPORT_WAIT = 0.2
+        c.locked = lambda: True
+        with self.stalled(), mock.patch("kiwiserver.controlsync.node_digest") as read:
+            free = self.ends(c.export)
+            with c.lock.anyway():               # (a job holds the node)
+                held = self.ends(c.export)
+            read.assert_not_called()
+        for e in (free, held):
+            self.assertIsInstance(e, util.KiwiError)
+            self.assertEqual(str(e), "the network data is being written just now: ask again in a moment")
+
+    def test_every_read_of_an_export_beside_a_job_has_the_lock(self):
+        from kiwiserver import controlsync
+        c = self.node()
+        c.EXPORT_WAIT = 0.2
+        name = controlsync.ON_NODE[0]
+        (self.d / name).write_bytes(b"x")
+        held, real = [], util.read_bytes
+
+        def read(path, *a):
+            with (self.d / ".push.lock").open("a") as push:
+                try:
+                    fcntl.flock(push, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held.append(False)
+                except BlockingIOError:
+                    held.append(True)
+            if len(held) == 2:                  # (a job's own command replaces files without the lock: gone for a moment)
+                raise FileNotFoundError(path)
+            return real(path, *a)
+        with c.lock.anyway(), mock.patch.object(util, "read_bytes", read):
+            _revision, files = c.export()
+        self.assertEqual(files, {name: b"x"})
+        self.assertEqual(held, [True] * 4)
+
+    def test_the_line_of_failed_bundles_names_every_one(self):
+        """publish() takes the machines of that line for all that failed: the command goes through every machine first."""
+        from kiwiserver import cli, zone
+        hosts = [mock.Mock(overrides={}) for _ in range(3)]
+        for h, n in zip(hosts, ("fig", "lime", "pear")):
+            h.name = n
+        fleet = mock.Mock()
+        fleet.select.return_value = hosts
+        renderer = mock.Mock()
+        renderer.pieces.side_effect = [util.KiwiError("a"), None, util.KiwiError("b")]
+        with mock.patch.multiple(cli, load=lambda _a: (fleet, {}, None), Renderer=lambda *_a: renderer, out_dir_for=mock.Mock(),
+                                 make_tc=mock.Mock(), media_dir_for=mock.Mock(), check=lambda *_a, **_k: [],
+                                 host_cert_files=lambda *_a: {}, ring_tree_files=lambda *_a: {}), \
+                mock.patch.object(zone, "keep"), mock.patch.object(util, "error"), \
+                self.assertRaisesRegex(util.KiwiError, "^no bundle for: fig, pear$"):
+            cli.cmd_pieces(mock.Mock(hosts=[], out=str(self.d)))
 
     def test_a_failed_pull_is_not_called_a_full_disk(self):
         missed = facts.parse("now=100\nupdate_missed=repo/photo\n", local_now=100)

@@ -387,6 +387,24 @@ class TestTakingOver(Two):
         self.assertIn(b"# never sent", storemod.decrypt_file(self.c._password_key(PASSWORD), os.path.join(kept, "fleet.yaml.age")))
         self.assertNotIn(b"never sent", util.read_bytes(os.path.join(kept, "fleet.yaml.age")))
 
+    def test_it_becomes_the_spare_also_beside_a_push_that_stalled(self):
+        import fcntl
+        self.sent()
+        path = os.path.realpath(self.c.fleet_path)
+        util.write_text(path, util.read_text(path) + "# never saved\n")
+        os.environ["KIWI_CONTROL_HOST"] = "papaya"
+        self.c.PUSH_WAIT = 0.2
+        before, went = util.read_bytes(os.path.join(self.old, "fleet.yaml.age")), []
+        with open(os.path.join(self.old, ".push.lock"), "a") as push, mock.patch.object(self.c, "start_anew", lambda: went.append(1)):
+            fcntl.flock(push, fcntl.LOCK_EX)
+            t = threading.Thread(target=self.c.stand_down, args=({"role": charge.ACTING, "number": 1, "name": "quince"},), daemon=True)
+            t.start()
+            t.join(30)
+            self.assertEqual(went, [1])
+        self.assertEqual(charge.read(self.old)["role"], charge.SPARE)
+        self.assertEqual(util.read_bytes(os.path.join(self.old, "fleet.yaml.age")), before)
+        self.assertIn("the network data here was not saved before quince took over", [e["what"] for e in self.c.audit_tail(10)])
+
     def test_nothing_is_kept_when_the_spare_has_it_all(self):
         self.sent()
         os.environ["KIWI_CONTROL_HOST"] = "papaya"

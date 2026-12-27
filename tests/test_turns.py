@@ -211,6 +211,25 @@ class TestTurns(Base):
         self.assertTrue(1800 <= self.waited() < 1860 + 200, self.waited())
         self.assertIn("systemctl start --no-block kiwi-stack-update.service", util.read_text(self.d + "/calls"))
 
+    def test_the_job_gives_its_turn_back_and_nobody_reads_it_any_more(self):
+        """The control node asks this master right after `done` whether it has its turn (careful.look, before the other master's):
+        its Pi-hole takes a moment to read the changed file, and the other master was left out for this job's own word."""
+        self.machine()
+        self.run_it("claim", 90)
+        names = self.d + "/docker/km-pihole/names/"
+        write(self.d + "/read", util.read_text(names + "turn.hosts"))
+        path = self.d + "/bin/podman"           # its Pi-hole answers from what it read last, two seconds behind
+        write(path, util.read_text(path).replace("grep -h '^192' $d/docker/km-pihole/names/turn.hosts", "grep -h '^192' $d/read"))
+        self.then("onsleep", "[ $(cat now) -lt %d ] || cp docker/km-pihole/names/turn.hosts read" % (int(util.read_text(self.d + "/now")) + 2))
+        self.run_it("done")
+        self.assertNotIn("192.0.2.1", util.read_text(self.d + "/read"))
+        # a Pi-hole that never reads it: it ends all the same
+        self.run_it("claim", 90)
+        write(self.d + "/read", "192.0.2.1 _kiwi-turn.kiwi\n")
+        self.then("onsleep", ":")
+        self.run_it("done")
+        self.assertFalse(self.word())
+
     def test_a_turn_from_before_the_machines_start_is_over(self):
         self.machine()
         self.run_it("claim", 90)

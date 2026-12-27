@@ -58,6 +58,10 @@ put() { # [LINE]: the file as a whole (dnsmasq reads a changed one within a seco
 }
 ask() { "$rt" exec "$dns" dig +short +norecurse +time=2 +tries=2 "$1" "@$2" 2>/dev/null </dev/null | grep -E '^[0-9.]+$'; }     # NAME ADDRESS
 unclaim() { if grep -q '^[0-9]' "$file" 2>/dev/null; then put; fi; }
+gone() { # its Pi-hole no longer answers its word: whoever asks right after (careful.look, before the other master's turn) reads none
+    local n
+    for n in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(ask "$name" 127.0.0.1)" ] || return 0; sleep 1; done
+}
 claim() { # 0: its Pi-hole answers that this master wants its turn, so whoever looks from now on sees it
     local n
     grep -q "^192.0.2.1 $name\$" "$file" 2>/dev/null || put "192.0.2.1 $name" || return 1
@@ -148,7 +152,7 @@ claim)
 done)
     if [ "${2:-}" = boot ] && grep -qs "$boot" "$file"; then exit 0; fi
     systemctl stop kiwi-master-turn-over.timer >/dev/null 2>&1
-    unclaim
+    if grep -q '^[0-9]' "$file" 2>/dev/null; then unclaim; gone; fi
     exit 0 ;;
 *) sed -n '4,8s/^# *//p' "$0"; exit 2 ;;
 esac

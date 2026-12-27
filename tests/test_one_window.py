@@ -99,6 +99,58 @@ class TestOneWindow(Base):
                 with self.assertRaises(rolesmod.KiwiError):
                     rolesmod.render_script(valid, role, VERSION)
 
+    def test_the_agents_window_reads_what_validate_reads(self):
+        from kiwiserver import pieces
+        for u in ("disabled", ["x"], dict(WED, days=1), dict(WED, days=["sundial"]), dict(WED, length_minutes=float("inf"))):
+            with self.subTest(u=u):
+                self.assertTrue(windows.problems(u))
+                self.assertEqual(pieces.window_of(u), "-")
+        self.assertEqual(pieces.window_of(None), "-")
+        self.assertEqual(pieces.window_of(dict(WED, days=[])), "Mon,Tue,Wed,Thu,Fri,Sat,Sun@03:30+90")
+
+    def test_what_our_own_forms_write_is_never_refused(self):
+        """An apply refuses an updates block with a mistake (roles.render_script). What the settings form and the API (the same code)
+        save, the built-in defaults, the setup's and the example's pass; what is out of bounds is refused at Save, on its field."""
+        import copy
+        import itertools
+        import yaml
+        from kiwiserver import config, form, setup
+        from test_app_changes import TARGETS, schema
+        typed = {"enabled": ("yes", "no"), "days": ("", " ", "Sun", "Mon Tue Wed Thu Fri Sat Sun", " Sat  Sun "),
+                 "time": ("", "00:00", "03:30", "22:15", " 23:59 "), "length_minutes": ("", "1", " 90 ", "0090", "+90", "1440", 90),
+                 "release": ("yes", "no")}
+        shown = {f["path"][1] for _title, fields in form.BASE_GROUPS for f in fields if f["path"][0] == "updates"}
+        self.assertEqual(shown, set(typed))             # (a new field of the form belongs in here)
+        start = {"defaults": {}, "hosts": {"sh3": {"role": "node", "node": {"preset": "minimal"}}}}
+        for host in (None, "sh3"):
+            for had in ({}, {"updates": {"enabled": False, "days": ["Mon"], "time": "01:00", "length_minutes": 30}}):
+                data = copy.deepcopy(start)
+                (data["defaults"] if host is None else data["hosts"][host]).update(copy.deepcopy(had))
+                found = form.groups(schema(), TARGETS, form.Doc(data), host)
+                fields = {f["path"][1]: f["name"] for g in found for f in g["fields"] if f["path"][0] == "updates"}
+                keys = sorted(fields)
+                for values in itertools.product(*(typed[k] for k in keys)):
+                    got, secrets, _error, wrong = form.posted(found, {fields[k]: v for k, v in zip(keys, values)})
+                    self.assertFalse(wrong, values)
+                    changes, wrong = form.changes(found, dict(got, **secrets))
+                    self.assertFalse(wrong, values)
+                    doc = form.Doc(copy.deepcopy(data))
+                    doc.apply(host, changes)
+                    saved = yaml.safe_load(yaml.safe_dump(doc.data)) if values[0] == typed[keys[0]][0] else doc.data
+                    u = dict(config.DEFAULTS["updates"], **(saved["defaults"].get("updates") or {}))
+                    u.update((saved["hosts"]["sh3"].get("updates") or {}))
+                    self.assertEqual(windows.problems(u), [], (host, had, dict(zip(keys, values))))
+        self.assertEqual(windows.problems(config.DEFAULTS["updates"]), [])
+        made, _files = setup.make({"domain": "papaya.example", "timezone": "UTC", "keyboard": "us", "admin_key": "generate",
+                                    "master_address": "203.0.113.7"}, self.tmp)
+        self.assertEqual(windows.problems(made["defaults"]["updates"]), [])
+        with open(os.path.join(os.path.dirname(__file__), "..", "examples", "fleet.yaml")) as fh:
+            self.assertEqual(windows.problems(dict(config.DEFAULTS["updates"], **yaml.safe_load(fh)["defaults"]["updates"])), [])
+        # what a person types wrong: `validate` names it, which is what Save asks (Control.save_settings)
+        for key, value in (("length_minutes", 0), ("length_minutes", 1441), ("time", "3:30"), ("days", ["Sunday"])):
+            errors = self.net(updates=dict(WED, **{key: value})).hosts["sh3"].validate(self.roles)
+            self.assertTrue(any("updates." + key in e for e in errors), key)
+
     def test_no_days_is_every_day(self):
         self.assertEqual(windows.problems(dict(WED, days=None)), [])
         self.assertEqual(windows.parse(dict(WED, days=None))[0], list(range(7)))

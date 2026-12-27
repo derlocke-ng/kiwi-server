@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.443.0 — 2.443.0: hardening
+
+- Hardening: the kernel settings of the security baseline are written on every server, on Fedora CoreOS, CoreOS in RAM and uCore too (before: Debian and Armbian). New in it: no answers to broadcast pings, `secure_redirects` off.
+- Hardening: a master's VPN client opens nothing towards its exit tunnel (kiwi-modules 0.238.1).
+- /unlock/all takes at most as many machine names as /api/jobs, with the same answer. An apply whose Boot SSH update failed says "its Boot SSH was not updated", no longer "not all of its Tang servers answered".
+- A desktop's agent keeps watching its connection when the system bus goes at the moment a round ends (agent 62).
+
 ## 2.442.1 — 2.442.1: a board's image builds on a Podman machine
 
 - Fixed: a board's image builds on a machine that runs Podman and also has Docker installed (uCore). Before, the build ended at once with "failed to connect to the docker API". The builder takes the container runtime the machine's stack runs under, if it answers; else the one that answers.

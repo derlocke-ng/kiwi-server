@@ -802,7 +802,8 @@ def questions(found=None):
          "notes": ["A master: the one machine that is reachable from the Internet and that everything connects to. A "
                    "small rented server for a few euros a month is the usual choice. Your files are kept on site, not on it. "
                    "It can come later: until then your services open on site only.",
-                   "A node: a machine on site that stays on, for your files: a mini PC or an old laptop. It can come later.",
+                   "A node: a machine on site that stays on, for your files: a mini PC or an old laptop. It can come later. For "
+                   "an encrypted install of uCore or CoreOS it needs TPM 2.0 switched on and 4 GB of memory at first boot.",
                    "A USB stick (4 GB or more) for the install media of each machine on site, and about an hour.",
                    "Found on this computer: time zone %s, keyboard %s, %s."
                    % (found["timezone"], found["keyboard"], lan)],
@@ -867,11 +868,12 @@ def questions(found=None):
             {"id": "exit_key", "label": "WireGuard private key", "secret": True, "required": True, "when": "exit in mullvad,protonvpn,nordvpn,surfshark,airvpn,windscribe,ivpn,fastestvpn,custom",
              "help": "The PrivateKey line of a WireGuard config from your provider: Mullvad at mullvad.net, Proton at "
                      "account.proton.me, NordVPN in your Nord Account, the others on their account's WireGuard or manual "
-                     "setup page. It is kept in the secret store."},
+                     "setup page. It is kept in the secret store (a network made without one keeps it in its fleet file)."},
             {"id": "exit_address", "label": "Tunnel address", "required": True, "when": "exit in mullvad,surfshark,airvpn,windscribe,ivpn,fastestvpn,custom",
              "help": "The Address line of the same config, its IPv4 part, like 10.66.1.2/32."},
             {"id": "exit_psk", "label": "Pre-shared key", "secret": True, "when": "exit in airvpn,windscribe,custom",
-             "help": "The PresharedKey line of the same config. AirVPN and Windscribe have one; another provider's config may."},
+             "help": "The PresharedKey line of the same config. AirVPN and Windscribe have one; another provider's config may. "
+                     "It is kept in the secret store (a network made without one keeps it in its fleet file)."},
             {"id": "exit_peer", "label": "Server public key", "required": True, "when": "exit == 'custom'",
              "help": "The PublicKey line under [Peer] in the same config."},
             {"id": "exit_endpoint", "label": "Server address and port", "required": True, "when": "exit == 'custom'",
@@ -908,7 +910,7 @@ def questions(found=None):
              "options": [{"value": v, "label": label, "sub": line} for v, label, line in unlock_words.AT_BOOT],
              "help": "First machine here: you unlock it in Kiwi. A second machine here adds Tang for this one."}]},
         {"step": "Backups", "id": "backups",
-         "intro": "Your files need a second place. Every night each machine that keeps files sends what is new there, encrypted.",
+         "intro": "Choose where to keep your encrypted nightly backups. Later leaves your files with no backup.",
          "questions": [
             {"id": "backup", "label": "Where backups go", "type": "choice", "default": "later",
              "options": [{"value": "machine", "label": "Another machine on site"},
@@ -920,13 +922,13 @@ def questions(found=None):
                      "account: sftp://HOST:PORT/FOLDER. The provider cannot read what it keeps, not even the names."},
             {"id": "backup_user", "label": "Offsite user name", "required": True, "when": "backup == 'outside'"},
             {"id": "backup_password", "label": "Offsite password", "secret": True, "required": True, "when": "backup == 'outside'",
-             "help": "It is kept in the secret store. A Nextcloud with a second login factor needs an app password."}]},
+             "help": "It is kept in the secret store (a network made without one keeps it in its fleet file). A Nextcloud "
+                     "with a second login factor needs an app password."}]},
         {"step": "Keys", "id": "keys",
          "intro": "Kiwi Server now makes every key and password of your network and keeps them in the secret store on "
                   "this controller. You get a recovery key, shown once: write it down. It opens the secret store if "
-                  "this controller is lost.",
-         "notes": ["After that you get a list of steps, one machine after the other: the master first (if there is one), "
-                   "then the machines on site, then your phone."],
+                  "this controller is lost. (kiwi-server init --no-store makes none: then they stay in plain files.)",
+         "notes": ["If you have a master, set it up first. Put your phone or computer on its VPN before you set up the first node."],
          "questions": [
             {"id": "admin_account", "label": "Admin account", "default": admin_name(), "advanced": True,
              "help": "Your account in the Accounts app: logs in to the control page, admin in its apps. Empty: none."}]},
@@ -1028,14 +1030,15 @@ def check(a):
     if a.get("exit") in EXITS:
         _exit_answers(a)
         name, needs_addr, needs_psk, where = EXITS[a["exit"]]
-        if not a.get("exit_key"):
+        # (a key is letters and digits: blanks around it are cut off here as in make, never kept as part of it)
+        if not str(a.get("exit_key") or "").strip():
             bad["exit_key"] = "The PrivateKey line of a WireGuard config is needed: %s." % where
         if needs_addr:
             try:
                 ipaddress.ip_interface(str(a.get("exit_address") or ""))
             except ValueError:
                 bad["exit_address"] = "The Address line of the same config is needed, like 10.66.1.2/32."
-        if needs_psk and not a.get("exit_psk"):
+        if needs_psk and not str(a.get("exit_psk") or "").strip():
             bad["exit_psk"] = "%s needs the PresharedKey line of the same config." % name
         if a["exit"] == "custom":
             if not re.fullmatch(r"[A-Za-z0-9+/]{42,43}=?", str(a.get("exit_peer") or "").strip()):
@@ -1183,10 +1186,11 @@ def _back_up(a, hosts, domain):
         give(name, "backup", {"servers": ["https://backup.%s.%s" % (to[name], domain)], "restore_test": "weekly"})
 
 
-def make(answers, fleet_dir):
+def make(answers, fleet_dir, run=None):
     """The fleet file's data for these answers, and what was made beside it. With `this_address`
     (a machine the starter stick installed), the node at that address is the machine this runs
-    on: it is not installed again and carries the control part."""
+    on: it is not installed again and carries the control part. `run`: the util.Made that notes each file made."""
+    run = run or util.Made()
     a = dict(answers)
     a.setdefault("master_name", random.choice(MASTERS))
     domain = _answers_valid(a)
@@ -1199,15 +1203,17 @@ def make(answers, fleet_dir):
         # (the control node makes it once the Accounts app answers: control.first_admin_tick). Also without the app among
         # the answers: it comes later (the simulated network, 26 Dec 2026: added later, it had no admin account)
         pending = os.path.join(fleet_dir, "secrets", "accounts", "first-admin")
-        os.makedirs(os.path.dirname(pending), mode=0o700, exist_ok=True)
-        util.write_text(pending, first_admin + "\n", 0o600)
+        run.folder(os.path.dirname(pending))
+        with run.file(pending):
+            util.write_text(pending, first_admin + "\n", 0o600)
         made.append(pending)
     if a.get("admin_key", "generate") == "generate":
         key = os.path.join(fleet_dir, "secrets", "admin_ed25519")
         if not os.path.isfile(key):
-            os.makedirs(os.path.dirname(key), mode=0o700, exist_ok=True)
-            r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi-%s" % domain, "-f", key],
-                               capture_output=True, text=True)
+            run.folder(os.path.dirname(key))
+            with run.file(key), run.file(key + ".pub"):
+                r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi-%s" % domain, "-f", key],
+                                   capture_output=True, text=True)
             if r.returncode != 0:
                 raise KiwiError("ssh-keygen: %s" % r.stderr.strip()[:200])
             made.append(key)
@@ -1219,9 +1225,10 @@ def make(answers, fleet_dir):
     # trust it with their first apply
     ca = os.path.join(fleet_dir, "secrets", "ssh_ca")
     if not os.path.isfile(ca):
-        os.makedirs(os.path.dirname(ca), mode=0o700, exist_ok=True)
-        r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca (%s)" % domain, "-f", ca],
-                           capture_output=True, text=True)
+        run.folder(os.path.dirname(ca))
+        with run.file(ca), run.file(ca + ".pub"):
+            r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "kiwi ssh ca (%s)" % domain, "-f", ca],
+                               capture_output=True, text=True)
         if r.returncode != 0:
             raise KiwiError("ssh-keygen: %s" % r.stderr.strip()[:200])
         made.append(ca)
@@ -1248,7 +1255,7 @@ def make(answers, fleet_dir):
         vc = {"vpn_provider": a["exit"], "wireguard_private_key": str(a["exit_key"]).strip()}
         if needs_addr:
             vc["wireguard_addresses"] = str(a["exit_address"]).strip()
-        if a.get("exit_psk"):
+        if str(a.get("exit_psk") or "").strip():
             vc["wireguard_preshared_key"] = str(a["exit_psk"]).strip()
         if a["exit"] == "custom":
             host, _, port = str(a["exit_endpoint"]).strip().rpartition(":")
@@ -1363,20 +1370,67 @@ def make(answers, fleet_dir):
     return {"defaults": defaults, "hosts": hosts}, made
 
 
-def write(path, data):
+def take_secrets(data, ms):
+    """The passwords and keys the answers wrote for the machines' apps (a VPN provider's WireGuard key, the offsite
+    password), taken out of `data`: [(machine, app, key, value)]. They go into the secret store and never into the fleet
+    file (cli.cmd_init, control.Control.first_run), as `secrets keep` moves them for a file that has them. A block that
+    is no app's (`variables`) is left as it is; an app `ms` does not know is an error, before anything of it is written."""
+    out = []
+    for name, h in (data.get("hosts") or {}).items():
+        for m, given in (h.get(h.get("role")) or {}).items():
+            if not isinstance(given, dict) or m == "variables":
+                continue
+            mod = ms.modules.get(m)
+            if mod is None:         # which of its settings are secret is not known: none may reach the fleet file
+                raise KiwiError("the app %s is missing in this Kiwi Server: update it. The fleet file was not written" % m)
+            for st in mod.settings:
+                if st.type == "secret" and given.get(st.key) not in (None, ""):
+                    out.append((name, m, st.key, str(given.pop(st.key))))
+    return out
+
+
+def pins_there(folder):
+    """The pins file of a folder that is to get a network, looked at before anything is written: KiwiError when it is
+    broken (first_pins would stop at it halfway)."""
+    path = os.path.join(folder, "secrets", "pins.json")
+    if not os.path.lexists(path):
+        return
+    try:
+        good = isinstance(json.loads(util.read_text(path)), dict)
+    except (OSError, ValueError):
+        good = False
+    if not good:
+        raise KiwiError("%s cannot be read as a pins file. Nothing was written: repair it, or move it away" % path)
+
+
+def first_pins(path, held):
+    """What take_secrets took, as the secret store's pins file for the fleet file at `path` (hostname/module/key, as
+    `secrets keep` keeps them): {"pins.json": bytes} for Store.init(more=…), or {} when nothing was taken. A pins file
+    that is there already keeps its pins; one the answers set too takes the answer, as typed now."""
+    if not held:
+        return {}
+    fleet = config.Fleet.load(path)
+    pins = dict(fleet.pins(), **{"%s/%s/%s" % (fleet.hosts[n].hostname, m, k): v for n, m, k, v in held})
+    return {"pins.json": (json.dumps(pins, indent=1, sort_keys=True) + "\n").encode()}
+
+
+def write(path, data, run=None):
     head = ("# A Kiwi Network fleet file, made by `kiwi-server init`. Every machine is under hosts: below;\n"
             "# what a machine does not set comes from defaults. kiwi-server validate checks it,\n"
             "# kiwi-server list says what each machine needs next. Docs: README.md, docs/modules.md\n")
     import yaml
-    util.write_text(path, head + yaml.safe_dump(data, sort_keys=False, default_flow_style=False), 0o600)
+    with (run or util.Made()).file(path, new=run is not None):
+        util.write_text(path, head + yaml.safe_dump(data, sort_keys=False, default_flow_style=False), 0o600)
 
 
-def trust(path):
+def trust(path, run=None):
     """The line that lets ssh believe the new network's SSH CA, into its known_hosts (sshca.trust, as a rotation and
     an apply write it). After `write`: the line names the machines of the fleet file at `path`."""
     from . import sshca
     fleet = config.Fleet.load(path)
-    sshca.trust(fleet, fleet.resolve_path("secrets/known_hosts"))
+    known = fleet.resolve_path("secrets/known_hosts")
+    with (run or util.Made()).file(known):
+        sshca.trust(fleet, known)
 
 
 def next_steps(fleet_path):
@@ -1483,8 +1537,13 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                 value = yes("%s [%s]: " % (q["label"], "Y/n" if q.get("default") else "y/N"), bool(q.get("default", False)))
             else:
                 prompt = "%s%s: " % (q["label"], " [%s]" % q["default"] if q.get("default") else "")
-                got = (__import__("getpass").getpass(prompt) if q.get("secret") else read(prompt)).strip()
-                value = "" if got == "-" else (got or q.get("default", ""))
+                got = __import__("getpass").getpass(prompt) if q.get("secret") else read(prompt)
+                # a password is taken as typed, "-" and blanks too; "-" leaves any other answer out, a WireGuard key as well
+                if not q.get("secret") or q["id"] in ("exit_key", "exit_psk"):
+                    got = got.strip()
+                    value = "" if got == "-" else (got or q.get("default", ""))
+                else:
+                    value = got
                 if q.get("required") and not value:
                     show("   This one is needed.")
                     continue

@@ -9,7 +9,7 @@ button for what to do about it. It runs on a machine at your own site, the *cont
 
 1. Use a phone or PC that is on your network's VPN. None yet? [Your first network](first-network.md) adds the first one.
 2. Open `https://control.<domain>`, for example `https://control.home`.
-3. Log in with the password you chose when you made the network.
+3. Log in with the network password you chose at setup or with your admin account.
 
 The page logs you out after 30 minutes without a click, and 12 hours after the login at most. If you lost the password, choose **Forgot the password?** on the login page, or in
 Kiwi Server **Controllers**, *Network password*, **New…**. Both ask for your recovery key and let you choose a new one.
@@ -67,7 +67,8 @@ The control page keeps your network's passwords and keys encrypted, and opens th
 
 ## You have no control node yet
 
-A new network gets one automatically. For an older one, open Kiwi Server on your controller, go to **Controllers**, *Kept on*, **Change…**, and choose
+The starter stick gives you a control node when you set up its machine. On Linux the usual presets leave it out.
+After setup use *Next steps → Set up control node → Set up…* in Kiwi Server, or go to **Controllers**, *Kept on*, **Change…**, and choose
 **Control node…**. Pick a machine at your own site, never the rented server: whoever breaks into the control node has every password of the network.
 
 ## More

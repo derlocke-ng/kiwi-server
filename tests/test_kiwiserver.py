@@ -15873,9 +15873,17 @@ class TestVps(Base):
         self.assertFalse(any("fragmented" in n for n in notes))
         # the machine's clock is the one in doubt: it says how long ago, and the times are this computer's
         late = facts.parse("now=9760\nos=Debian\nclock=yes\nclock_back=60 240\n", local_now=10000)     # its clock: 240 s behind
-        _state, problems, _notes = facts.assess(late, now=10000)
+        # util.at shows the NETWORK's time zone and keeps the last fleet file's: a test before this one in the same process may
+        # have left one (27 Dec 2026: this test failed in one order of the files and passed in another). So the zone is set here.
+        with mock.patch.dict(util._network, {"path": None, "read": None, "zone": None}):       # no network: this computer's zone
+            _state, problems, _notes = facts.assess(late, now=10000)
         text = next(x["text"] for x in problems if x["key"] == "clock-back")
         self.assertIn("at %s: until %s" % (time.strftime("%H:%M", time.localtime(9940)), time.strftime("%H:%M", time.localtime(10180))), text)
+        import zoneinfo
+        gone = os.path.join(tempfile.gettempdir(), "kiwi-no-such-fleet-%d.yaml" % os.getpid())     # its file is not there now: the zone it had
+        with mock.patch.dict(util._network, {"path": gone, "read": None, "zone": zoneinfo.ZoneInfo("Asia/Tokyo")}):
+            _state, problems, _notes = facts.assess(late, now=10000)
+        self.assertIn("at 11:45: until 11:49", next(x["text"] for x in problems if x["key"] == "clock-back"))      # 02:45 UTC, in Tokyo
         f = facts.parse(base + "clock_back=nonsense\n", local_now=10000)                       # a line it cannot read: nothing
         self.assertIsNone(f["clock_back"])
         self.assertIsNone(f["fragmented"])

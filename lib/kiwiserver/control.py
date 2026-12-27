@@ -109,7 +109,7 @@ ACTIONS = {
 }
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
-ORDERED = {"move", "move-gone", "switch", "switch-gone", "keep-ready"}
+ORDERED = {"card", "move", "move-gone", "switch", "switch-gone", "keep-ready"}
 MANY = ("apply", "update", "status", "plan", "reboot")      # what several machines may be asked for in one job
 HOSTS_MOST = 1000                                   # ...so many at most: more is refused, never cut
 # What an action may be asked with (POST /run, POST /api/jobs) besides its machines: `at`, `module`; and those that are the whole
@@ -5234,10 +5234,11 @@ class Control:
             m = self.media(hosts[0])
             if not m or not m[0].endswith((".img", ".img.xz")):
                 raise KiwiError("%s has no disk image ready: build it first" % hosts[0])
-            sha = self.media_state(hosts[0], sha=True).get("sha256") or ""      # (the build took it: kept, not taken anew)
+            sha = cardmod.build_sum(m[0])
+            if self.media_state(hosts[0], sha=True).get("sha256") != sha:
+                raise KiwiError("The image does not match its build's SHA-256. Build it again")
             return (list(self.kiwi) + ["card", self.fleet_path, hosts[0], at, "--on", hosts[1], "--seen", marks["seen"], "--erase",
-                                       "--file", m[0]] + (["--typed", marks["typed"]] if marks.get("typed") else [])
-                    + (["--sha256", sha] if sha else []))
+                                       "--file", m[0], "--sha256", sha, "--known-stdin"] + (["--typed", marks["typed"]] if marks.get("typed") else []))
         if action == "ai-load":             # the model the page chose, loaded now and kept as ai.model (backlog 41)
             from .ai import MODEL
             if len(hosts) != 1:
@@ -5413,6 +5414,8 @@ class Control:
             meta["restarts_control"] = True
             with contextlib.suppress(OSError, ValueError):
                 self._keep(meta)
+        if action == "card":
+            secret = self._card_disks()
         t = threading.Thread(target=self._run, args=(meta, argv, secret), daemon=True)
         me = self._enqueue(meta, t)             # (before its thread runs: its place is the one it was asked at)
         try:
@@ -5729,6 +5732,9 @@ class Control:
                                 env["KIWI_WAITED_FOR"] = " ".join(meta["waited_for"])
                             if meta.get("until"):           # no restart of a master in RAM after it (renew.in_time)
                                 env["KIWI_UNTIL"] = str(meta["until"])
+                            if meta["action"] == "card":       # a disk may have been reported while the job waited
+                                secret.update(self._card_disks())
+                                secret = json.dumps(secret)
                             # its own process group: Stop ends it and whatever it started (ssh, age), not this node
                             proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, env=env, cwd=self.fleet_dir,
                                                     stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
@@ -7629,7 +7635,10 @@ class Control:
     def _drop_media(self, name):
         """Its install media away, if there are any, however they lie here."""
         for ext in (".iso", ".img", ".img.xz"):
-            thin.drop(os.path.join(self.media_dir(), name, name + ext))
+            path = os.path.join(self.media_dir(), name, name + ext)
+            thin.drop(path)
+            if ext in (".img", ".img.xz") and os.path.isfile(path + ".sha256"):
+                os.unlink(path + ".sha256")
 
     # what each kind of install media is, by the file's ending: an ISO, or a board's disk image
     MEDIA_KINDS = ((".iso", "iso"), (".img.xz", "img.xz"), (".img", "img"))
@@ -7687,8 +7696,13 @@ class Control:
                 digest = None
         except OSError:                 # dropped this moment
             return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": False}
-        return {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest,
-                "outdated": self.media_outdated(name)}
+        state = {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest,
+                 "outdated": self.media_outdated(name)}
+        if sha and file.endswith((".img", ".img.xz")):
+            from . import card
+            with contextlib.suppress(KiwiError):       # Download stays available. A writer needs the build's sum as well.
+                state["build_sha256"] = card.build_sum(path)
+        return state
 
     def media_outdated(self, name):
         """Has it install media that were made before a key they carry was rotated (rotate.media_outdated)?"""
@@ -8087,6 +8101,10 @@ class Control:
             data = {}
         control = next((h["name"] for h in info.get("hosts") or [] if "control" in (h.get("modules") or [])), "")
         return addflow.board_context(info.get("hosts") or [], said, data, control)
+
+    def _card_disks(self):
+        from . import card
+        return card.known_names({}, {h["host"]: h.get("facts") for h in (self.status() or {}).get("hosts") or []})
 
     def card_drives(self, board):
         """Write card… on the page (backlog 542): ({file, total}, {machine: its SD cards and USB drives}) of a board whose image is

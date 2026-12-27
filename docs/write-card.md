@@ -32,13 +32,21 @@ unmounted before the write.
 
 - The drive is named by its `/dev/disk/by-id/` name. Right before the first
   byte it is looked at again: the same size, serial and partitions as shown,
-  or nothing is written.
-- The image's SHA-256 is compared with the one its build took.
+  or nothing is written. Then it is opened once, for this write alone, and
+  kept open until it is read back: another card under that name is never
+  written, and a second write of it at the same time writes nothing.
+- In a machine of the network these checks run there, with the drive open.
+  The machine needs python3, and Linux 5.15 or newer, which tells one card in
+  a reader from the next.
+- The image's SHA-256 is compared with the one its build took, kept beside
+  the image. An image without it is built again.
 - The `.img.xz` is unpacked as it is written.
 - The card's first MiB is cleared first and written last; then the whole image
   is read back from the card and compared.
-- A card that does not read back, or a write that was cut off, is left without
-  a partition table, and the job says so.
+- A card that does not read back, or a write that was stopped, is left without
+  a partition table, and the job says so. When the connection to the machine
+  breaks, the job says the card may be half written: look at it again before
+  it is used.
 
 ## From the command line
 

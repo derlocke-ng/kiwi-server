@@ -9534,6 +9534,7 @@ class Window(Adw.ApplicationWindow):
             return
         try:
             total = cardmod.unpacked_size(im["path"])
+            digest = cardmod.build_sum(im["path"])
         except (OSError, KiwiError) as e:
             return self.toast("Not written: %s" % e, "warning")
         image = {"file": im["file"], "total": total}
@@ -9551,10 +9552,15 @@ class Window(Adw.ApplicationWindow):
         dlg.set_child(view)
         seen = {"here": None, "machines": {}}
 
+        def disks():
+            """(what the machines reported, the network's own disks: card.known_names), a fresh pair at each call (the
+            look runs in a thread of its own)."""
+            said = {n: (l or {}).get("facts") or {} for n, l in self.live.items()}
+            return said, cardmod.known_names(self.doc.data, said)
+
         def machines():
             """The other machines' drives as they last reported them, the network's own disks refused (card.judged)."""
-            said = {n: (l or {}).get("facts") or {} for n, l in self.live.items()}
-            known = cardmod.known_names(self.doc.data, said)
+            said, known = disks()
             return {n: [cardmod.judged(d, known, total) for d in f.get("cards") or []] for n, f in said.items()
                     if n != h and n in self.status}
 
@@ -9563,8 +9569,9 @@ class Window(Adw.ApplicationWindow):
             name = str((typed or {}).get("typed") or "").strip()
             dlg.close()
             where = on or "this computer"
-            self.spawn(["card", path, h, ident, "--seen", mark, "--erase"] + (["--on", on] if on else []) + (["--typed", name] if name else []),
-                       "Writing the SD card of %s in %s…" % (h, where))
+            self.spawn(["card", path, h, ident, "--seen", mark, "--erase", "--file", im["path"], "--sha256", digest, "--known-stdin"]
+                       + (["--on", on] if on else []) + (["--typed", name] if name else []),
+                       "Writing the SD card of %s in %s…" % (h, where), secret=json.dumps(disks()[1]))
 
         def drive(rest):                        # (card-drive:BOARD:MACHINE:BY-ID)
             _b, on, ident = (rest.split(":", 2) + ["", ""])[:3]
@@ -9588,8 +9595,7 @@ class Window(Adw.ApplicationWindow):
         def look():
             def work():
                 got = cardmod.here()            # (this computer's lsblk, the computer's own in the Flatpak)
-                said = {n: (l or {}).get("facts") or {} for n, l in self.live.items()}
-                found = cardmod.drives(*got, known=cardmod.known_names(self.doc.data, said), need=total) if got is not None else None
+                found = cardmod.drives(*got, known=disks()[1], need=total) if got is not None else None
                 GLib.idle_add(lambda: (seen.update(here=found, machines=machines()), listed(), False)[-1])
             threading.Thread(target=work, daemon=True).start()
         back.connect("clicked", lambda *_: listed())

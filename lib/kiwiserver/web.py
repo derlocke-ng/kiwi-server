@@ -6966,7 +6966,7 @@ def make_app(control: Control):
                 say["ok"] = "Done. Go back: its page has Image ready, with Download and what follows."
         if j["action"] == "card" and len(j["hosts"]) == 2:
             say["ok"] = "Done. Written and read back: take the SD card out of %s and put it into %s." % (j["hosts"][1], j["hosts"][0])
-            say["failed"] = "Not written: the lines below say why. Look at the card again, or write it here."
+            say["failed"] = "Not written, or only in part: the lines below say which. Look at the card again, or write it here."
         if j["action"] == "setup":
             say["ok"] = "Done. Go back for the next step."
         if j["action"] == "remove-erase" and j.get("kept"):        # (wipe.not_erased: the machine is out, and not called erased)

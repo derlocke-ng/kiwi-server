@@ -7,10 +7,10 @@ import hashlib
 import json
 import lzma
 import os
+import shlex
 import shutil
 import sys
 import tempfile
-import threading
 import unittest
 from unittest import mock
 
@@ -124,7 +124,7 @@ class WhatIsOffered(unittest.TestCase):
     def test_an_sd_card_in_the_boards_own_slot_is_one_its_emmc_is_not_listed(self):
         def slot(devs):                     # (variant: the card as mmcblk1 on an SD host, as a board has it)
             d = sda(devs)
-            d.update(name="mmcblk1", path="/dev/mmcblk1", tran=None, rm=False, vendor=None, model=None)
+            d.update(name="mmcblk1", path="/dev/mmcblk1", media="SD", tran=None, rm=False, vendor=None, model=None)
         text, links = changed("vm-plain", slot)
         links = {"/dev/mmcblk1": ["mmc-SD32G_0x1234abcd"]}
         got = card.drives(text, links)
@@ -141,6 +141,76 @@ class WhatIsOffered(unittest.TestCase):
         self.assertNotEqual(a["seen"], b["seen"])
         self.assertEqual(a["seen"], sda(found("vm-plain"))["seen"])
         self.assertRegex(a["seen"], card.SEEN.pattern)
+
+    def test_each_change_requires_another_look(self):
+        plain = sda(found("vm-plain"))
+        for field, value in (("diskseq", "81"), ("boot_id", "boot"), ("maj:min", "8:0"), ("ptuuid", "abc"), ("pttype", "gpt"),
+                             ("rm", False), ("tran", "sata"), ("ro", True), ("serial", "other"), ("model", "Other")):
+            with self.subTest(field=field):
+                self.assertNotEqual(plain["seen"], sda(card.drives(*changed("vm-plain", lambda ds: sda(ds).update({field: value}))))["seen"])
+        for field, value in (("start", 4096), ("partuuid", "abc"), ("partlabel", "other"), ("mountpoints", ["/media/lab/OLDBOOT"]),
+                             ("size", 4096), ("label", "data"), ("uuid", "def"), ("fstype", "swap"), ("name", "sda3")):
+            with self.subTest(field=field):
+                def edit(ds):
+                    sda(ds)["children"][0][field] = value
+                self.assertNotEqual(plain["seen"], sda(card.drives(*changed("vm-plain", edit)))["seen"])
+
+    def test_other_names_of_a_network_disk(self):
+        def edit(ds):
+            sda(ds)["children"][0].update(partuuid="p-1", partlabel="first")
+        text, links = changed("vm-plain", edit)
+        links["/dev/sda"].append("wwn-other")
+        for name in ("PARTUUID=p-1", "/dev/disk/by-partuuid/p-1", "PARTLABEL=first", "/dev/disk/by-partlabel/first",
+                     "/dev/disk/by-id/wwn-other", CARD + "-part2", "PARTUUID=E801-6E4F", "PARTLABEL=OLDBOOT"):
+            with self.subTest(name=name):
+                self.assertIn("network", sda(card.drives(text, links, card.known_names({"disk": name})))["refused"])
+        for disk in ({"serial": "C542CARD"}, {"holds": [{"uuid": "E801-6E4F"}]}, {"aliases": ["partuuid=p-1"]},
+                     {"aliases": ["/dev/disk/by-id/wwn-other"]}, {"aliases": [CARD + "-part2"]}):
+            with self.subTest(disk=disk):
+                known = card.known_names({}, {"fig": {"drives": [dict(disk, **{"is": "data"})]}})
+                self.assertIn("network", sda(card.drives(text, links, known))["refused"])
+        # what a machine says of what is ON its disks names no card: a board's image is its Armbian's, the same labels and
+        # UUIDs in every card written from it, and its own card is the one written anew (a data disk's UUIDs do count)
+        for disk in ({"is": "data", "holds": [{"label": "rootfs"}]}, {"is": "system", "holds": [{"uuid": "E801-6E4F"}]}):
+            with self.subTest(disk=disk):
+                self.assertEqual(sda(card.drives(text, links, card.known_names({}, {"fig": {"drives": [disk]}})))["refused"], "")
+        self.assertEqual(card.report_aliases("system", {"name": "sda", "path": "/dev/sda", "uuid": "u-1", "children": [
+            {"name": "sda1", "path": "/dev/sda1", "partuuid": "p-1"}]}, {"/dev/sda1": ["usb-x-part1"]}), ["/dev/disk/by-id/usb-x-part1"])
+        self.assertIn("partuuid=p-1", card.report_aliases("data", {"name": "sda", "children": [{"name": "sda1", "partuuid": "p-1"}]}, {}))
+
+    def test_a_short_serial_is_no_disks_name(self):
+        def edit(ds):
+            sda(ds)["serial"] = "0"         # (variant: a reader that calls itself "0")
+        text, links = changed("vm-plain", edit)
+        known = card.known_names({"hosts": {"fig": {"mounts": [{"device": "/dev/disk/by-id/usb-Other_Disk_10-0:0"}]}}})
+        self.assertEqual(sda(card.drives(text, links, known))["refused"], "")
+        known = card.known_names({"hosts": {"fig": {"mounts": [{"device": "/dev/disk/by-id/usb-Other_C542CARD-0:0"}]}}})
+        self.assertIn("network", sda(card.drives(*probe("vm-plain"), known))["refused"])
+
+    def test_runs_of_spaces_do_not_change_the_mark(self):
+        def edit(ds):
+            sda(ds)["model"] = "SD/MMC  Reader"
+        def squeezed(ds):
+            sda(ds)["model"] = "SD/MMC Reader"
+        self.assertEqual(sda(card.drives(*changed("vm-plain", edit)))["seen"], sda(card.drives(*changed("vm-plain", squeezed)))["seen"])
+
+    def test_the_report_and_probe_agree(self):
+        from kiwiserver import facts
+        text, links = probe("vm-plain")
+        report = "blockdevs=%s\n" % json.dumps(json.loads(text))
+        report += "".join("byid=%s %s\n" % (name, dev) for dev in links for name in links[dev])
+        report += "cardseq=sda boot 123 SD\nbyid=wwn-extra /dev/vdb\n"
+        got = facts.parse(report)
+        self.assertIn("/dev/disk/by-id/wwn-extra", card.known_names({}, {"fig": got}))
+        self.assertEqual(got["cards"][0]["diskseq"], "123")
+        self.assertEqual(got["cards"][0]["seen"], card.drives(*card.parse_probe(text + "--- by-id\n" +
+                         "".join("%s %s\n" % (dev, name) for dev in links for name in links[dev]) + "cardseq=sda boot 123 SD\n"))[0]["seen"])
+
+    def test_mmc_type_is_checked_even_without_boot_partitions(self):
+        for media in ("MMC", "unknown", ""):
+            def slot(devs):
+                sda(devs).update(name="mmcblk1", path="/dev/mmcblk1", tran="mmc", media=media)
+            self.assertEqual(card.drives(*changed("vm-plain", slot)), [])
 
     def test_allowed_as_asked_only(self):
         d = sda(found("vm-plain"))
@@ -178,7 +248,8 @@ class TheImage(unittest.TestCase):
         path, raw = image(self.tmp)
         self.assertEqual(card.unpacked_size(path), len(raw))
         total, got = card.check_image(path)
-        self.assertEqual((total, got), (len(raw), hashlib.sha256(open(path, "rb").read()).hexdigest()))
+        with open(path, "rb") as fh:
+            self.assertEqual((total, got), (len(raw), hashlib.sha256(fh.read()).hexdigest()))
         with self.assertRaisesRegex(util.KiwiError, "not the file its build made"):
             card.check_image(path, "ab" * 32)
         bad = os.path.join(self.tmp, "x.img")
@@ -186,6 +257,37 @@ class TheImage(unittest.TestCase):
             fh.write(b"x" * 1000)
         with self.assertRaisesRegex(util.KiwiError, "no disk image"):
             card.check_image(bad)
+
+    def test_large_first_stream_padding_and_truncation(self):
+        path = os.path.join(self.tmp, "board.img.xz")
+        first, last = b"a" * (5 * MB), b"b" * MB
+        data = lzma.compress(first) + bytes(8) + lzma.compress(last)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        self.assertEqual(b"".join(card.image_chunks(path, card.unpacked_size(path))), first + last)
+        for bad in (data[:-1], data[:12], data[:1], data[:-12] + bytes(4) + data[-8:], data[:-8] + b"\xff" * 4 + data[-4:]):
+            with open(path, "wb") as fh:
+                fh.write(bad)
+            with self.assertRaises(util.KiwiError):
+                card.check_image(path)
+
+    def test_with_the_builds_sum_the_image_is_not_unpacked_before_the_write(self):
+        path, raw = image(self.tmp)
+        with open(path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+        with mock.patch.object(card, "_unpacked", wraps=card._unpacked) as unpacked:
+            card.check_image(path, digest)
+            self.assertEqual(unpacked.call_count, 0)        # (summed only: the file is the one the build made)
+            card.check_image(path)
+            self.assertEqual(unpacked.call_count, 1)        # (no build's sum: unpacked once before the card is touched)
+
+    def test_no_chunk_past_the_declared_end(self):
+        path, raw = image(self.tmp, size=6 * MB, xz=False)
+        got = []
+        with self.assertRaises(util.KiwiError):
+            for chunk in card.image_chunks(path, 3 * MB):
+                got.append(len(chunk))
+        self.assertLessEqual(sum(got), 3 * MB)
 
 
 class Drive:
@@ -212,7 +314,7 @@ class WrittenHere(unittest.TestCase):
         drive = Drive(self.tmp)
         writes, real = [], card._pwrite
         fd = os.open(drive.path, os.O_RDWR)
-        with mock.patch.object(card, "_pwrite", lambda f, data, at: (writes.append((at, len(data))), real(f, data, at))):
+        with mock.patch.object(card, "_pwrite", lambda f, data, at, check: (writes.append((at, len(data))), real(f, data, at, check))):
             got = card.write_fd(fd, path, len(raw), drive.size)
         os.close(fd)
         self.assertEqual(got, hashlib.sha256(raw).hexdigest())
@@ -235,7 +337,7 @@ class WrittenHere(unittest.TestCase):
             with self.assertRaises(util.KiwiError):
                 card.write_fd(fd, path, len(raw), drive.size)
         os.close(fd)
-        self.assertEqual(drive.bytes()[:MB], bytes(MB))                     # nothing that reads as a written card
+        self.assertTrue(drive.bytes()[:MB] == bytes(MB))                     # nothing that reads as a written card
 
     def test_one_that_does_not_read_back_is_said_and_cleared(self):
         path, raw = image(self.tmp)
@@ -245,8 +347,79 @@ class WrittenHere(unittest.TestCase):
             with self.assertRaisesRegex(util.KiwiError, "does not read back as written .* its partition table was cleared"):
                 card.write_fd(fd, path, len(raw), drive.size)
         os.close(fd)
-        self.assertEqual(drive.bytes()[:MB], bytes(MB))
+        self.assertTrue(drive.bytes()[:MB] == bytes(MB))
         self.assertEqual(drive.bytes()[MB:len(raw)], raw[MB:])
+
+    def test_zero_progress_is_an_error(self):
+        with mock.patch.object(os, "pwrite", side_effect=[0, 1]), self.assertRaises(OSError):
+            card._pwrite(9, b"x", 0)
+
+    def test_failures_during_commit_and_verification_clear_both_ends(self):
+        path, raw = image(self.tmp, size=6 * MB, xz=False)
+        for stage in ("short", "read", "sync", "header", "mismatch", "cleanup"):
+            with self.subTest(stage=stage):
+                drive = Drive(self.tmp)
+                real = os.pwrite
+                def write(fd, data, at):
+                    if at == 0 and bytes(data[:32]) == raw[:32] and stage == "header":
+                        real(fd, data[:512], at)
+                        raise OSError("header")
+                    return real(fd, data, at)
+                with open(drive.path, "r+b") as fh, mock.patch.object(os, "pwrite", write), \
+                        mock.patch.object(os, "fsync", side_effect=[None, None, OSError("sync"), None] if stage == "sync" else None), \
+                        mock.patch.object(os, "pread", side_effect={"short": [b""], "read": [OSError("read")],
+                                          "cleanup": OSError("read")}.get(stage), wraps=os.pread), \
+                        mock.patch.object(card, "read_back", return_value="0" * 64, wraps=card.read_back) as read:
+                    if stage not in ("mismatch", "cleanup"):
+                        read.return_value = mock.DEFAULT
+                    with self.assertRaises(util.KiwiError) as error:
+                        card.write_fd(fh.fileno(), path, len(raw), drive.size)
+                self.assertTrue(drive.bytes()[:MB] == bytes(MB))
+                self.assertTrue(drive.bytes()[-MB:] == bytes(MB))
+                if stage == "cleanup":
+                    self.assertIn("may", str(error.exception))
+
+    def test_backup_gpt_before_the_end_of_a_larger_card(self):
+        path, raw = image(self.tmp, size=3 * MB, xz=False)
+        with open(path, "r+b") as fh:
+            fh.seek(-512, os.SEEK_END)
+            fh.write(b"EFI PART")
+        drive = Drive(self.tmp)
+        with open(drive.path, "r+b") as fh, mock.patch.object(card, "read_back", side_effect=OSError("read")), \
+                self.assertRaisesRegex(util.KiwiError, "partition table was cleared"):
+            card.write_fd(fh.fileno(), path, len(raw), drive.size)
+        self.assertEqual(drive.bytes()[len(raw) - 512:len(raw)], bytes(512))
+
+    def test_lost_identity_cannot_start_cleanup(self):
+        path, raw = image(self.tmp, xz=False)
+        drive = Drive(self.tmp)
+        before = drive.bytes()
+        calls = []
+        def check():
+            calls.append(1)
+            if len(calls) == 2:
+                raise util.KiwiError("cannot identify the card")
+        with open(drive.path, "r+b") as fh, self.assertRaises(util.KiwiError):
+            card.write_fd(fh.fileno(), path, len(raw), drive.size, check=check)
+        self.assertTrue(before == drive.bytes())
+
+    def test_failed_direct_read_cannot_use_cached_bytes(self):
+        import stat
+        drive = Drive(self.tmp)
+        with open(drive.path, "r+b") as fh, mock.patch.object(os, "fstat", return_value=mock.Mock(st_mode=stat.S_IFBLK)), \
+                mock.patch.object(os, "preadv", side_effect=OSError("read")), self.assertRaises(OSError):
+            card.read_back(fh.fileno(), drive.size)
+
+    def test_a_second_writer_cannot_start(self):
+        import fcntl
+        path, raw = image(self.tmp, xz=False)
+        drive = Drive(self.tmp)
+        before = drive.bytes()
+        with open(drive.path, "r+b") as first, open(drive.path, "r+b") as second:
+            fcntl.flock(first, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(util.KiwiError, "another write of it runs: nothing was written"):
+                card.write_fd(second.fileno(), path, len(raw), drive.size)
+        self.assertEqual(before, drive.bytes())
 
 
 class Bus:
@@ -261,7 +434,7 @@ class Bus:
         self.tree = {
             B + "sda": {stick.BLOCK: {"Device": b"/dev/sda\0", "Drive": D + "card", "Size": size, "HintSystem": False,
                                       "Symlinks": [(CARD + "\0").encode()]}},
-            B + "sda1": {stick.BLOCK: {"Device": b"/dev/sda1\0", "Drive": D + "card"}, stick.PART: {},
+            B + "sda1": {stick.BLOCK: {"Device": b"/dev/sda1\0", "DeviceNumber": os.makedev(8, 1), "Drive": D + "card"}, stick.PART: {},
                          stick.FS: {"MountPoints": [b"/media/lab/OLDBOOT\0"]}},
             D + "card": {stick.DRIVE: {"ConnectionBus": "usb", "Removable": True, "Serial": "C542CARD"}},
             B + "vda": {stick.BLOCK: {"Device": b"/dev/vda\0", "Drive": D + "disk", "Size": 8 << 30, "HintSystem": True}},
@@ -272,12 +445,23 @@ class Bus:
 
     def unmount(self, path):
         self.unmounted.append(path)
+        self.tree[path][stick.FS]["MountPoints"] = []
 
     def open_for_writing(self, path, mode="w"):
         self.opened.append((path, mode))
         if getattr(self, "at_the_dialog", None):
             self.at_the_dialog()
         return os.open(self.target, os.O_RDWR)
+
+
+def sample(size, name="vm-plain"):
+    def edit(devs):
+        d = sda(devs)
+        d.update(size=size, diskseq="42", boot_id="boot")
+        for i, x in enumerate([d] + d["children"]):
+            x["maj:min"] = "8:%d" % i
+            x.update(ptuuid="table", pttype="dos", partuuid=None, partlabel=None, start=i * 2048, wwn=None)
+    return changed(name, edit)
 
 
 class WriteCommand(unittest.TestCase):
@@ -291,14 +475,13 @@ class WriteCommand(unittest.TestCase):
 
     def look(self, name="vm-automount", size=None):
         """The lab's lsblk, its card as big as the file drive."""
-        def edit(devs):
-            sda(devs)["size"] = size or self.drive.size
-        return changed(name, edit)
+        return sample(size or self.drive.size, name)
 
     def test_here_after_the_desktops_automount_is_unmounted(self):
         bus = Bus(self.drive.path, self.drive.size)
         shown = sda(card.drives(*self.look()))
-        done = card.write(self.path, CARD, seen_as=shown["seen"], bus=bus, probe=self.look)
+        with mock.patch.object(card, "_check_fd"):
+            done = card.write(self.path, CARD, seen_as=shown["seen"], bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
         self.assertEqual(done["raw"], hashlib.sha256(self.raw).hexdigest())
         self.assertEqual(self.drive.bytes()[:len(self.raw)], self.raw)
         self.assertEqual(bus.unmounted, [Bus.B + "sda1"])
@@ -345,121 +528,278 @@ class WriteCommand(unittest.TestCase):
             card.write(self.path, CARD, seen_as=shown["seen"], bus=bus, probe=self.look)
         self.assertEqual(bus.opened, [])
 
+    def test_the_mount_must_still_belong_to_that_partition(self):
+        bus = Bus(self.drive.path, self.drive.size)
+        bus.tree[Bus.B + "sda1"][stick.BLOCK]["DeviceNumber"] = os.makedev(8, 2)
+        with self.assertRaises(util.KiwiError):
+            card.write(self.path, CARD, bus=bus, probe=self.look)
+        self.assertEqual(bus.unmounted, [])
+
+    def test_wrong_descriptor_or_remount_never_writes(self):
+        for fault in ("wrong", "remount", "unmount"):
+            bus = Bus(self.drive.path, self.drive.size)
+            if fault == "unmount":
+                bus.unmount = mock.Mock(side_effect=util.KiwiError("busy"))
+            if fault == "remount":
+                bus.at_the_dialog = lambda: bus.tree[Bus.B + "sda1"][stick.FS].update(MountPoints=[b"/media/lab/OLDBOOT\0"])
+            before = self.drive.bytes()
+            shown = sda(card.drives(*self.look()))
+            with self.subTest(fault=fault), self.assertRaises(util.KiwiError):
+                card.write(self.path, CARD, seen_as=shown["seen"], bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
+            self.assertTrue(before == self.drive.bytes())
+
+    def test_changed_in_place_is_stopped_before_the_header(self):
+        path, raw = image(self.tmp, xz=False)
+        bus = Bus(self.drive.path, self.drive.size)
+        def change():
+            with open(path, "r+b") as fh:
+                fh.write(b"changed")
+        bus.at_the_dialog = change
+        with mock.patch.object(card, "_check_fd"), self.assertRaisesRegex(util.KiwiError, "image changed"):
+            card.write(path, CARD, bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
+        self.assertTrue(self.drive.bytes()[:MB] == bytes(MB))
+
+    def test_replacing_the_image_after_its_check_cannot_change_the_bytes(self):
+        bus = Bus(self.drive.path, self.drive.size)
+        other, _ = image(self.tmp, size=len(self.raw), xz=False, name="other")
+        shown = sda(card.drives(*self.look()))
+        bus.at_the_dialog = lambda: os.replace(other, self.path)
+        with mock.patch.object(card, "_check_fd"):
+            done = card.write(self.path, CARD, seen_as=shown["seen"], bus=bus, probe=lambda: self.look("vm-plain" if bus.opened else "vm-automount"))
+        self.assertEqual(done["raw"], hashlib.sha256(self.raw).hexdigest())
+
 
 class Machine:
-    """A stand-in for `ssh MACHINE sudo sh -c WRITE_ON`: the drive a file; what the script does with stdin, done here as it
-    says (the rest of the image from its second MiB on, then its first MiB), its lines as it prints them. `fail`: exit
-    status and line of a check that fails before the first byte."""
+    """Run the actual receiver as a child. Only the kernel, lsblk and /dev are stood in for. Never run a shell or open a device."""
+    def __init__(self, drive, look, change=""):
+        self.drive, self.look, self.change = drive, look, change
 
-    def __init__(self, drive, fail=None, lie=False):
-        self.drive, self.fail, self.lie, self.argv, self.script = drive, fail, lie, None, ""
-
-    def __call__(self, argv, stdin=None, stdout=None, stderr=None):
-        import io
+    def __call__(self, argv, **kw):
         import shlex
+        import subprocess
         self.argv = argv
-        self.script = shlex.split(argv[-1])[-1]
-        machine = self
-
-        class Pipe:
-            """What the script prints, read as ssh's pipe is: once the script has ended."""
-            def __init__(self):
-                self.done, self.data = threading.Event(), b""
-
-            def read(self):
-                self.done.wait(10)
-                return self.data
-
-        class P:
-            def __init__(self):
-                self.got, self.stdin, self.stdout, self.stderr, self.rc = io.BytesIO(), self, Pipe(), Pipe(), None
-
-            def write(self, b):
-                if machine.fail:
-                    raise BrokenPipeError()
-                self.got.write(b)
-
-            def close(self):
-                if machine.fail:
-                    self.rc, line = machine.fail
-                    self.stderr.data = line.encode()
-                else:
-                    data = self.got.getvalue()
-                    head, rest = data[-card.HEAD:], data[:-card.HEAD]
-                    with open(machine.drive.path, "r+b") as fh:
-                        fh.write(bytes(card.HEAD))
-                        fh.seek(card.HEAD)
-                        fh.write(rest)
-                        fh.seek(0)
-                        fh.write(head)
-                        fh.seek(0)
-                        back = hashlib.sha256(fh.read(len(data))).hexdigest()
-                    self.stdout.data = ("kiwi-card start\nkiwi-card back %s\n" % ("0" * 64 if machine.lie else back)).encode()
-                    self.rc = 0
-                self.stdout.done.set()
-                self.stderr.done.set()
-
-            def wait(self):
-                if self.rc is None:
-                    self.close()
-                return self.rc
-
-            def kill(self):
-                pass
-        return P()
+        command = shlex.split(argv[-1])
+        assert command[:4] == ["sudo", "sh", "-c", card.PYTHON] and command[4] == "sh" and len(command) == 6
+        script = command[5]
+        setup = """
+import types
+sample, target, change = %r, %r, %r
+real_open, real_stat, real_fstat = os.open, os.stat, os.fstat
+opened = []
+def open_card(name, flags):
+    assert name == %r and flags & os.O_EXCL and not opened
+    fd = real_open(target, os.O_RDWR)
+    opened.append(fd)
+    return fd
+os.open = open_card
+os.stat = lambda name: types.SimpleNamespace(st_rdev=os.makedev(8, 0), st_mode=stat.S_IFBLK)
+os.fstat = lambda fd: types.SimpleNamespace(st_rdev=os.makedev(8, int(change == 'different')), st_mode=stat.S_IFBLK)
+def ioctl(fd, code, *args):
+    if code == BLKGETDISKSEQ:
+        return struct.pack('=Q', 99 if change == 'generation' or (change == 'replaced' and os.pread(fd, 1, 0) == b'\\0') else 42)
+    if code == BLKGETSIZE64:
+        return struct.pack('=Q', real_fstat(fd).st_size)
+    return bytes(4)
+fcntl.ioctl = ioctl
+def files(name):
+    if change == 'inspection':
+        raise OSError('cannot list holders')
+    if name == '/proc':
+        return ['99999'] if change == 'raw' else []
+    if name.endswith('/fd'):
+        return ['3']
+    if name.endswith('/holders'):
+        return ['dm-1'] if change == 'holder' else []
+    return ['sda1', 'sda2'] + (['sda3'] if change == 'missing' else [])
+os.listdir = files
+def contents(name):
+    if name == '/proc/swaps':
+        if change == 'swap':
+            return 'Filename Type Size Used Priority\\n/dev/sda1 partition 1 1 1'
+        return 'Filename Type Size Used Priority\\n'
+    if name == '/proc/self/mountinfo':
+        return '1 2 8:1 / /srv rw - ext4 /dev/sda1 rw' if change == 'mount' else '1 2 9:0 / / rw - ext4 /dev/root rw'
+    if name.endswith('/ro'):
+        return '1' if change == 'ro' else '0'
+    if name.endswith('/dev'):
+        return '8:' + (name.split('/')[-2][-1] if name.split('/')[-2][-1].isdigit() else '0')
+    raise AssertionError(name)
+_contents = contents
+_target_probe = lambda: sample
+def output(cmd, **kw):
+    if cmd[0] == "findmnt":
+        return "8:1 /dev/sda1" if change == "findmnt" else "9:0 /dev/root"
+    if cmd[0] == "lsblk":
+        return "C542CARD"
+    raise AssertionError(cmd)
+subprocess.check_output = output
+if change == 'lie':
+    read_back = lambda fd, total: '0' * 64
+if change in ('after body', 'during header', 'during reread'):
+    import signal
+    sync, put, read = os.fsync, os.pwrite, os.preadv
+    syncs = []
+    def interrupt():
+        global change
+        change = ''
+        signal.raise_signal(signal.SIGHUP)
+    def syncing(fd):
+        sync(fd)
+        syncs.append(fd)
+        if change == 'after body' and len(syncs) == 2:
+            interrupt()
+    def writing(fd, data, at):
+        if change == 'during header' and at == 0 and len(syncs) == 2:
+            put(fd, data[:512], at)
+            interrupt()
+        return put(fd, data, at)
+    def reading(fd, views, at):
+        if change == 'during reread':
+            interrupt()
+        return read(fd, views, at)
+    os.fsync, os.pwrite, os.preadv = syncing, writing, reading
+""" % (self.look, self.drive.path, self.change, CARD)
+        source, call = script.rsplit("\n_receive()", 1)
+        return subprocess.Popen([sys.executable, "-c", source + setup + "\n_receive()" + call], **kw)
 
 
 class WrittenInAMachine(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-card-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.path, self.raw = image(self.tmp)
+        self.path, self.raw = image(self.tmp, xz=False)
         self.drive = Drive(self.tmp)
-        self.look = lambda: probe("vm-plain")
+        self.look = sample(self.drive.size)
+        self.d = sda(card.drives(*self.look))
+
+    def send(self, m, **kw):
+        return card.write(self.path, CARD, tgt="admin@lime", where="lime", seen_as=self.d["seen"], probe=lambda: self.look, popen=m, **kw)
 
     def test_sent_over_its_ssh_rest_first_then_its_first_mib_and_read_back_there(self):
-        m = Machine(self.drive)
-        d = sda(card.drives(*self.look()))
-        done = card.write(self.path, CARD, tgt="admin@lime", where="lime", seen_as=d["seen"], probe=self.look, popen=m)
+        m = Machine(self.drive, self.look)
+        done = self.send(m)
         self.assertEqual(done["raw"], hashlib.sha256(self.raw).hexdigest())
         self.assertEqual(self.drive.bytes()[:len(self.raw)], self.raw)
         self.assertEqual(m.argv[-2], "admin@lime")
-        for said in ("id=%s;" % CARD, "size=%d" % d["size"], "serial=C542CARD", "total=%d" % len(self.raw)):
-            self.assertIn(said, m.script)
 
-    def test_a_check_there_that_fails_writes_nothing_and_says_why(self):
-        m = Machine(self.drive, fail=(21, "kiwi-card: /dev/sda has another size now: another card\n"))
-        d = sda(card.drives(*self.look()))
+    def test_final_checks_leave_the_drive_untouched(self):
         before = self.drive.bytes()
-        with self.assertRaisesRegex(util.KiwiError, "another size now: another card: nothing was written"):
-            card.write(self.path, CARD, tgt="admin@lime", where="lime", seen_as=d["seen"], probe=self.look, popen=m)
-        self.assertEqual(self.drive.bytes(), before)
+        for change in ("different", "generation", "holder", "inspection", "ro", "mount", "missing", "internal", "size", "serial", "partition", "raw", "swap", "findmnt"):
+            with self.subTest(change=change):
+                text, links = self.look
+                data = json.loads(text)
+                d = sda(data["blockdevices"])
+                if change == "internal":
+                    d.update(tran="sata", rm=False)
+                if change == "size":
+                    d["size"] += MB
+                if change == "serial":
+                    d["serial"] = "changed"
+                if change == "partition":
+                    d["children"][0]["partuuid"] = "different"
+                m = Machine(self.drive, (json.dumps(data), links), change)
+                with mock.patch("kiwiserver.remote.run") as recovery, self.assertRaisesRegex(util.KiwiError, "[Nn]othing was written"):
+                    self.send(m)
+                recovery.assert_not_called()
+                self.assertEqual(before, self.drive.bytes())
 
-    def test_a_refusal_there_before_the_first_byte_clears_nothing(self):
-        m = Machine(self.drive, fail=(1, "umount: /media/lab/OLDBOOT: target is busy.\n"))
-        d = sda(card.drives(*self.look()))
-        cleared = []
-        with mock.patch("kiwiserver.remote.run", lambda tgt, script, **kw: cleared.append(script) or b""):
-            with self.assertRaisesRegex(util.KiwiError, "target is busy.: nothing was written"):
-                card.write(self.path, CARD, tgt="admin@lime", where="lime", seen_as=d["seen"], probe=self.look, popen=m)
-        self.assertEqual(cleared, [])
-
-    def test_one_that_does_not_read_back_there_is_said_and_cleared(self):
-        m = Machine(self.drive, lie=True)
-        d = sda(card.drives(*self.look()))
-        cleared = []
-        with mock.patch("kiwiserver.remote.run", lambda tgt, script, **kw: cleared.append(script) or b""):
+    def test_cleanup_never_reopens_a_name(self):
+        with mock.patch("kiwiserver.remote.run") as recovery:
             with self.assertRaisesRegex(util.KiwiError, "does not read back as written"):
-                card.write(self.path, CARD, tgt="admin@lime", where="lime", seen_as=d["seen"], probe=self.look, popen=m)
-        self.assertTrue(cleared and "count=1" in cleared[0] and CARD in cleared[0])
+                self.send(Machine(self.drive, self.look, "lie"))
+            recovery.assert_not_called()
+        self.assertEqual(self.drive.bytes()[:MB], bytes(MB))
 
-    def test_the_script_checks_before_its_first_byte(self):
-        s = card.WRITE_ON
-        first = s.index('echo "kiwi-card start"')
-        for check in ("blockdev --getsize64", "lsblk -dno SERIAL", "findmnt", "/proc/swaps", "holders", "/ro"):
-            self.assertLess(s.index(check), first, check)
-        self.assertLess(s.index("count=$((total - head))"), s.index('count="$head"'))       # its first MiB last
-        self.assertIn("iflag=direct", s)                                                    # read back from the card
+    def test_media_change_stops_even_cleanup(self):
+        with mock.patch("kiwiserver.remote.run") as recovery, self.assertRaisesRegex(util.KiwiError, "may"):
+            self.send(Machine(self.drive, self.look, "replaced"))
+        recovery.assert_not_called()
+        self.assertTrue(self.drive.bytes()[MB:] == b"\xa5" * (5 * MB))
+
+    def test_receiver_checks_network_ownership_and_framing(self):
+        before = self.drive.bytes()
+        with self.assertRaisesRegex(util.KiwiError, "network"):
+            card.write_on("lime", self.d, self.path, len(self.raw), known={CARD: "fig"}, popen=Machine(self.drive, self.look))
+        self.assertTrue(before == self.drive.bytes())
+        for fault in ("short", "extra", "digest"):
+            with self.subTest(fault=fault):
+                def source():
+                    yield self.raw[:-512] if fault == "short" else self.raw
+                    return ("1" * 64 if fault == "digest" else hashlib.sha256(self.raw).hexdigest()) + ("x" if fault == "extra" else "")
+                with self.assertRaises(util.KiwiError):
+                    card.write_on("lime", self.d, source(), len(self.raw), popen=Machine(self.drive, self.look))
+                self.assertTrue(self.drive.bytes()[:MB] == bytes(MB))
+
+    def test_hangup_after_body_during_header_and_during_reread(self):
+        for stage in ("after body", "during header", "during reread"):
+            with self.subTest(stage=stage):
+                self.drive = Drive(self.tmp)
+                with mock.patch("kiwiserver.remote.run") as recovery, self.assertRaises(util.KiwiError):
+                    self.send(Machine(self.drive, self.look, stage))
+                recovery.assert_not_called()
+                self.assertTrue(self.drive.bytes()[:MB] == bytes(MB))
+                self.assertTrue(self.drive.bytes()[-MB:] == bytes(MB))
+
+    def test_a_machine_without_python3_writes_nothing_and_says_so(self):
+        import subprocess
+        before = self.drive.bytes()
+        def popen(argv, **kw):          # (the machine's sh, with no python3 on its PATH)
+            self.assertIn(shlex.quote(card.PYTHON), argv[-1])
+            return subprocess.Popen(["/bin/sh", "-c", card.PYTHON, "sh", "x"], env={"PATH": "/nonexistent"}, **kw)
+        with self.assertRaises(util.KiwiError) as said:
+            self.send(popen)
+        self.assertEqual(str(said.exception), "python3 is not installed there: nothing was written")
+        self.assertTrue(before == self.drive.bytes())
+
+    def test_a_refusal_there_says_nothing_was_written_once(self):
+        before = self.drive.bytes()
+        with self.assertRaises(util.KiwiError) as said:
+            card.write_on("lime", dict(self.d, seen="0" * 16), self.path, len(self.raw), popen=Machine(self.drive, self.look))
+        self.assertIn("is not as it was shown", str(said.exception))
+        self.assertEqual(str(said.exception).lower().count("nothing was written"), 1)
+        self.assertTrue(before == self.drive.bytes())
+
+    def test_a_mount_is_the_partitions_by_the_mount_table(self):
+        part = {"name": "sda1", "number": "8:1"}
+        table = ("36 25 0:45 / /media/lab/MY\\040CARD rw - btrfs /dev/sda1 rw\n"      # (Btrfs: its own device number)
+                 "37 25 8:1 / /media/lab/OLDBOOT rw - vfat /dev/sda1 rw\n"
+                 "38 25 8:2 / /media/lab/OTHER rw - vfat /dev/sda2 rw\n")
+        with mock.patch.object(card, "_contents", return_value=table):
+            self.assertTrue(card._mounted_from("/media/lab/MY CARD", part))
+            self.assertTrue(card._mounted_from("/media/lab/OLDBOOT", part))
+            self.assertFalse(card._mounted_from("/media/lab/OTHER", part))
+            self.assertFalse(card._mounted_from("/media/lab/GONE", part))
+
+    def test_a_lost_connection_does_not_authorize_recovery(self):
+        import io
+        p = mock.Mock(stdin=io.BytesIO(), stdout=io.BytesIO(b"kiwi-card start\n"), stderr=io.BytesIO())
+        p.wait.return_value = 255
+        with mock.patch("kiwiserver.remote.run") as recovery, self.assertRaisesRegex(util.KiwiError, "may be half written"):
+            self.send(lambda *a, **k: p)
+        recovery.assert_not_called()
+
+    def test_source_error_closes_the_pipe_before_waiting(self):
+        import io
+        p = mock.Mock(stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO())
+        def wait(timeout=None):
+            self.assertTrue(p.stdin.closed)
+            self.assertIsNotNone(timeout)
+            return 1
+        p.wait.side_effect = wait
+        with mock.patch.object(card, "image_chunks", side_effect=OSError("read")), self.assertRaises(util.KiwiError):
+            card.write_on("lime", self.d, self.path, len(self.raw), popen=lambda *a, **k: p)
+        p.wait.assert_called_once()
+
+    def test_a_stuck_receiver_is_killed_after_a_source_error(self):
+        import io
+        import subprocess
+        p = mock.Mock(stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO())
+        p.wait.side_effect = [subprocess.TimeoutExpired("ssh", 60), 1]
+        with mock.patch.object(card, "image_chunks", side_effect=OSError("read")), self.assertRaisesRegex(util.KiwiError, "may be half written"):
+            card.write_on("lime", self.d, self.path, len(self.raw), popen=lambda *a, **k: p)
+        self.assertTrue(p.stdin.closed)
+        self.assertEqual(p.wait.call_args_list, [mock.call(timeout=60), mock.call(timeout=10)])
+        p.kill.assert_called_once()
 
 
 if __name__ == "__main__":

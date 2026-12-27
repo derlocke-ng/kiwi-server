@@ -1949,7 +1949,17 @@ def media_api(fleet_dir, fleet_name, host, folder, key=None):
         if size and got * 10 // size > said[0]:
             said[0] = got * 10 // size
             util.say("%s: fetched %d of %d MB" % (host, got >> 20, size >> 20))
-    return dest, api.fetch(path, dest, progress)
+    image = dest.endswith((".img", ".img.xz"))
+    sha = info.get("build_sha256")
+    if image and (not sha or info.get("sha256") != sha):
+        raise KiwiError("The image does not match its build's SHA-256. Build it again")
+    size = api.fetch(path, dest, progress)
+    if image:
+        if util.sha256_file(dest) != sha:
+            os.unlink(dest)
+            raise KiwiError("The image does not match the SHA-256 the control node gave")
+        util.write_text(dest + ".sha256", sha + "\n", 0o600)
+    return dest, size
 
 
 def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0):

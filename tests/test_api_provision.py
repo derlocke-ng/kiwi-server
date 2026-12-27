@@ -525,6 +525,7 @@ class TestProvisionApi(StoreBase):
         image = os.path.join(self.c.media_dir(), "loquat", "loquat.img.xz")
         os.makedirs(os.path.dirname(image), exist_ok=True)
         util.write_bytes(image, lzma.compress(raw, format=lzma.FORMAT_XZ), 0o600)
+        util.write_text(image + ".sha256", util.sha256_file(image) + "\n", 0o600)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "lsblk", "vm-plain.txt")) as fh:
             cards = card.drives(*card.parse_probe(fh.read()))
         sd = cards[0]
@@ -568,6 +569,12 @@ class TestProvisionApi(StoreBase):
             except urllib.error.HTTPError as e:
                 e.close()
         self.assertEqual(started, [("card", ["loquat", node], {"user": "phone", "at": sd["id"], "module": "seen-" + sd["seen"]})])
+        failed = {"id": "j1", "hosts": ["loquat", node], "action": "card", "state": "failed", "user": "phone", "ask": {}, "rc": 1}
+        with mock.patch.object(self.c, "job", return_value=failed):
+            st, page, _c = self.page("/jobs/j1")
+            self.assertEqual(st, 200)
+            self.assertIn("Not written, or only in part", page)
+            self.assertNotIn("Not written:", page)          # (a card cut off half way is not "not written")
         # its job: kiwi-server card, the drive as shown, its build's SHA-256, never without its mark
         argv = self.c.argv("card", ["loquat", node], sd["id"], "seen-" + sd["seen"])
         pairs = [argv[i:i + 2] for i in range(len(argv))]

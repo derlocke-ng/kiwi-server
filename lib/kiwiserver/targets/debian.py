@@ -343,7 +343,7 @@ def reboot_units(host):
     svc = REBOOT_SERVICE
     timer = ("[Unit]\nDescription=Kiwi Server: update reboot window\n\n"
              "[Timer]\nOnCalendar=%s\nPersistent=false\nRandomizedDelaySec=%dmin\n\n"
-             "[Install]\nWantedBy=timers.target\n" % (on_calendar(u["days"], u["time"]), min(5, int(u["length_minutes"]) - 1)))
+             "[Install]\nWantedBy=timers.target\n" % (on_calendar(u["days"], u["time"]), max(0, min(5, int(u["length_minutes"]) - 1))))
     return svc, timer
 
 

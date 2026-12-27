@@ -36,7 +36,7 @@ def counts(line):
     (a move's record, what an erase or an export did)."""
     text = _PREFIX.sub("", line.strip())
     return line.startswith('{"') or bool(_NOT_TOLD.match(line) or _STANDBY.match(line)) or any(
-        p.match(text) for p in (_ORDER, _SENDING, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED))
+        p.match(text) for p in (_ORDER, _SENDING, _POSTPONED, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED))
 
 
 class Kept:

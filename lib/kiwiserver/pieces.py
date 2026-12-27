@@ -193,8 +193,13 @@ def window_of(updates):
         length = int(u.get("length_minutes") or 0)
     except (TypeError, ValueError):
         length = 0
-    if not u.get("enabled", True) or not days or any(d not in DAYS for d in days) \
-            or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) or not 0 < length <= 24 * 60:
+    from . import windows
+    # the bounds validate has (windows.problems: "false" in quotes is no false), its day names as they were read here
+    # ("sun" too)
+    given = u.get("days") if isinstance(u, dict) else None
+    if not isinstance(u, dict) or windows.problems(dict(u, days=days if isinstance(given, list) else given)) \
+            or not u.get("enabled", True) \
+            or any(d not in DAYS for d in days) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at) or not 0 < length <= 24 * 60:
         return "-"
     return "%s@%s+%d" % (",".join(days), at, length)
 

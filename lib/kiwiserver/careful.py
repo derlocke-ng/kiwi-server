@@ -236,17 +236,14 @@ p=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-pihole$' | head -
 [ -z "$p" ] || [ -z "$($rt exec "$p" dig +short +norecurse +time=2 +tries=1 "%s.$DOMAIN" @127.0.0.1 2>/dev/null)" ] || echo turn
 """ % turns.NAME
 # a job works on a master in use: the other one's own maintenance window waits until it is done, for so many minutes at most
-# (a timer clears a claim the job left). A master without the script has no window of its own yet; one that has it must take it
-CLAIM, CLAIM_FOR = "[ ! -f %s ] || /bin/bash %s claim %%d" % (turns.PATH, turns.PATH), 90
+CLAIM, CLAIM_FOR = "[ ! -f %s ] || /bin/bash %s claim %%d || true" % (turns.PATH, turns.PATH), 90
 UNCLAIM = "[ ! -f %s ] || /bin/bash %s done || true" % (turns.PATH, turns.PATH)
 
 
 def claim(host, run=remote.run, reach=remote.reach):
     """Before the other master is looked at (look): from here on that one's own window does not begin (turns.py)."""
-    try:
+    with contextlib.suppress(KiwiError, OSError):
         run(reach(host), CLAIM % CLAIM_FOR)
-    except (KiwiError, OSError) as e:
-        raise KiwiError("%s could not claim its turn: %s" % (host.name, e))
 
 
 def unclaim(host, run=remote.run, reach=remote.reach):
@@ -292,7 +289,8 @@ def reported_since(folder, name, since, wait=WAIT, sleep=time.sleep, clock=time.
 def other_masters_gone(host, masters, known, look):
     """{name: why} of the other masters in use that are away or not well while `host`, a master in use, has its turn: it
     carries everyone then, and is left alone. `known`: {name: why} of the ones this apply found away or left not well;
-    `look(master)`: a good answer lasts only for this look. {} for any other machine."""
+    `look(master)`: asked of one this apply does not take, "" when it is well; one that was well before is asked again (it
+    may have gone since: a review, 27 Dec 2026). {} for any other machine."""
     if host.name not in [m.name for m in masters]:
         return {}
     gone = {}
@@ -372,28 +370,6 @@ def kept_from_restart(host, tgt=None, run=remote.run, opened=False):
     if "rings-silent" in said:
         return "the Tang servers that open its disk do not answer now"
     return ""
-
-
-# stdin: nothing. What its own maintenance window waits for before a reboot (targets.WINDOW_RESTART), asked right before an
-# update reboots it: an apply (the machine agent's, or one over SSH), a backup job that runs, a firmware update. Nothing: none
-HELD_SCRIPT = r"""if command -v flock >/dev/null 2>&1 && exec 8>>%(lock)s && ! flock -n 8; then echo "an apply runs there"; exit 0; fi
-job=$(systemctl list-units --no-legend --plain --state=activating,active,deactivating %(jobs)s 2>/dev/null | awk '$4 != "auto-restart" && $4 != "exited" { print $1; exit }')
-if [ -n "$job" ]; then echo "its backup runs ($job)"; exit 0; fi
-fw=$(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListInhibitors 2>/dev/null | awk '%(awk)s')
-if [ -n "$fw" ]; then echo "a firmware update runs ($fw)"; fi
-"""
-
-
-def held_from_restart(host, tgt, run=remote.run):
-    """What holds an update's restart of this machine back now, or "": the same as its own maintenance window waits for
-    (an apply, a backup, a firmware update). Update network rebooted past them (a review, 27 Dec 2026)."""
-    from . import targets
-    try:
-        said = run(tgt, HELD_SCRIPT % {"lock": targets.APPLY_LOCK, "jobs": targets.BACKUP_JOBS, "awk": targets.FWUPD_LOCK_AWK})
-    except (KiwiError, OSError):
-        return "it could not be asked what runs there"
-    lines = [x.strip() for x in said.decode(errors="replace").splitlines() if x.strip() and x.strip() != "asked"]
-    return lines[0][:160] if lines else ""
 
 
 def restart_and_wait(host, reach, boot, run=remote.run, wait=BACK, sleep=time.sleep, clock=time.monotonic, script=REBOOT_SCRIPT):

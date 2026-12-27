@@ -142,14 +142,10 @@ restart|images)
     if [ "$1" = images ]; then systemd-run --quiet --collect --on-active=6h --unit=kiwi-master-turn-again systemctl start --no-block kiwi-stack-update.service >/dev/null 2>&1; fi
     exit 1 ;;
 claim)
-    systemctl stop kiwi-master-turn-over.timer kiwi-master-turn-over.service >/dev/null 2>&1
-    systemd-run --quiet --collect --on-active="${2:-60}m" --unit=kiwi-master-turn-over /bin/bash "$0" done idle >/dev/null 2>&1 || exit 1
+    systemctl stop kiwi-master-turn-over.timer >/dev/null 2>&1
+    systemd-run --quiet --collect --on-active="${2:-60}m" --unit=kiwi-master-turn-over /bin/bash "$0" done >/dev/null 2>&1
     claim ;;
 done)
-    # The timer is for a job that broke off. A long role or image update still runs in its own unit (remote.run_apart).
-    if [ "${2:-}" = idle ]; then
-        while systemctl is-active -q kiwi-self-apply.service 'kiwi-apply-*.service' 2>/dev/null; do sleep 15; done
-    fi
     if [ "${2:-}" = boot ] && grep -qs "$boot" "$file"; then exit 0; fi
     systemctl stop kiwi-master-turn-over.timer >/dev/null 2>&1
     unclaim

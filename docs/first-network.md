@@ -41,8 +41,9 @@ CoreOS node needs TPM 2.0 and about 4 GB of memory at first boot, a small gatewa
 1. [Install Kiwi Server](install.md) and press *Check tools* (`kiwi-server doctor`). The keys need OpenSSH and age.
 2. On the welcome page press *New network* (in the menu: *Start a new network…*), or run `kiwi-server init` in a
    terminal (`init --all` shows the advanced settings too).
-3. The network goes into `~/kiwi/fleet.yaml`, or `~/kiwi-2` and so on when that folder holds something. If creation
-   failed, start again in a fresh folder: files may be left behind.
+3. *New network* puts it into `~/kiwi`, or `~/kiwi-2` and so on when that folder holds a network.
+   `kiwi-server init` writes `~/kiwi/fleet.yaml` and stops when it exists: name another one, like
+   `kiwi-server init ~/kiwi-2/fleet.yaml`. If creation failed, start again in an empty folder.
 
 Use your own fleet file and machine names in the commands below.
 
@@ -88,13 +89,15 @@ one disk, choose *Its disk* under *Advanced* before building.
    `~/kiwi/output/sorbet/sorbet.iso` for a master called `sorbet`). Upload it as an ISO at your provider and start the
    server from it. When it switches off, take the ISO out and start it again.
 2. **Set up the master.** Answer yes when asked to give it the one-time LUKS password of its media.
-   **Never install again to retry: that erases the server again.** Give it a minute and press *Set up*. Kiwi Server
-   retries it automatically, three times at most.
+   **Never install again to retry: that erases the server again.** Give it a minute and press *Set up*
+   (`kiwi-server next ~/kiwi/fleet.yaml sorbet --set-up`). After an install at netcup, or a LUKS password at its
+   start, Kiwi Server tries *Set up* again automatically, three times at most.
 3. **Put this phone or computer on the VPN, in the group `devices`.** It is suggested for the first device; `family`
    opens the apps and not the control page.
    - In Kiwi: the kiwi at the top left, *This phone*, *VPN*, *Add this phone*.
    - On the page: **+**, *Smartphone* with *Controller* unticked, or *PC or laptop → VPN only*. Scan the QR code or
-     import the file. The code works once, for 15 minutes.
+     import the file; it stays valid until the device is removed. With *Controller* ticked the phone gets an
+     invitation for Kiwi instead, which works once, within 15 minutes.
    - In Kiwi Server: *Devices → Connect…*. Without NetworkManager, import the file into WireGuard yourself.
 
    A device with WireGuard alone needs the CA certificate too: *Devices → CA certificate → Download*, then trust
@@ -193,7 +196,8 @@ Later, from the network you have:
 | You see | What to do |
 |---|---|
 | `kiwi.local` does not open | type the address from the machine's screen, with `http://` while it asks for a disk, `https://` after |
-| The starter finds no disk | it needs one of at least 16 GB, and skips USB disks and disks with another Linux |
+| The starter finds no disk | it needs one of at least 16 GB that is not USB, removable or read-only |
+| The install stopped: another disk has a boot or root partition | take that disk out, or erase it if it is not needed |
 | Installed, but the system does not start | take the starter stick out and start it again |
 | *That is not the setup code* | after five wrong codes from one address, wait ten minutes |
 | Making install media failed | check free space and the download. Missing tools: Kiwi Server offers to build them |

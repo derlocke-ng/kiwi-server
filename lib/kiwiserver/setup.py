@@ -868,7 +868,7 @@ def questions(found=None):
             {"id": "exit_key", "label": "WireGuard private key", "secret": True, "required": True, "when": "exit in mullvad,protonvpn,nordvpn,surfshark,airvpn,windscribe,ivpn,fastestvpn,custom",
              "help": "The PrivateKey line of a WireGuard config from your provider: Mullvad at mullvad.net, Proton at "
                      "account.proton.me, NordVPN in your Nord Account, the others on their account's WireGuard or manual "
-                     "setup page. It is kept in the secret store."},
+                     "setup page. It is kept in the secret store (a network made without one keeps it in its fleet file)."},
             {"id": "exit_address", "label": "Tunnel address", "required": True, "when": "exit in mullvad,surfshark,airvpn,windscribe,ivpn,fastestvpn,custom",
              "help": "The Address line of the same config, its IPv4 part, like 10.66.1.2/32."},
             {"id": "exit_psk", "label": "Pre-shared key", "secret": True, "when": "exit in airvpn,windscribe,custom",
@@ -921,7 +921,8 @@ def questions(found=None):
                      "account: sftp://HOST:PORT/FOLDER. The provider cannot read what it keeps, not even the names."},
             {"id": "backup_user", "label": "Offsite user name", "required": True, "when": "backup == 'outside'"},
             {"id": "backup_password", "label": "Offsite password", "secret": True, "required": True, "when": "backup == 'outside'",
-             "help": "It is kept in the secret store. A Nextcloud with a second login factor needs an app password."}]},
+             "help": "It is kept in the secret store (a network made without one keeps it in its fleet file). A Nextcloud "
+                     "with a second login factor needs an app password."}]},
         {"step": "Keys", "id": "keys",
          "intro": "Kiwi Server now makes every key and password of your network and keeps them in the secret store on "
                   "this controller. You get a recovery key, shown once: write it down. It opens the secret store if "
@@ -1366,15 +1367,26 @@ def make(answers, fleet_dir):
 def take_secrets(data, ms):
     """The passwords and keys the answers wrote for the machines' apps (a VPN provider's WireGuard key, the offsite
     password), taken out of `data`: [(machine, app, key, value)]. They go into the secret store and never into the fleet
-    file on the controller's disk (cli.cmd_init), as `secrets keep` moves them for a file that has them."""
+    file (cli.cmd_init, control.Control.first_run), as `secrets keep` moves them for a file that has them. A block that
+    is no app (`ms` does not know it) is left as it is."""
     out = []
     for name, h in (data.get("hosts") or {}).items():
         for m, given in (h.get(h.get("role")) or {}).items():
-            mod = ms.get(m) if isinstance(given, dict) else None
+            mod = ms.modules.get(m) if isinstance(given, dict) else None     # (ms.get raises for a name it does not know)
             for st in mod.settings if mod else []:
                 if st.type == "secret" and given.get(st.key) not in (None, ""):
                     out.append((name, m, st.key, str(given.pop(st.key))))
     return out
+
+
+def first_pins(path, held):
+    """What take_secrets took, as the secret store's pins file for the fleet file at `path` (hostname/module/key, as
+    `secrets keep` keeps them): {"pins.json": bytes} for Store.init(more=…), or {} when nothing was taken."""
+    if not held:
+        return {}
+    fleet = config.Fleet.load(path)
+    pins = {"%s/%s/%s" % (fleet.hosts[n].hostname, m, k): v for n, m, k, v in held}
+    return {"pins.json": (json.dumps(pins, indent=1, sort_keys=True) + "\n").encode()}
 
 
 def write(path, data):
@@ -1497,7 +1509,7 @@ def ask(found=None, read=input, show=print, everything=False, lookup=None):
                 value = yes("%s [%s]: " % (q["label"], "Y/n" if q.get("default") else "y/N"), bool(q.get("default", False)))
             else:
                 prompt = "%s%s: " % (q["label"], " [%s]" % q["default"] if q.get("default") else "")
-                got = (__import__("getpass").getpass(prompt) if q.get("secret") else read(prompt)).strip()
+                got = __import__("getpass").getpass(prompt) if q.get("secret") else read(prompt).strip()   # (a password as typed)
                 value = "" if got == "-" else (got or q.get("default", ""))
                 if q.get("required") and not value:
                     show("   This one is needed.")

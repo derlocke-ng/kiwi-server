@@ -102,7 +102,8 @@ A wrong answer is asked again with a sentence that says what is wrong.
 `init --all` also asks what has an answer that works (names, the operating
 system, the disk, the name ending). Kiwi Server's **New network** runs the same first-run setup.
 `init --example` and `init --domain` write an example instead. They give you no recovery key.
-Neither does `init --no-store` or an answers file with `store: false`. Those leave the keys in plain files.
+Neither does `init --no-store` or an answers file with `store: false`. Those leave the keys in plain files, and write
+the passwords and keys you gave (a VPN provider's, the offsite login) into `fleet.yaml` as they are.
 
 When the master runs at a hosting provider kiwi-server knows (netcup so far),
 `init` offers to log in there and lists your servers: you pick one, and its

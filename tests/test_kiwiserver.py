@@ -4938,6 +4938,14 @@ class TestSetup(Base):
         self.assertEqual(setupmod.router_on_record(yaml.safe_load(before)), "")
         self.assertEqual(errors(path), [])
 
+    def test_the_first_runs_secrets_are_taken_from_apps_only(self):
+        """take_secrets (a review of #1296): a block under the role that is no app is left as it is, not an error."""
+        data = {"hosts": {"a": {"role": "node", "node": {"variables": {"offsite_password": "x"}, "modules": ["backup-server"],
+                                                          "backup-server": {"offsite_password": "p", "offsite_user": "u"}}}}}
+        self.assertEqual(setupmod.take_secrets(data, modmod.discover()), [("a", "backup-server", "offsite_password", "p")])
+        self.assertEqual(data["hosts"]["a"]["node"], {"variables": {"offsite_password": "x"}, "modules": ["backup-server"],
+                                                      "backup-server": {"offsite_user": "u"}})
+
     @unittest.skipUnless(have("ssh-keygen"), "ssh-keygen not installed")
     def test_list_says_a_role_nobody_knows_in_words(self):
         """2 Dec 2026: a typo in a machine's role (`role: nodes`), or `role:` left empty: validate
@@ -14077,41 +14085,78 @@ class TestStore(StoreBase):
         with open(os.path.join(self.secrets, *path)) as fh:
             return fh.read()
 
+    FIRST_KEY, FIRST_PSK, FIRST_OFFSITE = ("eXhpdC1rZXktb2YtYS10ZXN0LW5ldHdvcmstb25seQ=", "cHJlLXNoYXJlZC1rZXktb2YtYS10ZXN0LW5ldHdvcms=",
+                                           "offsite-pass-of-a-test")
+
+    def first_run(self, name, **more):
+        """`init --answers` with a VPN provider's keys and an offsite login (made up), into its own folder: (rc, out, err, folder)."""
+        folder = os.path.join(self.tmp, name)
+        os.makedirs(folder)
+        answers = dict(dict(TestSetup.ANSWERS, store=True, exit="airvpn", exit_key=self.FIRST_KEY, exit_psk=self.FIRST_PSK,
+                            exit_address="10.66.1.2/32", backup="outside", backup_url="sftp://u12345.example.org:23/kiwi",
+                            backup_user="u12345", backup_password=self.FIRST_OFFSITE), **more)
+        write(os.path.join(folder, "answers.json"), json.dumps(answers))
+        return self.run_cli("init", os.path.join(folder, "fleet.yaml"), "--answers", os.path.join(folder, "answers.json")) + (folder,)
+
+    def stored_pins(self, folder, recovery):
+        """secrets.age decrypted on its own with the recovery key, not through the copy open in RAM: its pins."""
+        with tarfile.open(fileobj=io.BytesIO(store.decrypt_file(recovery, os.path.join(folder, "secrets.age")))) as tar:
+            return json.loads(tar.extractfile("pins.json").read())
+
     @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
     def test_the_first_run_keeps_the_answers_passwords_in_the_store_not_in_the_fleet_file(self):
         """The first-run setup on Linux wrote the VPN provider's WireGuard key and the offsite password into fleet.yaml in
         plain text, while its questions said they are kept in the secret store (a review of the first network, Dec 2026)."""
-        key, psk, offsite = "eXhpdC1rZXktb2YtYS10ZXN0LW5ldHdvcmstb25seQ=", "cHJlLXNoYXJlZC1rZXktb2YtYS10ZXN0LW5ldHdvcms=", "offsite-pass-of-a-test"
-        folder = os.path.join(self.tmp, "new")
-        os.makedirs(folder)
-        answers = dict(TestSetup.ANSWERS, store=True, exit="airvpn", exit_key=key, exit_psk=psk, exit_address="10.66.1.2/32",
-                       backup="outside", backup_url="sftp://u12345.example.org:23/kiwi", backup_user="u12345", backup_password=offsite)
-        write(os.path.join(folder, "answers.json"), json.dumps(answers))
-        dest = os.path.join(folder, "fleet.yaml")
-        rc, out, err = self.run_cli("init", dest, "--answers", os.path.join(folder, "answers.json"))
+        key, psk, offsite = self.FIRST_KEY, self.FIRST_PSK, self.FIRST_OFFSITE
+        rc, out, err, folder = self.first_run("new")
         self.assertEqual(rc, 0, err)
+        dest = os.path.join(folder, "fleet.yaml")
         text = util.read_text(dest)
         for secret in (key, psk, offsite):
             self.assertNotIn(secret, text)
         hosts = yaml.safe_load(text)["hosts"]
         self.assertEqual(hosts["trifle"]["master"]["vpn-client"]["vpn_provider"], "airvpn")          # the rest stays
         server = next(n for n, h in hosts.items() if (h.get("node") or {}).get("backup-server", {}).get("offsite_user") == "u12345")
-        fleet = config.Fleet.load(dest)
-        self.assertEqual({k: v for k, v in fleet.pins().items() if v in (key, psk, offsite)},
+        # in the store's file at once, with its first snapshot
+        pins = self.stored_pins(folder, re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", out).group(0))
+        self.assertEqual({k: v for k, v in pins.items() if v in (key, psk, offsite)},
                          {"trifle.home/vpn-client/wireguard_private_key": key, "trifle.home/vpn-client/wireguard_preshared_key": psk,
                           "%s.home/backup-server/offsite_password" % server: offsite})
+        fleet = config.Fleet.load(dest)
         self.assertEqual(cli.literal_module_secrets(fleet, cli.modset(fleet)), [])
-        # in the store's file, not only in RAM: closed and opened again with the recovery key, they are there
-        st = store.Store.for_fleet(dest)
-        st.lock()
-        st.unlock(re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", out).group(0))
-        self.assertEqual(config.Fleet.load(dest).pins()["%s.home/backup-server/offsite_password" % server], offsite)
+        self.assertEqual(fleet.pins()["%s.home/backup-server/offsite_password" % server], offsite)       # and in the open copy
+        # nothing of them on this disk: every file in the folder that is not the store's own
+        for here, _dirs, files in os.walk(folder, followlinks=False):
+            for f in files:
+                if f not in ("secrets.age", "answers.json"):
+                    data = util.read_bytes(os.path.join(here, f))
+                    self.assertEqual([x for x in (key, psk, offsite) if x.encode() in data], [], f)
         # without a store (init --no-store, store: false) the file is the only place: they stay in it
-        plain = os.path.join(self.tmp, "plain")
-        os.makedirs(plain)
-        write(os.path.join(plain, "answers.json"), json.dumps(dict(answers, store=False)))
-        self.assertEqual(self.run_cli("init", os.path.join(plain, "fleet.yaml"), "--answers", os.path.join(plain, "answers.json"))[0], 0)
+        rc, _out, err, plain = self.first_run("plain", store=False)
+        self.assertEqual(rc, 0, err)
         self.assertIn(offsite, util.read_text(os.path.join(plain, "fleet.yaml")))
+
+    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    def test_once_the_first_runs_store_is_made_its_recovery_key_is_shown(self):
+        """A review of #1296: the passwords went into the store with a second write after it was made, and when that failed
+        (a full disk) the recovery key was never shown, while a second init refused the folder. They are in its first
+        snapshot now: nothing is written after it before the key is shown."""
+        with mock.patch.object(store.Store, "sync", side_effect=KiwiError("no space left on device")):
+            rc, out, err, folder = self.first_run("full")
+        self.assertEqual(rc, 0, err)
+        pins = self.stored_pins(folder, re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", out).group(0))
+        self.assertIn(self.FIRST_OFFSITE, pins.values())
+        # and when the store cannot be made, that is said, and the passwords are nowhere on the disk
+        with mock.patch.object(store.Store, "_encrypt", side_effect=KiwiError("no space left on device")):
+            rc, out, err, folder = self.first_run("none")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("The secret store was not made", err)
+        self.assertIn("holds none of the passwords and keys you gave", err)
+        self.assertNotIn("AGE-SECRET-KEY-", out)
+        for here, _dirs, files in os.walk(folder):
+            for f in files:
+                if f != "answers.json":
+                    self.assertNotIn(self.FIRST_OFFSITE.encode(), util.read_bytes(os.path.join(here, f)), f)
 
     @unittest.skipUnless(have("age") and have("age-keygen"), "age not installed")
     def test_a_classic_key_when_asked_and_a_refused_key_changes_nothing(self):

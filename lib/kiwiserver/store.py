@@ -417,6 +417,21 @@ def _pack(root):
     return buf.getvalue()
 
 
+def with_files(data, more):
+    """A store's tar with the files of `more` ({name: bytes}) in it too, a file of that name replaced: made in memory."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=io.BytesIO(data)) as old, \
+            tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for info in old.getmembers():
+            if info.name not in more:
+                tar.addfile(info, old.extractfile(info) if info.isreg() else None)
+        for name, body in sorted(more.items()):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(body), 0o600
+            tar.addfile(info, io.BytesIO(body))
+    return buf.getvalue()
+
+
 def extract(data, target):
     """A store's tar into a directory. A store is encrypted for public keys, which anyone can
     read: a file that opens is not proof of who made it. So nothing in it may write outside
@@ -1582,11 +1597,13 @@ class Store:
             shutil.rmtree(self._home_runtime(), ignore_errors=True)
             raise
 
-    def init(self, combined=False):
+    def init(self, combined=False, more=None):
         """secrets/ into the store. Returns (recovery key, whether the keyring took the desktop key).
         The plaintext goes only after both keys have been seen to open the file. Its keys are classic
         (X25519); `combined`: classic and post-quantum together (X25519 with ML-KEM-768, age 1.3 or
-        later), an option the person chooses (the owner, 8 Dec 2026: never forced)."""
+        later), an option the person chooses (the owner, 8 Dec 2026: never forced). `more`: {name in
+        secrets/: bytes}, files that go into the store's first snapshot from memory and are written into no
+        directory before it is encrypted (the first run's passwords and keys: setup.first_pins)."""
         if self.exists():
             raise KiwiError("%s already exists" % self.file)
         if os.path.islink(self.link) or not os.path.isdir(self.link):
@@ -1598,7 +1615,7 @@ class Store:
             f.write("# who can open secrets.age: one public key per way of opening it\n"
                     "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
         self._write_copy_keys(self.link, copy_key_from(recovery[0]), recovery[1])     # the copies' signature, checked with the recovery key
-        data = snapshot(self.link)
+        data = with_files(snapshot(self.link), more) if more else snapshot(self.link)
         try:
             self._encrypt(data)
             for secret, _public in (desktop, recovery):

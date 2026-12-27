@@ -4030,7 +4030,8 @@ def make_app(control: Control):
             for q in st["questions"]:
                 if q.get("type") in ("machines", "lookup"):
                     continue
-                a[q["id"]] = str(given.get(q["id"], q.get("default") or "")).strip()
+                value = str(given.get(q["id"], q.get("default") or ""))
+                a[q["id"]] = value if q.get("secret") else value.strip()       # (a password is kept as it was typed)
         server = str(given.get("provider_server") or "").strip()
         if server and picked:       # picked from the hoster's list after signing in there
             a["provider_server"] = server

@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
-from kiwiserver import backup, cli, control as controlmod, controlsync, form as formmod, merge, remote, store, takeover, util  # noqa: E402
+from kiwiserver import backup, cli, config, control as controlmod, controlsync, form as formmod, merge, remote, store, takeover, util  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -548,6 +548,36 @@ class TestNames(unittest.TestCase):
         for part in ('self.phase_of(h) != "install"', 'st.get("provider")', 'label="Set up"', "self.confirm_apply(h)"):
             self.assertIn(part, offer)
         self.assertEqual(app.count("self.set_up_button("), 3)       # Setup steps, a machine's Next step, its page
+
+    def test_a_plain_next_after_an_install_at_netcup_only_sets_up(self):
+        """A review of #1296: `next --yes` again, on a master its install media installed at netcup and that is still
+        starting, made the media anew and installed it again. It is only set up now, or said not to answer yet; it is
+        installed again only when asked (--install-again: Kiwi Server's Install at netcup…)."""
+        real = cli.main
+        with open(self.path, "w") as f:
+            f.write(FLEET.replace("    role: master", "    role: master\n    vps: {provider: netcup}"))
+        iso = os.path.join(self.tmp, "output", "gate", "gate.iso")
+        os.makedirs(os.path.dirname(iso))
+        for name, text in ((iso, "iso"), (iso + ".id", "m1\n")):
+            with open(name, "w") as f:
+                f.write(text)
+        cli.change_state(config.Fleet.load(self.path), lambda st: st.setdefault("installed_media", {}).__setitem__("gate", "m1"))
+
+        def ran(*argv):
+            with mock.patch.object(cli, "main", return_value=0) as run, mock.patch.object(remote, "_answers", return_value=False), \
+                    mock.patch.object(remote, "speaks_ssh", return_value=False):
+                rc, out, err = self.run_cli("next", self.path, "gate", "--yes", *argv, main=real)
+            return rc, out + err, err.names, [" ".join(c.args[0][:2] if c.args[0][0] == "vps" else c.args[0][:1]) for c in run.call_args_list]
+        rc, said, names, calls = ran()
+        self.assertEqual((rc, names, calls), (1, ("not-answering-yet",), []), said)       # nothing built, nothing installed
+        self.assertIn("kiwi-server next %s gate --install-again" % util.typed_path(self.path), said)
+        rc, said, names, calls = ran("--install-again")
+        self.assertEqual((rc, calls), (0, ["vps login", "build", "vps install"]), said)
+        # Kiwi Server's Install at … asks for it; its follow-up a minute later only sets up
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as f:
+            app = f.read()
+        self.assertEqual(app.count('"--yes", "--install-again"]'), 2)          # Install at … and Rebuild…'s Install
+        self.assertIn('a not in ("--set-up", "--install-again")', app.split("def set_up_in_a_minute", 1)[1].split("\n    def ", 1)[0])
 
     def test_tools_missing(self):
         tc = Toolchain()

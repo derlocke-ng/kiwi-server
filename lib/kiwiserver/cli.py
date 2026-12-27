@@ -6059,7 +6059,7 @@ def cmd_apply(args):
             util.warn("the network's names (its zone) were not made: %s" % e)
     book = threading.Lock()         # the fleet's own files: one machine's bookkeeping at a time
 
-    def one(h, prefix):
+    def one(h, prefix, check_turn=lambda: None):
         from . import rings as ringsmod
         if getattr(args, "new_host_key", False) and args.ssh:
             adoptmod.forget_host_key(args.ssh)      # installed anew: the key it showed before is not its key
@@ -6231,6 +6231,7 @@ def cmd_apply(args):
                 # asked a second time while it still applies itself (a second "Set up"): that is no error,
                 # the first one goes on (20 Nov 2026: "Unit kiwi-self-apply.service was already loaded")
                 at_home = addressmod.wanted(h)
+                check_turn()
                 out = remote.run(tgt, self_apply(update, address=at_home if at_home and at_home[1] else None)).decode(errors="replace")
                 if "kiwi-self-apply: running" in out:
                     util.say("%s: it is applying itself already: nothing started a second time%s"
@@ -6259,6 +6260,7 @@ def cmd_apply(args):
             # a unit of its own there: an apply may restart the VPN its own connection runs through
             def anew():
                 return remote.reach(h, args.ssh)
+            check_turn()
             rc, tgt = remote.run_apart(tgt, times + run_role(" --stack-only" if only else "") + "; exit $rc", prefix=prefix, again=anew)
             if rc == NOT_UP and update:
                 util.say("%s: newer container images into use: one may be what the container that is not up needs" % h.name)
@@ -6319,6 +6321,8 @@ def cmd_apply(args):
                     _drop_join(fleet, roles, ms, h, tgt)
                 except KiwiError as e:
                     util.warn("%s: its one-time VPN key was not taken off the VPN: %s" % (h.name, e))
+            if update and got:          # (said last: its disk's bindings, its SSH and its address are as set all the same)
+                raise KiwiError("the container images were not updated")
             if h.name in images:
                 util.warn("%s: applied, but not all its boot systems are as set (said above): the next apply tries again" % h.name)
             else:
@@ -6356,6 +6360,16 @@ def cmd_apply(args):
         def others_carry(h):
             if not alone_asked:         # (one that was well is asked again: an upload lies between, up to an hour)
                 _others_carry(h, in_use, {n: why for n, why in state.items() if why})
+
+        def take_turn(h, left):
+            """Its turn among two masters, taken or renewed (the other one's own maintenance window waits). Asked for by itself
+            it is applied without it: a person's word, as with the other one away."""
+            try:
+                carefulmod.claim(h, remote.run, remote.reach)
+            except KiwiError as e:
+                if not alone_asked:     # (the stop as the job's summary reads it: jobsummary._STOPPED)
+                    raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, e, left)) if left else e
+                util.warn("%s: applied all the same, asked for by itself" % e)
         for i, h in enumerate(todo):
             left = ", ".join(x.name for x in todo[i + 1:]) or "none"
             mine = h.name in [m.name for m in in_use]
@@ -6394,7 +6408,7 @@ def cmd_apply(args):
                 continue
             # the other master is away or not well: this one carries everyone and is left alone, unless asked for by itself
             if mine:                    # (and the other one's own maintenance window waits from here on: turns.py)
-                carefulmod.claim(h, remote.run, remote.reach)
+                take_turn(h, ", ".join(x.name for x in todo[i:]))
             gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach)) \
                 if mine and not alone_asked else first_not_well(h)
             if gone:
@@ -6413,8 +6427,21 @@ def cmd_apply(args):
                 # not stop the apply after it: asked once now, without waiting (28 Nov 2026, lemonaide off)
                 every = carefulmod.names_through(r, fleet, h)
                 silent = carefulmod.silent(h, remote.reach(h), every)
-            one(h, "")
+
+            refused = []
+
+            def check_turn(h=h):        # right before its role: an upload or the looks above take time, the other one may have
+                if mine:                # gone meanwhile (a review, 27 Dec 2026). Inside one(): it says that h failed
+                    try:
+                        take_turn(h, None)
+                        others_carry(h)
+                    except Exception:
+                        refused.append(h.name)
+                        raise
+            one(h, "", check_turn)
             if h.name in failed:
+                if refused:             # its role did not run: it serves as before, its turn is given back (Gemini C1)
+                    carefulmod.unclaim(h, remote.run, remote.reach)
                 raise KiwiError("%s failed: stopped here. Not touched: %s" % (h.name, left))
             if h.name == os.environ.get("KIWI_CONTROL_HOST"):
                 # the control node's own machine applies itself, detached, and restarts the page this job runs in: asked
@@ -6478,13 +6505,27 @@ def cmd_apply(args):
                 why = carefulmod.kept_from_restart(h, remote.reach(h), opened=opened) if needs else ""
                 if needs and not why and h.name in images and unlock.images_left(h)[1]:
                     why = "the boot system of the kernel it starts is not as set"
+                later = "Restart on its page when it can be unlocked"
+                if needs and not why:
+                    # what its own maintenance window waits for (an apply, a backup, a firmware update), and the other master,
+                    # asked again right before: the role and its checks took minutes (a review, 27 Dec 2026)
+                    why = carefulmod.held_from_restart(h, remote.reach(h), remote.run)
+                    if not why and mine and not alone_asked:
+                        try:
+                            carefulmod.claim(h, remote.run, remote.reach)
+                        except KiwiError as e:
+                            why = str(e).splitlines()[-1][:160]
+                        else:
+                            gone = carefulmod.other_masters_gone(h, in_use, state, lambda m: carefulmod.look(m, remote.run, remote.reach))
+                            why = ", ".join("%s %s" % x for x in sorted(gone.items()))
+                    if why:
+                        later = "its maintenance window reboots it"
                 if why:
                     if itself:
                         self_unlock_over(h)
                     if opened:
                         planned_over(fleet, roles, ms, h)
-                    util.say("%s: its OS update waits for a reboot, but %s: not rebooted (Restart on its page when it can "
-                             "be unlocked)" % (h.name, why))
+                    util.say("%s: its OS update waits for a reboot, but %s: not rebooted (%s)" % (h.name, why, later))
                 elif needs:
                     util.say("%s: its OS update waits for a reboot: rebooting it" % h.name)
                     try:

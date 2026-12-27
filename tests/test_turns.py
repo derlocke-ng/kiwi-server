@@ -1,6 +1,7 @@
 """Two masters in use, one after the other in their own maintenance windows (turns.py; backlog 211). The scripts run as bash with
 stand-ins for podman and the clock; in network namespaces, with a real link: tests/drills/master-windows-netns.py."""
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -19,6 +20,7 @@ d=%s
 echo "podman $*" >> $d/calls
 case "$*" in
 "inspect -f x km-pihole") exit $(cat $d/nodns 2>/dev/null || echo 0) ;;
+"inspect -f {{.State.Running}} km-pihole") [ -e $d/stopped ] && echo false || echo true ;;
 "exec km-vpn-server timeout"*) printf "$(cat $d/list 2>/dev/null)" ;;
 "exec km-vpn-server cat /dev/shm/kiwi-masters/heard") printf "$(cat $d/mine)" ;;
 "exec km-vpn-server cat /etc/wireguard/masters.state") cat $d/state 2>/dev/null ;;
@@ -210,6 +212,42 @@ class TestTurns(Base):
         self.assertEqual(self.run_it("images")[0], 1)
         self.assertTrue(1800 <= self.waited() < 1860 + 200, self.waited())
         self.assertIn("systemctl start --no-block kiwi-stack-update.service", util.read_text(self.d + "/calls"))
+
+    def test_a_long_apply_keeps_its_turn(self):
+        self.machine()
+        self.assertEqual(self.run_it("claim", 90)[0], 0)
+        token = re.search(r"done idle (\S+)", util.read_text(self.d + "/calls")).group(1)
+        self.then("bin/systemctl", 'if [ "$1" = is-active ] && [ ! -f looked ]; then touch looked; exit 0; fi; exit 1')
+        self.assertEqual(self.run_it("done", "idle", token)[0], 0)
+        self.assertGreater(self.waited(), 0)
+        self.assertFalse(self.word())
+
+    def test_a_late_timer_gives_back_no_later_claim(self):
+        """The timer of a job's claim that waited for an apply gives back nothing that was claimed again since (Gemini A1)."""
+        self.machine()
+        self.run_it("claim", 90)
+        old = re.search(r"done idle (\S+)", util.read_text(self.d + "/calls")).group(1)
+        self.run_it("claim", 90)                # the next master's turn of the same job, or its own window: claimed again
+        self.then("bin/systemctl", '[ "$1" != is-active ]')        # (no apply runs any more)
+        self.assertEqual(self.run_it("done", "idle", old)[0], 0)
+        self.assertTrue(self.word())
+
+    def test_a_master_whose_pihole_is_stopped_takes_its_turn(self):
+        """Update network goes on with a master whose own Pi-hole is stopped, as it did before the claim was strict (Gemini B2);
+        one whose Pi-hole runs and does not answer still stops it."""
+        self.machine()
+        self.other_is(mute="")
+        self.assertEqual(self.run_it("claim", 90)[0], 1)
+        self.other_is(stopped="")
+        rc, said = self.run_it("claim", 90)
+        self.assertEqual((rc, said), (0, "its own Pi-hole does not run: its turn is taken without its word"))
+        self.assertFalse(self.word())
+
+    def test_no_claim_without_its_timer(self):
+        self.machine()
+        self.then("bin/systemd-run", "exit 1")
+        self.assertNotEqual(self.run_it("claim", 90)[0], 0)
+        self.assertFalse(self.word())
 
     def test_a_turn_from_before_the_machines_start_is_over(self):
         self.machine()

@@ -135,6 +135,7 @@ take() { # UNTIL: waits for its turn until then
 case ${1:-} in
 restart|images)
     trap unclaim EXIT; trap 'exit 1' TERM INT HUP
+    rm -f "$since.job"          # (its own window's claim from here on: a job's timer from before gives back nothing)
     now=$(date +%%s)
     if [ "$1" = images ]; then until=$((now + %(images)d * 60)); else until=$(($2 - last * 60)); fi
     if take "$until"; then trap - EXIT; exit 0; fi
@@ -142,11 +143,25 @@ restart|images)
     if [ "$1" = images ]; then systemd-run --quiet --collect --on-active=6h --unit=kiwi-master-turn-again systemctl start --no-block kiwi-stack-update.service >/dev/null 2>&1; fi
     exit 1 ;;
 claim)
-    systemctl stop kiwi-master-turn-over.timer >/dev/null 2>&1
-    systemd-run --quiet --collect --on-active="${2:-60}m" --unit=kiwi-master-turn-over /bin/bash "$0" done >/dev/null 2>&1
-    claim ;;
+    systemctl stop kiwi-master-turn-over.timer kiwi-master-turn-over.service >/dev/null 2>&1
+    # whose claim it is: the timer of this job's claim gives back this one only, never a claim its own window took since
+    token=$(date +%%s).$$.$RANDOM; echo "$token" > "$since.job" || exit 1
+    if ! systemd-run --quiet --collect --on-active="${2:-60}m" --unit=kiwi-master-turn-over /bin/bash "$0" done idle "$token" >/dev/null 2>&1; then
+        rm -f "$since.job"; exit 1             # (no claim without its end: a job that breaks off would hold it for ever)
+    fi
+    claim && exit 0
+    # its own Pi-hole does not run: no word can be put in, and the other master's look finds this Pi-hole silent and waits
+    # ("dns"), as for a word. Its window goes without the word too (take: "own")
+    [ "$("$rt" inspect -f '{{.State.Running}}' "$dns" 2>/dev/null)" = true ] && exit 1
+    unclaim; echo "its own Pi-hole does not run: its turn is taken without its word"; exit 0 ;;
 done)
+    # The timer is for a job that broke off. A long role or image update still runs in its own unit (remote.run_apart).
+    if [ "${2:-}" = idle ]; then
+        while systemctl is-active -q kiwi-self-apply.service 'kiwi-apply-*.service' 2>/dev/null; do sleep 15; done
+        [ "$(cat "$since.job" 2>/dev/null)" = "${3:-}" ] || exit 0       # (taken again since: by a job, or by its window)
+    fi
     if [ "${2:-}" = boot ] && grep -qs "$boot" "$file"; then exit 0; fi
+    rm -f "$since.job"
     systemctl stop kiwi-master-turn-over.timer >/dev/null 2>&1
     unclaim
     exit 0 ;;

@@ -31302,7 +31302,8 @@ class TestRecovery(Base):
         self.assertIn("no new codes", master["by_itself"])
         self.assertEqual([(h["label"], h["line"]) for h in master["how"]],
                          [("New IP address", "Change it in the master's settings first"), ("Rebuild sorbet", "At netcup, with one button")])
-        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --yes")
+        # (installed there before: asked for by name, a plain next sets it up only)
+        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --yes --install-again")
         # in memory: its role comes back after a restart only when something watches it
         f = self.network(sorbet={"role": "master", "target": "coreos-ram", "master": self.master()})
         _r, checks = self.report(f)

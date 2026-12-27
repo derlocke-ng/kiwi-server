@@ -515,14 +515,14 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 {% elif m.adopts %}<p><strong>It runs Debian already and is not adopted yet.</strong></p><p>Adopt it with the password of its login. It keeps its system and its data.</p>
 <div class="actions"><a class="btn primary" href="{{ adopt_href(m) }}">Adopt machine</a></div>
 {% elif m.phase == "enroll" %}<p>First it goes onto the network's VPN.</p>
-<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}">
+<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Connect to VPN</button></form>
-{% elif m.phase == "build" and m.provider %}<p>It is a rented server at {{ m.provider }}: the control node makes its install media
+{% elif m.phase == "build" and m.installs_at %}<p>It is a rented server at {{ m.installs_at }}: the control node makes its install media
 and installs it there by itself. <strong>Everything on that server is erased.</strong>
-<span class="muted">The first time, the job shows a page of {{ m.provider }} to log in at.</span></p>
-<form method="post" action="/run" onsubmit="return confirm({{ (install_ask % (m.name, m.provider)) | tojson | forceescape }})">{{ tok }}
+<span class="muted">The first time, the job shows a page of {{ m.installs_at }} to log in at.</span></p>
+<form method="post" action="/run" onsubmit="return confirm({{ (install_ask % (m.name, m.installs_at)) | tojson | forceescape }})">{{ tok }}
 <input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
-<button class="primary">Install at {{ m.provider }}</button></form>
+<button class="primary">Install at {{ m.installs_at }}</button></form>
 {% elif m.phase == "build" and m.target == "armbian" %}{% set bb = board_build(m.builder, m.kernel_build) %}<p>{{ bb[0] }} <span class="muted">{{ bb[1] }}</span>{% if bb[2] %}{{ info(bb[2]) }}{% endif %}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">{{ board_words.build }}</button></form>
@@ -566,9 +566,9 @@ router's page lists it under the name {{ m.name }}.</p><input id="at-{{ m.name }
 <button class="primary"{% if m.address == "dhcp" and m.role != "master" and not m.over_vpn %} style="margin-top:8px"{% endif %}>Set up</button></form>
 {% if not m.media %}<form class="inline" method="post" action="/hosts/{{ m.name }}/media/make">{{ tok }}<button>{{ board_words.build if m.target == "armbian" else "Make install media" }}</button></form>{% endif %}
 {#- a rented server whose installation failed, or is wanted again: Retry and Set up never install it -#}
-{% if m.provider and m.target != "armbian" %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ (install_ask % (m.name, m.provider)) | tojson | forceescape }})">{{ tok }}
+{% if m.installs_at and m.target != "armbian" %}<form class="inline" method="post" action="/run" onsubmit="return confirm({{ (install_ask % (m.name, m.installs_at)) | tojson | forceescape }})">{{ tok }}
 <input type="hidden" name="action" value="setup"><input type="hidden" name="host" value="{{ m.name }}"><input type="hidden" name="again" value="1">
-<button>Install at {{ m.provider }}</button></form>{% endif %}</div>
+<button>Install at {{ m.installs_at }}</button></form>{% endif %}</div>
 {% endif %}</div>{% endmacro %}"""
 
 # a popup menu (the owner, 8 Dec 2026): the + in the corner (areas.ADD, the same in Kiwi Server); a machine's,
@@ -2362,13 +2362,13 @@ TEMPLATES["logins.html"] = """{% if logins %}<h2 id="logins" style="scroll-margi
 TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" import step with context %}
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
-<p>{{ m.name }} installed anew, same name.{% if m.provider %} Erased and installed at {{ m.provider }}.{% else %} Its install media erase the disk.{% endif %}</p>
+<p>{{ m.name }} installed anew, same name.{% if m.installs_at %} Erased and installed at {{ m.installs_at }}.{% else %} Its install media erase the disk.{% endif %}</p>
 <p class="muted">{{ sentence(uimod.rebuild_data_words(m.name, m.modules, m.role)) }}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
 It gets back its last backup{% if m.facts.backup and m.facts.backup.age is not none %} ({{ age(m.facts.backup.age) }} old){% endif %}; newer changes are lost.</p>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="save">
 <input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Back up now</button></form></div>{% endif %}
-{{ step(dict(m, phase="build" if m.provider or not m.media else "install"), tok) }}</details>{% endif %}"""
+{{ step(dict(m, phase="build" if m.installs_at or not m.media else "install"), tok) }}</details>{% endif %}"""
 
 # if something breaks: the report of `kiwi-server recovery`, its checks and its cases
 TEMPLATES["breaks.html"] = """{% extends "base.html" %}{% block main %}
@@ -3604,7 +3604,7 @@ def make_app(control: Control):
                         "places": (h.get("places") or []) if two else [],     # two masters: its address on each
                         "vpn_client_note": machtable.vpn_client_note(h.get("vpn_client_for")),
                         "vpn_open": machtable.vpn_open_line(h.get("vpn_open")),
-                        "phase": h.get("phase") or "", "provider": h.get("provider") or "", "address": h.get("address") or "",
+                        "phase": h.get("phase") or "", "provider": h.get("provider") or "", "installs_at": providersmod.installs(h.get("provider") or ""), "address": h.get("address") or "",
                         "target": h.get("target") or "",       # (a board's steps are its own: an image for its SD card)
                         "builder": h.get("builder") or "",
                         "kernel_build": bool(h.get("kernel_build")),
@@ -3649,7 +3649,7 @@ def make_app(control: Control):
         for name, s in said.items():            # a look at a machine the fleet file no longer names
             if name not in [m["name"] for m in out]:
                 out.append({"name": name, "hostname": name, "role": "", "standby_of": "", "modules": [], "sites": [], "vpn_ip": "",
-                            "next": "", "phase": "", "provider": "", "address": "", "media": 0, "on_done": "", "master_ready": True, "here": False, "known": True, "bars": bars(s.get("facts") or {}), "tags": [], "chips": [], "state": s.get("state") or "unknown",
+                            "next": "", "phase": "", "provider": "", "installs_at": "", "address": "", "media": 0, "on_done": "", "master_ready": True, "here": False, "known": True, "bars": bars(s.get("facts") or {}), "tags": [], "chips": [], "state": s.get("state") or "unknown",
                             "problems": s.get("problems") or [], "notes": s.get("notes") or [],
                             "facts": s.get("facts") or {}, "output": s.get("output") or ""})
         return out, st, info
@@ -7641,7 +7641,7 @@ def make_app(control: Control):
         (/api/act's), or a file to download (file_act). None: a machine with no card.
         `media`: its install media as GET /api/machines/{name}/media?info=1 gives them (the SHA-256 once it was
         taken: a build takes it); `busy`: control.building(), when asked for many cards."""
-        name, ph, p = m["name"], m["phase"], m["provider"]
+        name, ph, p = m["name"], m["phase"], m["installs_at"]
 
         def job(action, **more):
             return dict({"action": action, "hosts": [name]}, **more)
@@ -7675,7 +7675,8 @@ def make_app(control: Control):
             acts = [{"label": "Adopt machine", "href": adopt_href(m)}]
         elif ph == "enroll":
             title, text = "First it goes onto the network's VPN.", ""
-            acts = [{"label": "Connect to VPN", "job": job("setup")}]
+            # (only: another controller may have connected it since the card was drawn, and its next step may be an install)
+            acts = [{"label": "Connect to VPN", "job": job("setup", only=True)}]
         elif ph == "build" and p:
             title = "It is a rented server at %s: the control node makes its install media and installs it there by itself." % p
             text = "Everything on that server is erased. The first time, the job shows a page of %s to log in at." % p
@@ -7751,7 +7752,7 @@ def make_app(control: Control):
             return None                             # set up, or a machine the fleet file no longer names
         return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,
                      "text": text, "actions": acts, "here": m["here"], "media": media_json(name, busy)},
-                    **({"provider": p} if p else {}), **more)
+                    **({"provider": m["provider"]} if m["provider"] else {}), **more)
 
     @app.get("/api/steps")
     def api_steps(request: Request, machine: str = ""):
@@ -7768,7 +7769,7 @@ def make_app(control: Control):
         if m is None:
             return JSONResponse({"error": "there is no machine called %s" % name}, status_code=404)
         if m["phase"] == "applied":
-            again = dict(m, phase="build" if m["provider"] or not m["media"] else "install")
+            again = dict(m, phase="build" if m["installs_at"] or not m["media"] else "install")
             card, data = step_json(again, busy), uimod.rebuild_data_words(name, m["modules"], m["role"])
             # (what it gets back first, as the page's Rebuild… says it, its words that name a setting among the links)
             return {"steps": [dict(card, rebuild=True, text="\n".join(x for x in (uimod.said_plain(data), card["text"]) if x),

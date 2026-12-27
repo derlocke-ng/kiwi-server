@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
+from kiwiserver import providers  # noqa: E402
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
 
 MB = 1048576
@@ -236,7 +237,7 @@ class TestSteps(WebBase):
         self.assertEqual(steps["bad"]["actions"], [{"label": "Open settings", "href": "/hosts/bad/settings"}])
         self.assertEqual(steps["empty"]["actions"], [{"label": "Open settings", "href": "/hosts/empty/settings"}])
         self.assertEqual(steps["fig"]["actions"], [{"label": "Connect to VPN",
-                                                    "job": {"action": "setup", "hosts": ["fig"]}}])
+                                                    "job": {"action": "setup", "hosts": ["fig"], "only": True}}])
         # a rented server: installed there, after the question the page asks
         self.assertEqual(steps["vps"]["provider"], "netcup")
         # (installed again too, when it was before: Install at … asks for it by name, a plain set-up never does)
@@ -375,6 +376,7 @@ class TestSteps(WebBase):
     def test_a_name_with_a_quote_stays_text_in_the_question(self):
         """The question of Install at … was HTML escaped alone: a browser undoes that before it reads the JavaScript."""
         self.login()
+        self.enterContext(mock.patch.dict(providers.PROVIDERS, {"o'net": providers.PROVIDERS["netcup"]}))
         for phase in ("build", "install"):
             steps, _order, home = self.steps({"hosts": [row("kumquat", phase=phase, provider="o'net")]})
             shown = page_actions("kumquat", cards(home)["kumquat"])["Install at o&#39;net"]
@@ -382,6 +384,22 @@ class TestSteps(WebBase):
             self.assertEqual(steps["kumquat"]["actions"][-1]["confirm"], shown["confirm"])
             asked = html.unescape(re.search(r'onsubmit="(return confirm\([^"]*Install kumquat[^"]*)"', cards(home)["kumquat"]).group(1))
             self.assertEqual(json.loads(asked[len("return confirm("):-1]), shown["confirm"])      # (what the browser runs)
+
+    def test_a_server_at_a_provider_kiwi_cannot_install_at(self):
+        """vps.provider: hetzner. Its one button was Install at hetzner, which made its media; asked for by name now, it was
+        refused and nothing made them. It has the steps of media started by hand, again after it was set up too."""
+        self.login()
+        media = {"label": "Make install media", "job": {"action": "build", "hosts": ["quince"]}}
+        for phase in ("build", "install", "applied"):
+            info = {"hosts": [row("quince", "master", phase, provider="hetzner")]}
+            steps, _order, home = self.steps(info, "/api/steps?machine=quince")
+            self.assertIn(media, steps["quince"]["actions"], phase)
+            self.assertEqual(steps["quince"]["provider"], "hetzner")
+            if phase == "applied":
+                with patched(self.network(info)):
+                    home = self.ask("/hosts/quince")[1]
+            self.assertIn(">Make install media</button>", home)
+            self.assertNotIn("Install at hetzner", home)
 
     def test_no_card_has_two_buttons_of_one_name(self):
         """The Kiwi app tells a card's buttons apart by their label."""

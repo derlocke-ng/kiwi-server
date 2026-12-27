@@ -27,7 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 os.environ["KIWI_SERVER_HOME"] = ROOT
-from kiwiserver import backup, cli, config, control as controlmod, controlsync, form as formmod, merge, remote, store, takeover, util  # noqa: E402
+from kiwiserver import backup, cli, config, control as controlmod, controlsync, form as formmod, merge, providers, remote, store, takeover, util  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
@@ -555,7 +555,7 @@ class TestNames(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")) as f:
             app = f.read()
         offer = app.split("    def beside_button(self, h):", 1)[1].split("\n    def ", 1)[0]
-        for part in ('self.phase_of(h) != "install"', 'st.get("provider")', '"Set up", lambda: self.confirm_apply(h)'):
+        for part in ('self.phase_of(h) != "install"', 'providersmod.installs(', '"Set up", lambda: self.confirm_apply(h)'):
             self.assertIn(part, offer)
         self.assertEqual(app.count("self.beside_button("), 3)       # Setup steps, a machine's Next step, its page
 
@@ -643,10 +643,10 @@ class TestNames(unittest.TestCase):
         """Two `next` at once on a new server: the second one found the install the first had recorded, and made its media again
         for one more. Without the word it stops, also when the media in the folder are others."""
         real = cli.main
-        for media in ("m1", "m2"):
+        for media, kept in (("m1", "installed_media"), ("m2", "installed_media"), ("m2", "applied")):      # (or set up meanwhile)
             for during in ("vps login", "build"):
-                with self.subTest(media=media, during=during):
-                    ran = self.rented("{provider: netcup}", {"installed_media": {}})
+                with self.subTest(media=media, kept=kept, during=during):
+                    self.rented("{provider: netcup}", {"installed_media": {}, "applied": {}})
                     iso = os.path.join(self.tmp, "output", "gate", "gate.iso")
                     os.makedirs(os.path.dirname(iso), exist_ok=True)
                     for name, text in ((iso, "iso"), (iso + ".id", media + "\n")):
@@ -659,7 +659,7 @@ class TestNames(unittest.TestCase):
                     def other(argv):
                         calls.append(" ".join(argv[:2] if argv[0] == "vps" else argv[:1]))
                         if calls[-1] == during:
-                            cli.change_state(config.Fleet.load(self.path), lambda st: st.setdefault("installed_media", {}).__setitem__("gate", "m1"))
+                            cli.change_state(config.Fleet.load(self.path), lambda st: st.setdefault(kept, {}).__setitem__("gate", "m1"))
                         return 0
                     with mock.patch.object(cli, "main", other), mock.patch.object(remote, "_answers", return_value=False), \
                             mock.patch.object(remote, "speaks_ssh", return_value=False):
@@ -669,6 +669,27 @@ class TestNames(unittest.TestCase):
                     self.assertEqual("build" in calls, during == "build")
                     self.assertIn("meanwhile: not installed again", err)
                     self.assertIn("gate --set-up", err)
+
+    def test_connect_to_vpn_never_installs(self):
+        """The step's button, pressed on a card drawn before another controller connected the machine: its next step was an
+        install by then, and the job made its media and installed it."""
+        c = controlmod.Control(self.path)
+        ran = self.rented("{provider: netcup}", {"installed_media": {}, "applied": {}})
+        with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as f:
+            self.assertIn('{"label": "Connect to VPN", "job": job("setup", only=True)}', f.read())
+        args = c.argv("setup", ["gate"], only=True)
+        rc, said, calls = ran(*args[args.index(self.path) + 1:])
+        self.assertEqual((rc, calls), (1, []), said)
+        self.assertIn("does not answer", said)
+
+    def test_install_again_never_ends_well_without_an_install(self):
+        """A machine not on the VPN yet was put there, and the job said done."""
+        ran = self.rented("{provider: netcup}", {})
+        for phase in ("enroll", "bare"):
+            with mock.patch.object(cli, "next_step", return_value=(phase, "x")):
+                rc, said, calls = ran("gate", "--yes", "--install-again")
+            self.assertEqual((rc, calls), (1, []), said)
+            self.assertIn("gate is not installed", said)
 
     def test_installed_and_without_media_its_step_is_the_set_up(self):
         """Its media are gone, or on another controller: the step was "make them", whose one button installs it again."""
@@ -696,7 +717,7 @@ class TestNames(unittest.TestCase):
 
             def connect(self, _signal, act):
                 self.press = act
-        ns = {"Gtk": mock.Mock(Button=Button)}
+        ns = {"Gtk": mock.Mock(Button=Button), "providersmod": providers}
         for name in ("guide_step", "beside_button"):
             node = next(n for n in window.body if isinstance(n, ast.FunctionDef) and n.name == name)
             exec(compile(ast.Module(body=[node], type_ignores=[]), "kiwi-server-gui", "exec"), ns)
@@ -719,6 +740,12 @@ class TestNames(unittest.TestCase):
                 app.reset_mock()
                 b.press()
                 self.assertEqual(app.mock_calls, [does[second]])
+        # at a provider kiwi-server cannot install at: its media are made here, as for any other machine
+        app = mock.Mock(status={"gate": {"provider": "hetzner", "installed": False}})
+        app.phase_of.return_value, app.group_of.return_value = "build", "Masters"
+        self.assertEqual(ns["guide_step"](app, "gate")[1], "Make install media")
+        app.phase_of.return_value = "install"
+        self.assertIsNone(ns["beside_button"](app, "gate"))
 
     def test_a_dry_run_says_what_the_command_would_do(self):
         ran = self.rented("{provider: netcup}", {"applied": {"gate": 1}})

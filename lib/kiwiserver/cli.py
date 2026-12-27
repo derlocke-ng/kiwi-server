@@ -2618,14 +2618,14 @@ def cmd_next(args):
                         "start it from its install media" % h.name)
     if anew and starter_host(fleet) == h.name:
         raise KiwiError("%s is the machine this runs on: it cannot install itself again" % h.name)
+    if anew and phase in ("enroll", "bare"):        # (that step was done instead, and the job ended well with nothing installed)
+        raise KiwiError("%s is not installed: it %s first" % (h.name, "has to be on the VPN" if phase == "enroll" else "needs a role"))
     # --set-up: this machine's key and its set-up, and nothing that erases anything (the app, 1 Dec 2026).
     # a rented server installed at its hoster once (vps install keeps that before it touches the server, whatever media
     # lie here now), or set up once, is never installed again by a plain `next`, with --yes or without, by a retry or by the
     # apps' follow-up: they set it up, or say it does not answer yet. Installing it again is asked for by name (--install-again).
     # (A master in RAM is started from its image: that erases no disk, so being set up once does not keep it from that)
-    known = fleet_state(fleet)
-    installed = where in providers.PROVIDERS and (installed_once(fleet, h) or (
-        h.name in (known.get("applied") or {}) and h.target != "coreos-ram"))
+    installed = where in providers.PROVIDERS and never_unasked(fleet, h)
     only = bool(getattr(args, "set_up", False)) or (installed and not anew)
     util.say("%s (%d of %d machines still to set up)" % (h.name, len(todo), len(fleet.hosts)))
     if dry and phase in ("build", "install") and (anew or only and text):
@@ -2788,8 +2788,8 @@ def cmd_next(args):
             raise KiwiError("installing %s erases the server at %s: run this in a terminal, or with --yes" % (h.name, who.name))
         if go("Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (h.name, who.name)):
             def still_new():
-                # looked up again: another command may have installed it while this one made its media, logged in or asked
-                if not anew and installed_once(fleet, h):
+                # looked up again: another command may have installed it or set it up while this one made its media, logged in or asked
+                if not anew and never_unasked(fleet, h):
                     raise util.NamedError("not-answering-yet", "another command installed %s at %s meanwhile: not installed again. %s" % (
                         h.name, who.name, in_a_minute()))
             still_new()
@@ -4206,6 +4206,12 @@ def installed_once(fleet, h):
     return h.target != "coreos-ram" and h.name in (fleet_state(fleet).get("installed_media") or {})
 
 
+def never_unasked(fleet, h):
+    """`next` installs this machine only when that is asked for by name: its installation was started once, or it was set up once
+    (installed by hand, or before this was kept). A master in RAM is started from its image, which erases no disk."""
+    return installed_once(fleet, h) or h.target != "coreos-ram" and h.name in (fleet_state(fleet).get("applied") or {})
+
+
 def vps_install(args, fleet, client, server):
     h = fleet.hosts.get(args.target)
     if h is None:
@@ -4257,7 +4263,8 @@ def vps_install(args, fleet, client, server):
         media_of_all = state.setdefault("installed_media", {})
         if media_of_all.get(h.name) != before:
             raise KiwiError("another command installs %s at the same time: this one stopped before it touched the server" % h.name)
-        media_of_all[h.name] = mid
+        # (media of an older build have no id: a word of this run's own, or a second command would see no difference)
+        media_of_all[h.name] = mid or "started-" + os.urandom(6).hex()
     netcup.install(client, server, media, _iso_key(h), lambda m: util.say("%s: %s" % (h.name, m)), lambda: change_state(fleet, begins))
     addresses = [a["ip"] for a in server.get("ipv4Addresses") or []]
     known = fleet.resolve_path("secrets/known_hosts")

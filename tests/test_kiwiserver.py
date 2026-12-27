@@ -16422,6 +16422,20 @@ class TestVps(Base):
             attach.assert_not_called()
         self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "fedcba"})
 
+    def test_two_installs_at_once_of_media_without_an_id(self):
+        """Media of an older build have no id: "" was kept for each install, and a second command saw no difference."""
+        from kiwiserver import netcup
+        f = self.vps_fleet()
+        self.logged_in()
+        self.built()
+        kept = []
+        for _ in range(2):
+            with mock.patch.object(netcup, "INSTALL_TIMEOUT", 0):
+                self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
+            kept.append(cli.fleet_state(f)["installed_media"]["x"])
+        self.assertNotEqual(*kept)
+        self.assertTrue(all(kept))
+
     def test_a_ram_master_boots_its_image_and_keeps_it_attached(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
             "x": {"role": "bare", "target": "coreos-ram", "vps": {"server": 7}}}})

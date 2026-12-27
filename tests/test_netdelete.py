@@ -1451,7 +1451,7 @@ class TestTheNetworkBackup(StoreBase):
         st = store.Store.for_fleet(self.f.path)
         other = store.keygen(False)
         util.write_bytes(st.file, store.encrypt_to(other[1], b"not this network's"), 0o600)
-        st._remember_file()
+        st._remember_file(util.sha256_file(st.file))
         backup.open_copy(self.kept(), self.recovery)
 
     def test_a_store_without_a_recovery_recipient_is_refused_before_the_prompt(self):

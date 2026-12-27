@@ -267,9 +267,9 @@ class TestRestoreSaysWhatIsNotBack(Base):
     def test_restore_all_with_a_server_that_did_not_answer(self):
         old = ("vault", "2026-12-20T03:00:00Z")
         rc, ran, said = self.ran(lines=[self.server("backup.lychee.kiwi", [old]), self.server("backup.quince.kiwi")])
-        self.assertEqual((rc, ran), (1, ["kiwi-stack restore vault"]))      # what came back stays
+        self.assertEqual((rc, ran), (1, ["KIWI_RESTORE_ALL=1 kiwi-stack restore vault"]))      # what came back stays
         self.assertIn("backup.quince.kiwi did not answer", said)
-        self.assertEqual(self.ran(lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["kiwi-stack restore vault"]))
+        self.assertEqual(self.ran(lines=[self.server("backup.lychee.kiwi", [old])])[:2], (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore vault"]))
 
     def test_the_time_holds_for_what_was_not_seen(self):
         old = ("vault", "2026-12-20T03:00:00Z")
@@ -290,6 +290,17 @@ class TestRestoreSaysWhatIsNotBack(Base):
             rc, ran, said = self.ran("vault", "--before", "2026-12-20T06:00:00Z",
                                      lines=[self.server("backup.lychee.kiwi", [("vault", "2026-12-20T03:00:00Z")])])
         self.assertEqual((rc, ran, asked), (0, [], ["2026-12-20T06:00:00Z"]), said)
+
+    def test_restore_all_tells_an_app_that_moved_here_too(self):
+        """Restore all with an app whose move broke off: its restore from the other machine's backups went without
+        KIWI_RESTORE_ALL, so the machine did not leave data that came another way and is newer (not_over)."""
+        lines = [self.server("backup.lychee.kiwi", [("vault", "2026-12-20T03:00:00Z"), ("reverse-proxy", "2026-12-20T03:00:00Z")])]
+        for argv, every, others in (((), True, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy"]), (("vault",), False, [])):
+            asked = []
+            with mock.patch.object(cli, "broke_off_from", lambda h, parts, tgt: {"vault": "quince.kiwi"}), \
+                    mock.patch.object(cli, "restore_from", lambda *a, **k: asked.append((a[5], k.get("every"))) or ""):
+                rc, ran, said = self.ran(*argv, lines=lines)
+            self.assertEqual((rc, ran, asked), (0, others, [(["vault"], every)]), said)
 
 
 class TestStandbyOfTwo(unittest.TestCase):

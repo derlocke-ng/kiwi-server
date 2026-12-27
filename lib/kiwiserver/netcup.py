@@ -350,17 +350,18 @@ def boot_live(client, server, iso_path, key, say):
 def install(client, server, iso_path, key, say, begins=lambda: None):
     """Upload, attach, boot from it, wait for the installer's power-off, detach,
     the disk first in the boot order again, the ISO out of netcup's store, power on.
-    `begins`: called right before the server starts from the ISO: from then on its disk is erased."""
+    `begins`: called when the ISO is there, before the server itself is touched (its record of the install): what it raises
+    ends this with the server as it was."""
     sid = server["id"]
     order = (server.get("serverLiveInfo") or {}).get("bootorder") or ["HDD", "CDROM", "NETWORK"]
     say("uploading %s (%d MB)" % (thin.name_of(iso_path), thin.size(iso_path) >> 20))
     client.upload_iso(key, iso_path)
+    begins()
     if client.state(sid) != "SHUTOFF":
         say("powering off")
         client.power(sid, False)
     client.attach_iso(sid, key)
     say("booting the installer")
-    begins()
     client.power(sid, True)
     started, ran = time.time(), False
     while time.time() - started < INSTALL_TIMEOUT:

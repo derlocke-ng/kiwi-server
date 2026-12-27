@@ -146,7 +146,7 @@ def not_taken(action, hosts, at="", module="", only=False, again=False):
     `again`: setup's install again (Install at … of a rented server installed before), of one machine, never with `only` or an
     address. It erases a server, so it is the value as it came, and True alone means it: "false", "0" and 1 are refused, not guessed."""
     if again is not True and again is not False:
-        return "\"again\" is true, or left out: it installs a server again, which erases it"
+        return "\"again\" is true or false: true installs a server again, which erases it"
     if len(hosts) > HOSTS_MOST:
         return "more than %d machines in one job" % HOSTS_MOST
     if hosts and action in WHOLE:
@@ -959,6 +959,10 @@ class Control:
             os.makedirs(tmp, mode=0o700)
             try:
                 data, _made = setupmod.make(answers, tmp)
+                # the answers' passwords and keys go into the secret store, not into the fleet data that every
+                # controller of the network gets (as kiwi-server init keeps them)
+                from . import modules as modmod
+                held = setupmod.take_secrets(data, modmod.discover())
                 setupmod.write(os.path.join(tmp, "fleet.yaml"), data)
                 setupmod.trust(os.path.join(tmp, "fleet.yaml"))
                 _first_ca(tmp, data)
@@ -967,7 +971,8 @@ class Control:
                     os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
                     util.write_bytes(keep, util.read_bytes(login), 0o600)
                 st = storemod.Store(tmp)
-                recovery, _saved = st.init(combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined")
+                recovery, _saved = st.init(combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined",
+                                           more=setupmod.first_pins(os.path.join(tmp, "fleet.yaml"), held))
                 made = Control(os.path.join(tmp, "fleet.yaml"), run_dir=os.path.join(tmp, "run"))
                 made.set_password(password)
                 st.remove("desktop")            # a keyring's way: there is no keyring on a node
@@ -5355,6 +5360,10 @@ class Control:
         self.reload_if_pushed(wait=False)
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
+        if again is not False:              # (before anything is made for the job: media_join_group makes a group)
+            why_not = not_taken(action, hosts, at.strip(), module.strip(), only, again)
+            if why_not:
+                raise KiwiError(why_not)
         why_not = self.charge.holds() if user in self.AUTOMATIC or self.charge.over is not None else ""
         if why_not:
             raise util.NamedError("not-in-charge", why_not)
@@ -5428,7 +5437,7 @@ class Control:
             if action in ("erase", "export"):   # the account's name and the parts chosen: nothing more of the person
                 more = {"name": at.strip(), "chosen": [k for k in module.strip().split(",") if k]}
             self.audit(user, action, hosts=list(hosts), job=jid, **more)
-        if self._summed(meta) and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
+        if self._summed(meta) and action != "wake" and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
             # it applies this node's own machine: the job ends with this node's restart. Kept on disk now, so that
             # afterwards it says "restarted" (with why), not "no such job" (kiwi2, 13 Dec 2026)
             meta["restarts_control"] = True
@@ -8657,7 +8666,7 @@ class Control:
             self._unwritten[meta["id"]] = json.loads(json.dumps(meta))
             util.warn("control: job %s: its state could not be written (%s): kept in memory" % (meta["id"], e.strerror or e))
 
-    SUMMED = ("apply", "update", "self-update", "setup", "remove", "remove-erase")      # the jobs whose log says how each machine went
+    SUMMED = ("apply", "update", "self-update", "setup", "remove", "remove-erase", "wake")      # the jobs whose log says how each machine went
 
     def _summed(self, meta):
         """Does this job's log say how each of its machines went? Also a restart of several."""
@@ -8815,6 +8824,8 @@ class Control:
             said = "Remove %s from the network for good?" % (hosts[0] if hosts else "?")
         elif action == "setup" and ask.get("again"):        # (Install at …: again runs it without the installation)
             said = "Set up %s now? Retry does not install it. Install at … on its page does, and erases it." % (hosts[0] if hosts else "?")
+        elif action == "setup" and not ask.get("only"):     # (asked for as `next` alone, which may install: again never does)
+            said = "Set up %s now? Retry installs nothing." % (hosts[0] if hosts else "?")
         elif action == "reboot" and len(hosts) == 1 and steps:      # (one alone is restarted without a look at the others)
             why = next((s.get("error") for s in steps if s["name"] == hosts[0]), "")
             said = "Reboot %s now?%s" % (hosts[0], " Last time: %s." % why.rstrip(".") if why else "")
@@ -12608,7 +12619,7 @@ class Control:
         for name in hosts:
             h = rows.get(name) or {}
             if not h.get("over_vpn") or (action == "setup" and h.get("phase") != "build" and not again):
-                continue            # (Set up makes its media only while it has none: `next`; installed again, it gets new ones)
+                continue            # (Set up makes its media only while it has none: `next`; installed again, it does where it has none unused)
             if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
                 continue            # made already: its media carry that one
             group = self._join_group_of(info)

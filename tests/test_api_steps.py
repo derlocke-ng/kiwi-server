@@ -94,9 +94,9 @@ def page_actions(name, card):
                                          **dict({"only": True} if hidden.pop("only", "") else {}, **({"at": hidden.pop("at")} if "at" in hidden else {}),
                                                 **({"again": True} if hidden.pop("again", "") else {})))}
         assert not hidden, hidden
-        asked = re.search(r"confirm\('([^']*)'\)", tag)
+        asked = re.search(r"confirm\((?:'([^']*)'|(&#34;.*?&#34;))\)", tag)
         if asked:
-            a["confirm"] = html.unescape(asked.group(1))
+            a["confirm"] = json.loads(html.unescape(asked.group(2))) if asked.group(2) else html.unescape(asked.group(1))
         if 'name="at"' in inner and "at" not in a["job"]:        # (a field a person fills, not one the card knows)
             a["needs"] = ["at"]
         out[label] = a
@@ -371,6 +371,32 @@ class TestSteps(WebBase):
             form = next(f for f in cards(home)[name].split("<form ") if ">Install at netcup</button>" in f)
             self.assertIn('name="again" value="1"', form)
             self.assertIn("EVERYTHING ON THAT SERVER IS ERASED", form)
+
+    def test_a_name_with_a_quote_stays_text_in_the_question(self):
+        """The question of Install at … was HTML escaped alone: a browser undoes that before it reads the JavaScript."""
+        self.login()
+        for phase in ("build", "install"):
+            steps, _order, home = self.steps({"hosts": [row("kumquat", phase=phase, provider="o'net")]})
+            shown = page_actions("kumquat", cards(home)["kumquat"])["Install at o&#39;net"]
+            self.assertEqual(shown["confirm"], "Install kumquat at o'net now? EVERYTHING ON THAT SERVER IS ERASED.")
+            self.assertEqual(steps["kumquat"]["actions"][-1]["confirm"], shown["confirm"])
+
+    def test_no_card_has_two_buttons_of_one_name(self):
+        """The Kiwi app tells a card's buttons apart by their label."""
+        self.login()
+        rented = {"hosts": [row("sorbet", "master", "install", provider="netcup")] + [
+            row(n, phase=ph, provider="netcup", **more) for n, ph, more in (
+                ("kumquat", "install", {}), ("lime", "install", {"address": "dhcp"}), ("nashi", "install", {"over_vpn": True, "luks_kept": True}),
+                ("vps", "build", {}), ("mango", "install", {"here": True}), ("fig", "enroll", {}), ("pear", "install", {"target": "armbian"}))]}
+        seen = 0
+        for info in (FIRST, LATER, rented):
+            asked = [self.steps(info)[0]] + [self.steps(info, "/api/steps?machine=" + h["name"])[0] for h in info["hosts"]]
+            for steps in asked:
+                for name, s in steps.items():
+                    labels = [a["label"] for a in s["actions"]]
+                    self.assertEqual(len(labels), len(set(labels)), (name, labels))
+                    seen += len(labels)
+        self.assertGreater(seen, 40)
 
     def test_a_starter_machine_whose_adoption_failed(self):
         """The lab, 16 Dec 2026: it installed its first system update just then, and its card said to make a USB stick for it."""

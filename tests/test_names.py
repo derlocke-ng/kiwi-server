@@ -14,6 +14,7 @@ import ast
 import contextlib
 import glob
 import io
+import json
 import os
 import sys
 import tempfile
@@ -516,8 +517,38 @@ class TestNames(unittest.TestCase):
                 mock.patch.object(remote, "ssh_port", lambda h: 22), mock.patch.object(cli, "STARTS_IN", 0), \
                 mock.patch.object(remote, "speaks_ssh", lambda addr, port: port == 2222):    # its initramfs answers, its system not yet
             rc, out, err = self.run_cli("next", self.path, "gate", "--set-up", "--yes", main=real)
+            self.assertEqual((rc, err.names), (0, ("set-up-in-a-minute",)), out + err)
+            self.assertIn("Run this again in a minute", out)
+            with open(self.path, "w") as f:
+                f.write(text.replace("    role: master\n", "    role: master\n    vps: {provider: netcup}\n    unlock: {ssh: true}\n", 1))
+            rc, out, err = self.run_cli("next", self.path, "gate", "--set-up", "--yes", "--at", "192.168.1.2", main=real)
         self.assertEqual((rc, err.names), (0, ("set-up-in-a-minute",)), out + err)
-        self.assertIn("Run this again in a minute", out)
+        self.assertIn("kiwi-server next %s gate --set-up --at 192.168.1.2" % util.typed_path(self.path), out)
+
+    def test_after_install_the_retry_only_sets_up(self):
+        real = cli.main
+        with open(self.path, "w") as f:
+            f.write(FLEET.replace("    role: master", "    role: master\n    vps: {provider: netcup}"))
+        with mock.patch.object(cli, "main", return_value=0) as run, mock.patch.object(remote, "_answers", return_value=False), \
+                mock.patch.object(remote, "speaks_ssh", return_value=False):
+            rc, out, err = self.run_cli("next", self.path, "gate", "--yes", main=real)
+        self.assertEqual((rc, err.names), (0, ("set-up-in-a-minute",)), out + err)
+        self.assertEqual(run.call_args.args[0][:2], ["vps", "install"])
+        self.assertIn("kiwi-server next %s gate --set-up" % util.typed_path(self.path), out)
+        # If login failed and the person uploaded the ISO, plain next could still offer to install again.
+        with mock.patch.object(cli, "main", side_effect=lambda argv: int(argv[:2] == ["vps", "login"])), \
+                mock.patch.object(remote, "_answers", return_value=False), mock.patch.object(remote, "speaks_ssh", return_value=False):
+            rc, out, err = self.run_cli("next", self.path, "gate", "--yes", main=real)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("upload the file as an ISO", out)
+        self.assertIn("kiwi-server next %s gate --set-up" % util.typed_path(self.path), out)
+        # Kiwi Server's button for it: Set up beside Install at … once the media are made, as the control page has it
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui")) as f:
+            app = f.read()
+        offer = app.split("    def beside_button(self, h):", 1)[1].split("\n    def ", 1)[0]
+        for part in ('self.phase_of(h) != "install"', 'st.get("provider")', '"Set up", lambda: self.confirm_apply(h)'):
+            self.assertIn(part, offer)
+        self.assertEqual(app.count("self.beside_button("), 3)       # Setup steps, a machine's Next step, its page
 
     def test_a_rented_server_installed_once_is_never_installed_again_by_a_plain_next(self):
         """Two reviews of #1296: a plain `next --yes` on a master installed at netcup that was still starting made its
@@ -599,6 +630,87 @@ class TestNames(unittest.TestCase):
         self.assertEqual((rc, calls), (0, ["vps login", "build", "vps install"]), said)
         self.assertEqual(ran("gate", "--yes")[2], [])
 
+    def test_installed_by_another_command_meanwhile(self):
+        """Two `next` at once on a new server: the second one found the install the first had recorded, and made its media again
+        for one more. Without the word it stops, also when the media in the folder are others."""
+        real = cli.main
+        for media in ("m1", "m2"):
+            for during in ("vps login", "build"):
+                with self.subTest(media=media, during=during):
+                    ran = self.rented("{provider: netcup}", {"installed_media": {}})
+                    iso = os.path.join(self.tmp, "output", "gate", "gate.iso")
+                    os.makedirs(os.path.dirname(iso), exist_ok=True)
+                    for name, text in ((iso, "iso"), (iso + ".id", media + "\n")):
+                        with open(name, "w") as f:
+                            f.write(text)
+                    if during == "build":
+                        os.remove(iso)          # (its media are not here: made first)
+                    calls = []
+
+                    def other(argv):
+                        calls.append(" ".join(argv[:2] if argv[0] == "vps" else argv[:1]))
+                        if calls[-1] == during:
+                            cli.change_state(config.Fleet.load(self.path), lambda st: st.setdefault("installed_media", {}).__setitem__("gate", "m1"))
+                        return 0
+                    with mock.patch.object(cli, "main", other), mock.patch.object(remote, "_answers", return_value=False), \
+                            mock.patch.object(remote, "speaks_ssh", return_value=False):
+                        rc, out, err = self.run_cli("next", self.path, "gate", "--yes", main=real)
+                    self.assertEqual((rc, err.names), (1, ("not-answering-yet",)), out + err)
+                    self.assertNotIn("vps install", calls)
+                    self.assertEqual("build" in calls, during == "build")
+                    self.assertIn("meanwhile: not installed again", err)
+                    self.assertIn("gate --set-up", err)
+
+    def test_installed_and_without_media_its_step_is_the_set_up(self):
+        """Its media are gone, or on another controller: the step was "make them", whose one button installs it again."""
+        for vps in ("{provider: netcup}", "{server: 7}"):
+            ran = self.rented(vps, {"installed_media": {"gate": "m1"}})
+            rc, out, err = self.run_cli("list", self.path, "--porcelain")
+            gate = next(h for h in json.loads(out)["hosts"] if h["name"] == "gate")
+            self.assertEqual((gate["phase"], gate["installed"], gate["provider"]), ("install", True, "netcup"))
+            rc, said, calls = ran("gate", "--yes")
+            self.assertEqual((rc, calls), (1, []), said)
+            self.assertIn("gate --install-again", said)
+            cli.change_state(config.Fleet.load(self.path), lambda st: st.pop("installed_media"))
+            gate = next(h for h in json.loads(self.run_cli("list", self.path, "--porcelain")[1])["hosts"] if h["name"] == "gate")
+            self.assertEqual((gate["phase"], gate["installed"]), ("build", False))
+
+    def test_the_apps_step_of_a_server_installed_and_not_set_up(self):
+        """Kiwi Server's Next step of a rented server was Install at … alone, which erases the one that only waits for its
+        set-up. Run as they are in its source, with a stand-in for the window and its buttons."""
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as f:
+            window = next(n for n in ast.parse(f.read()).body if isinstance(n, ast.ClassDef) and n.name == "Window")
+
+        class Button:
+            def __init__(self, label, valign):
+                self.label = label
+
+            def connect(self, _signal, act):
+                self.press = act
+        ns = {"Gtk": mock.Mock(Button=Button)}
+        for name in ("guide_step", "beside_button"):
+            node = next(n for n in window.body if isinstance(n, ast.FunctionDef) and n.name == name)
+            exec(compile(ast.Module(body=[node], type_ignores=[]), "kiwi-server-gui", "exec"), ns)
+        for phase, installed, first, second in (("install", True, "Set up", "Install at netcup…"), ("install", False, "Install at netcup…", "Set up"),
+                                                ("build", False, "Install at netcup…", None)):
+            app = mock.Mock(status={"gate": {"provider": "netcup", "installed": installed}})
+            app.phase_of.return_value, app.group_of.return_value = phase, "Masters"
+            does = {"Set up": mock.call.confirm_apply("gate"), "Install at netcup…": mock.call.install_at("gate", "netcup")}
+            said, label, act = ns["guide_step"](app, "gate")
+            self.assertEqual(label, first)
+            app.reset_mock()
+            act()
+            self.assertEqual(app.mock_calls, [does[first]])
+            if installed:
+                self.assertEqual(said, "Its installation at netcup was started before. Set up connects to it and erases nothing. "
+                                       "Install at netcup… erases it and installs it again.")
+            b = ns["beside_button"](app, "gate")
+            self.assertEqual(b and b.label, second)
+            if b:
+                app.reset_mock()
+                b.press()
+                self.assertEqual(app.mock_calls, [does[second]])
+
     def test_a_dry_run_says_what_the_command_would_do(self):
         ran = self.rented("{provider: netcup}", {"applied": {"gate": 1}})
         rc, said, calls = ran("gate", "--yes", "--install-again", "--dry-run")
@@ -609,6 +721,11 @@ class TestNames(unittest.TestCase):
         rc, said, calls = ran("gate", "--yes", "--dry-run")         # (installed before, its media gone: nothing is made)
         self.assertEqual((rc, calls), (0, []), said)
         self.assertIn("nothing is installed. Nothing done", said)
+        ran = self.rented("{provider: netcup}\n    target: coreos-ram", {"applied": {}, "installed_media": {}})
+        rc, said, calls = ran("gate", "--yes", "--install-again", "--dry-run")
+        self.assertEqual((rc, calls), (0, []), said)
+        self.assertIn("its disk stays as it is. Nothing done", said)
+        self.assertNotIn("ERASED", said)
 
     def test_install_at_asks_for_it_by_name_on_every_surface(self):
         """Install at … is the one act that installs a rented server installed before: the page's form and the steps

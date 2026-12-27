@@ -7,7 +7,7 @@ Something is lost: an app's data, a machine, a phone, a whole site. For each cas
 Open **Recovery plan** on the control page. It tells you whether you could bring everything back today, and what is missing. You need three things:
 
 - your **recovery key**, on paper or in a password manager that runs on none of your machines
-- a **network backup** away from your machines ([Backups](backups.md#the-file-you-keep-yourself)); a backup server's offsite copy holds the newest ones
+- a **network backup** away from your machines ([Backups](backups.md#the-file-you-keep-yourself)). Check that the offsite copy includes it
 - **backups** of every machine with data, best with a copy at another place
 
 ## An app's data is wrong or was deleted
@@ -69,10 +69,17 @@ Open `https://control-spare.<domain>` on the VPN, enter the network password and
 The machines keep running and keep backing up. Only changes have to wait.
 
 1. Start a new machine from the [starter stick](getting-started.md#without-a-linux-computer-the-starter-stick) and choose **Restore network…**
-   on its page.
-2. Enter the address of one of your other machines, for example the rented server's, your recovery key, the network password, and the setup code
-   its screen shows. The machine then fetches the newest network backup automatically. Without the password, choose **From a file…** and use the network backup you kept.
-   With every machine gone, choose **From offsite copy…**: the backup server's Offsite URL, its login there, and your recovery key.
+   on its page. For each way back you need the setup code on its screen and the recovery key that goes with the backup.
+2. Choose where the network backup comes from.
+
+   - **Another machine.** Enter its address and the last network password. The new machine can fetch the backup
+     only if the other one got a login for that when it received the backup. A network managed from Linux alone may lack it.
+   - **From a file…** Choose the network backup you kept.
+   - **From offsite copy…** Give the Offsite URL, user name and password. If asked, compare the SFTP host
+     fingerprint with the provider's before sending again.
+
+   For a file or offsite copy enter a **New network password** of at least 12 characters twice. Keep it.
+
 3. Check on Overview whether all your machines are there. Untick the controllers you removed since that network backup, then press **Publish network**.
 4. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
 

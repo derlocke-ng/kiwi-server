@@ -1644,6 +1644,37 @@ def check(fleet, roles, ms, hosts, porcelain=False, strict=True):
     return errs
 
 
+def init_store(st, head, key_text, **how):
+    """Store.init, and its recovery key shown whatever fails once the store exists, Ctrl-C too (`st.made`; a failure
+    before that has taken back what it made). Returns the recovery key."""
+    def show(recovery, saved):
+        try:
+            util.say(head)
+            if not saved:
+                util.warn("no keyring took the controller key: opening the secret store will ask for the recovery key below")
+        finally:
+            print(key_text % recovery)
+    try:
+        st.init(**how)
+    except BaseException:
+        if st.made:
+            show(*st.made)
+        raise
+    show(*st.made)
+    return st.made[0]
+
+
+def _first_run_failed(e, folder, storing, left):
+    """The error of a first run that failed before its network was there: what went wrong, and what of the run is left
+    (`left`: util.Made.undo and Store.left), each with its place."""
+    what = "%s. %s" % (str(e).rstrip(".") or type(e).__name__, "No secret store was made" if storing else "No network was made")
+    if left:
+        return KiwiError("%s. Left of this run: %s"
+                         % (what, "; ".join("%s (%s)" % (shown_path(p), why) for p, why in left)))
+    return util.Worded("%s, and nothing of this run is left in %s: kiwi-server init starts again" % (what, shown_path(folder)),
+                       "%s, and nothing of this run is left in %s: start again" % (what, shown_path(folder)))
+
+
 def cmd_init(args):
     """A new fleet: asked step by step in a terminal, from answers the app collected, or the
     commented example (--example)."""
@@ -1689,27 +1720,57 @@ def cmd_init(args):
             except (EOFError, KeyboardInterrupt):
                 raise KiwiError("stopped. Nothing was written; kiwi-server init starts again")
         fleet_dir = os.path.dirname(os.path.abspath(dest))
-        os.makedirs(fleet_dir, mode=0o700, exist_ok=True)
-        data, made = setupmod.make(answers, fleet_dir)
-        token = answers.get("provider_token")
-        if token and os.path.isfile(token):     # the login made while asking belongs to this network now
-            keep = os.path.join(fleet_dir, providers.get(answers["master_where"]).token_file())
-            os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
-            util.write_bytes(keep, util.read_bytes(token), 0o600)
-            os.remove(token)
-        setupmod.write(dest, data)
-        setupmod.trust(dest)
-        util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
-        if not args.no_store and answers.get("store", True):
-            st = store.Store.for_fleet(dest)
-            recovery, saved = st.init(combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined")
-            util.say("the secret store is made (%s) and open while you work" % store.FILE)
-            if not saved:
-                util.warn("no keyring took the controller key: opening the secret store will ask for the recovery key below")
-            print("\nYour recovery key. Write it down now, on paper or in a password manager that runs on none of the network's machines.\n"
-                  "It is shown once. If this controller is lost, it is the only way back into your secret store:\n\n  %s\n" % recovery)
-            if asking:
-                typed_back(recovery)
+        storing = not args.no_store and answers.get("store", True)
+        setupmod.pins_there(fleet_dir)
+        # Before the store exists (without one: before the last file is written) a failure takes back what this run made,
+        # each path noted in `run` as it is made; once it exists nothing is, and the recovery key is shown. In the network's
+        # own folder and not in one of its own moved here at the end: secrets/ may be there already, with a person's files,
+        # and several moves are no single step either
+        run, st, token = util.Made(), store.Store.for_fleet(dest), answers.get("provider_token")
+        copied = kept = None
+        try:
+            run.folder(fleet_dir)
+            data, made = setupmod.make(answers, fleet_dir, run)
+            # the passwords and keys of the answers go into the secret store below, never into the fleet file on this disk;
+            # without a store (--no-store, "store": false: for a test) the fleet file is the only place for them
+            held = setupmod.take_secrets(data, modset()) if storing else []
+            if token and os.path.isfile(token):     # the login made while asking: this network has a copy, the original stays
+                kept = os.path.join(fleet_dir, providers.get(answers["master_where"]).token_file())
+                run.folder(os.path.dirname(kept))
+                with run.file(kept):
+                    util.write_bytes(kept, util.read_bytes(token), 0o600)
+                copied = util.Made._which(token)    # (this file, and no other that lies there later, goes at the end)
+            setupmod.write(dest, data, run)
+            setupmod.trust(dest, run)
+            util.say("wrote %s%s" % (dest, "".join(", %s" % os.path.relpath(p, fleet_dir) for p in made)))
+            if storing:     # the answers' passwords and keys go in with its first snapshot, from memory
+                recovery = init_store(
+                    st, "the secret store is made (%s) and open while you work" % store.FILE,
+                    "\nYour recovery key. Write it down now, on paper or in a password manager that runs on none of the network's machines.\n"
+                    "It is shown once. If this controller is lost, it is the only way back into your secret store:\n\n  %s\n",
+                    combined=answers.get("store_keys", setupmod.store_keys_default()) == "combined",
+                    more=setupmod.first_pins(dest, held))
+        except BaseException as e:
+            if st.made:
+                if isinstance(e, OSError):
+                    raise KiwiError("the network is made, with the recovery key above, but %s" % (e.strerror or e))
+                raise
+            wrote = bool(run.files)
+            left = list(st.left) + run.undo()
+            if not wrote and not left:
+                raise                               # (nothing was written: said as it was)
+            failed = _first_run_failed(e, fleet_dir, storing, left)
+            if isinstance(e, (KiwiError, OSError)):
+                raise failed
+            util.warn(str(failed))                  # Ctrl-C, or a fault of ours: it ends as it would have
+            raise
+        if copied and util.Made._which(token) == copied and not os.path.samefile(token, kept):
+            try:
+                os.remove(token)
+            except OSError as e:
+                util.warn("the login at the hosting provider is still in %s too (%s): delete it" % (token, e.strerror or e))
+        if storing and asking:
+            typed_back(recovery)
         print("\n".join(setupmod.next_steps(typed_path(dest))))
         return
     text = util.read_text(os.path.join(util.home_dir(), "examples", "fleet.yaml"))
@@ -2297,6 +2358,7 @@ def cmd_list(args):
     masters = masters_seen(fleet)   # two masters in use: each with its range (docs/design/two-masters.md)
     own_ip = {x["name"]: x["address"] for x in masters} if len(masters) > 1 else {}
     changing = mastersmod.changing(fleet)
+    cards = wakemod.known(fleet)    # what each said of its network card: whether Power on can wake it (wake.able)
     for h in fleet.hosts.values():
         errs = h.validate(roles)
         if not errs:
@@ -2329,6 +2391,7 @@ def cmd_list(args):
                      "backs_up_to": backs_up_to(h),         # the machines of this network that take its backups
                      "unbacked": unbacked(h, ms),           # what it keeps while nobody turned its backups on
                      "phase": nxt[0], "next": nxt[1], "here": starter_host(fleet) == h.name, "provider": h.provider(),
+                     "installed": installed_once(fleet, h),     # ...at its hoster, or that was begun: Set up comes first
                      # (a board starts from its SD card: no install that ends, no disk to install on; F6 of backlog 539)
                      "on_done": "" if h.target == "armbian" else (h.cfg.get("install") or {}).get("on_done", "poweroff"),
                      "admin_user": h.admin["user"],
@@ -2337,6 +2400,8 @@ def cmd_list(args):
                      "modules": list(h.modules), "disk": None if h.target == "armbian" else h.cfg.get("disk"),
                      "address": h.cfg["network"].get("address") if not h.cfg["network"].get("dhcp", True) else "dhcp",
                      "wol": bool(h.cfg["network"].get("wol")),      # Wake-on-LAN on: a Wake button while it is off
+                     # ...and whether Power on can wake it, as it last said ({can, why, line, info, go, cli}: backlog 459)
+                     "wake": wakemod.able(h, cards.get(h.name)),
                      # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
                      # the Reboot and Power off questions say on every surface (power.words)
                      "opens": disk_opens(fleet, h), "unlock_ssh": unlock.takes_password(h),
@@ -2545,26 +2610,27 @@ def cmd_next(args):
         util.say("a device on the VPN: kiwi-server device add %s phone (it shows a QR code for the Kiwi app)" % typed_path(path))
         return
     h, phase, text, errs, o = todo[0]
-    # the hoster next installs at. Without the word only one that vps.provider names; asked for by name also one that vps.server
-    # alone names (h.provider(): what the page's and the app's Install at … go by)
-    where = h.provider() if anew else (h.cfg.get("vps") or {}).get("provider")
+    # the hoster next installs at. Without the word only one that vps.provider names; asked for by name, or installed
+    # there before, also one that vps.server alone names (h.provider(): what the page's and the app's Install at … go by)
+    where = h.provider() if anew or installed_once(fleet, h) else (h.cfg.get("vps") or {}).get("provider")
     if anew and where not in providers.PROVIDERS:
         raise KiwiError("--install-again is for a server at a hosting provider kiwi-server installs at; %s is none: "
                         "start it from its install media" % h.name)
     if anew and starter_host(fleet) == h.name:
         raise KiwiError("%s is the machine this runs on: it cannot install itself again" % h.name)
     # --set-up: this machine's key and its set-up, and nothing that erases anything (the app, 1 Dec 2026).
-    # a rented server installed at its hoster once (vps install keeps that from the moment the installer starts, whatever media
+    # a rented server installed at its hoster once (vps install keeps that before it touches the server, whatever media
     # lie here now), or set up once, is never installed again by a plain `next`, with --yes or without, by a retry or by the
     # apps' follow-up: they set it up, or say it does not answer yet. Installing it again is asked for by name (--install-again).
     # (A master in RAM is started from its image: that erases no disk, so being set up once does not keep it from that)
     known = fleet_state(fleet)
-    installed = where in providers.PROVIDERS and (h.name in (known.get("installed_media") or {}) or (
+    installed = where in providers.PROVIDERS and (installed_once(fleet, h) or (
         h.name in (known.get("applied") or {}) and h.target != "coreos-ram"))
     only = bool(getattr(args, "set_up", False)) or (installed and not anew)
     util.say("%s (%d of %d machines still to set up)" % (h.name, len(todo), len(fleet.hosts)))
     if dry and phase in ("build", "install") and (anew or only and text):
         util.say("its next step: %s. Nothing done" % (
+            "start it from its image at %s again; its disk stays as it is" % providers.get(where).name if anew and h.target == "coreos-ram" else
             "install it again at %s: EVERYTHING ON THAT SERVER IS ERASED" % providers.get(where).name if anew else
             "set it up where it answers; nothing is installed"))
         return
@@ -2654,6 +2720,15 @@ def cmd_next(args):
                 raise KiwiError("--address takes an address like 192.168.1.50 or a name like plum.fritz.box, not %r" % given)
             addr = given
     tgt = "%s@%s" % (h.admin["user"], addr) if addr else None
+
+    def in_a_minute():
+        # (the follow-up only sets up, also of one installed at its hoster by hand, which is on no record)
+        if where not in providers.PROVIDERS:
+            return "Run this again in a minute to set it up"
+        return util.do("Set it up in a minute. Do not install it again.",
+                       "In a minute, set it up without installing again: kiwi-server next %s %s --set-up%s" % (
+                           typed_path(path), h.name, " --at " + shlex.quote(given) if given else ""))
+
     if anew:
         pass                            # installed again as asked: what answers there now is erased, not set up
     elif addr and luks.at_first_boot(h) and h.cfg["unlock"].get("ssh") and remote.speaks_ssh(addr, unlock.ssh_port(h)) \
@@ -2663,7 +2738,7 @@ def cmd_next(args):
         if go("%s waits for its LUKS password at %s. Give it the one-time LUKS password of its install media?" % (h.name, addr)):
             run("unlock", path, h.name, "--manual", *(["--address", addr] if given else []))
             if not _has_started(h, addr):
-                util.say("%s starts now. Run this again in a minute to set it up" % h.name, "set-up-in-a-minute")
+                util.say("%s starts now. %s" % (h.name, in_a_minute()), "set-up-in-a-minute")
                 return
         else:
             return
@@ -2698,10 +2773,7 @@ def cmd_next(args):
     util.say("the install media for %s: %s" % (h.name, iso))
     if where in providers.PROVIDERS:        # a hoster kiwi-server can install at by itself
         who = providers.get(where)
-        # (never "run this again" once it is installed as asked with --install-again: that would erase it a second time)
-        set_up = "kiwi-server next %s %s --set-up" % (typed_path(path), h.name)
-        by_hand = "upload the file as an ISO at %s and start the server from it, then %s" % (
-            who.name, set_up if anew else "run this again")
+        by_hand = "upload the file as an ISO at %s and start the server from it; %s. %s" % (who.name, after, in_a_minute())
         if not os.path.isfile(fleet.resolve_path(who.token_file())):
             if not go("Log in to %s (it opens a page in your browser)?" % who.name):
                 util.say("without it: " + by_hand)
@@ -2715,6 +2787,12 @@ def cmd_next(args):
         if not args.yes and not sys.stdin.isatty():     # erasing a server is never taken for granted
             raise KiwiError("installing %s erases the server at %s: run this in a terminal, or with --yes" % (h.name, who.name))
         if go("Install %s at %s now? EVERYTHING ON THAT SERVER IS ERASED." % (h.name, who.name)):
+            def still_new():
+                # looked up again: another command may have installed it while this one made its media, logged in or asked
+                if not anew and installed_once(fleet, h):
+                    raise util.NamedError("not-answering-yet", "another command installed %s at %s meanwhile: not installed again. %s" % (
+                        h.name, who.name, in_a_minute()))
+            still_new()
             iso_path = os.path.join(media_dir_for(args, fleet), h.name, h.name + ".iso")
             used = media_used(fleet, h.name, media_of(iso_path))
             if used or not built and not thin.find(iso_path):
@@ -2723,9 +2801,9 @@ def cmd_next(args):
                 util.say("%s: %s" % (h.name, "its install media installed it once already: making them again" if used else
                                      "its install media are not here any more: making them again"))
                 run("build", path, h.name)
+                still_new()
             run("vps", "install", path, h.name, "--yes")    # uploads, installs, takes the media out, switches it on
-            util.say("%s is installed and starting. %s" % (h.name, "Set it up in a minute: %s" % set_up if anew else
-                     "Run this again in a minute to set it up"), "set-up-in-a-minute")
+            util.say("%s is installed and starting. %s" % (h.name, in_a_minute()), "set-up-in-a-minute")
         return
     elif is_master(h):
         util.say("a rented server: upload the file as an ISO at your hosting provider and start the server from it")
@@ -3354,6 +3432,10 @@ def next_step(fleet, roles, host, errors, out):
         return "install", util.do("It is the machine this runs on: Set up", "it is the machine this runs on: kiwi-server next %s %s "
                                   "sets it up" % (fname, host.name))
     board = host.target == "armbian"
+    if not out.status()["iso"] and installed_once(fleet, host):
+        # its media are gone, or on another controller: "Install at …" as its one step would erase it
+        return "install", util.do("Its installation at its provider was started: Set up", "its installation at its provider was started: "
+                                  "kiwi-server next %s %s --set-up" % (fname, host.name))
     if not out.status()["iso"]:
         if (host.cfg.get("vps") or {}).get("server") or host.role in roles and roles[host.role].node_type == "master":
             return "build", util.do("Make install media, then Install or start it from them", "kiwi-server build %s %s, then "
@@ -4118,6 +4200,12 @@ def media_used(fleet, name, mid):
     return bool(mid) and (fleet_state(fleet).get("installed_media") or {}).get(name) == mid
 
 
+def installed_once(fleet, h):
+    """An installation of this rented server was started at its hoster (vps install keeps that): its next step is its set-up. Not
+    of a master in RAM: starting its image erases no disk."""
+    return h.target != "coreos-ram" and h.name in (fleet_state(fleet).get("installed_media") or {})
+
+
 def vps_install(args, fleet, client, server):
     h = fleet.hosts.get(args.target)
     if h is None:
@@ -4161,10 +4249,16 @@ def vps_install(args, fleet, client, server):
                           "Build it again, then install: kiwi-server build %s %s" % (h.name, h.name, typed_path(fleet.path), h.name),
                           "%s's install media installed it already, and install media do not install a machine a second "
                           "time: Make its install media again, then install" % h.name)
-    # kept from the moment the installer starts: one cut off half way, or whose end was not seen, erased the disk too, and `next`
-    # installs no server a second time unasked
-    netcup.install(client, server, media, _iso_key(h), lambda m: util.say("%s: %s" % (h.name, m)), lambda: change_state(
-        fleet, lambda state: state.setdefault("installed_media", {}).__setitem__(h.name, mid)))
+    before = (fleet_state(fleet).get("installed_media") or {}).get(h.name)
+
+    def begins(state):
+        # kept before the server is touched: one cut off half way, or whose end was not seen, may have erased the disk too, and
+        # `next` installs no server a second time unasked. One that another command began during this upload is left alone
+        media_of_all = state.setdefault("installed_media", {})
+        if media_of_all.get(h.name) != before:
+            raise KiwiError("another command installs %s at the same time: this one stopped before it touched the server" % h.name)
+        media_of_all[h.name] = mid
+    netcup.install(client, server, media, _iso_key(h), lambda m: util.say("%s: %s" % (h.name, m)), lambda: change_state(fleet, begins))
     addresses = [a["ip"] for a in server.get("ipv4Addresses") or []]
     known = fleet.resolve_path("secrets/known_hosts")
     if os.path.isfile(known):                          # the reinstall made new host keys, and this is why
@@ -5263,13 +5357,15 @@ def secrets_store(args):
         return secrets_forget(args.fleet, st, args.host, args.setting)
     if args.action == "init":
         # (hybrid unless asked for classic, where age makes them: the owner, 12 Dec 2026)
-        recovery, saved = st.init(combined=bool(getattr(args, "combined_keys", False))
-                                  or (not getattr(args, "classic_keys", False) and store.pq_possible()))
-        util.say("secrets/ is now %s, and open in memory" % store.FILE)
-        if not saved:
-            util.warn("no keyring took the controller key: opening will ask for the recovery key below")
-        print("\nYour recovery key. Save it somewhere safe now, on paper or in a password manager.\n"
-              "It is shown once, and without it a lost keyring means lost secrets:\n\n  %s\n" % recovery)
+        try:
+            init_store(st, "secrets/ is now %s, and open in memory" % store.FILE,
+                       "\nYour recovery key. Save it somewhere safe now, on paper or in a password manager.\n"
+                       "It is shown once, and without it a lost keyring means lost secrets:\n\n  %s\n",
+                       combined=bool(getattr(args, "combined_keys", False))
+                       or (not getattr(args, "classic_keys", False) and store.pq_possible()))
+        finally:
+            for path, why in st.left:
+                util.warn("left of this try: %s (%s)" % (path, why))
     elif not st.exists():
         if args.action == "status":
             if args.porcelain:
@@ -8527,6 +8623,7 @@ def cmd_status(args):
         # a report's time is the one it came at, up to a minute ago: measured against now, every clock
         # looked a minute late ("the clock is -38 s off", the control page, 20 Nov 2026)
         measured = facts.parse(data, local_now=came)
+        wakemod.heard(fleet, h.name, measured.get("wol"))      # its card's Wake-on-LAN, for Power on (wake.able)
         if measured.get("gwmac"):       # no agent here: where it stands, summed with the network's salt on this side
             from . import clientagent
             try:
@@ -10164,7 +10261,7 @@ def wait_for_backup(name, tgt):
         raise KiwiError("%s: a backup or a restore still runs there after %d minutes: try again when it is done" % (name, BACKUP_WAIT // 60))
 
 
-def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=None, after=None):
+def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=None, after=None, every=False):
     """`parts` on `dst` from the copies `src` made of them (a part that moved, partmove.py): `src`'s
     way into its backups goes to `dst` on standard input for this one run and is not kept there.
     `after` (seconds, by `src`'s clock): only what was made since then, or nothing at all (a move: its last
@@ -10175,7 +10272,9 @@ def restore_from(fleet, roles, ms, dst, src, parts, at=None, tgt=None, out_dir=N
         raise KiwiError("%s runs no backup app: there are no backups of it to take from" % src.name)
     env = partmove.way_in(src.module_settings.get("backup"), src)
     when = (" --after %d" % after if after else "") + (" --at %s" % shlex.quote(at) if at else "")
-    script = "kiwi-stack restore --from %s%s %s" % (shlex.quote(src.hostname), when, " ".join(shlex.quote(m) for m in parts))
+    # (`every`: Restore all, which leaves an app whose data came another way and is newer, as below in cmd_backups)
+    script = "%skiwi-stack restore --from %s%s %s" % ("KIWI_RESTORE_ALL=1 " if every else "", shlex.quote(src.hostname), when,
+                                                     " ".join(shlex.quote(m) for m in parts))
     tgt = tgt or remote.reach(dst, None)
     wait_for_backup(dst.name, tgt)
     # everything it says, and its exit status in the last line: when it fails, the reason is in the
@@ -10247,7 +10346,7 @@ def cmd_backups(args):
         if not bs or not bs.get("offsite_url"):
             raise KiwiError("%s keeps no offsite copy (backup-server.offsite_url)" % h.name)
         for n in args.from_offsite:
-            if not re.match(r"^[A-Za-z0-9._-]+$", n):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", n):     # (re.match's $ lets a newline at the end through)
                 raise KiwiError("%r is not a machine's name (its hostname, like lime.home)" % n)
         script = "%s/kiwi/backup-offsite.sh" % (h.role_settings.get("docker_dir") or "/home/user/docker")
         util.say("%s: its repositories from the offsite copy at %s%s" % (h.name, bs["offsite_url"],
@@ -10256,8 +10355,9 @@ def cmd_backups(args):
             shlex.quote(script), " ".join(shlex.quote(n) for n in args.from_offsite)))
         if rc != 0:
             raise KiwiError("%s: not everything was restored from the offsite copy (exit %d)" % (h.name, rc))
-        util.say("%s: restored from the offsite copy. Each machine restores from it as before (kiwi-server backups %s MACHINE --restore)"
-                 % (h.name, typed_path(fleet.path)))
+        # (one this store has already is left as it is: "restored" said that of it too)
+        util.say("%s: the repositories it did not have came back from the offsite copy; those it had are as they were. Each machine "
+                 "restores from them as before (kiwi-server backups %s MACHINE --restore)" % (h.name, typed_path(fleet.path)))
         return
     if "backup" not in (h.modules or []):
         raise KiwiError("%s runs no backup app" % h.name)
@@ -10318,17 +10418,22 @@ def cmd_backups(args):
             seen = {m for m, _then in snaps}
             since |= {m for m in parts if m not in seen or not all(sv["ok"] for sv in listed)}
         moved = {} if args.at else broke_off_from(h, parts, tgt)
+        # Restore all: the machine leaves an app whose data came there another way and is newer (not_over: the control node's
+        # network data), as its own restore after a rebuild does. Only the machine can tell
+        every = not args.modules
         for src in sorted(set(moved.values())):     # (it moved here and its data did not: this machine's own copy of it is the older one)
             s = next((x for x in fleet.hosts.values() if x.hostname == src), None)
             if s is None:
                 raise KiwiError("the data of %s is in the backups of %s, which is not in the network any more" % (
                     ", ".join(m for m in parts if moved.get(m) == src), src))
-            sys.stdout.write(restore_from(fleet, roles, ms, h, s, [m for m in parts if moved.get(m) == src], at=args.before or None, tgt=tgt))
+            sys.stdout.write(restore_from(fleet, roles, ms, h, s, [m for m in parts if moved.get(m) == src], at=args.before or None,
+                                          tgt=tgt, every=every))
         rc = 0
         for when, some in ((at, [m for m in parts if m not in moved and m not in since]),
                            (" --at %s" % shlex.quote(args.before or ""), [m for m in parts if m not in moved and m in since])):
             if some:
-                rc = remote.run_stream(tgt, "kiwi-stack restore%s %s" % (when, " ".join(shlex.quote(m) for m in some))) or rc
+                rc = remote.run_stream(tgt, "%skiwi-stack restore%s %s" % ("KIWI_RESTORE_ALL=1 " if every else "", when,
+                                                                          " ".join(shlex.quote(m) for m in some))) or rc
         if unread and not rc:           # (what came back stays: the apps only those servers keep were not seen, and are not back)
             raise KiwiError("%s: not every app was restored: %s did not answer, and what only %s keeps is not back. Restore again "
                             "once %s answers" % (h.name, ", ".join(unread), "it" if len(unread) == 1 else "they",
@@ -13160,11 +13265,16 @@ def cmd_wake(args):
     unlocks = not getattr(args, "no_unlock", False)
     fleet, roles, ms = load(args, need_roles=unlocks)
     host = fleet.select([args.host])[0]
-    if unlocks:                         # Unlock it too: its Tang servers answer for it while it starts (docs/design/unlock.md)
-        unlock_too(fleet, roles, ms, [host])
-    wakemod.wake(fleet, host, mac=args.mac, address=args.address, via=args.via)
-    mark_off(fleet, host.name, False)
-    util.say("%s: it takes a minute or two to start; kiwi-server status %s shows when it answers" % (host.name, typed_path(args.fleet)))
+    # Unlock it too: its Tang servers answer for it while it starts (docs/design/unlock.md); only once a packet goes out
+    before = (lambda: unlock_too(fleet, roles, ms, [host])) if unlocks else None
+    # it waits until the machine answers and says how it came up, never "done" for a packet alone (backlog 459)
+    got = wakemod.power_on(fleet, host, mac=args.mac, address=args.address, via=args.via, before=before)
+    if got not in ("already", "already-waits"):
+        mark_off(fleet, host.name, False)
+    unlock_it = util.do("Unlock disk", "kiwi-server unlock %s %s" % (typed_path(args.fleet), host.name))
+    util.say({"on": "%s: is on" % host.name, "already": "%s: is on already: no packet sent" % host.name,
+              "waits": "%s: is on and waits for unlock: %s" % (host.name, unlock_it),
+              "already-waits": "%s: is on already and waits for unlock: %s" % (host.name, unlock_it)}[got])
 
 
 def netboot_hours(text):
@@ -14092,7 +14202,7 @@ def cmd_prune(args):
             moved = [dict(x, later=later_of(h, x["part"], x["since"])) for x in partmove.left_behind(state, client.name)]
             try:
                 r = backupmod.prune_repository(tgt, *repo_of(h, client), keep, args.dry_run, moved=moved, fewer=(
-                    "[ ! -x %(f)s ] || %(f)s fewer %(n)s </dev/null || :" % {"f": shlex.quote(offsite), "n": shlex.quote(name)}),
+                    "[ ! -x %(f)s ] || KIWI_PRUNED=1 %(f)s fewer %(n)s </dev/null || :" % {"f": shlex.quote(offsite), "n": shlex.quote(name)}),
                     lock=lock if cfg.get("offsite_url") else "")
             except KiwiError as e:
                 if util.named(e, "offsite-busy"):           # (no failure: its record stays as it was, the next try prunes)
@@ -14115,25 +14225,80 @@ def cmd_prune(args):
 
 def keyring_way(st, name):
     """A key of its own for this computer, kept in its keyring, as one more way to open the
-    open store. The way's name; None when no keyring took a key."""
+    open store. (the way's name, None) or, when there is none, (None, what to say). What the
+    keyring holds for this store already is never written over, nor is a keyring that did not
+    answer: it may open another copy of this network, and one with a password keeps its
+    password (a raw key in its place took that off)."""
     ways, sid = st.ways(), st.store_id()
-    held = store.keyring_get(sid)
-    if held:
+    give = util.do("Open the secret store with the recovery key", "Open the secret store with the recovery key (--identity FILE)")
+    held, answered = store.keyring_read(sid)
+    if not answered:
+        if not shutil.which("secret-tool"):
+            return None, "no keyring took a controller key: opening the secret store will ask for the recovery key"
+        return None, ("the keyring did not answer: nothing was put in it, and what it holds for this secret store stays as it is. "
+                      "%s" % give)
+    public = None
+    if held is not None:
         try:
-            mine = next((n for n, k in ways if k == store.public_of(held)), None)
-        except KiwiError:
-            mine = None
-        if mine:
-            return mine                     # it could open this store before
-    secret, public = store.keygen(st.pq())
-    if not store.keyring_put(sid, secret):
-        return None
+            key = store.keyring_key(sid, held)          # (its password is asked when it has one)
+        except (KiwiError, ValueError):     # (no password given, or a wrong one: it stays as it is)
+            return None, ("this controller's key in its keyring has a password, and none that opens it was given: the key is kept "
+                          "as it is. Opening the secret store asks for that password, and opens with it if this network backup "
+                          "lists the key; else: %s" % (give[:1].lower() + give[1:]))
+        if not key:                         # (a blank item: it stays as it is)
+            return None, "the keyring did not give this controller's key: nothing was put in it. %s" % give
+        try:
+            public = store.public_of(key)
+        except store.NotAKey:
+            return None, ("this controller's keyring holds something for this secret store that is not a controller key: it is kept "
+                          "as it is. %s. Not needed? Delete \"kiwi-server secret store %s\" in the keyring (Passwords and Keys): then "
+                          "opening the secret store asks for the recovery key" % (give, sid))
+        except KiwiError as e:              # (age itself: too old for a hybrid key, or not there)
+            return None, "age could not read this controller's key in its keyring (%s): the key is kept as it is. %s" % (
+                str(e).rstrip("."), give)
     name = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:24] or "computer"
     base, n = name, 2
-    while any(w == name for w, _k in ways):
+    while name in NOT_REMOVED or any(w == name for w, _k in ways):      # (emergency, recovery, control: not a computer's)
         name, n = "%s-%d" % (base, n), n + 1
-    st.add(name, public)
-    return name
+    if public:
+        mine = next((w for w, k in ways if k == public), None)
+        if mine:
+            return mine, None               # it could open this store before
+        if any(k == store.key_sum(public) and not back for (k, _tag), back in store.list_removed(util.read_text(st.recipients)).items()):
+            # removed from the network before this backup: not let in again by a restore
+            return None, ("this controller's key in its keyring was removed from this network before this network backup: it is "
+                          "kept as it is and not let in again. %s" % give)
+        try:
+            st.add(name, public)            # (the network backup is older than this computer's key)
+        except store.KindError:             # (a classic key and a hybrid store, or the other way round: it stays as it is)
+            return None, ("this controller's key in its keyring is %s and this secret store's keys are %s: the key is kept as it is "
+                          "and does not open this store. %s"
+                          % ((("hybrid", "classic") if store.is_pq(public) else ("classic", "hybrid")) + (give,)))
+        return name, None
+    secret, public = store.keygen(st.pq())
+    if store.keyring_read(sid) != (None, True):     # (something came meanwhile, or no answer now: nothing is put over it)
+        return None, ("the keyring did not answer again, or holds a key for this secret store now: nothing was put in it. %s" % give)
+    # (a put that timed out may have gone in all the same: what the keyring says decides)
+    if not store.keyring_put(sid, secret):
+        now = store.keyring_read(sid)
+        if now == (None, True):
+            return None, "no keyring took a controller key: opening the secret store will ask for the recovery key"
+        if now != (secret, True):           # (no answer, or another key: what is in it now may open nothing)
+            return None, ("the keyring did not confirm the new controller key: it may hold one that does not open this "
+                          "secret store. %s" % give)
+    try:
+        st.add(name, public)
+    except BaseException:
+        now, answered = store.keyring_read(sid)
+        if not answered:
+            util.warn("the controller key made for this secret store may still be in this controller's keyring (it did not answer): "
+                      "if \"kiwi-server secret store %s\" there does not open the secret store, delete it in the keyring "
+                      "(Passwords and Keys)" % sid)
+        elif now == secret and not store.keyring_clear(sid):
+            util.warn("the controller key made for this secret store is still in this controller's keyring and opens nothing: "
+                      "delete \"kiwi-server secret store %s\" in the keyring (Passwords and Keys)" % sid)
+        raise
+    return name, None
 
 
 def restore_copy(args, name, data, into):
@@ -14159,11 +14324,16 @@ def restore_copy(args, name, data, into):
     if backupmod.roles_restored(fleet_path, st) == "again":
         util.say("this network backup knows no controller's person: on the control page, log in with the network password and set "
                  "them under Controllers. Until then only the network password and the recovery key are an admin's")
-    way = keyring_way(st, socket.gethostname().split(".")[0])
+    try:
+        way, why = keyring_way(st, socket.gethostname().split(".")[0])
+    except (KiwiError, OSError) as e:       # (the network is back and its store open: a key of its own is one more way to open it)
+        way, why = None, "this controller got no key of its own for the secret store: %s. %s" % (
+            str(getattr(e, "strerror", None) or e).rstrip("."), util.do(
+            "Open it with the recovery key", "Open it with the recovery key (--identity FILE)"))
     if way:
         util.say("the secret store is open, and this controller's keyring holds a controller key for it now (%s)" % way)
     else:
-        util.warn("no keyring took a controller key: opening the secret store will ask for the recovery key")
+        util.warn(why)
     if any(f.startswith("outside/") for f in files):
         util.say("files that lived outside the fleet file's folder are under %s/outside — point the settings at them" % into)
     util.say("next: kiwi-server list %s — are these your machines?" % typed_path(fleet_path))
@@ -14225,12 +14395,13 @@ def keep_offsite_host_key(fleet_path, url, line):
     from . import offsite as offsitemod
     try:
         text, names = offsitemod.keep_host_key(util.read_text(fleet_path), url, line)
+        if text is not None and names:
+            util.write_text(fleet_path, text, 0o600)
     except OSError:
-        return
+        text = None
     if text is None:
         util.warn("the SFTP host key could not be written into %s: set Offsite host key yourself: %s" % (fleet_path, line))
     elif names:
-        util.write_text(fleet_path, text, 0o600)
         util.say("%s keeps the confirmed SFTP host key of its offsite host" % ", ".join(names))
 
 
@@ -15163,7 +15334,8 @@ def build_parser():
     s.add_argument("--provider-servers", metavar="FILE", help="the servers of the account whose token is in FILE, as JSON: for Kiwi Server")
     s.add_argument("--api", metavar="URL", help=argparse.SUPPRESS)
     s.add_argument("--all", action="store_true", help="also ask what has an answer that works: names, disks, the operating system, the domain")
-    s.add_argument("--no-store", action="store_true", help="no secret store: the keys stay plain files (for a test)")
+    s.add_argument("--no-store", action="store_true", help="no secret store: the keys stay plain files, and the passwords "
+                   "and keys you answer are written into the fleet file (for a test)")
     s = sub("names", cmd_names); s.add_argument("fleet", nargs="?", metavar="network")
     s = sub("add", cmd_add); s.add_argument("fleet", metavar="network"); s.add_argument("role", choices=["master", "node", "bare", "standby"],
                                                                      help="standby: a standby master")

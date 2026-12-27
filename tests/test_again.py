@@ -127,7 +127,8 @@ class TestTheNewestOfThatDay(tk.Base):
         self.assertEqual(self.ran("vault", snaps=[old, new])[:2], (0, ["kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
         self.assertEqual(self.ran("vault", snaps=[old])[:2], (0, ["kiwi-stack restore vault"]))
         self.assertEqual(self.ran(snaps=[old, new, proxy])[:2],
-                         (0, ["kiwi-stack restore reverse-proxy", "kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
+                         (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy",
+                              "KIWI_RESTORE_ALL=1 kiwi-stack restore --at 2026-12-20T06:00:00Z vault"]))
 
     def test_an_app_whose_first_backup_came_since(self):
         new, proxy = ("vault", "2026-12-21T03:00:00Z"), ("reverse-proxy", "2026-12-20T03:00:00Z")
@@ -135,7 +136,7 @@ class TestTheNewestOfThatDay(tk.Base):
         self.assertEqual((rc, ran), (1, []))
         self.assertIn("papaya: no backup from ", said)
         rc, ran, said = self.ran(snaps=[new, proxy])
-        self.assertEqual((rc, ran), (0, ["kiwi-stack restore reverse-proxy"]))
+        self.assertEqual((rc, ran), (0, ["KIWI_RESTORE_ALL=1 kiwi-stack restore reverse-proxy"]))
         self.assertIn("papaya: not restored: vault (no backup from ", said)
 
     def test_it_goes_with_no_other_time(self):
@@ -228,7 +229,7 @@ class TestTheRoutes(tk.WebBase):
 
     def test_a_server_is_installed_again_only_when_asked_for_exactly(self):
         """Any text counted as yes: again=false and again=0 erased a server nobody asked to erase; beside an address the word was
-        dropped, and a set-up ran instead."""
+        dropped, and a set-up ran instead. JSON's false is no, as left out."""
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         name = sorted(self.f.hosts)[0]
         token = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines")[1]).group(1)
@@ -243,7 +244,7 @@ class TestTheRoutes(tk.WebBase):
             for again in ("false", "0", "1", "true", 0, 1, None, [False], {"a": 1}):
                 code, got = self.api(dict(body, again=again))
                 self.assertEqual(code, 400, again)
-                self.assertIn('"again" is true, or left out', got["error"])
+                self.assertIn('"again" is true or false', got["error"])
             self.assertNotIn("/jobs/", self.ask("/run", dict(form, again="1", at="192.0.2.7"))[1])
             code, got = self.api(dict(body, again=True, at="192.0.2.7"))
             self.assertEqual(code, 400)
@@ -253,7 +254,23 @@ class TestTheRoutes(tk.WebBase):
             self.assertEqual(self.api(dict(body, again=True)), (200, {"job": "j1"}))
             self.assertEqual(self.ask("/run", form), (303, "/jobs/j1"))
             self.assertEqual(self.api(dict(body, again=False)), (200, {"job": "j1"}))
-        self.assertEqual(started, [("setup", [name], "", True)] * 2 + [("setup", [name], "", False)] * 2)
+            self.assertEqual(self.api(body), (200, {"job": "j1"}))
+        self.assertEqual(started, [("setup", [name], "", True)] * 2 + [("setup", [name], "", False)] * 3)
+
+    def test_a_wrong_again_makes_nothing(self):
+        """Control.start: the group of a one-time VPN key was made for the media before the job was refused."""
+        name = sorted(self.f.hosts)[0]
+        with mock.patch.object(self.c, "media_join_group") as made:
+            for more in ({"again": "false"}, {"again": 1}, {"again": True, "only": True}, {"again": True, "at": "192.0.2.7"}):
+                with self.assertRaises(util.KiwiError):
+                    self.c.start("setup", [name], **more)
+        made.assert_not_called()
+
+    def test_retry_of_any_setup_says_that_it_installs_nothing(self):
+        """A set-up asked for with neither word may install a new server; its Retry never does, and said nothing of it."""
+        job = {"action": "setup", "state": "failed", "hosts": ["gate"], "ask": {}}
+        self.assertEqual(self.c.retry(job)["ask"], "Set up gate now? Retry installs nothing.")
+        self.assertEqual(self.c.retry(dict(job, ask={"only": True}))["ask"], "")      # the same once more
 
     def test_retry_of_install_at_sets_up_and_says_so_first(self):
         """The real jobs: Install at … that failed, its page's Retry with its question, and the command Retry starts."""

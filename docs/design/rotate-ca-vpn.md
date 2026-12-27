@@ -17,9 +17,8 @@ step: whatever has not learned the new one yet would stop reaching the machines.
 keeps both for a while (an overlap):
 
 1. **A new CA beside the old one.** It has its own key and its own name (`kiwiCA` and the time it
-   was made) and the same name constraints, written without a leading dot (`home`, not `.home`):
-   Android and older Java refuse every name at a cross certificate written with one. The old CA
-   signs a second certificate for the new CA's key, a *cross certificate*.
+   was made). The old CA signs a second certificate for the new CA's key, a *cross certificate*.
+   Both carry the domains `tls.name_constraints` names now, see [The name constraint](#the-name-constraint).
 2. **Every machine's certificate is issued again by the new CA**, with the same key and the same
    names. A machine's chain is its certificate and the cross certificate. A client that trusts
    only the old CA follows the cross certificate to it; a client that trusts the new CA stops at
@@ -52,6 +51,28 @@ window; the cross certificate covers it until then, and the finish waits for it.
 | Kiwi (the Android app) | `/api/ca` after each login, every half hour and when the registry names another CA; it takes a new CA only when the CA it trusts signed its cross certificate (kiwi-app 0.1.209) | a phone not opened during the whole overlap joins again |
 | Devices where a person imported `kiwiCA.pem` | by hand | they work through the cross certificate until *Finish* |
 | Linked networks | over the link, from control node to control node: the new CA, and the certificates this network signed for their machines ([what the masters tell each other](federation.md#what-the-masters-tell-each-other)) | a linked network without a control node takes a new link file before *Finish* |
+
+### The name constraint
+
+`tls.name_constraints` limits the names a CA may sign. Since 27 December 2026 a new CA and its
+cross certificate carry those domains without a leading dot (`home`, not `.home`). That permits
+the domain itself and every name below it; `.home` permitted only the names below. A CA made
+before is not rewritten: until *Finish*, a client that trusts only that one still refuses a
+certificate for the domain itself. A cross certificate made before keeps its dot too: undo that
+rotation and begin another one.
+
+With the dot, a client that trusts only the old CA could be locked out by the cross certificate
+from the start of a rotation. Measured on 27 December 2026:
+
+| Client | Cross certificate with `.home` | With `home` |
+|---|---|---|
+| OpenSSL 3.5, Go 1.25, Java 21.0.13 | accepted | accepted |
+| Java 21.0.1 and 17.0.9 | refused | accepted |
+| Kiwi before its own repair, on Android 16 (emulator) | refused | accepted |
+
+Names outside the domain are refused in both forms at a cross certificate
+(`tests/drills/ca-constraint.py`). Java does not check the constraint of a CA it trusts directly.
+Not tried: Android before 16, browsers, Java 8 and 11.
 
 ### The CA's kind of key
 

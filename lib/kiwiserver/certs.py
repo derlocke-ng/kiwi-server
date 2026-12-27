@@ -35,6 +35,7 @@ CA_KEYS = {
     "ed25519": (["-algorithm", "ED25519"], None, "Ed25519"),
 }
 CA_KEY = "rsa4096"
+_DNS_LABEL = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 CROSS = "kiwiCA.cross.pem"      # the new CA's key, signed by the old CA: while a rotation is under way
 OLD_KEY, OLD_PEM = "kiwiCA.old.key", "kiwiCA.old.pem"
 DAYS = 3650        # the CA
@@ -104,10 +105,28 @@ def certificates(pem):
             for m in re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----\n?", str(pem or ""), re.S)]
 
 
+def constraint_domains(names):
+    """tls.name_constraints checked, for config's check and before any key is made: the domains, without blanks around them and
+    without one leading dot. An empty list is no constraint, on purpose (the setting's default): the CA may then sign any name.
+    An empty entry is refused, not skipped: a list of nothing else would make a CA without a constraint. What is no plain
+    domain is refused too: it goes into openssl's extension text, where a comma or a line break starts another entry."""
+    if not isinstance(names or [], (list, tuple)):
+        raise KiwiError("tls.name_constraints must be a list of domains")
+    domains = []
+    for name in names or []:
+        d = name.strip().removeprefix(".") if isinstance(name, str) else ""
+        if len(d) > 253 or not all(_DNS_LABEL.fullmatch(label) for label in d.split(".")):
+            raise KiwiError("tls.name_constraints: %r is not a domain like home or my.corp (letters, digits and hyphens between "
+                            "single dots; no wildcard, no dot at the end)" % (name,))
+        domains.append(d)
+    return domains
+
+
 def _permitted(domains):
     """The value of a name constraint that permits these domains and every name below them, as RFC 5280 (4.2.1.10) writes a
-    dNSName: without a leading dot. With one, OpenSSL and Go permit the names below, but the check Android has, and Java
-    before JDK-8311546, permits none: from the start of a rotation a phone refused the cross certificate (27 Dec 2026)."""
+    dNSName: without a leading dot. With one, a client that trusts only the old CA is locked out by the cross certificate from the
+    start of a rotation: Android 16 and Java 21.0.1 and 17.0.9 find no name inside it (OpenSSL, Go and Java 21.0.13 do; measured
+    27 Dec 2026: docs/design/rotate-ca-vpn.md)."""
     return ",".join("permitted;DNS:" + d for d in domains)
 
 
@@ -134,10 +153,9 @@ def _ensure_ca(ca_dir, days=DAYS, name_constraints=(), key_type=None):
         raise KiwiError("%s: only one of kiwiCA.key / kiwiCA.pem exists — restore the other or remove both" % ca_dir)
     util.guard_store_dir(ca_dir)        # a locked store: no new CA in a folder on disk (23 Nov 2026)
     os.makedirs(ca_dir, mode=0o700, exist_ok=True)
-    kind = ca_key_kind(key_type)
+    kind, domains = ca_key_kind(key_type), constraint_domains(name_constraints)
     util.say("creating the network's CA in %s (keep kiwiCA.key private, import kiwiCA.pem on your devices)" % ca_dir)
     _new_key(key, kind)
-    domains = [str(d).strip().lstrip(".") for d in (name_constraints or []) if str(d).strip()]
     _openssl(_ca_argv(key, CA_SUBJECT, days, domains, [CA_KEYS[kind][1]] if CA_KEYS[kind][1] else []) + ["-out", pem])
     return key, pem
 
@@ -518,8 +536,7 @@ def begin_rotation(ca_dir, key_type=None, days=DAYS, name_constraints=()):
         old_pem = first_cert(util.read_text(pem))
         if not _matches(key, old_pem):
             raise KiwiError("%s: kiwiCA.key is not the key of kiwiCA.pem: restore them as they were" % ca_dir)
-        kind = ca_key_kind(key_type)
-        domains = [str(d).strip().lstrip(".") for d in (name_constraints or []) if str(d).strip()]
+        kind, domains = ca_key_kind(key_type), constraint_domains(name_constraints)
         nxt_key, nxt_pem = os.path.join(ca_dir, "kiwiCA.next.key"), os.path.join(ca_dir, "kiwiCA.next.pem")
         _new_key(nxt_key, kind)
         _openssl(_ca_argv(nxt_key, ca_subject(), days, domains, [CA_KEYS[kind][1]] if CA_KEYS[kind][1] else []) + ["-out", nxt_pem])

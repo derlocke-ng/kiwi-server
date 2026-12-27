@@ -2,7 +2,7 @@
 """ca-constraint.py [FOLDER]: what OpenSSL, Go and Java make of the name constraint of the network's CA (lib/kiwiserver/certs.py).
 
 Touches no machine and no network's files: this tree's certs.py makes CAs, rotations and certificates for made-up names in FOLDER
-(a new temporary one without it), and openssl, Go's crypto/x509 and Java's PKIX check verify them. Needs python3, openssl and podman;
+(new or empty; a temporary one without it; it stays for a look at the certificates), and openssl, Go's crypto/x509 and Java's PKIX check verify them. Needs python3, openssl and podman;
 the images (Go, and Java before and after JDK-8311546, about 1 GB) are fetched when they are not there: run it in a throwaway VM. About a minute.
 
 Three networks, each before, during and after a rotation of its CA:
@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 from kiwiserver import certs, util  # noqa: E402
 
 GO_IMAGE = os.environ.get("GO_IMAGE", "docker.io/library/golang:1.25-alpine")
-# the older Java compares names as Android 16 does (libcore, sun/security/x509/DNSName.java, constrains(); read, not run)
+# the older Java compares names as Android 16 does (libcore, DNSName.java, constrains(); no phone here)
 JAVA_IMAGES = {"java21.0.1": "docker.io/library/eclipse-temurin:21.0.1_12-jdk-alpine",
                "java21": "docker.io/library/eclipse-temurin:21-jdk-alpine"}
 NAMES = {"inside": ["web.home", "*.web.home"], "domain": ["home"], "outside": ["web.example"], "ending": ["webhome"],
@@ -175,6 +175,8 @@ def check(folder, ids):
 def main():
     folder = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="ca-constraint-")
     os.makedirs(folder, exist_ok=True)
+    if os.listdir(folder):          # a CA of an earlier run would be taken as it ended: rotated
+        sys.exit("ca-constraint: %s is not empty: give a new folder" % folder)
     util.say = lambda *a, **k: None
     ids = [i for form in ("dotted", "now", "between") for i in make(folder, form)]
     got, wrong = check(folder, ids), 0

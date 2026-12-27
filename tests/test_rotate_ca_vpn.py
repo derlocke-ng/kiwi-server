@@ -110,12 +110,13 @@ class TestCaRotation(unittest.TestCase):
         # the domain's own name and those below it, no other
         key, leaf = os.path.join(self.t, "leaf.key"), os.path.join(self.t, "leaf.pem")
         certs._new_key(key, "ecdsa-p256")
-        for name, ok in (("web.lab", True), ("*.web.lab", True), ("lab", True), ("weblab", False), ("web.lab.test", False), ("web.test", False)):
-            util.write_text(leaf, certs.sign_for(self.d, key, [name]))
-            self.assertEqual((verify(old, leaf, cross), verify(new, leaf)), (ok, ok), name)
+        for names, ok in (("web.lab", True), ("*.web.lab", True), ("lab", True), ("web.example", True), ("weblab", False),
+                          ("web.lab.test", False), ("web.test", False), ("web.lab web.test", False)):
+            util.write_text(leaf, certs.sign_for(self.d, key, names.split()))
+            self.assertEqual((verify(old, leaf, cross), verify(new, leaf)), (ok, ok), names)
 
     def test_a_ca_with_a_leading_dot_is_read_and_rotated(self):
-        with mock.patch.object(certs, "_permitted", lambda domains: ",".join("permitted;DNS:." + d for d in domains)):
+        with mock.patch.object(certs, "_permitted", lambda domains: ",".join("permitted;DNS:." + d for d in domains), create=True):
             _k, pem = certs.ensure_ca(self.d, name_constraints=["lab"], key_type="ecdsa-p256")
         old = util.read_text(pem)
         self.assertEqual((constraint(old), certs.ca_permitted(old)), ([".lab"], ["lab"]))
@@ -124,7 +125,30 @@ class TestCaRotation(unittest.TestCase):
         new, cross = certs.first_cert(util.read_text(pem)), certs.chain(self.d)
         self.assertEqual((constraint(new), constraint(cross)), (["lab"], ["lab"]))
         self.assertTrue(verify(old, os.path.join(self.d, "hosts", "deb2.lab", "cert.pem"), cross))
-        self.assertEqual(linkinfo.next_ca(old, None, new, cross), (new, old))      # a linked network takes it: no more names
+        self.assertEqual(linkinfo.next_ca(old, None, new, cross), (new, old))      # a linked network takes it: the same domain
+        # the domain's own name: the old root still refuses it, the new one permits it
+        leaf = os.path.join(self.t, "leaf.pem")
+        util.write_text(leaf, certs.sign_for(self.d, os.path.join(self.d, "hosts", "deb2.lab", "privkey.pem"), ["lab"]))
+        self.assertEqual((verify(old, leaf, cross), verify(new, leaf)), (False, True))
+
+    def test_a_name_constraint_that_is_no_domain_is_refused_before_a_key_is_made(self):
+        """`home,permitted;DNS:example.com` let the CA sign for example.com too, "  " made one without a constraint, and "." left
+        a kiwiCA.key without its certificate behind."""
+        self.assertEqual(certs.constraint_domains(["home", " .my.corp ", "Lab-2.home", "xn--bcher-kva.example"]),
+                         ["home", "my.corp", "Lab-2.home", "xn--bcher-kva.example"])
+        self.assertEqual((certs.constraint_domains([]), certs.constraint_domains(None)), ([], []))       # no constraint
+        certs.ensure_ca(self.d, name_constraints=["lab"], key_type="ecdsa-p256")
+        before = sorted(os.listdir(self.d))
+        fresh = os.path.join(self.t, "fresh")
+        for bad in ("", "  ", ".", "..home", "home.", "my..corp", "*.home", "*", "home,permitted;DNS:example.com", "home corp",
+                    "home\nfoo=bar", "home\n.corp", "-home", "home-", "my_corp", "b\u00fccher", "a" * 64, "a." * 127 + "a", None, 7, ["home"]):
+            for make in (lambda c: certs.ensure_ca(fresh, name_constraints=c), lambda c: certs.begin_rotation(self.d, name_constraints=c)):
+                with self.assertRaisesRegex(KiwiError, "^tls.name_constraints: .* is not a domain like home", msg=repr(bad)):
+                    make(["home", bad])
+        with self.assertRaisesRegex(KiwiError, "must be a list of domains"):
+            certs.ensure_ca(fresh, name_constraints="home")
+        self.assertFalse(os.path.exists(os.path.join(fresh, "kiwiCA.key")))
+        self.assertEqual(sorted(os.listdir(self.d)), before)
 
     def test_a_new_ca_is_of_the_kind_the_settings_name(self):
         _k, pem = certs.ensure_ca(self.d, key_type="ecdsa-p256")
@@ -134,6 +158,16 @@ class TestCaRotation(unittest.TestCase):
 
 
 class TestCaRotationCommand(Base):
+    def test_the_fleet_files_check_names_a_name_constraint_that_is_no_domain(self):
+        def said(value):
+            f = self.fleet({"defaults": dict(self.base_defaults(), tls={"name_constraints": value}), "hosts": {"papaya": {"role": "bare"}}})
+            return [e for e in f.hosts["papaya"].validate(self.roles) if "name_constraints" in e]
+        self.assertEqual([said(v) for v in ([], None, ["kiwi", ".my.corp"])], [[], [], []])
+        self.assertEqual(said("kiwi"), ["papaya: tls.name_constraints must be a list of domains"])
+        self.assertEqual(said(["kiwi", "kiwi,permitted;DNS:example.com"]),
+                         ["papaya: tls.name_constraints: 'kiwi,permitted;DNS:example.com' is not a domain like home or my.corp (letters, digits "
+                          "and hyphens between single dots; no wildcard, no dot at the end)"])
+
     def test_rotate_ca_begins_says_what_waits_and_finishes(self):
         f = self.fleet({"defaults": dict(self.base_defaults(), tls={"name_constraints": ["kiwi"], "ca_key": "ecdsa-p384"}),
                         "hosts": {"papaya": {"role": "bare"}}})

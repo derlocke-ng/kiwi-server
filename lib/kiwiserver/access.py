@@ -601,15 +601,15 @@ def next_range(groups, mesh, reserved=()):
     from . import bootrelay
     net = ipaddress.ip_network(mesh, strict=False)
     try:
-        used = [ipaddress.IPv4Network(x, strict=False) for x in reserved if x]
+        used = [ipaddress.IPv4Network(str(x), strict=False) for x in reserved if x]       # (str: YAML's true is no 0.0.0.1)
     except ValueError as e:
         raise KiwiError("check the VPN and isolated subnets: %s" % e)
     if net.version == 4 and net.prefixlen < bootrelay.BOOT_BITS:        # where machines that wait at boot answer (NAME-boot)
         used.append(list(net.subnets(new_prefix=bootrelay.BOOT_BITS))[-1])
     for g in (groups or {}).values():
         try:
-            used.append(ipaddress.ip_network((g or {}).get("subnet"), strict=False))
-        except (ValueError, TypeError):
+            used.append(ipaddress.IPv4Network(str((g or {}).get("subnet")), strict=False))
+        except (ValueError, TypeError):         # (not IPv4: no VPN group's range here)
             pass
     for sub in list(net.subnets(new_prefix=24))[1:255]:      # the first is the plain mesh, the last the partners' addresses
         if not any(sub.overlaps(u) for u in used):

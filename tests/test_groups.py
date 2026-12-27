@@ -1,15 +1,18 @@
 """Who on the VPN may reach what, hardened (the reviews of 26 Dec 2026): what kiwi-server writes for the VPN groups, the
 links to other networks and the plain WireGuard peers. The masters' and nodes' rules themselves are kiwi-modules' (its
 test_render.TestGroupRepairs)."""
+import argparse
 import os
+import re
 import sys
+from unittest import mock
 
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_kiwiserver as server  # noqa: E402
 import test_wgplain as plain  # noqa: E402
-from kiwiserver import access, federation, wgplain  # noqa: E402
+from kiwiserver import access, cli, federation, join, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -73,13 +76,38 @@ class Groups(server.Base):
         rc, out, err = server.TestManage.run_cli(self, "access", f.path, "new", "--new", "nothing")
         self.assertEqual(rc, 0, err)
         self.assertIn("10.8.8.0/24", out)
-        with self.assertRaises(KiwiError):
-            access.next_range({}, "10.8.0.0/16", ["bad"])
+        for bad in (["bad"], [True]):           # (YAML's true is no address)
+            with self.subTest(bad=bad), self.assertRaises(KiwiError):
+                access.next_range({}, "10.8.0.0/16", bad)
+        # a group's range that is no IPv4 one holds no /24 here, and stops nothing
+        self.assertEqual(access.next_range({"v6": {"subnet": "fd00::/64"}, "kids": {"subnet": "10.8.1.0/24"}}, "10.8.0.0/16"), "10.8.2.0/24")
 
     def test_a_linked_networks_lists_and_mesh_are_read_as_such(self):
-        for bad in ({"mesh": "fd00::/64"}, {"share": "sh3"}, {"from": "10.37.0.1"}):
+        for bad, said in (({"mesh": "fd00::/64"}, "mesh is its VPN subnet"), ({"mesh": "0.0.0.0/0"}, "mesh is its VPN subnet"),
+                          ({"mesh": "10.37.0.1"}, "mesh is its VPN subnet"), ({"mesh": "8.8.0.0/16"}, "mesh is its VPN subnet"),
+                          ({"share": "sh3"}, "share takes a list"), ({"from": "10.37.0.1"}, "from takes a list"),
+                          ({"share": ["sh3 -j ACCEPT"]}, "is not a machine")):
             server.write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump({"there": self.partner(**bad)}))
-            with self.subTest(bad=bad), self.assertRaises(KiwiError):
+            with self.subTest(bad=bad), self.assertRaisesRegex(KiwiError, said):
                 federation.partners(self.tmp)
         server.write(os.path.join(self.tmp, "federation.yaml"), yaml.safe_dump({"there": self.partner(share=["sh3"])}))
         self.assertEqual(federation.partners(self.tmp)["there"]["share"], ["sh3"])
+
+    def test_a_one_time_key_without_a_group_skips_the_other_masters_peers(self):
+        """With no group for it (no control node, or no closed group) the master chooses its address: never one that the other
+        master has given a peer, nor a master's own."""
+        plain = lambda **vs: self.master(**{"vpn-server": dict({"wg_host": "vpn.example.org", "wg_password": "w", "wg_easy": False}, **vs)})  # noqa: E731
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": plain()},
+            "gate-b": {"role": "master", "target": "debian", "master": plain(wg_host="vpn-b.example.org")},
+            "nashi": {"role": "node", "target": "debian", "install": {"over_vpn": True}, "node": {"vpn_ip": "10.8.0.31", "preset": "minimal"}}}})
+        fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
+        for n in ("gate", "gate-b"):
+            cli.rolesmod.resolve_settings(roles["master"], fleet.hosts[n], ms)
+        gate = fleet.hosts["gate"]
+        with mock.patch.object(wgplain, "push_all", lambda fl, m, ssh=None, **kw: []):
+            nxt = wgplain.Peers(fleet, gate).free_address()             # what gate gives next: a phone of gate-b has it
+            raw = join._peer(fleet, gate, "w", fleet.hosts["nashi"], "", None, None, taken=[nxt])
+        got = re.search(r"(?m)^Address = ([0-9.]+)", raw).group(1)
+        self.assertNotIn(got, [nxt] + [cli.master_address(fleet, m) for m in fleet.masters()])
+        self.assertEqual(wgplain.Peers(fleet, gate).client(join.peer_name(fleet.hosts["nashi"]))["address"], got)

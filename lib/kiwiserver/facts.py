@@ -41,6 +41,23 @@ kv swap "$kiwi_swap"
 DRIVES_LSBLK = "lsblk -J -b -o " + card.COLUMNS
 DRIVES_BYID = 'for p in /dev/disk/by-id/*; do [ -e "$p" ] && %s "${p##*/} $(readlink -f "$p")"; done 2>/dev/null'
 
+# The machine's wired cards beside $1 (its default route's), one line each: `other NAME LINK LAN WOL SUPPORTED MAC ADDRESS`. LINK:
+# 1 with a cable in it. LAN: 1 on the same subnet as $1 (or in $1's bridge), 0 on another, - without an address: not known from
+# here. Hardware only (`device`), so no bridge, container, VLAN or VPN; no wireless card, no virtual function of a card.
+OTHER_CARDS = r"""other_cards() {
+    subnet() { ip -4 route show dev "$1" proto kernel scope link 2>/dev/null | awk '{print $1; exit}'; }
+    home=$(subnet "$1")
+    for d in /sys/class/net/*; do
+        c=${d##*/}
+        [ "$c" != "$1" ] && [ -e "$d/device" ] && [ ! -e "$d/device/physfn" ] && [ ! -d "$d/wireless" ] && [ ! -e "$d/phy80211" ] || continue
+        [ "$(cat "$d/type" 2>/dev/null)" = 1 ] || continue
+        up=$(readlink "$d/master" 2>/dev/null); up=${up##*/}; at=$(subnet "${up:-$c}")
+        if [ "$up" = "$1" ] || { [ -n "$at" ] && [ "$at" = "$home" ]; }; then on=1; elif [ -n "$at" ]; then on=0; else on=-; fi
+        wo=$(ethtool "$c" 2>/dev/null | awk '/^[[:space:]]*Supports Wake-on:/ {s = $3} /^[[:space:]]*Wake-on:/ {w = $2} END {print (w == "" ? "-" : w), (s == "" ? "-" : s)}')
+        link=$(cat "$d/carrier" 2>/dev/null) || link=0
+        echo "other $c ${link:-0} $on $wo $(cat "$d/address" 2>/dev/null) $(ip -o -4 addr show dev "${up:-$c}" scope global 2>/dev/null | awk '{print $4; exit}')"
+    done
+}"""
 PROBE = r"""
 kv() { printf '%s=%s\n' "$1" "$2"; }
 kv now "$(date +%s)"
@@ -73,6 +90,9 @@ elif [ -n "$ld" ] && command -v ethtool >/dev/null 2>&1; then
     wo=$(ethtool "$ld" 2>/dev/null | awk '/^[[:space:]]*Supports Wake-on:/ {s = $3} /^[[:space:]]*Wake-on:/ {w = $2} END {if (w != "") print w, s}')
     [ -n "$wo" ] && kv wol "$wo"
 fi
+# its other wired cards, where that one cannot wake it (wake.pick): name link lan wol supported, no MAC in a report
+""" + OTHER_CARDS + r"""
+[ -n "$ld" ] && kv wolcards "$ld$(other_cards "$ld" | awk '{printf ";%s %s %s %s %s", $2, $3, $4, $5, $6}')"
 gm=$([ -n "$gw" ] && ip neigh show "$gw" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") {print tolower($(i + 1)); exit}}')
 if [ -r /etc/kiwi-server/agent/salt ]; then
     [ -n "$gm" ] && kv place "$(printf '%s\n%s' "$(cat /etc/kiwi-server/agent/salt)" "$gm" | sha256sum | cut -c1-16)"
@@ -891,6 +911,7 @@ def parse(data, local_now=None):
         **({"masters_link": masters_link} if masters_link else {}),
         "place": raw.get("place", "")[:16],     # its router's card, summed (machtable.where)
         "lan": _private(raw.get("lan", "")),    # its address on its LAN, a private one (cli.lan_seen)
+        "wolcards": raw.get("wolcards", "")[:400],      # the default route's card, then its other wired ones: "enp7s0;eno1 0 - g pumbg"
         "wol": raw.get("wol", "")[:40],         # that card's Wake-on-LAN: "g pumbg" (now, supported), "wifi" (wake.heard)
         "here": raw.get("here", "")[:16],       # its own card, summed: the router of what stands behind it
         # (and its router's card unsummed, from a machine without the agent: place_from_raw sums it and drops it)

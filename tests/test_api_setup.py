@@ -5,6 +5,7 @@ Kiwi app). And the starter's QR code: the page certificate's whole SHA-256, whic
 import base64
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import unittest
@@ -23,9 +25,14 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import FakeNetcup, StoreBase, _have_web, have, serve_app, write  # noqa: E402
-from kiwiserver import control as controlmod, starter, store, util  # noqa: E402
+from kiwiserver import config, control as controlmod, modules as modmod, roles as rolesmod, starter, store, util  # noqa: E402
 
 PW = "a long enough password"
+# a VPN provider's key, its pre-shared key and the offsite password, as the questions take them (made up); the
+# password with spaces at both ends: kept as typed; the key with blanks around it: a key is letters and digits, they go
+KEY, PSK, OFFSITE = "eXhpdC1rZXktb2YtYS10ZXN0LW5ldHdvcmstb25seQ=", "cHJlLXNoYXJlZC1rZXktb2YtYS10ZXN0LW5ldHdvcms=", " offsite pass "
+SECRET_ANSWERS = {"exit": "airvpn", "exit_key": " %s " % KEY, "exit_psk": PSK, "exit_address": "10.66.1.2/32", "backup": "outside",
+                  "backup_url": "sftp://u12345.example.org:23/kiwi", "backup_user": "u12345", "backup_password": OFFSITE}
 CLASSIC = {"master_where": "vps", "master_address": "203.0.113.7", "exit": "direct", "lan_subnet": "192.168.1.0/24",
            "lan_gateway": "192.168.1.1", "nodes": [{"preset": "cloud", "address": "192.168.1.30"}]}
 
@@ -73,6 +80,42 @@ class TestFirstRunApi(StoreBase):
                 self.call("POST", "/api/setup/hoster", {"code": self.c.setup_code(), "hoster": "netcup"}),
                 self.call("GET", "/api/setup/hoster/x")]
         return [(st, out.get("error") if isinstance(out, dict) else out) for st, out, _h in said]
+
+    def kept_in_the_store(self, recovery):
+        """The answers' passwords and keys are in the secret store as typed and in no fleet data: each file decrypted on
+        its own with the recovery key, right after the first run (not through the open copy); and after the store was
+        closed and opened again, the machines' settings resolve to them."""
+        fleet = store.decrypt_file(recovery, os.path.join(self.dir, "fleet.yaml.age")).decode()
+        for value in (KEY, PSK, OFFSITE.strip()):
+            self.assertNotIn(value, fleet)
+        with tarfile.open(fileobj=io.BytesIO(store.decrypt_file(recovery, os.path.join(self.dir, "secrets.age")))) as tar:
+            pins = json.loads(tar.extractfile("pins.json").read())
+        wanted = [("backup-server/offsite_password", OFFSITE), ("vpn-client/wireguard_preshared_key", PSK),
+                  ("vpn-client/wireguard_private_key", KEY)]
+        self.assertEqual(sorted((k.split("/", 1)[1], v) for k, v in pins.items() if v in (KEY, PSK, OFFSITE)), wanted)
+        self.c.lock_store()
+        self.assertTrue(self.c.login(PW))
+        fleet, ms, roles, got = config.Fleet.load(self.c.fleet_path), modmod.discover(), rolesmod.discover(), []
+        for h in fleet.hosts.values():
+            rolesmod.resolve_settings(roles[h.role], h, ms)
+            got += [("%s/%s" % (m, k), v) for m, vals in h.module_settings.items() for k, v in vals.items() if v in (KEY, PSK, OFFSITE)]
+        self.assertEqual(sorted(got), wanted)
+
+    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    def test_the_answers_passwords_go_into_the_store_from_the_phone(self):
+        """The first run kept the VPN provider's keys and the offsite password in the fleet data, which every controller
+        of the network gets (two reviews of #1296, Dec 2026); the page and the phone cut spaces off the password."""
+        _secret, public = store.keygen(False)
+        st, out, _h = self.setup(SECRET_ANSWERS, public)
+        self.assertEqual(st, 200, out)
+        self.kept_in_the_store(out["recovery_key"])
+
+    @unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+    def test_the_answers_passwords_go_into_the_store_from_the_page(self):
+        form = {"master_where": "vps", "master_address": "203.0.113.7", "lan_subnet": "192.168.1.0/24", "lan_gateway": "192.168.1.1",
+                "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30", "code": self.c.setup_code(), "password": PW, "again": PW}
+        body = self.page(dict(form, **SECRET_ANSWERS))
+        self.kept_in_the_store(re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+", body).group(0))
 
     def nothing_made(self):
         self.assertTrue(self.c.fresh())

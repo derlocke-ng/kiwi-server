@@ -57,6 +57,12 @@ class InATerminal(unittest.TestCase):
 
 
 class InKiwiServer(unittest.TestCase):
+    def test_the_first_key_says_when_it_is_needed_again(self):
+        with open(os.path.join(HERE, "..", "gui", "kiwi-server-gui")) as f:
+            done = f.read().split("class SetupWizard", 1)[1].split('label="Details"', 1)[0]
+        self.assertIn("keyring", done.split("if key:")[-1])
+        self.assertIn("open the secret store", done.split("if key:")[-1])
+
     def test_every_place_that_shows_it_asks_for_its_end(self):
         with open(os.path.join(HERE, "..", "gui", "kiwi-server-gui")) as f:
             app = f.read()

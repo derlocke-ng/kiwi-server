@@ -2244,7 +2244,7 @@ class TestArmbian(Base):
         self.assertLess(prepare.index("before=$(dev_keep)"), prepare.index('docker exec -i -e KIWI_REF="$ref" "$c" bash -s'))
         self.assertIn("as git -c safe.directory=/armbian fetch", prepare)           # the checkout in the container, as its owner
         self.assertIn("trap 'dev_back \"$before\"' EXIT", prepare)
-        build = armbian_build.BUILD % {"c": armbian_build.CONTAINER, "args": "BOARD=x"}
+        build = armbian_build.BUILD % {"c": armbian_build.CONTAINER, "args": "BOARD=x", "kernel_build": "no"}
         self.assertLess(build.index("before=$(dev_keep)"), build.index("./compile.sh build"))
         self.assertIn("nice -n 15 ./compile.sh build", build)          # the builder goes on serving meanwhile
         self.assertLess(build.index("mount --bind /dev /tmp/dev"), build.index("./compile.sh build"))     # (its loop nodes, as the framework looks)

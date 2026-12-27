@@ -184,9 +184,22 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(addflow.board_steps("")[2], "3. " + addflow.BOARD_STEP_PLAIN)
         building = ui.media_place("opi", {"state": "building"}, target="armbian", builder="quince", job="j1")
         self.assertEqual(building["parts"][0]["rows"][0]["sub"], "On quince, some minutes")
+        # minutes only where Armbian has the kernel ready: the build stops otherwise, or with Build kernel on takes hours (26 Dec 2026)
+        hours = ui.media_place("opi", {"state": "building"}, target="armbian", builder="quince", job="j1", kernel_build=True)
+        self.assertEqual(hours["parts"][0]["rows"][0]["sub"], "On quince")
         none = ui.media_place("opi", {"state": "none"}, target="armbian", builder="quince")
         self.assertEqual(none["parts"][0]["rows"][0]["buttons"][0]["do"], "run:build:opi")
-        self.assertEqual(none["parts"][0]["rows"][0]["sub"], "Encrypted, on quince")
+        build = none["parts"][0]["rows"][0]
+        self.assertEqual(build["sub"], "Encrypted, on quince")
+        self.assertTrue(build["info"].startswith("Some minutes if Armbian has the kernel ready. If not, the job stops"), build["info"])
+        self.assertLessEqual(len(build["info"]), 140)
+        self.assertIn("stops", build["buttons"][0]["ask"][1])
+        _t, line, info = addflow.board_build("quince", kernel_build=True)
+        self.assertIn("hours", line)
+        self.assertNotIn("stops", info)
+        self.assertNotIn("kernel", addflow.board_build("")[1])
+        for kernel in (False, True):
+            self.assertLessEqual(len(addflow.board_build("quince", kernel)[1]), 50)
         for line in addflow.board_steps("quince") + list(addflow.board_build("quince")) + list(addflow.board_build("")):
             self.assertLessEqual(len(line), 140, line)
 

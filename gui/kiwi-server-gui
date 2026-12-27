@@ -9645,7 +9645,7 @@ class Window(Adw.ApplicationWindow):
         if st0.get("target") == "armbian" and phase in ("build", "install"):
             # a board (backlog 539): its image built, saved and written with any image writer; its first start unlocked by Set up
             if phase == "build" or not self.board_image(h):
-                title, line = addflow.board_build(st0.get("builder") or "")
+                title, line, _info = addflow.board_build(st0.get("builder") or "", st0.get("kernel_build"))
                 return ("%s %s" % (title, line), addflow.BUILD_IMAGE, lambda: self.confirm_build(h))
             im = self.board_image(h)
             return ("%s: %s, %d MB. %s" % (addflow.IMAGE_READY, im["file"], im["size"] >> 20, " ".join(addflow.board_steps(st0.get("builder") or ""))),
@@ -14550,8 +14550,9 @@ class Window(Adw.ApplicationWindow):
             return
         if host and (self.status.get(host) or {}).get("target") == "armbian":
             # a board: nothing is wiped by its image; it is built on its builder, or Armbian's own is fetched (backlog 539)
-            builder = (self.status.get(host) or {}).get("builder") or ""
-            dlg = Adw.AlertDialog(heading="Build the disk image of %s?" % host, body=" ".join(addflow.board_build(builder)))
+            st = self.status.get(host) or {}
+            words = addflow.board_build(st.get("builder") or "", st.get("kernel_build"))     # (minutes, or why it may stop)
+            dlg = Adw.AlertDialog(heading="Build the disk image of %s?" % host, body=" ".join(words).strip())
             dlg.add_response("cancel", "Cancel")
             dlg.add_response("build", addflow.BUILD_IMAGE)
             dlg.set_response_appearance("build", Adw.ResponseAppearance.SUGGESTED)

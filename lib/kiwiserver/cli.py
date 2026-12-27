@@ -2313,6 +2313,7 @@ def cmd_list(args):
                      # a board: the machine that builds its encrypted image ("": Armbian's own image, not encrypted)
                      "builder": str((h.cfg.get("armbian") or {}).get("builder") or "") if h.target == "armbian"
                      and (h.cfg.get("armbian") or {}).get("encrypt") else "",
+                     "kernel_build": h.target == "armbian" and h.cfg["armbian"].get("kernel_build") is True,
                      # the second master in use: the first one's name, whose standby master it can become again (masters.stand_by)
                      "second_of": masters[0]["name"] if h.name in [m["name"] for m in masters[1:]] else "",
                      "going_back": h is fleet.going_back(),          # ... and it is on its way there (what it waits for: --standby --dry-run)

@@ -81,6 +81,7 @@ done
 cd /armbian
 as() { HOME=/tmp setpriv --reuid="$(stat -c %%u .)" --regid="$(stat -c %%g .)" --clear-groups -- "$@"; }
 [ -d .git ] || { as git init -q . && as git remote add origin https://github.com/armbian/build; }
+# FETCH_HEAD is what this fetch got, also for a full commit id with no branch or tag of its own.
 as git -c safe.directory=/armbian fetch -q --depth 1 origin "$KIWI_REF"
 as git -c safe.directory=/armbian -c advice.detachedHead=false checkout -q FETCH_HEAD
 as mkdir -p userpatches
@@ -106,6 +107,9 @@ dev_back() {    # $1: dev_keep's list from before
 }
 '''
 
+# what BUILD ends with where Armbian's cache has no kernel for this build and armbian.kernel_build does not allow compiling it
+KERNEL_MISSING = 42
+
 BUILD = r'''
 set -u
 c=%(c)s
@@ -113,7 +117,36 @@ c=%(c)s
 # at a low priority: the builder is a machine of the network and goes on serving (a kernel build took its 16 cores, sh3, 26 Dec 2026).
 # The framework takes itself for being in a container (/.dockerenv) and looks for the builder's loop nodes in /tmp/dev, as its own
 # Docker mode mounts them: without, it removed /dev/loop0p2 as "stale" and gave up (its main of 26 Dec 2026). The same /dev there.
-docker exec "$c" bash -c 'mkdir -p /tmp/dev && { mountpoint -q /tmp/dev || mount --bind /dev /tmp/dev; } && cd /armbian && CRYPTROOT_PASSPHRASE="$(cat /secret/pass)" nice -n 15 ./compile.sh build %(args)s; rc=$?; rm -f /secret/pass; exit $rc'
+docker exec "$c" bash -c '
+trap "rm -f /secret/pass" EXIT
+mkdir -p /tmp/dev && { mountpoint -q /tmp/dev || mount --bind /dev /tmp/dev; } && cd /armbian || exit 1
+pass=$(cat /secret/pass) || exit 1
+printf -v colour "\033"
+colour+="\[[0-9;]*m"
+# Every line of the framework is watched here, inside the container: a kernel it cannot fetch from the cache of Armbian (its line
+# "Artifact is not available in remote cache [ ghcr.io/armbian/os/kernel-..." before "Kernel build starting", 26 Dec 2026) is
+# hours of compiling, so the build stops there unless armbian.kernel_build allows it. Ending ssh or docker exec would leave it
+# running: compile.sh and its children are a process group of their own, given TERM and time to clean up (its traps), and the
+# builder gets its device nodes back after (dev_back).
+exec 3< <(CRYPTROOT_PASSPHRASE="$pass" exec setsid nice -n 15 ./compile.sh build "$@" 2>&1)
+pid=$!
+while IFS= read -r line <&3 || [[ -n $line ]]; do
+    printf "%%s\n" "$line"
+    [[ %(kernel_build)s == no && $line == *Artifact* ]] || continue
+    while [[ $line =~ $colour ]]; do line=${line/"${BASH_REMATCH[0]}"/}; done      # (the job keeps its colours)
+    if [[ $line == *"Artifact is not available in remote cache"*"ghcr.io/armbian/os/kernel-"* ]]; then
+        kill -TERM -- "-$pid" 2>/dev/null
+        for i in {1..600}; do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.1; done
+        kill -KILL -- "-$pid" 2>/dev/null
+        wait "$pid"
+        exit 42
+    fi
+done
+wait "$pid"
+rc=$?
+[[ $rc == 42 ]] && rc=1         # (42 is the kernel not in the cache, KERNEL_MISSING, never an exit code of the framework)
+exit $rc
+' build %(args)s
 rc=$?
 dev_back "$before"
 # the one-time LUKS password out of the container also where the build inside was killed before its own rm (the container
@@ -249,8 +282,13 @@ def image(host, out_img):
                        input=key.encode(), capture_output=True)
     if r.returncode != 0:
         raise KiwiError("%s: the one-time LUKS password did not reach the build container on %s" % (host.name, builder.name))
-    util.say("%s: building its encrypted disk image on %s (minutes; the kernel comes from Armbian's cache)" % (host.name, builder.name))
-    rc, _ = _ssh(builder, BUILD % {"c": CONTAINER, "args": compile_args(cfg)}, stream=True)
+    kernel = cfg.get("kernel_build") is True
+    util.say("%s: building its encrypted disk image on %s (%s)" % (host.name, builder.name, "minutes, or hours where Armbian has no "
+             "kernel ready" if kernel else "minutes; it stops where Armbian has no kernel ready"))
+    rc, _ = _ssh(builder, BUILD % {"c": CONTAINER, "args": compile_args(cfg), "kernel_build": "yes" if kernel else "no"}, stream=True)
+    if rc == KERNEL_MISSING:
+        raise KiwiError("%s: Armbian has no kernel ready for this build: choose an older Build version in its Settings, Armbian, "
+                        "or turn on Build kernel there (hours on %s)" % (host.name, builder.name))
     if rc != 0:
         raise KiwiError("%s: Armbian's build failed on %s (its log: %s/output/logs)" % (host.name, builder.name, wdir))
     board = str(cfg["board"]).lower()

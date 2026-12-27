@@ -32,7 +32,7 @@ NO_MASTER = {"master_where": "none", "lan_subnet": "192.168.1.0/24", "lan_gatewa
              "nodes.0.preset": "cloud", "nodes.0.address": "192.168.1.30", "nodes.0.name": "mango"}
 # the commands the control node runs: the ones that only read (the list, the catalogue) for real; every other
 # one, a job's above all, says what it was asked and does nothing (no machine is reached from a test)
-KIWI = ("import sys\nif sys.argv[1:2] in (['list'], ['roles'], ['targets']):\n"
+KIWI = ("import sys\nif sys.argv[1:2] in (['list'], ['roles'], ['targets'], ['validate']):\n"
         "    sys.path.insert(0, %r)\n    from kiwiserver import cli\n    sys.exit(cli.main(sys.argv[1:]))\n"
         "print('ran', *sys.argv[1:])\n" % os.path.join(ROOT, "lib"))
 SECRET = "Pw-once-7q2x"
@@ -442,6 +442,33 @@ class TestProvisionApi(StoreBase):
         st, out, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "netcup", "address": "203.0.113.8"})
         self.assertEqual((st, list(out["wrong"])), (400, ["way"]), out)        # a master now: only a standby master
 
+    def test_a_boards_build_settings(self):
+        self.network(NO_MASTER)
+        can = {"builders": [{"value": "mango", "label": "mango"}], "gateway": "192.168.1.1"}
+        with mock.patch.object(self.c, "board_context", lambda: can):
+            st, made, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "rockpi-e",
+                                                                    "address": "192.168.1.35", "name": "loquat", "preset": "minimal"})
+        self.assertEqual(st, 200, made)
+
+        def fields(host):
+            groups = self.call("GET", "/api/settings?host=" + host)[1]["groups"]
+            return {f["name"]: f for g in groups if g["title"] == "Armbian" for f in g["fields"]}
+
+        got = fields("loquat")
+        self.assertFalse(fields("mango"))
+        for key, kind, default in (("armbian.build_ref", "string", "main"), ("armbian.kernel_build", "bool", False)):
+            self.assertIn(key, got, list(got))
+            self.assertEqual((got[key]["type"], got[key]["inherited"]), (kind, default))
+            self.assertLessEqual(len(got[key]["help"]), 140)
+        values = {"armbian.build_ref": "ab" * 20, "armbian.kernel_build": True}
+        st, out, _h = self.call("POST", "/api/settings", {"host": "loquat", "values": values})
+        self.assertEqual(st, 200, out)
+        for key, value in (("armbian.build_ref", "--upload-pack=x"), ("armbian.kernel_build", "perhaps")):
+            st, out, _h = self.call("POST", "/api/settings", {"host": "loquat", "values": {key: value}})
+            self.assertEqual((st, list(out["wrong"])), (400, [key]), out)
+        saved = fields("loquat")
+        self.assertEqual({k: saved[k]["value"] for k in values}, values)
+
     def test_a_boards_flow_ends_in_its_image_ready_with_a_download(self):
         """Add machine > Board to its end (backlog 539; the owner, 26 Dec 2026: "just build the image so that we can write it ...
         downloadable through the app"): after its build, Image ready with the file, its size and SHA-256, Download on the
@@ -461,6 +488,15 @@ class TestProvisionApi(StoreBase):
         self.assertEqual((step["phase"], step["title"]), ("build", "Next: its encrypted disk image, built on %s." % node), step)
         self.assertEqual([a.get("job") for a in step["actions"]], [{"action": "build", "hosts": ["loquat"]}])
         self.assertEqual(step["actions"][0]["label"], "Build image")
+        self.assertIn("kernel", step["text"])
+        self.assertLessEqual(len(step["text"]), 50)
+        self.assertIn("stops", step["info"])
+        self.assertIn(step["info"], self.page("/hosts/loquat")[1])
+        st, out, _h = self.call("POST", "/api/settings", {"host": "loquat", "values": {"armbian.kernel_build": True}})
+        self.assertEqual(st, 200, out)
+        step = self.call("GET", "/api/steps?machine=loquat")[1]["steps"][0]
+        self.assertIn("hours", step["text"])
+        self.assertNotIn("stops", step["info"])
         data = os.urandom(300000)
         image = os.path.join(self.c.media_dir(), "loquat", "loquat.img.xz")
         os.makedirs(os.path.dirname(image), exist_ok=True)

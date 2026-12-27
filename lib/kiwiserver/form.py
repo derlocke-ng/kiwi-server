@@ -232,12 +232,16 @@ BASE_GROUPS = [
         dict(path=("debian", "packages"), type="list", label="Extra packages", default=[], help="Space separated"),
         dict(path=("debian", "proxy"), type="string", label="APT proxy", default="", help="An HTTP proxy for the installer's downloads, e.g. http://192.168.1.5:3142. Empty: none"),
     ]),
-    ("Armbian", [         # a board (backlog 539): the same keys as Add machine's Board form writes
+    ("Armbian", [         # a board (backlog 539): the same keys as Add machine's Board form writes, and how its build goes
         dict(path=("armbian", "board"), type="string", label="Board", default="", help="Its name at Armbian, like orangepi4-lts"),
         dict(path=("armbian", "encrypt"), type="bool", label="LUKS encryption", default=False,
              help="Its image built encrypted on the machine below; unlocked by its Tang servers (NBDE) or its LUKS password."),
         dict(path=("armbian", "builder"), type="string", label="Built on", default="",
              help="The machine of the network that builds its encrypted image: 4 GB RAM, 30 GB free. Needs LUKS encryption."),
+        dict(path=("armbian", "build_ref"), type="string", label="Build version", default="main",
+             help="Branch, tag or full commit ID of Armbian's build framework. An older one may find its kernel in Armbian's cache."),
+        dict(path=("armbian", "kernel_build"), type="bool", label="Build kernel", default=False,
+             help="If Armbian has no kernel ready, the job stops. Turn this on to build the kernel on the builder instead. This takes hours."),
     ]),
     ("CoreOS (advanced)", [
         dict(path=("coreos", "stream"), type="string", label="Stream", default="stable", help="Fedora CoreOS' update stream: stable, testing or next"),

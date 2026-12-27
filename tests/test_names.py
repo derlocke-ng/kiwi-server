@@ -778,7 +778,7 @@ class TestNames(unittest.TestCase):
         for more in ({"at": "192.0.2.7", "again": True}, {"only": True, "again": True}, {"again": "false"}, {"again": 1}):
             with self.assertRaises(util.KiwiError):         # (it was dropped beside an address: a set-up ran instead)
                 c.argv("setup", ["gate"], **more)
-        self.assertIn('<input type="hidden" name="again" value="1">\n<button class="primary">Install at {{ m.provider }}</button>',
+        self.assertIn('<input type="hidden" name="again" value="1">\n<button class="primary">Install at {{ m.installs_at }}</button>',
                       "".join(web.TEMPLATES.values()))
         with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as f:
             self.assertIn('"Install at %s" % p, "job": job("setup", again=True)', f.read())

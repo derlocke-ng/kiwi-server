@@ -1,5 +1,6 @@
 """Small helpers shared by every module: output, hashing, files."""
 import base64
+import contextlib
 import datetime
 import hashlib
 import os
@@ -329,6 +330,92 @@ def _write(path, data, mode, binary):
         f.write(data)
     os.chmod(tmp, mode)
     settle(tmp, path)
+
+
+class Made:
+    """What one run creates on disk, noted path by path as it does, and taken back when the run fails (the first run,
+    Store.init). Only what is noted here is touched: a file somebody else made meanwhile stays, wherever it lies, and a
+    file that was there before gets its bytes back. A power cut in the middle takes nothing back."""
+
+    def __init__(self):
+        self.folders = []
+        self.files = []         # [path, (bytes, mode) of the file that was there or None, which file it is now or None]
+
+    @staticmethod
+    def _which(path):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
+
+    def folder(self, path, mode=0o700):
+        """`path` and the folders above it, as os.makedirs(exist_ok=True) makes them; the ones missing are this run's."""
+        missing, d = [], os.path.abspath(path)
+        while not os.path.isdir(d):
+            missing.append(d)
+            d = os.path.dirname(d)
+        for d in reversed(missing):
+            try:
+                os.mkdir(d, mode if d == missing[0] else 0o777)
+            except FileExistsError:
+                if not os.path.isdir(d):
+                    raise
+                continue                    # (somebody else made it just now: theirs)
+            self.folders.append(d)
+
+    def created(self, path):
+        """A file this run has just made itself, with O_EXCL."""
+        self.files.append([path, None, self._which(path)])
+
+    @contextlib.contextmanager
+    def file(self, path, new=False):
+        """Around the writing of `path`. `new`: refused when something is there."""
+        if new and os.path.lexists(path):
+            raise KiwiError("%s exists: nothing is written over it" % path)
+        if os.path.islink(path):
+            path = os.path.realpath(path)   # (as _write)
+        was = None
+        if os.path.lexists(path):
+            was = (read_bytes(path), stat.S_IMODE(os.stat(path).st_mode))
+        noted = [path, was, None]
+        tmp, half = tmp_name(path), None    # (_write leaves it behind on a full disk)
+        if not os.path.lexists(tmp):
+            half = [tmp, None, None]
+            self.files.append(half)
+        self.files.append(noted)
+        try:
+            yield
+        finally:
+            noted[2] = self._which(path)
+            if half:
+                half[2] = self._which(tmp)  # (which file the writing left there, if any)
+
+    def undo(self):
+        """Taken back, the newest first, each on its own. Returns what could not be: [(path, what about it)]."""
+        left = []
+        for path, was, which in reversed(self.files):
+            now = self._which(path)
+            if was is None and (now is None or which is None):
+                continue            # (gone again, or the writing never left a file there: one that is there now is not this run's)
+            if now is None or which is None or now != which:    # (moved, or another program's file by now)
+                left.append((path, "it was changed meanwhile, look at it"))
+                continue
+            try:
+                if was is None:
+                    os.remove(path)
+                elif read_bytes(path) != was[0] or stat.S_IMODE(os.stat(path).st_mode) != was[1]:
+                    write_bytes(path, *was)
+            except OSError:
+                left.append((path, "delete it" if was is None else "it was there before and is not put back"))
+        for d in reversed(self.folders):
+            try:
+                os.rmdir(d)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                left.append((d, "it is not empty"))
+        return left
 
 
 def swaps_in_clear(proc="/proc/swaps", sys="/sys"):

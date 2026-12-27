@@ -440,6 +440,21 @@ def _pack(root):
     return buf.getvalue()
 
 
+def with_files(data, more):
+    """A store's tar with the files of `more` ({name: bytes}) in it too, a file of that name replaced: made in memory."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=io.BytesIO(data)) as old, \
+            tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for info in old.getmembers():
+            if info.name not in more:
+                tar.addfile(info, old.extractfile(info) if info.isreg() else None)
+        for name, body in sorted(more.items()):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(body), 0o600
+            tar.addfile(info, io.BytesIO(body))
+    return buf.getvalue()
+
+
 def extract(data, target):
     """A store's tar into a directory. A store is encrypted for public keys, which anyone can
     read: a file that opens is not proof of who made it. So nothing in it may write outside
@@ -630,6 +645,8 @@ def folder_keys_of_both(here, there):
 
 
 class Store:
+    made, left = None, ()       # of init: (recovery key, keyring took its key) once the store exists; what a failed one left
+
     def __init__(self, fleet_dir):
         self.dir = os.path.abspath(fleet_dir)
         self.file = os.path.join(self.dir, FILE)
@@ -1637,41 +1654,82 @@ class Store:
             shutil.rmtree(self._home_runtime(), ignore_errors=True)
             raise
 
-    def init(self, combined=False):
+    def init(self, combined=False, more=None):
         """secrets/ into the store. Returns (recovery key, whether the keyring took the desktop key).
         The plaintext goes only after both keys have been seen to open the file. Its keys are classic
         (X25519); `combined`: classic and post-quantum together (X25519 with ML-KEM-768, age 1.3 or
-        later), an option the person chooses (the owner, 8 Dec 2026: never forced)."""
+        later), an option the person chooses (the owner, 8 Dec 2026: never forced). `more`: {name in
+        secrets/: bytes}, files that go into the store's first snapshot from memory and are written into no
+        directory before it is encrypted (the first run's passwords and keys: setup.first_pins)."""
         if self.exists():
             raise KiwiError("%s already exists" % self.file)
         if os.path.islink(self.link) or not os.path.isdir(self.link):
             raise KiwiError("there is no secrets/ directory in %s" % self.dir)
         pq = bool(combined)
         desktop, recovery = keygen(pq), keygen(pq)
-        fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        with os.fdopen(fd, "w") as f:
-            f.write("# who can open secrets.age: one public key per way of opening it\n"
-                    "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
-        self._write_copy_keys(self.link, copy_key_from(recovery[0]), recovery[1])     # the copies' signature, checked with the recovery key
-        data = snapshot(self.link)
+        # Up to the link to RAM nothing of it counts: any failure (a full disk is an OSError, Ctrl-C no Exception) takes
+        # back what this call made, and only that, so that no secrets.age is left whose recovery key nobody was shown;
+        # `left` says what could not be. From the link on the store exists: `made` has its recovery key, and nothing is
+        # taken back whatever fails.
+        self.made, self.left = None, []
+        run, begun, aside = util.Made(), {}, self.link + ".replaced"
+        text = ("# who can open secrets.age: one public key per way of opening it\n"
+                "# desktop (its secret key is in the keyring)\n%s\n# recovery\n%s\n" % (desktop[1], recovery[1]))
         try:
-            written = self._encrypt(data)
+            fd = os.open(self.recipients, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            run.created(self.recipients)
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+            with run.file(os.path.join(self.link, COPY_KEY)), run.file(os.path.join(self.link, COPY_KEY_FOR)):
+                self._write_copy_keys(self.link, copy_key_from(recovery[0]), recovery[1])   # the copies' signature, checked with the recovery key
+            data = with_files(snapshot(self.link), more) if more else snapshot(self.link)
+            with run.file(self.file, new=True):
+                written = self._encrypt(data)       # (the sum of what it wrote: what this controller saw last)
             for secret, _public in (desktop, recovery):
                 if self._decrypt(secret) != data:
                     raise KiwiError("the secret store did not decrypt to what went in; nothing was removed")
-        except KiwiError:
-            for leftover in (self.file, self.recipients, os.path.join(self.link, COPY_KEY), os.path.join(self.link, COPY_KEY_FOR)):
-                if os.path.exists(leftover):
-                    os.remove(leftover)
+            begun["keyring"] = list_id(text)        # (each noted before it is done: Ctrl-C can fall in between)
+            saved = keyring_put(begun["keyring"], desktop[0])
+            begun["ram"] = self._home_runtime()     # (its name is this new store's id: nobody else's)
+            self._open(data)
+            self._remember_file(written)
+            begun["aside"] = aside
+            os.rename(self.link, aside)
+            begun["moved"] = True
+            begun["link"] = self._tree()
+            os.symlink(begun["link"], self.link)
+            self.made = (recovery[0], saved)
+        except BaseException:
+            if not self.made:
+                self.left = self._init_undone(run, begun)
             raise
-        saved = keyring_put(self.store_id(), desktop[0])
-        self._open(data)
-        self._remember_file(written)
-        aside = self.link + ".replaced"
-        os.rename(self.link, aside)
-        os.symlink(self._tree(), self.link)
-        shutil.rmtree(aside)
-        return recovery[0], saved
+        shutil.rmtree(aside, ignore_errors=True)
+        if os.path.lexists(aside):
+            util.warn("%s is left in plain text: it is secrets/ as it was before the secret store, delete it" % aside)
+        return self.made
+
+    def _init_undone(self, run, begun):
+        """What a failed init made, taken back, each step on its own. Returns what could not be: [(where, what about it)]."""
+        left = []
+        with contextlib.suppress(OSError):
+            if begun.get("link") and os.path.islink(self.link) and os.readlink(self.link) == begun["link"]:
+                os.remove(self.link)
+        still = os.path.isdir(self.link) and not os.path.islink(self.link)
+        if begun.get("aside") and (begun.get("moved") or not still):
+            try:
+                if still:           # (another program's folder of that name by now: nothing goes over it)
+                    raise FileExistsError(self.link)
+                os.rename(begun["aside"], self.link)
+            except OSError:         # never deleted: a person's files are in it
+                left.append((begun["aside"], "it is your secrets folder, name it secrets again"))
+        if begun.get("ram"):
+            shutil.rmtree(begun["ram"], ignore_errors=True)
+            if os.path.lexists(begun["ram"]):
+                left.append((begun["ram"], "delete it"))
+        if begun.get("keyring") and not keyring_clear(begun["keyring"]) and keyring_get(begun["keyring"]):
+            left.append(("the key %s in the keyring" % begun["keyring"], "delete it"))
+        gone = [d for d, _why in left if d == begun.get("aside")]       # (the copy keys went with their folder)
+        return left + [x for x in run.undo() if not (gone and os.path.dirname(x[0]) == self.link)]
 
     def unlock(self, identity):
         from . import answers

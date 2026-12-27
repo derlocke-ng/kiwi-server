@@ -6180,7 +6180,9 @@ class TestSetup(Base):
         del ran[:]
         with mock.patch.object(remote, "run", lambda tgt, script, data=None, **kw: (ran.append((tgt, script, data)), b"ok\nkiwi-rc=0\n")[1]):
             cli.restore_from(moved, roles, ms2, moved.hosts["fig"], moved.hosts["quince"], ["paste"], tgt="core@fig", after=1797600000)
-        self.assertIn("restore --from quince.home --after 1797600000 paste", ran[-1][1])
+            self.assertIn("restore --from quince.home --after 1797600000 paste", ran[-1][1])
+            cli.restore_from(moved, roles, ms2, moved.hosts["fig"], moved.hosts["quince"], ["paste"], tgt="core@fig", every=True)
+        self.assertTrue(ran[-1][1].startswith("KIWI_RESTORE_ALL=1 kiwi-stack restore --from quince.home paste"), ran[-1][1])
         self.assertEqual(ran[-1][2].decode(), way)                                   # on standard input, not in the command
         self.assertIn("put on fig", said)
         remote.run = lambda tgt, script, data=None, **kw: b"restic: lsetxattr: operation not supported\nbackup: paste: its files did not come back\nkiwi-rc=1\n"
@@ -30923,7 +30925,7 @@ class TestRecovery(Base):
                                                             "tags": ["git", "frozen"]}]) + "\n"
             self.assertEqual(cli.main(["backups", f.path, "papaya", "--restore"]), 1)
             self.assertEqual(cli.main(["backups", f.path, "papaya", "--restore", "--from", "quince"]), 1)
-        self.assertEqual(ran, ["kiwi-stack restore vault"])
+        self.assertEqual(ran, ["KIWI_RESTORE_ALL=1 kiwi-stack restore vault"])      # (the machine keeps what came another way)
         self.assertIn("papaya: not restored: git, vpn-server", out.getvalue())
         self.assertIn("the backup servers keep nothing of the apps it runs now", err.getvalue())
         self.assertIn("which app?", err.getvalue())
@@ -31168,6 +31170,8 @@ class TestRecovery(Base):
             with contextlib.redirect_stderr(err):
                 self.assertEqual(cli.main(["backups", f.path, "papaya", "--from-offsite"]), 1)
                 self.assertEqual(cli.main(["backups", f.path, "lychee", "--from-offsite", "a b"]), 1)
+                for name in ("..", ".hidden", "-x", "papaya.kiwi\n"):    # (a path, a hidden file, an option; a newline at the end)
+                    self.assertEqual(cli.main(["backups", f.path, "lychee", "--from-offsite=" + name]), 1, name)
         self.assertEqual(ran[0][0], "core@lychee")
         self.assertTrue(ran[0][1].endswith("/kiwi/backup-offsite.sh bring-back papaya.kiwi"), ran[0][1])
         self.assertTrue(ran[1][1].endswith("bring-back "), ran[1][1])

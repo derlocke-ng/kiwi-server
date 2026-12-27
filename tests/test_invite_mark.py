@@ -51,7 +51,7 @@ class TestInviteMark(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         FakeApi.served, FakeApi.calls = REAL, []
         for patch in (mock.patch.object(controlsync, "Api", FakeApi),
-                      mock.patch.object(controlsync.storemod, "keyring_get", lambda store_id: None),
+                      mock.patch.object(controlsync.storemod, "keyring_held", lambda store_id: None),
                       mock.patch.object(controlsync.storemod, "keygen", lambda pq=False: ("SECRET", "age1public"))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -106,12 +106,14 @@ class TestInviteMark(unittest.TestCase):
                 if (method, path) == ("GET", "/api/ca"):
                     return 200, {"ca": REAL, "store": "the-store" if self.verify else "another-network", "pq": not self.verify}
                 return 200, {"name": "laptop"}
-        asked, kinds = [], []
+        asked, kinds, put = [], [], []
+        # (into the keyring, not a key file: with a key file the keyring is not asked at all)
         with mock.patch.object(controlsync, "Api", Answers), mock.patch.object(controlsync, "pull_api", lambda *a, **k: None), \
-                mock.patch.object(controlsync.storemod, "keyring_get", lambda store_id: asked.append(store_id)), \
+                mock.patch.object(controlsync.storemod, "keyring_held", lambda store_id: asked.append(store_id)), \
+                mock.patch.object(controlsync.storemod, "keyring_put", lambda store_id, secret: put.append(store_id) or True), \
                 mock.patch.object(controlsync.storemod, "keygen", lambda pq=False: kinds.append(pq) or ("SECRET", "age1public")):
-            self.join(util.ca_mark(REAL))
-        self.assertEqual((asked, kinds), (["the-store"], [False]))
+            controlsync.join(os.path.join(self.tmp, "laptop"), "%s/#join=%s.%s" % (URL, RAW, util.ca_mark(REAL)), "laptop")
+        self.assertEqual((asked, put, kinds), (["the-store"], ["the-store"], [False]))
         remote = controlsync.json.loads(util.read_text(os.path.join(self.tmp, "laptop", controlsync.REMOTE)))
         self.assertEqual(remote["store"], "the-store")
 

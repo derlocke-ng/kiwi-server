@@ -476,6 +476,61 @@ def script(win):
         win.update_changes()
         yield 200
 
+    # an action that names its machine is that machine's, wherever one is (backlog 578: while a machine was open, Find's
+    # "Reboot papaya" asked "Reboot sorbet?" and did it; from Overview it was not there, nor a problem row's Reboot…)
+    ran, spawn = [], win.spawn
+    win.spawn = lambda args, *_a, **_kw: ran.append([str(x) for x in args]) or True
+
+    def asked_of(dlg):
+        """What the open dialog says: its title or heading, and every text in it."""
+        got = [dlg.get_title() or ""] + ([dlg.get_heading() or "", dlg.get_body() or ""] if isinstance(dlg, Adw.AlertDialog) else [])
+        return " ".join(got + [x.get_label() for x in walk(dlg) if isinstance(x, Gtk.Label) and x.get_label()])
+    try:
+        for place in (gui.FLEET, ":machines", master):
+            for verb, does in (("Reboot", "restart"), ("Power off", "off")) if win.ui_machine(node)["ok"] else ():
+                at("%s: Find, %s %s" % (place, verb, node))
+                win.select_scope(place)
+                yield 200
+                win.find.set_text("%s %s" % (verb, node))
+                win.find_changed()
+                rows = [x.get_child().get_first_child().get_label() for x in walk(win.found)
+                        if isinstance(x, Gtk.ListBoxRow) and isinstance(x.get_child(), Gtk.Box)]
+                if "%s %s" % (verb, node) not in rows:
+                    raise RuntimeError("Find does not offer it: %s" % rows[:5])
+                win.find_go(rows.index("%s %s" % (verb, node)))
+                yield from settled(300)
+                dlg = win.get_visible_dialog()
+                if dlg is None or dlg.get_heading() != "%s %s?" % (verb, node):
+                    raise RuntimeError("it asks %r" % (dlg and dlg.get_heading()))
+                dlg.emit("response", "go")
+                dlg.force_close()
+                yield 100
+                if [x[2:4] for x in ran] != [[node, does]]:
+                    raise RuntimeError("it would run %s" % ran)
+                ran.clear()
+            for key, _label, _line, _sec in gui.uimod.machine_menu(win.ui_machine(node)):
+                at("%s: machine:%s:%s" % (place, key, node))
+                win.select_scope(place)
+                yield 100
+                then, own = win.ui_action("machine:%s:%s" % (key, node)), win.machine_ways(win.ui_machine(node))[key]
+                if (then is None) != (own is None):
+                    raise RuntimeError("%s has %s here" % (key, "no way" if then is None else "a way its machine has not"))
+                if then is None:
+                    continue
+                then()
+                yield from settled(300)
+                dlg = win.get_visible_dialog()
+                said = asked_of(dlg) if dlg is not None else " ".join(" ".join(x) for x in ran)
+                if node not in said:
+                    raise RuntimeError("it does not name %s: %s" % (node, said[:300]))
+                ran.clear()
+                close_dialogs(win)
+                yield 100
+    finally:
+        win.spawn = spawn
+    win.select_scope(node)
+    yield 200
+
     at("a shared row's switch does what it says")   # (until 22 Dec 2026 it did nothing: its handler was gone by the click)
     did, real = [], win.ui_action
     win.ui_action = lambda do, *_a, **_kw: (lambda: did.append(do))

@@ -7867,7 +7867,7 @@ class Window(Adw.ApplicationWindow):
                          ("plan-host", self.preview_host), ("update-all", self.update_all),
                          ("apply-host", lambda: self.is_host() and self.confirm_apply(self.current_scope)),
                          ("stack-host", self.show_stack), ("folder-host", self.open_folder),
-                         ("remove-host", self.remove_host_dialog),
+                         ("remove-host", lambda: self.is_host() and self.remove_host_dialog(self.current_scope)),
                          ("access", lambda: self.doc.path and self.select_scope(":access")), ("take-in", self.take_in_dialog),
                          ("add-host", self.add_machine_flow), ("add-desktop", self.add_desktop),
                          ("desk-media", self.desk_media), ("desk-join", self.desk_join), ("desk-remove", self.desk_remove),
@@ -11893,8 +11893,10 @@ class Window(Adw.ApplicationWindow):
                 return lambda: self.boot_key_ask(host)
             if key == "new-address":        # it dials from an address no master knows: Allow once
                 return lambda: self.new_address_ask(host)
-            return dict((e[1], e[3]) for e in self.machine_menu() if e).get(
-                next((lb for k, lb, _l, _s in areasmod.MACHINE_MENU if k == key), ""))
+            if not path or host not in self.doc.hosts() and host not in self.status:
+                return None
+            m = self.ui_machine(host)       # (the machine the `do` names, wherever one is: never the one on show, backlog 578)
+            return self.machine_ways(m).get(key) if key in [e[0] for e in uimod.machine_menu(m)] else None
         table = {
             "check": self.refresh, "preview": lambda: (self.select_scope(host), self.preview_host()),
             "netboot-cancel": lambda: (self.netboot_forget(host), self.spawn(
@@ -14153,15 +14155,12 @@ class Window(Adw.ApplicationWindow):
         if isinstance(there, AccountsDialog) and getattr(there, "nav", None) is not None:
             there.sub("new")            # (still asking the accounts: their page, with its New account…)
 
-    def machine_menu(self):
-        """A machine's ⋮ (areas.MACHINE_MENU, as on the control page): its rarer actions, each asking first where it did
-        in its Actions, then its install media and what kiwi-server makes of its settings."""
-        name = self.current_scope
-        if not self.is_host():
-            return []
-        m = self.ui_machine(name)
+    def machine_ways(self, m):
+        """What each entry of areas.MACHINE_MENU does to the machine `m` (ui_machine's), by its key; None: not now. Its ⋮ and
+        every `machine:KEY:NAME` of the shared places have it from here, so each acts on the machine it names."""
+        name = m["name"]
         answers = bool(m["ok"])
-        then = {"reboot": (lambda: self.power_ask(name, "restart", "Reboot")) if answers else None,
+        return {"reboot": (lambda: self.power_ask(name, "restart", "Reboot")) if answers else None,
                 "reboot-self": (lambda: self.power_ask(name, "restart", "Reboot", self_unlock=True)) if answers else None,
                 "poweroff": (lambda: self.power_ask(name, "off", "Power off")) if answers else None,
                 "mtu": lambda: self.spawn(["mtu", self.doc.path, name], "Measuring %s's MTU…" % name),
@@ -14172,10 +14171,19 @@ class Window(Adw.ApplicationWindow):
                 "in-use": lambda: self.master_use_ask(name), "standby": lambda: self.master_back_ask(name),
                 "luks": lambda: self.show_luks(name),
                 "luks-new": (lambda: self.luks_new_ask(name)) if answers or m["new"] else None,
+                "netboot": None if uimod.netboot_entry(m).get("off") else (lambda: self.netboot_ask(name)),
                 "rebuild": lambda: RebuildDialog(self, name).present(self),
-                "remove": self.remove_host_dialog}
+                "remove": lambda: self.remove_host_dialog(name)}
+
+    def machine_menu(self):
+        """A machine's ⋮ (areas.MACHINE_MENU, as on the control page): its rarer actions, each asking first where it did
+        in its Actions, then its install media and what kiwi-server makes of its settings."""
+        name = self.current_scope
+        if not self.is_host():
+            return []
+        m = self.ui_machine(name)
+        then = self.machine_ways(m)
         reinstall = uimod.netboot_entry(m)
-        then["netboot"] = None if reinstall.get("off") else (lambda: self.netboot_ask(name))
         why = {"netboot": reinstall["line"]} if reinstall.get("off") else {}
         act = lambda action: (lambda: self.activate_action(action, None))    # noqa: E731
         # (sections with a line between, the last one Rebuild… and Remove…; Install media and Inspect before it, from
@@ -14342,10 +14350,10 @@ class Window(Adw.ApplicationWindow):
         dlg.connect("response", resp)
         dlg.present(self)
 
-    def remove_host_dialog(self):
+    def remove_host_dialog(self, name):
         """Remove…: out of the network, or erased first: the same place as the control page's (uimod.remove_place). The machines
         are asked beside the open dialog; Remove alone does not wait for them."""
-        name, path = self.current_scope, self.doc.path
+        path = self.doc.path
         if not path or self.doc.dirty:
             def out():
                 self.doc.remove_host(name)
@@ -15429,7 +15437,7 @@ class Window(Adw.ApplicationWindow):
         from kiwiserver import luks as luksmod
         place = uimod.luks_new_place(self.ui_machine(name))
         form = next(p for p in place["parts"] if p["kind"] == "form")
-        dlg = Adw.AlertDialog(heading=place["title"], body="\n\n".join([form["info"]] + [p["text"] for p in place["parts"] if p["kind"] == "note"]))
+        dlg = Adw.AlertDialog(heading="%s: %s" % (name, place["title"]), body="\n\n".join([form["info"]] + [p["text"] for p in place["parts"] if p["kind"] == "note"]))
         rows, box, wrong = {}, Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE), Gtk.Label(
             css_classes=["error"], wrap=True, visible=False)
         for f in form["fields"]:

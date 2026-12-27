@@ -15773,8 +15773,8 @@ def build_parser():
     s.add_argument("--undo", action="store_true", help="ca: back to the old CA while the rotation is under way")
     s.add_argument("--switch", action="store_true", help="wireguard: the master takes its new WireGuard key now; refused "
                    "while a machine or device has not fetched it")
-    s.add_argument("--anyway", nargs="?", const="", metavar="NAME,NAME", help="wireguard --switch: also while a machine or device has "
-                   "not fetched the new WireGuard key; it is cut off from the VPN until it has it. With names (--anyway=a,b): only these")
+    s.add_argument("--anyway", nargs="?", const="", metavar="NAME,NAME", help="wireguard --switch: cut off whoever has not "
+                   "fetched the new WireGuard key, until it has it; --anyway=a,b: only these")
     s.add_argument("--back", action="store_true", help="wireguard: after the switch, the old WireGuard key on the master again")
     s.add_argument("--cancel", action="store_true", help="wireguard: before the switch, the new WireGuard key forgotten")
     s.add_argument("--tell", action="store_true", help="ca, wireguard: say the step on the network's notification channels "

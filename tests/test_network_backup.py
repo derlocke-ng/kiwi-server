@@ -250,6 +250,14 @@ class TestNetworkBackup(StoreBase):
         self.assertEqual(len(said), 1)
         self.assertIn("more than the 64 MB the control page takes", said[0])
 
+    def test_a_secrets_folder_alone_means_another_network_is_there(self):
+        data = backup.create_copy(self.fleet_with())
+        into = os.path.join(self.tmp, "back")
+        os.makedirs(os.path.join(into, "secrets"))
+        with self.assertRaisesRegex(KiwiError, "holds a network already"):
+            backup.restore_copy(data, self.recovery, into)
+        self.assertEqual(os.listdir(into), ["secrets"])
+
     def test_a_restore_cut_off_goes_on_and_another_network_is_never_touched(self):
         data = backup.create_copy(self.fleet_with("notes.txt"))
         _m, files = backup.read_copy(data)
@@ -276,6 +284,46 @@ class TestNetworkBackup(StoreBase):
             with self.assertRaisesRegex(KiwiError, "holds a network already"):
                 backup.restore_copy(data, "key", into)
             self.assertEqual(util.read_bytes(os.path.join(into, "fleet.yaml")), b"changed since\n")
+
+    def test_a_cut_short_copy_identifies_no_recovery_key(self):
+        data = backup.create_copy(self.fleet_with())
+        self.assertIsNone(recovery._recovery_in(data[:100]))
+
+    def test_a_removed_machines_key_does_not_count_against_a_current_copy(self):
+        fleet = self.fleet_with()
+        now = int(time.time())
+        recovery.record_copy(fleet, hosts=["gone"], now=now)
+        self.rotated(fleet)
+        recovery.record_copy(fleet, fetched=True, now=now)
+        self.assertIs(self.check(fleet)["ok"], True)
+
+    def test_an_unreadable_key_replaces_the_previous_copys_fingerprint_with_unknown(self):
+        from kiwiserver import cli
+        f = self.fleet_with()
+        recovery.record_copy(f, fetched=True, now=10)
+        with mock.patch.object(recovery, "recovery_public", side_effect=OSError("cannot read the store")):
+            recovery.record_copy(f, fetched=True, now=20)
+        copy = cli.fleet_state(f)["copy"]
+        self.assertEqual((copy["fetched"], copy["keys"]["fetched"]), (20, "?"))
+
+    def test_a_failed_copy_note_warns_and_leaves_the_backup_usable(self):
+        from kiwiserver import cli
+        f = self.fleet_with()
+        data = backup.create_copy(f)
+        with mock.patch.object(cli, "change_state", side_effect=OSError("disk full")), mock.patch.object(util, "warn") as warn:
+            recovery.record_copy(f, fetched=True, data=data)
+        self.assertIn("disk full", warn.call_args[0][0])
+        self.assertEqual(recovery._recovery_in(data), recovery.recovery_public(f))
+
+    def test_a_copy_without_a_recovery_recipient_has_no_fingerprint(self):
+        f = self.fleet_with()
+        manifest, files = backup.read_copy(backup.create_copy(f))
+        recipients = backup.storemod.RECIPIENTS
+        self.assertIn(b"# recovery", files[recipients])
+        files[recipients] = files[recipients].replace(b"# recovery", b"# office")
+        data = backup.pack(manifest["fleet"], files)
+        backup.read_copy(data)
+        self.assertIsNone(recovery._recovery_in(data))
 
 
 if __name__ == "__main__":

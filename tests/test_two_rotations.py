@@ -74,7 +74,8 @@ class Case(tk.Base):
                 key = data.decode()[end:].split("PrivateKey = ")[1].split()[0]
                 self.vpn_state["server"] = {"privateKey": key, "publicKey": wgeasy.public_key(key)}
         if "wg show wg0 public-key" in _script:        # which key its running VPN server has
-            return b"key %s\n" % self.vpn_state["server"]["publicKey"].encode()
+            has = self.vpn_state["server"]["publicKey"]
+            return ("saved %s\nkey %s\n" % ("yes" if "grep -qF -- %s " % has in _script else "no", has)).encode()
         return b"given\n" if data else json.dumps(self.vpn_state).encode()
 
     # ---- the rotations, each run to where it goes by itself ----

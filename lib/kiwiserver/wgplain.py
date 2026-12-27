@@ -289,13 +289,17 @@ fi
 """
 
 
-def push(host, tgt, runner=subprocess.run, loaded=None):
+def push(host, tgt, runner=subprocess.run, loaded=None, state=None):
     """The conf onto a running master now, loaded at once by its run.sh, so that a device added gets in at once; the pieces
     carry the same file at the master's next update. wg-easy's state file beside it gets the same peers: a master switched
     back to wg-easy starts with every peer it has now. Whether the file changed there; `loaded`: a dict that gets
-    {host's name: whether its running VPN server has this conf now} (else it does within ten seconds)."""
-    text = util.read_bytes(conf_path(host.fleet, host.name))
-    state = util.read_bytes(state_path(host.fleet, owner(host)))
+    {host's name: whether its running VPN server has this conf now} (else it does within ten seconds). `state`: these peers and
+    this server key instead of the network data's (rotate: a key the master has to run with before the data names it)."""
+    if state is None:
+        text = util.read_bytes(conf_path(host.fleet, host.name))
+        state = util.read_bytes(state_path(host.fleet, owner(host)))
+    else:
+        text, state = server_conf(state, owner(host)).encode(), (json.dumps(state, indent=2) + "\n").encode()
     f = shlex.quote(_conf_on(host))
     j = shlex.quote(_conf_on(host)[:-len(".conf")] + ".json")
     script = ('mkdir -p "$(dirname %s)"\numask 077\nhead -c %d > %s.new\ncat > %s.new\n'

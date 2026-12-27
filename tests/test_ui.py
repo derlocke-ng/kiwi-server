@@ -1860,16 +1860,22 @@ class PlacesTest(unittest.TestCase):
         # Switch now names who has not fetched the new key; without a control node's word nobody can be named, and it says so
         rot = made_up_rotation(True)
         w = next(w for w in rot["wireguard"] if w["name"] == "crumble")
-        for waits, do, says in (([], "switch", "follow by themselves"),
-                                ([{"name": "annas-pixel", "why": "x"}], "switch-anyway", "Not fetched yet: annas-pixel. They are cut off"),
-                                (None, "switch-anyway", "whoever has not fetched the new key is cut off")):
-            w.pop("switch_waits", None)
-            w.update({} if waits is None else {"switch_waits": waits})
+        for more, do, says in (({"switch_waits": []}, "switch", "follow by themselves"),
+                               ({"switch_waits": [{"name": "annas-pixel", "why": "x"}, {"name": "desk", "why": "x"}]},
+                                "switch-anyway:annas-pixel,desk", "Not fetched yet: annas-pixel, desk. They are cut off"),
+                               ({"switch_waits": None, "switch_unknown": "the list is broken"}, "switch-anyway",
+                                "Not known who has fetched the new key: the list is broken. Whoever has not is cut off"),
+                               ({}, "switch", "whoever has not fetched the new key is cut off")):      # (the command decides, and may refuse)
+            for k in ("switch_waits", "switch_unknown"):
+                w.pop(k, None)
+            w.update(more)
             shown = next(r for p in ui.rotate_keys(made_up_net(side="app"), rot)["parts"] if p["kind"] == "group" for r in p["rows"]
                          if r["title"] == "crumble")["buttons"][0]
             self.assertEqual(shown["do"], "rotate:wireguard:crumble:" + do)
             self.assertIn(says, shown["ask"][1])
         self.assertEqual(ui.rotate_job("wireguard:crumble:switch-anyway")["argv"], ["wireguard", "crumble", "--switch", "--anyway"])
+        self.assertEqual(ui.rotate_job("wireguard:crumble:switch-anyway:a,b")["fields"],
+                         {"action": "rotate-wireguard", "module": "crumble", "at": "switch-anyway:a,b"})
         self.assertIn("annas-pixel", rows["crumble: devices to update"]["sub"])
         # each do as each side runs it
         self.assertEqual(ui.rotate_job("ssh"), {"fields": {"action": "rotate"}, "argv": ["ssh"], "busy": "Rotating SSH keys…"})

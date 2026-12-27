@@ -107,12 +107,19 @@ looks after takes it by itself:
    (`vpn_next` in `GET /api/devices/NAME`; a phone Kiwi has not fetched its config from for 30
    days no longer counts); at once when the master has no window. *Switch now* does it at once;
    while somebody has not fetched the new key, it names them and asks (command line: refused without `--anyway`),
-   because they are cut off from the VPN until they have it. The master's VPN server takes the new key (wg-easy
-   starts again for it), and the master is asked which key it runs with (`wg show wg0 public-key`), for up to five
-   minutes where the connection ended with the old key. With any other answer, or none, the old key is put back on the
-   master, no config changes and the switch fails and says what the master answers with. A master that cannot say its key
-   beforehand is not switched at all. Its standby masters take the same key and are asked too. The network data's
-   copy of the master's VPN server and every WireGuard config the network keeps name the new key. The machines'
+   because they are cut off from the VPN until they have it. One function decides who that is, for the control
+   page, its API and the command line (`rotate.switch_waits`). When it cannot know (a list that cannot be read, a
+   control node that does not say it), the switch is refused and says what is not known; the control node does not
+   switch by itself then either. The master is asked which key its running VPN server has
+   (`wg show wg0 public-key`) and whether the file it starts from names the same one: before the switch, where a
+   master that cannot say its key, or has one the network does not know, is left as it is; and after it, for up to
+   five minutes where the connection ended with the old key. The master's VPN server takes the new key (wg-easy
+   starts again for it). With any other answer, or none, the old key is put back on the master and asked for the
+   same way; no config changes, and the switch fails and says what the master answered with. Only when the master
+   is known to have the new key do the network data's copy of its VPN server, its standby masters (asked too) and
+   every WireGuard config the network keeps get it. From before the master is touched until then a mark is on the
+   disk (`put` in `secrets/rotation.json`): a switch that was cut off is switched again, a way back that was cut
+   off is gone back again, and until then neither *Cancel* nor *Finish* is possible. The machines'
    tunnels to it are gone until they follow (step 3): about 3 to 4 minutes, which is why it waits for the window.
 3. **Follow.** A machine or desktop whose tunnel to that master stays silent for 150 seconds takes
    the other of the two keys and starts the tunnel again (the machine agent; on a desktop the
@@ -126,7 +133,7 @@ looks after takes it by itself:
 
 **The way back:** before the switch, *Cancel* forgets the new key (refused when a switch was cut off and
 the master may have the new one: switch it again first). After it, *Back to the old
-key* puts the old key on the master again, and the machines and desktops that took the new one
+key* puts the old key on the master again (checked the same way), and the machines and desktops that took the new one
 go back the same way: silent for 150 seconds, the other key. The control node does not switch
 again by itself after that: *Switch now* does.
 
@@ -156,7 +163,7 @@ is behind, and the message names each with why:
 The agents say it in their reports: the SHA-256 fingerprints of the CA certificates they check the
 control node with, the master keys their tunnels name, the new keys announced to them, and on a
 master its VPN server's key. Nothing secret. `kiwi-server rotate … --finish --skip NAME` leaves a
-machine out (one that is gone for good).
+machine out (one that is gone for good). A switch has no `--skip`: `--switch --anyway`.
 
 Once nothing waits, the control node finishes by itself a day later, with an audit line and a
 notification; the row says when. Someone falling behind in between starts the day again.

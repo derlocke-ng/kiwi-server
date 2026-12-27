@@ -1247,83 +1247,197 @@ def plain_devices(fleet, key):
 ASK_EVERY = 5           # seconds between two tries of a master that does not answer
 UNREAD_FOR = 300        # seconds a master is asked for its key again: a computer that reaches it through the VPN is out until its tunnel follows
 
-# the key the master's running VPN server has (its conf can name another one: a conf that was put there and not loaded)
+# the key the master's running VPN server has, and whether the file it starts from (@FILE@) names @WANT@ too: either can have the
+# other key (a file that was put there and not loaded, one that could not be written). "off" only when the container is known not to run
 _KEY_SH = """[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
 rt=${STACK_RUNTIME:-podman} c=${STACK_PREFIX:-km}-vpn-server n=0
 while :; do
-  got=$("$rt" exec "$c" wg show wg0 public-key 2>/dev/null) || got=
+  got=$("$rt" exec "$c" wg show wg0 public-key 2>&1) || got="- $got"
   n=$((n + 1))
   [ "$got" != @WANT@ ] && [ "$n" -lt @TRIES@ ] || break
   sleep 2
 done
-echo "key ${got:-none}"
+case "$got" in "- "*) names=$("$rt" ps --format '{{.Names}}' 2>/dev/null) || names=$c
+  printf '%s\\n' "$names" | grep -qxF "$c" || got=off;; esac
+if grep -qF -- @WANT@ @FILE@ 2>/dev/null; then echo "saved yes"; else echo "saved no"; fi
+echo "key $got"
 """
 
 
+class Answer:
+    """What a master says of its WireGuard key: `key`, the public key its running VPN server has or ""; `saved`, whether the file it
+    starts from names the key it was asked for; `off`, its VPN server is known not to run; `why`, why there is no `key`."""
+
+    def __init__(self, key="", saved=False, off=False, why=""):
+        self.key, self.saved, self.off, self.why = key, saved, off, why
+
+    def has(self, public):
+        """It runs with this key (the one it was asked for), and starts with it again."""
+        return self.key == public and self.saved
+
+
 def _key_of(h, tgt, want, runner, tries=20, reach=None):
-    """(the public key h's running VPN server answers with or "", why it could not be read): asked every two seconds until it is
-    `want`, `tries` times. `reach`: a connection that ends is made again, for UNREAD_FOR (the new key cuts one through the VPN)."""
-    script = _KEY_SH.replace("@WANT@", shlex.quote(want)).replace("@TRIES@", str(tries))
-    end, again = time.monotonic() + UNREAD_FOR, False
+    """The Answer of h, asked every two seconds until its running VPN server has the key `want`, `tries` times. `reach`: a
+    connection that ends is made again, for UNREAD_FOR (a key that changes cuts one through the VPN)."""
+    from . import backup as backupmod, wgplain
+    f = wgplain._conf_on(h) if wgplain.plain(h) else backupmod._wireguard_file(h)
+    script = _KEY_SH.replace("@WANT@", shlex.quote(want)).replace("@TRIES@", str(tries)).replace("@FILE@", shlex.quote(f))
+    end, again, most = time.monotonic() + UNREAD_FOR, False, 2 * tries + 60
     while True:
         try:
-            out = remote.run(tgt, script, runner=runner, timeout=2 * tries + 60, strict=again)
-            got = re.search(rb"(?m)^key ([A-Za-z0-9+/]{43}=)$", out or b"")
-            return (got.group(1).decode(), "") if got else ("", "its VPN server does not run")
+            out = (remote.run(tgt, script, runner=runner, timeout=most, strict=again) or b"").decode(errors="replace")
+            got = re.search(r"(?m)^key (.*)$", out)
+            text, saved = got.group(1).strip() if got else "", bool(re.search(r"(?m)^saved yes$", out))
+            if re.fullmatch(r"[A-Za-z0-9+/]{43}=", text):
+                return Answer(text, saved)
+            if text == "off":
+                return Answer(saved=saved, off=True, why="its VPN server does not run")
+            return Answer(saved=saved, why="its VPN server gave no key: %s" % (text.removeprefix("-").strip()[:160] or "no answer"))
         except KiwiError as e:
             why = str(e)
-        if reach is None or time.monotonic() >= end:
-            return "", why
-        time.sleep(ASK_EVERY)
-        try:
-            tgt, again = reach(h), True
-        except KiwiError:
-            pass
+        while True:                     # (to where it is reached now; no way there is asked for again too, until the time is over)
+            if reach is None or time.monotonic() >= end:
+                return Answer(why=why)
+            time.sleep(ASK_EVERY)
+            try:
+                tgt, again = reach(h), True
+                break
+            except KiwiError as e:
+                why = str(e)
+        most = max(10, min(most, int(end - time.monotonic())))
 
 
-def _master_takes(h, tgt, reach, private, public, was_private, was_public, runner):
-    """The master's VPN server from the key `was_public` to `public`, and asked whether it runs with it: its state (_master_put).
-    When it does not, or cannot be asked, `was` is put back, so that the network's data, the master and the configs agree, and
-    a NotTaken says what it answers with."""
+def _master_takes(h, tgt, reach, new, was, runner):
+    """The master's VPN server from the key `was` to `new` (each its private and public half), and asked whether it runs with it
+    and starts with it again: its state (_master_put). When not, or when it cannot be asked, `was` is put back and asked for the
+    same way, and a NotTaken says what it answered with. Nothing in the network's data changes here."""
     lost = []
-    st = _master_put(h, tgt, private, public, runner, lost)
-    got, why = _key_of(h, tgt, public, runner, reach=reach)
-    if got == public:
+    st = _master_put(h, tgt, new[0], new[1], runner, lost)
+    got = _key_of(h, tgt, new[1], runner, reach=reach)
+    if got.has(new[1]):
         return st
-    says = ("still answers with the one it had" if got == was_public else "answers with another one, %s" % got
-            if got else "does not say which WireGuard key it has (%s)" % why) + ("; %s" % lost[0] if lost and got else "")
-    if not was_private:
+    says = ("runs with it, but the file it starts from does not name it" if got.key == new[1] else
+            "still answers with the one it had" if got.key == was[1] else "answers with another one, %s" % got.key if got.key else
+            "does not say which WireGuard key it has (%s)" % got.why) + ("; %s" % lost[0] if lost and got.key else "")
+    if not was[0]:
         raise NotTaken(says, "the key it had is not in the network data")
-    lost = []
+    st, lost = None, []
     try:
         tgt = reach(h)
-        _master_put(h, tgt, was_private, was_public, runner, lost)
-        got, why = _key_of(h, tgt, was_public, runner)
+        st = _master_put(h, tgt, was[0], was[1], runner, lost)
+        got = _key_of(h, tgt, was[1], runner, reach=reach)
     except KiwiError as e:
-        got, why = "", str(e)
-    raise NotTaken(says, "" if got == was_public else str(lost[0]) if lost else why or "it answers with %s" % got)
+        got = Answer(why=str(e))
+    raise NotTaken(says, "" if st and got.has(was[1]) else got.why or (
+        "the file it starts from does not name it" if got.key == was[1] else "it answers with %s" % got.key) + (
+            "; %s" % lost[0] if lost else ""), st)
 
 
 class NotTaken(KiwiError):
     """A master whose VPN server did not take a WireGuard key: `says`, what it answers with; `unsure`, why the key it had
-    is not known to be on it again ("": it is)."""
+    is not known to be on it again ("": it is, running and in its file); `state`: its VPN server's state with that key."""
 
-    def __init__(self, says, unsure=""):
+    def __init__(self, says, unsure="", state=None):
         super().__init__(says)
-        self.says, self.unsure = says, unsure
+        self.says, self.unsure, self.state = says, unsure, state
 
 
 def _standby_answers(x, tgt, public, runner):
-    """A KiwiError when the standby master's VPN server runs with another key than its master's. One that does not run takes
-    its key at its start."""
-    got, _why = _key_of(x, tgt, public, runner, tries=5)
-    if got and got != public:
+    """A KiwiError when the standby master's VPN server does not have its master's key, or cannot be asked. One that is known not
+    to run takes the key from its file at its start."""
+    got = _key_of(x, tgt, public, runner, tries=5)
+    if got.key and got.key != public:
         raise KiwiError("its VPN server answers with another WireGuard key")
+    if not got.key and not got.off:
+        raise KiwiError("it does not say which WireGuard key it has (%s)" % got.why)
+    if not got.saved:
+        raise KiwiError("the file its VPN server starts from does not name the WireGuard key")
+
+
+def _move_key(fleet, state, entry, h, to, reach, say, runner, keep):
+    """The master from one of its rotation's two keys to the other (`to` "new": the switch, "old": the way back), then all that
+    follows it. entry["put"] stands, on the disk too (`keep`), from before the master is touched until everything names one key:
+    while it does, it is not known which key the master has, and nothing is forgotten or finished. The master is asked first, so
+    that nothing changes on one that cannot say its key. How many configs name the key now."""
+    from . import wgeasy
+    frm, copy = "old" if to == "new" else "new", _wg_copy(fleet, h.name)
+    server = json.loads(util.read_text(copy))["server"] if os.path.isfile(copy) else {}
+    files = {"new": _wg_key(fleet, h.name, "next"), "old": _wg_key(fleet, h.name, "old")}
+
+    def private(which):                 # its private half: the network data's, else the rotation's own copy of it
+        got = server.get("privateKey") if server.get("publicKey") == entry[which] else \
+            util.read_text(files[which]).strip() if os.path.isfile(files[which]) else ""
+        return got if got and wgeasy.public_key(got) == entry[which] else ""
+    no = "%s %s, nothing changed: " % (h.name, "is not switched" if to == "new" else "does not go back")
+    if not private(to):
+        raise KiwiError(no + "its %s WireGuard key is not in the network data" % to)
+    tgt = reach(h)
+    got = _key_of(h, tgt, entry[frm], runner, tries=1)
+    if not got.key:                     # (one that cannot say its key cannot say later that it took the other)
+        raise KiwiError(no + "it does not say which WireGuard key it has (%s)" % got.why)
+    if got.key not in (entry["old"], entry["new"]):
+        raise KiwiError(no + "it answers with a WireGuard key the network does not know, %s" % got.key)
+    if not private(frm) and got.key != entry[to]:
+        raise KiwiError(no + "the WireGuard key it has is not in the network data, so it could not be put back")
+    keys = {which: (private(which), entry[which]) for which in ("old", "new")}
+    if to == "new" and keys["old"][0]:  # for the way back (--back)
+        util.write_text(files["old"], keys["old"][0] + "\n", 0o600)
+    again = entry.get("put")            # one that was cut off: the master, and what follows it, may have either key
+    entry["put"] = again or time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    _save(fleet, state)
+    try:
+        if keep:
+            keep()
+        st = _master_takes(h, tgt, reach, keys[to], keys[frm], runner)
+    except KiwiError as e:
+        back = isinstance(e, NotTaken) and not e.unsure
+        if back and again:
+            _follow_key(fleet, h, e.state, entry[to], keys[frm], reach, say, runner)
+        if back or not again and not isinstance(e, NotTaken):       # (any other error came before the master was touched)
+            entry.pop("put")
+            _save(fleet, state)
+        if not isinstance(e, NotTaken):
+            raise
+        e.configs = "" if again else "No WireGuard config changed, and "
+        raise
+    return _follow_key(fleet, h, st, entry[frm], keys[to], reach, say, runner)
+
+
+def _follow_key(fleet, h, st, frm, key, reach, say, runner):
+    """What follows a master that has the WireGuard key `key` (its private and public half) instead of `frm`: the network data's
+    copy of its VPN server (`st`: its state), its standby masters, and every config the network keeps. The same again changes
+    nothing. How many configs changed."""
+    from . import backup as backupmod, wgplain
+    standbys = [x for x in fleet.hosts.values() if getattr(x, "standby_of", None) == h.name]
+    if wgplain.plain(h):
+        peers = wgplain.Peers(fleet, h)         # (as they are now: a device can have been added while the master was asked)
+        peers.set_server_key(key[0])
+        if peers.state["clients"] != st["clients"]:
+            try:
+                wgplain.push(h, reach(h), runner)
+            except KiwiError as e:
+                say("%s gets the devices added meanwhile with its next update: %s" % (h.name, e))
+    else:
+        util.write_text(_wg_copy(fleet, h.name), json.dumps(st, indent=2) + "\n", 0o600)      # (a RAM master gets it back from here)
+        if any(wgplain.plain(x) for x in standbys):
+            wgplain.write_confs(fleet, h, st)
+    for x in standbys:                          # the same key answers on each standby master
+        try:
+            there = reach(x)
+            if wgplain.plain(x):
+                wgplain.push(x, there, runner)
+            else:
+                backupmod.put_back_wireguard(x, there, runner)
+            _standby_answers(x, there, key[1], runner)
+            say("%s (its standby master) has the same WireGuard key" % x.name)
+        except KiwiError as e:
+            say("%s (its standby master) waits: %s. Apply it when it is reachable" % (x.name, e))
+    return len(_rekey_configs(fleet, frm, key[1]))
 
 
 def not_fetched(master, waits, app=False):
     """The refusal of a switch by hand while somebody has not got the master's new WireGuard key (wireguard_waits, step "switch",
-    and the phones: Control.phone_waits): NamedError "switch-waits", `waits` its [(name, why)]. `app`: the page says it."""
+    and the phones: switch_waits): NamedError "switch-waits", `waits` its [(name, why)]. `app`: the page says it."""
     from . import facts
     who, names, have = waits_words(waits), facts.listed([n for n, _w in waits], 120), "has" if len(waits) == 1 else "have"
     page = ("%s is not switched: %s %s not fetched its new WireGuard key yet. Switching now cuts them off from the VPN until they have it"
@@ -1335,26 +1449,33 @@ def not_fetched(master, waits, app=False):
     return e
 
 
+def not_known(master, why):
+    """The refusal of a switch by hand when it cannot be said who has fetched the master's new WireGuard key."""
+    page = "%s is not switched: it is not known who has fetched its new WireGuard key (%s). Whoever has not is cut off from the VPN " \
+           "until they have it" % (master, why)
+    return util.Worded("%s: --anyway switches all the same" % page, "%s" % page)
+
+
 def _master_put(h, tgt, private, public, runner, lost=None):
-    """The master's VPN server (wg-easy) with this server key; it starts again with it (its tunnels stop for a
-    few seconds). The state file as it is there now, with the new key, is returned. `lost`: a list that gets the error of a
+    """The master's VPN server with this server key; wg-easy starts again with it (its tunnels stop for a few seconds). Its state
+    with that key is returned; the network's data stays as it is until the master is known to have it (_follow_key). `lost`: a list that gets the error of a
     connection that ended meanwhile (one through the VPN does, with the key): the master has to be asked then."""
     import json
     from . import backup as backupmod, wgplain
-    if wgplain.plain(h):            # plain WireGuard: the network's data, loaded there without a restart (wg syncconf)
-        peers = wgplain.Peers(h.fleet, h)
-        peers.set_server_key(private)       # (also when the state names it: a cut can have left the conf behind)
+    if wgplain.plain(h):            # plain WireGuard: the peers of the network's data, loaded there without a restart (wg syncconf)
+        st = wgplain.Peers(h.fleet, h).state
+        st["server"]["privateKey"], st["server"]["publicKey"] = private, public
         try:
-            wgplain.push(h, tgt, runner)
+            wgplain.push(h, tgt, runner, state=st)
         except KiwiError as e:
             if lost is None:
                 raise
             lost.append(e)
-        return peers.state
+        return st
     st = backupmod.wireguard_state(h, tgt, runner)
     st["server"]["privateKey"], st["server"]["publicKey"] = private, public
     f = shlex.quote(backupmod._wireguard_file(h))
-    script = ('umask 077\ncat > %s.new && { chmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new; } && mv %s.new %s\n'
+    script = ('umask 077\ncat > %s.new && { chmod --reference=%s %s.new 2>/dev/null || chmod 600 %s.new; } && mv %s.new %s || exit 1\n'
               'systemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
               'echo given' % (f, f, f, f, f, f))
     try:
@@ -1369,7 +1490,7 @@ def _master_put(h, tgt, private, public, runner, lost=None):
 
 
 def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False, cancel=False, why="",
-              say=util.say, runner=subprocess.run, waits=(), window=""):
+              say=util.say, runner=subprocess.run, waits=(), window="", keep=None):
     """A master's WireGuard key rotated in three steps: begun (the new key made and announced: every machine's
     pieces and every desktop's profile name it beside the old one), switch (the master's VPN server and its
     standby masters take it; every config the network keeps names it; machines and desktops whose tunnel to it
@@ -1377,14 +1498,15 @@ def wireguard(fleet, master, reach=None, switch=False, finish=False, back=False,
     master again; `cancel`: before it, the new key forgotten. Returns the devices that need a new WireGuard config.
     Announced, the control node switches it in the master's maintenance window (`window`, as a person reads it)
     once every machine and desktop with a tunnel to it has the new key; the switch is at once with `switch`.
-    `waits`: who a finish waits for (wireguard_waits): refused while there is one."""
+    `waits`: who a finish waits for (wireguard_waits): refused while there is one. `keep()`: the secret store onto the disk, before
+    the master is touched: a power cut leaves what a cancel and a finish need to know."""
     if master not in fleet.hosts:
         raise KiwiError("%s is not a master of this network with a VPN server" % master)
     with _one(fleet, "wireguard:" + master):
-        return _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, runner, waits, window)
+        return _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, runner, waits, window, keep)
 
 
-def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, runner, waits, window):
+def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, runner, waits, window, keep):
     from . import wgeasy
     h = fleet.hosts.get(master)
     if h is None or getattr(h, "standby_of", None) or "vpn-server" not in (h.modules or []):
@@ -1393,7 +1515,6 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
     rot = state.setdefault("wireguard", {})
     entry = rot.get(master)
     reach = reach or remote.reach
-    standbys = [x for x in fleet.hosts.values() if getattr(x, "standby_of", None) == master]
 
     def stamp():
         return time.strftime("%Y-%m-%dT%H:%M:%S%z")
@@ -1408,7 +1529,7 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
                               "the last switch of %s did not end, and it may have its new WireGuard key: Switch now again first" % master)
         rot[master] = None
         _save(fleet, state)
-        for p in (_wg_key(fleet, master, "next"),):
+        for p in (_wg_key(fleet, master, "next"), _wg_key(fleet, master, "old")):
             if os.path.isfile(p):
                 os.remove(p)
         say("the new WireGuard key of %s is forgotten: the machines and desktops drop it with their next pieces and profile" % master)
@@ -1416,38 +1537,22 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
     if back:
         if not entry or not entry.get("switched"):
             raise KiwiError("%s has not taken a new WireGuard key: nothing to go back from" % master)
-        old_private = util.read_text(_wg_key(fleet, master, "old")).strip()
-        copy = json.loads(util.read_text(_wg_copy(fleet, master)))["server"] if os.path.isfile(_wg_copy(fleet, master)) else {}
         try:
-            st = _master_takes(h, reach(h), reach, old_private, entry["old"],
-                               copy.get("privateKey") if copy.get("publicKey") == entry["new"] else
-                               util.read_text(_wg_key(fleet, master, "next")).strip(), entry["new"], runner)
+            changed = _move_key(fleet, state, entry, h, "old", reach, say, runner, keep)
         except NotTaken as e:
-            left = ("its new one could not be put back on it (%s)" % e.unsure) if e.unsure else "its new one stays in use"
-            raise util.Worded("%s did not take its old WireGuard key: it %s. No WireGuard config changed, and %s: go back again (--back)"
-                              % (master, e.says, left),
-                              "%s did not take its old WireGuard key: it %s. No WireGuard config changed, and %s: Use old key tries again"
-                              % (master, e.says, left))
-        util.write_text(_wg_copy(fleet, master), json.dumps(st, indent=2) + "\n", 0o600)
-        for x in standbys:
-            from . import backup as backupmod, wgplain
-            try:
-                there = reach(x)
-                if wgplain.plain(x):
-                    wgplain.push(x, there, runner)
-                else:
-                    backupmod.put_back_wireguard(x, there, runner)
-                _standby_answers(x, there, entry["old"], runner)
-            except KiwiError as e:
-                say("%s (its standby master) still has the new WireGuard key: %s" % (x.name, e))
-        names = _rekey_configs(fleet, entry["new"], entry["old"])
+            says = "%s did not take its old WireGuard key: it %s. %s" % (master, e.says, e.configs)
+            says += ("its new one could not be put back on it (%s)" % e.unsure) if e.unsure else "its new one stays in use"
+            raise util.Worded("%s: go back again (--back)" % says, "%s: Use old key tries again" % says)
         entry["switched"] = None
-        entry.pop("put", None)
+        entry.pop("put")
         entry["switch"] = "hand"        # (the control node does not switch again by itself: a person went back)
         _save(fleet, state)
         say("%s has its old WireGuard key again; %d configs name it again. Machines and desktops that took the new one "
-            "go back by themselves the same way" % (master, len(names)))
+            "go back by themselves the same way" % (master, changed))
         return plain_devices(fleet, entry["old"])
+    if (finish or switch) and entry and entry.get("switched") and entry.get("put"):
+        raise util.Worded("putting the old WireGuard key back on %s did not end, and it may have either key: go back again first (--back)" % master,
+                          "putting the old WireGuard key back on %s did not end, and it may have either key: Use old key again first" % master)
     if finish:
         if not entry or not entry.get("switched"):
             raise KiwiError("%s has not taken its new WireGuard key yet: switch first (--switch)" % master)
@@ -1469,55 +1574,22 @@ def _wireguard(fleet, master, reach, switch, finish, back, cancel, why, say, run
         if entry.get("switched"):
             say("%s has its new WireGuard key since %s" % (master, timeline.said_at(entry["switched"])))
             return plain_devices(fleet, entry["new"])
-        copy = _wg_copy(fleet, master)
-        server = json.loads(util.read_text(copy))["server"] if os.path.isfile(copy) else {}
-        if server.get("publicKey") == entry["old"]:     # the old private key, for the way back (--back); a switch that was cut off has it
-            util.write_text(_wg_key(fleet, master, "old"), server["privateKey"] + "\n", 0o600)
-        private = util.read_text(_wg_key(fleet, master, "next")).strip()
-        tgt = reach(h)
-        got, why_not = _key_of(h, tgt, "", runner, tries=1)
-        if not got:                     # (asked before anything changes: one that cannot say its key cannot say later that it took the new one)
-            raise KiwiError("%s is not switched, nothing changed: it does not say which WireGuard key it has (%s)" % (master, why_not))
-        old_key = _wg_key(fleet, master, "old")
-        entry["put"] = stamp()          # until it is known which key the master has: a cancel would leave it with one nobody names
-        _save(fleet, state)
         try:
-            st = _master_takes(h, tgt, reach, private, entry["new"], util.read_text(old_key).strip() if os.path.isfile(old_key) else "",
-                               entry["old"], runner)
-        except KiwiError as e:
-            unsure = getattr(e, "unsure", "")
-            if not unsure:
-                entry.pop("put")
-                _save(fleet, state)
-            if not isinstance(e, NotTaken):
-                raise
-            says = "%s did not take its new WireGuard key: it %s. No WireGuard config changed, and " % (master, e.says)
-            if unsure:
-                says += "its old one could not be put back on it (%s)" % unsure
+            changed = _move_key(fleet, state, entry, h, "new", reach, say, runner, keep)
+        except NotTaken as e:
+            says = "%s did not take its new WireGuard key: it %s. %s" % (master, e.says, e.configs)
+            if e.unsure:
+                says += "its old one could not be put back on it (%s)" % e.unsure
                 raise util.Worded("%s: switch it again once it answers (--switch)" % says, "%s: Switch now again once it answers" % says)
             says += "its old one stays in use"
             raise util.Worded("%s: switch it again (--switch) or forget the new one (--cancel)" % says,
                               "%s: Switch now tries again, Cancel forgets the new one" % says)
-        entry.pop("put")
-        util.write_text(copy, json.dumps(st, indent=2) + "\n", 0o600)       # (a RAM master gets it back from here)
-        for x in standbys:              # the same key answers on each standby master
-            from . import backup as backupmod, wgplain
-            try:
-                there = reach(x)
-                if wgplain.plain(x):
-                    wgplain.push(x, there, runner)
-                else:
-                    backupmod.put_back_wireguard(x, there, runner)
-                _standby_answers(x, there, entry["new"], runner)
-                say("%s (its standby master) has the new WireGuard key" % x.name)
-            except KiwiError as e:
-                say("%s (its standby master) waits: %s. Apply it when it is reachable" % (x.name, e))
-        devices = plain_devices(fleet, entry["old"])
-        names = _rekey_configs(fleet, entry["old"], entry["new"])
+        devices = plain_devices(fleet, entry["new"])
         entry["switched"] = stamp()
+        entry.pop("put")
         _save(fleet, state)
         say("%s answers with its new WireGuard key; %d configs the network keeps name it. Machines and desktops follow by "
-            "themselves: with their next pieces or profile, or after 150 s without an answer" % (master, len(names)))
+            "themselves: with their next pieces or profile, or after 150 s without an answer" % (master, changed))
         if devices:
             say("devices with a plain WireGuard app need their new WireGuard config (Devices, its QR code): %s" % ", ".join(devices))
         return devices
@@ -1626,11 +1698,68 @@ def desk_told(text):
     return out
 
 
-def agent_reports(fleet, reports_dir, seen=()):
+def _known(path, kind, what):
+    """The JSON file `path` of the control node ("" or a missing one: an empty `kind`, nothing was kept yet). One that cannot be
+    read is a KiwiError: what it says is not known, not nothing."""
+    try:
+        got = json.loads(util.read_text(path)) if path else kind()
+    except FileNotFoundError:
+        return kind()
+    except (OSError, ValueError):
+        got = None
+    if not isinstance(got, kind):
+        raise KiwiError("the list of %s cannot be read" % what)
+    return got
+
+
+def switch_waits(fleet, master, reports_dir, seen, phones, now=None):
+    """[(name, why)]: who has not fetched the master's announced WireGuard key: the machines, desktops and Kiwi phones a switch now
+    would cut off. The one place that decides it, for the control page, its API and the command line. `reports_dir`: the control
+    node's reports; `seen`, `phones`: its files of who reported once and of the phones Kiwi carries. A KiwiError when that cannot
+    be known: never an empty list then."""
+    e = wireguard_under_way(fleet).get(master)
+    if not e or e.get("switched"):
+        return []
+    machines, desktops = agent_reports(fleet, reports_dir, _known(seen, list, "the machines that have reported"), sure=True)
+    told = kiwi_phones(_known(phones, dict, "the phones Kiwi carries"), time.time() if now is None else now)
+    return wireguard_waits(fleet, master, machines, desktops, step="switch") + phone_waits(fleet, told, e["old"], e["new"])
+
+
+PHONE_DAYS = 30         # a phone not seen for longer no longer holds a switch back (Kiwi gone from it)
+
+
+def kiwi_phones(kept, now):
+    """{name: [the new keys it was told]}: the phones of the control node's file (Control.note_phone) seen within PHONE_DAYS."""
+    return {n: list(e.get("told") or []) for n, e in kept.items()
+            if isinstance(e, dict) and now - (e.get("seen") or 0) < PHONE_DAYS * 86400}
+
+
+def phone_waits(fleet, phones, old, new):
+    """[(name, why)]: the Kiwi phones (kiwi_phones) with a tunnel to the master whose key goes from `old` to `new` that have not
+    been told the new one: a switch now would cut them off (docs/design/phone-vpn.md)."""
+    out = []
+    for n, told in sorted(phones.items()):
+        try:
+            text = util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % os.path.basename(n)))
+        except FileNotFoundError:
+            continue                    # (no longer on the VPN)
+        except (OSError, ValueError):
+            raise KiwiError("the WireGuard config of %s cannot be read" % n)
+        keys = set(re.findall(r"(?m)^\s*PublicKey\s*=\s*(\S+)\s*$", text))
+        if (old in keys or new in keys) and new not in told:
+            out.append((n, "Kiwi on it has not fetched the new WireGuard key yet: it does when Kiwi is opened"))
+    return out
+
+
+def agent_reports(fleet, reports_dir, seen=(), sure=False):
     """({machine: its last report or None}, {desktop: its last report or None}): those whose agents must have what a
     rotation brings. A machine that was applied once, or that reported; a desktop that reported (now, or once:
-    `seen`, the names the control node keeps on its disk; the reports themselves are in its memory)."""
+    `seen`, the names the control node keeps on its disk; the reports themselves are in its memory). `sure`: a KiwiError when the
+    network's own lists cannot be read, instead of the ones that can be."""
     from . import clientagent, fleetstate
+    if sure:
+        clientagent.names(fleet)
+        _known(fleetstate.path(os.path.dirname(os.path.abspath(fleet.path))), dict, "the machines that were applied")
 
     def read(path):
         try:
@@ -1724,7 +1853,9 @@ def wireguard_waits(fleet, master, machines, desktops, skip=(), step="finish"):
             text = machines.get(n)
             t = told(text) if text is not None else None
             what = "the master" if n == master else "its standby master"
-            if t is None:
+            if n == master and e.get("put"):
+                out.append((n, "putting its old WireGuard key back did not end: Use old key again first"))
+            elif t is None:
                 out.append((n, "%s has not reported to the control node since it started" % what))
             elif _agent_why(t, False):
                 out.append((n, _agent_why(t, False)))

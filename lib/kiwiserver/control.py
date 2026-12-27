@@ -2523,7 +2523,8 @@ class Control:
     def rotation_steps(self, state=None, now=None, note=False):
         """{"ca": {waits, finishes}, "wireguard": {master: {switch_waits, waits, window, switches, finishes}}}:
         who a step waits for ([{name, why}]) and when the control node takes it by itself (finishes, switches: a
-        time; window: the master's maintenance window as a person reads it). `note`: the times are kept (the loop)."""
+        time; window: the master's maintenance window as a person reads it). switch_waits None: it is not known who has the new
+        key, and switch_unknown says why. `note`: the times are kept (the loop)."""
         from . import config, linkinfo, pieces, rotate as rotatemod
         if self.locked():
             return {}
@@ -2565,10 +2566,12 @@ class Control:
             window = pieces.window_of(h.updates())
             row = {"window": pieces.window_words(window), "switches": None, "finishes": None, "switch_waits": [], "waits": []}
             if not e.get("switched"):
-                sw = rotatemod.wireguard_waits(fleet, master, machines, desktops, step="switch")
-                sw += self.phone_waits(e.get("old"), e.get("new"))      # (Kiwi phones follow once told: kiwi-app #100)
-                row["switch_waits"] = [{"name": n, "why": w} for n, w in sw]
-                if e.get("switch") == "window" and not sw:
+                try:                    # (with the Kiwi phones, which follow once told: kiwi-app #100)
+                    row["switch_waits"] = [{"name": n, "why": w} for n, w in rotatemod.switch_waits(
+                        fleet, master, self.reports_dir, self._seen_path(), self._phones_path(), now)]
+                except KiwiError as err:        # not known is not nobody: no switch by itself, and one by hand says so
+                    row["switch_waits"], row["switch_unknown"] = None, str(err)
+                if e.get("switch") == "window" and row["switch_waits"] == []:
                     row["switches"] = now if window == "-" else pieces.window_next(window, now, h.cfg.get("timezone") or "UTC")
             else:
                 fw = rotatemod.wireguard_waits(fleet, master, machines, desktops, step="finish")
@@ -5081,17 +5084,21 @@ class Control:
             return list(self.kiwi) + ["rotate", self.fleet_path, "ca"] + (["--" + at] if at else []) + (
                 ["--key-type", module] if module and not at else []) + auto
         if action == "rotate-wireguard":    # module: the master; at: "" (announce), switch, switch-anyway, finish, back, cancel
+            # (switch-anyway:NAME,NAME: the ones a person was asked about, and nobody else)
+            at, _c, asked = at.partition(":") if re.fullmatch(r"switch-anyway:[a-z0-9,-]+", at) else (at, "", "")
             if not MODULE.match(module or "") or at not in ("", "switch", "switch-anyway", "finish", "back", "cancel"):
                 raise KiwiError("which master, and which step?")
             if at == "finish":              # refused while a machine, desktop or standby master is on the old key
                 waits = ((self.rotation_steps().get("wireguard") or {}).get(module) or {}).get("waits")
                 if waits:
                     raise KiwiError("Finish waits for %s" % ", ".join("%s (%s)" % (w["name"], w["why"]) for w in waits))
-            if at == "switch":              # refused while somebody has not fetched the new key: named, and switch-anyway does it
-                behind = ((self.rotation_steps().get("wireguard") or {}).get(module) or {}).get("switch_waits")
-                if behind:
-                    from . import rotate as rotatemod
-                    raise rotatemod.not_fetched(module, [(w["name"], w["why"]) for w in behind], app=True)
+            if at == "switch" or asked:     # refused while somebody has not fetched the new key: named, and switch-anyway does it
+                from . import rotate as rotatemod
+                row = (self.rotation_steps().get("wireguard") or {}).get(module) or {}
+                if row.get("switch_waits") is None:
+                    raise rotatemod.not_known(module, row.get("switch_unknown") or "no new key of it is announced, or the network data cannot be read")
+                if any(w["name"] not in asked.split(",") for w in row["switch_waits"]):
+                    raise rotatemod.not_fetched(module, [(w["name"], w["why"]) for w in row["switch_waits"]], app=True)
             return list(self.kiwi) + ["rotate", self.fleet_path, "wireguard", module] + (
                 ["--switch", "--anyway"] if at == "switch-anyway" else ["--" + at] if at else []) + auto
         if action == "rotate-machine-key":  # hosts: these (none: all that wait, else all); at "skip": they stay as they are
@@ -7430,7 +7437,7 @@ class Control:
     def _env(self):
         env = dict(os.environ, PYTHONUNBUFFERED="1", KIWI_MEDIA_DIR=self.media_dir(),
                    # the agents' reports and the names that reported once: who a rotation's finish waits for
-                   KIWI_AGENT_REPORTS=self.reports_dir, KIWI_AGENTS_SEEN=self._seen_path(),
+                   KIWI_AGENT_REPORTS=self.reports_dir, KIWI_AGENTS_SEEN=self._seen_path(), KIWI_PHONES=self._phones_path(),
                    # what its commands say is read on the page and in Kiwi: words and buttons, never a command to type
                    # (util.from_an_app, NamedError's page; on the node KIWI_CONTROL_HOST says it too, not on a page served
                    # elsewhere)
@@ -12333,7 +12340,9 @@ class Control:
                      "vpn_dns": info.get("vpn_dns") or None}, **plain)
 
     PHONES = "kiwi-phones.json"     # the devices Kiwi carries: when each last fetched its config, the new keys it was told
-    PHONE_DAYS = 30                 # a phone not seen for longer no longer holds a switch back (Kiwi gone from it)
+
+    def _phones_path(self):
+        return os.path.join(self.dir, self.PHONES)
 
     def note_phone(self, name, vpn_next):
         """A device fetched its config through the API (only Kiwi does): when, and the new WireGuard keys of the masters
@@ -12348,7 +12357,7 @@ class Control:
         """What PHONES says: {name: {seen, told}} (note_phone), and of one that asked for the gateway nodes (device_near) `near`, when,
         `key`, its own public key, and `by`, the master whose pre-shared key signed that question."""
         try:
-            got = json.loads(util.read_text(os.path.join(self.dir, self.PHONES)))
+            got = json.loads(util.read_text(self._phones_path()))
         except (OSError, ValueError):
             return {}
         return got if isinstance(got, dict) else {}
@@ -12358,25 +12367,13 @@ class Control:
         with self._phones_lock:
             got = self._phones_kept()
             got[name] = dict(got[name] if isinstance(got.get(name), dict) else {}, **what)
-            util.write_text(os.path.join(self.dir, self.PHONES), json.dumps(got) + "\n", 0o600)
+            util.write_text(self._phones_path(), json.dumps(got) + "\n", 0o600)
 
     def kiwi_phones(self, now=None):
-        """{name: [the new keys it was told]}: the devices Kiwi carries, seen within PHONE_DAYS and still on the VPN."""
-        got = self._phones_kept()
-        now = self.clock() if now is None else now
+        """{name: [the new keys it was told]}: the devices Kiwi carries, seen within rotate.PHONE_DAYS and still on the VPN."""
+        from . import rotate as rotatemod
         known = set(self.devices())
-        return {n: list(e.get("told") or []) for n, e in got.items() if isinstance(e, dict) and n in known
-                and now - (e.get("seen") or 0) < self.PHONE_DAYS * 86400}
-
-    def phone_waits(self, old, new, phones=None):
-        """[(name, why)]: the Kiwi phones with a tunnel to the master whose key goes from `old` to `new` that have not
-        been told the new one: a switch now would cut them off (docs/design/phone-vpn.md)."""
-        out = []
-        for n, told in sorted((self.kiwi_phones() if phones is None else phones).items()):
-            keys = set(re.findall(r"(?m)^\s*PublicKey\s*=\s*(\S+)\s*$", self.device_config(n) or ""))
-            if (old in keys or new in keys) and new not in told:
-                out.append((n, "Kiwi on it has not fetched the new WireGuard key yet: it does when Kiwi is opened"))
-        return out
+        return {n: told for n, told in rotatemod.kiwi_phones(self._phones_kept(), self.clock() if now is None else now).items() if n in known}
 
     def device_vpn_next(self, config):
         """[{address, old, new}]: a master whose WireGuard key is being rotated (docs/design/rotate-ca-vpn.md) and

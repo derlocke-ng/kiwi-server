@@ -281,11 +281,16 @@ def _decrypt(identity, path):
 def _decrypt_blob(identity, blob):
     """The store's plain bytes from its file's bytes as read once (unlock: the sum it notes is of what it decrypted). They go
     to age from a file in RAM of their own: encrypted, they are no secret."""
-    fd, path = tempfile.mkstemp(prefix="kiwi-blob-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm")
+    try:        # (where the open store goes too: Store._home_runtime)
+        fd, path = tempfile.mkstemp(prefix="kiwi-blob-", dir=os.environ.get("KIWI_STORE_RAM") or util.ram_dir())
+    except OSError as e:
+        raise KiwiError("the secret store could not be put in memory to open it: %s" % (e.strerror or e))
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(blob)
         r = _decrypt(identity, path)
+    except OSError as e:
+        raise KiwiError("the secret store could not be put in memory to open it: %s" % (e.strerror or e))
     finally:
         with contextlib.suppress(OSError):
             os.remove(path)
@@ -479,7 +484,7 @@ def keyring_put(store_id, secret):
     try:
         r = subprocess.run([tool, "store", "--label=kiwi-server secret store %s" % store_id, *_KEYRING, store_id],
                            input=secret, text=True, capture_output=True, timeout=60)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OSError):
         return False
     return r.returncode == 0
 
@@ -497,17 +502,28 @@ def keyring_get(store_id):
 
 def keyring_read(store_id):
     """(what the keyring holds for a store, or None; whether it answered). secret-tool's lookup ends with 1 both when nothing is
-    there and when it could not ask (no keyring running, one it was not let into): only then does it say why, on stderr."""
+    there and when it could not ask (no keyring running, one it was not let into): only then does it say why, on stderr. So only
+    1 with nothing on stderr is "nothing there"; any other end (another code, a signal, a tool that does not start) is no answer.
+    An item there that is blank is "" (something there, not nothing)."""
     tool = shutil.which("secret-tool")
     if not tool:
         return None, False
     try:
         r = subprocess.run([tool, "lookup", *_KEYRING, store_id], text=True, capture_output=True, timeout=60)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OSError, ValueError):
         return None, False
     if r.returncode == 0:
-        return r.stdout.strip() or None, True
-    return None, not r.stderr.strip()
+        return r.stdout.strip(), True
+    return None, r.returncode == 1 and not r.stderr.strip()
+
+
+def keyring_held(store_id):
+    """What the keyring holds for a store (None: nothing), for a step that writes a new key there after: a keyring that did not
+    answer is refused, as that key would go over one it holds. Without secret-tool nothing can be written: None."""
+    value, answered = keyring_read(store_id)
+    if not answered and shutil.which("secret-tool"):
+        raise KiwiError("the keyring did not answer (secret-tool): nothing was put in it, and what it holds stays as it is. Try again")
+    return value
 
 
 def keyring_clear(store_id):
@@ -516,7 +532,7 @@ def keyring_clear(store_id):
         return False
     try:
         r = subprocess.run([tool, "clear", *_KEYRING, store_id], capture_output=True, timeout=60)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OSError):
         return False
     return r.returncode == 0
 
@@ -802,7 +818,7 @@ class Store:
         """A key for this computer, kept in its keyring; the public half goes to a computer that
         can open the store already (`add`). Refuses when this computer has a key for it; one of the
         other kind is from before the store moved to combined keys, opens nothing new and is replaced."""
-        held = keyring_get(self.store_id())
+        held = keyring_held(self.store_id())     # (one that did not answer: no new key over what it may hold)
         if held and held_pq(held) == self.pq():
             raise util.Worded("this controller's keyring already holds a controller key for this secret store: it can open it, or joined before "
                               "and waits for `kiwi-server secrets add` on another controller",
@@ -1936,13 +1952,15 @@ def _cached_key(store_id):
 def keyring_key(store_id, value=None):
     """This computer's key for a store, as age takes it: from the keyring (or `value`, as read from it), its password asked
     once per unlock when it has one (kept in the open store's RAM folder until it locks)."""
-    value = keyring_get(store_id) if value is None else value
+    given = value is not None
+    value = value if given else keyring_get(store_id)
     if not is_wrapped(value):
         return value
-    try:
-        return util.read_text(_cached_key(store_id)).strip()
-    except OSError:
-        pass
+    if not given:               # (a value read just now is unwrapped itself: the cache may be of another one before)
+        try:
+            return util.read_text(_cached_key(store_id)).strip()
+        except OSError:
+            pass
     probe = Store.__new__(Store)
     return unwrap(value, probe.password())
 

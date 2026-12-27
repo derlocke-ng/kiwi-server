@@ -18,7 +18,7 @@ from kiwiserver.util import KiwiError  # noqa: E402
 
 
 class TestPruneTellsTheOffsiteCopyAfterItsForget(tk.Base):
-    def prune(self, restic, told):
+    def prune(self, restic, told, fewer=None):
         def run(tgt, script, *args, **kw):
             if "forget --json" in script:
                 return b"[]"
@@ -28,7 +28,13 @@ class TestPruneTellsTheOffsiteCopyAfterItsForget(tk.Base):
             return r.stdout
         with mock.patch.object(remote, "run", run), mock.patch.object(backup, "_restic", return_value=restic), \
                 mock.patch.object(backup, "outlived", return_value=["a" * 64]):
-            return backup.prune_repository("t", "podman", self.tmp, "image", "pw", moved=[{}], fewer="touch " + told)
+            return backup.prune_repository("t", "podman", self.tmp, "image", "pw", moved=[{}], fewer=fewer or "touch " + told)
+
+    def test_a_word_that_ends_in_a_note_still_goes(self):
+        """`{ FEWER; }` on one line: a word that ends in `;` or a `#` note broke the shell line, and nothing was pruned."""
+        told = os.path.join(self.tmp, "told")
+        self.prune("restic() { :; }; restic", told, fewer="touch %s # the offsite copy's word" % told)
+        self.assertTrue(os.path.exists(told))
 
     def test_a_forget_that_failed_says_nothing(self):
         """Said before the forget, the word stayed when it failed: a later loss of that repository passed as on purpose."""
@@ -110,6 +116,90 @@ class TestTheKeyringOfARestore(tk.StoreBase):
         self.assertIsNone(way)
         self.assertIn("the keyring did not answer: nothing was put in it", why)
         self.assertEqual((util.read_text(item), self.st.ways()), (held, ways))
+
+    def secret_tool(self, lookup):
+        tk.write(os.path.join(self.tmp, "bin", "secret-tool"), '#!/bin/sh\ncase $1 in\n  store) cat > "$FAKE_KEYRING/item" ;;\n'
+                 '  lookup) %s ;;\n  clear) rm -f "$FAKE_KEYRING/item" ;;\nesac\n' % lookup)
+        os.chmod(os.path.join(self.tmp, "bin", "secret-tool"), 0o755)
+
+    def test_a_lookup_that_ended_otherwise_is_no_answer(self):
+        """Only 1 with nothing on stderr is "nothing there": a lookup killed by a signal, or another code, let a new key go over the
+        one the keyring held."""
+        item = os.path.join(self.keyring, "item")
+        held, ways = util.read_text(item), self.st.ways()
+        for lookup in ("kill -9 $$", "exit 2", "exit 127"):
+            self.secret_tool(lookup)
+            way, why = cli.keyring_way(self.st, "here")
+            self.assertEqual((way, util.read_text(item), self.st.ways()), (None, held, ways), lookup)
+            self.assertIn("the keyring did not answer", why)
+        with mock.patch.object(store.subprocess, "run", side_effect=OSError(8, "Exec format error")):
+            self.assertEqual(store.keyring_read(self.sid), (None, False))
+
+    def test_a_blank_item_is_kept(self):
+        item = os.path.join(self.keyring, "item")
+        tk.write(item, "")
+        way, why = cli.keyring_way(self.st, "here")
+        self.assertIsNone(way)
+        self.assertIn("the keyring did not give this controller's key: nothing was put in it", why)
+        self.assertEqual(util.read_text(item), "")
+
+    def test_an_age_that_cannot_read_the_key_is_said_as_such(self):
+        """age too old for a hybrid key, or not there: it was said as a key whose password was not given."""
+        with mock.patch.object(store, "public_of", side_effect=store.AgeTooOld("this age makes no post-quantum keys")):
+            way, why = cli.keyring_way(self.st, "here")
+        self.assertIsNone(way)
+        self.assertIn("age could not read this controller's key in its keyring (this age makes no post-quantum keys)", why)
+        self.assertNotIn("password", why)
+
+    def test_a_key_removed_before_the_backup_is_not_let_in_again(self):
+        """A key on the list's removals: a restore let it in again only because this computer's keyring still held it."""
+        other, public = store.keygen(self.st.pq())
+        self.st.add("old-laptop", public)
+        self.st.remove("old-laptop")
+        store.keyring_put(self.sid, other)
+        ways = self.st.ways()
+        way, why = cli.keyring_way(self.st, "here")
+        self.assertIsNone(way)
+        self.assertIn("was removed from this network before this network backup: it is kept as it is and not let in again", why)
+        self.assertEqual((store.keyring_get(self.sid), self.st.ways()), (other, ways))
+
+    def test_a_value_read_is_unwrapped_itself(self):
+        """keyring_key with the value just read took the open store's cached key, which may be of another value before."""
+        raw = store.keyring_get(self.sid)
+        os.makedirs(os.path.dirname(store._cached_key(self.sid)), exist_ok=True)
+        tk.write(store._cached_key(self.sid), store.keygen(self.st.pq())[0] + "\n")
+        store.Store.password_given = "a password"
+        self.assertEqual(store.keyring_key(self.sid, store.wrap(raw, "a password")), raw)
+
+    def test_a_put_that_timed_out_but_went_in_counts(self):
+        os.remove(os.path.join(self.keyring, "item"))
+        put = store.keyring_put
+        with mock.patch.object(store, "keyring_put", lambda sid, secret: put(sid, secret) and False):
+            way, why = cli.keyring_way(self.st, "here")
+        self.assertEqual((way, why), ("here", None))
+        self.assertIn(store.public_of(store.keyring_get(self.sid)), [k for _n, k in self.st.ways()])
+
+    def test_a_join_does_not_write_over_a_keyring_that_did_not_answer(self):
+        item = os.path.join(self.keyring, "item")
+        held = util.read_text(item)
+        self.secret_tool('echo "secret-tool: Cannot get secret of a locked object" >&2; exit 1')
+        with self.assertRaisesRegex(KiwiError, "the keyring did not answer"):
+            self.st.join()
+        self.assertEqual(util.read_text(item), held)
+
+    def test_a_full_disk_while_its_key_is_added_does_not_end_the_restore(self):
+        os.remove(os.path.join(self.keyring, "item"))
+        with mock.patch.object(store.Store, "add", side_effect=OSError(28, "No space left on device")):
+            said = self.restore()
+        self.assertIn("this controller got no key of its own for the secret store: No space left on device", said)
+
+    def test_a_host_key_that_could_not_be_written_is_said_with_the_line(self):
+        from kiwiserver import offsite
+        err = io.StringIO()
+        with mock.patch.object(offsite, "keep_host_key", lambda text, url, line: ("new text", ["lychee"])), \
+                mock.patch.object(util, "write_text", side_effect=OSError(28, "No space left on device")), contextlib.redirect_stderr(err):
+            cli.keep_offsite_host_key(self.f.path, "sftp://u@h/kiwi", "h ssh-ed25519 AAAA")
+        self.assertIn("set Offsite host key yourself: h ssh-ed25519 AAAA", err.getvalue())
 
     def test_what_is_no_key_is_kept(self):
         """Something under this store's name that is no controller key was replaced: the keyring is the person's."""
@@ -231,30 +321,30 @@ class TestAStoreSavedWhileItIsOpened(tk.StoreBase):
             st.sync()
         self.assertEqual(util.read_bytes(st.file), saved)
 
-    def test_an_open_whose_sum_could_not_be_read_does_not_read_the_file_again(self):
-        """A failed sum before the decrypt fell back to reading the file after it: a save in between was taken for this one."""
+    def test_a_file_that_could_not_be_read_opens_nothing(self):
+        """The file is read once, and that read decides: one that fails opens nothing (before, its sum fell back to a read after
+        the decrypt, and the open went on)."""
         key = self.init()
         st = store.Store.for_fleet(self.f.path)
         st.lock()
-        newer = store.encrypt_bytes(st.recipients, store.decrypt_file(key, st.file))
-        extract, sums = store.extract, util.sha256_file
+        read = util.read_bytes
 
-        def meanwhile(data, path):
-            extract(data, path)
-            with open(st.file, "wb") as fh:
-                fh.write(newer)
-
-        def once(path, _failed=[]):
-            if path == st.file and not _failed:
-                _failed.append(1)
+        def failing(path, *a, **k):
+            if path == st.file:
                 raise OSError(5, "Input/output error")
-            return sums(path)
-        with mock.patch.object(store, "extract", meanwhile), mock.patch.object(util, "sha256_file", once):
+            return read(path, *a, **k)
+        with mock.patch.object(util, "read_bytes", failing), self.assertRaisesRegex(KiwiError, "could not be read: Input/output error"):
             st.unlock(key)
-        tk.write(os.path.join(self.secrets, "mine"), "new here")
-        with self.assertRaisesRegex(KiwiError, "changed on disk"):
-            st.sync()
-        self.assertEqual(util.read_bytes(st.file), newer)
+        self.assertFalse(st.is_open())
+
+    def test_no_room_in_memory_to_open_it_is_said(self):
+        key = self.init()
+        st = store.Store.for_fleet(self.f.path)
+        st.lock()
+        with mock.patch.object(store.tempfile, "mkstemp", side_effect=OSError(28, "No space left on device")), \
+                self.assertRaisesRegex(KiwiError, "could not be put in memory to open it: No space left on device"):
+            st.unlock(key)
+        self.assertFalse(st.is_open())
 
     def test_new_keys_note_the_file_they_swapped_in(self):
         key = self.init()
@@ -272,6 +362,10 @@ class TestAStoreSavedWhileItIsOpened(tk.StoreBase):
         with mock.patch.object(st, "swap", meanwhile):
             st.new_ways(ways, store.copy_key_from(secret), secret)
         self.assertNotEqual(st.written(), hashlib.sha256(other).hexdigest())
+        tk.write(os.path.join(self.secrets, "mine"), "new here")
+        with self.assertRaisesRegex(KiwiError, "changed on disk"):      # (the other one's save stays)
+            st.sync()
+        self.assertEqual(util.read_bytes(st.file), other)
 
     def test_a_save_notes_what_it_wrote(self):
         """_encrypt noted the file as it read it again after the write: another controller's save in between was taken for this

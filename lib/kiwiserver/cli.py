@@ -14100,21 +14100,25 @@ def keyring_way(st, name):
             return None, "no keyring took a controller key: opening the secret store will ask for the recovery key"
         return None, ("the keyring did not answer: nothing was put in it, and what it holds for this secret store stays as it is. "
                       "%s" % give)
-    public = key = None
-    if held:
+    public = None
+    if held is not None:
         try:
             key = store.keyring_key(sid, held)          # (its password is asked when it has one)
-            public = store.public_of(key) if key else None
-        except store.NotAKey:
-            return None, ("this controller's keyring holds something for this secret store that is not a controller key: it is kept "
-                          "as it is. %s. Not needed? Delete \"kiwi-server secret store %s\" in the keyring (Passwords and Keys): then "
-                          "opening the secret store asks for the recovery key" % (give, sid))
         except (KiwiError, ValueError):     # (no password given, or a wrong one: it stays as it is)
             return None, ("this controller's key in its keyring has a password, and none that opens it was given: the key is kept "
                           "as it is. Opening the secret store asks for that password, and opens with it if this network backup "
                           "lists the key; else: %s" % (give[:1].lower() + give[1:]))
-        if not key:                         # (no key came out of what the keyring holds: it stays as it is)
+        if not key:                         # (a blank item: it stays as it is)
             return None, "the keyring did not give this controller's key: nothing was put in it. %s" % give
+        try:
+            public = store.public_of(key)
+        except store.NotAKey:
+            return None, ("this controller's keyring holds something for this secret store that is not a controller key: it is kept "
+                          "as it is. %s. Not needed? Delete \"kiwi-server secret store %s\" in the keyring (Passwords and Keys): then "
+                          "opening the secret store asks for the recovery key" % (give, sid))
+        except KiwiError as e:              # (age itself: too old for a hybrid key, or not there)
+            return None, "age could not read this controller's key in its keyring (%s): the key is kept as it is. %s" % (
+                str(e).rstrip("."), give)
     name = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:24] or "computer"
     base, n = name, 2
     while name in NOT_REMOVED or any(w == name for w, _k in ways):      # (emergency, recovery, control: not a computer's)
@@ -14123,6 +14127,10 @@ def keyring_way(st, name):
         mine = next((w for w, k in ways if k == public), None)
         if mine:
             return mine, None               # it could open this store before
+        if any(k == store.key_sum(public) and not back for (k, _tag), back in store.list_removed(util.read_text(st.recipients)).items()):
+            # removed from the network before this backup: not let in again by a restore
+            return None, ("this controller's key in its keyring was removed from this network before this network backup: it is "
+                          "kept as it is and not let in again. %s" % give)
         try:
             st.add(name, public)            # (the network backup is older than this computer's key)
         except store.KindError:             # (a classic key and a hybrid store, or the other way round: it stays as it is)
@@ -14133,13 +14141,18 @@ def keyring_way(st, name):
     secret, public = store.keygen(st.pq())
     if store.keyring_read(sid) != (None, True):     # (something came meanwhile, or no answer now: nothing is put over it)
         return None, ("the keyring did not answer again, or holds a key for this secret store now: nothing was put in it. %s" % give)
-    if not store.keyring_put(sid, secret):
+    # (a put that timed out may have gone in all the same: what the keyring says decides)
+    if not store.keyring_put(sid, secret) and store.keyring_read(sid) != (secret, True):
         return None, "no keyring took a controller key: opening the secret store will ask for the recovery key"
     try:
         st.add(name, public)
     except BaseException:
         now, answered = store.keyring_read(sid)
-        if not answered or (now == secret and not store.keyring_clear(sid)):
+        if not answered:
+            util.warn("the controller key made for this secret store may still be in this controller's keyring (it did not answer): "
+                      "if \"kiwi-server secret store %s\" there does not open the secret store, delete it in the keyring "
+                      "(Passwords and Keys)" % sid)
+        elif now == secret and not store.keyring_clear(sid):
             util.warn("the controller key made for this secret store is still in this controller's keyring and opens nothing: "
                       "delete \"kiwi-server secret store %s\" in the keyring (Passwords and Keys)" % sid)
         raise
@@ -14171,8 +14184,9 @@ def restore_copy(args, name, data, into):
                  "them under Controllers. Until then only the network password and the recovery key are an admin's")
     try:
         way, why = keyring_way(st, socket.gethostname().split(".")[0])
-    except KiwiError as e:                  # (the network is back and its store open: a key of its own is one more way to open it)
-        way, why = None, "this controller got no key of its own for the secret store: %s. %s" % (str(e).rstrip("."), util.do(
+    except (KiwiError, OSError) as e:       # (the network is back and its store open: a key of its own is one more way to open it)
+        way, why = None, "this controller got no key of its own for the secret store: %s. %s" % (
+            str(getattr(e, "strerror", None) or e).rstrip("."), util.do(
             "Open it with the recovery key", "Open it with the recovery key (--identity FILE)"))
     if way:
         util.say("the secret store is open, and this controller's keyring holds a controller key for it now (%s)" % way)
@@ -14239,12 +14253,13 @@ def keep_offsite_host_key(fleet_path, url, line):
     from . import offsite as offsitemod
     try:
         text, names = offsitemod.keep_host_key(util.read_text(fleet_path), url, line)
+        if text is not None and names:
+            util.write_text(fleet_path, text, 0o600)
     except OSError:
         text = None
     if text is None:
         util.warn("the SFTP host key could not be written into %s: set Offsite host key yourself: %s" % (fleet_path, line))
     elif names:
-        util.write_text(fleet_path, text, 0o600)
         util.say("%s keeps the confirmed SFTP host key of its offsite host" % ", ".join(names))
 
 

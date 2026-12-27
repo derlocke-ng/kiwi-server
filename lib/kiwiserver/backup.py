@@ -1241,7 +1241,7 @@ def prune_repository(tgt, runtime, repo, image, password, keep=None, dry_run=Fal
             raise KiwiError("%s: restic's answer about %s could not be read" % (tgt, repo))
         # (the offsite copy hears of it once the forget went through: said before, a forget that failed left a word that a
         # later loss of that repository was on purpose)
-        run("%s forget %s%s" % (restic, " ".join(old), " && { %s; }" % fewer if fewer else ""))
+        run("%s forget %s%s" % (restic, " ".join(old), " && {\n%s\n}" % fewer if fewer else ""))
     result = {"kept": sum(len(g.get("keep") or []) for g in groups) - len(old),
               "removed": sum(len(g.get("remove") or []) for g in groups) + len(old), "freed": ""}
     if moved:

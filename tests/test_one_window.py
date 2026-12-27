@@ -83,6 +83,101 @@ class TestOneWindow(Base):
         # one master in use, and a standby master: as any machine
         self.assertIsNone(self.at(self.net(), "gate"))
 
+    def test_window_values_agree(self):
+        from kiwiserver import pieces
+        self.assertEqual(pieces.window_of(dict(WED, days=["sun", "Mon"])), "Sun,Mon@03:30+90")     # (as it always read them)
+        for key, value in (("length_minutes", 1441), ("length_minutes", 1.5), ("enabled", "false"), ("release", "false"), ("days", "")):
+            with self.subTest(key=key):
+                u = dict(WED, **{key: value})
+                h = self.net(updates=u).hosts["sh3"]
+                self.assertTrue(any("updates." + key in e for e in h.validate(self.roles)))
+                self.assertIsNone(windows.parse(u))
+                self.assertEqual(pieces.window_of(u), "-")        # the agent reads no window from it either
+                valid = self.net(updates=WED).hosts["sh3"]
+                role = self.prepare(valid)
+                valid.cfg["updates"][key] = value
+                with self.assertRaises(rolesmod.KiwiError):
+                    rolesmod.render_script(valid, role, VERSION)
+
+    def test_the_agents_window_reads_what_validate_reads(self):
+        from kiwiserver import pieces
+        for u in ("disabled", ["x"], dict(WED, days=1), dict(WED, days=["sundial"]), dict(WED, length_minutes=float("inf"))):
+            with self.subTest(u=u):
+                self.assertTrue(windows.problems(u))
+                self.assertEqual(pieces.window_of(u), "-")
+        self.assertEqual(pieces.window_of(None), "-")
+        self.assertEqual(pieces.window_of(dict(WED, days=[])), "Mon,Tue,Wed,Thu,Fri,Sat,Sun@03:30+90")
+        for key in ("time", "length_minutes"):                      # (a block without one of them: no window, no error)
+            self.assertEqual(pieces.window_of({k: v for k, v in WED.items() if k != key}), "-")
+
+    def test_what_a_machine_renders_with_is_the_window_its_agent_gets(self):
+        """Read as a fleet file is, with what sh3 inherits; "sun" is no day of the fleet file's, though the agent's window reads it."""
+        from kiwiserver import pieces
+        for updates, own, window in ((dict(WED, days=[]), None, "Mon,Tue,Wed,Thu,Fri,Sat,Sun@03:30+90"), (WED, {"time": "22:15"}, "Wed@22:15+90"),
+                                     (WED, {"days": ["Sat", "Sun"], "length_minutes": 1}, "Sat,Sun@03:30+1"), (WED, {"enabled": False}, "-")):
+            with self.subTest(updates=updates, own=own):
+                h = self.net(updates=updates, own={"updates": own} if own else None).hosts["sh3"]
+                role = self.prepare(h)
+                self.assertFalse([e for e in h.validate(self.roles) if "updates" in e])
+                self.assertTrue(rolesmod.render_script(h, role, VERSION))
+                self.assertEqual(pieces.window_of(h.updates()), window)
+        h = self.net(updates=dict(WED, days=["sun"])).hosts["sh3"]
+        self.assertTrue([e for e in h.validate(self.roles) if "updates.days" in e])
+
+    def test_what_our_own_forms_write_is_never_refused(self):
+        """An apply refuses an updates block with a mistake (roles.render_script). What the settings form and the API (the same code)
+        save, the built-in defaults, the setup's and the example's pass; what is out of bounds is refused at Save, on its field."""
+        import copy
+        import itertools
+        import yaml
+        from kiwiserver import config, form, pieces, setup
+        from test_app_changes import TARGETS, schema
+        typed = {"enabled": ("yes", "no"), "days": ("", " ", "Sun", "Mon Tue Wed Thu Fri Sat Sun", " Sat  Sun "),
+                 "time": ("", "00:00", "03:30", "22:15", " 23:59 "), "length_minutes": ("", "1", " 90 ", "0090", "+90", "1440", 90),
+                 "release": ("yes", "no")}
+        shown = {f["path"][1] for _title, fields in form.BASE_GROUPS for f in fields if f["path"][0] == "updates"}
+        self.assertEqual(shown, set(typed))             # (a new field of the form belongs in here)
+        start = {"defaults": {}, "hosts": {"sh3": {"role": "node", "node": {"preset": "minimal"}}}}
+        for host in (None, "sh3"):
+            for had in ({}, {"updates": {"enabled": False, "days": ["Mon"], "time": "01:00", "length_minutes": 30}}):
+                data = copy.deepcopy(start)
+                (data["defaults"] if host is None else data["hosts"][host]).update(copy.deepcopy(had))
+                found = form.groups(schema(), TARGETS, form.Doc(data), host)
+                fields = {f["path"][1]: f["name"] for g in found for f in g["fields"] if f["path"][0] == "updates"}
+                keys = sorted(fields)
+                for values in itertools.product(*(typed[k] for k in keys)):
+                    got, secrets, _error, wrong = form.posted(found, {fields[k]: v for k, v in zip(keys, values)})
+                    self.assertFalse(wrong, values)
+                    changes, wrong = form.changes(found, dict(got, **secrets))
+                    self.assertFalse(wrong, values)
+                    doc = form.Doc(copy.deepcopy(data))
+                    doc.apply(host, changes)
+                    saved = yaml.safe_load(yaml.safe_dump(doc.data)) if values[0] == typed[keys[0]][0] else doc.data
+                    u = dict(config.DEFAULTS["updates"], **(saved["defaults"].get("updates") or {}))
+                    u.update((saved["hosts"]["sh3"].get("updates") or {}))
+                    self.assertEqual(windows.problems(u), [], (host, had, dict(zip(keys, values))))
+                    self.assertEqual(pieces.window_of(u) == "-", not u["enabled"], u)       # (the agent reads it too)
+        self.assertEqual(windows.problems(config.DEFAULTS["updates"]), [])
+        made, _files = setup.make({"domain": "papaya.example", "timezone": "UTC", "keyboard": "us", "admin_key": "generate",
+                                    "master_address": "203.0.113.7"}, self.tmp)
+        self.assertEqual(windows.problems(made["defaults"]["updates"]), [])
+        with open(os.path.join(os.path.dirname(__file__), "..", "examples", "fleet.yaml")) as fh:
+            self.assertEqual(windows.problems(dict(config.DEFAULTS["updates"], **yaml.safe_load(fh)["defaults"]["updates"])), [])
+        # what a person types wrong: `validate` names it, which is what Save asks (Control.save_settings)
+        for key, value in (("length_minutes", 0), ("length_minutes", 1441), ("time", "3:30"), ("days", ["Sunday"])):
+            errors = self.net(updates=dict(WED, **{key: value})).hosts["sh3"].validate(self.roles)
+            self.assertTrue(any("updates." + key in e for e in errors), key)
+
+    def test_no_days_is_every_day(self):
+        self.assertEqual(windows.problems(dict(WED, days=None)), [])
+        self.assertEqual(windows.parse(dict(WED, days=None))[0], list(range(7)))
+
+    def test_a_short_window_caps_the_delay(self):
+        from kiwiserver.targets import coreos, debian
+        h = self.net(updates=dict(WED, length_minutes=1)).hosts["sh3"]
+        for timer in (coreos.staged_reboot_units(h)[1]["contents"], debian.reboot_units(h)[1]):
+            self.assertIn("RandomizedDelaySec=0min", timer)
+
     def test_the_times_of_two_masters_meet_or_not(self):
         self.assertTrue(windows._meet((6, 0, 120), (6, 60, 120)))
         self.assertFalse(windows._meet((6, 0, 120), (6, 120, 120)))

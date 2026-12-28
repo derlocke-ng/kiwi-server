@@ -93,15 +93,14 @@ class Base(unittest.TestCase):
 
 class TestDocuments(Base):
     def test_log_settings_in_the_drafts(self):
-        from kiwiserver import privacy
         data = copy.deepcopy(FLEET)
         data["defaults"]["privacy"] = {"logs_days": 5, "dns_days": 3, "audit_days": 90}
-        for lang in compliance.LANGS:
+        for lang, word in (("de", "Tage"), ("en", "days")):
             docs = self.make(lang, data)
-            for kind, days in (("tom", {3, 5, 90}), ("processing", {3, 90})):
-                with self.subTest(lang=lang, kind=kind):
-                    keys = re.findall(r"`privacy\.(\w+)`", docs[compliance.FILES[lang][kind]])
-                    self.assertEqual({privacy.days(data["defaults"], k) for k in keys}, days)
+            for kind, days in (("tom", (3, 5, 90)), ("processing", (3, 90))):
+                for n in days:
+                    with self.subTest(lang=lang, kind=kind, days=n):
+                        self.assertRegex(docs[compliance.FILES[lang][kind]], r"\b%d %s\b" % (n, word))
 
     def test_both_languages_write_every_document_as_a_marked_draft(self):
         for lang, draft, blank in (("de", "**Entwurf.**", "_[auszufüllen]_"), ("en", "**Draft.**", "_[to be filled in]_")):

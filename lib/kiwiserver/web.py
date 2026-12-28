@@ -3395,7 +3395,7 @@ def make_app(control: Control):
                 if p.get("kind") == "slot":
                     p["data"] = [u.format(host=host) for u in SLOT_DATA.get(p.get("name"), [])]
                     if p["name"] == "documents":
-                        p.update(info=DOCUMENTS, buttons=[uimod.button(label, url) for label, url in zip(("Deutsch", "English"), p["data"])])
+                        p.update(info=DOCUMENTS_INFO, buttons=[uimod.button(label, url) for label, url in zip(("Deutsch", "English"), p["data"])])
                 for k in ("parts", "pages", "items"):
                     if isinstance(p.get(k), list):
                         p[k] = slots(p[k])
@@ -6329,6 +6329,7 @@ def make_app(control: Control):
                     open=[g["id"] for g in groups if any(f["name"] in touched for f in g["fields"])],
                     same="as inherited" if host else "the usual", documents_error=documents_error, warning=settings_warning(host))
 
+    DOCUMENTS_INFO = "Drafts for your data protection officer, tax advisor or security officer, who fill in the blanks. No password, key or address inside."
     DOCUMENTS = ("Drafts of what an audit asks for, written from what the network knows: the technical and organisational "
                  "measures, the record of processing, the crypto and backup concepts, an outline of a Verfahrensdokumentation "
                  "(GoBD), and the machines with their apps. Your data protection officer, tax advisor or security officer "

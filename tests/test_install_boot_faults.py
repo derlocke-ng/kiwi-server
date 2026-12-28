@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from kiwiserver import cli, luks, netboot, remote, roles as rolesmod, tangkeys, unlock
+from kiwiserver import cli, luks, netboot, opener, remote, roles as rolesmod, tangkeys, unlock, util
 from kiwiserver.targets import debian
 from kiwiserver.toolchain import Toolchain
 from kiwiserver.util import KiwiError
@@ -143,6 +143,47 @@ class TestTheFirstBoot(Base):
                     r._render(f.hosts["fig"])
                 luks_of = cli.coreos_t.build_butane(f.hosts["fig"], "echo role\n")["boot_device"]["luks"]
                 self.assertEqual(sorted(k for k in luks_of if k in ("tang", "tpm2")), [want])
+
+
+class TestTheOpener(unittest.TestCase):
+    """The machine on site that opens the way for one that waits at boot for its Tang server (opener.SCRIPT), against OpenSSH's own
+    look-up of a host key: under HostKeyAlias as it is, else [address]:port, and the bare address on port 22."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="kiwi-opener-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        tools = {"timeout": 'shift; [ "$1" = bash ] && exit 0; exec "$@"', "logger": 'echo "$*" >> %s/log' % self.t, "flock": "exit 0",
+                 "ssh-keyscan": 'echo "# $5:22 SSH-2.0"; echo "$5 ssh-ed25519 $(cat %s/shows)"' % self.t,
+                 "ssh": 'alias=; port=; for a; do case $prev in -p) port=$a ;; esac; case $a in HostKeyAlias=*) alias=${a#*=} ;; root@*) at=${a#root@} ;; esac; prev=$a; done\n'
+                        '[ -n "$alias" ] || { alias=$at; [ "$port" = 22 ] || alias="[$at]:$port"; }\n'
+                        'grep -qxF "$alias ssh-ed25519 $(cat %s/shows)" %s/known_hosts || { echo "refused $at" >> %s/ssh; exit 255; }\n'
+                        'echo "in $at $port" >> %s/ssh; exit 255' % ((self.t,) * 4)}
+        for name, body in tools.items():
+            write(os.path.join(self.t, "bin", name), "#!/bin/bash\n%s\n" % body)
+            os.chmod(os.path.join(self.t, "bin", name), 0o755)
+
+    def look(self, port, shows, known="AAAAboot"):
+        for name in ("log", "ssh"):
+            write(os.path.join(self.t, name), "")
+        write(os.path.join(self.t, "shows"), shows)
+        write(os.path.join(self.t, "targets"), "fig 192.0.2.7 %d 7500 127.0.0.1:7500\n" % port)
+        write(os.path.join(self.t, "known_hosts"), "[192.0.2.7]:%d ssh-ed25519 %s\n" % (port, known) if known else "")
+        sh = opener.SCRIPT.replace(opener.DIR, self.t).replace("/run/kiwi-opener.lock", self.t + "/lock")
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True, timeout=30,
+                           env=dict(os.environ, PATH=os.path.join(self.t, "bin") + ":" + os.environ["PATH"]))
+        self.assertEqual(r.stderr, "")
+        return util.read_text(os.path.join(self.t, "ssh")), util.read_text(os.path.join(self.t, "log"))
+
+    def test_it_opens_a_coreos_machine_and_a_debian_one(self):
+        for port in (22, 2222):
+            got, log = self.look(port, "AAAAboot")
+            self.assertEqual(got, "in 192.0.2.7 %d\n" % port)
+            self.assertIn("fig waits at 192.0.2.7", log)
+
+    def test_a_coreos_machine_that_runs_is_left_alone(self):
+        for known in ("AAAAboot", ""):
+            self.assertEqual(self.look(22, "AAAArunning", known), ("", ""))                # (its running system has port 22 too, with another key)
+        self.assertEqual(self.look(2222, "AAAAother")[0], "refused 192.0.2.7\n")           # Debian's boot port with a key that is not on record
 
 
 if __name__ == "__main__":

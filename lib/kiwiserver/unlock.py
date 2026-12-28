@@ -2758,7 +2758,9 @@ def accept_boot_key(host, fingerprint, runner=subprocess.run):
         raise KiwiError("%s shows no boot key that is not on record now: nothing accepted" % host.name)
     if seen["fingerprint"] != fingerprint:
         raise KiwiError("%s's boot system now shows %s, not the key shown before: nothing accepted" % (host.name, seen["fingerprint"]))
-    # Accepting the replacement's fingerprint must not give it the installed disk's password or its Tang tunnel.
+    # While install media wait, the accepted key may be the new installation's or the installed disk's own, made anew. Unlock
+    # sends it the media's password first. The installed disk's follows only when that one is refused, and the Tang tunnel
+    # only once the disk is open (_as_new_installation).
     names = ["[%s]:%d" % (a, seen["port"]) for a in dict.fromkeys(list(remote.addresses(host)) + [seen["address"]])]
     entries = ["%s %s" % (n, seen["key"]) for n in names]
     if luks.supplied_key(host) or (luks.one_time_key(host) and luks.current_key(host)):
@@ -2771,7 +2773,7 @@ def accept_boot_key(host, fingerprint, runner=subprocess.run):
 def record_boot_key(host, entries):
     """Keep the accepted key with the disk whose password Unlock sends, even if the role later fails."""
     from . import bootrelay
-    entries = [e for e in entries if len(e.split()) >= 3]       # (an Apply that changed the disk's password never ends at an empty line)
+    entries = [" ".join(e.split()) for e in entries if len(e.split()) >= 3]       # (an Apply that changed the disk's password never ends at an empty line)
     if not entries:
         return
     path = _known_hosts(host)
@@ -2826,7 +2828,8 @@ def _as_new_installation(host, address, port, runner):
         if accepted and now and now != key and r.returncode not in (0, 255) and "Timeout reached" not in _last_words(r, key):
             util.say("%s: its disk does not have the password of its install media: it gets the LUKS password on record" % host.name)
             again = send(now, pinned)
-            given = again.returncode == 0 or GIVEN.encode() in (again.stdout or b"")
+            # (Debian's script waits for its own end and may say so although the disk is open)
+            given = again.returncode == 0 or GIVEN.encode() in (again.stdout or b"") or "Timeout reached" in _last_words(again, now)
             if given:
                 record_boot_key(host, util.read_text(pinned).splitlines())
                 os.remove(pinned)

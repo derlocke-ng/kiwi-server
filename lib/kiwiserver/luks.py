@@ -455,31 +455,33 @@ def _swap(host, tgt, keep):
     current, pending = current_key(host), _read(next_path)
     new = pending or _make(next_path, KEY_LENGTH, chosen(host))
     keep()
+
+    def unused():       # no disk took the one made just now. One from a run cut off on another SD card may be that card's only password
+        if once and not pending:
+            os.remove(next_path)
+            keep()
     out = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n%s\n" % (once, new, current)).encode())
     words = out.decode(errors="replace").split()
     state = words[0] if words else "none"
     try:
         several(host, out.decode(errors="replace"))
     except KiwiError as e:
+        unused()
         if not lenient:
             raise
-        if once and not pending:
-            os.remove(next_path)
         util.warn(str(e))
         return
     if state == "current":          # a render made a key for a later install: this disk is not it
         if supplied:
             return then()
-        if not pending:             # a run cut off on another SD card may have left its only password here
-            os.remove(next_path)
+        unused()
         disks = _disks(tgt) if disks is None else disks
         if disks:
             util.write_bytes(seen_path, ("%s %s" % (mark, " ".join(disks))).encode(), 0o600)
         return then()
     if lenient and words == ["none"]:
         # A person may have changed it by hand. The install media can still be used later.
-        if once and not pending:
-            os.remove(next_path)
+        unused()
         util.warn("Kiwi does not know the LUKS password for %s" % host.name)
         return
     if os.path.isfile(seen_path):

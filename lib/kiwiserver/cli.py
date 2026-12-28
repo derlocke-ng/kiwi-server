@@ -4090,7 +4090,8 @@ def vps_boot_ram(args, fleet, client, server, h):
         netcup.boot_live(client, server, media, key, lambda m: util.say("%s: %s" % (h.name, m)))
         if rec:             # an update of its image broke off before: this start takes its place, and what it left goes
             renewal = _renewal(fleet, h, client)
-            renewal.note(phase="clean", server=server["id"], drop=[k for k in [rec.get("new"), rec.get("old")] + (rec.get("drop") or []) if k])
+            # (it was switched off and on for this start: no request from before it is waited for)
+            renewal.note(phase="clean", server=server["id"], off=False, starting=False, drop=[k for k in [rec.get("new"), rec.get("old")] + (rec.get("drop") or []) if k])
             renewal.clean([], force=True)
     util.say("%s: next: kiwi-server ram-watch %s applies its role once it answers" % (h.name, typed_path(fleet.path)))
 
@@ -4157,12 +4158,12 @@ def finish_image(args, fleet, h, role, well, ready=lambda: None, whole=True):
     touched)."""
     with renewmod.alone(fleet, h.name) as free:
         if not free:
-            raise renewmod.NotNow("the OS image of %s is being changed already" % h.name)
+            raise renewmod.Taken("the OS image of %s is being changed already" % h.name)
         rec = renewmod.record(fleet_state(fleet), h.name)
         if not rec:                         # finished before we took the lock: never start a record just to reset its tries
             return "over", ""
         if not renewmod.ours(rec, renewmod.me(fleet)):
-            raise renewmod.NotNow("another controller changes the OS image of %s now" % h.name)
+            raise renewmod.Taken("another controller changes the OS image of %s now" % h.name)
         with contextlib.suppress(OSError):
             with _media_in_ram(fleet):
                 _drop_made(media_dir_for(args, fleet), h.name)
@@ -4201,6 +4202,8 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
         newest = osimagemod.latest(stream)
         if not newest:                      # (nobody answered here: what the machine heard itself, at most a day ago)
             newest = remote.run(remote.reach(h), "head -n 1 %s 2>/dev/null || true" % osimagemod.NEWER).decode(errors="replace").strip()
+        if not newest:
+            util.warn("%s: nobody could say which OS image is the newest. It stays on %s" % (h.name, had))
         if not osimagemod.newer(newest, had):
             return False
         until = renewmod.held(fleet_state(fleet), h.name, newest)
@@ -4231,6 +4234,7 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
             isomod.LAN_CACHE = lan_cache(fleet, roles, ms, cache)
             version = renewmod.stock_version(isomod.fcos_base_iso(r.tc, stream, cache))
             if not osimagemod.newer(version, had):
+                util.warn("%s: OS image %s cannot be fetched yet. It stays on %s" % (h.name, newest, had))
                 return False
             if not kept:
                 util.write_text(base + ".renewal", "made for a change of its OS image\n", 0o600)
@@ -8551,12 +8555,19 @@ def _watch_once(args):
                 ended, _why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []),
                                            lambda h=h: _others_carry(h, in_use, {}), whole=False)
                 util.say("%s: the change of its OS image: %s" % (h.name, ended or "under way"))
+            except renewmod.Taken as e:             # (whoever changes it sends its role too)
+                util.say("%s: %s" % (h.name, e))
+                continue
             except (KiwiError, OSError) as e:
                 util.warn("%s: the change of its OS image: %s" % (h.name, e))
             # A change can wait or stop on any image. The master still needs its role, once at most on this look.
             if sent:
                 continue
-        tgt = remote.reach(h, args.ssh)
+        try:
+            tgt = remote.reach(h, args.ssh)
+        except KiwiError as e:                  # (the next master gets its look all the same)
+            util.warn("%s: %s" % (h.name, e))
+            continue
         st = ram_t.state(tgt)
 
         def note(tried=False, **more):
@@ -8576,6 +8587,9 @@ def _watch_once(args):
         spent = rec.get("phase") in ("boot", "return") and int(rec.get("tries") or 0) >= renewmod.TRIES
         if st == "blank" and not spent:
             util.say("%s: booted and blank, sending its role" % h.name)
+            # (another image than the one its update waits for: its role alone. That update is for the other one)
+            images = bool(rec.get("images_left")) and _renewal(fleet, h, None).look()[0] == rec.get("version")
+            a.update = getattr(args, "update", False) or images
             try:
                 cmd_apply(a)
             except KiwiError as e:
@@ -8583,7 +8597,7 @@ def _watch_once(args):
                     note(tried=True)
                 util.warn("%s: %s" % (h.name, e))
             else:
-                if rec.get("images_left"):
+                if images:
                     note(images_left=False)
         elif st == "ready" and ram_t.keep_due(fleet, h.name):
             try:                    # what changed since (peers enrolled, a certificate renewed)

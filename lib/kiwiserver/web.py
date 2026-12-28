@@ -8,6 +8,7 @@ import base64
 import contextlib
 import functools
 import hashlib
+import http.client
 import json
 import math
 import ipaddress
@@ -33,7 +34,7 @@ from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
 from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
-from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control, not_taken
+from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
 from .util import KiwiError
@@ -974,7 +975,7 @@ placeholder="Filter: a name, state:unreachable, site:{{ t.sites[0]|slug }}, app:
 <span class="sitec">{% if g.fine %}<span class="ok">all OK</span>{% else %}{% for c in g.counts %}<span class="{{ c.level }}">{{ c.n }} {{ c.words }}</span>{{ " · " if not loop.last }}{% endfor %}{% endif %}</span></summary>
 <div class="scroll"><table class="tbl mt"><thead><tr><th class="tick"><input type="checkbox" aria-label="Tick all of {{ g.site }}"
 onclick="for(const b of this.closest('table').querySelectorAll('tbody input[type=checkbox]'))b.checked=this.checked;mtn()"></th>
-<th class="cm">Machine</th><th class="cs">State</th><th class="w2 cr">Role</th><th class="w3 cp">Apps</th><th class="w2 cd" title="CPU, memory and the fullest disk">Load</th><th class="w3 cb">Backup</th><th class="w4 cb" title="When settings were last applied to it">Last apply</th><th class="w4 cb">Last report</th></tr></thead><tbody>
+<th class="cm">Machine</th><th class="cs">State</th><th class="w2 cr">Role</th><th class="w3 cp">Apps</th><th class="w2 cd" title="CPU load per core, RAM in use, the fullest disk">CPU RAM SSD</th><th class="w3 cb">Backup</th><th class="w4 cb" title="When settings were last applied to it">Last apply</th><th class="w4 cb">Last report</th></tr></thead><tbody>
 {% for m in g.machines %}<tr><td class="tick">{% if m.phase not in fresh %}<input type="checkbox" name="host" value="{{ m.name }}" aria-label="Tick {{ m.name }}" onclick="mtn()">{% endif %}</td>
 <td><a href="/hosts/{{ m.name }}"><b>{{ m.name }}</b></a>{% if g.masters and m.site and m.site != "home" %} <span class="sm">{{ m.site }}</span>{% endif %}{% if m.mesh %} <span class="sm" title="Its range for phones with the plain WireGuard app: it translates it to the VPN subnet">{{ m.mesh }}</span>{% endif %}{% for x in m.tags %} <span class="sm">{{ x }}</span>{% endfor %}{% if m.moved %} <span class="sm" title="{{ m.name }} reports from {{ m.site }}; its settings say {{ m.written_site }}">moved here</span>{% endif %}{% if m.waiting %} <span class="sm warn" title="An apply did not reach it. It gets it by itself when it answers again.">apply waits</span>{% endif %}</td>
 <td><span class="badge {{ level(m.st) }}{{ " busy" if looking }}"{% if m.story %} title="{{ m.story }}"{% endif %}>{{ stword(m.st) }}</span></td>
@@ -1379,14 +1380,17 @@ while, and when it is OK again. What everyone on your network sees without a log
 {% endblock %}""",
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
-<p id="say" class="banner {{ 'warn' if job.state == 'ok' and (job.kept or job.said) else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
+<p id="say" class="banner {{ 'warn' if job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
 {% if archive %}<a class="btn primary" href="{{ archive.href }}">Download zip</a> <span class="muted">One download only.</span>{% endif %}
 {% if job.state == "running" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- a job in the queue is taken out with the same button: it has not begun (docs/design/jobs.md) -#}
 {% if job.state == "waiting" %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? It has not begun: nothing changes.')">{{ tok }}<button>Stop</button></form>{% endif %}
 {#- each machine: how it went, why one failed, who is left (jobsummary.py); the full log behind it -#}
 {% set sm = job.summary or {} %}{% set steps = sm.steps or [] %}
-{% if steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
+{% if woken %}<div class="list" id="steps">{% for x in woken %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'wait': 'warn'}.get(x.state, '') }}"></span>
+<span class="rt"><b>{{ x.name }}</b><small>{% if x.go %}not woken · <a href="/hosts/{{ x.name }}/settings?section=base:LAN">{{ x.why }}</a>{% else %}{{ x.line }}{% endif %}</small></span>
+{% if x.button and may_log %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="unlock"><input type="hidden" name="host" value="{{ x.name }}"><button class="primary">{{ x.button.label }}</button></form>{% endif %}</div>{% endfor %}</div>
+{% elif steps %}<div class="list" id="steps">{% for x in steps %}<div class="row"><span class="dot {{ {'ok': 'ok', 'failed': 'bad', 'skipped': 'warn', 'running': 'busy'}.get(x.state, '') }}"></span>
 <span class="rt"><b>{{ x.name }}</b><small>{{ x.said if x.said else {'ok': 'done', 'failed': 'failed', 'skipped': 'skipped', 'left': 'not reached', 'running': x.step or 'working', 'waiting': 'waiting'}.get(x.state, x.state) }}{% if x.error %}: {{ x.error }}{% endif %}{% if x.unlocked %} · unlocked by {{ x.unlocked.by }}{% endif %}</small></span></div>{% endfor %}</div>
 {% endif %}
 {% if retry %}<div class="actions">
@@ -2593,7 +2597,7 @@ def bars(facts):
     disks = [d for d in facts.get("disks") or [] if d.get("size")]
     if disks:
         d = max(disks, key=lambda d: d["used"] / d["size"])
-        row("Disk", 100 * d["used"] / d["size"], 80, 92, "%s of %s in use on %s" % (size(d["used"]), size(d["size"]), d["mount"]))
+        row("SSD", 100 * d["used"] / d["size"], 80, 92, "%s of %s in use on %s" % (size(d["used"]), size(d["size"]), d["mount"]))
     return out
 
 
@@ -2616,7 +2620,7 @@ def machine_chips(m, mine):
             out.append({"text": "backup %s ago" % age(b["age"]), "level": "ok" if b["age"] < 129600 else "bad"})
         else:
             out.append({"text": "no backup seen yet", "level": "warn"})
-    disks = [x for x in m.get("bars") or [] if "disk" in str(x.get("label", "")).lower()]
+    disks = [x for x in m.get("bars") or [] if x.get("label") == "SSD"]
     if disks:
         d = max(disks, key=lambda x: x.get("pct") or 0)
         out.append({"text": "disk %s %%" % d.get("pct"), "level": d.get("level") or "ok"})
@@ -4158,7 +4162,7 @@ def make_app(control: Control):
         """429: five wrong setup codes from this address (the page's count): when the next try is taken."""
         at = int(math.ceil(until))
         why = "Five wrong setup codes: the next try is taken at %s." % util.at(at)
-        body = {"error": why, "locked_until": at}
+        body = {"error": why, "locked_until": at, "reason": "code"}
         if wrong:
             body["wrong"] = {"code": why}
         return JSONResponse(body, status_code=429,
@@ -4252,7 +4256,7 @@ def make_app(control: Control):
         network made as the page's first-run setup makes it (Control.first_run); the controller key becomes
         the secret store's first controller. 400 {error, wrong: {field: why}}; 429 after five wrong codes."""
         from . import setup as setupmod
-        from .control import MIN_PASSWORD, first_controller_problems
+        from .control import first_controller_problems
         closed = first_run_closed()
         if closed:
             return closed
@@ -4567,12 +4571,28 @@ def make_app(control: Control):
                 return await back("", keys)
             _recovery, token = await run_in_threadpool(control.restore_offsite, code, pw, url, user, str(form.get("offsite_password", "")),
                                                        str(form.get("recovery", "")), address(request), fp)
-        except KiwiError as e:
+        except NOT_FETCHED as e:
             await asyncio.sleep(1)
-            return await back(str(e))
+            return await back(not_fetched(e)[0])
         if not token:
             return login_page()
         return network_is_back(request, RedirectResponse("/", status_code=303), token)
+
+    # what the offsite host's address or answer can do to urllib, ssh-keyscan and sftp
+    NOT_FETCHED = (KiwiError, OSError, ValueError, subprocess.TimeoutExpired, http.client.HTTPException)
+
+    def not_fetched(e, offsite=True):
+        """(why no network backup was fetched, its fixed word). Only a refusal of our own is repeated: another's text may hold what
+        was typed. `offsite`: it was asked of an offsite host, not of a machine."""
+        if isinstance(e, KiwiError):
+            return str(e), getattr(e, "name", "")
+        kind = type(e).__name__
+        util.warn("restore: no network backup was fetched (%s)" % kind)
+        if offsite and isinstance(e, (ValueError, http.client.InvalidURL)):
+            return "that is no offsite address: a port that is no number, or a character it cannot hold", "offsite-address"
+        if offsite and isinstance(e, (subprocess.TimeoutExpired, TimeoutError, ConnectionError, http.client.HTTPException)):
+            return "the offsite host does not answer (%s)" % kind, "offsite-unreachable"
+        return "no network backup was fetched (%s)" % kind, ""
 
     def network_is_back(request, r, token):
         """The answer once the network is back: logged in, and a first look at the machines."""
@@ -4624,22 +4644,134 @@ def make_app(control: Control):
             return JSONResponse({"error": why, "reason": reason}, status_code=400 if status == 200 else status,
                                 headers={"Cache-Control": "no-store"})
 
-        async def done(recovery, _token, key):
-            control.look()
-            network = token = name = None
-            role, others = "", []
-            try:            # (whatever fails from here on: the network is back, and a new recovery key is shown this once)
-                network = await run_in_threadpool(control.first_network)
-                name = next(n for n, k in control.controllers() if k == key)
-                token, role = control.controller_token(name), control.role_of(name, controller=True)
-                control.note_kind(name, "phone")
-                others = [n for n in control.restored_who() if n != name]
+        async def done(recovery, _token, keys):
+            return await back_on_phone(recovery, keys)
+        return await restore_asked(request, again, done, phone=True)
+
+    PHONE = ("controller_name", "controller_key", "controller_key_pq")      # (the phone does not know the network's kind of keys)
+
+    async def back_on_phone(recovery, keys):
+        """The Kiwi app's answer once the network is back, whichever way it came: `keys` are the phone's controller keys, of which the
+        network has one."""
+        control.look()
+        return JSONResponse(await run_in_threadpool(phone_answer, recovery, keys), headers={"Cache-Control": "no-store"})
+
+    def phone_answer(recovery, keys):
+        got = {"recovery_key": recovery, "token": None, "network": None, "controller": None, "controller_key": None, "role": "",
+               "controllers": [], "error": ""}
+
+        def itself():
+            name, got["controller_key"] = next((n, k) for n, k in control.controllers() if k and k in keys)
+            got["controller"] = name
+            got.update(token=control.controller_token(name), role=control.role_of(name, controller=True))
+        # whatever fails from here on: the network is back, and a new recovery key is shown this once
+        for part in (lambda: got.update(network=control.first_network()), itself,
+                     lambda: got.update(controllers=[n for n in control.restored_who() if n != got["controller"]])):
+            try:
+                part()
             except Exception as e:      # noqa: BLE001
                 util.warn("restore: the network is back, but not all of the answer for the phone: %s" % e)
-            error = "" if network is not None and token is not None else "The network is back. Log in on the control page with the password."
-            return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "controller": name, "role": role,
-                                 "controllers": others, "error": error}, headers={"Cache-Control": "no-store"})
-        return await restore_asked(request, again, done, phone=True)
+                got["error"] = "The network is back. Log in on the control page with the password."
+        if got["token"] is None:
+            got["error"] = "The network is back. Log in on the control page with the password."
+        if got["controller"]:
+            try:
+                control.note_kind(got["controller"], "phone")
+            except OSError as e:
+                util.warn("restore: that %s is a phone was not noted: %s" % (got["controller"], e))
+        return got
+
+    def not_back(request, why, reason, status=400, **more):
+        """A refusal of the two ways below: {error, reason}. After five wrong tries 429, with `locked_until` too."""
+        until = control.setup_code_locked(address(request)) if reason == "code" else None
+        if until:
+            return code_waits(until, wrong=True)
+        said = why[:1].upper() + why[1:] + ("" if why.endswith((".", "?")) else ".")
+        return JSONResponse(dict(more, error=said, reason=reason), status_code=status, headers={"Cache-Control": "no-store"})
+
+    async def asked_by_phone(request):
+        """What the two ways below check first: ({field: text}, None), or (None, the refusal). The setup code comes before
+        anything else that was sent is looked at."""
+        closed = first_run_closed()
+        if closed:
+            return None, closed
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return None, not_back(request, "JSON only", "broken", 415)       # a form from another site cannot send it
+        wrong_code = "That is not the setup code. After five wrong tries, wait ten minutes."
+        if control.setup_code_locked(address(request)) is not None:
+            return None, not_back(request, wrong_code, "code", 429)
+        body = await api_body(request)
+        sent = {k: v for k, v in (body or {}).items() if isinstance(v, str)}
+        if body is None or any(re.search("[\ud800-\udfff]", v) for v in sent.values()):      # (half a character: no text)
+            return None, not_back(request, "a JSON object, each field a text", "broken")
+        if not control.setup_code_ok(sent.get("code", "").strip(), address(request)):
+            await asyncio.sleep(1)
+            return None, not_back(request, wrong_code, "code")
+        return sent, None
+
+    async def tried(request, run, *args, offsite=True):
+        """(what `run` gives, None), or (None, the refusal)."""
+        try:
+            return await run_in_threadpool(run, *args), None
+        except NOT_FETCHED as e:
+            closed = first_run_closed()     # (another restore was done first)
+            if closed:
+                return None, closed
+            await asyncio.sleep(1)
+            return None, not_back(request, *not_fetched(e, offsite))
+
+    async def brought_back(request, sent, run, *args, offsite=True):
+        """`run` (Control.restore_from or restore_offsite) for the phone that asks, and the answer to it."""
+        who = tuple(sent.get(k, "").strip() for k in PHONE)
+        got, no = await tried(request, functools.partial(run, *args, controller=who), offsite=offsite)
+        return no or await back_on_phone(got[0], who[1:])
+
+    @app.post("/api/setup/fetch")
+    async def api_setup_fetch(request: Request):
+        """/setup/fetch for the Kiwi app: {code, machine, recovery, password, controller_name, controller_key} -> what POST
+        /api/setup/restore answers (`recovery_key` is always null: no new one is made). `password`: the network's, as it was last.
+        The answer comes when the network is back, after copylogin.WAIT seconds and a restore at most. Refused: {error, reason};
+        `reason` is code (429 with `locked_until` after five wrong tries), broken (no JSON object), password (too short),
+        not-a-recovery-key, copy-address, copy-unreachable, copy-none (that machine keeps no network backup),
+        copy-login-refused (recovery key and password do not fit together), copy (what came is no network backup), copy-key-wrong,
+        copy-needs-passphrase, unsigned-copy, controller-name, controller-key or controller-refused; else "". 409: first_run_closed."""
+        sent, no = await asked_by_phone(request)
+        if no:
+            return no
+        if len(sent.get("password", "").strip()) < MIN_PASSWORD:        # (the network had none so short: nobody is asked)
+            return not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
+        return await brought_back(request, sent, control.restore_from, sent["code"].strip(), sent["password"],
+                                  sent.get("machine", "").strip(), sent.get("recovery", ""), address(request), offsite=False)
+
+    @app.post("/api/setup/offsite")
+    async def api_setup_offsite(request: Request):
+        """/setup/offsite for the Kiwi app: {code, url, user, offsite_password, recovery, password, again, fingerprint,
+        controller_name, controller_key} -> as /api/setup/fetch; `password`: the new one of the network. An sftp:// address without
+        `fingerprint` is refused with the reason offsite-confirm and `fingerprints`, the server's host keys as it shows them now
+        (`code` and `url` are enough for that, nothing else is looked at): a person compares them with the provider's, and the one
+        confirmed is sent as `fingerprint` with the rest. Refused as there; `reason` is code, broken, password (too short, or
+        `again` differs), not-a-recovery-key, offsite-address, offsite-confirm, offsite-host-key (not the one confirmed: nothing was sent
+        there), offsite-user, offsite-login, offsite-none (no network backup there), offsite-unreachable, offsite-answer (no WebDAV
+        server's), copy, copy-key-wrong, unsigned-copy, controller-name, controller-key or controller-refused; else ""."""
+        from . import offsite as offsitemod
+        sent, no = await asked_by_phone(request)
+        if no:
+            return no
+        code, url, user, fp = (sent.get(k, "").strip() for k in ("code", "url", "user", "fingerprint"))
+        pw = sent.get("password", "").strip()
+        where, no = await tried(request, offsitemod.where, url)
+        if not no and where[0] == "sftp" and not fp:
+            keys, no = await tried(request, control.offsite_host_keys, code, url, address(request))
+            no = no or not_back(request, "Is this the host key the SFTP server's provider shows? Confirm it first: no password was sent there.",
+                                "offsite-confirm", fingerprints=keys)
+        if no:
+            return no
+        if len(pw) < MIN_PASSWORD:
+            return not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
+        if pw != sent.get("again", "").strip():
+            return not_back(request, "The two passwords are not the same.", "password")
+        return await brought_back(request, sent, control.restore_offsite, code, pw, url, user, sent.get("offsite_password", ""),
+                                  sent.get("recovery", ""), address(request), fp)
 
     async def restore_asked(request, again, done, phone=False):
         """What both take: `again(why, code, status, reason)` answers that it was refused, `done(recovery key, session, the
@@ -4694,7 +4826,7 @@ def make_app(control: Control):
             return await again("The password needs 12 characters at least.", code, 200, "password")
         if pw != fields.get("again", "").strip():
             return await again("The two passwords are not the same.", code, 200, "password")
-        who = (fields.get("controller_name", "").strip(), fields.get("controller_key", "").strip()) if phone else None
+        who = tuple(fields.get(k, "").strip() for k in PHONE) if phone else None
         try:            # (the field takes the recovery key, or an older network backup's backup passphrase)
             recovery, token = await run_in_threadpool(control.restore_run, code, pw, files["copy"], fields.get("recovery", ""),
                                                       address(request), fields.get("unsigned") == "1", who)
@@ -4702,7 +4834,7 @@ def make_app(control: Control):
             await asyncio.sleep(1)
             said = str(e)
             return await again(said[:1].upper() + said[1:] + ("" if said.endswith(".") else "."), code, 200, getattr(e, "name", ""))
-        return await done(recovery, token, who[1] if who else "")
+        return await done(recovery, token, who[1:] if who else ())
 
     @app.post("/recovery-kept")
     def recovery_kept(request: Request, typed: str = Form(""), restored: str = Form(""), alone: str = Form(""), csrf: str = Form("")):
@@ -7000,7 +7132,9 @@ def make_app(control: Control):
         if len(hosts) > HOSTS_MOST:
             return went(request, "/machines", error="more than %d machines in one job" % HOSTS_MOST)
         try:
-            jid = await run_in_threadpool(control.start, action, hosts, user=u)
+            # (Power on: Unlock it too is on unless its question's switch was turned off)
+            at = "no-unlock" if action == "wake" and form.get("no-unlock") else ""
+            jid = await run_in_threadpool(control.start, action, hosts, user=u, at=at)
         except KiwiError as e:
             return went(request, "/machines", error=e)
         return RedirectResponse("/jobs/" + jid, status_code=303)
@@ -7061,7 +7195,7 @@ def make_app(control: Control):
         j = control.job(jid)
         if not j:
             return RedirectResponse("/activity", status_code=303)
-        what = " ".join(j["hosts"]) or "all machines"
+        what = (", " if j["action"] == "wake" else " ").join(j["hosts"]) or "all machines"
         said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
         if j["action"] == "card" and len(j["hosts"]) == 2:          # (the board's image, the machine with the card reader)
             what = "%s in %s" % tuple(j["hosts"])
@@ -7115,6 +7249,10 @@ def make_app(control: Control):
                 say[j["state"]] = line          # (another failure, before its packet: as every job says it)
             if nxt:
                 woke = {"host": j["hosts"][0], "label": nxt["label"], "do": nxt["do"]}
+        woken = None
+        if j["action"] == "wake" and len(j["hosts"]) > 1 and j.get("state") in ("ok", "failed"):
+            line, woken = uimod.power_on_several((j.get("summary") or {}).get("steps") or [], j["state"] == "ok")
+            say[j["state"]] = line
         if j["action"] in ("build", "desk-build"):
             say["ok"] = "Done. Go back: the machine's page has the install media and says what to do with them."
             made = control.media(j["hosts"][0]) if j["action"] == "build" and len(j["hosts"]) == 1 else None
@@ -7146,7 +7284,7 @@ def make_app(control: Control):
                 else "/accounts" if j["action"] in ("erase", "export")
                 else "/desktops/" + j["hosts"][0] if j["action"] == "desk-build" and j["hosts"]
                 else "/hosts/" + j["hosts"][0] if j["hosts"] else "/")
-        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke,
+        return page("job.html", request, "/activity", job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
                     retry=retry, may_log=may_log, archive=archive)
 
     def may_retry(request, j):

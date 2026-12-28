@@ -111,7 +111,7 @@ ACTIONS = {
 # actions whose machines are in an order that means something (from, to): never rearranged (the lab, 9 Dec 2026: a
 # move off the control node's own machine went the other way round)
 ORDERED = {"card", "move", "move-gone", "switch", "switch-gone"}
-MANY = ("apply", "update", "status", "plan", "reboot")      # what several machines may be asked for in one job
+MANY = ("apply", "update", "status", "plan", "reboot", "wake")      # what several machines may be asked for in one job
 HOSTS_MOST = 1000                                   # ...so many at most: more is refused, never cut
 # What an action may be asked with (POST /run, POST /api/jobs) besides its machines: `at`, `module`; and those that are the whole
 # network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
@@ -1055,7 +1055,7 @@ class Control:
         passphrase. That kind has no secret store: this node makes one from its secrets/, as a first run does,
         and the recovery key returned is the new store's, shown once; None for a copy that has its store.
         `unsigned`: a copy without a signature is opened too (an older copy of one's own, on purpose); a wrong
-        signature never is. `controller`: (name, its controller key) of the phone that restores: a controller of the
+        signature never is. `controller`: (name, its controller key[, one of the other kind]) of the phone that restores: a controller of the
         network from then on (_restoring_controller)."""
         from . import backup as backupmod
         with self.lock.anyway():
@@ -1085,7 +1085,7 @@ class Control:
         try:            # the network is back: whatever fails now, the new recovery key goes back (it is shown only this once)
             how = (" of the older kind (its backup passphrase opened it; this node made its secret store, with a new recovery key)"
                    if recovery else " without a signature" if unsigned and "signature" not in backupmod.read_copy(archive)[0] else "")
-            phone = next((n for n, k in self.controllers() if controller and k == str(controller[1] or "").strip()), "")
+            phone = next((n for n, k in self.controllers() if controller and k and k in [str(x or "").strip() for x in controller[1:]]), "")
             self.audit("admin", "the network was restored from a network backup%s on this machine's page%s%s" % (
                 how, "; %d of its files have no place on a control node and were left out" % len(left) if left else "",
                 "; %s asked for it and is a controller" % phone if phone else ""), address=address)
@@ -1094,14 +1094,15 @@ class Control:
             util.warn("restore: the network is back, but %s" % e)
         return recovery, session
 
-    def restore_from(self, code, password, machine, key, address="?"):
+    def restore_from(self, code, password, machine, key, address="?", controller=None):
         """restore_run with the network backup one of the network's machines keeps (copylogin.py): `machine` is its
-        address, `key` the recovery key, `password` the control page's as it was last, which this page keeps."""
+        address, `key` the recovery key, `password` the control page's as it was last, which this page keeps.
+        `controller`: the phone that restores, as in restore_run."""
         from . import copylogin
         if not self.fresh():
             raise KiwiError("this machine has a network already")
         if not self.setup_code_ok(code, address):
-            raise KiwiError("that is not the setup code")
+            raise util.NamedError("code", "that is not the setup code")
         try:
             archive = copylogin.fetch(machine, key, password)
         except KiwiError as e:
@@ -1109,7 +1110,7 @@ class Control:
                 self.failures.setdefault(address, []).append(self.clock())
                 self.audit("admin", "a network backup was not fetched from %s: refused there" % machine, address=address)
             raise
-        return self.restore_run(code, password, archive, key, address)
+        return self.restore_run(code, password, archive, key, address, controller=controller)
 
     def offsite_host_keys(self, code, url, address="?"):
         """The fingerprints of an SFTP offsite host's host key, as it shows them now, for a person to compare with its provider's
@@ -1118,18 +1119,19 @@ class Control:
         if not self.fresh():
             raise KiwiError("this machine has a network already")
         if not self.setup_code_ok(code, address):
-            raise KiwiError("that is not the setup code")
+            raise util.NamedError("code", "that is not the setup code")
         return [fp for _line, fp in offsite.host_keys(url)]
 
-    def restore_offsite(self, code, password, url, user, offsite_password, key, address="?", fingerprint=""):
+    def restore_offsite(self, code, password, url, user, offsite_password, key, address="?", fingerprint="", controller=None):
         """restore_run with the newest network backup at a backup server's offsite host (offsite.py): its address, its login and
         the recovery key, nothing else of the network (backlog 473). `password`: the new one of this page. `fingerprint`: an
-        SFTP host's key as the person confirmed it (offsite_host_keys); the restored network keeps that key."""
+        SFTP host's key as the person confirmed it (offsite_host_keys); the restored network keeps that key. `controller`: the
+        phone that restores, as in restore_run."""
         from . import offsite
         if not self.fresh():
             raise KiwiError("this machine has a network already")
         if not self.setup_code_ok(code, address):
-            raise KiwiError("that is not the setup code")
+            raise util.NamedError("code", "that is not the setup code")
         line = None
         if offsite.where(url)[0] == "sftp":
             line = next((ln for ln, fp in offsite.host_keys(url) if fingerprint and fp.split()[0] == fingerprint.split()[0]), None)
@@ -1137,7 +1139,7 @@ class Control:
                 raise util.NamedError("offsite-host-key", "the SFTP server's host key is not the one confirmed: nothing was sent there")
         recovery = "".join((key or "").split()).upper()
         if not recovery.startswith("AGE-SECRET-KEY-"):
-            raise KiwiError("this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
+            raise util.NamedError("not-a-recovery-key", "this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
         try:
             _name, archive = offsite.network_backup(url, user, offsite_password, recovery, host_key=line)
         except KiwiError as e:
@@ -1145,15 +1147,18 @@ class Control:
                 self.failures.setdefault(address, []).append(self.clock())
                 self.audit("admin", "a network backup was not restored from the offsite host: the recovery key does not open it", address=address)
             raise
-        recovery_new, session = self.restore_run(code, password, archive, recovery, address)
-        if line:
-            with self.lock:
-                path = os.path.realpath(self.fleet_path)
-                text, names = offsite.keep_host_key(util.read_text(path), url, line)
-                if text and names:
-                    util.write_text(path, text, 0o600)
-                    self.save_fleet()
-        self.audit("admin", "the network backup came from the offsite host", address=address)
+        recovery_new, session = self.restore_run(code, password, archive, recovery, address, controller=controller)
+        try:            # (the network is back, whatever fails now)
+            if line:
+                with self.lock:
+                    path = os.path.realpath(self.fleet_path)
+                    text, names = offsite.keep_host_key(util.read_text(path), url, line)
+                    if text and names:
+                        util.write_text(path, text, 0o600)
+                        self.save_fleet()
+            self.audit("admin", "the network backup came from the offsite host", address=address)
+        except Exception as e:      # noqa: BLE001
+            util.warn("restore: the network is back, but the offsite host's key or the audit log's line was not written: %s" % e)
         return recovery_new, session
 
     def _restore_copy(self, archive, recovery, password, address, unsigned, controller=None):
@@ -1161,7 +1166,7 @@ class Control:
         from . import backup as backupmod
         recovery = "".join((recovery or "").split()).upper()
         if not recovery.startswith("AGE-SECRET-KEY-"):
-            raise KiwiError("this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
+            raise util.NamedError("not-a-recovery-key", "this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
         try:
             fleet_name, plain, kept = backupmod.open_copy(archive, recovery, unsigned_ok=bool(unsigned))
         except KiwiError as e:
@@ -1308,13 +1313,16 @@ class Control:
 
     def _restoring_controller(self, restored, st, controller):
         """The phone that restores a network, into its open store `st`. One that is a controller of it already (its key is
-        there) stays as it is. A name that the network has for another one is refused: it would take over whose that one is."""
-        name, key = (str(x or "").strip() for x in controller)
+        there) stays as it is. A name that the network has for another one is refused: it would take over whose that one is.
+        `controller`: (name, key) or (name, key, its key of the other kind): only the network backup says which kind is needed."""
+        name, *keys = (str(x or "").strip() for x in controller)
+        keys = [k for k in keys if k] or [""]
         known = restored.controllers()
-        if any(k == key and n in FIRST_RESERVED for n, k in known):
+        if any(k in keys and n in FIRST_RESERVED for n, k in known):
             raise util.NamedError("controller-refused", "that is one of the network's own keys, not a controller's")
-        if any(k == key for _n, k in known):
+        if any(k in keys for _n, k in known):
             return
+        key = next((k for k in keys if storemod.is_public(k) and storemod.is_pq(k) == st.pq()), keys[0])
         for why in first_controller_problems((name, key), st.pq()).values():
             raise util.NamedError("controller-key" if storemod.is_public(key) and storemod.is_pq(key) != st.pq() else "controller-refused", why)
         if name in {n for n, _k in known} | set(((restored._whose() or {}).get("controllers") or {})):
@@ -5606,11 +5614,11 @@ class Control:
                 raise KiwiError("which model? As the machine lists it: user/model or user/model:QUANT")
             return list(self.kiwi) + ["ai", "load", self.fleet_path, hosts[0], at, "--save"]
         if action == "wake":                # Wake-on-LAN, from a machine of its LAN. at: no-unlock, "Unlock it too" not ticked
-            if len(hosts) != 1:
+            if not hosts:
                 raise KiwiError("which machine?")
             if at not in (None, "", "no-unlock"):
                 raise KiwiError("wake: at is no-unlock or nothing")
-            return list(self.kiwi) + ["wake", self.fleet_path, hosts[0]] + (["--no-unlock"] if at == "no-unlock" else [])
+            return list(self.kiwi) + ["wake", self.fleet_path] + list(hosts) + (["--no-unlock"] if at == "no-unlock" else [])
         if action == "unlock":              # Unlock disk: machines that wait at boot now, or that restart within the minutes
             if not hosts:
                 raise KiwiError("which machine?")
@@ -8100,8 +8108,9 @@ class Control:
         for ext in (".iso", ".img", ".img.xz"):
             path = os.path.join(self.media_dir(), name, name + ext)
             thin.drop(path)
-            if ext in (".img", ".img.xz") and os.path.isfile(path + ".sha256"):
-                os.unlink(path + ".sha256")
+            for end in (".id", ".install", ".bare", ".renewal") if ext == ".iso" else (".sha256",):
+                if os.path.isfile(path + end):
+                    os.unlink(path + end)
 
     # what each kind of install media is, by the file's ending: an ISO, or a board's disk image
     MEDIA_KINDS = ((".iso", "iso"), (".img.xz", "img.xz"), (".img", "img"))
@@ -8364,9 +8373,14 @@ class Control:
         kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
         mark = os.stat(self.fleet_path).st_mtime_ns
         with self._vps_lock:
+            # A person can leave the page before it comes back for the answer.
+            now = self.clock()
+            self._vps_looks = {n: look for n, look in self._vps_looks.items() if look["mark"] == mark and now <= look["until"]}
+            if name not in fleet.hosts:
+                return {"error": "No such machine."}
             look = self._vps_looks.get(name)
-            if not look or look["mark"] != mark or self.clock() > look["until"]:
-                look = self._vps_looks[name] = {"mark": mark, "until": self.clock() + 90}
+            if not look:
+                look = self._vps_looks[name] = {"mark": mark, "until": now + 90}
 
                 def work():
                     try:
@@ -13690,9 +13704,17 @@ class Control:
                 continue
             if (self.runbook_line(h, "certificate-due") or {}).get("do") == "tell":
                 continue
-            crt = os.path.join(self.fleet_dir, "secrets", "ca", "hosts", h["hostname"], "cert.pem")
-            if os.path.isfile(crt) and (not certs.kept(crt) or fleetstate.renewed_since_apply(state, h["name"])):
-                due.append(h["name"])
+            ca = os.path.join(self.fleet_dir, os.path.expanduser(h.get("ca_dir") or "secrets/ca"))
+            for suffix, active in (("", h.get("host_tls", True)), (".onion-services", h.get("onion_tls", True)), (".netboot", h.get("netboot_tls", True))):
+                if not active:
+                    continue
+                folder = os.path.join(ca, "hosts", h["hostname"] + suffix)
+                crt = os.path.join(folder, "cert.pem")
+                if suffix == ".onion-services" and not os.path.isfile(crt):
+                    crt = os.path.join(folder, "fullchain.pem")     # signed by itself when the CA may not sign .onion
+                if os.path.isfile(crt) and (not certs.kept(crt) or fleetstate.renewed_since_apply(state, h["name"])):
+                    due.append(h["name"])
+                    break
         return due
 
     def riseup_due(self):

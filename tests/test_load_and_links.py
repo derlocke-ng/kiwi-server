@@ -43,20 +43,20 @@ class TheLoad(unittest.TestCase):
     def test_three_bars_each_under_its_word_and_a_line_where_the_column_is_left_out(self):
         rows = rows_of(ui.machines(made_up_net()))
         sorbet = rows["sorbet"]
-        self.assertEqual([w for w, _x in sorbet["use"]], ["CPU", "RAM", "Disk"])
-        self.assertEqual(sorbet["load"], "CPU 10 % · RAM 32 % · Disk 23 %")
-        self.assertEqual(ui.LOAD_HEADS, ("CPU", "RAM", "DISK"))
-        self.assertEqual(next(c for c in ui.MACHINE_COLS if c[0] == "use")[1], "CPU RAM DISK")
+        self.assertEqual([w for w, _x in sorbet["use"]], ["CPU", "RAM", "SSD"])
+        self.assertEqual(sorbet["load"], "CPU 10 % · RAM 32 % · SSD 23 %")
+        self.assertEqual(ui.LOAD_HEADS, ("CPU", "RAM", "SSD"))
+        self.assertEqual(next(c for c in ui.MACHINE_COLS if c[0] == "use")[1], "CPU RAM SSD")
         # one that reported no memory: its place stays, so the other bars stand under their words
         self.assertEqual(ui.load_of({"load": [1.0], "cpus": 4, "disks": [{"used": 1, "size": 2}]}),
-                         [("CPU", .25), ("RAM", None), ("Disk", .5)])
+                         [("CPU", .25), ("RAM", None), ("SSD", .5)])
         self.assertEqual(ui.load_of({}), [])
         self.assertEqual(rows["medlar"]["load"], "")                    # (no report: no line)
 
     def test_the_page_draws_the_words_the_line_and_the_whole_pill(self):
         html = uihtml.table(ui.machines(made_up_net())["parts"][0], Ctx())
-        self.assertIn('<span class="ks-mh">CPU</span><span class="ks-mh">RAM</span><span class="ks-mh">DISK</span>', html)
-        self.assertIn('<span class="caption dim c-load">CPU 10 % · RAM 32 % · Disk 23 %</span>', html)
+        self.assertIn('<span class="ks-mh">CPU</span><span class="ks-mh">RAM</span><span class="ks-mh">SSD</span>', html)
+        self.assertIn('<span class="caption dim c-load">CPU 10 % · RAM 32 % · SSD 23 %</span>', html)
         self.assertIn("hide-narrow-use", html)          # (the line shows where the column is left out)
         phone = uihtml.CSS[uihtml.CSS.index("@media (max-width:760px){\n.adw-shell .top"):]
         self.assertIn(".adw-tr .ks-pill{max-width:100%;white-space:normal", phone)      # (was cut: "waiting for unl…")

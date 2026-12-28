@@ -991,16 +991,19 @@ def script(win):
         box.set_active(True)
     yield from settled(300)
     if not FRESH:                       # a site's tick queues render_machines at idle
-        yield from until(lambda: all(b.get_sensitive() for b in win.m_bar_buttons), "the ticked machines' actions")
+        yield from until(lambda: win.ticked and win.m_first.get_sensitive(), "the ticked machines' action")
     if FRESH:                                   # nothing to tick: a machine that is not set up is not applied from the table
         if win.ticked:
             raise RuntimeError("a machine that is not set up yet could be ticked: %s" % sorted(win.ticked))
-    elif not win.ticked or not all(b.get_sensitive() for b in win.m_bar_buttons):
-        raise RuntimeError("ticking machines does not offer Check, Preview and Apply for them (%s)" % sorted(win.ticked))
+    elif not win.ticked or not win.m_first.get_sensitive() or not win.ticked_menu():
+        raise RuntimeError("ticking machines does not offer Apply and a menu for them (%s)" % sorted(win.ticked))
     # the same buttons as the control page's bar, each with a way here (22 Dec 2026: Update and a desktop's Restart were the page's alone)
     bar = gui.uimod.ticked_bar()
-    for what, mine in (("machines", win.m_bar_buttons), ("desktops", win.m_desk_buttons)):
-        want, have = [b["label"] for b in bar[what]], [(b.get_label() or "").replace("Apply again", "Apply") for b in mine]
+    menu = [e[1].replace("Apply again", "Apply") for e in win.ticked_menu() if e] + [
+        win.ticked_button(win.m_first_do)["label"].replace("Apply again", "Apply")] if win.ticked or win.ticked_desks else []   # (else no bar)
+    for what, mine in (("machines", win.ticked), ("desktops", win.ticked_desks)):
+        want = sorted(b["label"] for b in bar[what]) if mine else []
+        have = sorted(x for x in menu if x in [b["label"] for b in bar[what]])
         if have != want:
             raise RuntimeError("the bar for ticked %s has %s, the control page's %s" % (what, have, want))
         for b in bar[what]:
@@ -1010,7 +1013,7 @@ def script(win):
         for x in bar["machines"]:
             if x["label"] not in ("Update", "Reboot"):
                 continue
-            next(b for b in win.m_bar_buttons if b.ks_do == x["do"]).emit("clicked")
+            next(e[3] for e in win.ticked_menu() if e and e[1] == x["label"])()
             yield from until(win.get_visible_dialog, "the question for the ticked machines")
             asked = win.get_visible_dialog()        # (its own question, with the machines' names; not the page's before it)
             if asked is None or not asked.get_heading().startswith(x["label"] + " ") or asked.get_heading() == x["ask"][0]:
@@ -1067,11 +1070,11 @@ def script(win):
             return next(x for x in walk(next(r for r in desks() if r.ks_computer == first)) if isinstance(x, Gtk.CheckButton))
         desktop_tick().set_active(True)
         yield 200
-        if not all(b.get_visible() for b in win.m_desk_buttons) or "1 desktop ticked" not in win.m_bar_label.get_label():
+        if win.m_first_do != "ticked:desk-update" or not win.ticked_menu() or "1 desktop ticked" not in win.m_bar_label.get_label():
             raise RuntimeError("a ticked desktop does not offer Update and Apply profile (%r)" % win.m_bar_label.get_label())
         desktop_tick().set_active(False)
         yield 100
-        if any(b.get_visible() for b in win.m_desk_buttons):
+        if win.ticked_desks or win.m_first_do == "ticked:desk-update" and win.ticked:
             raise RuntimeError("Update and Apply profile stay with no desktop ticked")
         at("Machines: a desktop's own page")
         win.show_computer(first)

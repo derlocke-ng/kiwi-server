@@ -14,6 +14,9 @@ former templates (the tests' default, which drew a machine's problems without th
 -e KIWI_SHOTS_NET=first_run (or media_made): the pages of a network just made, nothing installed (tests/networks.py).
 -e KIWI_SHOTS_DOWN=papaya: that machine restarts, as anna asked, and does not answer.
 -e KIWI_SHOTS_JOB=running|failed: an apply of every machine runs (6 of 9 through, kumquat failed), or ended so (the bar, 521 A).
+-e KIWI_PREVIEW_AWAY=1: guava, medlar and quince are off, and quince cannot be woken; -e KIWI_SHOTS_JOB=woken: Power on for the
+   three ended (/jobs/20261227-190000-wake); -e KIWI_SHOTS_TICK=guava,medlar: these ticked on /machines, and
+   -e KIWI_SHOTS_OPEN=menu|ask: the bar's menu open, or its button pressed.
 -e KIWI_SHOTS_FOLLOW=N: every machine fetches a saved change itself, N of them have not got it yet.
 -e KIWI_SHOTS_CHANGE=FIELD: the page as after a person changed that setting (a switch turned), for the Settings foot.
 -e KIWI_PREVIEW_BOARD=/tmp/loquat.img.xz: a board, loquat, whose encrypted image is built (Image ready, backlog 539).
@@ -75,6 +78,11 @@ def write(out, n, path, code, body):
     if field:                   # (as a person's click would: the switch turned, and the form told)
         body = body.replace("</body>", "<script>(function(){var e=document.querySelector('[name=\"f:%s\"][type=checkbox]');"
                                        "if(e){e.checked=!e.checked;e.dispatchEvent(new Event('change',{bubbles:true}))}})()</script></body>" % field)
+    tick, what = os.environ.get("KIWI_SHOTS_TICK"), os.environ.get("KIWI_SHOTS_OPEN")
+    if tick:                    # (as a person's clicks would)
+        body = body.replace("</body>", "<script>%s.forEach(function(n){var b=document.querySelector('#mt input[value=\"'+n+'\"]');if(b)b.click()});%s</script></body>" % (
+            json.dumps(tick.split(",")), {"menu": "document.querySelector('#mbx').open=true",
+                                          "ask": "document.querySelector('#mbf button:not([hidden])').click()"}.get(what, "")))
     with open(os.path.join(out, name), "w") as fh:
         fh.write(body)
     print("wrote %s (%d)" % (name, code), flush=True)
@@ -138,7 +146,16 @@ def main():
         with open(os.path.join(case.f.dir, "secrets", "devices", d + ".conf"), "w") as fh:
             fh.write(text)
     names = [h["name"] for h in listed["hosts"]]
-    if os.environ.get("KIWI_SHOTS_JOB"):                    # (an apply of every machine, made up: the bar)
+    if os.environ.get("KIWI_SHOTS_JOB") == "woken":         # (Power on for several, ended: a row each)
+        from kiwiserver import jobsummary
+        three = ["guava", "medlar", "quince"]
+        woke = {"id": "20261227-190000-wake", "action": "wake", "hosts": three, "user": "anna", "state": "ok", "started": time.time() - 200,
+                "ended": time.time() - 20, "summary": jobsummary.summarize(three, [
+                    "quince: not woken: Wake-on-LAN is off", "guava: packet sent from lime (sent)", "medlar: packet sent from lime (sent)",
+                    "guava: is on", "medlar: is on and waits for unlock: Unlock disk"], "ok")}
+        case.c.jobs = lambda n=20: [woke]
+        case.c.job = lambda jid: woke if jid == woke["id"] else None
+    elif os.environ.get("KIWI_SHOTS_JOB"):                    # (an apply of every machine, made up: the bar)
         ended = os.environ["KIWI_SHOTS_JOB"] != "running"
         states = ["ok"] * 5 + ["failed"] + (["ok"] * 3 if ended else ["running", "waiting", "waiting"])
         made = {"id": "20261226-023605-apply", "action": "apply", "hosts": names, "user": "anna", "state": "failed" if ended else "running",

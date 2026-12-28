@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shlex
+import sys
 import threading
 import time
 
@@ -354,6 +355,38 @@ def power_on(fleet, host, mac=None, address=None, via=None, before=None, look=st
     if got is None:
         raise KiwiError("%s: did not come up within %d minutes: %s" % (host.name, limit // 60, cause(host, seen)))
     return got
+
+
+def power_on_all(fleet, hosts, via=None, before=None, one=power_on, said=None):
+    """Power on for several: at once, each as power_on does it. One that cannot be woken, or did not come up, stops no other.
+    `before(host)`: Unlock it too, `said(host, how)`: how it came up; both one at a time. [names] that did not come up; a
+    KiwiError when none could be woken."""
+    seen, turn, failed, out = known(fleet), threading.Lock(), [], []
+
+    def go(host):
+        def unlocks():
+            with turn:
+                return before(host)
+        try:
+            got = one(fleet, host, via=via, before=unlocks if before else None)
+            with turn:
+                if said:
+                    said(host, got)
+        except KiwiError as e:
+            with turn:
+                (out if not able(host, seen.get(host.name))["can"] else failed).append(host.name)
+                if host.name in failed:         # (an `error:` of its own: the job's row reads why there, jobsummary.reason)
+                    print("error: %s" % e, file=sys.stderr, flush=True)
+                else:
+                    util.say(str(e))
+    threads = [threading.Thread(target=go, args=(h,), daemon=True) for h in hosts]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if len(out) == len(hosts):
+        raise KiwiError("none of them can be woken: %s" % ", ".join(sorted(out)))
+    return sorted(failed)
 
 
 def after_apply(host, tgt, runner=None):

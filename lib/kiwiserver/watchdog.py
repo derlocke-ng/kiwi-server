@@ -176,7 +176,7 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
             times = [t for t in opened.get(name, []) if now - t < 86400]
             opened[name] = times
             h = fleet.hosts.get(name)
-            window = (state.get("unlock_windows") or {}).get(name) or 0
+            window = max((state.get(k) or {}).get(name) or 0 for k in ("unlock_windows", "unlock_planned"))    # (unlock.minutes_until)
             if h is not None and _waits_for_a_person(h) and window < now:
                 events.append({"host": name, "kind": "locked", "text": what + ": it waits for Unlock disk"})
                 continue

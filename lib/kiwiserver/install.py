@@ -14,14 +14,22 @@ REPLACEMENT = "First set vps.server to the replacement server's number. Check th
 
 
 def disks(h):
+    # Ignition can erase whole devices too. Keep only their names here, never the keys from the LUKS settings.
+    co = h.cfg["coreos"] if h.target in ("coreos", "ucore") else {}
+    luks = co.get("luks") or []
+    volumes = luks if isinstance(luks, list) else [luks]
+    erase = [v["device"] for v in volumes if isinstance(v, dict) and v.get("wipe_volume") and v.get("device")]
+    mirror = (co.get("boot_device") or {}).get("mirror") or {}
     # The installer also has to recognise the data disks it must leave alone (datadisk.media_sh).
     return {"name": h.name, "target": h.target, "disk": h.cfg.get("disk") or "",
             "scratch": ram.settings(h)["scratch_disk"] if h.target == "coreos-ram" else "",
+            "erase": erase, "mirror": mirror.get("devices") or [],
             "data": sorted(dev for dev, *_ in config.mounts_of(h.cfg))}
 
 
 def matches(h, image):
-    return all(image.get(k) == v for k, v in disks(h).items())
+    # (a record from before these two were noted: nothing was said about them)
+    return all((image.get(k) or [] if k in ("erase", "mirror") else image.get(k)) == v for k, v in disks(h).items())
 
 
 def media_id(iso):
@@ -50,8 +58,9 @@ def built(iso, stamp=None):
         rec = json.loads(util.read_text(iso + ".install"))
     except (OSError, ValueError):
         return {}
-    if (isinstance(rec, dict) and rec.get("id") and rec["id"] == media_id(iso) and rec.get("sha256")
-            and isinstance(rec.get("bare"), bool)):
+    # (an installer whose record does not name every disk it wipes is none to ask about: made again. A RAM image wipes only its scratch disk)
+    if (isinstance(rec, dict) and rec.get("id") and rec["id"] == media_id(iso) and rec.get("sha256") and isinstance(rec.get("bare"), bool)
+            and (rec.get("target") == "coreos-ram" or isinstance(rec.get("erase"), list) and isinstance(rec.get("mirror"), list))):
         saved = rec.pop("stamp", None)
         if stamp is None or saved == list(stamp):
             return rec
@@ -162,17 +171,38 @@ def resolved(h, folder, p, sid):
     return dict(p, sid=sid)
 
 
+def ram_image(old, key):
+    # The last update may have replaced the image of the last install. A failed install may have left either in place.
+    for image in (old, old.get("updated"), old.get("fallback")):
+        if image and image["key"] == key and image["target"] == "coreos-ram":
+            return image
+    return None
+
+
+def check_ram(fleet, image, sid=None):
+    # (`sid`, the server it is about: an install with --server NUMBER noted the number, not the name in the settings)
+    h = config.Fleet.load(fleet.path).hosts.get(image["name"])
+    if image["target"] != "coreos-ram" or not h or not matches(h, image) or image.get("ref") not in (reference(h), str(sid)):
+        raise util.KiwiError("The OS image %s no longer matches the machine or its disks. Check the settings before restarting." % image["key"])
+
+
 def attached(fleet, client, sid, restart=False):
     """Under the server lock, before replacing its record or starting it. A RAM image is the system
     itself, so a restart is safe only while its disk settings still match."""
     old = fleetstate.read(fleet.dir, strict=True).get("server_installs", {}).get("netcup:%s" % sid)
-    if not old or not old["pending"] or client.attached_iso(sid) != old["key"]:
+    if not old or not old["pending"] and not (restart and (old["target"] == "coreos-ram" or old.get("updated"))):
         return None
-    if restart and old["target"] == "coreos-ram":
-        h = config.Fleet.load(fleet.path).hosts.get(old["name"])
-        if h and matches(h, old) and reference(h) == old.get("ref"):
-            return None
-    return old["key"]
+    key = client.attached_iso(sid)
+    image = ram_image(old, key) if restart else None
+    if image:
+        try:
+            check_ram(fleet, image, sid)
+        except util.KiwiError:
+            if image is old and old["pending"]:
+                return key       # keep the instructions for detaching an interrupted install
+            raise
+        return None
+    return key if old["pending"] and old["key"] == key else None
 
 
 def check_attached(fleet, client, sid, restart=False):
@@ -209,6 +239,11 @@ def previous(p):
     return "An install of %s on netcup server %s finished." % (old["name"], p["sid"])
 
 
+def ask(question, name):
+    said = input("%s Type yes or %s to go ahead: " % (question, name)).strip()
+    return said.lower() == "yes" or said == name and name not in ("n", "no")        # (a machine can have that name)
+
+
 def question(p, loud=False):
     media = "new install media" if p["build"] else "install media %s" % p["image"]["id"]
     name = p["address"] if p["ref"].isdecimal() else p["ref"]
@@ -218,6 +253,10 @@ def question(p, loud=False):
     warning = "Everything on that server is erased."
     disk = providers.ram_boot(media_settings["scratch"]) if target == "coreos-ram" else "Disk %s. %s" % (
         media_settings["disk"], warning.upper() if loud else warning)
+    if media_settings.get("erase"):
+        disk += " Setting up LUKS erases %s." % ", ".join(media_settings["erase"])
+    if media_settings.get("mirror"):
+        disk += " Mirroring the system disk erases %s." % ", ".join(media_settings["mirror"])
     if media_settings["data"]:
         disk += " Data disks: %s." % ", ".join(media_settings["data"])
     return (previous(p) + " %s %s on %s server %s with %s (%s)? %s" % (

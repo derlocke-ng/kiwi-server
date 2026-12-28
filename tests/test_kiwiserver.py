@@ -13782,8 +13782,9 @@ class TestManage(Base):
             write(os.path.join(luksd, n), "k-" + n)
         rc, out, err = self.run_cli("remove", f.path, "sh3", "--yes", "--api", api.url)
         self.assertEqual(rc, 0, err)
-        day = time.strftime("%Y-%m-%d")
         self.assertEqual(sorted(os.listdir(luksd)), ["gate.key", "removed", "sh3x.key"])     # a new sh3 makes its own
+        (day,) = os.listdir(os.path.join(luksd, "removed"))         # (the day of the removal: the clock may say the next one by now)
+        self.assertRegex(day, r"^\d{4}-\d\d-\d\d$")
         self.assertEqual(util.read_text(os.path.join(luksd, "removed", day, "sh3.key")), "k-sh3.key")  # set aside, not lost
         self.assertIn("its LUKS passwords set aside", out + err)
         kept = json.loads(util.read_text(pins))
@@ -16533,6 +16534,58 @@ class TestVps(Base):
         write(iso_id, "fedcba9876543210\n")                                         # built again: other media
         rc, out, err = self.run_cli("vps", "install", f.path, "x", "--yes")
         self.assertEqual(rc, 0, err)
+
+    def test_an_install_that_broke_off_is_on_record(self):
+        """The installer erased the disk and its end was not seen: `next` must not take that server for a new one."""
+        from kiwiserver import netcup
+        f = self.vps_fleet()
+        self.logged_in()
+        self.built()
+        write(os.path.join(self.tmp, "output", "x", "x.iso.id"), "0123456789abcdef\n")
+        with mock.patch.object(netcup.Netcup, "upload_iso", side_effect=KiwiError("away")):
+            self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
+        self.assertNotIn("x", cli.fleet_state(f).get("installed_media") or {})          # not begun: nothing was erased
+        with mock.patch.object(netcup, "INSTALL_TIMEOUT", 0):
+            self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
+        self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "0123456789abcdef"})
+
+    def test_two_installs_at_once_erase_once(self):
+        """Another command began its install during this one's upload: this one stops, and the server was not touched by it. The
+        same when the record cannot be written."""
+        from kiwiserver import netcup
+        f = self.vps_fleet()
+        self.logged_in()
+        self.built()
+        write(os.path.join(self.tmp, "output", "x", "x.iso.id"), "0123456789abcdef\n")
+
+        def meanwhile(*_a):
+            cli.change_state(f, lambda st: st.setdefault("installed_media", {}).__setitem__("x", "fedcba"))
+        for what in (mock.patch.object(netcup.Netcup, "upload_iso", side_effect=meanwhile),
+                     mock.patch.object(cli.statemod, "_write", side_effect=OSError(28, "No space left on device"))):
+            with what, mock.patch.object(netcup, "INSTALL_TIMEOUT", 0), mock.patch.object(netcup.Netcup, "power") as power, \
+                    mock.patch.object(netcup.Netcup, "attach_iso") as attach:
+                try:
+                    rc = self.run_cli("vps", "install", f.path, "x", "--yes")[0]
+                except OSError:
+                    rc = 1
+            self.assertEqual(rc, 1)
+            power.assert_not_called()
+            attach.assert_not_called()
+        self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "fedcba"})
+
+    def test_two_installs_at_once_of_media_without_an_id(self):
+        """Media of an older build have no id: "" was kept for each install, and a second command saw no difference."""
+        from kiwiserver import netcup
+        f = self.vps_fleet()
+        self.logged_in()
+        self.built()
+        kept = []
+        for _ in range(2):
+            with mock.patch.object(netcup, "INSTALL_TIMEOUT", 0):
+                self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
+            kept.append(cli.fleet_state(f)["installed_media"]["x"])
+        self.assertNotEqual(*kept)
+        self.assertTrue(all(kept))
 
     def test_a_ram_master_boots_its_image_and_keeps_it_attached(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
@@ -19306,6 +19359,25 @@ class TestControl(StoreBase):
             c.save_settings("a", {("keyboard",): "us"})
         with self.assertRaisesRegex(KiwiError, "closed"):
             c.settings("a")
+
+    def test_what_a_look_found_is_written_through_one_next_file(self):
+        """28 Dec 2026, CI's log: "status.json.TID.tmp.PID-TID.tmp", a next file of a next file. The first one stayed when the second
+        rename failed, and nobody knew its name for a next file (util.names)."""
+        import errno
+        c, real, moved = self.control(), os.replace, []
+        path = os.path.join(c.run, "status.json")
+        c._put(path, "old")
+
+        def replace(a, b):
+            moved.append((os.path.basename(a), os.path.basename(b)))
+            if b == path:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(a, b)
+        with mock.patch.object(os, "replace", replace), self.assertRaises(OSError):
+            c._put(path, "new")
+        self.assertEqual([(util.NEXT.sub("", a), b) for a, b in moved], [("status.json", "status.json")])
+        self.assertEqual([n for n in os.listdir(c.run) if n.startswith("status.json")], ["status.json"])
+        self.assertEqual(util.read_text(path), "old")
 
     def test_login_opens_the_locked_store_and_lock_closes_it(self):
         self.init()
@@ -26768,6 +26840,14 @@ class TestFirstRunPage(StoreBase):
         self.server, port = serve_app(self, web.make_app(self.c), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
 
+    def tearDown(self):
+        # the look that a login or a job's end starts writes into the folder that goes now, a second control node's too: it ends
+        # first (28 Dec 2026, a traceback in CI's log)
+        for t in threading.enumerate():
+            if t.name.endswith("(refresh_status)"):
+                t.join(30)
+        super().tearDown()
+
     def ask(self, path, form=None, cookie=""):
         """(status, body or Location, the session cookie it set)."""
         import urllib.error
@@ -27252,13 +27332,13 @@ class TestFirstRunPage(StoreBase):
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up", "--at", "192.168.1.77"])
         self.assertEqual(self.c.argv("setup", ["fig"], only=True)[-5:],
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up"])
-        # the forms that say "Set up" ask for that; "Install at …" and "Give it its place on the VPN" do not
+        # every form of a step asks for that, Connect to VPN too (the next step may be an install by the time it runs); "Install at …" alone does not
         from kiwiserver import web as webmod
-        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 3)
+        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 4)
         for form in webmod.STEP.split("<form ")[1:]:
             form = form.split("</form>")[0]
             if 'value="setup"' in form:
-                self.assertEqual('name="only"' in form, ">Set up</button>" in form or ">Set up anyway</button>" in form, form[:160])
+                self.assertEqual('name="only"' in form, ">Install at " not in form, form[:160])
         with self.assertRaises(KiwiError):
             self.c.argv("setup", ["fig"], "not an address; rm -rf")
 
@@ -32042,7 +32122,8 @@ class TestRecovery(Base):
         self.assertIn("no new codes", master["by_itself"])
         self.assertEqual([(h["label"], h["line"]) for h in master["how"]],
                          [("New IP address", "Change it in the master's settings first"), ("Rebuild sorbet", "At netcup, with one button")])
-        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --yes")
+        # (installed there before: asked for by name, a plain next sets it up only)
+        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --yes --install-again")
         # in memory: its role comes back after a restart only when something watches it
         f = self.network(sorbet={"role": "master", "target": "coreos-ram", "master": self.master()})
         _r, checks = self.report(f)

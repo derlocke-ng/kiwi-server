@@ -290,7 +290,7 @@ CLI_ONLY = {
     ("cli.py", "kiwi-server desktop add|install|list|remove NETWORK"): USAGE,
     ("cli.py", "the first-run setup needs a terminal"): TERMINAL,
     ("cli.py", "stopped. Nothing was written; kiwi-server init starts again"): TERMINAL,
-    ("cli.py", "--address and --set-up are about one machine"): USAGE,
+    ("cli.py", "--address, --set-up and --install-again are about one machine"): USAGE,
     ("cli.py", "needs the fleet file: kiwi-server sources NETWORK"): USAGE,
     ("cli.py", "kiwi-server vps rescue <network> <machine> --name on|off"): USAGE,
     ("cli.py", "which server snapshot? kiwi-server vps revert"): USAGE,

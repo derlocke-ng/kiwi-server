@@ -141,17 +141,28 @@ WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d
 
 
 
-def not_taken(action, hosts, at="", module="", only=False):
-    """Why a job is not started as it was asked for, or "": more machines, or more besides them, than its action takes."""
+def not_taken(action, hosts, at="", module="", only=False, again=False):
+    """Why a job is not started as it was asked for, or "": more machines, or more besides them, than its action takes.
+    `again`: setup's install again (Install at … of a rented server installed before), of one machine, never with `only` or an
+    address. It erases a server, so it is the value as it came, and True alone means it: "false", "0" and 1 are refused, not guessed."""
+    if again is not True and again is not False:
+        return "\"again\" is true or false: true installs a server again, which erases it"
     if len(hosts) > HOSTS_MOST:
         return "more than %d machines in one job" % HOSTS_MOST
     if hosts and action in WHOLE:
         return "%s is not for single machines: name none" % action
     if action == "unlock" and at in INTERNAL_UNLOCK:
         return "unlock: %s is the control node's own (its planned restarts)" % at
-    for what, given in (("at", at and action not in WITH_AT), ("module", module and action not in WITH_MODULE), ("only", only and action != "setup")):
+    for what, given in (("at", at and action not in WITH_AT), ("module", module and action not in WITH_MODULE), ("only", only and action != "setup"),
+                        ("again", again and action != "setup")):
         if given:
             return "%s takes no \"%s\"" % (action, what)
+    if again and only:
+        return "setup: \"only\" installs nothing and \"again\" installs it again: one of them"
+    if again and at:
+        return "setup with \"again\" installs the server at its hosting provider and takes no \"at\": an address is where Set up finds it"
+    if again and len(hosts) != 1:
+        return "setup with \"again\" installs one machine: name it"
     return ""
 
 
@@ -5036,9 +5047,13 @@ class Control:
         return out
 
     # ---- jobs -----------------------------------------------------------------------
-    def argv(self, action, hosts=(), at="", module="", only=False, why="", job=""):
+    def argv(self, action, hosts=(), at="", module="", only=False, why="", job="", again=False):
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
+        if again is not False:              # (it erases a server: never dropped, and never taken for something else)
+            why_not = not_taken(action, hosts, at, module, only, again)
+            if why_not:
+                raise KiwiError(why_not)
         if action == "update":              # every machine, one after the other: the maintenance button
             names = update_hosts((self.fleet_info() or {}).get("hosts") or [], hosts,
                                  {os.environ.get("KIWI_CONTROL_HOST")})    # this node last: its own apply may restart this page
@@ -5223,8 +5238,8 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             # `only` (the page's "Set up"): the machine's key and its set-up, nothing made and nothing
-            # installed (next --set-up). Without it next --yes installs a rented server anew when it does
-            # not answer at that moment: right behind "Install at …", wrong behind "Set up".
+            # installed (next --set-up). Without it next --yes installs a rented server that was never installed
+            # and does not answer at that moment: wrong behind "Set up".
             if at:      # it got its address from the router: the person at the page says which
                 try:
                     ipaddress.ip_address(at)
@@ -5234,7 +5249,9 @@ class Control:
                     raise KiwiError("no such machine: %s" % hosts[0])
                 # (next, not apply: a machine that waits at its first start gets its disk's key at that address first)
                 return list(self.kiwi) + ["next", self.fleet_path, hosts[0], "--yes", "--set-up", "--at", at]
-            return list(self.kiwi) + ["next", self.fleet_path, hosts[0], "--yes"] + (["--set-up"] if only else [])
+            # `again` (Install at … of a rented server): installed again although it was before; a plain next never does
+            return list(self.kiwi) + ["next", self.fleet_path, hosts[0], "--yes"] + (["--set-up"] if only else []) + (
+                ["--install-again"] if again else [])
         if action == "restore":             # a part of a machine back to a snapshot, or all of it to the newest
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -5415,19 +5432,24 @@ class Control:
     AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
 
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True, job=None, step=False, until=0):
+              self_first=True, job=None, step=False, until=0, again=False):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
         updates itself first and the network's update follows after its restart (selfupdate.py; `self_first`
         False: the update itself, as handed over). `job`: its id, made beforehand (job_id) by who names it
         somewhere before it can end. `step`: of an offboarding, which goes on also without who began it (_may_no_more).
-        `until`: when the maintenance window it was started in ends (image_tick)."""
+        `until`: when the maintenance window it was started in ends (image_tick). `again`: setup installs a rented
+        server again although it was installed before (next --install-again: Install at … asks for it by name)."""
         # a copy pushed over SSH a moment ago is the one this job works with, not the one still open
         # here (lab, 8 Dec 2026: an apply right after a push rendered the machine without its new part)
         self.reload_if_pushed(wait=False)
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
+        if again is not False:              # (before anything is made for the job: media_join_group makes a group)
+            why_not = not_taken(action, hosts, at.strip(), module.strip(), only, again)
+            if why_not:
+                raise KiwiError(why_not)
         why_not = self.charge.holds() if user in self.AUTOMATIC or self.charge.over is not None else ""
         if why_not:
             raise util.NamedError("not-in-charge", why_not)
@@ -5442,16 +5464,17 @@ class Control:
                 return self.start("self-update", [me], user=user, wait=wait, at=to)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
-        join_wait = self.media_join_group(action, hosts, user, only)
+        join_wait = self.media_join_group(action, hosts, user, only, again)
         jid = job or self.job_id()
-        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid)
+        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user, "person": self.person_of(user),
                 "state": "waiting", "started": None, "ended": None, "rc": None,
                 "asked": self.clock(), "priority": "control" if user in self.OWN else "person",
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
-                "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only))) if v}}
+                "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only)),
+                                                  ("again", again)) if v}}      # (`again`: for Retry's question, never run by it)
         if step:
             meta["step"] = True
         if join_wait:
@@ -8898,6 +8921,10 @@ class Control:
                 ask.get("module") or "everything", hosts[0] if hosts else "?", "its newest backup from before %s" % at if before else at)
         elif action == "remove":
             said = "Remove %s from the network for good?" % (hosts[0] if hosts else "?")
+        elif action == "setup" and ask.get("again"):        # (Install at …: again runs it without the installation)
+            said = "Set up %s now? Retry does not install it. Install at … on its page does, and erases it." % (hosts[0] if hosts else "?")
+        elif action == "setup" and not ask.get("only"):     # (asked for as `next` alone, which may install: again never does)
+            said = "Set up %s now? Retry installs nothing." % (hosts[0] if hosts else "?")
         elif action == "reboot" and len(hosts) == 1 and steps:      # (one alone is restarted without a look at the others)
             why = next((s.get("error") for s in steps if s["name"] == hosts[0]), "")
             said = "Reboot %s now?%s" % (hosts[0], " Last time: %s." % why.rstrip(".") if why else "")
@@ -8905,7 +8932,8 @@ class Control:
 
     def again(self, jid, user="admin", skip=False):
         """A job that did not end well, run again as it was asked: the same app, snapshot and limits, on the machines that are
-        left (retry). `skip`: without the one that failed. The new job's id."""
+        left (retry). `skip`: without the one that failed. The new job's id. A retry never erases a server: of a setup it is the
+        set-up alone (next --set-up), also of Install at …, whose question says so beforehand."""
         job = self.job(jid)
         if not job:
             raise KiwiError("no such job")
@@ -8917,7 +8945,7 @@ class Control:
             raise KiwiError("no machine is left to go on with")
         ask = self.asked_again(job)
         return self.start(job["action"], what["skip"] if skip else what["hosts"], user=user, at=ask.get("at") or "",
-                          module=ask.get("module") or "", only=bool(ask.get("only")))
+                          module=ask.get("module") or "", only=bool(ask.get("only")) or job["action"] == "setup")
 
     def stop(self, jid, user="admin", why=""):
         """Stop a running job (the research of 13 Dec 2026: a hung job held every other one, the look and the RAM masters'
@@ -9141,10 +9169,8 @@ class Control:
     @staticmethod
     def _put(path, text):
         """What a look found, in one piece: a page asked in the same moment reads the old
-        file or the new one, never half of one."""
-        tmp = "%s.%d.tmp" % (path, threading.get_ident())
-        util.write_text(tmp, text, 0o600)
-        os.replace(tmp, path)
+        file or the new one, never half of one (write_text's own next file, renamed)."""
+        util.write_text(path, text, 0o600)
 
     def take_state(self, steps):
         """A computer's changes to what the network remembers; the state after them."""
@@ -12683,7 +12709,7 @@ class Control:
 
     JOIN_WAIT = 900         # seconds media with a one-time VPN key wait for the masters to take its group's rules, at most
 
-    def media_join_group(self, action, hosts, user="admin", only=False):
+    def media_join_group(self, action, hosts, user="admin", only=False, again=False):
         """Install media that carry a one-time VPN key (install.over_vpn): the group the key goes into (join.its_group: one that
         reaches nothing, else access.JOIN_GROUP, made here where the network has neither, as for the first phone code) has to be
         on every master first. In no group the key reaches everything; with the group's rules not taken yet
@@ -12701,8 +12727,8 @@ class Control:
         rows = {h["name"]: h for h in info.get("hosts") or []}
         for name in hosts:
             h = rows.get(name) or {}
-            if not h.get("over_vpn") or (action == "setup" and h.get("phase") != "build"):
-                continue            # (Set up makes its media only while it has none: `next`)
+            if not h.get("over_vpn") or (action == "setup" and h.get("phase") != "build" and not again):
+                continue            # (Set up makes its media only while it has none: `next`; installed again, it does where it has none unused)
             if os.path.isfile(os.path.join(self.fleet_dir, "secrets", "join", "%s.conf" % h.get("hostname"))):
                 continue            # made already: its media carry that one
             group = self._join_group_of(info)

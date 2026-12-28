@@ -8,14 +8,15 @@ import unittest
 
 STACK = Path(__file__).resolve().parents[1] / "roles/common/kiwi-stack"
 FUNCTIONS = ("backup_first update_verb update_docker held_back keep_back never_ran wait_well "
-             "may_go_back name_held go_back keep_new check_updated go_back_by_hand rolled_back")
+             "may_go_back name_held go_back keep_new check_updated go_back_by_hand rolled_back pull_finished images_said")
 
 # Only load function definitions. The command dispatch at the end of kiwi-stack is for a real host.
 STUBS = r"""
 declare -A WAS_REF=([app]=repo) WAS_IMAGE=([app]=old) WAS_GOOD=([app]=old) WAS_GOBACK=([app]=true)
-declare -A WAS_LIFE WAS_HEALTH NEVER_RAN NEVER_NOW JUDGED
+declare -A WAS_LIFE WAS_HEALTH NEVER_RAN NEVER_NOW JUDGED PULL_RESULT=()
+PULL_REASON= PULL_LAST=
 STACK_RUNTIME=podman STACK_DIR=$PWD STACK_UNITS=app-backup.timer UPDATE_RC=0
-KEEP_TAG=keep WENT_BACK=notes POSTPONED=postponed NOT_UPDATED=failed KS_APPLIED=applied KS_STACK_ENV=stack.env
+KEEP_TAG=keep WENT_BACK=notes POSTPONED=postponed NOT_UPDATED=$PWD/failed KS_APPLIED=applied KS_STACK_ENV=stack.env
 GOBACK_LABEL=label
 logger() { :; }
 systemctl() { echo "unit $*"; }
@@ -28,8 +29,10 @@ ctr() {
     esac
 }
 starts_as() { echo "$2"; }
-runs_image() { echo new; }
-image_id() { echo "${current:-new}"; }
+runs_image() { if [[ $1 == app ]]; then echo "${runs:-new}"; else echo new; fi; }
+image_id() { case $1 in old) echo "${earlier-old}" ;; *) echo "${current:-new}" ;; esac; }      # (an id names itself while the image is there)
+compose() { :; }
+again_later() { echo again; }
 note_write() { echo "note $*"; }
 note_of() { cat notes 2>/dev/null; }
 went_back_drop() { echo "drop $1"; }
@@ -39,7 +42,7 @@ update_due() { return 0; }
 update_podman() { echo updated; }
 old_images() { echo pruned; }
 apply_lock() { echo lock; return "${lock_rc:-0}"; }
-tries() { return "${pull_rc:-0}"; }
+tries() { PULL_REASON=${reason:-}; return "${pull_rc:-0}"; }
 went_back_tidy() { :; }
 leave_first() { :; }
 update_done() { :; }
@@ -100,16 +103,22 @@ marker=""" + marker + "\nupdate_verb", rc=1)
                 self.assertNotIn("tag ", out)
 
     def test_docker_partial_pull_does_not_start_containers(self):
-        for setup, rc in (("pull_rc=5", 5), ("touch postponed", 0)):
+        for setup, rc in (("pull_rc=5; reason=failed", 5), ("pull_rc=75; reason=network", 75)):
             with self.subTest(setup=setup):
                 out = self.stack(setup + """
+WAS_REF[db]=other
 echo 'app repo new old 10 back' > notes
 update_docker
+images_said
 echo result=$UPDATE_RC
+cat failed
 """)
                 self.assertIn("tag old repo", out)
                 self.assertNotIn("up\n", out)
                 self.assertIn("result=%d" % rc, out)
+                self.assertIn("images: other=%s repo=held" % setup.split("=")[-1], out)
+                self.assertIn("not updated yet: other\n", out)
+                self.assertEqual(out.splitlines()[out.splitlines().index("result=%d" % rc) + 1], "other")     # (the file kiwi-server reads)
 
     def test_docker_start_failure_keeps_images(self):
         out = self.stack("STACK_RUNTIME=docker; STACK_UNITS=none; up_rc=1; moved() { :; }; update_verb; echo result=$UPDATE_RC")
@@ -122,7 +131,11 @@ echo result=$UPDATE_RC
         self.assertIn("drop app\n", self.stack(code + "current=other; keep_back complete"))
         self.assertEqual(self.stack(code + "current=bad; held_back unrelated", rc=1), "")
         self.assertIn("tag old repo", self.stack(code + "current=bad; held_back repo"))
-        self.assertIn("drop app", self.stack(code + "current=bad; tag_rc=1; held_back repo", rc=1))
+        # the earlier image cannot be put back: nothing is dropped, and its image counts as not updated
+        for setup in ("tag_rc=1", "earlier="):
+            out = self.stack(code + "current=bad; %s; held_back repo; images_said" % setup)
+            self.assertNotIn("drop ", out)
+            self.assertIn("images: repo=unavailable", out)
 
     def test_rollback_requires_consent_of_all_containers_sharing_the_name(self):
         self.stack("may_go_back app")
@@ -182,8 +195,12 @@ echo result=$UPDATE_RC
     def test_manual_rollback_needs_an_outstanding_note(self):
         out = self.stack("remember_images() { echo inspected; }; go_back_by_hand app", rc=1)
         self.assertNotIn("inspected", out)
-        out = self.stack("echo 'app repo new old 10 back' > notes; go_back_by_hand app")
+        out = self.stack("echo 'app repo new old 10 back' > notes; runs=old; go_back_by_hand app")
         self.assertNotIn("tag ", out)
+        self.assertIn("went back already", out)
+        # a note alone proves nothing: the container still runs the image it was not well on
+        self.assertIn("tag old repo", self.stack("echo 'app repo new old 10 back' > notes; go_back_by_hand app"))
+        self.assertNotIn("drop ", self.stack("echo 'app repo new old 10 back' > notes; earlier=; go_back_by_hand app", rc=1))
 
     def test_manual_rollback_must_restore_service(self):
         for setup in ("after=down", "tag_rc=1", "STACK_RUNTIME=docker; up_rc=1"):
@@ -192,10 +209,11 @@ echo result=$UPDATE_RC
                 self.assertIn("tag old repo", self.stack(code + "; go_back_by_hand app", rc=1))
 
     def test_podman_rollback_reports_failure_and_records_only_real_changes(self):
-        out = self.stack("current=old; rolled_back app; echo result=$UPDATE_RC")
+        out = self.stack("current=old; runs=old; rolled_back app; echo result=$UPDATE_RC")
         self.assertIn("result=1", out)
         self.assertNotIn("note ", out)
-        out = self.stack("WAS_REF[db]=repo; WAS_REF[web]=other; rolled_back app")
+        self.assertNotIn("tag ", self.stack("rolled_back app"))         # (it does not run the earlier one: nothing is written down as gone back)
+        out = self.stack("runs=old; WAS_REF[db]=repo; WAS_REF[web]=other; rolled_back app")
         self.assertIn("podman tag old repo", out)
         self.assertIn("note app repo new old back", out)
         self.assertIn("note db repo new old moved", out)

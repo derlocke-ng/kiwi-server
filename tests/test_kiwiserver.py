@@ -13632,8 +13632,9 @@ class TestManage(Base):
             write(os.path.join(luksd, n), "k-" + n)
         rc, out, err = self.run_cli("remove", f.path, "sh3", "--yes", "--api", api.url)
         self.assertEqual(rc, 0, err)
-        day = time.strftime("%Y-%m-%d")
         self.assertEqual(sorted(os.listdir(luksd)), ["gate.key", "removed", "sh3x.key"])     # a new sh3 makes its own
+        (day,) = os.listdir(os.path.join(luksd, "removed"))         # (the day of the removal: the clock may say the next one by now)
+        self.assertRegex(day, r"^\d{4}-\d\d-\d\d$")
         self.assertEqual(util.read_text(os.path.join(luksd, "removed", day, "sh3.key")), "k-sh3.key")  # set aside, not lost
         self.assertIn("its LUKS passwords set aside", out + err)
         kept = json.loads(util.read_text(pins))
@@ -19171,6 +19172,25 @@ class TestControl(StoreBase):
             c.save_settings("a", {("keyboard",): "us"})
         with self.assertRaisesRegex(KiwiError, "closed"):
             c.settings("a")
+
+    def test_what_a_look_found_is_written_through_one_next_file(self):
+        """28 Dec 2026, CI's log: "status.json.TID.tmp.PID-TID.tmp", a next file of a next file. The first one stayed when the second
+        rename failed, and nobody knew its name for a next file (util.names)."""
+        import errno
+        c, real, moved = self.control(), os.replace, []
+        path = os.path.join(c.run, "status.json")
+        c._put(path, "old")
+
+        def replace(a, b):
+            moved.append((os.path.basename(a), os.path.basename(b)))
+            if b == path:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(a, b)
+        with mock.patch.object(os, "replace", replace), self.assertRaises(OSError):
+            c._put(path, "new")
+        self.assertEqual([(util.NEXT.sub("", a), b) for a, b in moved], [("status.json", "status.json")])
+        self.assertEqual([n for n in os.listdir(c.run) if n.startswith("status.json")], ["status.json"])
+        self.assertEqual(util.read_text(path), "old")
 
     def test_login_opens_the_locked_store_and_lock_closes_it(self):
         self.init()
@@ -26624,6 +26644,14 @@ class TestFirstRunPage(StoreBase):
                                     kiwi_cmd=[sys.executable, "-c", "print('ran')"])
         self.server, port = serve_app(self, web.make_app(self.c), log_level="error")
         self.url = "http://127.0.0.1:%d" % port
+
+    def tearDown(self):
+        # the look that a login or a job's end starts writes into the folder that goes now, a second control node's too: it ends
+        # first (28 Dec 2026, a traceback in CI's log)
+        for t in threading.enumerate():
+            if t.name.endswith("(refresh_status)"):
+                t.join(30)
+        super().tearDown()
 
     def ask(self, path, form=None, cookie=""):
         """(status, body or Location, the session cookie it set)."""

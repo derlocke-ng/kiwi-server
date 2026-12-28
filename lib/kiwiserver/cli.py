@@ -8632,7 +8632,7 @@ def cmd_status(args):
         # a report's time is the one it came at, up to a minute ago: measured against now, every clock
         # looked a minute late ("the clock is -38 s off", the control page, 20 Nov 2026)
         measured = facts.parse(data, local_now=came)
-        wakemod.heard(fleet, h.name, measured.get("wol"))      # its card's Wake-on-LAN, for Power on (wake.able)
+        wakemod.heard(fleet, h.name, measured.get("wol"), measured.get("wolcards"))      # its card's Wake-on-LAN, for Power on (wake.able)
         if measured.get("gwmac"):       # no agent here: where it stands, summed with the network's salt on this side
             from . import clientagent
             try:

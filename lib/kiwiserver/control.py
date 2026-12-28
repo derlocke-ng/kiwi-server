@@ -9169,10 +9169,8 @@ class Control:
     @staticmethod
     def _put(path, text):
         """What a look found, in one piece: a page asked in the same moment reads the old
-        file or the new one, never half of one."""
-        tmp = "%s.%d.tmp" % (path, threading.get_ident())
-        util.write_text(tmp, text, 0o600)
-        os.replace(tmp, path)
+        file or the new one, never half of one (write_text's own next file, renamed)."""
+        util.write_text(path, text, 0o600)
 
     def take_state(self, steps):
         """A computer's changes to what the network remembers; the state after them."""

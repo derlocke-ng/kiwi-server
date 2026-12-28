@@ -28630,6 +28630,252 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual((status, json.loads(body)["controller"]), (200, "pixel"), body)
         self.assertEqual([n for n, _k in c2.store.ways()], ["recovery", "pixel", "control"])
 
+    def phone(self, path, body, kind="application/json"):
+        """A request as the Kiwi app sends it: (status, the answer, its text, the session cookie it set)."""
+        import urllib.error
+        import urllib.request
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        req = urllib.request.Request(self.url + path, data=data, headers={"Content-Type": kind}, method="POST")
+        try:
+            r = urllib.request.urlopen(req)
+        except urllib.error.HTTPError as e:
+            r = e
+        with r:
+            text = r.read().decode()
+            return r.status, json.loads(text) if text[:1] == "{" else {}, text, (r.headers.get("set-cookie") or "").split(";")[0]
+
+    def lost(self):
+        """A network made here with a phone named pixel, and lost: (its recovery key, its network backup, its machines, another
+        phone's controller key of the same kind)."""
+        body = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))[1]
+        recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
+        pq = self.c.store.pq()
+        self.c.store.add("pixel", store.keygen(pq)[1])
+        data, machines = self.c.network_copy()[1], sorted(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")).hosts)
+        self.c.lock_store()
+        return recovery, data, machines, store.keygen(pq)[1]
+
+    def refused_to_the_phone(self, c, folder, path, cases, secrets):
+        """Each of `cases` (what is sent, the `reason`) is refused by that word, brings nothing back, and says nothing secret."""
+        for sent, reason in cases:
+            with self.subTest(reason=reason, sent=sorted(k for k in sent)):
+                status, got, text, cookie = self.phone(path, sent)
+                self.assertEqual((status, got.get("reason"), cookie), (400, reason, ""), text)
+                self.assertTrue(got["error"])
+                for secret in secrets:
+                    self.assertNotIn(secret, text)
+                self.assertTrue(c.fresh())
+                self.assertEqual(sorted(n for n in self.disk_of(folder) if n != "control/audit.jsonl"), ["control/data-shape"])
+                c.failures.clear()              # (five wrong tries are a test of their own)
+
+    def back_for_the_phone(self, c, folder, path, form, machines, secrets):
+        """`form` brings the network back, and the phone is its controller; then both ways are closed."""
+        status, got, text, cookie = self.phone(path, form)
+        self.assertEqual((status, cookie), (200, ""), text)
+        self.assertEqual(sorted(got), ["controller", "controllers", "error", "network", "recovery_key", "role", "token"])
+        self.assertEqual((got["controller"], got["controllers"], got["error"], got["recovery_key"]), ("phone", ["pixel"], "", None))
+        self.assertEqual(c.controller(got["token"]), "phone")
+        self.assertEqual([n for n, _k in c.store.ways()], ["recovery", "pixel", "control", "phone"])
+        self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
+        for secret in secrets:
+            self.assertNotIn(secret, text)
+        for closed in ("/api/setup/fetch", "/api/setup/offsite"):
+            status, said, _text, _c = self.phone(closed, form)
+            self.assertEqual((status, said), (409, {"error": "this machine has a network already: log in"}))
+        self.assertIn("; phone asked for it and is a controller", json.dumps(c.audit_tail(5)))
+        return got["token"]
+
+    @needs_setup_keys
+    def test_a_phone_fetches_the_network_backup_from_a_machine(self):
+        """POST /api/setup/fetch (backlog 629): the page's /setup/fetch for the Kiwi app, with a `reason` for each refusal."""
+        from kiwiserver import copylogin
+        recovery, data, machines, key = self.lost()
+        self.init()
+        stranger = backup.create_copy(config.Fleet.load(self.f.path))              # another network's
+        manifest, files = backup.read_copy(data)
+        public, asked, no = copylogin.pair(store.copy_key_from(recovery), self.PW)[1], [], subprocess.CompletedProcess
+        sends = {"203.0.113.7": data, "203.0.113.11": b"<html>", "203.0.113.12": stranger, "203.0.113.13": backup.pack(manifest["fleet"], files),
+                 "203.0.113.14": b"Salted__" + b"x" * 64}
+
+        def machine(argv, **kw):
+            where, mine = argv[argv.index("--") + 1], argv[argv.index("-i") + 1]
+            asked.append(where)
+            if where == "203.0.113.8":
+                return no(argv, 4, b"", b"this machine keeps no network backup\n")
+            if where == "203.0.113.9":
+                return no(argv, 255, b"", b"ssh: connect to host 203.0.113.9 port 22: Connection refused\n")
+            if where == "203.0.113.10":
+                raise subprocess.TimeoutExpired(argv, kw["timeout"])
+            if subprocess.run(["ssh-keygen", "-y", "-f", mine], capture_output=True, text=True).stdout.strip() != public:
+                return no(argv, 255, b"", b"root@203.0.113.7: Permission denied (publickey).\n")
+            return no(argv, 0, sends[where], b"")
+        c2, folder, self.url = self.another_machine()
+        form = {"code": c2.setup_code(), "machine": "203.0.113.7", "recovery": recovery, "password": self.PW,
+                "controller_name": "phone", "controller_key": key}
+        secrets = [recovery, recovery.lower(), self.PW, "a wrong password", c2.setup_code()]
+        real, err = copylogin.fetch, io.StringIO()
+        with mock.patch.object(copylogin, "fetch", lambda *a: real(*a, runner=machine)), contextlib.redirect_stderr(err):
+            self.refused_to_the_phone(c2, folder, "/api/setup/fetch", [
+                (dict(form, code="0000-0000"), "code"), ({"machine": "203.0.113.7"}, "code"),
+                (dict(form, password="short"), "password"), (dict(form, password=["a list"]), "password"),
+                (dict(form, recovery="nonsense"), "recovery-key"), (dict(form, machine="-oProxyCommand=x"), "copy-address")], secrets)
+            self.assertEqual(asked, [])                 # none of these reached a machine
+            self.refused_to_the_phone(c2, folder, "/api/setup/fetch", [
+                (dict(form, password="a wrong password"), "copy-login-refused"),
+                (dict(form, machine="203.0.113.8"), "copy-none"), (dict(form, machine="203.0.113.9"), "copy-unreachable"),
+                (dict(form, machine="203.0.113.10"), "copy-unreachable"), (dict(form, machine="203.0.113.11"), "copy"),
+                (dict(form, machine="203.0.113.12"), "copy-key-wrong"), (dict(form, machine="203.0.113.13"), "unsigned-copy"),
+                (dict(form, machine="203.0.113.14"), "copy-needs-passphrase"),
+                (dict(form, controller_name="pixel"), "controller-name"), (dict(form, controller_key="x"), "controller-refused"),
+                ({k: v for k, v in form.items() if not k.startswith("controller")}, "controller-refused"),
+                *([(dict(form, controller_key=store.keygen(not store.is_pq(key))[1]), "controller-key")]
+                  if store.makes_pq() else [])], secrets)
+            token = self.back_for_the_phone(c2, folder, "/api/setup/fetch", form, machines, secrets)
+        said = err.getvalue() + self.disk_of(folder)["control/audit.jsonl"].decode()
+        for secret in secrets + [token]:
+            self.assertNotIn(secret, said)
+        c2.lock_store()
+        self.assertIsNotNone(c2.login(self.PW, "10.0.0.1"))                     # the password stays the password
+
+    @needs_setup_keys
+    def test_a_phone_brings_the_network_back_from_the_offsite_copy(self):
+        """POST /api/setup/offsite (backlog 629): the page's /setup/offsite for the Kiwi app, with a `reason` for each refusal."""
+        import urllib.error
+        from kiwiserver import offsite
+        from test_offsite_network import URL, Dav
+        recovery, data, machines, key = self.lost()
+        self.assertIsNotNone(self.c.login(self.PW))         # (open again: the offsite copies are made from it)
+        fleet = config.Fleet.load(os.path.join(self.dir, "fleet.yaml"))
+        dav = Dav({"20261225T030000Z.age": backup.for_offsite(fleet, data)}, password="the offsite password")
+        manifest, files = backup.read_copy(data)
+        unsigned = Dav({"20261225T030000Z.age": backup.for_offsite(fleet, backup.pack(manifest["fleet"], files))}, password="the offsite password")
+        other = Dav({"20261225T030000Z.age": store.encrypt_to(store.public_of(recovery), b"not a network backup")}, password="the offsite password")
+        self.c.lock_store()
+
+        def fails(e):
+            return mock.Mock(side_effect=e)
+
+        class Slow(io.BytesIO):                     # it answers, and then sends nothing
+            def read(self, *_a):
+                raise TimeoutError("the offsite password")
+        c2, folder, self.url = self.another_machine()
+        new = "a new network password"
+        form = {"code": c2.setup_code(), "url": URL, "user": "me", "offsite_password": "the offsite password", "recovery": recovery,
+                "password": new, "again": new, "controller_name": "phone", "controller_key": key}
+        secrets = [recovery, recovery.lower(), new, "the offsite password", "in-the-address", c2.setup_code()]
+        err, path = io.StringIO(), "/api/setup/offsite"
+        with contextlib.redirect_stderr(err):
+            with mock.patch.object(offsite, "_open", dav):
+                self.refused_to_the_phone(c2, folder, path, [
+                    (dict(form, code="0000-0000"), "code"), (dict(form, password="short", again="short"), "password"),
+                    (dict(form, again="another, long too"), "password"), (dict(form, recovery="nonsense"), "recovery-key"),
+                    (dict(form, url="ftp://dav.example.org/kiwi"), "offsite-address"), (dict(form, url=""), "offsite-address"),
+                    (dict(form, url="https://me:in-the-address@dav.example.org/kiwi"), "offsite-address"),
+                    (dict(form, url="https://me:in-the-address@dav.example.org:port/kiwi"), "offsite-address"),
+                    (dict(form, url="https://dav.example.org:port/kiwi"), "offsite-address")], secrets)
+                self.assertEqual(dav.asked, [])             # none of these reached the offsite host
+                self.refused_to_the_phone(c2, folder, path, [
+                    (dict(form, offsite_password="not it"), "offsite-login"), (dict(form, url=URL + "-other"), "offsite-none"),
+                    (dict(form, recovery=store.keygen(store.is_pq(key))[0]), "copy-key-wrong"),
+                    (dict(form, controller_name="pixel"), "controller-name"), (dict(form, controller_key="x"), "controller-refused")], secrets)
+            for answers, reason in ((Dav({}, password="the offsite password"), "offsite-none"), (unsigned, "unsigned-copy"), (other, "copy"),
+                                    (fails(urllib.error.URLError("no route to host")), "offsite-unreachable"),
+                                    (fails(urllib.error.HTTPError(URL, 405, "Method Not Allowed", {}, None)), "offsite-answer"),
+                                    (lambda *_a: io.BytesIO(b"<html>"), "offsite-answer"),
+                                    (fails(http.client.BadStatusLine("the offsite password")), "offsite-unreachable"),
+                                    (fails(UnicodeEncodeError("ascii", "/k\u00e4se", 2, 3, "the offsite password")), "offsite-address"),
+                                    (lambda *_a: Slow(), "offsite-unreachable")):
+                with mock.patch.object(offsite, "_open", answers):
+                    self.refused_to_the_phone(c2, folder, path, [(form, reason)], secrets)
+            with mock.patch.object(offsite, "_open", dav):
+                token = self.back_for_the_phone(c2, folder, path, form, machines, secrets)
+        said = err.getvalue() + self.disk_of(folder)["control/audit.jsonl"].decode()
+        for secret in secrets + [token]:
+            self.assertNotIn(secret, said)
+        c2.lock_store()
+        self.assertIsNone(c2.login(self.PW, "10.0.0.1"))
+        self.assertIsNotNone(c2.login(new, "10.0.0.1"))                         # the new password is the network's
+
+    @needs_setup_keys
+    def test_a_phone_confirms_the_sftp_servers_host_key_before_a_password_goes_there(self):
+        from kiwiserver import offsite
+        from test_offsite_network import Sftp
+        recovery, data, machines, key = self.lost()
+        c2, folder, self.url = self.another_machine()
+        path, new, first = "/api/setup/offsite", "a new network password", {"code": c2.setup_code(), "url": "sftp://sftp.example.org:23/kiwi"}
+        form = dict(first, user="me", offsite_password="the offsite password", recovery=recovery, password=new, again=new,
+                    controller_name="phone", controller_key=key)
+        secrets, went = [recovery, new, "the offsite password", c2.setup_code()], []
+
+        def brings(url, user, password, identity, host_key=None):
+            went.append((url, user, password, host_key))
+            return "20261225T030000Z.age", data
+        shown = [(Sftp.KEY, "SHA256:right (ED25519)"), ("[sftp.example.org]:23 ssh-rsa AAAA", "SHA256:other (RSA)")]
+        with mock.patch.object(offsite, "host_keys", lambda url, runner=None: shown):
+            with mock.patch.object(offsite, "network_backup", brings):
+                for sent in (first, form):              # (the setup code and the address are enough to ask)
+                    status, got, text, _c = self.phone(path, sent)
+                    self.assertEqual((status, got["reason"], got["fingerprints"]), (400, "offsite-confirm", ["SHA256:right (ED25519)", "SHA256:other (RSA)"]))
+                    for secret in secrets:
+                        self.assertNotIn(secret, text)
+                self.refused_to_the_phone(c2, folder, path, [(dict(first, code="0000-0000"), "code"),
+                                                             (dict(form, fingerprint="SHA256:wrong"), "offsite-host-key")], secrets)
+            self.assertEqual(went, [])
+            self.refused_to_the_phone(c2, folder, path, [(dict(form, fingerprint="SHA256:right", user="-oProxyCommand=x"), "offsite-user")], secrets)
+        with mock.patch.object(offsite, "host_keys", mock.Mock(side_effect=subprocess.TimeoutExpired(["ssh-keyscan"], 60))):
+            self.refused_to_the_phone(c2, folder, path, [(first, "offsite-unreachable"), (dict(form, fingerprint="SHA256:right"), "offsite-unreachable")], secrets)
+        with mock.patch.object(offsite, "host_keys", lambda url, runner=None: shown), mock.patch.object(offsite, "network_backup", brings):
+            # (confirmed as the answer gave it, its type behind it too)
+            self.back_for_the_phone(c2, folder, path, dict(form, fingerprint="SHA256:right (ED25519)"), machines, secrets)
+        self.assertEqual(went, [("sftp://sftp.example.org:23/kiwi", "me", "the offsite password", Sftp.KEY)])
+
+    def test_a_phone_waits_after_five_wrong_codes_on_the_ways_back(self):
+        """And what is no JSON object is refused before anything of it is looked at."""
+        ways = ("/api/setup/fetch", "/api/setup/offsite")
+        for path in ways:
+            status, got, _t, _c = self.phone(path, b"code=x", kind="application/x-www-form-urlencoded")
+            self.assertEqual((status, got["reason"]), (415, "broken"))
+            for body in (b"[]", b"{", b'{"code": "\\ud800"}'):
+                status, got, _t, _c = self.phone(path, body)
+                self.assertEqual((status, got["reason"]), (400, "broken"), body)
+            self.assertEqual(self.phone(path, {"code": self.c.setup_code(), "recovery": "x" * (1 << 20)})[0], 413)
+        self.assertEqual(self.c.failures, {})
+        for i in range(5):
+            status, got, _t, _c = self.phone(ways[i % 2], {"code": "0000-0000"})
+            self.assertEqual((status, got["reason"]), (429 if i == 4 else 400, "code"))
+        for path in ways:
+            status, got, _t, _c = self.phone(path, {"code": self.c.setup_code()})           # the right one waits too
+            self.assertEqual((status, got["reason"]), (429, "code"))
+            self.assertGreater(got["locked_until"], time.time())
+        self.assertTrue(self.c.fresh())
+
+    @needs_setup_keys
+    def test_a_restore_goes_on_when_the_phone_hangs_up(self):
+        """Fetching takes up to two minutes, and a phone loses its connection: GET /api/setup says when the network is back,
+        and the phone is its controller."""
+        import socket
+        from kiwiserver import copylogin
+        recovery, data, _machines, key = self.lost()
+        c2, _folder, self.url = self.another_machine()
+        asked, go, done = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def slow(*_a):
+            asked.set()
+            go.wait(60)
+            return data
+        body = json.dumps({"code": c2.setup_code(), "machine": "203.0.113.7", "recovery": recovery, "password": self.PW,
+                           "controller_name": "phone", "controller_key": key}).encode()
+        with mock.patch.object(copylogin, "fetch", slow), mock.patch.object(c2, "note_kind", lambda *_a: done.set()):
+            with socket.create_connection(("127.0.0.1", int(self.url.rsplit(":", 1)[1])), timeout=30) as s:
+                s.sendall(b"POST /api/setup/fetch HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                self.assertTrue(asked.wait(30))
+                self.assertEqual(self.ask("/api/setup")[0], 200)                # it still fetches
+            go.set()
+            self.assertTrue(done.wait(60))
+        self.assertEqual(self.ask("/api/setup")[0], 409)
+        self.assertIn(("phone", key), list(c2.controllers()))
+
     @needs_setup_keys
     def test_a_copy_is_fetched_and_brings_the_network_back_on_a_new_machine(self):
         from kiwiserver import web

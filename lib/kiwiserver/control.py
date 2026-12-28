@@ -1091,9 +1091,10 @@ class Control:
             util.warn("restore: the network is back, but %s" % e)
         return recovery, session
 
-    def restore_from(self, code, password, machine, key, address="?"):
+    def restore_from(self, code, password, machine, key, address="?", controller=None):
         """restore_run with the network backup one of the network's machines keeps (copylogin.py): `machine` is its
-        address, `key` the recovery key, `password` the control page's as it was last, which this page keeps."""
+        address, `key` the recovery key, `password` the control page's as it was last, which this page keeps.
+        `controller`: the phone that restores, as in restore_run."""
         from . import copylogin
         if not self.fresh():
             raise KiwiError("this machine has a network already")
@@ -1106,7 +1107,7 @@ class Control:
                 self.failures.setdefault(address, []).append(self.clock())
                 self.audit("admin", "a network backup was not fetched from %s: refused there" % machine, address=address)
             raise
-        return self.restore_run(code, password, archive, key, address)
+        return self.restore_run(code, password, archive, key, address, controller=controller)
 
     def offsite_host_keys(self, code, url, address="?"):
         """The fingerprints of an SFTP offsite host's host key, as it shows them now, for a person to compare with its provider's
@@ -1118,10 +1119,11 @@ class Control:
             raise KiwiError("that is not the setup code")
         return [fp for _line, fp in offsite.host_keys(url)]
 
-    def restore_offsite(self, code, password, url, user, offsite_password, key, address="?", fingerprint=""):
+    def restore_offsite(self, code, password, url, user, offsite_password, key, address="?", fingerprint="", controller=None):
         """restore_run with the newest network backup at a backup server's offsite host (offsite.py): its address, its login and
         the recovery key, nothing else of the network (backlog 473). `password`: the new one of this page. `fingerprint`: an
-        SFTP host's key as the person confirmed it (offsite_host_keys); the restored network keeps that key."""
+        SFTP host's key as the person confirmed it (offsite_host_keys); the restored network keeps that key. `controller`: the
+        phone that restores, as in restore_run."""
         from . import offsite
         if not self.fresh():
             raise KiwiError("this machine has a network already")
@@ -1134,7 +1136,7 @@ class Control:
                 raise util.NamedError("offsite-host-key", "the SFTP server's host key is not the one confirmed: nothing was sent there")
         recovery = "".join((key or "").split()).upper()
         if not recovery.startswith("AGE-SECRET-KEY-"):
-            raise KiwiError("this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
+            raise util.NamedError("recovery-key", "this network backup opens with the recovery key: it starts with AGE-SECRET-KEY-")
         try:
             _name, archive = offsite.network_backup(url, user, offsite_password, recovery, host_key=line)
         except KiwiError as e:
@@ -1142,7 +1144,7 @@ class Control:
                 self.failures.setdefault(address, []).append(self.clock())
                 self.audit("admin", "a network backup was not restored from the offsite host: the recovery key does not open it", address=address)
             raise
-        recovery_new, session = self.restore_run(code, password, archive, recovery, address)
+        recovery_new, session = self.restore_run(code, password, archive, recovery, address, controller=controller)
         if line:
             with self.lock:
                 path = os.path.realpath(self.fleet_path)

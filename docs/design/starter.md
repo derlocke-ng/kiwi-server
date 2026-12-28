@@ -161,7 +161,9 @@ path:
 
 The routes and their answers are in [control.md](../control-reference.md#from-kiwi). Restoring a
 network from a network backup has `/setup/restore` for the page and `/api/setup/restore` for
-Kiwi, which makes the phone a controller.
+Kiwi, which makes the phone a controller. The network backup that one of the machines keeps, or
+the one at the offsite host, needs no file: `/setup/fetch` and `/setup/offsite` for the page,
+`/api/setup/fetch` and `/api/setup/offsite` for Kiwi.
 
 ## Adopting machines, and a lost site
 

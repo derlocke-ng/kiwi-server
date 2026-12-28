@@ -86,13 +86,13 @@ def _dav(method, url, user, password, ca=None, headers=None, body=None):
             raise util.NamedError("offsite-login", "the offsite host does not take that user name and password")
         if e.code == 404:
             raise util.NamedError("offsite-none", "the offsite host holds no network backup at that address (no folder %s)" % FOLDER)
-        raise KiwiError("the offsite host answered %s %s" % (e.code, e.reason))
+        raise util.NamedError("offsite-answer", "the offsite host answered %s %s" % (e.code, e.reason))
     except (urllib.error.URLError, OSError) as e:
         raise util.NamedError("offsite-unreachable", "the offsite host does not answer: %s" % (getattr(e, "reason", None) or e))
     with r:
         data = r.read(MOST + 1)
     if len(data) > MOST:
-        raise KiwiError("the offsite host sent more than a network backup can be")
+        raise util.NamedError("copy", "the offsite host sent more than a network backup can be")
     return data
 
 
@@ -103,7 +103,7 @@ def _dav_names(url, user, password, ca=None):
     try:
         tree = ET.fromstring(raw)
     except ET.ParseError:
-        raise KiwiError("the offsite host's answer is no WebDAV listing")
+        raise util.NamedError("offsite-answer", "the offsite host's answer is no WebDAV listing")
     names = []
     for href in tree.iter("{DAV:}href"):
         path = urllib.parse.unquote(urllib.parse.urlsplit((href.text or "").strip()).path).rstrip("/")
@@ -209,7 +209,7 @@ def fetch(url, user, password, name=None, ca=None, host_key=None, runner=subproc
         _sftp(url, user, password, host_key,
               lambda path, into: ["get %s %s" % (_quoted("%s/%s/%s" % (path.lstrip("/") or ".", FOLDER, name)), _quoted(into))], got, runner)
         if os.path.getsize(got) > MOST:
-            raise KiwiError("the offsite host sent more than a network backup can be")
+            raise util.NamedError("copy", "the offsite host sent more than a network backup can be")
         return name, util.read_bytes(got)
     except OSError:
         raise KiwiError("sftp brought no network backup")

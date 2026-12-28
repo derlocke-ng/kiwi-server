@@ -8,6 +8,7 @@ import base64
 import contextlib
 import functools
 import hashlib
+import http.client
 import json
 import math
 import ipaddress
@@ -33,7 +34,7 @@ from .areas import ICONS, NAV
 from . import rotate as rotatemod, selfupdate, ui as uimod, uihtml, unlockset as unlocksetmod
 from . import VERSION, charge as chargemod, credreset, datadisk, firmware as firmwaremod, form as formmod, health as healthmod, install as installmod, machtable, partstandby, play as playmod, providers as providersmod, site as sitemod, timeline, util, wgeasy
 from . import facts, may as maymod, scim as scimmod, store as storemod, thin, titles as titlesmod, windows as windowsmod
-from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MODULE, PERSON, SAID_PERSON, Control, not_taken
+from .control import ACTIONS, ASKS, HOST, HOSTS_MOST, MANY, MIN_PASSWORD, MODULE, PERSON, SAID_PERSON, Control, not_taken
 
 controlmod_job = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")      # a job's id, as Control.start makes it
 from .util import KiwiError
@@ -4154,13 +4155,15 @@ def make_app(control: Control):
             return JSONResponse({"error": "this machine is being taken into %s" % control.joined()}, status_code=409)
         return None
 
-    def code_waits(until, wrong=None):
+    def code_waits(until, wrong=None, reason=None):
         """429: five wrong setup codes from this address (the page's count): when the next try is taken."""
         at = int(math.ceil(until))
         why = "Five wrong setup codes: the next try is taken at %s." % util.at(at)
         body = {"error": why, "locked_until": at}
         if wrong:
             body["wrong"] = {"code": why}
+        if reason:
+            body["reason"] = reason
         return JSONResponse(body, status_code=429,
                             headers={"Retry-After": str(max(1, at - int(control.clock()))), "Cache-Control": "no-store"})
 
@@ -4252,7 +4255,7 @@ def make_app(control: Control):
         network made as the page's first-run setup makes it (Control.first_run); the controller key becomes
         the secret store's first controller. 400 {error, wrong: {field: why}}; 429 after five wrong codes."""
         from . import setup as setupmod
-        from .control import MIN_PASSWORD, first_controller_problems
+        from .control import first_controller_problems
         closed = first_run_closed()
         if closed:
             return closed
@@ -4625,21 +4628,126 @@ def make_app(control: Control):
                                 headers={"Cache-Control": "no-store"})
 
         async def done(recovery, _token, key):
-            control.look()
-            network = token = name = None
-            role, others = "", []
-            try:            # (whatever fails from here on: the network is back, and a new recovery key is shown this once)
-                network = await run_in_threadpool(control.first_network)
-                name = next(n for n, k in control.controllers() if k == key)
-                token, role = control.controller_token(name), control.role_of(name, controller=True)
-                control.note_kind(name, "phone")
-                others = [n for n in control.restored_who() if n != name]
-            except Exception as e:      # noqa: BLE001
-                util.warn("restore: the network is back, but not all of the answer for the phone: %s" % e)
-            error = "" if network is not None and token is not None else "The network is back. Log in on the control page with the password."
-            return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "controller": name, "role": role,
-                                 "controllers": others, "error": error}, headers={"Cache-Control": "no-store"})
+            return await back_on_phone(recovery, key)
         return await restore_asked(request, again, done, phone=True)
+
+    async def back_on_phone(recovery, key):
+        """The Kiwi app's answer once the network is back, whichever way it came: `key` is the phone's controller key."""
+        control.look()
+        network = token = name = None
+        role, others = "", []
+        try:            # (whatever fails from here on: the network is back, and a new recovery key is shown this once)
+            network = await run_in_threadpool(control.first_network)
+            name = next(n for n, k in control.controllers() if k == key)
+            token, role = control.controller_token(name), control.role_of(name, controller=True)
+            control.note_kind(name, "phone")
+            others = [n for n in control.restored_who() if n != name]
+        except Exception as e:      # noqa: BLE001
+            util.warn("restore: the network is back, but not all of the answer for the phone: %s" % e)
+        error = "" if network is not None and token is not None else "The network is back. Log in on the control page with the password."
+        return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "controller": name, "role": role,
+                             "controllers": others, "error": error}, headers={"Cache-Control": "no-store"})
+
+    def not_back(request, why, reason, status=400, **more):
+        """A refusal of the two ways below: {error, reason}. After five wrong tries 429, with `locked_until` too."""
+        until = control.setup_code_locked(address(request)) if reason == "code" else None
+        if until:
+            return code_waits(until, wrong=True, reason=reason)
+        said = why[:1].upper() + why[1:] + ("" if why.endswith((".", "?")) else ".")
+        return JSONResponse(dict(more, error=said, reason=reason), status_code=status, headers={"Cache-Control": "no-store"})
+
+    async def asked_by_phone(request):
+        """What the two ways below check first: ({field: text}, None), or (None, the refusal). The setup code comes before
+        anything else that was sent is looked at."""
+        closed = first_run_closed()
+        if closed:
+            return None, closed
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return None, not_back(request, "JSON only", "broken", 415)       # a form from another site cannot send it
+        wrong_code = "That is not the setup code. After five wrong tries, wait ten minutes."
+        if control.setup_code_locked(address(request)) is not None:
+            return None, not_back(request, wrong_code, "code", 429)
+        body = await api_body(request)
+        sent = {k: v for k, v in (body or {}).items() if isinstance(v, str)}
+        if body is None or any(re.search("[\ud800-\udfff]", v) for v in sent.values()):      # (half a character: no text)
+            return None, not_back(request, "a JSON object, each field a text", "broken")
+        if not control.setup_code_ok(sent.get("code", "").strip(), address(request)):
+            await asyncio.sleep(1)
+            return None, not_back(request, wrong_code, "code")
+        return sent, None
+
+    async def tried(request, run, *args):
+        """(what `run` gives, None), or (None, the refusal)."""
+        try:
+            return await run_in_threadpool(run, *args), None
+        except (KiwiError, OSError, ValueError, subprocess.TimeoutExpired, http.client.HTTPException) as e:
+            closed = first_run_closed()     # (another restore was done first)
+            if closed:
+                return None, closed
+            await asyncio.sleep(1)
+            if isinstance(e, KiwiError):
+                return None, not_back(request, str(e), getattr(e, "name", ""))
+            # what the offsite host's address or answer did to urllib, ssh-keyscan or sftp: its text may hold what was typed
+            kind = type(e).__name__
+            util.warn("restore: no network backup was fetched (%s)" % kind)
+            if isinstance(e, (ValueError, http.client.InvalidURL)):
+                return None, not_back(request, "that is no offsite address: a port that is no number, or a character it cannot hold", "offsite-address")
+            if isinstance(e, (subprocess.TimeoutExpired, TimeoutError, ConnectionError, http.client.HTTPException)):
+                return None, not_back(request, "the offsite host does not answer (%s)" % kind, "offsite-unreachable")
+            return None, not_back(request, "no network backup was fetched (%s)" % kind, "")
+
+    async def brought_back(request, sent, run, *args):
+        """`run` (Control.restore_from or restore_offsite) for the phone that asks, and the answer to it."""
+        who = tuple(sent.get(k, "").strip() for k in ("controller_name", "controller_key"))
+        got, no = await tried(request, functools.partial(run, *args, controller=who))
+        return no or await back_on_phone(got[0], who[1])
+
+    @app.post("/api/setup/fetch")
+    async def api_setup_fetch(request: Request):
+        """/setup/fetch for the Kiwi app: {code, machine, recovery, password, controller_name, controller_key} -> what POST
+        /api/setup/restore answers (`recovery_key` is always null: no new one is made). `password`: the network's, as it was last.
+        The answer comes when the network is back, after copylogin.WAIT seconds and a restore at most. Refused: {error, reason};
+        `reason` is code (429 with `locked_until` after five wrong tries), broken (no JSON object), password (too short),
+        recovery-key (it is none), copy-address, copy-unreachable, copy-none (that machine keeps no network backup),
+        copy-login-refused (recovery key and password do not fit together), copy (what came is no network backup), copy-key-wrong,
+        copy-needs-passphrase, unsigned-copy, controller-name, controller-key or controller-refused; else "". 409: first_run_closed."""
+        sent, no = await asked_by_phone(request)
+        if no:
+            return no
+        if len(sent.get("password", "").strip()) < MIN_PASSWORD:        # (the network had none so short: nobody is asked)
+            return not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
+        return await brought_back(request, sent, control.restore_from, sent["code"].strip(), sent["password"],
+                                  sent.get("machine", "").strip(), sent.get("recovery", ""), address(request))
+
+    @app.post("/api/setup/offsite")
+    async def api_setup_offsite(request: Request):
+        """/setup/offsite for the Kiwi app: {code, url, user, offsite_password, recovery, password, again, fingerprint,
+        controller_name, controller_key} -> as /api/setup/fetch; `password`: the new one of the network. An sftp:// address without
+        `fingerprint` is refused with the reason offsite-confirm and `fingerprints`, the server's host keys as it shows them now
+        (`code` and `url` are enough for that, nothing else is looked at): a person compares them with the provider's, and the one
+        confirmed is sent as `fingerprint` with the rest. Refused as there; `reason` is code, broken, password (too short, or
+        `again` differs), recovery-key, offsite-address, offsite-confirm, offsite-host-key (not the one confirmed: nothing was sent
+        there), offsite-user, offsite-login, offsite-none (no network backup there), offsite-unreachable, offsite-answer (no WebDAV
+        server's), copy, copy-key-wrong, unsigned-copy, controller-name, controller-key or controller-refused; else ""."""
+        from . import offsite as offsitemod
+        sent, no = await asked_by_phone(request)
+        if no:
+            return no
+        code, url, user, fp = (sent.get(k, "").strip() for k in ("code", "url", "user", "fingerprint"))
+        pw = sent.get("password", "").strip()
+        where, no = await tried(request, offsitemod.where, url)
+        if not no and where[0] == "sftp" and not fp:
+            keys, no = await tried(request, control.offsite_host_keys, code, url, address(request))
+            no = no or not_back(request, "Is this the host key the SFTP server's provider shows? Confirm it first: no password was sent there.",
+                                "offsite-confirm", fingerprints=keys)
+        if no:
+            return no
+        if len(pw) < MIN_PASSWORD:
+            return not_back(request, "The password needs %d characters at least." % MIN_PASSWORD, "password")
+        if pw != sent.get("again", "").strip():
+            return not_back(request, "The two passwords are not the same.", "password")
+        return await brought_back(request, sent, control.restore_offsite, code, pw, url, user, sent.get("offsite_password", ""),
+                                  sent.get("recovery", ""), address(request), fp)
 
     async def restore_asked(request, again, done, phone=False):
         """What both take: `again(why, code, status, reason)` answers that it was refused, `done(recovery key, session, the

@@ -101,7 +101,7 @@ def question(data):
         raise Refused(400, "The question is no JSON.") from None
     if not isinstance(q, dict) or set(q) - {"what", "source", "app", "id", "root", "path", "sort", "cursor"}:
         raise Refused(400, "The question has fields nobody knows.")
-    q = dict({"source": "", "app": "", "id": "", "root": 0, "path": [], "sort": "changed", "cursor": ""},
+    q = dict({"source": "", "app": "", "id": "", "root": None, "path": [], "sort": "changed", "cursor": ""},
              **{k: v for k, v in q.items() if v is not None})
     if q.get("what") not in ("open", "ls") or not all(isinstance(q[k], str) for k in ("source", "app", "id", "sort", "cursor")):
         raise Refused(400, "The question has a field of the wrong kind.")
@@ -111,9 +111,9 @@ def question(data):
         raise Refused(400, "Not a backup's full ID.")
     if q["what"] == "ls" and (q["app"] not in APPS or bool(q["source"]) != bool(q["id"])):
         raise Refused(400, "Its files cannot be opened here." if q["app"] not in APPS else "A backup is named by its server and its ID.")
-    if q["what"] == "ls" and not q["id"] and (q["root"] or q["path"] or q["cursor"]):
+    if q["what"] == "ls" and not q["id"] and (q["root"] is not None or q["path"] or q["cursor"]):
         raise Refused(400, "A folder is named with its backup.")
-    if type(q["root"]) is not int or not 0 <= q["root"] < 1000 or q["sort"] not in SORTS or len(q["cursor"]) > 64:
+    if q["root"] is not None and (type(q["root"]) is not int or not 0 <= q["root"] < 1000) or q["sort"] not in SORTS or len(q["cursor"]) > 64:
         raise Refused(400, "The question has a field of the wrong kind.")
     if not isinstance(q["path"], list) or not all(name_ok(x) for x in q["path"]) or len("/".join(q["path"]).encode()) > PATH_MOST:
         raise Refused(400, "Not a folder's path.")
@@ -338,13 +338,12 @@ def answer_ls(host, found, missed, q):
     if pick is None:
         raise Refused(404, "This backup is not there any more.")
     source, row = pick
-    q = dict(q, source=source.server.name, id=row["id"])
-    at = begin(host, q)
-    mine = roots(host, row)
-    root = next((r for r in mine if r["root"] == q["root"]), None) if q["root"] or q["path"] else mine[0]
+    mine = roots(host, row)             # (none named: the first, the people's)
+    root = mine[0] if q["root"] is None else next((r for r in mine if r["root"] == q["root"]), None)
     if root is None or not allowed(root["whose"], q["path"]):
         raise Refused(403, "This folder cannot be opened here.")
-    q["root"] = root["root"]
+    q = dict(q, source=source.server.name, id=row["id"], root=root["root"])
+    at = begin(host, q)
     top = "/".join([root["path"]] + q["path"])
     if len(top.encode()) > PATH_MOST:
         raise Refused(400, "Not a folder's path.")

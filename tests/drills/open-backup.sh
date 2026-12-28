@@ -70,6 +70,7 @@ root=$(ask '{"what":"ls","app":"cloud"}' | get 'a["root"]')
 is "the people alone" "['anna', 'ben']" "$(ask '{"what":"ls","app":"cloud"}' | get '[e["name"] for e in a["entries"]]')"
 ls() { ask '{"what":"ls","app":"cloud","source":"pear","id":"'"$1"'","root":'"$root"',"path":'"$2"'}'; }
 is "Photos, newest first" "it's \"\$(id)\" -x|Norway|IMG_4.jpg|IMG_3.jpg|IMG_2.jpg|IMG_1.jpg" "$(ls "$new" '["anna","files","Photos"]' | get '"|".join(e["name"] for e in a["entries"] if e["name"] != "etc" and "bad" not in e["name"])')"
+is "the shared folder, which restic lists first" "0 ['trip.txt']" "$(ask '{"what":"ls","app":"cloud","source":"pear","id":"'"$new"'","root":0}' | get '"%s %s" % (a["root"], [e["name"] for e in a["entries"]])')"
 is "the night before has no IMG_4" "False" "$(ls "$old" '["anna","files","Photos"]' | get '"IMG_4.jpg" in [e["name"] for e in a["entries"]]')"
 is "a link and a name that is no UTF-8 do not open" $'[(\'bad\ufffdname.jpg\', \'file\', False), (\'etc\', \'link\', False)]' "$(ls "$new" '["anna","files","Photos"]' | get 'sorted((e["name"], e["type"], e["opens"]) for e in a["entries"] if e["name"] == "etc" or "bad" in e["name"])')"
 is "a folder of quotes, a dollar and a dash" "['one.jpg']" "$(ls "$new" '["anna","files","Photos","it'"'"'s \"$(id)\" -x"]' | get '[e["name"] for e in a["entries"]]')"

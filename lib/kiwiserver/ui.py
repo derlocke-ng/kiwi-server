@@ -2391,11 +2391,15 @@ def backup_files_place(name, got, titles=None, error=""):
     if len(years) > 5:
         jump.append({"label": "Older", "q": to(cursor=years[5][1]), "on": first in [y for y, _c in years[5:]]})
     many = len({x["source"] for x in got["backups"]}) > 1
+
+    def then(x):
+        """The same folder in another backup; from the top where that one does not have the shared folder."""
+        at = next((r["root"] for r in x["roots"] if r["label"] == label.get(got["root"])), None)
+        return to(source=x["source"], id=x["id"], root=at, path=path if at is not None else [])
     part = {"kind": "files", "do": "backup-ls:%s" % name,
             "day": backup_day(b["time"]),
             "days": [{"label": backup_day(x["time"]), "sub": "On %s" % x["source"] if many else "",
-                      "q": dict(to(source=x["source"], id=x["id"], root=next((r["root"] for r in x["roots"] if r["label"] == label.get(got["root"])), 0))),
-                      "on": (x["id"], x["source"]) == (b["id"], b["source"])} for x in got["backups"]],
+                      "q": then(x), "on": (x["id"], x["source"]) == (b["id"], b["source"])} for x in got["backups"]],
             "crumbs": [{"label": said, "q": q if i < len(crumbs) - 1 else None} for i, (said, q) in enumerate(crumbs)],
             "count": " · ".join([format(n["files"], ",") + (" file" if n["files"] == 1 else " files"), size_short(n["size"])]) if n["files"] else "",
             "jump": jump if len(jump) > 1 else [], "sort": got["sort"], "sorts": {k: to(sort=k) for k in ("name", "changed")}, "rows": rows,

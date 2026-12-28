@@ -255,6 +255,23 @@ class TestWhichFolders(Net):
             self.assertEqual(self.ls("x", root=root)["status"], 403, root)
         self.assertEqual(self.ls("x", root=0)["status"], 403)
 
+    def test_a_shared_folder_that_restic_lists_first(self):
+        """restic sorts a backup's folders by their path, so a shared one can be number 0: it opens, and is not taken for "none named"."""
+        paths = ["/source/mnt/data/family", DATA]
+        self.snaps["pear"] = [snap(A, "2026-12-26T02:14:00Z", ["cloud", "bulk", "rewrite"], paths), snap(B, "2026-12-25T02:14:00Z", ["cloud", "bulk"], paths[1:])]
+        self.folder(paths[0], *[node(paths[0] + "/%03d" % i) for i in range(201)])
+        got = self.ls(root=0)
+        self.assertEqual((got["root"], got["whose"], len(got["entries"]), got["entries"][0]["name"]), (0, "all", 200, "000"))
+        self.assertEqual(self.names(self.ls(root=0, cursor=got["next"])), ["200"])
+        self.assertEqual(self.names(self.ask(what="ls", app="cloud", source="pear", id=A)), ["anna", "ben k."])        # (none named: the people)
+        f = ui.backup_files_place("lime", got)["parts"][0]
+        self.assertEqual([c["label"] for c in f["crumbs"]], ["All", "Family"])
+        self.assertEqual((f["crumbs"][0]["q"]["root"], f["days"][0]["q"]["root"]), (1, 0))
+        # the day before had no shared folder: its files, from the top, and no path of the other one
+        before = json.loads(json.dumps({k: v for k, v in f["days"][1]["q"].items() if k != "app"}))
+        self.assertEqual((before["id"], before["path"]), (B, []))
+        self.assertEqual(self.names(self.ask(what="ls", app="cloud", **before)), ["anna", "ben k."])
+
     def test_folders_that_hold_keys_or_settings_are_refused_whoever_asks(self):
         before = len(self.asked)
         for path in (["appdata_oc1x"], ["anna", "files_encryption"], ["anna", "uploads", "x"], ["updater-oc1x"], [".hidden"], ["__groupfolders", "1"],

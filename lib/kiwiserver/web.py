@@ -3242,14 +3242,16 @@ def make_app(control: Control):
                 and COOKIE in request.cookies and not ("authorization" in request.headers and bearer(request)):
             site = request.headers.get("sec-fetch-site")
             origin = (request.headers.get("origin") or "").lower()
-            proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-            here = "%s://%s" % (proto, request.headers.get("host") or "")
+            # Names only: behind nginx neither the scheme nor the port of this page is known here (Host $host). Another
+            # port of the same name is `same-site` to the browser.
+            came = urllib.parse.urlsplit(origin).hostname if origin != "null" else None
+            here = urllib.parse.urlsplit("//" + (request.headers.get("host") or "")).hostname
             # Under no-referrer the browser may say "null". It can still name the page by Fetch Metadata, or
             # send the same mark as its forms. A different app can be on the very same machine at another port.
             marked = request.headers.get("x-kiwi-csrf") or ""
             own = site == "same-origin" or (marked and hmac.compare_digest(marked.encode(), control.csrf(request.cookies[COOKIE]).encode()))
             unknown = origin in ("", "null")
-            if site in ("cross-site", "same-site") or (not unknown and origin != here.lower()) \
+            if site in ("cross-site", "same-site") or (came and here and came != here) \
                     or (unknown and not own and route_of(request.method, request.url.path)[0] in PAGE_WRITES):
                 return JSONResponse({"error": "from this page only"}, status_code=403)
         return await call_next(request)

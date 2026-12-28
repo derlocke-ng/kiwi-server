@@ -89,8 +89,8 @@ class WhatAStrangerMaySend(WebBase):
         self.assertEqual(stop(**{"Sec-Fetch-Site": "same-origin", "Origin": self.url}), fine)
         self.assertEqual(stop(**{"Sec-Fetch-Site": "same-origin", "Origin": "null"}), fine)   # (a form under no-referrer)
         self.assertEqual(stop(Origin="null"), 403)
-        self.assertEqual(stop(Origin=self.url.replace("http:", "https:")), 403)
-        self.assertEqual(stop(Origin="http://127.0.0.1:1"), 403)
+        # nginx in front: https for the browser, http here, and Host without the port. Its own page is not refused for that
+        self.assertEqual(stop(Origin=self.url.replace("http:", "https:"), Host="127.0.0.1"), fine)
         self.assertEqual(stop(**{"Sec-Fetch-Site": "same-site"}), 403)              # another app under this machine's name
         self.assertEqual(stop(**{"Sec-Fetch-Site": "cross-site"}), 403)
         self.assertEqual(stop(Origin="https://cloud.papaya.example"), 403)

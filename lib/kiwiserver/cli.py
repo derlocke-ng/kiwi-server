@@ -5045,16 +5045,10 @@ def cmd_notify(args):
     except KiwiError:
         pass
     state["join"] = ""          # (the public accounts' sign-up page where there is one: this page's readers may be outside the VPN)
-    state["status_hostname"] = state["public_status_hostname"] = ""
     for h in fleet.hosts.values():
         try:
             if h.role in roles and not h.validate(roles):
                 rolesmod.resolve_settings(roles[h.role], h, ms)
-                if "control" in (h.modules or []):
-                    c = h.module_settings.get("control") or {}
-                    if c.get("status_page", True):
-                        state["status_hostname"] = c.get("status_hostname") or "status." + h.hostname
-                    state["public_status_hostname"] = c.get("public_status_hostname") or ""
                 for kind in ("accounts", "accounts-public"):
                     acc = h.module_settings.get(kind) if kind in (h.modules or []) else None
                     if acc is not None and acc.get("signup", True) and (kind != "accounts" or not state["join"]):

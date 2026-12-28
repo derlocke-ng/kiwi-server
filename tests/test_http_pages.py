@@ -1,5 +1,4 @@
 """What first-run setup, the registry and the website answer over HTTP."""
-import argparse
 import contextlib
 import http.client
 import io
@@ -7,6 +6,7 @@ import json
 import os
 import shutil
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
@@ -14,7 +14,8 @@ from unittest import mock
 
 from test_control_name import Net
 from test_kiwiserver import _have_web, serve_app, write
-from kiwiserver import cli, control, health, publicpages, site, sources
+from kiwiserver import publicpages, site, sources
+from kiwiserver.util import KiwiError
 
 
 class Pictures(unittest.TestCase):
@@ -81,25 +82,6 @@ class Pages(Net):
                              KIWI_SITE_DIR="" if pinned else self.tmp, KIWI_SITE_REPO="https://example.org/site.git", KIWI_SITE_COMMIT="a" * 40):
             return serve_app(self, web.make_app(c), log_level="error")[1]
 
-    def test_status_names(self):
-        from kiwiserver import web
-        f = self.net({"control": {"status_hostname": "up.kiwi", "public_status_hostname": "up.example.org"}})
-        c = control.Control(f.path, run_dir=os.path.join(self.tmp, "ram"))
-        status = os.path.join(self.tmp, "status.json")
-        write(status, "{}")
-        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(cli, "main", lambda argv: print("{}")):
-            cli.cmd_notify(argparse.Namespace(fleet=f.path, test=False, status=status, events=None, state=c.health_file, no_send=True,
-                                              porcelain=True, output=None, media=None))
-        cut = health.for_strangers(c.health())
-        self.assertNotIn("up.kiwi", json.dumps(cut))
-        write(os.path.join(self.tmp, "health.json"), json.dumps(cut))
-        c.fleet_info = lambda: {"domain": "kiwi", "hosts": []}
-        _, port = serve_app(self, web.make_app(c), log_level="error")
-        own = json.loads(get(port, "other.example", "/api/registry")[2])
-        public = json.loads(get(self.public(), "other.example", "/api/registry/public")[2])
-        self.assertEqual((own["status"], own["ca"], public["status"], public["ca"]),
-                         ("https://up.kiwi/", "https://up.kiwi/api/ca", "https://up.example.org/", ""))
-
     def test_sign_up_on_the_website(self):
         port = self.public()
         write(os.path.join(self.tmp, "info.json"), '{"domain":"kiwi"}')
@@ -148,3 +130,21 @@ class Pages(Net):
             for reply in (first, second):
                 self.assertTrue(b"<h1>Welcome</h1>" in reply.result()[2])
             self.assertFalse(again.is_set())
+
+    def test_who_waited_for_a_fetch_that_failed_does_not_wait_for_the_next(self):
+        port, asked, go = self.public(pinned=True), [], threading.Event()
+
+        def checkout(*args):
+            asked.append(1)
+            go.wait(5)
+            raise KiwiError("no way there")
+        with mock.patch.object(site.sources, "checkout", checkout), ThreadPoolExecutor(3) as visitors, \
+                contextlib.redirect_stderr(io.StringIO()):
+            all_three = [visitors.submit(get, port, "example.org", "/") for _ in range(3)]
+            for _ in range(100):
+                if asked:
+                    break
+                time.sleep(.05)
+            go.set()
+            self.assertEqual({r.result()[0] for r in all_three}, {200})        # (the status page, until the site can be had)
+        self.assertEqual(len(asked), 1)

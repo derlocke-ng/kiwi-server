@@ -3756,8 +3756,7 @@ def make_app(control: Control):
         get an account, and where the status page and the network's CA are. No login, no admin page,
         no setting: what the status page shows. `machine`: one machine's part."""
         now = time.time()
-        state = control.health()
-        h = healthmod.public(state, now, strangers=strangers)
+        h = healthmod.public(control.health(), now, strangers=strangers)
         found = [] if strangers else games()
         one = None
         if machine and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", machine) and not strangers:
@@ -3766,8 +3765,7 @@ def make_app(control: Control):
             h["services"] = [x for x in h["services"] if x.get("host") == machine]
             found = [g for g in found if g["machine"] == machine]
         info = control.fleet_info() or {}
-        name = state.get("public_status_hostname" if strangers else "status_hostname")
-        base = "https://%s/" % (name or page_host(request.headers.get("host") or request.url.netloc))
+        base = "https://%s/" % page_host((request.headers.get("host") or request.url.netloc).split(",")[0].strip())
         join = h.get("join") or ""
         if strangers and join and join.split("/")[2].endswith("." + str(info.get("domain") or "home")):
             join = ""
@@ -3826,17 +3824,21 @@ def make_app(control: Control):
     SITE_HOST, SITE_REPO, SITE_COMMIT = sitemod.settings()
     SITE_CDN = sitemod.cdn() if SITE_HOST else ""
     SITE = {}
+    SITE_AGAIN = 20                    # seconds after a failed fetch until the next visitor tries again
     site_lock = threading.Lock()       # two first visitors must not both fetch the same pin
 
     def the_site():
         """The site at its pin: fetched once, kept; None while it cannot be had (said in the log)."""
         with site_lock:
             if "got" not in SITE or SITE_COMMIT == "dir":       # a folder being written: read anew each time
+                if SITE.get("away", 0) > time.time():           # (who waited here meanwhile does not wait for the same again)
+                    return None
                 try:
                     SITE["got"] = sitemod.fetch(SITE_REPO, SITE_COMMIT, os.path.join(control.run, "site"),   # fetched again after a restart
                                                 sitemod.assets_base(SITE_CDN))
                 except (KiwiError, OSError) as e:
                     util.warn("the website %s at %s: %s" % (SITE_REPO, SITE_COMMIT[:12], e))
+                    SITE["away"] = time.time() + SITE_AGAIN
                     return None
             return SITE["got"]
 
@@ -10082,7 +10084,7 @@ def make_app(control: Control):
 
     # ---- computers (design/controllers.md) -------------------------------------------------
     def base_url(request):
-        return control.page_url() or "%s://%s" % (request.url.scheme, page_host(request.headers.get("host") or request.url.netloc))
+        return "%s://%s" % (request.url.scheme, page_host(request.headers.get("host") or request.url.netloc))
 
     def controllers_page(request, **kw):
         if not classic(request):

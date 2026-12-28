@@ -192,11 +192,6 @@ class LoginTest(WebBase):
                 self.assertEqual(("Secure" in cookie, link.partition("/#")[0], scim["meta"]["location"]),
                                  (scheme == "https", scheme + "://node:8740", scheme + "://node:8740/scim/v2/ServiceProviderConfig"))
 
-    def test_invite_uses_the_control_pages_address(self):
-        with mock.patch.object(self.c, "page_url", return_value="https://control.kiwi"):
-            link = self.send("/api/invite", {}, "phone", Host="another.example")[1]["link"]
-            self.assertTrue(link.startswith("https://control.kiwi/#join="))
-
     def desktop(self):
         from kiwiserver import config, fleettext, machineagent
         path = os.path.realpath(self.c.fleet_path)

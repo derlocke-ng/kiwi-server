@@ -9123,6 +9123,15 @@ class Control:
 
     KEEP_JOBS = 300         # the newest jobs whose files stay in RAM; older ones go (their end is in the audit log)
 
+    def _sweep_exports(self):
+        """A person's data nobody fetched does not stay: a day, then it is made again (Download their data)."""
+        folder = os.path.join(self.dir, "exports")
+        for f in os.listdir(folder) if os.path.isdir(folder) else ():
+            with contextlib.suppress(OSError):          # (taken meanwhile: the others all the same)
+                path = os.path.join(folder, f)
+                if f.split(".")[0] not in self._procs and self.clock() - os.path.getmtime(path) > 86400:
+                    os.remove(path)
+
     def _sweep_jobs(self):
         """Files of ended jobs beyond the newest KEEP_JOBS out of RAM (the research of 13 Dec 2026: none was ever
         removed, and they share the RAM disk with the install media and the open store)."""
@@ -9130,13 +9139,7 @@ class Control:
             names = sorted((f[:-5] for f in os.listdir(self.jobs_dir) if f.endswith(".json")), reverse=True)
         except OSError:
             return
-        # A person's data nobody fetched does not stay: a day, then it is made again (Download their data).
-        exports = os.path.join(self.dir, "exports")
-        with contextlib.suppress(OSError):
-            for f in os.listdir(exports):
-                path = os.path.join(exports, f)
-                if f.split(".")[0] not in self._procs and self.clock() - os.path.getmtime(path) > 86400:
-                    os.remove(path)
+        self._sweep_exports()
         for jid in names[self.KEEP_JOBS:]:
             if jid in self._procs or (self.job(jid) or {}).get("state") in ("waiting", "running"):
                 continue
@@ -9263,8 +9266,12 @@ class Control:
         done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)", said, re.M))
         # A machine still off or left alone to carry the network had no try of its own.
         off = set(re.findall(r"^:: (\S+) is switched off: skipped", said, re.M))
-        kept = off | set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
-        away = kept | set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
+        left = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
+        kept = off | left
+        # ... nor had one the job stopped before
+        stopped = {n for names in re.findall(r"Not touched: ([a-z0-9, -]+?)\.?\s*$", said, re.M) for n in re.split(r",\s*", names)}
+        kept |= stopped
+        away = off | left | set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()
@@ -9283,10 +9290,10 @@ class Control:
             if h in done:
                 continue
             # An automatic network update can find a machine off for the first time. A retry cancelled meanwhile stays cancelled.
-            if own and h not in data and (h not in off or h in self._retrying):
+            if own and h not in data and (h not in off | left or h in self._retrying):
                 continue
             e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "", "action": "apply"}
-            if meta["action"] == "update":      # even where an apply waited already, with its tries so far
+            if meta["action"] == "update" and h not in stopped:     # even where an apply waited already, with its tries so far
                 e["action"] = "update"
             if own and h not in kept:
                 e["tries"] = int(e.get("tries") or 0) + 1
@@ -11961,6 +11968,7 @@ class Control:
                     self.publish()
             except (KiwiError, OSError, ValueError) as e:
                 util.warn("control: where the machines report from was not kept: %s" % e)
+            self._sweep_exports()
             try:                            # a machine that is back gets the apply that waited for it
                 self._apply_who_is_back({h.get("host"): h for h in data.get("hosts") or []})
             except (OSError, ValueError) as e:

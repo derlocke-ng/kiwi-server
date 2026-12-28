@@ -632,6 +632,22 @@ class TestTheControlNodeWaitsWithTheSecond(StoreBase):
         c.start("update", user="control", wait=True)
         self.assertEqual({n: (e["action"], e["tries"]) for n, e in c.waiting().items()}, {"sh3": ("update", 0)})
 
+    def test_a_machine_the_job_never_reached_keeps_its_tries_and_its_apply(self):
+        c = self.control("print('kiwi-server: error: gate is applied, and its VPN server is not up. Stopped here. Not touched: gate-b, sh3')\n"
+                         "raise SystemExit(1)")
+        c._write_waiting({n: {"since": 1, "tries": 1, "user": "admin", "action": "apply"} for n in ("gate", "sh3")})
+        c.start("update", user="control", wait=True)
+        got = c.waiting()
+        self.assertEqual((got["sh3"]["action"], got["sh3"]["tries"]), ("apply", 1))
+        self.assertEqual((got["gate"]["action"], got["gate"]["tries"]), ("update", 2))
+        self.assertNotIn("gate-b", got)
+
+    def test_an_automatic_update_waits_for_a_master_left_alone(self):
+        c = self.control("print('warning: gate-b is the only master left: skipped, nothing changed there (gate is not well "
+                         "(its VPN server is not up); it gets its update when gate is back and well)')")
+        c.start("update", user="control", wait=True)
+        self.assertEqual({n: (e["action"], e["tries"]) for n, e in c.waiting().items()}, {"gate-b": ("update", 0)})
+
     def test_any_other_machine_does_not_wait_for_a_master(self):
         c = self.control(":")
         c._write_waiting({"sh3": {"since": 1, "tries": 0, "user": "admin", "action": "apply"},

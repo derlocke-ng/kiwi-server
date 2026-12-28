@@ -4641,20 +4641,25 @@ def make_app(control: Control):
             return JSONResponse({"error": why, "reason": reason}, status_code=400 if status == 200 else status,
                                 headers={"Cache-Control": "no-store"})
 
-        async def done(recovery, _token, key):
-            return await back_on_phone(recovery, key)
+        async def done(recovery, _token, keys):
+            return await back_on_phone(recovery, keys)
         return await restore_asked(request, again, done, phone=True)
 
-    async def back_on_phone(recovery, key):
-        """The Kiwi app's answer once the network is back, whichever way it came: `key` is the phone's controller key."""
-        control.look()
-        return JSONResponse(await run_in_threadpool(phone_answer, recovery, key), headers={"Cache-Control": "no-store"})
+    PHONE = ("controller_name", "controller_key", "controller_key_pq")      # (the phone does not know the network's kind of keys)
 
-    def phone_answer(recovery, key):
-        got = {"recovery_key": recovery, "token": None, "network": None, "controller": None, "role": "", "controllers": [], "error": ""}
+    async def back_on_phone(recovery, keys):
+        """The Kiwi app's answer once the network is back, whichever way it came: `keys` are the phone's controller keys, of which the
+        network has one."""
+        control.look()
+        return JSONResponse(await run_in_threadpool(phone_answer, recovery, keys), headers={"Cache-Control": "no-store"})
+
+    def phone_answer(recovery, keys):
+        got = {"recovery_key": recovery, "token": None, "network": None, "controller": None, "controller_key": None, "role": "",
+               "controllers": [], "error": ""}
 
         def itself():
-            name = got["controller"] = next(n for n, k in control.controllers() if k == key)
+            name, got["controller_key"] = next((n, k) for n, k in control.controllers() if k and k in keys)
+            got["controller"] = name
             got.update(token=control.controller_token(name), role=control.role_of(name, controller=True))
         # whatever fails from here on: the network is back, and a new recovery key is shown this once
         for part in (lambda: got.update(network=control.first_network()), itself,
@@ -4714,9 +4719,9 @@ def make_app(control: Control):
 
     async def brought_back(request, sent, run, *args, offsite=True):
         """`run` (Control.restore_from or restore_offsite) for the phone that asks, and the answer to it."""
-        who = tuple(sent.get(k, "").strip() for k in ("controller_name", "controller_key"))
+        who = tuple(sent.get(k, "").strip() for k in PHONE)
         got, no = await tried(request, functools.partial(run, *args, controller=who), offsite=offsite)
-        return no or await back_on_phone(got[0], who[1])
+        return no or await back_on_phone(got[0], who[1:])
 
     @app.post("/api/setup/fetch")
     async def api_setup_fetch(request: Request):
@@ -4818,7 +4823,7 @@ def make_app(control: Control):
             return await again("The password needs 12 characters at least.", code, 200, "password")
         if pw != fields.get("again", "").strip():
             return await again("The two passwords are not the same.", code, 200, "password")
-        who = (fields.get("controller_name", "").strip(), fields.get("controller_key", "").strip()) if phone else None
+        who = tuple(fields.get(k, "").strip() for k in PHONE) if phone else None
         try:            # (the field takes the recovery key, or an older network backup's backup passphrase)
             recovery, token = await run_in_threadpool(control.restore_run, code, pw, files["copy"], fields.get("recovery", ""),
                                                       address(request), fields.get("unsigned") == "1", who)
@@ -4826,7 +4831,7 @@ def make_app(control: Control):
             await asyncio.sleep(1)
             said = str(e)
             return await again(said[:1].upper() + said[1:] + ("" if said.endswith(".") else "."), code, 200, getattr(e, "name", ""))
-        return await done(recovery, token, who[1] if who else "")
+        return await done(recovery, token, who[1:] if who else ())
 
     @app.post("/recovery-kept")
     def recovery_kept(request: Request, typed: str = Form(""), restored: str = Form(""), alone: str = Form(""), csrf: str = Form("")):

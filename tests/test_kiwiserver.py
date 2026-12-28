@@ -28672,8 +28672,11 @@ class TestFirstRunPage(StoreBase):
         """`form` brings the network back, and the phone is its controller; then both ways are closed."""
         status, got, text, cookie = self.phone(path, form)
         self.assertEqual((status, cookie), (200, ""), text)
-        self.assertEqual(sorted(got), ["controller", "controllers", "error", "network", "recovery_key", "role", "token"])
+        self.assertEqual(sorted(got), ["controller", "controller_key", "controllers", "error", "network", "recovery_key", "role", "token"])
         self.assertEqual((got["controller"], got["controllers"], got["error"], got["recovery_key"]), ("phone", ["pixel"], "", None))
+        taken = dict(c.controllers())["phone"]
+        self.assertEqual((got["controller_key"], store.is_pq(taken)), (taken, c.store.pq()))
+        self.assertIn(taken, (form["controller_key"], form.get("controller_key_pq")))
         self.assertEqual(c.controller(got["token"]), "phone")
         self.assertEqual([n for n, _k in c.store.ways()], ["recovery", "pixel", "control", "phone"])
         self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
@@ -28733,7 +28736,9 @@ class TestFirstRunPage(StoreBase):
                 ({k: v for k, v in form.items() if not k.startswith("controller")}, "controller-refused"),
                 *([(dict(form, controller_key=store.keygen(not store.is_pq(key))[1]), "controller-key")]
                   if store.makes_pq() else [])], secrets)
-            token = self.back_for_the_phone(c2, folder, "/api/setup/fetch", form, machines, secrets)
+            # the phone does not know which kind the network has: it sends one of each, and the one that fits is taken
+            both = dict(form, controller_key=store.keygen(not store.is_pq(key))[1], controller_key_pq=key) if store.makes_pq() else form
+            token = self.back_for_the_phone(c2, folder, "/api/setup/fetch", both, machines, secrets)
         said = err.getvalue() + self.disk_of(folder)["control/audit.jsonl"].decode()
         for secret in secrets + [token]:
             self.assertNotIn(secret, said)

@@ -1052,7 +1052,7 @@ class Control:
         passphrase. That kind has no secret store: this node makes one from its secrets/, as a first run does,
         and the recovery key returned is the new store's, shown once; None for a copy that has its store.
         `unsigned`: a copy without a signature is opened too (an older copy of one's own, on purpose); a wrong
-        signature never is. `controller`: (name, its controller key) of the phone that restores: a controller of the
+        signature never is. `controller`: (name, its controller key[, one of the other kind]) of the phone that restores: a controller of the
         network from then on (_restoring_controller)."""
         from . import backup as backupmod
         with self.lock.anyway():
@@ -1082,7 +1082,7 @@ class Control:
         try:            # the network is back: whatever fails now, the new recovery key goes back (it is shown only this once)
             how = (" of the older kind (its backup passphrase opened it; this node made its secret store, with a new recovery key)"
                    if recovery else " without a signature" if unsigned and "signature" not in backupmod.read_copy(archive)[0] else "")
-            phone = next((n for n, k in self.controllers() if controller and k == str(controller[1] or "").strip()), "")
+            phone = next((n for n, k in self.controllers() if controller and k and k in [str(x or "").strip() for x in controller[1:]]), "")
             self.audit("admin", "the network was restored from a network backup%s on this machine's page%s%s" % (
                 how, "; %d of its files have no place on a control node and were left out" % len(left) if left else "",
                 "; %s asked for it and is a controller" % phone if phone else ""), address=address)
@@ -1319,13 +1319,16 @@ class Control:
 
     def _restoring_controller(self, restored, st, controller):
         """The phone that restores a network, into its open store `st`. One that is a controller of it already (its key is
-        there) stays as it is. A name that the network has for another one is refused: it would take over whose that one is."""
-        name, key = (str(x or "").strip() for x in controller)
+        there) stays as it is. A name that the network has for another one is refused: it would take over whose that one is.
+        `controller`: (name, key) or (name, key, its key of the other kind): only the network backup says which kind is needed."""
+        name, *keys = (str(x or "").strip() for x in controller)
+        keys = [k for k in keys if k] or [""]
         known = restored.controllers()
-        if any(k == key and n in FIRST_RESERVED for n, k in known):
+        if any(k in keys and n in FIRST_RESERVED for n, k in known):
             raise util.NamedError("controller-refused", "that is one of the network's own keys, not a controller's")
-        if any(k == key for _n, k in known):
+        if any(k in keys for _n, k in known):
             return
+        key = next((k for k in keys if storemod.is_public(k) and storemod.is_pq(k) == st.pq()), keys[0])
         for why in first_controller_problems((name, key), st.pq()).values():
             raise util.NamedError("controller-key" if storemod.is_public(key) and storemod.is_pq(key) != st.pq() else "controller-refused", why)
         if name in {n for n, _k in known} | set(((restored._whose() or {}).get("controllers") or {})):

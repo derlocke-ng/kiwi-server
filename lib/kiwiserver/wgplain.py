@@ -73,8 +73,7 @@ class Peers:
             if not new:
                 there(fleet, self.name)
             private, public = new_key()
-            # (the number starts with the time: a master set up anew counts on from any key it had before, number_of)
-            self.state = {"server": {"privateKey": private, "publicKey": public, "number": int(time.time()),
+            self.state = {"server": {"privateKey": private, "publicKey": public, "number": first_number(),
                                      "address": str(self.vs.get("server_ip") or cli.master_address(fleet, master) or "10.8.0.1")},
                           "clients": {}}
 
@@ -223,6 +222,11 @@ class Peers:
             os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
             util.write_text(self.path, json.dumps(self.state, indent=2) + "\n", 0o600)
             write_confs(self.fleet, self.master, self.state)
+
+
+def first_number():
+    """The number of a new master's key: the time, so that a master set up anew counts on from any key it had before."""
+    return int(time.time())
 
 
 def server_key(private, number):

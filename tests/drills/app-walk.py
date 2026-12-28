@@ -522,7 +522,7 @@ def script(win):
                                    % (changed or "nothing", *want))
             # in sight: Check now, Preview, Settings (and Apply when it waits); the rarer ones under ⋮, in the page's order
             # (each action once, the row its button; Settings is its tab: the UX review of 8 Dec 2026)
-            disks = {d["model"] for d in madeup.PAPAYA_DRIVES}      # (its Disks group: rows of their own)
+            disks = {r["title"] for r in gui.uimod.disks_group(madeup.PAPAYA_DRIVES)["rows"]}      # (its Disks group: rows of their own)
             if [r for r in rows if r not in waits + ("Install firmware updates…",) and r not in disks] != ["Check now", "Preview"]:
                 raise RuntimeError("a machine's Actions are %s" % rows)
             rented = bool((win.status.get(node) or {}).get("provider"))     # (Restart at provider: a rented machine's only)

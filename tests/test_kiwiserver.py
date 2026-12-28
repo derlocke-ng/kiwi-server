@@ -5344,7 +5344,9 @@ class TestSetup(Base):
         self.assertEqual([c[0] for c in calls], ["apply"])
         # and without the option, the same server not answering IS installed anew: what --set-up is for
         self.assertEqual(run()[0], 0)
-        self.assertIn(["vps", "install", dest, "trifle", "--yes"], calls)
+        self.assertEqual(calls[-1][:5], ["vps", "install", dest, "trifle", "--yes"])
+        self.assertIn("--first-install", calls[-1])
+        self.assertTrue(any(a.startswith("--confirmed=") for a in calls[-1]))
         del calls[:]
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
@@ -16556,10 +16558,16 @@ class TestVps(Base):
     def logged_in(self):
         write(os.path.join(self.tmp, "secrets", "netcup.token"), json.dumps({"refresh_token": "refresh-1"}))
 
-    def built(self, stack=0):
-        write(os.path.join(self.tmp, "output", "x", "x.iso"), "ISO" * 100)
+    def built(self, stack=0, mid="0123456789abcdef"):
+        from kiwiserver import install
+        path = os.path.join(self.tmp, "fleet.yaml")
+        h = (config.Fleet.load(path) if os.path.isfile(path) else self.vps_fleet()).hosts["x"]
+        iso = os.path.join(self.tmp, "output", "x", "x.iso")
+        write(iso, "ISO" * 100)
+        write(iso + ".id", mid)
         if stack == 0:      # a bare ISO says so beside itself: the rendered role lives in the store's tmpfs
             write(os.path.join(self.tmp, "output", "x", "x.iso.bare"), "bare\n")
+        install.made(h, iso)
 
     def test_the_rescue_system_on_and_off_with_its_password_kept_not_shown(self):
         f = self.vps_fleet()
@@ -16789,7 +16797,7 @@ class TestVps(Base):
         self.assertIn("installed x already", err)
         self.assertIn("kiwi-server build", err)
         self.assertEqual([m for m, _p, _b in self.api.calls[before:] if m in ("PUT", "PATCH", "POST", "DELETE")], [])   # nothing touched
-        write(iso_id, "fedcba9876543210\n")                                         # built again: other media
+        self.built(mid="fedcba9876543210")                                       # built again: other media
         rc, out, err = self.run_cli("vps", "install", f.path, "x", "--yes")
         self.assertEqual(rc, 0, err)
 
@@ -16802,10 +16810,11 @@ class TestVps(Base):
         write(os.path.join(self.tmp, "output", "x", "x.iso.id"), "0123456789abcdef\n")
         with mock.patch.object(netcup.Netcup, "upload_iso", side_effect=KiwiError("away")):
             self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
-        self.assertNotIn("x", cli.fleet_state(f).get("installed_media") or {})          # not begun: nothing was erased
+        self.assertTrue(cli.fleet_state(f)["server_installs"]["netcup:7"]["pending"])
+        self.built(mid="fresh")
         with mock.patch.object(netcup, "INSTALL_TIMEOUT", 0):
             self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
-        self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "0123456789abcdef"})
+        self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "fresh"})
 
     def test_two_installs_at_once_erase_once(self):
         """Another command began its install during this one's upload: this one stops, and the server was not touched by it. The
@@ -16816,7 +16825,7 @@ class TestVps(Base):
         self.built()
         write(os.path.join(self.tmp, "output", "x", "x.iso.id"), "0123456789abcdef\n")
 
-        def meanwhile(*_a):
+        def meanwhile(*_a, **_kw):
             cli.change_state(f, lambda st: st.setdefault("installed_media", {}).__setitem__("x", "fedcba"))
         for what in (mock.patch.object(netcup.Netcup, "upload_iso", side_effect=meanwhile),
                      mock.patch.object(cli.statemod, "_write", side_effect=OSError(28, "No space left on device"))):
@@ -16831,19 +16840,15 @@ class TestVps(Base):
             attach.assert_not_called()
         self.assertEqual(cli.fleet_state(f)["installed_media"], {"x": "fedcba"})
 
-    def test_two_installs_at_once_of_media_without_an_id(self):
-        """Media of an older build have no id: "" was kept for each install, and a second command saw no difference."""
-        from kiwiserver import netcup
+    def test_media_without_an_id_need_a_new_build(self):
         f = self.vps_fleet()
         self.logged_in()
         self.built()
-        kept = []
-        for _ in range(2):
-            with mock.patch.object(netcup, "INSTALL_TIMEOUT", 0):
-                self.assertEqual(self.run_cli("vps", "install", f.path, "x", "--yes")[0], 1)
-            kept.append(cli.fleet_state(f)["installed_media"]["x"])
-        self.assertNotEqual(*kept)
-        self.assertTrue(all(kept))
+        os.unlink(os.path.join(self.tmp, "output", "x", "x.iso.id"))
+        self.assert_refused("Build it again", "--yes", fleet=f)
+        self.built()
+        rc, out, err = self.run_cli("vps", "install", f.path, "x", "--yes")
+        self.assertEqual(rc, 0, err)
 
     def test_a_ram_master_boots_its_image_and_keeps_it_attached(self):
         f = self.fleet({"defaults": self.base_defaults(), "hosts": {
@@ -16979,7 +16984,7 @@ class TestVps(Base):
                     "x": {"role": "bare", "target": "debian", "vps": {"server": 7}}}})
                 h = f.hosts["x"]
                 h.cfg["vps"], h.role_settings_raw = vps, raw
-                write(cli._state_path(f), json.dumps({"applied": {"x": {}}, "gone": {"x": time.time() - 600}}))
+                write(cli._state_path(f), json.dumps({"applied": {"x": 1}, "gone": {"x": time.time() - 600}}))
                 seen, did = os.path.join(self.tmp, "seen.json"), []
                 write(seen, json.dumps({"hosts": [{"host": "x", "ok": False}]}))
                 real, there = cli.main, os.path.isfile
@@ -32538,9 +32543,9 @@ class TestRecovery(Base):
         master = next(k for k in rep["cases"] if k["id"] == "master")
         self.assertIn("no new codes", master["by_itself"])
         self.assertEqual([(h["label"], h["line"]) for h in master["how"]],
-                         [("New IP address", "Change it in the master's settings first"), ("Rebuild sorbet", "At netcup, with one button")])
+                         [("New IP address", recovery.REPLACEMENT + " Change the address in the master's settings."), ("Rebuild sorbet", "At netcup, with one button")])
         # (installed there before: asked for by name, a plain next sets it up only)
-        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --yes --install-again")
+        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --install-again")
         # in memory: its role comes back after a restart only when something watches it
         f = self.network(sorbet={"role": "master", "target": "coreos-ram", "master": self.master()})
         _r, checks = self.report(f)
@@ -32585,7 +32590,7 @@ class TestRecovery(Base):
         self.assertEqual([h["label"] for h in by["data"]["how"]], ["One file", "Restore on papaya"])
         rebuild = {h["app"]: h for h in by["machine"]["how"]}
         self.assertEqual(rebuild["rebuild:lychee"]["command"],
-                         "kiwi-server build fleet.yaml lychee\nkiwi-server next fleet.yaml lychee --yes")
+                         "kiwi-server build fleet.yaml lychee\nkiwi-server next fleet.yaml lychee")
         self.assertIn("--ssh core@<its address> --new-host-key", rebuild["rebuild:quince"]["command"])   # its router's address
         self.assertIn("unlock:papaya", rebuild)
         self.assertNotIn("Kept ready", by["machine"]["by_itself"])                  # no part has a standby here
@@ -32606,7 +32611,7 @@ class TestRecovery(Base):
         # install media, data from its backups" of every machine: installed anew for nothing)
         lost = {h["app"]: h["line"] for h in by["home"]["how"] if (h["app"] or "").startswith("rebuild:")}
         self.assertEqual({n: lost["rebuild:" + n] for n in ("sorbet", "papaya", "quince")}, {
-            "sorbet": "Only if it is lost too: it stands elsewhere", "papaya": "New install media, starts empty: its backups were there too",
+            "sorbet": recovery.REPLACEMENT + " Only if it is lost too: it stands elsewhere", "papaya": "New install media, starts empty: its backups were there too",
             "quince": "New install media, starts empty: no backups"})
         self.assertEqual([h["app"] for h in ways(by["computer"])], [None, "rotate"])
         self.assertNotIn("offsite", by["computer"]["you"])                  # no offsite copy here: nothing to say of it
@@ -32716,7 +32721,7 @@ class TestRecovery(Base):
         self.assertEqual(rc, 0, err)
         self.assertTrue(out.startswith("Readiness\n  gap  "))
         self.assertIn("on the control page (Recovery plan)", out)
-        self.assertIn("kiwi-server next fleet.yaml sorbet --yes".replace("fleet.yaml", f.path), out)
+        self.assertIn("kiwi-server next fleet.yaml sorbet --install-again".replace("fleet.yaml", f.path), out)
         cut = [l for l in out.splitlines() if re.match(r"    \S.{28}kiwi-server", l) and not re.match(r"    .{28} kiwi", l)]
         self.assertEqual(cut, [])                       # a label never runs into its command
         self.assertRegex(out, r"\n    Move papaya's apps: from its newest backup to another machine\n {33}kiwi-server move ")

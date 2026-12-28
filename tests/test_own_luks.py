@@ -280,7 +280,7 @@ class TestOwnLuks(Base):
             sent.append(input.decode())
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         with mock.patch.object(unlock, "_unlock_key", return_value="id"):
-            r, key = unlock._as_new_installation(h, "192.168.1.23", 2222, ssh)
+            r, key, installed = unlock._as_new_installation(h, "192.168.1.23", 2222, ssh)
         self.assertEqual((sent, key, r.returncode), ([once], once, 0))
 
     def test_an_accepted_boot_key_of_the_installed_disk_opens_it_while_an_image_waits(self):
@@ -301,7 +301,7 @@ class TestOwnLuks(Base):
                     if lost:
                         return subprocess.CompletedProcess(argv, 255, b"", b"Connection closed")
                     return subprocess.CompletedProcess(argv, 0 if input.decode() == opens else 1, b"", b"" if input.decode() == opens else b"cryptsetup failed")
-                r, key = unlock._as_new_installation(h, "192.168.1.23", 2222, ssh)
+                r, key, installed = unlock._as_new_installation(h, "192.168.1.23", 2222, ssh)
                 if lost:                                    # no session: nothing is known of its disk, the caller goes on trying
                     self.assertEqual((sent, r.returncode), ([once], 255))
                 elif opens == once:
@@ -309,8 +309,38 @@ class TestOwnLuks(Base):
                 else:
                     self.assertEqual((sent, key), ([once, "old disk"], "old disk"))
                     self.assertEqual(r.returncode, 0 if opens == "old disk" else 1)
+                self.assertEqual(installed, opens == "old disk" and not lost)
+                self.assertNotIn("NEW", util.read_text(unlock._known_hosts(h)))     # (it counts once the disk is open: type_key)
+
+    def test_the_accepted_boot_key_counts_only_once_the_disk_is_open(self):
+        """Debian's boot system says "Timeout reached" of a disk that opened, and of one that did not."""
+        h = self.machine(key="old disk")
+        once = luks.install_key(h)
+        pinned = luks.install_boot_file(h)
+        self.enterContext(mock.patch.object(unlock, "_unlock_key", return_value="id"))
+        self.enterContext(mock.patch.object(remote, "_answers", lambda a, p: True))
+        for still_there in ("its boot system answers still", ""):
+            with self.subTest(still_there=still_there):
+                write(pinned, "[192.168.1.23]:2222 ssh-ed25519 NEW\n")
+                write(unlock._known_hosts(h), "[192.168.1.23]:2222 ssh-ed25519 OLD\n")
+                sent = []
+
+                def ssh(argv, input, **kwargs):
+                    if not any(pinned in x for x in argv):
+                        return subprocess.CompletedProcess(argv, 255, b"", b"Host key verification failed.")
+                    sent.append(input.decode())
+                    return subprocess.CompletedProcess(argv, 1, b"", b"cryptsetup failed" if input.decode() == once else b"Timeout reached while waiting for PID 7")
+
+                def unlocked():
+                    return unlock.type_key(h, runner=ssh, ways=[("192.168.1.23", 2222, None)], timeout=2, sleep=lambda s: None)
+                with mock.patch.object(unlock, "_over", return_value=still_there):
+                    if still_there:
+                        self.assertRaisesRegex(KiwiError, "did not take the LUKS password", unlocked)
+                    else:
+                        self.assertTrue(unlocked())
+                self.assertEqual(sent, [once, "old disk"])
                 known = "NEW" in util.read_text(unlock._known_hosts(h))
-                self.assertEqual((known, os.path.exists(luks.install_boot_file(h))), ((True, False) if opens == "old disk" and not lost else (False, True)))
+                self.assertEqual((known, os.path.exists(pinned)), (False, True) if still_there else (True, False))
 
     def test_an_empty_note_of_a_boot_key_stops_no_apply(self):
         h = self.machine(key="old disk")
@@ -330,7 +360,7 @@ class TestOwnLuks(Base):
             sent.append(input.decode())
             return subprocess.CompletedProcess(argv, 1, b"", b"cryptsetup failed")
         with mock.patch.object(unlock, "_unlock_key", return_value="id"):
-            r, key = unlock._as_new_installation(h, "192.168.1.23", 2222, ssh)
+            r, key, installed = unlock._as_new_installation(h, "192.168.1.23", 2222, ssh)
         self.assertEqual((sent, key, r.returncode), ([once], once, 1))      # nobody vouched for it: never the installed disk's password
 
     def test_a_board_with_a_password_in_its_settings_still_applies(self):

@@ -2800,7 +2800,8 @@ def _last_words(r, sent=""):
 
 def _as_new_installation(host, address, port, runner):
     """Only a one-time password may go to an unknown boot system. A supplied password stays on the new disk,
-    so its boot system must prove it holds the key the person accepted for that install."""
+    so its boot system must prove it holds the key the person accepted for that install.
+    (its answer, the password it got, whether that was the installed disk's own: once the disk is open, that key counts)"""
     once, supplied = luks.on_media(host)
     key = once or supplied or luks.one_time_key(host)
     if not key:
@@ -2830,12 +2831,9 @@ def _as_new_installation(host, address, port, runner):
             again = send(now, pinned)
             # (Debian's script waits for its own end and may say so although the disk is open)
             given = again.returncode == 0 or GIVEN.encode() in (again.stdout or b"") or "Timeout reached" in _last_words(again, now)
-            if given:
-                record_boot_key(host, util.read_text(pinned).splitlines())
-                os.remove(pinned)
             if given or again.returncode != 255:
-                r, key = again, now
-        return r, key
+                return again, now, given
+        return r, key, False
 
 
 QUIET, QUIET_THROUGH = 10, 40       # seconds without an answer, on its LAN and through a master (bootrelay.RETRY: 20 s)
@@ -3006,8 +3004,12 @@ def type_key(host, address=None, port=None, timeout=300, runner=subprocess.run, 
                 return True
         if strangers and not answered and (luks.one_time_key(host) or luks.supplied_key(host)):
             a, sshport = strangers.pop(0)
-            r, sent = _as_new_installation(host, a, sshport, runner)
+            r, sent, installed = _as_new_installation(host, a, sshport, runner)
             if took(r, a, sshport, None, sent):
+                if installed:           # (only now: a boot system that says "Timeout reached" may have opened nothing)
+                    pinned = luks.install_boot_file(host)
+                    record_boot_key(host, util.read_text(pinned).splitlines())
+                    os.remove(pinned)
                 return True
         sleep(3)
     if doubts:

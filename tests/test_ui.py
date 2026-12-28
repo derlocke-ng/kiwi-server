@@ -1895,7 +1895,8 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(rows["Finish"]["off"])
         self.assertIn("deb2", rows["Finish"]["sub"])
         self.assertIn("deb2 (accounts restarts", rows["CA certificate"]["info"])       # (why: behind the ⓘ beside it)
-        self.assertEqual(rows["kiwiCA.pem"]["where"], "page")
+        for side in ("page", "app"):
+            self.assertIn("/api/client/ca", dos(dict(busy, parts=ui.for_side(busy["parts"], side))))
         self.assertEqual(rows["crumble"]["sub"], "Switch: window, 2026-12-13 03:30")
         self.assertEqual(rows["sorbet"]["buttons"][0]["do"], "rotate:wireguard:sorbet:finish")
         self.assertIn("annas-pixel", rows["crumble: devices to update"]["sub"])

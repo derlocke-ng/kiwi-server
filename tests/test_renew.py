@@ -7,7 +7,6 @@ import datetime
 import functools
 import io
 import os
-import re
 import shutil
 import sys
 import tempfile
@@ -952,9 +951,21 @@ class TestTheUpload(unittest.TestCase):
 class TestTheApp(unittest.TestCase):
     def test_it_can_mute_what_the_page_can(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui", "kiwi-server-gui"), encoding="utf-8") as fh:
-            told = re.search(r"^QUIETABLE = (\(.*?\))$", fh.read(), re.M | re.S).group(1)
-        self.assertEqual(ast.literal_eval(told), ui.QUIETABLE)
-        self.assertLessEqual(set(ui.QUIETABLE), set(facts.QUIETABLE))
+            tree = ast.parse(fh.read())
+        nodes = [n for n in ast.walk(tree) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "QUIETABLE"
+                 or isinstance(n, ast.FunctionDef) and n.name == "attention_group"]
+        win, gtk, adw = mock.Mock(), mock.Mock(), mock.Mock()
+        env = dict(Gtk=gtk, Adw=adw, uimod=ui, dot=mock.Mock())
+        exec(compile(ast.Module(nodes, []), "kiwi-server-gui", "exec"), env)
+        # no-backup belongs to Overview alone. The shared rows and the app's own both have to be allowed by facts.
+        self.assertEqual(set(env["QUIETABLE"]), set(facts.QUIETABLE) - {"no-backup"})
+        self.assertEqual(set(ui.QUIETABLE) | {"update-missed", "crash-loop"}, set(env["QUIETABLE"]))
+        for key in env["QUIETABLE"]:
+            win.problem.return_value = {"key": key, "text": facts.QUIETABLE[key], "level": "warn"}
+            gtk.Button.reset_mock()
+            env["attention_group"](win, [("lime", "warn", facts.QUIETABLE[key])], False)
+            gtk.Button.return_value.connect.call_args.args[1](None)
+            win.leave_out.assert_called_with("lime", key)
 
 
 class TestInItsWindow(tk.Base):

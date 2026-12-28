@@ -327,8 +327,8 @@ class Api:
             return _At(host, self.address, port or 443, ctx, timeout)
         return _Https(host, port or 443, ctx, timeout)
 
-    def call(self, method, path, body=None, timeout=None):
-        """(status, parsed JSON or {}). `timeout`: seconds for this call (default 60)."""
+    def call(self, method, path, body=None, timeout=None, markdown=False):
+        """(status, parsed JSON or {}). A Markdown download gives (filename, bytes) on success, JSON on refusal."""
         headers = {"Host": self.u.netloc, "Accept": "application/json"}
         data = None
         if body is not None:
@@ -347,6 +347,8 @@ class Api:
             raise util.NamedError("control-node-silent", "the control node at %s does not answer: %s" % (self.u.netloc, e))
         finally:
             conn.close()
+        if markdown and r.status == 200 and r.headers.get_content_type() == "text/markdown":
+            return r.status, (r.headers.get_filename() or "incident.md", raw)
         try:
             got = json.loads(raw or b"{}")
         except ValueError:
@@ -1850,7 +1852,8 @@ def waiting_api(fleet_dir, key=None):
     if status != 200 or not isinstance(out, dict):
         raise KiwiError("the control node refused (%s)" % _said(status, out))
     said = out.get("waiting") or {k: out.get(k) or [] for k in ("changed", "newer_release")}    # (an older node: as listed)
-    return dict({k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}, restored=out.get("restored"))
+    return dict({k: list(said.get(k) or []) for k in ("changed", "newer_release", "asking")}, restored=out.get("restored"),
+                release=out.get("release"))
 
 
 def restored_api(fleet_dir, key=None, publish=False, remove=()):

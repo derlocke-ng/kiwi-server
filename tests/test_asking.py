@@ -76,6 +76,22 @@ class AskingTest(WebBase):
     def home(self):
         return json.loads(self.ask("/?format=json")[1])["place"]
 
+    def test_controllers_get_the_same_release_as_overview(self):
+        self.c._release = {"newest": "2.999.0", "major": "3.0.0", "misses": 2}
+        self.assertEqual(json.loads(self.ask("/api/machines")[1])["release"], self.c.release_state())
+
+    def test_controller_gets_the_report_or_the_reason(self):
+        from kiwiserver import controlsync
+        api = controlsync.Api(self.url)
+        api.token = "tok"
+        with mock.patch.object(self.c, "controller", lambda t: "desk" if t == "tok" else None):
+            status, (name, report) = api.call("GET", "/compliance/incident.md?since=2000-01-01&lang=en", markdown=True)
+            self.assertEqual(status, 200)
+            self.assertTrue(name.endswith(".md"))
+            self.assertIn(b"24 hours", report)
+            self.assertIn(b"72 hours", report)
+            self.assertIn("error", api.call("GET", "/compliance/incident.md?since=later", markdown=True)[1])
+
     def test_nothing_is_open_before_each_machine_has_reported(self):
         self.assertEqual(self.c.asking(), self.names)
         got = self.home()

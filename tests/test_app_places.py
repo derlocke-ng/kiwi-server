@@ -1,0 +1,275 @@
+"""The shared places' actions in Kiwi Server, without a display."""
+import ast
+import contextlib
+import io
+import json
+import os
+import tempfile
+import types
+import unittest
+import urllib.parse
+from unittest import mock
+
+import test_ui as t
+from kiwiserver import areas, card, cli, controlsync, machtable, qr, ui, util
+
+
+APP = os.path.join(t.ROOT, "gui", "kiwi-server-gui")
+with open(APP) as fh:
+    classes = {c.name: c for c in ast.parse(fh.read()).body if isinstance(c, ast.ClassDef)}
+
+
+def bind(obj, env, cls, *names):
+    methods = [f for f in classes[cls].body if isinstance(f, ast.FunctionDef) and f.name in names]
+    exec(compile(ast.Module(methods, []), APP, "exec"), env)
+    for f in methods:
+        setattr(obj, f.name, types.MethodType(env[f.name], obj))
+
+
+def local(cls, method):
+    """Only this drawing's handlers: a verb known to Accounts does not help a button in Devices."""
+    draw = next(f for f in classes[cls].body if isinstance(f, ast.FunctionDef) and f.name == method)
+    tables = [n.value for n in ast.walk(draw) if isinstance(n, ast.keyword) and n.arg == "local" and isinstance(n.value, ast.Dict)
+              or isinstance(n, ast.Assign) and getattr(n.targets[0], "attr", "") == "handlers"]
+    env = {"self": types.SimpleNamespace()}
+    bind(env["self"], env, cls, *(v.attr for d in tables for v in d.values if isinstance(v, ast.Attribute)))
+    names = {v.id for d in tables for v in d.values if isinstance(v, ast.Name)}
+    nested = [f for f in ast.walk(draw) if isinstance(f, ast.FunctionDef) and f.name in names]
+    exec(compile(ast.Module(nested, []), APP, "exec"), env)
+    return {k: v for d in tables for k, v in eval(compile(ast.Expression(d), APP, "eval"), env).items()}
+
+
+def actions(x):
+    if isinstance(x, dict):
+        if x.get("where") not in (None, "app"):
+            return
+        for key, value in x.items():
+            if key in ("do", "go", "to") and isinstance(value, str) and value:
+                yield value
+            elif key == "links":
+                yield from (path for _label, path in value)
+            else:
+                yield from actions(value)
+    elif isinstance(x, (list, tuple)):
+        for item in x:
+            yield from actions(item)
+
+
+class AppPlaces(unittest.TestCase):
+    def setUp(self):
+        self.env = dict(os=os, urllib=urllib, json=json, CLASSIC_UI=False, uimod=ui, areasmod=areas, machtable=machtable,
+                        Gtk=mock.Mock(), Adw=mock.Mock(), GLib=mock.Mock(idle_add=lambda f, *a: f(*a)), Column=mock.Mock(),
+                        KiwiError=util.KiwiError, DeviceDialog=type("DeviceDialog", (), {}), shared_column=mock.Mock(),
+                        menu_button=mock.Mock(), svg_picture=mock.Mock(), threading=mock.Mock())
+        self.env["threading"].Thread.side_effect = lambda target, daemon: types.SimpleNamespace(start=target)
+        methods = [f.name for f in classes["Window"].body if isinstance(f, ast.FunctionDef)]
+        self.w = w = mock.Mock(spec=methods + ["doc", "split", "b_add"], ui_local=None, status={}, fleet_info={}, area_bins={}, store={}, generation=1)
+        w.doc.dir = self.enterContext(tempfile.TemporaryDirectory())
+        w.doc.path = os.path.join(w.doc.dir, "fleet.yaml")
+        w.doc.hosts.return_value = []
+        w.locked.return_value = False
+        w.control_url.return_value = "https://control.orchard.home"
+        bind(w, self.env, "Window", "ui_action", "ui_then", "ui_menu", "machine_ways", "machine_menu", "add_app",
+             "ui_net", "answer_fleet", "control_page", "network_ca", "save_ca", "save_file", "incident_report", "write_card")
+
+    def card_handlers(self):
+        """The card dialog handles both Back paths itself. Nothing is probed or written."""
+        w, gtk = self.w, self.env["Gtk"]
+        w.live, w.doc.data = {}, {}
+        w.board_image.return_value = {"path": "loquat.img", "file": "loquat.img"}
+        w.ui_draw.return_value = []
+        gtk.Box.return_value.get_first_child.return_value = None
+        back = mock.Mock()
+        gtk.Button.side_effect = [back, mock.Mock()]
+        with mock.patch.object(card, "unpacked_size", return_value=100), mock.patch.object(card, "build_sum", return_value="sum"), \
+                mock.patch.object(card, "here", return_value=None):
+            dialog = w.write_card("loquat")
+        return w.ui_draw.call_args.kwargs["local"], {"/hosts/loquat/card": back.connect.call_args.args[1], "/hosts/loquat/install-media": dialog.close}
+
+    def test_every_shared_action_and_path_has_a_handler(self):
+        w = self.w
+        # A machine not answering has grey entries. Check the handlers it has when it answers.
+        net = t.made_up_net(side="app", admins={"state": "none"})
+        w.status = {m["name"]: dict(m, ok=True) for m in net["machines"]}
+        w.ui_machine.side_effect = w.status.__getitem__
+        w.ticked_desks = set()
+        cards, back = self.card_handlers()
+        accounts = local("AccountsDialog", "build")
+        own = {k: accounts for k in ("accounts", "account-new", "account-erase", "account-import", "invite-new", "scim", "account-offboard")}
+        own.update({"activity": local("ActivityDialog", "fill"), "access": local("AccessDialog", "build"),
+                    "federation": local("FederationDialog", "build"), "rotate": local("RotateDialog", "show"),
+                    "card": cards, "delete-network": local("Window", "delete_network_dialog"),
+                    "remove": local("Window", "remove_host_dialog"), "controller-person": local("Window", "controller_person")})
+        # The two Add sheets and Settings have their own rows outside ui_draw.
+        forms = types.SimpleNamespace()
+        bind(forms, self.env, "Form", "test_message")
+        bind(forms, self.env, "AddMachineDialog", "go")
+        bind(forms, self.env, "DeviceDialog", "add", "add_agent")
+        places = [p for p, sides in t.places() if "app" in sides or p["key"] == "remove"]
+        places += [ui.controllers(net), ui.incident_place(), dict(ui.sidebar(net), key="sidebar"),
+                   {"key": "menu", "menu": [{"do": item[1]} for item in ui.main_menu("app") if item]},
+                   {"key": "find", "rows": [{"go": do} for _, _, _, do in ui.find_index(net)]},
+                   ui.use_network({"mark": "abcd", "link": "https://status.fig.home/#use=abcd"}),
+                   ui.controller_person_place("pc", "*", [], admin_here=False), ui.account_erase_place(), ui.account_import_place(),
+                   ui.account_new_place(), ui.account_new_place("public"), *(ui.invite_place(k) for k in ("", "public", "xmpp"))]
+        for place in places:
+            key = place["key"]
+            w.ui_local = own.get(key, {})
+            for do in set(actions(place)):
+                with self.subTest(place=key, do=do):
+                    verb, _, rest = do.partition(":")
+                    then = w.ui_action(do)
+                    if key == "settings" and do == "tell-test":
+                        then = forms.test_message
+                    elif key == verb == "add-machine":
+                        form, kind, way = rest.split(":")
+                        self.assertTrue(any(x["form"] == form and x["key"] == way for first in ("", "sorbet")
+                                            for x in ui.addflow.ways(kind, not first, first)))
+                        then = forms.go
+                    elif key == verb == "add-device":
+                        self.assertIn(rest, ["phone"] + [k for k, *_ in ui.addone.PC_WAYS])
+                        then = forms.add if rest in ("phone", "vpn") else forms.add_agent
+                    elif key == verb == "machine" and rest.partition(":")[0] in ("media", "inspect"):
+                        w.current_scope = rest.split(":")[1]
+                        title = next(e["label"] for e in place["menu"] if e["do"] == do)
+                        submenu = next(e[3] for e in w.machine_menu() if e and e[1] == title)
+                        self.assertTrue(submenu[1:] and all(callable(e[3]) for e in submenu[1:]))
+                        continue
+                    elif key == "card" and do == place["back"]["to"]:
+                        then = back.get(do)
+                    self.assertTrue(callable(then))
+                    if verb in ("add", "ticked"):        # a second lookup used to raise only when clicked
+                        then()
+
+    def test_add_app_opens_the_machine_picker(self):
+        w = self.w
+        bind(w, self.env, "Window", "add_menu")
+        place = ui.controllers(t.made_up_net(side="app", admins={"state": "none"}))
+        do = next(d for d in t.dos(place) if d == "add:app")
+        w.status = {"quince": {"role": "node"}}
+        w.sorted_hosts.return_value = ["quince"]
+        w.split.get_collapsed.return_value = False
+        w.ui_action(do)()
+        w.b_add.popup.assert_called_once()
+        title = w.b_add.get_popover().show_page.call_args.args[0]
+        choices = next(e[3] for e in w.add_menu() if e and e[1] == title)
+        next(e[3] for e in choices[1:] if e[1] == "quince")()
+        w.open_settings.assert_called_once_with("quince", "parts")
+
+    def test_use_network_draws_the_link_it_encodes(self):
+        w, area = self.w, mock.Mock(win=self.w)
+        bind(area, self.env, "DeviceDialog", "use_network")
+        bind(area, self.env, "Area", "push_place")
+        w.area_do.side_effect = lambda key, then: then(area)
+        w.fleet_info = {"domain": "home"}
+        w.status = {"fig": {"sites": ["status.foreign", "status.fig.home"]}}
+        show = w.ui_action("/devices/use")
+        show()
+        self.assertEqual(w.ui_draw.call_args.args[0], ui.use_network({})["parts"])
+        pem = "one CA\n"
+        util.write_text(os.path.join(w.doc.dir, "secrets", "ca", "kiwiCA.pem"), pem)
+        show()
+        mark = util.ca_mark(pem)
+        link = "https://status.fig.home/#use=" + mark
+        parts, slots = w.ui_draw.call_args.args
+        self.assertEqual(parts, ui.use_network({"mark": mark, "link": link})["parts"])
+        slot = next(p for p in ui.for_side(parts, "app") if p["kind"] == "slot")
+        slots[slot["name"]](slot)
+        self.assertEqual(self.env["svg_picture"].call_args.args[0], qr.svg(link))
+        self.assertEqual(area.push.call_count, 2)
+        w.status = {}
+        show()
+        self.assertIn("copy:" + w.control_url() + "/#use=" + mark, actions(w.ui_draw.call_args.args[0]))
+
+    def test_compliance_menu_and_report(self):
+        w, got = self.w, t.madeup.compliance()
+        self.env.update(Area=type("Area", (types.SimpleNamespace,), dict(area_title="Compliance", set_child=mock.Mock(), push=mock.Mock())),
+                        last_look=mock.Mock(), run_cli_looked=mock.Mock(return_value=(0, json.dumps(got), "")))
+        exec(compile(ast.Module([classes["ComplianceDialog"]], []), APP, "exec"), self.env)
+        w.cli = "kiwi-server"
+        area = self.env["ComplianceDialog"](w)
+        bind(area, self.env, "Area", "push_place")
+        w.area_do.side_effect = lambda key, then: then(area)
+        self.env["Adw"].HeaderBar.return_value.pack_end.assert_called_with(self.env["menu_button"].return_value)
+        entries = self.env["menu_button"].call_args.args[0]()
+        self.assertEqual([e[1:3] for e in entries], [(e["label"], e["line"]) for e in ui.conformity(got)["menu"]])
+        entries[0][3]()
+        w.open_settings.assert_called_once_with("defaults", "base:Documents")
+        entries[1][3]()
+        form = ui.incident_place()["parts"]
+        w.ui_draw.assert_called_with(form, None)
+        api = controlsync.Api("https://control.orchard.home")
+        response = mock.Mock(status=200)
+        response.headers.get_content_type.return_value = "text/markdown"
+        response.headers.get_filename.return_value = "incident-20261212-2100.md"
+        response.read.return_value = b"# Report"
+        conn = mock.Mock()
+        conn.getresponse.return_value = response
+        fields = {"since": "2026-12-12 20:00", "until": "2026-12-12 21:00", "lang": "en"}
+        with mock.patch.object(controlsync, "api_for", return_value=(api, None)), mock.patch.object(api, "_connection", return_value=conn):
+            make = w.ui_action(form[0]["do"])
+            make(fields)
+            self.assertEqual(conn.request.call_args.args, ("GET", "/compliance/incident.md?" + urllib.parse.urlencode(fields)))
+            dialog = self.env["Gtk"].FileDialog
+            self.assertEqual(dialog.call_args.kwargs["initial_name"], response.headers.get_filename())
+            dest = os.path.join(w.doc.dir, "report.md")
+            dialog.return_value.save_finish.return_value.get_path.return_value = dest
+            dialog.return_value.save.call_args.args[-1](dialog.return_value, None)
+            self.assertEqual(util.read_bytes(dest), b"# Report")
+            response.headers.get_content_type.return_value = "application/json"
+            response.read.return_value = b'{"error":"bad period"}'
+            make(dict(fields, since="later"))
+            dialog.assert_called_once()
+            self.assertIn("bad period", str(w.toast.call_args))
+
+    def test_release_from_the_control_node_reaches_overview(self):
+        w = self.w
+        w._controllers = w._admins = w._sshca = w._spare = None
+        w.polling, w.checked, w.unsaved, w.reset, w.silent, w.emergencies, w.on_network = False, 0, None, None, [], [], False
+        w.rotation_pending.return_value = {}
+        self.env["rotatemod"] = mock.Mock(under_way_words=lambda _: [])
+        rel = {"running": "2.1", "newest": "2.2", "newer": True, "major": "3.0", "silent": True}
+        api = mock.Mock()
+        api.call.return_value = (200, {"release": rel})
+        util.write_text(w.doc.path, "defaults: {domain: home}\nhosts: {lime: {role: bare}}\n")
+        with mock.patch.object(controlsync, "api_for", return_value=(api, None)), mock.patch.object(controlsync, "remote_of", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(cli.main(["list", w.doc.path, "--porcelain"]))
+        w.answer_fleet(1, {}, json.loads(out.getvalue()), "")
+        net = w.ui_net()
+        self.assertEqual(net.get("release"), rel)
+        net["machines"] = t.made_up_net()["machines"]
+        parts = [p for p in ui.home(net)["parts"] if p.get("key", "").startswith("release")]
+        self.assertEqual([p["key"] for p in parts], ["release", "release-major", "release-unknown"])
+        w.ui_action(parts[0]["rows"][0]["buttons"][0]["do"])()
+        w.update_all.assert_called_once()
+
+    def test_status_and_job_open_on_this_network(self):
+        w = self.w
+        self.assertIn("/status", [x[1] for x in ui.main_menu("app") if x])
+        for path in ("/status", "/jobs/j1"):
+            w.ui_action(path)()
+            self.env["Gtk"].UriLauncher.new.assert_called_with(w.control_url() + path)
+
+    def test_download_the_whole_network_ca(self):
+        w = self.w
+        pem = "first\nsecond\n"
+        util.write_text(os.path.join(w.doc.dir, "secrets", "ca", "kiwiCA.pem"), pem)
+        dest = os.path.join(w.doc.dir, "saved.pem")
+        for place in (ui.devices(t.made_up_devices(t.made_up_net())), ui.rotate_keys(t.made_up_net(side="app"), t.made_up_rotation(True))):
+            do = next(d for d in t.dos(dict(place, parts=ui.for_side(place["parts"], "app"))) if d.startswith("/api/client/ca"))
+            w.ui_action(do)()
+            dialog = self.env["Gtk"].FileDialog.return_value
+            dialog.save_finish.return_value.get_path.return_value = dest
+            dialog.save.call_args.args[-1](dialog, None)
+            self.assertEqual(util.read_text(dest), pem)
+        self.assertEqual(dialog.save.call_count, 2)
+
+    def test_use_as_master_targets_the_standby(self):
+        w = self.w
+        ms = {m["name"]: m for m in t.made_up_net()["machines"]}
+        w.current_scope, w.status = "sorbet", ms
+        w.ui_machine.side_effect = ms.__getitem__
+        use = next(e[1] for e in ui.machine_menu(ms["sorbet-b"]) if e[0] == "in-use")
+        next(e for e in w.machine_menu() if e and e[1] == use)[3]()
+        w.master_use_ask.assert_called_once_with("sorbet-b")

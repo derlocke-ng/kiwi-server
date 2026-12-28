@@ -3391,7 +3391,7 @@ def devices(net, q="", now=None):
     # (the research of 13 Dec 2026: offered only while a CA rotation ran)
     parts.append(group("", [go_row("Use this network", "QR code for a person who only uses its services", "Show…", "/devices/use", "flat")]))
     parts.append(group("", [row("CA certificate", "For a device with only the VPN",
-                                buttons=[button("Download", "/api/client/ca?download=1", "flat")])], where="page"))
+                                buttons=[button("Download", "/api/client/ca?download=1", "flat")])]))
     parts.append(group("This controller", [go_row("Connect this controller", "Split tunnel: network only",
                                                   "Connect…", "connect")], where="app"))
     return {"key": "devices", "title": "Devices", "sub": "", "parts": parts}
@@ -4872,16 +4872,26 @@ def in_fours(mark):
     return " ".join(mark[i:i + 4] for i in range(0, len(mark), 4))
 
 
+NO_CA = "No CA yet"
+
+
+def use_link(domain, sites, fallback, mark):
+    """Only the network's own status page, else the control page's name."""
+    ending = "." + str(domain or "home").strip(".").lower()
+    site = next((s for s in sites if s.startswith("status.") and s.lower().endswith(ending)), fallback)
+    return "https://%s/#use=%s" % (site, mark) if site else ""
+
+
 def use_network(v):
     """Use this network (Devices): the QR code a phone scans in Kiwi to use the network's services, and under it the mark of the
     network's CA, for a phone without a camera at hand. Nothing in it is secret; that it is shown here and not on the status page
     is what makes it worth comparing (whoever forges that page forges what stands on it). `v`: {link, mark}; no mark: no CA yet."""
     parts = []
     if not v.get("mark"):
-        parts.append({"kind": "status", "icon": "dialog-information-symbolic", "title": "No CA yet",
+        parts.append({"kind": "status", "icon": "dialog-information-symbolic", "title": NO_CA,
                       "desc": "The network's first apply makes it."})
     else:
-        parts.append({"kind": "slot", "name": "use-code", "where": "page"})
+        parts.append({"kind": "slot", "name": "use-code"})
         parts.append(group("", [
             row("Scan it in Kiwi", "Use a network, on a phone that is on this network's VPN or LAN", lines=0),
             row(in_fours(v["mark"]), "CA fingerprint. Without the QR code, Kiwi shows one too: both have to be the same", copy=True, lines=0,
@@ -5537,8 +5547,7 @@ def rotate_keys(net, rot):
                                                  "device with only the old CA certificate no longer reaches the machines.",
                                                  "Finish"])]))
             rows.append(row("kiwiCA.pem", "Both CA certificates", buttons=[button("Download", "/api/client/ca", "flat")],
-                            info="For phones and computers where it was imported by hand. Linked networks learn it over the link.",
-                            where="page"))
+                            info="For phones and computers where it was imported by hand. Linked networks learn it over the link."))
         else:
             rows = [row("CA certificate", " · ".join(x for x in (kind, ("last rotated %s" % _day(ca.get("last"))) if ca.get("last") else "") if x),
                         buttons=[button("Rotate…", "rotate:ca", "", ["Rotate the CA?", "Every machine gets a certificate from a "
@@ -5634,7 +5643,7 @@ def main_menu(side):
     for x in (
         ("Open fleet file…", "open", app), ("Start a new network…", "new", app), ("Join as controller…", "join", app),
         ("Restore network…", "restore", app), None, ("Sync now", "sync", app), None,
-        ("Status page", "/status", not app), ("Log out", "logout", not app), None,
+        ("Status page", "/status", True), ("Log out", "logout", not app), None,
         ("Preferences", "preferences", True), ("Help", "/help", True), ("About Kiwi Server" if app else "About", "about", True)):
         if x is None:
             if out and out[-1] is not None:     # (a line between two groups, never two in a row or at the top)

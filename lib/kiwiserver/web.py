@@ -3700,12 +3700,6 @@ def make_app(control: Control):
                 pass
         return shared_with_us(linked, (control.status() or {}).get("hosts"), control.health(), now, cas) if linked else []
 
-    def own_status_site(request):
-        """The status page's name inside the network, else this page's own (its /api/registry says the same)."""
-        domain = "." + str((control.fleet_info() or {}).get("domain") or "home").strip(".").lower()
-        sites = [x["site"] for x in healthmod.public(control.health(), time.time())["services"] if str(x["site"]).lower().endswith(domain)]
-        return next((s for s in sites if s.startswith("status.")), "") or (request.headers.get("host") or "").split(",")[0].strip()
-
     def registry(request, strangers=False, machine=""):
         """The network as a person on it uses it, as data for an app (kiwi-app's user side): its name,
         every service with what it is for, where it is and whether it works, the game servers, how to
@@ -7532,6 +7526,7 @@ def make_app(control: Control):
             out.pop("module_sources", None)     # (an address there may carry a token)
         # a network restored from a network backup that has not reached the machines yet: {at, made, controllers}, as Home's banner says
         out["restored"] = restored_now()
+        out["release"] = control.release_state()
         # what waits, as Home says it (without the machines that keep themselves current): the one judge a
         # computer that manages the network shows too (`list` there, Kiwi Server's foot)
         ms = machines()[0]
@@ -7898,7 +7893,8 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         mark = ca_mark(control.ca_pem() or "")
-        link = "https://%s/#use=%s" % (own_status_site(request), mark)
+        sites = [x["site"] for x in healthmod.public(control.health(), time.time())["services"]]
+        link = uimod.use_link((control.fleet_info() or {}).get("domain"), sites, (request.headers.get("host") or "").split(",")[0].strip(), mark)
         return shared_place(request, "/devices", uimod.use_network({"mark": mark, "link": link}),
                             {"use-code": lambda _p: markupsafe.Markup('<div class="qr">%s</div>' % control.qr_svg(link))})
 

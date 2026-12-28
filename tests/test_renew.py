@@ -327,6 +327,18 @@ class TestTheChange(Base):
                 self.assertEqual(w.renewal().through(), "done" if phase == "switch" else "back")
                 self.settled(w, NEW if phase == "switch" else OLD)
 
+    def test_a_power_off_that_was_never_sent_is_asked_for_again(self):
+        """Kiwi ended between its note and the request: the server would have run on, and every look would have waited for good."""
+        w = World(self.tmp)
+        r = w.begin()
+        r.client.power = mock.Mock(side_effect=KiwiError("cut"))
+        self.assertRaises(KiwiError, r.step)
+        w.now += renew.STOPPING - 1
+        self.assertRaisesRegex(KiwiError, "not switched the server off yet", w.renewal().step)
+        w.now += 2
+        self.assertEqual(w.renewal().through(), "done")
+        self.settled(w, NEW)
+
     def test_only_a_server_that_is_off_can_have_its_image_changed(self):
         w = self.w
         r = w.begin()

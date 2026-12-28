@@ -33,6 +33,7 @@ KEY = "os_image"                # in the fleet's state: {machine: how far its ne
 FAILED = "os_image_failed"      # ...{machine: {version, before, at, why}}: the last image that did not work there
 BACK = 900                      # seconds a master gets to answer after its start (as careful.BACK)
 AWAY = 600                      # seconds the provider may not answer before this gives up for now
+STOPPING = 600                  # ...and that a power-off may take before it counts as never sent
 TRIES = 3                       # how often its role is sent, and how often a start is asked for, before it goes back
 HOLD = 8 * 86400                # an image that did not work is not tried again unasked for so long (a window comes every week)
 CLEAN_AGAIN = 1800              # seconds between two tries to delete an image at the provider
@@ -386,7 +387,7 @@ class Renewal:
         if check:
             self._ready()
         # The request can outlive its caller. Only a refusal of this first request rules out a later power-off.
-        self.note(off=True, stopping=True, starting=False, attached=attached)
+        self.note(off=True, stopping=int(self.clock()), starting=False, attached=attached)
         try:
             self.client.power(sid, False)
         except KiwiError as e:
@@ -402,8 +403,9 @@ class Renewal:
         power = self.client.state(sid)
         if power not in ("RUNNING", "SHUTOFF"):
             raise KiwiError("the provider has not said whether the server is on")
-        # RUNNING cannot tell a lost request from a delayed one. A second power-off could arrive after the next start.
-        if rec.get("stopping") and power == "RUNNING":
+        # RUNNING cannot tell a lost request from a delayed one. A second power-off could arrive after the next start. After
+        # STOPPING seconds the first one never went out (this run ended right before it), and it is asked for again.
+        if power == "RUNNING" and self.clock() - int(rec.get("stopping") or 0) < STOPPING:
             raise KiwiError("the provider has not switched the server off yet")
         attached = self.client.attached_iso(sid)
         # We only ask for attachment after seeing it off. Even if the reply was lost, running the old one again took a start.

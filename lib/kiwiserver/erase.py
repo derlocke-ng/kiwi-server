@@ -661,14 +661,18 @@ def longest(keep):
 
 
 def backups(hosts, found_on):
-    """How long the backups keep what the parts held: the longest keep_* of the backup servers, when a machine with the
-    person's data is backed up. {days, text, at}; `days` None where nothing prunes one of them: there is no end then.
+    """How long the backups keep what the parts held: the longest keep_* of the backup servers that take the backups of a machine
+    with the person's data (all of them where one of these backs up to none of the network's). {days, text, at}; `days` None where nothing prunes one of them: there is no end then.
     `at`: the backup server whose retention that is, where it is set (514: the sentence leads there)."""
-    if not any("backup" in (h.modules or []) for h in hosts if h.name in found_on):
+    from . import cli
+    mine = {h.hostname for h in hosts if h.name in found_on and "backup" in (h.modules or [])}
+    if not mine:
         return {"days": 0, "text": "", "at": ""}
     best, offsite, endless = (0, "", ""), False, []
+    takes = {h.name: mine & set(cli.backup_clients_of(h)) for h in hosts if "backup-server" in (h.modules or [])}
+    known = set().union(*takes.values()) == mine
     for h in hosts:
-        if "backup-server" not in (h.modules or []):
+        if h.name not in takes or known and not takes[h.name]:
             continue
         cfg = h.module_settings.get("backup-server") or {}
         days, n, unit = longest({k: cfg.get("keep_" + k, KEEP[k]) for k in KEEP})

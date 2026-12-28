@@ -193,7 +193,8 @@ class TestErase(unittest.TestCase):
     def machines(self, cloud=None, backup=True):
         def host(name, modules, settings=None):
             return types.SimpleNamespace(name=name, hostname="%s.kiwi" % name, modules=modules,
-                                         module_settings=settings or {}, role_settings={"runtime": self.rt})
+                                         module_settings=settings or {}, role_settings={"runtime": self.rt}, role_settings_raw={},
+                                         fleet=types.SimpleNamespace(hosts={}))
         acc = host("lychee", ["accounts", "cloud", "paperless", "immich", "git", "xmpp", "vault"] + (["backup"] if backup else []),
                    {"accounts": {}, "cloud": cloud or {}})
         store = host("quince", ["backup-server"], {"backup-server": {"keep_daily": 7, "keep_weekly": 4, "keep_monthly": 6}})
@@ -937,9 +938,14 @@ class TestErase(unittest.TestCase):
             erasemod.erase_script("xmpp", ms[0], "dora", {"container": "kn-xmpp", "domain": "x; rm -rf /"})
 
     def test_how_long_the_backups_keep_it(self):
-        h = types.SimpleNamespace
+        fleet = types.SimpleNamespace(hosts={})
+
+        def h(name, modules, module_settings, raw=None):
+            fleet.hosts[name] = types.SimpleNamespace(name=name, hostname=name + ".kiwi", modules=modules, module_settings=module_settings,
+                                                      role_settings_raw=dict(raw or {}, modules=modules), fleet=fleet)
+            return fleet.hosts[name]
         server = h(name="quince", modules=["backup-server"], module_settings={"backup-server": {"keep_monthly": 0, "keep_weekly": 8}})
-        data = h(name="lychee", modules=["cloud", "backup"], module_settings={})
+        data = h(name="lychee", modules=["cloud", "backup"], module_settings={}, raw={"backup": {"servers": ["https://backup.quince.kiwi/"]}})
         self.assertEqual(erasemod.backups([data, server], {"lychee"}), {"days": 56, "text": "up to 8 weeks", "at": "quince"})
         server.module_settings["backup-server"].update(keep_monthly=12, offsite_url="sftp://box.example.org:23/kiwi")
         self.assertEqual(erasemod.backups([data, server], {"lychee"})["text"], "up to 12 months, the offsite copy 30 days longer")
@@ -951,6 +957,14 @@ class TestErase(unittest.TestCase):
         self.assertEqual(erasemod.backups([data, server], {"lychee"}), {"days": None, "text": "without an end, pruning is off on quince",
                                                                         "at": "quince"})
         server.module_settings["backup-server"].update(prune_every="week")
+        # backlog 646, 2.15: another backup server's times, which has nothing of that machine
+        other = h(name="fig", modules=["backup-server"], module_settings={"backup-server": {"keep_yearly": 10, "offsite_url": "sftp://x"}})
+        self.assertEqual(erasemod.backups([data, other, server], {"lychee"}), {"days": 90, "text": "up to 90 days", "at": "quince"})
+        other.role_settings_raw["backup-server"] = {"clients": ["lychee.kiwi"]}         # (it has them too)
+        self.assertEqual(erasemod.backups([data, other, server], {"lychee"})["at"], "fig")
+        other.role_settings_raw.pop("backup-server")
+        data.role_settings_raw["backup"] = {"servers": ["https://backup.elsewhere.example"]}        # (none of the network's: all of them, as before)
+        self.assertEqual(erasemod.backups([data, other, server], {"lychee"})["at"], "fig")
         data.modules = ["cloud"]                                            # that machine is not backed up
         self.assertEqual(erasemod.backups([data, server], {"lychee"})["days"], 0)
 

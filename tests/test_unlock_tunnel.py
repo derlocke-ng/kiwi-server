@@ -1753,6 +1753,18 @@ class TestAllowOnce(Tunnel):
         self.assertIn("could not be asked", page)
         self.assertIn("Nothing to allow", json.dumps(ui.new_address_place("damson", {"asks": [], "allowed": [], "silent": []})))
 
+    def test_a_cut_gate_record_names_the_master_that_could_not_be_asked(self):
+        f = self.carried()
+        now = "boot_gate=" + self.says()
+        for line in ("boot_gate=knock damson\n", "boot_gate=kno\n", "boot_gate=\n"):
+            for report in (line + now, now + line):
+                with self.subTest(report=report):
+                    got = self.dials(f, report, "now=1\n" + now + "uptime=100\n")
+                    self.assertEqual(got["silent"], ["crumble"])
+                    page = json.dumps(ui.new_address_place("damson", got))
+                    self.assertIn("crumble could not be asked", page)
+                    self.assertNotIn("Nothing to allow", page)
+
     def test_none_is_allowed_while_a_silent_master_may_let_another_one_in(self):
         """Unlock disk would send the LUKS password wherever that master's tunnel leads."""
         f = self.carried()

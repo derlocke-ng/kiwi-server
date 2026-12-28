@@ -1255,11 +1255,14 @@ def gate_said(text, came=None):
     out = {"asks": [], "more": {}, "up": {}, "wrong": set(), "allowed": [], "ending": [], "open": {}, "was": {}, "seen": [], "away": False, "at": came or time.time()}
     now = off = None
     for ln in str(text or "").splitlines():
-        f = (ln[len("boot_gate="):] if ln.startswith("boot_gate=") else ln).split()
+        gate = ln.startswith("boot_gate=")
+        f = (ln[len("boot_gate="):] if gate else ln).split()
         kind = f[0] if f else ""
         if kind == "now" and now is None and len(f) == 2 and f[1].isdigit():
             now, off = int(f[1]), int((came or time.time()) - int(f[1]))
         elif now is None:
+            if gate:                    # the gate always gives its time first
+                return {}
             continue
         elif kind == "away" and len(f) == 1:
             out["away"] = True
@@ -1282,7 +1285,7 @@ def gate_said(text, came=None):
             out[kind].setdefault(f[1], []).extend(addresses)
         elif kind == "seen" and len(f) == 4 and _an_address(f[2].strip("[]")) and f[3].isdigit():
             out["seen"].append((f[1], _an_address(f[2].strip("[]")), int(f[3]) + off))
-        elif kind in ("now", "away", "wrong", "more", "up", "knock", "allowed", "ending", "open", "was", "seen"):
+        elif gate or kind in ("now", "away", "wrong", "more", "up", "knock", "allowed", "ending", "open", "was", "seen"):
             return {}       # a cut-off record can hide the very address somebody is asking about
     return out if now is not None else {}
 

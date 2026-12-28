@@ -49,7 +49,7 @@ class TestCareful(unittest.TestCase):
 
     def test_a_machines_sites_are_asked_until_they_answer(self):
         h = host("medlar")
-        outs = iter([b"bad git.medlar.home:502 paste.medlar.home:000\n", b"bad paste.medlar.home:502\n", b"bad\n"])
+        outs = iter([b"bad git.medlar.home:502 paste.medlar.home:000\n", b"bad paste.medlar.home:502\n", b"bad\nbusy -\n"])
         now, slept, sent = [0.0], [], []
 
         def run(tgt, script):
@@ -72,7 +72,7 @@ class TestCareful(unittest.TestCase):
         sick = careful.answers(h, "core@medlar", [], run=lambda t, s: b"bad kn-vault:unhealthy\n", wait=0, sleep=lambda s: None,
                                clock=lambda: now[0])
         self.assertEqual(sick, ["kn-vault:unhealthy"])
-        self.assertEqual(careful.answers(h, "core@medlar", [], run=lambda t, s: b"bad\n", wait=0), [])
+        self.assertEqual(careful.answers(h, "core@medlar", [], run=lambda t, s: b"bad\n", wait=0), ["?"])
 
     def test_after_a_master_the_networks_sites_are_asked_through_its_pihole(self):
         r = types.SimpleNamespace(dns_records=lambda: [("10.9.0.11", "lime.home"), ("10.9.0.11", "pihole.lime.home"),
@@ -133,7 +133,7 @@ class TestCareful(unittest.TestCase):
         down = lambda t, s: b"bad dns:down\n"           # noqa: E731
         self.assertEqual(careful.silent(host("sorbet", role="master"), "t", sites, run=down), sites)
         sorbet = types.SimpleNamespace(name="sorbet", domain="home", modules=["dns"], role_settings_raw={})
-        said = lambda t, s: b"bad dns:down\n" if careful.MESH_SCRIPT in s else b"bad\nbusy\n"      # noqa: E731
+        said = lambda t, s: b"bad dns:down\n" if careful.MESH_SCRIPT in s else b"bad\nbusy -\n"      # noqa: E731
         self.assertEqual(careful.unwell(sorbet, "t", [], sites, wait=0, run=said), ["its Pi-hole does not run"])
         sorbet.modules = ["reverse-proxy"]              # (a master without the dns app: there is none to ask through)
         self.assertEqual(careful.unwell(sorbet, "t", [], sites, wait=0, run=said), [])
@@ -241,7 +241,7 @@ class TestRestartInSteps(unittest.TestCase):
 
             def run(_tgt, script):
                 if "NAMES=''" in script and "PORTS=" not in script:
-                    return b"bad\nbusy\n"
+                    return b"bad\nbusy -\n"
                 return subprocess.run(["/bin/bash", "-c", script], capture_output=True, stdin=subprocess.DEVNULL,
                                       env={"PATH": d + ":" + os.environ.get("PATH", "/usr/bin:/bin")}).stdout
             # (through `unwell`: with two rings its script asked none of them: a review, 23 Dec 2026)

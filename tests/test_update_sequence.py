@@ -100,6 +100,22 @@ class CarefulApply(Sequence):
         self.assertEqual(rc, 0, err)
         self.restart.assert_not_called()
 
+    def test_a_named_master_keeps_its_update_but_waits_to_reboot(self):
+        self.plan()
+        self.net.away.add("gate")
+        rc, out, err = self.apply("--update", "gate-b")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("update gate-b", self.net.events)
+        self.assertIn("gate-b: update complete", out)
+        self.assertIn("gate is unreachable", out + err)
+        self.restart.assert_not_called()
+        self.close.assert_called_once()
+        self.disarm.assert_called_once()
+        self.net.away.clear()
+        rc, out, err = self.apply("--update", "gate-b")
+        self.assertEqual(rc, 0, out + err)
+        self.restart.assert_called_once()
+
     def test_held_restart_revokes_temporary_unlocks(self):
         self.plan(reason="backup running")
         _, out, _ = self.apply("gate")
@@ -131,6 +147,29 @@ class CarefulApply(Sequence):
             cli.unlock_disks(fleet, {}, ["lime"], planned=True)
         self.assertEqual(shut.call_args.kwargs["until"], let.call_args.kwargs["until"])
         self.assertFalse(state.get("unlock_planned"))
+
+    def test_a_planned_restart_needs_two_tang_servers_even_on_one_machine(self):
+        from kiwiserver import tangkeys
+        fleet = self.net.f
+        h, server = fleet.hosts["gate"], fleet.hosts["gate-b"]
+        h.cfg["unlock"].update(at_boot="planned", rings=["home", "infra"], threshold=2)
+        servers = {"home": (server, 7500), "infra": (server, 7501)}
+        calls = []
+
+        def ask(machine, ring, action, names, *args):
+            calls.append((ring, action, names))
+            if ring == "infra" and action.startswith("open:"):
+                raise util.KiwiError("no answer")
+        with mock.patch.object(cli.unlock, "ring_servers", return_value=servers), mock.patch.object(tangkeys, "ask", ask):
+            opened = cli.planned_open(fleet, {}, None, h)
+        self.assertFalse(opened)
+        self.assertEqual(careful.kept_from_restart(h, opened=opened), careful.PERSON)
+        until = next(action.split(":")[1] for ring, action, names in calls if ring == "home" and action.startswith("open:"))
+        self.assertIn(("home", "open:" + until, ["gate"]), calls)      # its emergency key stays closed
+        self.assertIn(("home", "close:" + until, ["gate"]), calls)
+        self.assertFalse(cli.fleet_state(fleet).get("unlock_planned"))
+        with mock.patch.object(cli.unlock, "ring_servers", return_value=servers), mock.patch.object(tangkeys, "ask"):
+            self.assertTrue(cli.planned_open(fleet, {}, None, h))
 
     def test_error_opening_a_planned_restart_takes_back_its_minutes(self):
         from kiwiserver import tangkeys

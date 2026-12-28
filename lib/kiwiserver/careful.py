@@ -64,7 +64,8 @@ echo "bad$bad"
 # app from its backup, and gave up on one that had every right to start for ten minutes: a review, 20 Dec 2026)
 busy=$($rt ps --filter health=starting --format '{{.Names}}' 2>/dev/null | tr '\n' ' ')
 pid=$(cat /run/kiwi-stack/restoring 2>/dev/null); case $pid in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && busy="restore $busy" ;; esac
-echo "busy ${stack:+$stack }$busy"
+busy="${stack:+$stack }$busy"
+echo "busy ${busy:--}"
 '''
 
 # stdin: nothing. NAMES: every site of the network. Asked on a master through its Pi-hole, which
@@ -118,10 +119,12 @@ echo "bad$bad"
 # stdin: nothing. Asked on a master before its apply: when its VPN server was started, and the public keys that shook hands
 # with it in the last three minutes (as kiwi-stack's ks_leave_heard counts who is connected)
 HEARD_SCRIPT = RUNTIME + r"""
-v=$($rt ps --format '{{.Names}}' 2>/dev/null | grep -E '^k[mn]-vpn-server$' | head -1)
+containers=$($rt ps --format '{{.Names}}' 2>/dev/null) || exit 0
+v=$(echo "$containers" | grep -E '^k[mn]-vpn-server$' | head -1)
 [ -n "$v" ] || { echo "started -"; echo "heard"; exit 0; }
 echo "started $($rt inspect -f '{{.State.StartedAt}}' "$v" 2>/dev/null | tr -d ' \n')"
-echo "heard $($rt exec "$v" wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '$NF > now - 180 {print $(NF - 1)}' | tr '\n' ' ')"
+list=$($rt exec "$v" wg show all latest-handshakes 2>/dev/null) || exit 0
+echo "heard $(printf '%s\n' "$list" | awk -v now="$(date +%s)" 'NF == 3 && $NF > now - 180 {print $2}' | tr '\n' ' ')"
 """
 HEARD_FOR = 180     # seconds after a handshake in which a peer's session holds: it is connected
 # stdin: nothing. "up": the seconds since a master's VPN server began to listen (its container's start, or wg0's: masters.sh
@@ -149,8 +152,13 @@ bad=; n=0
 if [ -z "$v" ] || ! $rt exec "$v" wg show interfaces 2>/dev/null | grep -q .; then
     bad="$bad vpn-server:down"
 else
-    now=" $($rt exec "$v" wg show all latest-handshakes 2>/dev/null | awk -v now="$(date +%s)" '$NF > now - 180 {print $(NF - 1)}' | tr '\n' ' ')"
-    for k in $HEARD; do case $now in *" $k "*) n=$((n + 1)) ;; esac; done
+    list=$($rt exec "$v" wg show all latest-handshakes 2>/dev/null) || list=
+    now=" $(printf '%s\n' "$list" | awk -v now="$(date +%s)" 'NF == 3 && $NF > now - 180 {print $2}' | tr '\n' ' ')"
+    if [ "$HEARD" = any ]; then
+        [ "$now" = " " ] || n=1
+    else
+        for k in $HEARD; do case $now in *" $k "*) n=$((n + 1)) ;; esac; done
+    fi
 fi
 if [ -z "$p" ]; then
     bad="$bad dns:down"
@@ -173,14 +181,23 @@ def _said(out, word):
     return next((ln[len(word):].strip() for ln in out.splitlines() if ln.startswith(word)), "")
 
 
+def _record(out, word):
+    """The fields after `word`, None for a missing or repeated line."""
+    rows = [line.split()[1:] for line in out.splitlines() if line.split()[:1] == [word]]
+    return rows[0] if len(rows) == 1 else None
+
+
 def heard(host, tgt, run=remote.run):
     """(when a master's VPN server was started, the public keys that shook hands with it in the last three minutes):
-    who is connected to it now. ("", []) when it does not say."""
+    who is connected to it now. None in place of the keys when it does not say."""
     try:
         out = run(tgt, HEARD_SCRIPT).decode(errors="replace")
     except (KiwiError, OSError):
-        return "", []
-    return _said(out, "started"), [k for k in _said(out, "heard").split() if all(c.isalnum() or c in "+/=" for c in k)]
+        return "", None
+    row = _record(out, "heard")
+    if row is None:
+        return "", None
+    return _said(out, "started"), [k for k in row if all(c.isalnum() or c in "+/=" for c in k)]
 
 
 def shook(host, tgt, run=remote.run):
@@ -199,8 +216,8 @@ def shook(host, tgt, run=remote.run):
 
 def _health(out):
     # A missing or repeated line cannot tell us that everything is back.
-    rows = [line.split()[1:] for line in out.splitlines() if line.split()[:1] == ["bad"]]
-    return rows[0] if len(rows) == 1 else ["?"]
+    bad = _record(out, "bad")
+    return bad if bad is not None else ["?"]
 
 
 def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep=time.sleep, clock=time.monotonic, say=util.say):
@@ -210,6 +227,10 @@ def master_back(host, tgt, before, run=remote.run, wait=WAIT, grace=GRACE, sleep
     for the peers. One that has not shaken hands by then has left (a phone that sleeps) and holds nothing up; when none
     of them has by `grace`, the VPN server carries nobody and that is what is not back. `wait` 0: one look, as it is."""
     started, keys = before
+    if keys is None:                    # Without a first look, wait for any peer, unless no machine connects.
+        from . import masters
+        fleet = getattr(host, "fleet", None)
+        keys = ["any"] if fleet is None or any(masters.on_vpn(h) for h in fleet.hosts.values()) else []
     script = "DOMAIN=%s\nHEARD=%s\n%s" % (shlex.quote(str(host.domain or "home")), shlex.quote(" ".join(keys)), BACK_SCRIPT)
     begun, told = clock(), False
     while True:
@@ -503,6 +524,7 @@ def answers(host, tgt, names, run=remote.run, wait=WAIT, sleep=time.sleep, clock
     machine every few seconds until all is well or `wait` seconds have passed (a container that
     restarted takes a moment). As long as the machine says that a service still starts or a restore runs, it is waited
     for, BUSY seconds at most; then that is what is not well ("kn-vault:starting"). `wait` 0: one look, as it is."""
+    verify = not script or script == VERIFY_SCRIPT       # only the machine's own check reports what is still starting
     script = "NAMES=%s\n%s" % (shlex.quote(" ".join(names)), script or VERIFY_SCRIPT)
     begun = clock()
     end, bad, busy, told = begun + wait, [], [], False
@@ -513,7 +535,12 @@ def answers(host, tgt, names, run=remote.run, wait=WAIT, sleep=time.sleep, clock
             bad = ["%s (%s)" % (host.name, str(e).splitlines()[-1][:80])]
         else:
             bad = _health(out)
-            busy = next((ln for ln in out.splitlines() if ln.startswith("busy")), "busy")[4:].split()
+            if verify:
+                busy = _record(out, "busy") or []
+                if not busy and not bad:
+                    bad = ["?"]
+                if busy == ["-"]:
+                    busy = []
         now = clock()
         if not wait or not (bad or busy):
             return bad

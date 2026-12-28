@@ -7125,8 +7125,8 @@ def cmd_apply(args):
         state = {}                      # a master in use this apply took or found away: why it is not well, "" when it is
 
         def others_carry(h):
-            if not alone_asked:         # (one that was well is asked again: an upload lies between, up to an hour)
-                _others_carry(h, in_use, {n: why for n, why in state.items() if why})
+            # A person may apply the last master by itself. An update must still leave it running.
+            _others_carry(h, in_use, {n: why for n, why in state.items() if why})
         for i, h in enumerate(todo):
             left = ", ".join(x.name for x in todo[i + 1:]) or "none"
             mine = h.name in [m.name for m in in_use]
@@ -7279,6 +7279,10 @@ def cmd_apply(args):
                             if reboot:
                                 break
                     except KiwiError as e:
+                        if alone_asked and isinstance(e, renewmod.NotNow):
+                            util.warn("%s. Reboot waits for the next update or maintenance window." % e)
+                            needs = False
+                            break
                         carefulmod.unclaim(h, remote.run, remote.reach)
                         raise KiwiError("%s is applied, and %s. Stopped here. Not touched: %s" % (h.name, e, left))
                     finally:
@@ -7356,7 +7360,7 @@ def cmd_apply(args):
                 # two masters in use, and the other one's turn comes after this one's: it waits until this one is back (careful.py)
                 pair = [m.name for m in fleet.masters()] if len(fleet.masters()) > 1 and not args.ssh and not args.no_run else []
                 later = [x.name for w in hosts_waves[hosts_waves.index(wave) + 1:] for x in w if x.name in pair] if h.name in pair else []
-                before = ("", [])
+                before = ("", None)
                 if later:
                     with contextlib.suppress(KiwiError):        # (one that is unreachable: its apply says so)
                         before = carefulmod.heard(h, remote.reach(h))
@@ -14713,12 +14717,15 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
                 by = (tangkeys.let(fleet, servers, [name], mins, person=False, until=until) if planned else
                       tangkeys.let(fleet, servers, [name], mins, person=person)).get(name) or []
             if planned:
-                if unlock.wanted(h) and not by:
+                # Only a person opens the emergency key. The controller's own Tang server is forwarded, outside this list.
+                u = h.cfg["unlock"]
+                need = 1 if unlock.OPERATOR in (u.get("rings") or []) else int(u.get("threshold") or 1)
+                if unlock.wanted(h) and len(set(by)) < need:
                     failed.append(name)
                     with contextlib.suppress(KiwiError):        # (one may have heard it, and its reply is lost)
                         tangkeys.shut(fleet, servers, [name], until=until)
                     change_state(fleet, lambda st: _window_end(st, name, until))     # (no restart: nothing opens)
-                    util.warn("%s: none of its Tang servers could be told: it stays up until its next window" % name)
+                    util.warn("%s: %s of its Tang servers could be told: it stays up until its next window" % (name, "too few" if by else "none"))
                 continue
         place = unlock.waiting_place(h, tunnels=tunnels) if unlock.takes_password(h) and address is None else None
         if place is None and address is None and not unlock._forwarded_rings(h):

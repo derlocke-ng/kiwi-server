@@ -1892,7 +1892,7 @@ def erase_question(fleet_dir, name):
     return out
 
 
-def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at="", bare=False):
+def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=1.0, again=True, module="", at="", bare=False, confirmed=False):
     """An action as a job on the control node, as the page's buttons start one: this copy goes there
     first (the node applies what it has), then the job's log comes here as it is written, and what
     the job changed comes back. True when the job ended well.
@@ -1904,6 +1904,8 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         push_api(fleet_dir, fleet_name, key=key)
     api, _key = api_for(fleet_dir, key)
     job = {"action": action, "hosts": list(hosts)}
+    if confirmed:
+        job["confirmed"] = True
     if module:
         job["module"] = module          # the part (move, switch), the container (service), the ring
     if at:

@@ -6848,7 +6848,7 @@ def make_app(control: Control):
 
     @app.post("/run")
     def run(request: Request, action: str = Form(...), host: list[str] = Form([]), csrf: str = Form(""), at: str = Form(""),
-            module: str = Form(""), only: str = Form(""), again: str = Form("")):
+            module: str = Form(""), only: str = Form(""), again: str = Form(""), peer_confirmed: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -6860,6 +6860,8 @@ def make_app(control: Control):
             return went(request, from_page, error="unknown action")
         at, module = at.strip(), module.strip()         # (once, before the role is asked: " self" is "self" to the job)
         need_job(request, action, at)
+        if action == "peer-remove" and peer_confirmed != "1":
+            return went(request, from_page, error="Confirm removal of this VPN peer first.")
         if len(hosts) > 1 and action not in MANY:       # (the last one was taken alone, without a word: Kiwi's session, 20 Dec 2026)
             return went(request, from_page, error="%s takes one machine at a time, not %d" % (action, len(hosts)))
         if again not in ("", "1"):          # (the form's own value: any other is refused, never guessed)
@@ -7182,6 +7184,8 @@ def make_app(control: Control):
             return JSONResponse({"error": "unknown action"}, status_code=400)
         at, module = str(body.get("at") or "").strip(), str(body.get("module") or "").strip()     # (before the role is asked, as in /run)
         need_job(request, action, at)
+        if action == "peer-remove" and body.get("confirmed") is not True:
+            return JSONResponse({"error": "Confirm removal of this VPN peer first."}, status_code=400)
         if action in ("adopt-debian", "router"):        # each needs a password, which only these routes carry
             route = "/api/routers" if action == "router" else "/api/machines/adopt"
             return JSONResponse({"error": "%s needs its password: POST %s" % (action, route)}, status_code=400)
@@ -7551,6 +7555,10 @@ def make_app(control: Control):
         asking = set(control.asking())
         engine = {n: e for n, e in control.engine().items() if n not in asking}
         hosts = [dict(h, engine=engine[h["host"]]) if h.get("host") in engine else h for h in st.get("hosts") or []]
+        if not allowed(request, "settings"):      # Kiwi Server draws these rows from this answer
+            for h in hosts:
+                for p in (h.get("facts") or {}).get("unknown_peers") or []:
+                    p["remove"] = False
         return dict(st, hosts=hosts, emergencies=control.emergencies(), reset=reset_state(request), silent=silent, locked=control.locked(), down=control.down(),
                     unsaved=control.unsaved())
 
@@ -9986,6 +9994,8 @@ def make_app(control: Control):
             run = lambda action, h=host, **more: {"post": "/run", "fields": dict({"action": action, "host": h}, **more)}  # noqa: E731
             if verb == "run":
                 return run(rest.split(":")[0])
+            if verb == "peer-remove":
+                return run(verb, at=rest.partition(":")[0], peer_confirmed="")
             if verb == "rotate":            # Rotate keys' steps (kiwiserver.ui.rotate_job): /run as the page's buttons
                 j = uimod.rotate_job(rest)
                 return {"post": "/run", "fields": j["fields"]} if j else None

@@ -561,24 +561,140 @@ def _peers(fleet, name):
         return None
 
 
+def _owners(fleet):
+    from . import clientagent, join
+    known = set(fleet.names())
+    for h in fleet.hosts.values():
+        known.update((h.hostname, join.peer_name(h)))
+    for desktop in clientagent.names(fleet):
+        known.update((desktop, join.peer_name(join.desk(desktop))))
+    return known
+
+
 def unknown_peers(fleet, name):
     """Names on this master's VPN that belong to nothing in the network. A rotation gives one named peer two keys."""
-    from . import addone, clientagent, join
+    from . import addone
     names = (c.get("name") for c in _peers(fleet, name) or [])
     peers = {n for n in names if isinstance(n, str) and n.strip() and not n.endswith(addone.JOIN_SUFFIX)}
     if not peers:
         return []
-    known = set(fleet.names())
-    for h in fleet.hosts.values():
-        known.update((h.hostname, join.peer_name(h)))
     try:
-        for desktop in clientagent.names(fleet):
-            known.update((desktop, join.peer_name(join.desk(desktop))))
-        known.update(_link_names(fleet))
+        known = _owners(fleet) | _link_names(fleet)
         known.update(_device_peers(fleet, peers - known))
     except (KiwiError, OSError):
         return []       # without the owners' names there is no telling
     return sorted(peers - known)
+
+
+def _known_keys(fleet):
+    """The public keys the network has a use for, on any master. A name in a master's copy alone is no owner:
+    it may be a machine that left, or a peer somebody put there by hand. Never make a missing copy (wgplain.Peers)."""
+    from . import addone, bootrelay, cli, clientagent, join, machinekey, rotate, wgeasy, wgplain
+    keys, names = set(), _owners(fleet)
+
+    def add(key):
+        if not wgeasy.is_public_key(key):
+            raise ValueError
+        keys.add(key)
+
+    def config_keys(path, own=True):
+        text = util.read_text(path)
+        if own:
+            add(wgeasy.config_public(text))
+        # A master's VPN client can have its exit in a WireGuard config. A server_config the person named
+        # themselves is a list of intended peers too, unlike our own generated copy of the server's state.
+        sections = wgeasy._sections(text)
+        if not any(s == "Interface" for s, _ in sections):
+            raise ValueError
+        for section, pairs in sections:
+            if section == "Peer":
+                public, = [v for k, v in pairs if k == "PublicKey"]
+                add(public)
+
+    every = fleet.masters()
+    for h in fleet.hosts.values():
+        files = set()
+        for app, field in (("mesh", "config_a"), ("mesh", "config_b"), ("vpn-client", "wireguard_config"), ("vpn-server", "server_config")):
+            path = (h.role_settings_raw.get(app) or {}).get(field)
+            if path:
+                files.add((fleet.resolve_path(path), h.role != "master"))
+        for m in every:
+            path = fleet.resolve_path("secrets/%s.conf" % cli.conf_stem(fleet, m, h.hostname))
+            if util.there(path):
+                files.add((path, True))
+        for path, own in files:
+            config_keys(path, own)
+    for h in list(fleet.hosts.values()) + [join.desk(n) for n in clientagent.names(fleet)]:
+        if util.there(join.path(fleet, h)):
+            config_keys(join.path(fleet, h))
+    folder = fleet.resolve_path("secrets/devices")
+    try:
+        files = set(os.listdir(folder))
+    except FileNotFoundError:       # no device yet
+        files = set()
+    for file in files:
+        stem, _, ext = file.rpartition(".")
+        n, _, master = stem.partition("@")
+        if ext not in ("pub", "conf") or file.startswith(".") or master and master not in fleet.hosts:
+            continue
+        names.add(n)
+        if ext == "pub":
+            add(util.read_text(os.path.join(folder, file)).strip())
+        else:       # a phone's own key is in its .pub: its PrivateKey line here is empty
+            config_keys(os.path.join(folder, file), stem + ".pub" not in files)
+
+    # A linked network may be an exit too. Each link can also be given in the master's own block.
+    links = fedmod.partners(fleet.dir) if util.there(os.path.join(fleet.dir, fedmod.FILE)) else {}
+    names.update(links)
+    for link in links.values():
+        add(link["public_key"])
+    for m in every:
+        vs = bootrelay._vpn_settings(m)
+        for n, link in (vs.get("federation") or {}).items():
+            names.add(n)
+            add(link["public_key"])
+        other = vs.get("other_master")
+        if other:
+            names.add(other["name"])
+            add(other["public_key"])
+            if other.get("next_key"):
+                add(other["next_key"])
+        exit_ = (m.role_settings_raw.get("vpn-client") or {}).get("wireguard_public_key")
+        if exit_:
+            add(exit_)
+    state = rotate.load(fleet)
+    for change in rotate.wireguard_under_way(fleet, state).values():
+        add(change["old"])
+        add(change["new"])
+    for change in machinekey.under_way(state).values():
+        for pair in change["at"].values():
+            add(pair["old"])
+            add(pair["new"])
+    for m in every:
+        saved = json.loads(util.read_text(wgplain.state_path(fleet, m.name)))
+        add(saved["server"]["publicKey"])
+        for c in saved["clients"].values():
+            name = c["name"]
+            if not isinstance(name, str) or not name.strip() or not wgeasy.is_public_key(c["publicKey"]):
+                raise ValueError
+            if "next" in c and not wgeasy.is_public_key(c["next"]["publicKey"]):
+                raise ValueError
+            if name in names or name.endswith(addone.JOIN_SUFFIX):
+                add(c["publicKey"])
+                if "next" in c:
+                    add(c["next"]["publicKey"])
+    return keys
+
+
+def unknown_running(fleet, name, peers):
+    """Only a whole list can say that nobody owns a key. An unreadable second master leaves the first in doubt too."""
+    if not peers or fleet.errors or name not in [m.name for m in fleet.masters()]:
+        return []
+    try:
+        known = _known_keys(fleet)
+        return [p for p in peers if p["key"] not in known]
+    except (KiwiError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
 
 
 def _own(mine, theirs, path=()):
@@ -1269,6 +1385,26 @@ def cmd(args):
     from . import cli
     places = getattr(args, "places", False)
     back = getattr(args, "standby", False)
+    if getattr(args, "remove_peer", None) is not None:
+        from . import controlsync, machineagent, wgeasy
+        if (not args.yes or not args.name or not wgeasy.is_public_key(args.remove_peer) or args.dry_run
+                or args.in_use or places or back or args.vpn_subnet or args.anyway or args.asked):
+            raise KiwiError("Confirm removal of one VPN peer on one master.")
+        folder = os.path.dirname(os.path.abspath(args.fleet))
+        job = os.environ.get("KIWI_CONTROL_JOB")
+        if not job and controlsync.remote_of(folder):
+            # The control node checks its own data. Sending the copy this window looked at could undo a new enrolment.
+            if not controlsync.run_api(folder, os.path.basename(args.fleet), "peer-remove", [args.name], at=args.remove_peer, bare=True, confirmed=True):
+                sys.exit(1)
+            return
+        fleet, roles, ms = cli.load(args)
+        if not job and machineagent.control_host(fleet):
+            raise KiwiError("Remove this VPN peer on the control page.")
+        if args.name not in [m.name for m in fleet.masters()]:
+            raise KiwiError("Choose a master in use.")
+        master = cli._master_of(fleet, roles, ms, args.name)
+        cli.remove_peer(master, args.remove_peer, audit=not job)
+        return
     if back and (args.in_use or places or args.vpn_subnet):
         raise KiwiError("--standby goes with neither --in-use, --vpn-subnet nor --places")
     if back and not args.name:

@@ -84,7 +84,7 @@ JOBS = {
     # when one was an admin would make one again)
     "setup": "settings", "build": "settings", "remove": "settings", "remove-erase": "settings", "restore": "settings", "start-new": "settings",
     "start-anyway": "settings", "backup-to": "settings", "prune": "settings", "mtu-write": "settings",
-    "vps-revert": "settings",
+    "vps-revert": "settings", "peer-remove": "settings",
     "adopt": "settings", "adopt-debian": "settings", "router": "settings", "netboot": "settings", "ai-load": "settings",
     "move": "settings", "move-gone": "settings", "switch": "settings", "switch-gone": "settings", "old-data": "settings",
     "desk-joined": "settings", "desk-build": "settings",

@@ -11,9 +11,11 @@ one with `wg syncconf` (nobody is dropped, nothing restarts).
 machine, a device or a phone reads the same on both: one list of peers, no API, no password, no state file to repair.
 """
 import base64
+import hashlib
 import ipaddress
 import json
 import os
+import re
 import shlex
 import subprocess
 import time
@@ -269,6 +271,102 @@ LOAD_AGAIN_SH = _PEER_ID_SH + """[ -z "$id" ] || ! grep -qxF "$id $k" "$l" 2>/de
 
 def _conf_on(host):
     return "%s/km-vpn-server/wg0.conf" % ((getattr(host, "role_settings", None) or {}).get("docker_dir") or "/home/user/docker")
+
+
+def without_peer(conf, state, key):
+    """Only this public key out of wg0.conf and wg0.json. Do not render the master's files from our copy:
+    it may have peers added by hand, or two with the same name. Keep the comments above the following section."""
+    parts = re.split(rb"(?im)(?=^[ \t]*\[[a-z]+\])", conf)
+    keys = set()
+    for i, part in enumerate(parts):
+        if not part.lstrip().lower().startswith(b"[peer]"):
+            continue
+        public, = re.findall(rb"(?im)^[ \t]*PublicKey[ \t]*=[ \t]*([A-Za-z0-9+/]{43}=)[ \t]*(?:#.*)?\r?$", part)
+        keys.add(public.decode())
+        if public == key.encode():
+            lines = part.splitlines(keepends=True)
+            end = len(lines)
+            while end and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith(b"#")):
+                end -= 1
+            parts[i] = b"".join(lines[end:])
+    conf = b"".join(parts)
+    if key in keys:       # run.sh follows this pair only as long as both keys are there
+        conf = re.sub(rb"(?m)^# Next = (?:\S+ )?" + re.escape(key.encode()) + rb" .*\n", b"", conf)
+    if state:
+        saved = json.loads(state)
+        clients = saved["clients"]
+        for cid, c in list(clients.items()):
+            if c["publicKey"] == key:
+                if c.get("next"):
+                    c["privateKey"] = ""
+                    c.update(c.pop("next"))
+                else:
+                    del clients[cid]
+            elif (c.get("next") or {}).get("publicKey") == key:
+                del c["next"]
+            else:
+                continue
+            state = (json.dumps(saved, indent=2) + "\n").encode()
+    return conf, state, keys
+
+
+# The remote files may hold secrets: in memory only, never on a command line or in the job's log. Put each changed
+# file beside its original, check that it came whole and the original did not change, then rename it.
+def read_peers(tgt, setup):
+    reply = remote.run(tgt, setup + r"""
+set -e
+"$rt" exec "$c" wg show wg0 public-key
+for p in "$f" "${f%.conf}.json"; do
+    [ ! -L "$p" ] || exit 1
+    if [ -e "$p" ]; then
+        [ -s "$p" ] && [ -f "$p" ] || exit 1
+        base64 -w0 < "$p"
+    fi
+    echo
+done
+"$rt" exec "$c" wg show wg0 peers
+""", timeout=30, strict=True)
+    public, conf, state, peers = reply.split(b"\n", 3)
+    files = (base64.b64decode(conf, validate=True), base64.b64decode(state, validate=True))
+    live = set(peers.decode().splitlines())
+    if not all(wgeasy.is_public_key(k) for k in live):
+        raise ValueError
+    return public.decode(), files, live
+
+
+def remove_on(tgt, setup, public, live, key, old, new):
+    script = setup + r"""
+set -e
+umask 077
+j=${f%.conf}.json
+tmp_conf= tmp_json=
+trap 'rm -f -- "$tmp_conf" "$tmp_json"' EXIT
+check() { [ "$(sha256sum < "$1" | cut -c1-64)" = "$2" ] || exit 1; }
+"""
+    data, put = b"", ""
+    for name, path, was, now in zip(("conf", "json"), ("f", "j"), old, new):
+        put += '[ ! -L "$%s" ] || exit 1\n' % path
+        put += 'check "$%s" %s\n' % (path, hashlib.sha256(was).hexdigest()) if was else '[ ! -e "$%s" ] || exit 1\n' % path
+        if was == now:
+            continue
+        script += ('tmp_%s=$(mktemp "$%s.XXXXXXXX")\nhead -c %d > "$tmp_%s"\ncheck "$tmp_%s" %s\n'
+                   % (name, path, len(now), name, name, hashlib.sha256(now).hexdigest()))
+        data += now
+    def peer_sum(keys):
+        return hashlib.sha256("".join(k + "\n" for k in sorted(keys)).encode()).hexdigest()
+    script += put + r"""
+[ "$("$rt" exec "$c" wg show wg0 public-key)" = @PUBLIC@ ] || exit 1
+same() {
+    peers=$("$rt" exec "$c" wg show wg0 peers)
+    [ "$(printf '%s\n' "$peers" | sed '/^$/d' | LC_ALL=C sort | sha256sum | cut -c1-64)" = "$1" ] || exit 1
+}
+same @BEFORE@
+[ -z "$tmp_json" ] || mv "$tmp_json" "$j"
+[ -z "$tmp_conf" ] || mv "$tmp_conf" "$f"
+"$rt" exec "$c" wg set wg0 peer "$k" remove
+same @AFTER@
+""".replace("@PUBLIC@", shlex.quote(public)).replace("@BEFORE@", peer_sum(live)).replace("@AFTER@", peer_sum(live - {key}))
+    remote.run(tgt, script, data, timeout=30, strict=True)
 
 
 # after a push: the master's run.sh is told to load the conf now (USR1) and says what it has loaded (/run/kiwi-wg0.loaded, the

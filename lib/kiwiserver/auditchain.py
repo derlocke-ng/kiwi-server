@@ -75,6 +75,13 @@ def entry(fields, prev, key=None):
     return json.dumps(e)
 
 
+def append(path, fields, key):
+    """One line under the writer's lock, also for Kiwi Server on a network without a control node."""
+    text = entry(fields, last_hash(path), key)
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as fh:
+        fh.write(text + "\n")
+
+
 def verify(path, keys=()):
     """{lines, chained, signed, since, broken: [(line number, why)]}: what of the log can be shown unchanged. `keys`: the
     signing keys, oldest first. After a line signed with one, none before it counts any more: a removed controller knows it."""

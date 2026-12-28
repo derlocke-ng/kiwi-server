@@ -74,6 +74,7 @@ ACTIONS = {
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
     "boot-keys": ("unlock", False),     # the boot systems' SSH keys, after a controller phone's key came or went (unlock kit)
+    "peer-remove": ("masters", True),   # one unknown VPN peer on this master alone (at: the full public key)
     "address-allow": ("unlock", True),  # a new address of a machine that waits at boot, for its unlock tunnel, once (at: the address)
     "boot-key-accept": ("unlock", True),    # a boot system's new key on record, as the person saw it (at: its fingerprint)
     "vps-restart": ("vps", True),       # a rented server off and on at its hosting provider (its API token in the store)
@@ -116,7 +117,7 @@ HOSTS_MOST = 1000                                   # ...so many at most: more i
 # network's, with no machine named. What an action does not take is refused (not_taken), never left out without a word: something
 # else ran then than what was asked for (a reinstall where its Cancel was meant, an apply to a name where an address was given)
 WITH_AT = {"reboot", "poweroff", "wake", "self-unlock-on", "unlock", "at-boot", "unlock-pause", "setup", "restore", "service", "firmware", "firmware-now", "apply", "adopt", "netboot", "rotate-seed", "rotate-machine-key", "rotate-ca",
-           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "ai-load", "remove-erase", "card", "erase", "export"}
+           "rotate-wireguard", "vps-revert", "vps-rescue", "boot-key-accept", "address-allow", "peer-remove", "ai-load", "remove-erase", "card", "erase", "export"}
 WITH_MODULE = {"remove-erase", "card", "restore", "start-anyway", "service", "backup-to", "rotate-ring", "rotate-ca", "rotate-wireguard", "move", "move-gone", "switch",
                "switch-gone", "ring-on", "ring-off", "netboot", "erase", "export"}
 WHOLE = {"backup", "check", "boot-keys", "nbde-tang", "doctor", "tell-test", "rotate-ca", "rotate-wireguard", "ring-on", "ring-off", "unlock-pause",
@@ -134,7 +135,7 @@ CHANGES = {"apply", "backup", "update", "self-update", "vps-restart", "vps-snaps
            "ring-off", "ring-on", "at-boot", "unlock-pause", "nbde-bind", "nbde-tang", "self-unlock-on", "self-unlock-off", "remove", "remove-erase",
            "start-new", "start-anyway", "prune", "backup-to", "service", "reboot", "poweroff", "firmware", "firmware-now", "move", "move-gone", "switch", "switch-gone", "erase",
            "old-data",
-           "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "router", "card",
+           "netboot", "mtu-write", "ai-load", "address-allow", "boot-key-accept", "peer-remove", "router", "card",
            "export"}       # (changes nothing, but who took whose data is the audit log's)
 MODULE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$")      # a snapshot's time, as `backups --porcelain` gives it     # these change machines or the fleet: the audit log says who
@@ -530,6 +531,11 @@ def heard_of(lists, machine, serve, facts):
     return {"heard": int(got.get("n") or 0) >= int(want)}
 
 
+def runtime_dir(fleet_path, base=None):
+    base = base or os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"      # in RAM: job logs, the last look
+    return os.path.join(base, "kiwi-control-%s" % hashlib.sha256(os.path.abspath(fleet_path).encode()).hexdigest()[:12])
+
+
 class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
         self.fleet_path = os.path.abspath(fleet_path)
@@ -543,9 +549,7 @@ class Control:
         if had > shapemod.SHAPE:
             util.warn("control: this folder was written by a newer kiwi-server (shape %d, this release reads %d): "
                       "update this control node" % (had, shapemod.SHAPE))
-        base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"      # in RAM: job logs, the last look
-        mine = "kiwi-control-%s" % hashlib.sha256(self.fleet_path.encode()).hexdigest()[:12]
-        self.run = run_dir or os.path.join(base, mine)
+        self.run = run_dir or runtime_dir(self.fleet_path)
         self.jobs_dir = os.path.join(self.run, "jobs")
         os.makedirs(self.jobs_dir, mode=0o700, exist_ok=True)
         # a job's log: written here, whole (this container's own memory, with its limit). What is kept of it, LOG_KEPT
@@ -553,7 +557,7 @@ class Control:
         # open store), so that it outlives a restart of the control service, which ends every update of the network (22
         # Dec 2026). Never on a disk: it can hold what a machine printed
         keep = os.environ.get("KIWI_STORE_RAM")
-        self.logs_dir = os.path.join(keep, mine, "logs") if keep else self.jobs_dir
+        self.logs_dir = os.path.join(runtime_dir(self.fleet_path, keep), "logs") if keep else self.jobs_dir
         self._kept_logs = {}                  # a job that runs: its id -> what is kept of its log so far (_mirror)
         self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
@@ -4850,10 +4854,7 @@ class Control:
         line = dict({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": user, "what": what}, **more)
         path = os.path.join(self.dir, "audit.jsonl")
         with self._audit_lock:
-            text = auditchain.entry(line, auditchain.last_hash(path),
-                                    None if self.locked() else auditchain.key_from_seed(self.fleet_dir))
-            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as fh:
-                fh.write(text + "\n")
+            auditchain.append(path, line, None if self.locked() else auditchain.key_from_seed(self.fleet_dir))
             try:
                 self._audit_drop_old(path)
             except OSError:
@@ -5065,6 +5066,11 @@ class Control:
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
             return list(self.kiwi) + ["vps", action[len("vps-"):], self.fleet_path, hosts[0]]
+        if action == "peer-remove":
+            from . import wgeasy
+            if len(hosts) != 1 or not wgeasy.is_public_key(at):
+                raise KiwiError("Choose one master and one WireGuard public key.")
+            return list(self.kiwi) + ["masters", self.fleet_path, hosts[0], "--remove-peer", at, "--yes"]
         if action == "boot-key-accept":
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -5500,6 +5506,8 @@ class Control:
                 more = {"part": "ai: %s" % at.strip()}
             if action == "address-allow":   # which address got past the masters' gate
                 more = {"allowed_address": at.strip()}
+            if action == "peer-remove":
+                more = {"key": at.strip(), "part": at.strip()[:8]}
             if action == "boot-key-accept":     # which key counts as this machine's boot system from now on (public)
                 more = {"key": at.strip()}
             if action == "netboot" and module.strip():
@@ -5999,7 +6007,7 @@ class Control:
                     self.media_sum(made[0])
                 except OSError as e:
                     util.warn("control: the install media of %s could not be read: %s" % (meta["hosts"][0], e))
-        if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "address-allow", "firmware"):
+        if meta["action"] in ("status", "apply", "save", "update", "setup", "restore", "unlock", "address-allow", "peer-remove", "firmware"):
             self.look()                         # what the pages show is what is true now
 
     def _erase_said(self, meta):

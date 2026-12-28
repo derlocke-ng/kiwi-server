@@ -283,8 +283,12 @@ class RoutesTest(WebBase):
                         word = may.job_needs(action, at)
                         with self.as_role(role):
                             del started[:]
-                            page = self.ask("/run", dict({"action": action, "at": at, "csrf": self.csrf}, **({"host": names[0]} if names else {})))
-                            api = self.call("POST", "/api/jobs", {"action": action, "hosts": names, "at": at})
+                            form = dict({"action": action, "at": at, "csrf": self.csrf}, **({"host": names[0]} if names else {}))
+                            body = {"action": action, "hosts": names, "at": at}
+                            if action == "peer-remove":
+                                form["peer_confirmed"], body["confirmed"] = "1", True
+                            page = self.ask("/run", form)
+                            api = self.call("POST", "/api/jobs", body)
                         if may.allows(role, word):
                             if action == "export":     # (its password shown once, then Open job)
                                 self.assertEqual(page[0], 200)
@@ -298,6 +302,43 @@ class RoutesTest(WebBase):
                             self.assertIn("Needs %s" % ui.ROLE_WORDS[may.needs(word)], page[1])
                             self.refused(api, may.needs(word))
                             self.assertEqual(started, [], "%s %s as %s" % (action, at, role))
+
+    def test_only_an_admin_can_confirm_one_unknown_vpn_peer_and_the_job_records_who(self):
+        key = "abcdefgh" + "A" * 34 + "E="
+        self.info["hosts"][0]["role"] = "master"
+        peer = {"key": key, "address": "10.10.3.4", "handshake": 0}
+        status = {"hosts": [{"host": self.machine, "state": "ok", "ok": True, "facts": {"unknown_peers": [peer]}}]}
+        self.enterContext(mock.patch.object(self.c, "status", lambda: json.loads(json.dumps(status))))
+        form = {"action": "peer-remove", "at": key, "host": self.machine, "csrf": self.csrf}
+        body = {"action": "peer-remove", "at": key, "hosts": [self.machine]}
+        with mock.patch.object(self.c, "fleet_info", lambda fresh=False: self.info), mock.patch.object(self.c, "look"):
+            for role in may.ROLES:
+                with self.as_role(role):
+                    code, html = self.ask("/hosts/%s?look=shared" % self.machine)
+                    self.assertEqual(code, 200)
+                    self.assertTrue("10.10.3.4" in html, role)
+                    self.assertEqual('value="peer-remove"' in html, role == "admin")
+                    got = self.call("GET", "/api/status")[1]["hosts"][0]["facts"]["unknown_peers"][0]
+                    self.assertEqual(got.get("remove", True), role == "admin")
+            with self.as_role("admin"):
+                self.assertTrue("Remove VPN peer abcdefgh from papaya?" in html)
+                self.assertTrue('name="at" value="%s"' % key in html)
+                with mock.patch.object(self.c, "start") as start:
+                    self.ask("/run", form)
+                    self.ask("/run", dict(form, csrf="bad", peer_confirmed="1"))
+                    self.assertEqual(self.call("POST", "/api/jobs", body)[0], 400)
+                    self.assertEqual(self.call("POST", "/api/jobs", dict(body, confirmed="false"))[0], 400)
+                    start.assert_not_called()
+                for bad in (dict(body, at=key[:8]), dict(body, hosts=["a", "b"])):
+                    self.assertEqual(self.call("POST", "/api/jobs", dict(bad, confirmed=True))[0], 400)
+                start = self.c.start
+                with mock.patch.object(self.c, "_run") as run, mock.patch.object(self.c, "start", lambda *a, **kw: start(*a, wait=True, **kw)):
+                    code, job = self.call("POST", "/api/jobs", dict(body, confirmed=True))
+                self.assertEqual(code, 200, job)
+                self.assertEqual(run.call_args.args[1][-4:], [self.machine, "--remove-peer", key, "--yes"])
+                line = next(e for e in self.c.audit_tail(20) if e["what"] == "peer-remove")
+                self.assertEqual((line["user"], line["hosts"], line["key"], line["job"]), ("pixel", [self.machine], key, job["job"]))
+                self.assertIsNone(self.c.retry(dict(self.c.job(job["job"]), state="failed")))
 
     def test_several_machines_and_the_ticked_desktops(self):
         ordered = []

@@ -1433,6 +1433,16 @@ def machine_overview(m, first="", titles=None):
         parts += [first_step(m, first), {"kind": "slot", "name": "next-step", "title": "Next step"}]
     if problems:
         parts.append(group("Problems", problem_rows([(name, p) for p in problems], False)))
+    peers = f.get("unknown_peers") if m["role"] == "master" and not m["standby_of"] and m["ok"] else []
+    if peers:
+        rows = []
+        for peer in peers:
+            key = peer["key"]
+            ask = ["Remove VPN peer %s from %s?" % (key[:8], name),
+                   "%s. Its connection stops now. Keep it if you added it by hand." % facts.peer_line(peer), "Remove"]
+            rows.append(row("WireGuard key " + key[:8], facts.peer_line(peer), lines=0,
+                            buttons=[button("Remove", "peer-remove:%s:%s" % (key, name), "destructive", ask)] if peer.get("remove", True) else []))
+        parts.append(group("VPN server", [row(util.count(len(rows), "unknown VPN peer"), dot="warn", expand=rows)], key="unknown-peers"))
     if standby_app_rows(m):
         parts.append(group("Warm standby", standby_app_rows(m), desc="Its apps another machine keeps ready", key="standby"))
     if m.get("engine") and m["engine"]["state"] != "current":

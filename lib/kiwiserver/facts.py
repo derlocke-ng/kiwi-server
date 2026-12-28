@@ -2,10 +2,11 @@
 
 One read-only shell script, plain sh, so it runs on Debian and on CoreOS alike.
 It prints key=value lines and nothing that is a secret: the WireGuard peers come
-from `wg show latest-handshakes`, public keys only, never `wg show dump`, which
+from latest-handshakes and allowed-ips, public keys only, never `wg show dump`, which
 carries the private one. `kiwi-server status --porcelain` parses this and says
 what is wrong; the app shows that and decides nothing of its own.
 """
+import ipaddress
 import json
 import re
 import time
@@ -58,6 +59,18 @@ OTHER_CARDS = r"""other_cards() {
         echo "other $c ${link:-0} $on $wo $(cat "$d/address" 2>/dev/null) $(ip -o -4 addr show dev "${up:-$c}" scope global 2>/dev/null | awk '{print $4; exit}')"
     done
 }"""
+# wg0 only. Its two public lists must agree: a peer may have come or gone between the two reads. The count on
+# its own still says how many tunnels are up when the addresses could not be read.
+VPN_PEERS = r"""
+server=${STACK_PREFIX:-km}-vpn-server
+if shook=$("$rt" exec "$server" wg show wg0 latest-handshakes 2>/dev/null); then
+    printf '%s\n' "$shook" | awk -v now="$(date +%s)" 'NF==2{t++; if ($2>0 && now-$2<=180) r++} END{print "peers=" t+0, r+0}'
+    if ips=$("$rt" exec "$server" wg show wg0 allowed-ips 2>/dev/null); then
+        printf '%s\n' "$shook" | sed '/^$/d; s/^/vpn_handshake=/'
+        printf '%s\n' "$ips" | sed '/^$/d; s/^/vpn_ips=/'
+    fi
+fi
+"""
 PROBE = r"""
 kv() { printf '%s=%s\n' "$1" "$2"; }
 kv now "$(date +%s)"
@@ -391,8 +404,7 @@ if [ -f /etc/kiwi-server/stack.env ]; then
         kv forward "$("$rt" exec "$STACK_VPN_CONTAINER" cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)"
     fi
     if "$rt" inspect "${STACK_PREFIX:-km}-vpn-server" >/dev/null 2>&1; then
-        "$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg0 latest-handshakes 2>/dev/null |
-            awk -v now="$(date +%s)" 'NF==2{t++; if ($2>0 && now-$2<=180) r++} END{print "peers=" t+0, r+0}'
+""" + VPN_PEERS + r"""
     fi
     # with two masters in use: no link to the other one, for how long, over which port, its name (kiwi-modules' masters.sh)
     sed -n 's/^down \([0-9][0-9]*\) \([0-9][0-9]*\) \([A-Za-z0-9-]*\)$/\1 \2 \3/p' "${STACK_DIR:-}/${STACK_PREFIX:-km}-vpn-server/masters.state" 2>/dev/null | head -n 1 |
@@ -717,12 +729,38 @@ def ai_of(models, said, now=0):
 def _private(said):
     """A machine's word for its LAN address, when it is an IPv4 address of a private network; "" for anything else (it goes
     into other machines' settings as where the site's cache is: cli.lan_seen)."""
-    import ipaddress
     try:
         ip = ipaddress.IPv4Address(str(said).strip())
     except ValueError:
         return ""
     return str(ip) if any(ip in ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")) else ""
+
+
+def vpn_peers(handshakes, addresses, total):
+    """Public keys with their latest handshake (0: never) and first VPN address. A desktop at home may have none."""
+    from . import wgeasy
+    if not total or len(handshakes) != total or len(addresses) != total:
+        return []
+    try:
+        times = dict(line.split() for line in handshakes)
+        ips = dict(line.split(None, 1) for line in addresses)
+        if len(times) != total or times.keys() != ips.keys():
+            return []
+        out = []
+        for key, when in times.items():
+            if not wgeasy.is_public_key(key) or not re.fullmatch(r"[0-9]{1,10}", when):
+                return []
+            nets = [] if ips[key] == "(none)" else [ipaddress.ip_interface(x) for x in ips[key].split()]
+            ip = next((str(x.ip) for x in nets if x.network.num_addresses == 1), str(nets[0]) if nets else "")
+            out.append({"key": key, "address": ip, "handshake": int(when)})
+        return out
+    except ValueError:
+        return []
+
+
+def peer_line(peer):
+    heard = util.at(peer["handshake"], "%d %b %Y %H:%M") if peer["handshake"] else "never"
+    return "%s · Latest handshake %s" % (peer["address"] or "No VPN address", heard)
 
 
 def parse(data, local_now=None):
@@ -741,6 +779,7 @@ def parse(data, local_now=None):
     near = {}                       # the machines at its site: {name: "direct" or "master"} (near.py; its agent's lines)
     masters_away = []               # the master in use it does not reach: [{address, at}] (named by cli.name_masters_away)
     masters_link = {}               # the other master in use a master has no link to: {name, port, at} (the same)
+    handshakes, addresses = [], []
     here_now = int(local_now if local_now is not None else time.time())
     for line in data.splitlines():
         key, sep, value = line.partition("=")
@@ -750,7 +789,11 @@ def parse(data, local_now=None):
                 if len(words) == 4 and words[3] in ("direct", "master"):
                     near[words[2][:63]] = words[3]
             continue
-        if key == "disk":
+        if key == "vpn_handshake":
+            handshakes.append(value)
+        elif key == "vpn_ips":
+            addresses.append(value)
+        elif key == "disk":
             parts = value.split()
             if len(parts) == 3:       # one line per mount, however many paths named it
                 disks[parts[0]] = {"mount": parts[0], "size": _int(parts[1]), "used": _int(parts[2])}
@@ -1061,6 +1104,8 @@ def parse(data, local_now=None):
                          "mtu": _int(raw.get("tunnel")), "forward": raw.get("forward") == "1"}
     if len(peers) == 2:
         out["peers"] = {"total": peers[0], "recent": peers[1]}
+        if handshakes:
+            out["vpn_peers"] = vpn_peers(handshakes, addresses, peers[0])
     if tang_keys:
         out["tang_keys"] = tang_keys
     if tang_said:

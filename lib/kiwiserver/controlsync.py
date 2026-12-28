@@ -1913,13 +1913,17 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         raise KiwiError("the control node is too old to run a job for a controller: %s" % _update_it())
     if status != 200 or not out.get("job"):
         raise KiwiError("the control node refused: %s" % (out.get("error") or status))
-    jid = out["job"]
+    first = jid = out["job"]
     util.say("on the control node, as job %s" % jid)
     if action == "update" and not hosts:
         jid, api = handed_over(fleet_dir, jid, api, key=key, write=write, wait=wait)
         if jid is None:
             return False
     state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
+    if state is None and jid != first:
+        # A late restart cuts the fallback. The newer release starts its replacement from the same hand-over.
+        jid, api = handed_over(fleet_dir, first, api, key=key, write=write, wait=wait, replaced=jid)
+        state = follow_job(fleet_dir, jid, api, key=key, write=write, wait=wait)
     if state is None:                           # the page is back without the job: it ended with the page
         if action == "apply" and again:
             util.say("the control page is back; job %s ended with it. Running it once more: an apply that "
@@ -1965,14 +1969,14 @@ def media_api(fleet_dir, fleet_name, host, folder, key=None):
     return dest, size
 
 
-def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0):
+def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0, replaced=None):
     """Update network when a newer release is out: the control node takes it first, as job `self-update`, and starts
     the network's update by itself once it runs the newer release (control.py start, selfupdate.py). (the job to
     follow, the API to ask): `jid` itself when it is the update, else the update its own update handed over, followed
     here too; (None, api) when its own update did not go through."""
     from . import selfupdate
     # The page can be away already at the first question. Until it answers we do not know which job we have.
-    first, end = True, time.monotonic() + PATIENCE
+    first, end = not replaced, time.monotonic() + PATIENCE
     while time.monotonic() < end:
         try:
             status, out = api.call("GET", "/api/jobs/%s" % jid if first else "/api/jobs")
@@ -1994,10 +1998,12 @@ def handed_over(fleet_dir, jid, api, key=None, write=None, wait=1.0):
             continue
         if status == 200:
             for j in out.get("jobs") or []:
-                if j.get("action") == "update" and j.get("self_job") == jid and j.get("id"):
+                if j.get("action") == "update" and j.get("self_job") == jid and j.get("id") and j["id"] != replaced:
                     util.say("the network's update, as job %s" % j["id"])
                     return j["id"], api
         time.sleep(max(wait, 5.0) if wait else 0)
+    if replaced:
+        raise KiwiError("The control page restarted during job %s. No new job for this update appeared. Check Activity." % replaced)
     if first:
         raise KiwiError("the control node did not say which update job %s runs" % jid)
     raise KiwiError("the control node updated itself, and the network's update did not start within %d minutes: its "

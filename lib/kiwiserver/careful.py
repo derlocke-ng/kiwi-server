@@ -23,6 +23,7 @@ that is not: a new release, a setting nobody tried yet.
   everyone. Never both away at once.
 """
 import contextlib
+import re
 import shlex
 import time
 
@@ -86,6 +87,8 @@ HOLDS_SCRIPT = "ip -4 -o addr show 2>/dev/null | grep -q ' %s/' && echo holds ||
 # are up"): a machine whose system waits for a restart gets it, and the next one waits until it is back
 NEEDS_SCRIPT = ("{ [ -e /run/reboot-required ] || [ -e /run/ostree/staged-deployment ]; } && echo needs || echo fine; "
                 "cat /proc/sys/kernel/random/boot_id")
+# A cut-off answer and the whole one a moment later would look like two boots of the same machine.
+BOOT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 # detached: the session that asks for it goes with it
 REBOOT_SCRIPT = "systemd-run --quiet --collect --on-active=3 --unit=kiwi-careful-reboot systemctl reboot"
 BACK = 900          # seconds a machine gets to come back from a restart: its firmware, its disk opened by the rings
@@ -306,7 +309,7 @@ def other_masters_gone(host, masters, known, look):
 def needs_restart(host, tgt, run=remote.run):
     """(whether its system waits for a restart, its boot id now)."""
     out = run(tgt, NEEDS_SCRIPT).decode(errors="replace").split()
-    if len(out) != 2 or out[0] not in ("needs", "fine"):
+    if len(out) != 2 or out[0] not in ("needs", "fine") or not BOOT_ID.fullmatch(out[1]):
         raise KiwiError("%s did not give its reboot status and boot ID" % host.name)
     return out[0] == "needs", out[1]
 
@@ -379,7 +382,7 @@ def kept_from_restart(host, tgt=None, run=remote.run, opened=False):
 def restart_and_wait(host, reach, boot, run=remote.run, wait=BACK, sleep=time.sleep, clock=time.monotonic, script=REBOOT_SCRIPT):
     """Restart the machine and wait until it answers with another boot id: its disk opened (by its rings, or
     its LUKS password typed). KiwiError when it is not back within `wait` seconds."""
-    if not boot or not boot.strip():
+    if not BOOT_ID.fullmatch(boot or ""):
         raise KiwiError("%s gave no boot ID before its reboot" % host.name)
     run(reach(), script)
     end = clock() + wait
@@ -565,7 +568,7 @@ def _back(host, boot, run, reach):
         now = run(reach(host), "cat /proc/sys/kernel/random/boot_id").decode(errors="replace").split()
     except (KiwiError, OSError):
         return False
-    return bool(boot and boot.strip()) and len(now) == 1 and now[0] != boot.strip()
+    return bool(BOOT_ID.fullmatch(boot or "") and len(now) == 1 and BOOT_ID.fullmatch(now[0]) and now[0] != boot)
 
 
 def _opener_gone(host, tgt, gone, run=remote.run, reach=remote.reach, sleep=time.sleep, clock=time.monotonic):
@@ -626,6 +629,11 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
 
     def other(m):                       # (one that was just sent down answers for some seconds more)
         return "is not back from its reboot" if m.name in gone and not _back(*gone[m.name], run, reach) else look(m, run, reach)
+
+    def alone(h):
+        others = other_masters_gone(h, masters, {}, other)
+        return "%s, and %s carries the network alone" % (", ".join("%s %s" % x for x in sorted(others.items())), h.name) if others else ""
+
     for i, (h, why) in enumerate(todo):
         left = ", ".join(x.name for x, _why in todo[i + 1:]) or "none"
         try:
@@ -641,12 +649,8 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
         mine = len(masters) > 1 and h.name in [m.name for m in masters]
         if mine:
             claim(h, run, reach)
-        others = other_masters_gone(h, masters, {}, other)
-        if others:
-            no = "%s, and %s carries the network alone" % (", ".join("%s %s" % x for x in sorted(others.items())), h.name)
-        elif why and h.name != me:
-            no = ""                     # (known: it waits, and the question before said so)
-        else:
+        no = alone(h)
+        if not no and (not why or h.name == me):
             mine_ = h.name in opened
             no = kept_from_restart(h, tgt, run=run, opened=mine_) if unlocks_itself(h, tgt, run) else (
                 kept_from_restart(h, opened=mine_) or _opener_gone(h, tgt, gone, reach=reach, **how) or kept_from_restart(h, tgt, run=run, opened=mine_))
@@ -663,22 +667,29 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=remote.run, reach=remote.
             if mine:
                 unclaim(h, run, reach)
             raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, e, left))
-        if why:
+        if not why:
+            # what was not well before it does not stop the ones after it
+            asked, master = to_ask(renderer, roles, h)
+            every = names_through(renderer, fleet, h) if master else []
+            before = {which(b) for b in unwell(h, tgt, asked, every, wait=0, **how)}
+            asked, every = [n for n in asked if n not in before], [n for n in every if n not in before]
+            in_use = h.name in [m.name for m in masters]
+            peers, began = heard(h, tgt, run) if in_use else ("", ()), time.time()
+        elif h.name == me:
             util.say("%s: rebooting" % h.name)
+            sleep(TOLD)
+        if mine:                        # the other master may have gone while we asked about disks and services
+            no = alone(h)
+            if no:
+                unclaim(h, run, reach)
+                raise KiwiError("%s failed: %s. Stopped here. Not touched: %s" % (h.name, no, left))
+        if h.name != me:
+            util.say("%s: rebooting" % h.name)
+        if why:
             util.say("%s: not waited for: %s" % (h.name, why))
             gone[h.name] = (h, boot)
-            if h.name == me:
-                sleep(TOLD)
             run(tgt, reason + REBOOT_SCRIPT)
             continue
-        # what was not well before it does not stop the ones after it
-        asked, master = to_ask(renderer, roles, h)
-        every = names_through(renderer, fleet, h) if master else []
-        before = {which(b) for b in unwell(h, tgt, asked, every, wait=0, **how)}
-        asked, every = [n for n in asked if n not in before], [n for n in every if n not in before]
-        in_use = h.name in [m.name for m in masters]
-        peers, began = heard(h, tgt, run) if in_use else ("", ()), time.time()
-        util.say("%s: rebooting" % h.name)
         try:
             restart_and_wait(h, lambda h=h: reach(h), boot, script=reason + REBOOT_SCRIPT, **how)
         except KiwiError as e:

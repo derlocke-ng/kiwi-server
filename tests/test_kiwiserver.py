@@ -19583,7 +19583,7 @@ class TestControl(StoreBase):
             c.argv("rotate-ring", [], module="house; rm -rf /")
         self.assertEqual(c.argv("rotate")[-3:], ["rotate", self.f.path, "ssh"])
         with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a", "phase": "applied"}]}):
-            self.assertEqual(c.argv("update")[-6:], ["apply", self.f.path, "--update", "--careful", "--reboot", "a"])    # newer images into use, in steps
+            self.assertEqual(c.argv("update")[-7:], ["apply", self.f.path, "--network-update", "--update", "--careful", "--reboot", "a"])
 
     def test_settings_are_saved_only_when_the_check_says_so(self):
         self.init()
@@ -19854,7 +19854,7 @@ class TestControl(StoreBase):
         util.write_text(os.path.join(c.run, "fleet.json"), json.dumps({"hosts": [
             {"name": "a", "phase": "applied"}, {"name": "b", "phase": "applied"}, {"name": "new", "phase": "install"}]}))
         # the machines that are set up (one not installed yet stopped every update before it began, 13 Dec 2026)
-        self.assertEqual(c.argv("update")[-7:], ["apply", c.fleet_path, "--update", "--careful", "--reboot", "a", "b"])
+        self.assertEqual(c.argv("update")[-8:], ["apply", c.fleet_path, "--network-update", "--update", "--careful", "--reboot", "a", "b"])
         with mock.patch.dict(os.environ, {"KIWI_CONTROL_HOST": "a"}):
             self.assertEqual(c.argv("update")[-2:], ["b", "a"])               # the control node itself comes last
         # the machines named, and only those: Update for the ticked ones, a failed update's Retry and Skip (they ran the

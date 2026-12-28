@@ -227,6 +227,62 @@ class TestTheChange(Base):
         self.assertEqual(r.through(), "back")
         self.settled(w, OLD)
 
+    def test_a_lost_reply_or_a_busy_role_is_no_permission_to_cut_power(self):
+        for state, down in (("unreachable", False), ("unreachable", True), ("busy", False), ("busy", True), ("blank", False)):
+            with self.subTest(state=state, down=down):
+                w = World(self.tmp)
+                r = w.begin()
+                r.note(phase="back", started=True, down=down)
+                w.attached, w.runs = "new.iso", NEW
+                if state != "busy":
+                    w.other_gone = "gate is down"
+                r.look = lambda: ("", state) if state == "unreachable" else (NEW, state)
+                self.assertRaises(renew.NotNow, r.step)
+                self.assertEqual((r.rec()["phase"], w.done()), ("back", ["upload new.iso"]))
+                w.other_gone = "gate is down"
+                r.note(down=True)
+                r.look = lambda: (NEW, "blank")
+                self.assertFalse(r.step())      # already down and empty: the other master needs no protection from it
+                self.assertEqual(w.attached, "old.iso")
+
+    def test_an_upload_does_not_replace_an_image_of_the_same_name(self):
+        w = self.w
+        w.store["new.iso"] = "mine"
+        self.assertRaises(KiwiError, w.begin)
+        self.assertEqual((w.store["new.iso"], w.done()), ("mine", []))
+
+    def test_an_attachment_changed_while_powering_off_is_left_alone(self):
+        w = self.w
+        power = w.power
+
+        def changed(sid, on):
+            power(sid, on)
+            if not on:
+                w.attached = "mine.iso"
+        w.power = changed
+        r = w.begin()
+        self.assertRaises(renew.Stuck, r.step)
+        self.assertEqual((w.attached, w.done()), ("mine.iso", ["upload new.iso", "reboot", "off"]))
+
+    def test_an_image_selected_again_stays_even_at_a_later_cleanup(self):
+        for later in (False, True):
+            with self.subTest(later=later):
+                w = World(self.tmp)
+                r = w.begin()
+                r.step()
+                w.now += 60
+                if later:
+                    w.undeletable.add("old.iso")
+                    self.assertTrue(r.step())
+                    w.undeletable.clear()
+                    w.now += renew.CLEAN_AGAIN
+                w.log, w.attached = [], "old.iso"
+                with self.assertRaises(renew.Stuck):
+                    w.renewal().step()
+                self.assertIn("old.iso", w.store)
+                self.assertNotIn("delete old.iso", w.done())
+                self.assertTrue(r.rec())
+
     def test_a_failed_role_on_return_does_not_finish_the_change(self):
         w = self.w
         r = w.begin()
@@ -715,6 +771,7 @@ class TestUpdateNetwork(tk.Base):
         tk.write(self.f.resolve_path("secrets/netcup.token"), "{}")
         self.w = {"gate": World(self.tmp), "gate-b": World(self.tmp)}
         self.now, self.log, self.newest = [2e9], [], NEW
+        self.images = lambda name: 0
         for name, w in self.w.items():
             w.fleet = self.f
             w.op = lambda what, name=name: self.log.append("%s: %s" % (name, what))
@@ -749,8 +806,9 @@ class TestUpdateNetwork(tk.Base):
             return said.split(b"\n")[1] if ram.STATE_PROBE in text else b""
 
         def role(tgt, script, prefix="", **k):
-            if script != cli.UPDATE_IMAGES:         # (--update asks for newer container images after each role)
-                self.w[name_of(tgt)].send()
+            if script == cli.UPDATE_IMAGES:
+                return self.images(name_of(tgt))
+            self.w[name_of(tgt)].send()
             return 0
 
         def nap(s):
@@ -822,6 +880,73 @@ class TestUpdateNetwork(tk.Base):
         self.w["gate"].starts[NEW] = True
         rc, out, err = self.update("gate")
         self.assertEqual((rc, self.w["gate"].runs), (0, NEW), err)
+
+    def test_a_blocked_rollback_stops_before_the_other_master(self):
+        w = self.w["gate"]
+
+        def carry(h, *a):
+            if h.name == "gate" and w.runs == NEW:
+                raise renew.NotNow("gate-b is unreachable")
+        with mock.patch.object(cli, "_others_carry", carry), \
+                mock.patch.object(careful, "unwell", lambda *a, **kw: ["ring:7500"] if w.runs == NEW else []):
+            for attempt in range(2):            # also when it starts with the rollback on record
+                rc, out, err = self.update()
+                self.assertEqual(rc, 1, out + err)
+                self.assertEqual(renew.record(cli.fleet_state(self.f), "gate")["phase"], "back")
+                self.assertFalse([op for op in self.log if op.startswith("gate-b:")], err)
+                self.assertIn("Not touched: gate-b", err)
+                job = jobsummary.summarize(["gate", "gate-b"], (out + err).splitlines(), "failed")
+                self.assertEqual(job["left"], ["gate-b"])
+                self.assertEqual(set(w.store.values()), {OLD, NEW})
+        self.assertEqual(self.update()[0], 1)      # the next try goes back first
+        self.assertEqual(w.runs, OLD)
+
+    def test_container_images_failed_after_the_ram_reboot(self):
+        w = self.w["gate"]
+        self.images = lambda name: int(name == "gate" and w.runs == NEW)
+        rc, out, err = self.update()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("the container images were not updated", err)
+        self.assertFalse([op for op in self.log if op.startswith("gate-b:")])
+        self.assertIn("old-gate.iso", w.store)
+        self.look(2)                            # the role alone says "ready"
+        self.assertIn("old-gate.iso", w.store)
+
+    def test_a_lost_image_reply_after_the_ram_reboot_is_tried_again(self):
+        w, tried = self.w["gate"], []
+
+        def images(name):
+            if name == "gate" and w.runs == NEW:
+                tried.append(name)
+                if len(tried) == 1:
+                    raise KiwiError("the connection went away")
+            return 0
+        self.images = images
+        rc, out, err = self.update("gate")
+        self.assertEqual((rc, tried), (0, ["gate", "gate"]), out + err)
+        self.assertEqual(w.runs, NEW)
+        self.assertNotIn("old-gate.iso", w.store)
+
+    def test_a_busy_timeout_does_not_accept_the_next_ready_reply(self):
+        self.broken_off()
+        w = self.w["gate"]
+        w.attached, w.power_on, w.runs = "new-gate.iso", True, NEW
+        cli.change_state(self.f, lambda st: st[renew.KEY]["gate"].update(phase="boot", started=True, since=1))
+        run = w.run
+
+        def once(tgt, script):
+            if renew.LOOK in script:
+                w.run = run
+                return ("image %s\nbusy\n" % NEW).encode()
+            return run(tgt, script)
+        w.run = once
+        with mock.patch.object(careful, "unwell", return_value=["its VPN server is not up"]) as well:
+            rc, out, err = self.update("gate")
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("old-gate.iso", w.store)
+            self.look(renew.TRIES + 4)
+        self.assertTrue(well.called)
+        self.assertEqual(w.runs, OLD)
 
     def test_a_window_that_ends_before_its_image_is_ready(self):
         """Started by the control node in the maintenance window (image_tick): after its end no master goes down."""
@@ -919,7 +1044,7 @@ class TestUpdateNetwork(tk.Base):
         # Also after another update in the same test: the attached image is the one this change began with.
         w.store, w.attached, w.runs, w.power_on = {"old-gate.iso": OLD, "new-gate.iso": NEW}, "old-gate.iso", OLD, False
         cli.change_state(self.f, lambda st: st.setdefault(renew.KEY, {}).update(gate={
-            "phase": "switch", "server": 7, "new": "new-gate.iso", "old": "old-gate.iso", "version": NEW, "had": OLD, "drop": [],
+            "phase": "switch", "server": 7, "new": "new-gate.iso", "old": "old-gate.iso", "attached": w.attached, "version": NEW, "had": OLD, "drop": [],
             "tries": 0, "since": int(self.now[0]), "at": int(self.now[0]), "by": renew.me(self.f)}))
 
     def test_the_next_update_goes_on_first(self):
@@ -986,6 +1111,22 @@ class TestUpdateNetwork(tk.Base):
         said = self.look(renew.TRIES + 2)
         self.assertEqual(w.send.call_count, renew.TRIES, said)
         self.assertEqual(set(w.store), {"old-gate.iso", "new-gate.iso"})
+
+    def test_no_more_role_tries_when_the_provider_token_goes_missing(self):
+        self.broken_off()
+        w = self.w["gate"]
+        w.power_on, w.role = True, False
+        cli.change_state(self.f, lambda st: st[renew.KEY]["gate"].update(phase="return", started=True, tries=renew.TRIES))
+        w.send = mock.Mock(side_effect=KiwiError("role failed"))
+        store = cli._image_store
+        os.remove(self.f.resolve_path("secrets/netcup.token"))
+        self.client = lambda: store(self.f, self.f.hosts["gate"])
+        said = self.look(3)
+        self.assertIn("no API token", said)
+        self.assertEqual(w.send.call_count, 0, said)
+        cli.change_state(self.f, lambda st: st[renew.KEY]["gate"].update(phase="switch"))
+        self.look(1)                           # failed attempts at the provider have nothing to do with the role
+        self.assertEqual(w.send.call_count, 1)
 
     def test_a_stopped_image_change_still_keeps_what_the_master_holds_in_ram(self):
         self.broken_off()

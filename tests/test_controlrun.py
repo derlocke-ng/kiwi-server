@@ -54,6 +54,18 @@ class TestControlRun(unittest.TestCase):
                      (200, {"jobs": [{"id": "j2", "action": "update", "self_job": "j1"}]})])
         self.assertEqual(cs.handed_over("/nowhere", "j1", page, wait=0)[0], "j2")
 
+    def test_a_late_restart_replaces_the_fallback_of_this_update_only(self):
+        old = {"id": "fallback", "action": "update", "self_job": "job1"}
+        other = dict(old, id="other", self_job="job2")
+        page = Page([(200, {"action": "self-update"}), (200, {"state": "ok"}), (200, {"jobs": [old]}),
+                     (200, {"state": "restarted"}), (200, {"jobs": [old, other]}),
+                     (200, {"jobs": [old, other, dict(old, id="back")]}), (200, {"state": "ok"})])
+        cs.api_for = lambda fleet_dir, key=None: (page, "key")
+        self.assertTrue(cs.run_api("/nowhere", "fleet.yaml", "update", wait=0))
+        self.assertEqual(page.jobs, 1)
+        self.assertEqual([path for method, path in page.asked if path.endswith("/log")],
+                         ["/api/jobs/job1/log", "/api/jobs/fallback/log", "/api/jobs/back/log"])
+
     def test_a_login_that_never_works_stops_waiting_for_the_job(self):
         from unittest import mock
         with mock.patch.object(cs.time, "monotonic", side_effect=range(0, 100000, 100)), self.assertRaises(KiwiError):

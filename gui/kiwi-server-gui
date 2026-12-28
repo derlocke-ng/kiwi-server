@@ -14851,7 +14851,7 @@ class Window(Adw.ApplicationWindow):
         # in steps, as the page's Update network (research, 13 Dec 2026: the question said "one machine after the
         # other" and the command was a plain apply --update of all at once)
         dlg.connect("response", lambda _d, r: r == "go" and
-                    self.spawn(["apply", self.doc.path, "--update", "--careful", "--reboot"] + names, "Updating the network…"))
+                    self.spawn(["apply", self.doc.path, "--network-update", "--update", "--careful", "--reboot"] + names, "Updating the network…"))
         dlg.present(self)
 
     def confirm_apply(self, host):
@@ -15085,17 +15085,16 @@ class Window(Adw.ApplicationWindow):
             return ["control", "run", self.doc.path, "switch-gone" if gone else "switch", args[3], "--part", args[2]]
         hosts = [a for a in args[2:] if not a.startswith("-")]
         flags = {a for a in args[2:] if a.startswith("-")}
-        if flags - {"--changed", "--update", "--careful", "--reboot"}:
+        if flags - {"--changed", "--update", "--network-update", "--careful", "--reboot"}:
             return None
         if "--changed" in flags:
             hosts += [h for h in (self.fleet_info or {}).get("changed") or [] if h not in hosts]
         if "--update" in flags:
             # the node's update: every machine that is set up, its own last (and itself first when a newer release is
             # out), or the machines named (the ticked ones: they ran here, from this computer, before 13 Dec 2026)
-            ready = {n for n in (self.status or {}) if self.phase_of(n) == "applied"}
             if not hosts:
                 return None
-            return ["control", "run", self.doc.path, "update"] + ([] if ready and set(hosts) >= ready else hosts)
+            return ["control", "run", self.doc.path, "update"] + ([] if "--network-update" in flags else hosts)
         return ["control", "run", self.doc.path, "apply"] + hosts if hosts else None
 
     def spawn(self, args, msg, secret=None, on_name=None):

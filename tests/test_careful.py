@@ -167,13 +167,29 @@ class TestRestartInSteps(unittest.TestCase):
     its disk open, its rings answering (the owner, 7 Dec 2026: "upgrades in steps, so that we wait until unlock
     nodes and needed services are up")."""
 
+    first, second = "eb9b11cf-e322-4bbd-8171-d7f7391ff027", "721b3293-7abf-4dc7-b836-133ad2ac431d"
+
+    def test_only_a_whole_boot_id_counts_on_either_side_of_a_reboot(self):
+        h = host("lime")
+        for bad in (self.first[:8], self.first[:-1], self.first.replace("-", ""), self.first.upper(), "g" + self.first[1:],
+                    self.first.replace("-4bbd", "-1bbd"), self.first.replace("-8171", "-c171")):
+            with self.subTest(before=bad), self.assertRaises(KiwiError):
+                careful.needs_restart(h, "t", run=lambda t, s: ("fine\n%s\n" % bad).encode())
+            with self.subTest(after=bad):
+                self.assertFalse(careful._back(h, self.first, lambda t, s: bad.encode(), lambda h: "t"))
+                self.assertFalse(careful._back(h, bad, lambda t, s: self.first.encode(), lambda h: "t"))
+        sent = []
+        with self.assertRaises(KiwiError):
+            careful.restart_and_wait(h, lambda: "t", self.first[:8], run=lambda t, s: sent.append(s) or self.first.encode(), wait=0, sleep=lambda s: None)
+        self.assertEqual(sent, [])
+
     def test_no_reboot_without_a_boot_id_to_compare(self):
         h, sent = host("lime"), []
         with self.assertRaises(KiwiError):
             careful.restart_and_wait(h, lambda: "t", "", run=lambda t, s: sent.append(s) or b"same-boot\n", wait=0, sleep=lambda s: None)
         self.assertEqual(sent, [])
         self.assertFalse(careful._back(h, "", lambda t, s: b"same-boot\n", lambda h: "t"))
-        for reply in (b"", b"needs\n", b"fine\n", b"?\nboot-1\n", b"needs\nboot-1\nextra\n"):
+        for reply in (b"", b"needs\n", b"fine\n", b"?\n%s\n" % self.first.encode(), b"needs\n%s\nextra\n" % self.first.encode()):
             with self.subTest(reply=reply), self.assertRaises(KiwiError):
                 careful.needs_restart(h, "t", run=lambda t, s: reply)
 
@@ -182,9 +198,9 @@ class TestRestartInSteps(unittest.TestCase):
         h.role_settings_raw["tang"] = {"rings": {"infra": "7500", "home": "7501"}}
         self.assertEqual(careful.ring_ports(h), ["7500", "7501"])
         self.assertEqual(careful.ring_ports(host("fig")), [])
-        self.assertEqual(careful.needs_restart(h, "t", run=lambda t, s: b"needs\nboot-1\n"), (True, "boot-1"))
-        self.assertEqual(careful.needs_restart(h, "t", run=lambda t, s: b"fine\nboot-1\n"), (False, "boot-1"))
-        sent, answers, now = [], iter([KiwiError("refused"), b"boot-1\n", b"boot-2\n"]), [0.0]
+        self.assertEqual(careful.needs_restart(h, "t", run=lambda t, s: b"needs\n%s\n" % self.first.encode()), (True, self.first))
+        self.assertEqual(careful.needs_restart(h, "t", run=lambda t, s: b"fine\n%s\n" % self.first.encode()), (False, self.first))
+        sent, answers, now = [], iter([KiwiError("refused"), self.first.encode(), self.second.encode()]), [0.0]
 
         def run(tgt, script):
             sent.append(script)
@@ -194,13 +210,13 @@ class TestRestartInSteps(unittest.TestCase):
             if isinstance(got, Exception):
                 raise got
             return got
-        careful.restart_and_wait(h, lambda: "core@lime", "boot-1", run=run, sleep=lambda s: now.__setitem__(0, now[0] + s),
+        careful.restart_and_wait(h, lambda: "core@lime", self.first, run=run, sleep=lambda s: now.__setitem__(0, now[0] + s),
                                  clock=lambda: now[0])
         self.assertIn("systemctl reboot", sent[0])
         self.assertEqual(sent.count("cat /proc/sys/kernel/random/boot_id"), 3)     # away, the same boot, then back
         # not back in time (its disk waits for its LUKS password): said, and nothing after it goes
         with self.assertRaisesRegex(KiwiError, "waiting for unlock"):
-            careful.restart_and_wait(h, lambda: "core@lime", "boot-2", run=lambda t, s: b"boot-2\n", wait=60,
+            careful.restart_and_wait(h, lambda: "core@lime", self.second, run=lambda t, s: self.second.encode(), wait=60,
                                      sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
         # its rings answer with their advertisements before the next machine goes
         self.assertIn('curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:$p/adv"', careful.RINGS_SCRIPT)

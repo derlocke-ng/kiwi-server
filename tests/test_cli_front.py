@@ -757,12 +757,36 @@ class TestUpdateIsUpdateNetwork(Home):
     def parsed(argv):
         return {k: v for k, v in parse(argv).items() if k != "fn"}
 
+    def test_kiwi_server_keeps_a_ticked_master_distinct_from_update_network(self):
+        import ast
+        with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
+            tree = ast.parse(fh.read())
+        dialog, win = mock.Mock(), mock.Mock()
+        env = dict(os=os, gui_conf=lambda: {}, Adw=mock.Mock())
+        env["Adw"].AlertDialog.return_value = dialog
+        methods = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in ("update_all", "update_ticked", "via_control_node")]
+        exec(compile(ast.Module(methods, []), "kiwi-server-gui", "exec"), env)
+        win.doc.path, win.status = self.net, {"gate": {}, "gate-b": {}}
+        win.doc.hosts.return_value = list(win.status)
+        win.phase_of = lambda name: "applied" if name == "gate" else "install"
+        self.on_node_file()
+        for action, button, names in (("update_all", "go", []), ("update_ticked", "update", ["gate"])):
+            with self.subTest(action=action):
+                win.ticked = names
+                env[action](win)
+                dialog.connect.call_args.args[1](dialog, button)
+                args = win.spawn.call_args.args[0]
+                self.assertEqual(env["via_control_node"](win, args), ["control", "run", self.net, "update"] + names)
+                local = cli.build_parser().parse_args(args)
+                self.assertEqual(local.hosts, ["gate"])
+                self.assertEqual(getattr(local, "network_update", False), not names)
+
     def test_without_a_control_node_the_apply_the_job_runs_here(self):
         self.fleet = Fleet(self.net, [h["name"] for h in self.LISTED])     # no machine runs the control node
         self.assertEqual(cli.update_argv(self.net, self.fleet),
-                         ["apply", self.net, "--update", "--careful", "--reboot", "sorbet", "damson", "papaya"])
+                         ["apply", self.net, "--network-update", "--update", "--careful", "--reboot", "sorbet", "damson", "papaya"])
         got = self.applied("update")                    # the machines set up, in the network's order
-        self.assertEqual(got, [self.parsed(["apply", self.net, "--update", "--careful", "--reboot", "sorbet", "damson", "papaya"])])
+        self.assertEqual(got, [self.parsed(["apply", self.net, "--network-update", "--update", "--careful", "--reboot", "sorbet", "damson", "papaya"])])
         got = self.applied("update", "papaya", "damson")
         self.assertEqual(got, [self.parsed(["apply", self.net, "--update", "--careful", "--reboot", "damson", "papaya"])])
 
@@ -772,7 +796,7 @@ class TestUpdateIsUpdateNetwork(Home):
         self.assertIn("this network has a control node (damson): join it as a controller", err)
         self.assertIn("KIWI_NO_FORWARD=1", err)
         os.environ["KIWI_NO_FORWARD"] = "1"             # updated from here on purpose: the job's apply, its node last
-        self.assertEqual(self.applied("update"), [self.parsed(["apply", self.net, "--update", "--careful", "--reboot",
+        self.assertEqual(self.applied("update"), [self.parsed(["apply", self.net, "--network-update", "--update", "--careful", "--reboot",
                                                                "sorbet", "papaya", "damson"])])
         self.on_node_file()                             # joined, and still kept here
         self.assertEqual(len(self.applied("update")), 1)

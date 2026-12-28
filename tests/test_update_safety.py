@@ -56,6 +56,40 @@ class Update(unittest.TestCase):
         self.assertIsNone(c._apply_who_is_back(rows))
         c.audit.assert_called_once()
 
+    def test_retrying_the_one_machine_left_is_still_a_network_update(self):
+        from kiwiserver import cli
+        c = self.node()
+        c.controllers = lambda: []
+        c.audit = mock.Mock()
+        c.fleet_info = lambda: {"hosts": [{"name": "lime", "phase": "applied"}]}
+        jobs = {}
+        c._run = lambda meta, argv, secret=None: jobs.update({meta["id"]: cli.build_parser().parse_args(argv[len(c.kiwi):])})
+        for names in ([], ["lime"]):
+            jid = c.start("update", names, wait=True)
+            c._write(dict(c.job(jid), state="failed"))
+            start = c.start
+            with mock.patch.object(c, "start", lambda *a, **k: start(*a, **k, wait=True)):
+                again = jobs[c.again(jid)]
+            self.assertEqual((again.hosts, again.network_update), (["lime"], not names))
+
+    def test_a_missing_log_does_not_hold_the_next_try(self):
+        c = self.node()
+        c.fleet_info = lambda: {"hosts": [{"name": "lime"}]}
+        c.start = mock.Mock(side_effect=["first", "next"])
+        waiting, rows = {"lime": {"action": "update", "tries": 1}}, {"lime": {"state": "ok"}}
+        c._write_waiting(waiting)
+        self.assertEqual(c._apply_who_is_back(rows), "first")
+        self.assertIsNone(c._apply_who_is_back(rows))
+        with self.assertRaises(FileNotFoundError):
+            c._note_applied({"id": "first", "hosts": ["lime"], "action": "update", "user": "control"})
+        self.assertEqual(c.waiting(), waiting)
+        self.assertEqual(c._apply_who_is_back(rows), "next")
+
+    def test_a_shortened_log_keeps_the_end_of_each_update(self):
+        log = jobsummary.Kept(4096)
+        log.add(b"many lines\n" * 500 + b":: lime: update complete\n" + b"more lines\n" * 500)
+        self.assertIn(b":: lime: update complete\n", log.text())
+
     def test_the_network_job_names_the_control_nodes_job_after_a_restart(self):
         def node():
             c = self.node()

@@ -322,6 +322,11 @@ def update_hosts(listed, hosts=(), last=()):
     return [n for n in names if n not in last] + [n for n in names if n in last]
 
 
+def update_command(path, names, network):
+    """Only one machine may be set up. The names to apply then say nothing about which ones the person named."""
+    return ["apply", path] + (["--network-update"] if network else []) + ["--update", "--careful", "--reboot"] + names
+
+
 class Gate:
     """The control node's lock (the owner, 20 Nov 2026: one lock for everything is not how a network
     of many machines works). `with gate:` is alone, as a plain lock was: what changes the fleet's
@@ -5047,7 +5052,7 @@ class Control:
         return out
 
     # ---- jobs -----------------------------------------------------------------------
-    def argv(self, action, hosts=(), at="", module="", only=False, why="", job="", again=False):
+    def argv(self, action, hosts=(), at="", module="", only=False, why="", job="", again=False, network_update=False):
         if action not in ACTIONS:
             raise KiwiError("unknown action %r" % action)
         if again is not False:              # (it erases a server: never dropped, and never taken for something else)
@@ -5060,7 +5065,7 @@ class Control:
             # in steps (the owner, 7 Dec 2026): the least important first, each one's sites and services asked,
             # restarted where its system waits for it and back with its disk open and its rings answering before
             # the next; the first that is not well stops it (careful.py)
-            return list(self.kiwi) + ["apply", self.fleet_path, "--update", "--careful", "--reboot"] + names
+            return list(self.kiwi) + update_command(self.fleet_path, names, network_update or not hosts)
         if action in ("vps-restart", "vps-snapshot"):
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -5432,7 +5437,7 @@ class Control:
     AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
 
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True, job=None, step=False, until=0, again=False, self_job=None):
+              self_first=True, job=None, step=False, until=0, again=False, self_job=None, network_update=False):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
@@ -5462,14 +5467,16 @@ class Control:
             if to and selfupdate.takes(VERSION, to):
                 # The controller follows this job across our restart. Even the same person can start another update meanwhile.
                 first = self.job_id()
-                selfupdate.hand_over(self.dir, user, VERSION, to, time.time(), person=self.person_of(user), self_job=first)
+                with self._ending:      # another job can be checking whose hand-over it is as it ends
+                    selfupdate.hand_over(self.dir, user, VERSION, to, time.time(), person=self.person_of(user), self_job=first)
                 return self.start("self-update", [me], user=user, wait=wait, at=to, job=first)
         if action not in ORDERED:       # (not where the order says something: a move's machine it leaves, then where it goes)
             hosts = [h for h in hosts if h != me] + [h for h in hosts if h == me]
         join_wait = self.media_join_group(action, hosts, user, only, again)
         jid = job or self.job_id()
-        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again)
+        argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again, network_update=network_update)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
+            network_update = network_update or not hosts     # Retry names the ones left even when nobody named one
             hosts = [a for a in argv[argv.index("--update") + 1:] if not a.startswith("-")]    # (not its options)
         meta = {"id": jid, "action": action, "hosts": list(hosts), "user": user, "person": self.person_of(user),
                 "state": "waiting", "started": None, "ended": None, "rc": None,
@@ -5477,6 +5484,8 @@ class Control:
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only)),
                                                   ("again", again)) if v}}      # (`again`: for Retry's question, never run by it)
+        if action == "update":
+            meta["network_update"] = network_update
         if self_job:
             meta["self_job"] = self_job
         if step:
@@ -5959,7 +5968,8 @@ class Control:
                         # all the same, twenty minutes later: a review, 20 Dec 2026)
                         # (one this node stopped itself, because it said nothing any more, failed: as any other)
                         person = meta["state"] == "stopped" and not self._stopped[meta["id"]].startswith("control (")
-                        selfupdate.done(self.dir) if person else selfupdate.ended(self.dir, time.time())
+                        if (selfupdate.read(self.dir) or {}).get("self_job") == meta["id"]:
+                            selfupdate.done(self.dir) if person else selfupdate.ended(self.dir, time.time())
                 if meta["action"] == "update":          # the update a self-update handed over has ended: taken
                     with contextlib.suppress(OSError, ValueError):
                         if (selfupdate.read(self.dir) or {}).get("job") == meta["id"]:
@@ -8955,7 +8965,8 @@ class Control:
             raise KiwiError("no machine is left to go on with")
         ask = self.asked_again(job)
         return self.start(job["action"], what["skip"] if skip else what["hosts"], user=user, at=ask.get("at") or "",
-                          module=ask.get("module") or "", only=bool(ask.get("only")) or job["action"] == "setup")
+                          module=ask.get("module") or "", only=bool(ask.get("only")) or job["action"] == "setup",
+                          **({"network_update": True} if job.get("network_update") else {}))
 
     def stop(self, jid, user="admin", why=""):
         """Stop a running job (the research of 13 Dec 2026: a hung job held every other one, the look and the RAM masters'
@@ -9257,13 +9268,23 @@ class Control:
             self._write_waiting(data)
 
     def _note_applied(self, meta):
+        try:
+            self._read_applied(meta)
+        finally:
+            # A missing log leaves the job's result unknown. The next look must still be able to try its machines.
+            if meta.get("user") == "control":
+                with self._book:
+                    self._retrying.difference_update(meta["hosts"])
+
+    def _read_applied(self, meta):
         """After an apply: the machines its log says were applied leave the book; the others of
         the job are in it. A try this node made by itself counts; the last one gives up. The control
         node's own machine applies itself detached (cli.cmd_apply): it has its role then, and says
         so instead of "applied" (8 Dec 2026: each Apply of it from the page started three more)."""
         with open(self._log_path(meta["id"]), errors="replace") as fh:
             said = fh.read()
-        done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)", said, re.M))
+        end = "update complete" if meta["action"] == "update" else "applied"
+        done = set(re.findall(r"^:: (\S+): (?:%s\s*$|applying itself, detached\b|it is applying itself already\b)" % end, said, re.M))
         # A machine still off or left alone to carry the network had no try of its own.
         off = set(re.findall(r"^:: (\S+) is switched off: skipped", said, re.M))
         left = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
@@ -9302,9 +9323,6 @@ class Control:
                 self.audit("control", "gave up applying %s by itself: %d tries while it answered" % (h, e["tries"]), host=h)
                 continue
             data[h] = e
-        if own:                             # only the try itself ends the try
-            with self._book:
-                self._retrying -= set(wanted)
         if json.dumps(data, sort_keys=True) != before:
             self._write_waiting(data)
 

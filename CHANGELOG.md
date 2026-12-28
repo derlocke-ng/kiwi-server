@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.449.0 — plain WireGuard, nothing deleted offsite that no clean-up took
+
+- **The VPN server is plain WireGuard; wg-easy is gone.** Its page (`wg.…`), its login and its port go with the master's next update. Devices are added, changed and removed on the page, in the apps or with `kiwi-server`; one added or removed is loaded without a restart, and the others keep their connection. `wg_easy` and `wg_password` in a fleet file are said once and do nothing.
+- **A lost phone counts as off the VPN only once the master answered.** Otherwise the page names the machine that still takes it and offers Remove again. One taken off while a master is being updated stays off: the update wrote its older list back.
+- **A master's new WireGuard key counts as switched only once the master itself says that it runs with it.** Switch now names the machines, desktops and phones that have not fetched the key and would be cut off, and waits for a yes; without a control node `--switch` asks for `--anyway`. A switch or the way back that broke off can be continued either way.
+- **Two masters:** a standby gets its VPN peers in the folder a person chose (`docker_dir`); `--ssh` is the first master's address only. A phone's one-time place ends on a standby whose VPN server is stopped too. A master with a config of one's own says with every change of the peers that its next update brings that file back.
+- **The network's CA:** an exchange that is cut off at any step can be continued or undone, and the control node goes on with an undo by itself. A CA of one's own is exchanged with the certificate that signed it. A machine's certificate, key and chain always fit each other. The end of the CA's certificate is noted a year before and warned about 90 days before.
+- **Offsite copies delete only what a clean-up here took**, file by file (kiwi-modules 0.243.0). When any other backup file is missing, nothing is deleted there and the copy counts as failed until somebody looked. The copy works with the `sort` of Ubuntu 26.04.
+- **Secret store:** saving, opening, closing and restoring can be cut off at any point (power, a full disk or memory), and the next command finishes or undoes it. Changes that have to give way are kept, encrypted, beside the store. A second copy of the same network on one computer is refused while the first is open. After 60 seconds a command names the process that holds the network data.
+- **Logins:** wrong passwords sent at the same moment all count. Changing the network password beside a login with the old one never leaves a network without a working password. Logouts and the ends of logins hold when the clock is changed.
+- **Updates:** two masters are never taken down together, also when one's reply never arrives. A machine that Kiwi switched off is skipped by name and gets the update later. A machine whose update left something for later says so by name. A second Update network is refused while one waits. The last master restarts only on a person's word, and a restart waits until enough Tang servers can open the machine.
+- **A new image of a rented master that does not carry the network makes way for the one before it.** A person's own image at the provider is never removed.
+- **Installing:** one install per server at a time; the question names the server, its addresses and what is erased, and is asked again when any of that changed. Install media whose record does not name every disk they erase are built again. The app writes only the stick its question was about. A data disk in a RAID is known as every disk under it.
+- **Machines:** one button for the ticked machines that fits them, all other actions behind ⋮. A machine that cannot be woken has a badge, "WoL off" or "no WoL", with the whole reason behind it.
+- **A machine's page shows all its disks:** what each is for, how full it is with a bar, its model, size and connection, and whether it is encrypted.
+- **Unlock:** minutes a person gave and an update's own are kept apart. When a changed boot key was accepted, the disk's password is sent to that key only. No Tang server is forwarded to a machine before its first apply. Self-unlock reaches every installed kernel.
+- **Erasing and leaving:** Erase looks at each disk again right before it is formatted. An erased person's logins end before the accounts forget them, and a login that is left is named. A second master can be removed for good. An unknown VPN peer can be removed on the page.
+- **Accounts from outside (SCIM, CSV):** roles count only once the accounts list answered; the emergency password's use is kept across restarts. A controller named admin gets no page login. *Download their data* makes an encrypted zip whose password is shown once.
+- **A new control node** whose setup was cut off while it wrote its files (a full disk, a power cut) opens the setup page again. It asked for a password that opened nothing.
+- **A lost network** can be brought back from another machine or from the offsite copy by the phone app too (`POST /api/setup/fetch`, `/api/setup/offsite`). At most three such requests wait at a time (`setup-busy`).
+- **Linked networks:** renewing a link keeps its settings, its CA history and the date of a rotation. Allowed IPs keep their VPN groups. A linked network cannot drop the names its CA is limited to.
+- **Boards:** the last check of an adoption is tried again, and the next step is Set up. Neither the page nor `next` offers install media for an adopted machine. A build that breaks off leaves no half image.
+- **Kiwi Server:** Add app, the guests' QR code, the incident report, the CA download, a file button for the CSV import; reset links stay until Back.
+- **Runbook and recovery plan** say what the code does. The suspend window is set with the role, and a changed time counts at once.
+- A request with a host name that cannot be read is answered with 400, also with Python 3.14.
+- Stack: kiwi-modules 0.243.0, kiwi-stack 0.11.1. An update goes back only when every container could be checked; applies on one machine wait for each other.
+
 ## 2.448.0 — 2.448.0: updates take turns more carefully, actions hit the machine they name
 
 - Updates: the other master asked again before each step, and a reboot waits for a backup or firmware update.

@@ -312,6 +312,12 @@ class TestOwnLuks(Base):
                 known = "NEW" in util.read_text(unlock._known_hosts(h))
                 self.assertEqual((known, os.path.exists(luks.install_boot_file(h))), ((True, False) if opens == "old disk" and not lost else (False, True)))
 
+    def test_an_empty_note_of_a_boot_key_stops_no_apply(self):
+        h = self.machine(key="old disk")
+        for entries in ([], [""], ["half"]):
+            unlock.record_boot_key(h, entries)
+        self.assertFalse(os.path.exists(unlock._known_hosts(h)))
+
     def test_a_later_image_than_the_one_whose_boot_key_was_accepted(self):
         h = self.machine(key="old disk")
         once = luks.install_key(h)

@@ -2771,6 +2771,9 @@ def accept_boot_key(host, fingerprint, runner=subprocess.run):
 def record_boot_key(host, entries):
     """Keep the accepted key with the disk whose password Unlock sends, even if the role later fails."""
     from . import bootrelay
+    entries = [e for e in entries if len(e.split()) >= 3]       # (an Apply that changed the disk's password never ends at an empty line)
+    if not entries:
+        return
     path = _known_hosts(host)
     lines = util.read_text(path).splitlines() if os.path.isfile(path) else []
     names = {e.split(" ", 1)[0] for e in entries}

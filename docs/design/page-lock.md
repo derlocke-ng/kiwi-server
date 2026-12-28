@@ -38,10 +38,31 @@ the documentation says so.
 ## An account is asked for its password every time
 
 The browser can still be signed in at the accounts (Kanidm) when the page locks or somebody presses *Switch user* or *Log out*. Then
-*Unlock with account* would open the page for whoever sits there, without a password. So unlocking and switching ask the accounts
-for a fresh login (`prompt=login`, `max_age=0`), and the page checks `auth_time` in the answer: older than the lock is refused.
-To try first, in the lab, against the Kanidm we ship: does it take these, and does it send `auth_time`? If not, the page ends
-Kanidm's session itself first. Without one of the two the lock is not built for accounts.
+*Log in with account* lets whoever sits there in without a password. That is so today: `play.begin` asks for no fresh login.
+Read in the source of the Kanidm we ship (1.12.4, 28 December 2026; still to try in the lab):
+
+- `prompt=login` makes it ask the person who is signed in for the password again. `auth_time` in the ID token says when that was.
+- It asks the *same* person. Somebody else cannot log in until the sign-in there has ended: `/ui/logout` does that.
+
+So *Unlock with account* sends `prompt=login`, and the page takes the answer only for the same person and with an `auth_time` after
+the lock. *Switch user* and *Log out* end the sign-in at the accounts too, then show the login page.
+
+## An emergency login belongs to a person
+
+Today it is in the audit log as "admin", like every login with the network password, and nothing says that it was an emergency.
+The owner, 28 December 2026: "bind it to a user in the end". So with *Emergency only* on:
+
+1. After the password the page asks *Who are you?*. The admins this page knows from earlier logins are not listed for a stranger: the
+   question comes after the right password only. A name that is no known admin is taken as well, marked *unknown name*, so
+   nobody is locked out.
+2. Everything done in that login stands in the audit log as "emergency (mira)", with the address and why it was let in (store
+   closed, accounts down, no admin yet).
+3. The other admins are told at once, and Overview shows the emergency login until it is confirmed.
+4. Once the accounts are back, mira confirms it with her own account: *That was me*, or *That was not me*. Only then it is proven.
+   The name alone is only her word, since several people know the password.
+
+Later, if he wants it: an emergency code of each admin's own. It opens the store by itself, as a controller's key does, so the login is
+proven to be that person's without the accounts, and one person's code can be taken away.
 
 ## The login page
 

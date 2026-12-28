@@ -662,7 +662,8 @@ def longest(keep):
 
 def backups(hosts, found_on):
     """How long the backups keep what the parts held: the longest keep_* of the backup servers that take the backups of a machine
-    with the person's data (all of them where one of these backs up to none of the network's). {days, text, at}; `days` None where nothing prunes one of them: there is no end then.
+    with the person's data (all of them where one of these backs up to none of the network's). {days, text, at}; `days` None where
+    nothing prunes one of them: there is no end then.
     `at`: the backup server whose retention that is, where it is set (514: the sentence leads there)."""
     from . import cli
     mine = {h.hostname for h in hosts if h.name in found_on and "backup" in (h.modules or [])}

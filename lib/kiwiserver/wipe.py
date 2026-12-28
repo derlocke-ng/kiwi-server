@@ -230,7 +230,8 @@ echo looked
 # its files there, by their names: never a folder, a link or another file system mounted there, which can be anybody's. A read-only /boot
 # is written in a mount namespace of its own, where only that mount's own flag is lifted (a bind remount): for everybody else it stays
 # read-only. Mounted `ro` (fstab's, on Debian and Armbian), the file system is read-only in itself too: that flag is lifted for the
-# deletion and put back, under the same terms and with the same mark as for the write (backup._BOOT_SCRIPT). backup.py's lock is held from here until the machine powers off, so that no new one is put there in between. Says:
+# deletion and put back, under the same terms and with the same mark as for the write (backup._BOOT_SCRIPT).
+# backup.py's lock is held from here until the machine powers off, so that no new one is put there in between. Says:
 #   copy gone | copy none (no file of it there) | copy stays (one of them could not be deleted) | copy unsure (deleted, but not known
 #   for good, or not known whether one is there) | copy unseen (no such boot partition at /boot, or something else at its folder: a
 #   boot partition that is not mounted, or what is beneath that, can still hold one)

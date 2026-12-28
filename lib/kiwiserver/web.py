@@ -7702,7 +7702,8 @@ def make_app(control: Control):
     def api_desktop_remove(request: Request, name: str):
         """Remove a desktop, as *Remove…* in its ⋮ on the page (control.remove_computer, `desktop remove`): its reports
         are refused from now on and it goes off the VPN; the audit log names the controller asking. {removed, desktops},
-        `desktops` as GET /api/desktops lists them, and `still`: a master did not answer, so it is on the VPN there. 404: no desktop of that name; 400: the page's refusals, said."""
+        `desktops` as GET /api/desktops lists them, and `still`: a master did not answer, so it is on the VPN there. 404: no
+        desktop of that name; 400: the page's refusals, said."""
         who = bearer(request)
         if not who:
             return JSONResponse({"error": "who?"}, status_code=401)

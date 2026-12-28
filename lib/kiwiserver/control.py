@@ -8954,7 +8954,8 @@ class Control:
 
     def save_settings(self, host, changes, user="admin"):
         """Changed settings of a machine, or of the defaults (host None), into the fleet file:
-        {path: value}, None takes an override away; or what gives them for the file as it is then. `validate` has the last word: when the
+        {path: value}, None takes an override away; or what gives them for the file as it is then
+        (a function of its Doc). `validate` has the last word: when the
         change brings a mistake, the file stays as it was and KiwiError says the first one.
         What was wrong before is not held against the change, or two machines with a mistake
         each could never be put right. Returns the paths that changed."""

@@ -533,6 +533,7 @@ class TestRotationRowsOnThePage(WebBase):
         self.assertIn("Ed25519 (no browser)", body)
         self.assertIn("Master WireGuard keys", body)
         self.assertIn("Announce new key", body)
+        write(self.c._seen_path(), "[]")                                # (kept from the start: no agent reported)
         write(os.path.join(d, "secrets", "ca", "kiwiCA.cross.pem"), "x")
         util.write_text(os.path.join(d, "secrets", "rotation.json"), json.dumps(
             {"ca": {"begun": "2026-12-09T01:00:00"},
@@ -670,7 +671,8 @@ class _Rotations(Base):
             {"server": {"privateKey": self.old_private, "publicKey": self.old, "address": "10.9.0.1"}, "clients": {}}))
         # applied once: "off" has no report (the control node started since); "fresh" was never applied nor reported
         write(os.path.join(self.tmp, ".kiwi-state.json"), json.dumps({"applied": {n: 1 for n in ("gate", "gateb", "ctl", "deb2", "off")}}))
-        self.reports = os.path.join(self.tmp, "reports")
+        self.reports, self.seen = os.path.join(self.tmp, "reports"), os.path.join(self.tmp, "seen")
+        write(self.seen, "[]")
         with mock.patch.object(util, "say", lambda *a, **k: None):
             certs.ensure_ca(rotate.ca_dir(self.f))
             certs.ensure_host_cert(rotate.ca_dir(self.f), "deb2.kiwi")
@@ -761,7 +763,7 @@ class TestWhoARotationWaitsFor(_Rotations):
 
     def cli(self, *argv):
         from kiwiserver import cli
-        with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": self.reports, "KIWI_AGENTS_SEEN": os.path.join(self.tmp, "none"),
+        with mock.patch.dict(os.environ, {"KIWI_AGENT_REPORTS": self.reports, "KIWI_AGENTS_SEEN": self.seen,
                                           "KIWI_CONTROL_HOST": "ctl"}), \
                 mock.patch.object(util, "say", lambda *a, **k: None):
             try:
@@ -869,12 +871,44 @@ class TestWhoARotationWaitsFor(_Rotations):
         targets = [how for _what, _when, how in rotate.plan(self.f) if how.startswith("rotate wireguard ")]
         self.assertEqual(targets, ["rotate wireguard gate"])
 
+    NOT_KNOWN = (None, "", "{", "null", '{"desk1": 1}', "[1]", '["desk1", null]')
+
+    def test_a_list_of_the_agents_that_is_lost_names_everybody_who_may_have_reported(self):
+        """Never nobody: a desktop that is off now is on no other list; the machines are, once one was applied."""
+        for text in self.NOT_KNOWN:
+            os.remove(self.seen)
+            if text is not None:
+                write(self.seen, text)
+            self.assertIsNone(rotate.seen_names(self.seen), text)
+            self.assertEqual(rotate.agents_seen(self.f, self.seen), ["desk1", "never"], text)
+            write(self.seen, "[]")
+        self.assertEqual(rotate.agents_seen(self.f, self.tmp), ["desk1", "never"])          # (one that cannot be read)
+        self.assertEqual(rotate.agents_seen(self.f, self.seen), [])
+        state = os.path.join(self.tmp, ".kiwi-state.json")
+        write(state, "{")                           # and the network's state lost too: every machine
+        self.assertEqual(rotate.agents_seen(self.f, ""), sorted(["desk1", "never"] + list(self.f.hosts)))
+
+    def test_a_finish_is_refused_while_it_is_not_known_who_reported(self):
+        for n in ("ctl", "deb2", "gate", "gateb", "off"):
+            self.report(n, "kiwi-engine agent 3", self.ca_line(self.new_ca, self.old_ca))
+        self.assertEqual(self.cli("rotate", self.f.path, "ca", "--finish", "--skip", "never"), 0)
+        with mock.patch.object(util, "say", lambda *a, **k: None):
+            rotate.ca(self.f, say=lambda *a: None)
+        self.new_ca = rotate.new_ca_print(self.f)
+        for n in ("ctl", "deb2", "gate", "gateb", "off"):
+            self.report(n, "kiwi-engine agent 3", self.ca_line(self.new_ca, self.old_ca))
+        write(self.seen, "{")
+        self.assertNotEqual(self.cli("rotate", self.f.path, "ca", "--finish"), 0)
+        self.assertTrue(certs.under_way(rotate.ca_dir(self.f)))
+        self.assertEqual(self.cli("rotate", self.f.path, "ca", "--finish", "--skip", "never", "--skip", "desk1"), 0)       # the way out
+
     def test_seen_agents_still_count_when_inventory_and_state_are_unreadable(self):
         from kiwiserver import fleetstate
         self.f.raw["clients"] = ["invalid"]
         self.report("gate", "kiwi-engine agent 3")
         with mock.patch.object(fleetstate, "read", side_effect=OSError("cannot read state")):
             machines, desktops = rotate.agent_reports(self.f, self.reports, seen=["deb2"])
+            self.assertEqual(rotate.agent_reports(self.f, self.reports, seen=["deb2", "desk1"])[1], {"desk1": None})
         self.assertEqual(machines, {"gate": "kiwi-engine agent 3\n", "deb2": None})
         self.assertEqual(desktops, {})
 
@@ -909,6 +943,9 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.now = 1_800_000_000.0
         self.c = controlmod.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"), clock=lambda: self.now)
         self.reports = self.c.reports_dir
+        self.phones = os.path.join(self.c.dir, self.c.PHONES)
+        write(self.c._seen_path(), "[]")        # (its lists, kept since the network is there)
+        write(self.phones, "{}")
         self.started = []
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(controlmod.Control, "start", lambda c, action, hosts=(), **kw: (
@@ -1085,6 +1122,102 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
         self.now += 31 * 86400
         self.assertEqual(self.c.kiwi_phones(), {})
         self.assertEqual(self.c.phone_waits(self.old, new), [])
+
+    def two_phones(self):
+        """A master without a maintenance window whose new key every machine has; annas-pixel (Kiwi) and old-tablet (a plain WireGuard
+        app, or not) have a tunnel to it, desk1's agent and mesh-tv have none."""
+        y = yaml_load(self.f.path)
+        y["hosts"]["gate"]["updates"] = {"enabled": False}
+        write(self.f.path, __import__("yaml").safe_dump(y))
+        conf = "[Interface]\nAddress = 10.8.0.7/32\n[Peer]\nPublicKey = %s\nEndpoint = gate.example:51820\n"
+        for n, key in (("annas-pixel", self.old), ("old-tablet", self.old), ("desk1", self.old), ("mesh-tv", "Q" * 43 + "=")):
+            write(self.f.resolve_path("secrets/devices/%s.conf" % n), conf % key)
+        rotate.wireguard(self.f, "gate", say=lambda *a: None)
+        for n in ("gate", "gateb", "ctl", "off", "deb2"):
+            self.report(n, "kiwi-engine agent 3", "kiwi-engine wg", "kiwi-engine server " + self.old)
+        return rotate.wireguard_under_way(self.f)["gate"]["new"]
+
+    def switch_waits(self):
+        return {w["name"]: w["why"] for w in self.c.rotation_steps()["wireguard"]["gate"]["switch_waits"]}
+
+    def restart(self):
+        self.c = self.controlmod.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"), clock=lambda: self.now)
+
+    UNSURE = "it is not known whether Kiwi on it has the new WireGuard key"
+
+    def test_a_lost_list_of_the_phones_is_never_nobody(self):
+        """Missing, damaged or unreadable, and after a restart too: every device with a tunnel to that master may have Kiwi. The control
+        node does not switch by itself then."""
+        new = self.two_phones()
+        for text in (None, "", "{", "null", "[]", "\x00" * 40, IsADirectoryError):
+            os.remove(self.phones)
+            if text is IsADirectoryError:
+                os.makedirs(self.phones)
+            elif text is not None:
+                write(self.phones, text)
+            self.assertEqual(self.switch_waits(), {"annas-pixel": self.UNSURE, "old-tablet": self.UNSURE}, text)
+            if text is IsADirectoryError:
+                os.rmdir(self.phones)
+            self.restart()
+            self.assertEqual(self.c.rotation_tick(), [], text)
+            self.assertEqual(sorted(self.c.kiwi_phones()), ["annas-pixel", "mesh-tv", "old-tablet"])
+            self.assertEqual(json.loads(util.read_text(self.phones))["old-tablet"], {"unsure": self.now})       # kept: the 30 days run
+        # Kiwi asks: known again; the other one holds the switch back until it has not been heard of for 30 days
+        self.c.note_phone("annas-pixel", [{"new": new}])
+        self.assertEqual(self.switch_waits(), {"old-tablet": self.UNSURE})
+        self.now += 29 * 86400
+        self.assertEqual(self.c.rotation_tick(), [])
+        self.now += 2 * 86400
+        self.assertEqual((self.switch_waits(), self.c.rotation_tick()), ({}, ["job"]))
+
+    def test_one_phone_that_asks_does_not_make_a_damaged_list_whole(self):
+        new = self.two_phones()
+        self.c.note_phone("annas-pixel", [])
+        self.c.note_phone("old-tablet", [])
+        for text in ("{", None):
+            os.remove(self.phones)
+            if text:
+                write(self.phones, text)
+            self.c.note_phone("annas-pixel", [{"new": new}])
+            self.assertEqual(self.switch_waits(), {"old-tablet": self.UNSURE}, text)
+            self.assertEqual(json.loads(util.read_text(self.phones))["annas-pixel"], {"seen": self.now, "told": [new]})
+        write(self.phones, "{")                     # the store closed in that moment: nothing is written that knows no device
+        with mock.patch.object(self.controlmod.Control, "locked", lambda c: True):
+            self.c.note_phone("annas-pixel", [])
+        self.assertEqual(util.read_text(self.phones), "{")
+
+    def test_an_entry_of_a_phone_that_cannot_be_read_is_not_left_out(self):
+        self.two_phones()
+        for bad in ("null", "5", "{}", '{"seen": "yesterday", "told": []}', '{"seen": 1, "told": "abc"}', '{"seen": 1, "told": [1]}',
+                    '{"seen": NaN}', '{"seen": true}', '{"told": []}'):
+            write(self.phones, '{"old-tablet": %s}' % bad)
+            self.assertEqual(self.switch_waits(), {"old-tablet": self.UNSURE}, bad)
+            self.assertEqual(self.c.rotation_tick(), [], bad)
+            self.assertEqual(json.loads(util.read_text(self.phones)), {"old-tablet": {"unsure": self.now}}, bad)
+
+    def test_a_phone_that_only_asks_for_the_nodes_counts(self):
+        """Kiwi in the background, its app not opened for 30 days: it is there, and was not told."""
+        self.two_phones()
+        self.c.note_phone("old-tablet", [])
+        self.now += 31 * 86400
+        self.c._phone_put("old-tablet", near=self.now, key="K", by="gate")
+        self.assertEqual(self.switch_waits(), {"old-tablet": "Kiwi on it has not fetched the new WireGuard key yet: it does when Kiwi is opened"})
+
+    def test_who_reported_is_noted_while_nothing_is_rotated(self):
+        """desk1 was here once and is off when a rotation begins, after a restart of the control node."""
+        with mock.patch.object(util, "say", lambda *a, **k: None):
+            certs.undo_rotation(rotate.ca_dir(self.f))
+        self.report("desk1", "agent 20", desktop=True)
+        self.assertEqual(self.c.rotation_tick(), [])
+        self.assertEqual(self.c.agents_seen(), ["desk1"])
+        os.remove(os.path.join(self.reports, "clients", "desk1.txt"))
+        self.two_phones()
+        self.assertEqual(self.switch_waits(), {"desk1": "has not reported to the control node since it started"})
+        # the list damaged: both desktops may have reported, and it is written so
+        write(self.c._seen_path(), "[")
+        self.assertEqual(sorted(self.switch_waits()), ["desk1", "never"])
+        self.assertEqual(self.c.rotation_tick(), [])
+        self.assertEqual(json.loads(util.read_text(self.c._seen_path())), ["ctl", "deb2", "desk1", "gate", "gateb", "never", "off"])
 
 
 def yaml_load(path):

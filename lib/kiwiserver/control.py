@@ -21,6 +21,7 @@ import datetime
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets as pysecrets
@@ -2558,18 +2559,34 @@ class Control:
 
     def agents_seen(self):
         """The machines and desktops whose agents have reported here once (names only, on the disk: the reports
-        themselves are in memory, and one that is off when this node starts again is still waited for)."""
-        try:
-            got = json.loads(util.read_text(self._seen_path()))
-        except (OSError, ValueError):
-            return []
-        return [str(n) for n in got] if isinstance(got, list) else []
+        themselves are in memory, and one that is off when this node starts again is still waited for). A list that is
+        missing or damaged: everyone who may have (rotate.agents_seen)."""
+        from . import config, rotate as rotatemod
+        got = rotatemod.seen_names(self._seen_path())
+        return got if got is not None else rotatemod.agents_seen(config.Fleet.load(self.fleet_path), self._seen_path())
 
     def _note_seen(self, names):
+        from . import rotate as rotatemod
         had = self.agents_seen()
         new = sorted(set(had) | set(names))
-        if new != sorted(had):
+        if new != sorted(had) or rotatemod.seen_names(self._seen_path()) is None:
             util.write_text(self._seen_path(), json.dumps(new) + "\n", 0o600)
+
+    def _keep_lists(self):
+        """Who a rotation has to wait for is noted at every round of the timers, not only once one is under way: the machines and
+        desktops with a report here now, and the phones' list, begun again where it was lost."""
+        from . import clientagent
+        names = []
+        for folder in (self.reports_dir, os.path.dirname(clientagent.report_path(self.reports_dir, "x"))):
+            try:
+                names += [f[:-len(".txt")] for f in os.listdir(folder) if f.endswith(".txt") and HOST.match(f[:-len(".txt")])]
+            except OSError:         # (nobody reported yet)
+                pass
+        try:
+            self._note_seen(names)
+            self._phone_put()
+        except (KiwiError, OSError, ValueError) as e:       # (they are read again before anything goes by them)
+            util.warn("control: who a rotation waits for was not noted: %s" % e)
 
     def _rotation_memory(self):
         """{"ca": {begun, ready, tried}, "wireguard:M": {switched, ready, tried}}: since when a rotation waits for
@@ -3119,7 +3136,10 @@ class Control:
         """The steps of a rotation the control node takes by itself (rotation_steps), as jobs of the user "control": a
         master's new WireGuard key switched in its maintenance window, a rotation finished when its time came. Each at
         most every half hour (a step that failed is tried again). Returns the jobs started."""
-        if self.locked() or self.restored() is not None:       # (a restored network: not before it is published)
+        if self.locked():
+            return []
+        self._keep_lists()
+        if self.restored() is not None:       # (a restored network: not before it is published)
             return []
         try:
             state = json.loads(util.read_text(os.path.join(self.fleet_dir, "secrets", "rotation.json")))
@@ -9466,10 +9486,10 @@ class Control:
         if self.locked() or self.clock() - self._asks_from > self.ASKING:
             return []
         try:
-            names = set(self._agent_keys())
+            names, seen = set(self._agent_keys()), self.agents_seen()
         except (KiwiError, OSError, ValueError):
             return []
-        return [n for n in self.agents_seen() if n in names
+        return [n for n in seen if n in names
                 and (n not in self._reported_at or not pieces.read_sums(self.pieces_dir, n))]
 
     ENGINE_AWAY = 150       # seconds without a report after which a machine that follows is said to be away
@@ -12447,38 +12467,63 @@ class Control:
             told += [x["new"] for x in vpn_next or [] if x.get("new") and x["new"] not in told]
             self._phone_put(name, seen=self.clock(), told=told[-8:])
 
-    def _phones_kept(self):
-        """What PHONES says: {name: {seen, told}} (note_phone), and of one that asked for the gateway nodes (device_near) `near`, when,
-        `key`, its own public key, and `by`, the master whose pre-shared key signed that question."""
+    def _phones_read(self):
+        """(PHONES as _phones_kept says it, whether that is what the file says)."""
+        from . import clientagent, config
+        now = self.clock()
         try:
             got = json.loads(util.read_text(os.path.join(self.dir, self.PHONES)))
         except (OSError, ValueError):
-            return {}
-        return got if isinstance(got, dict) else {}
+            got = None
+        if not isinstance(got, dict):
+            try:
+                desktops = set(clientagent.names(config.Fleet.load(self.fleet_path)))
+            except (KiwiError, OSError, ValueError):
+                desktops = set()
+            return {n: {"unsure": now} for n in self.devices() if n not in desktops}, False
 
-    def _phone_put(self, name, **what):
-        """This of a phone, beside what is kept of it. Never a secret: the file is on this machine's disk."""
+        def ok(e):
+            times = [e[k] for k in ("seen", "near", "unsure") if k in e] if isinstance(e, dict) else []
+            told = e.get("told", []) if times else None
+            return isinstance(told, list) and all(isinstance(k, str) for k in told) and all(
+                type(t) in (int, float) and math.isfinite(t) for t in times)
+        return {n: e if ok(e) else {"unsure": now} for n, e in got.items()}, all(map(ok, got.values()))
+
+    def _phones_kept(self):
+        """What PHONES says: {name: {seen, told}} (note_phone), and of one that asked for the gateway nodes (device_near) `near`, when,
+        `key`, its own public key, and `by`, the master whose pre-shared key signed that question. A list that is missing or damaged says
+        nothing about who has Kiwi, and never that nobody has: every device of the network that no agent looks after may ({unsure}: since
+        when that is not known), for PHONE_DAYS. The same for one entry that cannot be read."""
+        return self._phones_read()[0]
+
+    def _phone_put(self, name="", **what):
+        """This of a phone, beside what is kept of it; without a name, a list that was lost is begun again. Never a secret: the file is
+        on this machine's disk."""
         with self._phones_lock:
-            got = self._phones_kept()
-            got[name] = dict(got[name] if isinstance(got.get(name), dict) else {}, **what)
+            got, whole = self._phones_read()
+            if self.locked() if not whole else not name:        # (the store closed meanwhile: which devices there are is not known)
+                return
+            if name:
+                got[name] = {k: v for k, v in dict(got.get(name) or {}, **what).items() if k != "unsure"}
             util.write_text(os.path.join(self.dir, self.PHONES), json.dumps(got) + "\n", 0o600)
 
-    def kiwi_phones(self, now=None):
-        """{name: [the new keys it was told]}: the devices Kiwi carries, seen within PHONE_DAYS and still on the VPN."""
-        got = self._phones_kept()
+    def kiwi_phones(self, now=None, kept=None):
+        """{name: [the new keys it was told]}: the devices Kiwi carries, or may carry, seen within PHONE_DAYS and still on the VPN."""
+        got = self._phones_kept() if kept is None else kept
         now = self.clock() if now is None else now
         known = set(self.devices())
-        return {n: list(e.get("told") or []) for n, e in got.items() if isinstance(e, dict) and n in known
-                and now - (e.get("seen") or 0) < self.PHONE_DAYS * 86400}
+        return {n: list(e.get("told") or []) for n, e in got.items() if n in known
+                and now - max(e.get(k) or 0 for k in ("seen", "near", "unsure")) < self.PHONE_DAYS * 86400}
 
-    def phone_waits(self, old, new, phones=None):
+    def phone_waits(self, old, new):
         """[(name, why)]: the Kiwi phones with a tunnel to the master whose key goes from `old` to `new` that have not
         been told the new one: a switch now would cut them off (docs/design/phone-vpn.md)."""
-        out = []
-        for n, told in sorted((self.kiwi_phones() if phones is None else phones).items()):
+        out, kept = [], self._phones_kept()
+        for n, told in sorted(self.kiwi_phones(kept=kept).items()):
             keys = set(re.findall(r"(?m)^\s*PublicKey\s*=\s*(\S+)\s*$", self.device_config(n) or ""))
             if (old in keys or new in keys) and new not in told:
-                out.append((n, "Kiwi on it has not fetched the new WireGuard key yet: it does when Kiwi is opened"))
+                out.append((n, "it is not known whether Kiwi on it has the new WireGuard key" if "unsure" in kept[n] else
+                            "Kiwi on it has not fetched the new WireGuard key yet: it does when Kiwi is opened"))
         return out
 
     def device_vpn_next(self, config):

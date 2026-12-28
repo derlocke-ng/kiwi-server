@@ -10505,11 +10505,7 @@ def _rotation_waits(args, fleet, what, master=None):
     reports = os.environ.get("KIWI_AGENT_REPORTS")
     fleet_dir = os.path.dirname(os.path.abspath(args.fleet))
     if reports is not None:
-        try:
-            seen = json.loads(util.read_text(os.environ.get("KIWI_AGENTS_SEEN") or ""))
-        except (OSError, ValueError):
-            seen = []
-        machines, desktops = rotate.agent_reports(fleet, reports, seen if isinstance(seen, list) else [])
+        machines, desktops = rotate.agent_reports(fleet, reports, rotate.agents_seen(fleet, os.environ.get("KIWI_AGENTS_SEEN") or ""))
         # (the apps each machine's containers are of: the pieces' sums beside the reports, in the control node's memory)
         parts = {n: (piecesmod.read_sums(os.path.join(os.path.dirname(reports), "pieces"), n) or {}).get("parts") or {}
                  for n in machines}

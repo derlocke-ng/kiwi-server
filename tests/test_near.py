@@ -674,6 +674,7 @@ class TestPhoneAtHome(AtHome):
 
     def test_what_the_masters_were_told_of_it_stays(self):
         c = self.with_phone()
+        write(os.path.join(c.dir, c.PHONES), "{}")
         c.note_phone("pixel", [{"new": "K"}])
         self.asks(c)
         self.assertEqual(c.kiwi_phones(), {"pixel": ["K"]})

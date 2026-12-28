@@ -128,11 +128,7 @@ def _serves(fleet, name):
     reports = os.environ.get("KIWI_AGENT_REPORTS")
     if not reports:
         return {}
-    try:
-        seen = json.loads(util.read_text(os.environ.get("KIWI_AGENTS_SEEN") or ""))
-    except (OSError, ValueError):
-        seen = []
-    said = rotate.agent_reports(fleet, reports, seen if isinstance(seen, list) else [])[0]
+    said = rotate.agent_reports(fleet, reports, rotate.agents_seen(fleet, os.environ.get("KIWI_AGENTS_SEEN") or ""))[0]
     others = {mark(c) for n in federation.partners(fleet.dir) if n != name for c in held(fleet, n).values()}
     out = {}
     for short, (h, _key) in _machines(fleet).items():

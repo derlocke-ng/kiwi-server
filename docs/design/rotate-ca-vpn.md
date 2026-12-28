@@ -153,6 +153,14 @@ control node with, the master keys their tunnels name, the new keys announced to
 master its VPN server's key. Nothing secret. `kiwi-server rotate … --finish --skip NAME` leaves a
 machine out (one that is gone for good).
 
+The control node keeps two lists on its disk for this: the names of the machines and desktops whose
+agents have reported once (`agents-seen.json`), and the phones Kiwi carries with the keys each was told
+(`kiwi-phones.json`). It keeps them all the time, not only during a rotation, and both go to the spare
+control node. A list that is missing or damaged is not known, never empty: every desktop counts as one
+that reported once, and every device with a tunnel to the master as one that may have Kiwi, until it
+reports, asks, or was not heard of for 30 days. The control node writes the list anew like that. Until
+then it does not switch by itself, and a finish names who it waits for.
+
 Once nothing waits, the control node finishes by itself a day later, with an audit line and a
 notification; the row says when. Someone falling behind in between starts the day again.
 

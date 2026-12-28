@@ -1482,6 +1482,32 @@ def desk_told(text):
     return out
 
 
+def seen_names(path):
+    """The machines and desktops whose agents have reported to the control node once, as the list `path` says it; None: not known, the
+    list is missing, damaged or cannot be read."""
+    try:
+        got = json.loads(util.read_text(path))
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, list) and all(isinstance(n, str) for n in got) else None
+
+
+def agents_seen(fleet, path):
+    """The same, never "nobody" for a list that is not known: then every desktop of the network may have reported once, and every
+    machine too unless the network's state says which were applied (agent_reports counts those itself)."""
+    from . import clientagent, fleetstate
+    got = seen_names(path)
+    if got is not None:
+        return got
+    try:
+        out = set(clientagent.names(fleet))
+    except KiwiError:
+        out = set()
+    if not isinstance(fleetstate.read(os.path.dirname(os.path.abspath(fleet.path))).get("applied"), dict):
+        out |= set(fleet.hosts)
+    return sorted(out)
+
+
 def agent_reports(fleet, reports_dir, seen=()):
     """({machine: its last report or None}, {desktop: its last report or None}): those whose agents must have what a
     rotation brings. A machine that was applied once, or that reported; a desktop that reported (now, or once:
@@ -1505,8 +1531,8 @@ def agent_reports(fleet, reports_dir, seen=()):
     desktops = {}
     try:
         names = sorted(clientagent.names(fleet))
-    except KiwiError:
-        names = []
+    except KiwiError:           # (the ones that reported are waited for all the same)
+        names = sorted(n for n in seen if n not in fleet.hosts)
     for n in names:
         text = read(clientagent.report_path(reports_dir, n)) if reports_dir else None
         if text is not None or n in seen:

@@ -2402,7 +2402,13 @@ class Control:
             pub = {n: (storemod.public_of(k) if storemod.is_identity(k) else k) for n, k in (stay or {}).items()} if stay else {}
             # done when the store has this move's keys: its recovery key's too, so that another move made
             # meanwhile (a computer's, say) is never taken for this one
-            if not was and mine and self._moved_with(dict(pub, recovery=mine)):
+            try:
+                moved = not was and mine and self._moved_with(dict(pub, recovery=mine))
+            except (KiwiError, OSError):        # not known now: neither done nor cancelled. Its next question looks at the store again
+                with self._moves_lock:
+                    self.__dict__.setdefault("_moves", {}).pop(move_id, None)
+                raise e
+            if moved:
                 now = {n for n, _k in self.store.ways()}
                 got = {"dropped": [n for n in before if n not in now and n not in ("recovery", storemod.EMERGENCY)], "old": self.store.old_files()}
                 self._move_state(move_id, state="done", dropped=got["dropped"])
@@ -3313,7 +3319,11 @@ class Control:
                 self.audit(who, "opened the secret store", address=address)
             elif storemod.public_of(identity) != self._control_key():
                 raise KiwiError("wrong password")
-        except KiwiError:
+        except KiwiError as e:
+            if isinstance(e, util.LockBusy) or util.named(e, "store-in-use"):       # (says nothing about the password: no wrong try)
+                util.warn("login: %s" % e)
+                self._login_why.set("The secret store is busy. Try again in a minute.")
+                return None
             recent.append(now)
             self.audit(who, "login failed", address=address)
             return None
@@ -3610,6 +3620,14 @@ class Control:
                 self.audit("control", "closed: the pushed secret store does not open with the old password")
                 self._say_replaced(lost)
                 return "locked"
+            except (KiwiError, OSError) as e:
+                # The new store is open and a fleet file beside it is not (a full RAM, a damaged file): every job would find no network.
+                if any(os.path.islink(p) and not os.path.exists(p) for p in map(self._fleet_file, FLEET_FILES)):
+                    self.answers.keep_own()
+                    self._close(rescued=True)
+                    self.audit("control", "closed: the network data that came in does not open: %s" % (str(e).splitlines() or ["?"])[0][:160])
+                    self._say_replaced(lost)
+                raise
 
     def _keep_unsaved(self):
         def keep(name, data):

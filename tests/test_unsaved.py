@@ -496,6 +496,46 @@ class Restarted(WebBase):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
         self.assertTrue(self.has("pushed.conf"))
 
+    def test_a_busy_store_is_no_wrong_password(self):
+        """Six logins while another process held the store locked the person out for ten minutes."""
+        c = self.c
+        c._close()
+        with mock.patch.object(c, "_open", side_effect=util.NamedError("store-in-use", "in use")):
+            for _ in range(6):
+                self.assertIsNone(c.login(self.PW, "192.168.1.7"))
+        self.assertIn("busy", c._login_why.get())
+        self.assertFalse(c.failures.get("192.168.1.7"))
+        self.assertTrue(c.login(self.PW, "192.168.1.7"))
+
+    def test_a_pushed_settings_file_that_does_not_open_leaves_no_half_open_network(self):
+        """The new store was open, fleet.yaml led to a file in RAM that was gone: every job found no network, and the next look
+        called the file removed."""
+        from kiwiserver import auditwords
+        c, st = self.c, self.c.store
+        self.pushed_over_ssh()
+        fleet = util.read_bytes(c.fleet_path + ".age")
+        util.write_bytes(c.fleet_path + ".age", fleet[:-9], 0o600)          # cut on its way
+        util.write_text(c.fleet_path, "changed")
+        real, seen = storemod.decrypt_file, []
+
+        def damaged(key, path):
+            if path == c.fleet_path + ".age":
+                seen.append(path)
+                raise util.KiwiError("the file is damaged")
+            return real(key, path)
+        with mock.patch.object(storemod, "decrypt_file", damaged), self.assertRaisesRegex(util.KiwiError, "damaged"):
+            c.reload_if_pushed()
+        self.assertTrue(seen and c.locked())
+        self.assertFalse(os.path.lexists(c.fleet_path) or os.path.lexists(st.link))
+        saved, = [f for f in os.listdir(c.dir) if f.startswith("fleet.yaml.age.unsaved-")]
+        self.assertEqual(storemod.decrypt_file(self.secret, os.path.join(c.dir, saved)), b"changed")
+        sentence, = [line for line in self.said() if line.startswith("closed: the network data that came in")]
+        self.assertEqual(auditwords.said({"what": sentence})["title"], "Store closed")
+        self.assertFalse(any("was removed here" in line for line in self.said()))
+        util.write_bytes(c.fleet_path + ".age", fleet, 0o600)
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        self.assertTrue(self.has("pushed.conf"))
+
     def test_push_of_another_list_and_a_new_file(self):
         st = self.c.store
         old = storemod.snapshot(st.link)

@@ -1141,10 +1141,14 @@ def seal(fleet_dir, fleet_name, st):
         os.remove(os.path.join(fleet_dir, KEYS_NOTE))
 
 
-def _received(got):
-    """The list of keys from another computer, checked before even asking the keyring about it."""
-    if not isinstance(got, dict) or not all(isinstance(got.get(n), bytes) and got[n] for n in ("secrets.age", "fleet.yaml.age", "secrets.recipients")):
+def _received(got, whole=True):
+    """The list of keys from another computer, checked before even asking the keyring about it. Not `whole`: a control node that lost
+    its fleet file is repaired by the next controller that syncs, so only the secret store has to be there."""
+    if not isinstance(got, dict) or not all(isinstance(got.get(n), bytes) and got[n]
+                                            for n in ("secrets.age", "fleet.yaml.age", "secrets.recipients") if whole or n == "secrets.age" or n in got):
         raise KiwiError("The network data is incomplete. Check the fleet file, the secret store and its list of keys")
+    if "secrets.recipients" not in got:
+        return ""
     try:
         listed = got["secrets.recipients"].decode()
     except UnicodeError:
@@ -1177,6 +1181,17 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None
     """What came from the node or the folder (`way`), opened with this computer's key and put in place."""
     listed = _received(got)
     st.recover_move()
+
+    def nothing_here():
+        # A request to join through a folder leaves just its list of keys here. No first pull owns existing settings.
+        for name in (*PLAIN, "secrets", "control/salt", "secrets.recipients"):
+            path = _local(fleet_dir, fleet_name, name)
+            if name == "secrets.recipients" and folder_of(fleet_dir) and os.path.isfile(path) and st.store_id() == storemod.list_id(listed):
+                continue
+            if os.path.lexists(path) or name in PLAIN and os.path.lexists(path + ".age"):
+                raise util.NamedError("changed-here", "%s is already here. Choose an empty folder for this network" % path)
+    if not st.exists():
+        nothing_here()              # (before anything of ours is made there)
     tmp = util.tmp_name(os.path.join(fleet_dir, "control", ".pull.age"))
     os.makedirs(os.path.dirname(tmp), mode=0o700, exist_ok=True)
     plain = {}
@@ -1197,13 +1212,7 @@ def _take(fleet_dir, fleet_name, st, got, key, way=STAMP, force=False, came=None
             raise util.NamedError("changed-here", "the network data changed here while it was coming in. Sync again")
         was_open, had = st.is_open(), st.exists()
         if not had:
-            # A request to join through a folder leaves just its list of keys here. No first pull owns existing settings.
-            for name in (*PLAIN, "secrets", "control/salt", "secrets.recipients"):
-                path = _local(fleet_dir, fleet_name, name)
-                if name == "secrets.recipients" and folder_of(fleet_dir) and os.path.isfile(path) and st.store_id() == storemod.list_id(listed):
-                    continue
-                if os.path.lexists(path) or name in PLAIN and os.path.lexists(path + ".age"):
-                    raise util.NamedError("changed-here", "%s is already here. Choose an empty folder for this network" % path)
+            nothing_here()
         before = _tree(fleet_dir, fleet_name, key) if had and way == FOLDER_STAMP and remote_of(fleet_dir) else None
         files, in_ram = {}, {}
         if force and had and original != _stamp(fleet_dir, way)[0]:
@@ -1385,7 +1394,7 @@ def _out_now(names):
 def _there_tree(fleet_dir, got, key):
     """The other side's copy as {path: bytes}, opened in memory: as `_tree` says this one."""
     from . import merge
-    _received(got)
+    _received(got, whole=False)
     there = merge.store_tree(got["secrets.age"], key)
     os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
     tmp = util.tmp_name(os.path.join(fleet_dir, "control", ".merge.age"))
@@ -2789,6 +2798,22 @@ def _first(fleet_dir, folder, manifest, tree, key, force):
                             "kiwi-server control join asks to join, --force takes it unchecked")))
 
 
+def _join_key(st, fleet_dir, folder, key_file):
+    """The new controller's key into its keyring, or into `key_file`; its public half."""
+    held = storemod.keyring_held(st.store_id()) if not key_file else None    # (no answer: no new key over what it may hold)
+    if not key_file and held and storemod.held_pq(held) == st.pq():      # (the other kind: from before a move)
+        raise KiwiError("a controller key for this network is in this controller's keyring already (it holds the network "
+                        "somewhere, or asked before): %s" % util.do("open its fleet file, then Sync now", "kiwi-server control pull %s --dir %s"
+                                                                    % (os.path.join(fleet_dir, "fleet.yaml"), folder)))
+    secret, public = storemod.keygen(st.pq())
+    if key_file:
+        util.write_text(key_file, secret + "\n", 0o600)
+    elif not storemod.keyring_change(st.store_id(), held, secret):
+        raise KiwiError("no keyring took the controller key (secret-tool): name a file for it with --identity FILE, "
+                        "on a disk that is encrypted")
+    return public
+
+
 def request_join(fleet_dir, folder, name, key_file=None):
     """A new computer asks to join through the folder: it makes its key and leaves the public
     half in requests/. Returns the public key."""
@@ -2805,20 +2830,18 @@ def request_join(fleet_dir, folder, name, key_file=None):
     os.makedirs(os.path.join(fleet_dir, "control"), mode=0o700, exist_ok=True)
     if any(n == name for n, _k in storemod.list_ways(listed)):
         raise KiwiError("a controller called %s can open this network already: choose another name (--name)" % name)
-    util.write_bytes(st.recipients, got["secrets.recipients"], 0o644)
     if key_file and os.path.isfile(key_file):
         raise KiwiError("%s exists: a controller key file is written once" % key_file)
-    held = storemod.keyring_held(st.store_id()) if not key_file else None    # (no answer: no new key over what it may hold)
-    if not key_file and held and storemod.held_pq(held) == st.pq():      # (the other kind: from before a move)
-        raise KiwiError("a controller key for this network is in this controller's keyring already (it holds the network "
-                        "somewhere, or asked before): %s" % util.do("open its fleet file, then Sync now", "kiwi-server control pull %s --dir %s"
-                                                                    % (os.path.join(fleet_dir, "fleet.yaml"), folder)))
-    secret, public = storemod.keygen(st.pq())
-    if key_file:
-        util.write_text(key_file, secret + "\n", 0o600)
-    elif not storemod.keyring_change(st.store_id(), held, secret):
-        raise KiwiError("no keyring took the controller key (secret-tool): name a file for it with --identity FILE, "
-                        "on a disk that is encrypted")
+    was = util.read_bytes(st.recipients) if os.path.isfile(st.recipients) else None
+    util.write_bytes(st.recipients, got["secrets.recipients"], 0o644)
+    try:
+        public = _join_key(st, fleet_dir, folder, key_file)
+    except BaseException:           # (a list alone in the folder would keep every later first pull out of it)
+        if was is None:
+            os.remove(st.recipients)
+        else:
+            util.write_bytes(st.recipients, was, 0o644)
+        raise
     _ask(folder, name, public)
     _remember_folder(fleet_dir, folder)
     return public

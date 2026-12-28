@@ -1309,6 +1309,19 @@ class TestMoveThroughTheNode(Cuts, Moves, StoreBase):
         begun.join(30)
         self.assertEqual(went, [None])
 
+    def test_a_rekey_whose_end_cannot_be_read_now_is_asked_about_again(self):
+        """It counted as running until the control node started anew, and the computer asked for nothing."""
+        self.needs_pq()
+        move_id, secret = "ab" * 16, store.keygen(True)[0]
+        public = store.public_of(secret)
+        self.c.keys_move_begin(move_id, "desktop")
+        with mock.patch.object(self.c, "_keys_move", side_effect=KiwiError("the disk failed")), \
+                mock.patch.object(self.c, "_moved_with", side_effect=KiwiError("Cannot read the list of controller keys. Try again")), \
+                self.assertRaisesRegex(KiwiError, "the disk failed"):
+            self.c.keys_move(PW, "desktop", recovery=store.keygen(True)[1], stay={"desktop": public}, move_id=move_id)
+        self.assertIsNone(self.c.keys_move_state(move_id))
+        self.assertEqual(self.c.keys_move_state(move_id, public)["state"], "cancelled")     # (read again: it did not happen)
+
     def test_a_late_request_changes_nothing_once_its_id_was_given_up(self):
         self.needs_pq()
         move_id, public = "ab" * 16, store.keygen(True)[1]

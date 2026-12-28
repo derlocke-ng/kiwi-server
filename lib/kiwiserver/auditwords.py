@@ -26,6 +26,7 @@ WORDS = (
     (r"secret store opened by itself: .*", "Store opened", "By the key on its encrypted disk"),
     (r"closed the secret store", "Store closed", ""),
     (r"closed: the pushed secret store .*", "Store closed", "The pushed one has another password"),
+    (r"closed: the network data that came in does not open: .*", "Store closed", "The network data that came in does not open"),
     (r"its disk is not encrypted: .*", "Store stays closed", "This disk is not encrypted: log in to open it"),
     (r"the secret store's Clevis binding was not set up: .*", "Clevis binding failed", "Log in to open the store"),
     (r"a new recovery key", "New recovery key", ""),

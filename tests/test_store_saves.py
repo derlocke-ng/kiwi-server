@@ -356,6 +356,7 @@ class TestOneKeyAtATime(tk.StoreBase):
                 controlsync.request_join(os.path.join(self.tmp, "new"), folder, "here")
         self.assertEqual(store.keyring_get(sid), other)
         self.assertFalse(controlsync.requests(folder))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "new", store.RECIPIENTS)))       # (alone it would keep every first pull out)
 
     def test_two_joins_cannot_replace_each_others_key(self):
         import concurrent.futures

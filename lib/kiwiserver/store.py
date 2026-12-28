@@ -631,11 +631,15 @@ def rewrapped(fleet_dir, changes):
             note = json.loads(util.read_text(path))
         except (OSError, ValueError):
             continue
+        if not isinstance(note, dict):
+            continue
+        was = json.dumps(note)
         for slot in ("before", "after"):
             for old, new in changes.items():
                 if note.get(slot) and _item(old) in _items(note, slot):
                     note["also_" + slot] = sorted(_items(note, slot) - {note[slot]} | {_item(new)})
-        util.write_text(path, json.dumps(note) + "\n", 0o600)
+        if json.dumps(note) != was:
+            util.write_text(path, json.dumps(note) + "\n", 0o600)
 
 
 def _items(note, slot):
@@ -1758,7 +1762,12 @@ class Store:
         os.makedirs(folder, mode=0o700, exist_ok=True)
         fd, path = tempfile.mkstemp(prefix=name + ".age.unsaved-", dir=folder)
         os.close(fd)
-        util.write_bytes(path, blob, 0o600)
+        try:
+            util.write_bytes(path, blob, 0o600)
+        except OSError:                 # (a full disk: no empty file that looks like kept changes)
+            with contextlib.suppress(OSError):
+                os.remove(path)
+            raise
         util.warn("Your changes are kept in %s" % path)
         return path
 

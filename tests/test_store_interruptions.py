@@ -1093,6 +1093,30 @@ with mock.patch.object(util.time, 'monotonic', side_effect=[0, 60]):
         self.assertEqual((util.read_text(self.f.path), util.read_text(os.path.join(self.tmp, kept, "fleet.yaml"))), ("new fleet", "mine"))
         self.assertFalse(st.swap_begun())
 
+    def test_a_first_pull_into_a_used_folder_makes_nothing_there(self):
+        got = controlsync._blobs(self.tmp, "fleet.yaml", self.st)
+        for mine in ("fleet.yaml", "secrets"):
+            there = os.path.join(self.tmp, "another-" + mine)
+            os.makedirs(there)
+            tk.write(os.path.join(there, mine), "of another network")
+            with self.assertRaisesRegex(KiwiError, "already here"):
+                controlsync._take(there, "fleet.yaml", store.Store(there), got, self.key)
+            self.assertEqual(os.listdir(there), [mine])
+
+    def test_a_change_kept_on_a_full_disk_leaves_no_empty_file(self):
+        with mock.patch.object(util, "write_bytes", side_effect=OSError("No space left on device")), self.assertRaises(OSError):
+            self.st.keep("secrets", b"mine")
+        folder = os.path.join(self.tmp, "control")
+        self.assertFalse([f for f in (os.listdir(folder) if os.path.isdir(folder) else []) if "unsaved" in f])
+
+    def test_another_password_touches_only_a_note_that_names_the_key(self):
+        note = os.path.join(self.tmp, store.JOURNAL)
+        os.makedirs(os.path.dirname(note), exist_ok=True)
+        for text in ('{"before": "1", "after": "2"}', "[]", "1"):
+            util.write_text(note, text)
+            store.rewrapped(self.tmp, {"held": "again"})
+            self.assertEqual(util.read_text(note), text)
+
     def test_ssh_lock_when_the_holder_is_gone(self):
         host = types.SimpleNamespace(role_settings={"docker_dir": "-data"})
         os.makedirs(os.path.join(self.tmp, "-data", "kn-control"))

@@ -5519,11 +5519,12 @@ def secrets_store(args):
             if older:
                 with contextlib.suppress(KiwiError):        # (another password: it stays as it is)
                     changes[older] = again(store.unwrap(older, now) if store.is_wrapped(older) else older)
-            store.rewrapped(st.dir, changes)
-            if not store.keyring_change(sid, held, wrapped):
-                return False
-            if older in changes and not store.keyring_change(sid + store.BEFORE, older, changes[older]):
-                util.warn("the controller key of before keeps the password of before in the keyring")
+            with store.keyring_lock():      # (the end of a rekey in another process reads the note and the keyring as one)
+                store.rewrapped(st.dir, changes)
+                if not store.keyring_change(sid, held, wrapped):
+                    return False
+                if older in changes and not store.keyring_change(sid + store.BEFORE, older, changes[older]):
+                    util.warn("the controller key of before keeps the password of before in the keyring")
             return True
         if args.off:
             if not change(key, lambda k: k):

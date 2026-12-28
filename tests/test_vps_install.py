@@ -14,6 +14,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 from kiwiserver import cli, config, control, controlsync, fleetstate, install as installmod, machtable, netcup, providers, recovery, remote, roles, ui, util  # noqa: E402
+import kiwi_test  # noqa: E402
 from test_names import FLEET  # noqa: E402
 
 
@@ -43,6 +44,7 @@ def run(client, *argv):
 def install(pipe, path, server, stop):
     """The first command waits inside the provider calls. No sleep to guess when the other one should run."""
     os.environ["XDG_RUNTIME_DIR"] = os.path.dirname(path)       # the control node and a terminal can have different ones
+    kiwi_test.own_server_locks()
     client = provider()
 
     def step(what):

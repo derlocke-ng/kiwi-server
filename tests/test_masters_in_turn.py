@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
-from kiwiserver import careful, cli, connect as connectmod, control as controlmod, jobsummary, remote, util  # noqa: E402
+from kiwiserver import careful, cli, connect as connectmod, control as controlmod, jobsummary, remote, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 from test_careful import host  # noqa: E402
 from test_kiwiserver import Base, StoreBase, apart, eventually, have  # noqa: E402
@@ -343,7 +343,7 @@ class TestUpdateTakesThemInTurn(Base):
 
     def stopped_update(self, needs):
         """An update of gate that stops at its last look, with `needs` as careful.needs_restart: the calls that end its minutes."""
-        from kiwiserver import tangkeys, unlock
+        from kiwiserver import tangkeys
         with mock.patch.object(careful, "needs_restart", needs), mock.patch.object(careful, "kept_from_restart", return_value=""), \
                 mock.patch.object(tangkeys, "acts", return_value="planned"), mock.patch.object(unlock, "wanted", return_value=True), \
                 mock.patch.object(unlock, "waiting_place", return_value=None), mock.patch.object(unlock, "ring_servers", return_value={}), \
@@ -360,13 +360,13 @@ class TestUpdateTakesThemInTurn(Base):
             if not windows:
                 windows.append(None)
                 return True, BOOT
-            windows[0] = cli.fleet_state(self.f)["unlock_windows"][h.name]
+            windows[0] = cli.fleet_state(self.f)["unlock_planned"][h.name]
             cli.unlock_disks(self.f, {}, [h.name], minutes=60)
             windows.append(cli.fleet_state(self.f)["unlock_windows"][h.name])
             raise KiwiError("no boot ID")
         self.assertEqual(self.stopped_update(needs), [windows[0]])      # (the update's own minutes at its Tang servers, by their name)
         self.assertGreater(windows[1], windows[0])
-        self.assertEqual(cli.fleet_state(self.f)["unlock_windows"].get("gate"), windows[1])
+        self.assertEqual(unlock.minutes_until(cli.fleet_state(self.f), "gate"), windows[1])
 
     def test_a_window_from_before_the_update_stays(self):
         """An hour of Unlock disk, or its last five minutes, and then the update's minutes: only those end with it."""
@@ -376,7 +376,7 @@ class TestUpdateTakesThemInTurn(Base):
                 cli.change_state(self.f, lambda st: st.setdefault("unlock_windows", {}).__setitem__("gate", had))
 
                 def needs(h, tgt):
-                    looked.append(cli.fleet_state(self.f)["unlock_windows"][h.name])
+                    looked.append(unlock.minutes_until(cli.fleet_state(self.f), h.name))
                     if len(looked) > 1:
                         raise KiwiError("no boot ID")
                     return True, BOOT
@@ -384,7 +384,7 @@ class TestUpdateTakesThemInTurn(Base):
                 self.assertEqual(len(ended), 1)
                 self.assertNotEqual(ended, [had])
                 self.assertEqual(looked[1], max(had, ended[0]))
-                self.assertEqual(cli.fleet_state(self.f)["unlock_windows"].get("gate"), had if left > 0 else None)
+                self.assertEqual(unlock.minutes_until(cli.fleet_state(self.f), "gate"), had)
                 self.assertFalse(cli.fleet_state(self.f).get("unlock_planned"))
 
     def test_a_new_boot_needs_its_own_unlock_checks(self):

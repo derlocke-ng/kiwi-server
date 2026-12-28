@@ -1,5 +1,6 @@
 """A network and the control node's workers live as long as their test."""
 import os
+import socket
 import threading
 import unittest
 from unittest import mock
@@ -10,6 +11,25 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def checkout():
     # The image running the tests may have a kiwi-server of its own.
     unittest.enterModuleContext(mock.patch.dict(os.environ, KIWI_SERVER_HOME=ROOT))
+
+
+def own_server_locks(shard=None):
+    """An install's lock holds for the whole computer (cli._local_install), and every test installs the same made-up server 7:
+    each process of run-parallel.py has a name of its own for it (28 Dec 2026: two installs of two shards met). `shard`: that
+    process says so for itself and for those its tests start; without one, a process that a test started asks."""
+    if shard:
+        os.environ["KIWI_TEST_SHARD"] = str(shard)
+    mark = os.environ.get("KIWI_TEST_SHARD")
+    if not mark:
+        return
+
+    def named(real):
+        def call(self, address):
+            ours = isinstance(address, str) and address.startswith("\0kiwi-server-netcup-")
+            return real(self, address + "-" + mark if ours else address)
+        return call
+    for what in ("bind", "connect"):
+        setattr(socket.socket, what, named(getattr(socket.socket, what)))
 
 
 def own_network(test):

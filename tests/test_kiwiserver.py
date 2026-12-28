@@ -19125,7 +19125,7 @@ class TestStoreKinds(StoreBase):
             again = self.control()
             kept = store.decrypt_file(key, os.path.join(again.dir, "fleet.yaml.age.unsaved-2.369"))
             self.assertIn(b"# only in memory", kept)
-            self.assertIn("look whether a setting is missing", str(again.audit_tail(3)))
+            self.assertIn("look whether a setting is missing", str(again.audit_tail(8)))
             util.write_bytes(st.file, util.read_bytes(st.file)[:-1], 0o600)
             os.unlink(os.path.join(ram, c.NOTE)) if os.path.exists(os.path.join(ram, c.NOTE)) else None
             util.write_text(os.path.join(ram, name), text, 0o600)
@@ -20160,12 +20160,13 @@ class TestControl(StoreBase):
         other = controlmod.Control(os.path.join(self.tmp, "node2", "fleet.yaml"), kiwi_cmd=fake, run_dir=os.path.join(self.tmp, "ram3"))
         self.assertTrue(other.restore_run(other.setup_code(), new, older, recovery, address="192.168.1.9", unsigned=True)[1])
         self.assertIn("from a network backup without a signature", json.dumps(other.audit_tail(5)))
+        other.store.lock()                  # (another machine: here both have the same memory)
         got = c.restore_run(c.setup_code(), new, copy, recovery, address="192.168.1.9")
         self.assertIsNone(got[0])                   # (a copy with its store keeps its recovery key: no new one)
         self.assertTrue(got[1])
         self.assertFalse(c.fresh())
         self.assertEqual(sorted(n for n in os.listdir(folder) if not os.path.islink(os.path.join(folder, n))),
-                         [".kiwi-state.json", "control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
+                         [".kiwi-state.json", ".push.lock", "control", "federation.yaml.age", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertEqual(json.loads(util.read_text(os.path.join(folder, ".kiwi-state.json"))), {"applied": {"a": 1700000000}})
         self.assertEqual(sorted(os.listdir(c.dir)), ["audit.jsonl", "controller-persons.json", "data-shape", "restored.json", "salt"])
         # nothing of it reaches the machines until a person publishes it (recovery audit, 9 Dec 2026)
@@ -20350,9 +20351,31 @@ class TestControlSync(StoreBase):
         self.assertEqual({n: util.read_bytes(os.path.join(os.path.dirname(self.f.path), n)) for n in here}, here)
         util.write_bytes(os.path.join(self.node, "secrets.age"), blob, 0o600)     # and a store without its fleet file
         os.remove(os.path.join(self.node, "fleet.yaml.age"))
-        with self.assertRaisesRegex(KiwiError, "not whole"):
+        with self.assertRaisesRegex(KiwiError, "incomplete"):
             controlsync.pull(self.f, self.h, "t")
         self.assertEqual({n: util.read_bytes(os.path.join(os.path.dirname(self.f.path), n)) for n in here}, here)
+
+    def test_a_save_during_a_pull_stays_here(self):
+        from kiwiserver import merge
+        self.init()
+        controlmod.Control(self.f.path, run_dir=os.path.join(self.tmp, "ram")).set_password(self.PW)
+        controlsync.push(self.f, self.h, "t")
+        st = store.Store.for_fleet(self.f.path)
+        changed = util.read_bytes(self.f.path) + b"# changed on the control node\n"
+        util.write_bytes(os.path.join(self.node, "fleet.yaml.age"), store.encrypt_bytes(st.recipients, changed), 0o600)
+        read = merge.store_tree
+
+        def meanwhile(*a):
+            data = read(*a)
+            write(os.path.join(self.secrets, "here"), "added meanwhile")
+            st.sync()
+            return data
+        with mock.patch.object(merge, "store_tree", meanwhile), self.assertRaisesRegex(KiwiError, "changed"):
+            controlsync.pull(self.f, self.h, "t")
+        self.assertNotEqual(util.read_bytes(self.f.path), changed)
+        st.lock()
+        st.unlock(store.keyring_get(st.store_id()))
+        self.assertEqual(util.read_text(os.path.join(self.secrets, "here")), "added meanwhile")
 
     def test_a_save_right_after_a_pull_goes_with_the_next_push(self):
         """The record of the sync is what was put in place: a save right after it goes with the next push (a review, 25 Dec 2026)."""
@@ -20415,6 +20438,7 @@ class TestControlSync(StoreBase):
         os.remove(os.path.join(os.path.dirname(self.f.path), merge.BASE))
         controlsync.push(self.f, self.h, "t")
         # the node changed the fleet file, and so did this copy, elsewhere in it: one copy of the two
+        store.Store.for_fleet(self.f.path).lock()                # (one runtime directory here: the node's turn again)
         n = controlmod.Control(fleet, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram4"))
         self.assertTrue(n.login(self.PW))
         with open(fleet, "a") as fh:
@@ -24852,6 +24876,7 @@ class TestControllers(StoreBase):
         """A new control node, with the network from this network backup; the laptop finds it where the one before was."""
         from kiwiserver import web
         n = controlmod.Control(os.path.join(self.tmp, where, "fleet.yaml"), kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, where + "-ram"))
+        self.n.store.lock()                 # (that machine is gone: here both have the same memory)
         self.session = n.restore_run(n.setup_code(), self.PW, copy, self.recovery)[1]
         _server, port = serve_app(self, web.make_app(n), log_level="error")
         remote_file = os.path.join(os.path.dirname(self.laptop), "control", "remote")
@@ -28689,7 +28714,7 @@ class TestFirstRunPage(StoreBase):
         # at rest: the encrypted files only, as after a first run
         rest = self.disk_of(folder)
         # (and the note that the restored network waits to be published: a time, nothing secret)
-        self.assertEqual(sorted(rest), ["control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt", "fleet.yaml.age",
+        self.assertEqual(sorted(rest), [".push.lock", "control/audit.jsonl", "control/controller-persons.json", "control/data-shape", "control/restored.json", "control/salt", "fleet.yaml.age",
                                         "secrets.age", "secrets.recipients"])
         for name, blob in rest.items():
             for plain in (b"203.0.113.7", b"AGE-SECRET-KEY", recovery.lower().encode(), new.encode(), self.PW.encode()):

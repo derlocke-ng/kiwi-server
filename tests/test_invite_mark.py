@@ -111,6 +111,7 @@ class TestInviteMark(unittest.TestCase):
         # (into the keyring, not a key file: with a key file the keyring is not asked at all)
         with mock.patch.object(controlsync, "Api", Answers), mock.patch.object(controlsync, "pull_api", lambda *a, **k: None), \
                 mock.patch.object(controlsync.storemod, "keyring_held", lambda store_id: asked.append(store_id)), \
+                mock.patch.object(controlsync.storemod, "keyring_read", return_value=(None, True)), \
                 mock.patch.object(controlsync.storemod, "keyring_put", lambda store_id, secret: put.append(store_id) or True), \
                 mock.patch.object(controlsync.storemod, "keygen", lambda pq=False: kinds.append(pq) or ("SECRET", "age1public")):
             controlsync.join(os.path.join(self.tmp, "laptop"), "%s/#join=%s.%s" % (URL, RAW, util.ca_mark(REAL)), "laptop")

@@ -19071,7 +19071,7 @@ class TestStoreKinds(StoreBase):
             again = self.control()
             kept = store.decrypt_file(key, os.path.join(again.dir, "fleet.yaml.age.unsaved-2.369"))
             self.assertIn(b"# only in memory", kept)
-            self.assertIn("look whether a setting is missing", str(again.audit_tail(3)))
+            self.assertIn("look whether a setting is missing", str(again.audit_tail(8)))
             util.write_bytes(st.file, util.read_bytes(st.file)[:-1], 0o600)
             os.unlink(os.path.join(ram, c.NOTE)) if os.path.exists(os.path.join(ram, c.NOTE)) else None
             util.write_text(os.path.join(ram, name), text, 0o600)

@@ -241,7 +241,7 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual([n for n, _k in self.c.store.ways()], ["recovery", "control", "phone"])
         self.assertEqual(dict(self.c.store.ways())["phone"], public)
         self.assertFalse(self.c.store.pq())
-        on_disk = sorted(n for n in os.listdir(self.dir) if not os.path.islink(os.path.join(self.dir, n)))
+        on_disk = sorted(n for n in os.listdir(self.dir) if n != ".push.lock" and not os.path.islink(os.path.join(self.dir, n)))
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         # the phone's key opens the secret store and the fleet file: it manages the network at once
         self.assertIn(b"hosts:", store.decrypt_file(secret, os.path.join(self.dir, "fleet.yaml.age")))

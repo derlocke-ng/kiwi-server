@@ -263,6 +263,84 @@ class TestOwnLuks(Base):
             boot("OLD")
         self.assertEqual(received, ["old disk", password, "old disk", disk.key])
 
+    def test_media_made_after_the_password_left_the_settings_count_for_unlock_too(self):
+        """Apply took the one-time password, Unlock the older one of the settings: it cost a try and opened nothing."""
+        h = self.machine(key="old disk")
+        h.cfg["debian"]["passphrase"] = OWN
+        debian.preseed(h, "test")
+        write(luks.install_boot_file(h), "the boot key accepted for that install")
+        h.cfg["debian"].pop("passphrase")
+        once = luks.install_key(h)
+        self.assertEqual(luks.on_media(h), (once, ""))
+        self.assertEqual((luks.supplied_key(h), os.path.exists(luks.install_boot_file(h))), ("", False))
+        self.assertIn(OWN, luks.earlier_keys(h))            # an installer of before may have been used
+        sent = []
+
+        def ssh(argv, input, **kwargs):
+            sent.append(input.decode())
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        with mock.patch.object(unlock, "_unlock_key", return_value="id"):
+            r, key = unlock._as_new_installation(h, "192.168.1.23", 2222, ssh)
+        self.assertEqual((sent, key, r.returncode), ([once], once, 0))
+
+    def test_an_accepted_boot_key_of_the_installed_disk_opens_it_while_an_image_waits(self):
+        """Its SSH key was made anew, a person accepted it, and an image for later was on the shelf: every try sent the image's password."""
+        h = self.machine(key="old disk")
+        once = luks.install_key(h)
+        pinned = "[192.168.1.23]:2222 ssh-ed25519 NEW\n"
+        self.enterContext(mock.patch.object(unlock, "_unlock_key", return_value="id"))
+        for opens, lost in (("old disk", False), (once, False), ("by hand", False), ("old disk", True)):
+            with self.subTest(opens=opens, lost=lost):
+                write(luks.install_boot_file(h), pinned)
+                write(unlock._known_hosts(h), "[192.168.1.23]:2222 ssh-ed25519 OLD\n")
+                sent = []
+
+                def ssh(argv, input, **kwargs):
+                    self.assertIn("StrictHostKeyChecking=yes", argv)        # the disk's own password only to the key a person accepted
+                    sent.append(input.decode())
+                    if lost:
+                        return subprocess.CompletedProcess(argv, 255, b"", b"Connection closed")
+                    return subprocess.CompletedProcess(argv, 0 if input.decode() == opens else 1, b"", b"" if input.decode() == opens else b"cryptsetup failed")
+                r, key = unlock._as_new_installation(h, "192.168.1.23", 2222, ssh)
+                if lost:                                    # no session: nothing is known of its disk, the caller goes on trying
+                    self.assertEqual((sent, r.returncode), ([once], 255))
+                elif opens == once:
+                    self.assertEqual((sent, key, r.returncode), ([once], once, 0))
+                else:
+                    self.assertEqual((sent, key), ([once, "old disk"], "old disk"))
+                    self.assertEqual(r.returncode, 0 if opens == "old disk" else 1)
+                known = "NEW" in util.read_text(unlock._known_hosts(h))
+                self.assertEqual((known, os.path.exists(luks.install_boot_file(h))), ((True, False) if opens == "old disk" and not lost else (False, True)))
+
+    def test_a_later_image_than_the_one_whose_boot_key_was_accepted(self):
+        h = self.machine(key="old disk")
+        once = luks.install_key(h)
+        write(luks.install_boot_file(h), "[192.168.1.23]:2222 ssh-ed25519 FIRST\n")
+        sent = []
+
+        def ssh(argv, input, **kwargs):
+            if "StrictHostKeyChecking=yes" in argv:
+                return subprocess.CompletedProcess(argv, 255, b"", b"Host key verification failed.")
+            sent.append(input.decode())
+            return subprocess.CompletedProcess(argv, 1, b"", b"cryptsetup failed")
+        with mock.patch.object(unlock, "_unlock_key", return_value="id"):
+            r, key = unlock._as_new_installation(h, "192.168.1.23", 2222, ssh)
+        self.assertEqual((sent, key, r.returncode), ([once], once, 1))      # nobody vouched for it: never the installed disk's password
+
+    def test_a_board_with_a_password_in_its_settings_still_applies(self):
+        """The released version did not ask such a disk at all: one with a password changed by hand, or a system on two encrypted
+        disks, is said and the apply goes on."""
+        for said in (b"none", b"several /dev/mmcblk0p2 /dev/sda1"):
+            with self.subTest(said=said):
+                h = self.machine(once="image password")
+                h.target = "armbian"
+                h.cfg["armbian"].update(board="rockpi-e", builder="lime", encrypt=True, passphrase="of the settings")
+                with mock.patch.object(remote, "run", return_value=said), mock.patch.object(util, "warn") as warned:
+                    luks.swap(h, "core@fig")
+                warned.assert_called_once()
+                self.assertEqual((luks.one_time_key(h), luks.current_key(h)), ("image password", "of the settings"))
+                self.assertEqual(self.left(h), ["fig.once"])
+
     def test_a_chosen_password_changes_the_installed_card_while_the_image_waits(self):
         h = self.machine(once="image password")
         h.target = "armbian"

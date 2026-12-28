@@ -200,6 +200,12 @@ def supplied_key(host):
     return _read(_path(host.fleet, host.name, "install")) if host.target == "debian" and atrest.written(host) else ""
 
 
+def on_media(host):
+    """(one-time password, the one set in the settings): what the newest install media have, one of the two. Apply and Unlock go by this."""
+    once = one_time_key(host) if uses_one_time_key(host) else ""
+    return once, "" if once else supplied_key(host)
+
+
 def install_boot_file(host):
     return _path(host.fleet, host.name, "boot")
 
@@ -226,6 +232,12 @@ def install_key(host):
 
 
 def _one_time(host):
+    # Media with a password from the settings came before these. A disk may have it, no new one will.
+    before = _path(host.fleet, host.name, "install")
+    if _read(before):
+        keep_earlier(host, _read(before))
+        _forget_install_boot(host)
+        os.remove(before)
     path = once_file(host)
     key = _read(path)
     if not key:
@@ -428,10 +440,11 @@ def _swap(host, tgt, keep):
             except KiwiError as e:      # the machine's own set-up goes on; the chosen one goes on waiting
                 util.warn(str(e) if util.named(e, "data-disk-old-password") else    # (its system disk has it)
                           "%s: the LUKS password chosen for it waits: %s" % (host.name, e))
-    once = one_time_key(host) if uses_one_time_key(host) else ""
-    supplied = supplied_key(host) if not once else ""
+    once, supplied = on_media(host)
     if not once and not supplied:
         return then()
+    # with a password in its settings nobody knows for sure which one its disk has: said, and the apply goes on
+    lenient = bool(supplied or (host.cfg.get("armbian" if host.target == "armbian" else "debian") or {}).get("passphrase"))
     next_path, key_path = _path(host.fleet, host.name, "install" if supplied else "next"), key_file(host)
     seen_path, mark = _path(host.fleet, host.name, "seen"), _mark(once)
     disks = None
@@ -445,7 +458,15 @@ def _swap(host, tgt, keep):
     out = remote.run(tgt, SWAP_SCRIPT, ("%s\n%s\n%s\n" % (once, new, current)).encode())
     words = out.decode(errors="replace").split()
     state = words[0] if words else "none"
-    several(host, out.decode(errors="replace"))
+    try:
+        several(host, out.decode(errors="replace"))
+    except KiwiError as e:
+        if not lenient:
+            raise
+        if once and not pending:
+            os.remove(next_path)
+        util.warn(str(e))
+        return
     if state == "current":          # a render made a key for a later install: this disk is not it
         if supplied:
             return then()
@@ -455,8 +476,10 @@ def _swap(host, tgt, keep):
         if disks:
             util.write_bytes(seen_path, ("%s %s" % (mark, " ".join(disks))).encode(), 0o600)
         return then()
-    if supplied and words == ["none"]:
+    if lenient and words == ["none"]:
         # A person may have changed it by hand. The install media can still be used later.
+        if once and not pending:
+            os.remove(next_path)
         util.warn("Kiwi does not know the LUKS password for %s" % host.name)
         return
     if os.path.isfile(seen_path):

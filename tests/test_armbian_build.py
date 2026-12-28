@@ -277,6 +277,21 @@ esac
         keys.start()
         self.addCleanup(keys.stop)
 
+    def test_a_fetch_that_breaks_off_leaves_no_half_image(self):
+        """Each half one is as large as an image, and nothing ever removed them (the disk of the control node was full of them)."""
+        dest = self.d + "/opi.img.xz"
+        old, young = dest + ".aa.part", dest + ".bb.part"
+        util.write_text(old, "of a computer that stopped")
+        util.write_text(young, "another build fetches now")
+        os.utime(old, (1, 1))
+        with mock.patch.object(unlock, "authorized_line", return_value="pub"), mock.patch.object(subprocess, "Popen") as ssh:
+            session = ssh.return_value.__enter__.return_value
+            session.stdout.readline.side_effect = [b"ready\n", b"new.img.xz\n", b"\n"]
+            session.stdout.read.side_effect = [b"half", OSError("No space left on device")]
+            with self.assertRaises(OSError):
+                armbian_build.image(self.host, dest)
+        self.assertEqual([f for f in os.listdir(self.d) if ".img.xz" in f], ["opi.img.xz.bb.part"])
+
     def test_builds_reuse_the_folder_but_each_gets_its_own_password_and_image(self):
         self.builder()
         w = self.cfg["builder_dir"]

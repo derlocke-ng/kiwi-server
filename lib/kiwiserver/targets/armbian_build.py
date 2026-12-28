@@ -17,12 +17,15 @@ board's own login, then `apply`, which replaces the one-time key (luks.swap) and
 Built on an x86 machine, the framework runs ARM programs through QEMU: their handlers are
 registered with the builder's kernel (gone at its next restart).
 """
+import contextlib
+import glob
 import hashlib
 import ipaddress
 import os
 import secrets
 import shlex
 import subprocess
+import time
 
 from .. import config, luks, util
 from ..util import KiwiError
@@ -322,11 +325,20 @@ def image(host, out_img):
         os.makedirs(os.path.dirname(out_img), exist_ok=True)
         digest = hashlib.sha256()
         part = out_img + "." + build + ".part"
-        with open(part, "xb") as fh:
-            for chunk in iter(lambda: p.stdout.read(1 << 20), b""):
-                digest.update(chunk)
-                fh.write(chunk)
-            rc = p.wait()
+        for old in glob.glob(glob.escape(out_img) + ".*.part"):     # (of a computer that stopped in the middle of a fetch)
+            with contextlib.suppress(OSError):
+                if time.time() - os.path.getmtime(old) > 86400:
+                    os.unlink(old)
+        try:
+            with open(part, "xb") as fh:
+                for chunk in iter(lambda: p.stdout.read(1 << 20), b""):
+                    digest.update(chunk)
+                    fh.write(chunk)
+                rc = p.wait()
+        except BaseException:           # a full disk here, a job that was ended
+            with contextlib.suppress(OSError):
+                os.unlink(part)
+            raise
     if rc != 0 or (want and digest.hexdigest() != want):
         os.unlink(part)
         raise KiwiError("%s: the disk image could not be fetched from %s%s" % (

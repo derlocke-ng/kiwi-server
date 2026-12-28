@@ -374,7 +374,8 @@ class Renewal:
             self._changed(sid)
         if power == "RUNNING":
             if attached == key:
-                if rec.get("off") and not rec.get("starting"):
+                # The new image is attached only once the server is off. Seen running it, somebody switched it on at the provider.
+                if rec.get("off") and not rec.get("starting") and (rec["phase"] != "switch" or self._look(rec)[0] != rec["version"]):
                     raise NotNow("the provider has not switched the server off yet")
                 return True
             self._switch_off(rec, attached)

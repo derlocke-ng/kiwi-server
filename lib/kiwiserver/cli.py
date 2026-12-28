@@ -4172,6 +4172,8 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
     work there is not tried again unasked. NotNow: nothing was taken down. KiwiError: it is back on the one before."""
     try:
         had = _renewal(fleet, h, None).look()[0]
+        if not osimagemod.made(had):        # (never "update complete" for one nobody could look at)
+            raise KiwiError("the release it runs could not be read")
         stream, newest = str(h.cfg["coreos"]["stream"]), ""
         newest = osimagemod.latest(stream)
         if not newest:                      # (nobody answered here: what the machine heard itself, at most a day ago)

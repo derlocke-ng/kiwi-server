@@ -413,6 +413,27 @@ class TestTheChange(Base):
         self.assertEqual((w.power_on, w.attached, w.store["mine.iso"]), (True, "mine.iso", OLD))
         self.assertFalse(r.rec())
 
+    def test_switched_on_by_hand_after_the_new_image_was_attached(self):
+        """The cut comes before our own power-on, and a person starts the server at the provider: it runs the new image, so the
+        change goes on instead of waiting for a power-off that is long done."""
+        w = self.w
+        r = w.begin()
+        attach = r.client.attach_iso
+
+        def cut(sid, key):
+            attach(sid, key)
+            raise Cut()
+        r.client.attach_iso = cut
+        self.assertRaises(Cut, r.step)
+        self.assertTrue(r.rec().get("off"))
+        w.power(1, True)
+        r = w.renewal()
+        self.assertRaises(renew.NotNow, r.step)     # it still starts: nothing to see yet
+        w.sleep(600)
+        r.step()
+        self.assertEqual(r.rec().get("phase"), "boot")
+        self.assertFalse(r.rec().get("off"))
+
     def test_a_cut_after_power_off_and_a_refused_power_on(self):
         w = self.w
         r = w.begin()

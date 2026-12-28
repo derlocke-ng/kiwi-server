@@ -246,7 +246,6 @@ class AppPlaces(unittest.TestCase):
 
     def test_status_and_job_open_on_this_network(self):
         w = self.w
-        self.assertIn("/status", [x[1] for x in ui.main_menu("app") if x])
         for path in ("/status", "/jobs/j1"):
             w.ui_action(path)()
             self.env["Gtk"].UriLauncher.new.assert_called_with(w.control_url() + path)

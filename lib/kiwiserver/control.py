@@ -545,6 +545,9 @@ def runtime_dir(fleet_path, base=None):
     return os.path.join(base, "kiwi-control-%s" % hashlib.sha256(os.path.abspath(fleet_path).encode()).hexdigest()[:12])
 
 
+_TRIES = threading.Lock()         # Control.failures
+
+
 class Control:
     def __init__(self, fleet_path, kiwi_cmd=None, status_minutes=10, watch_seconds=60, clock=time.time, run_dir=None):
         self.fleet_path = os.path.abspath(fleet_path)
@@ -777,15 +780,27 @@ class Control:
             self._setup_code = "%s-%s" % (raw[:4], raw[4:])
         return self._setup_code
 
+    def _tries(self, address, now):
+        """The wrong tries of the last ten minutes from this address. Always the same list, and one thread at a time: each login made one
+        anew, and of the tries sent at the same moment all but one were not counted (28 Dec 2026)."""
+        with _TRIES:
+            tries = self.failures.setdefault(address, [])
+            tries[:] = [t for t in tries if 0 <= now - t < 600]
+            return tries
+
+    def _failed(self, address):
+        with _TRIES:
+            self.failures.setdefault(address, []).append(self.clock())
+
     def setup_code_locked(self, address="?"):
         """When the setup code is taken again from `address`, or None while it is: after five wrong tries
         from an address (the login's count, the same list) ten minutes of nothing, and after fifty from all
         addresses together too. The time is seconds since 1970."""
         now = self.clock()
         for a in list(self.failures):           # only the last ten minutes count, of every address
-            self.failures[a] = [t for t in self.failures[a] if 0 <= now - t < 600]
-        recent = sorted(self.failures.get(address, []))
-        every = sorted(t for v in self.failures.values() for t in v)
+            self._tries(a, now)
+        with _TRIES:
+            recent, every = sorted(self.failures.get(address, [])), sorted(t for v in self.failures.values() for t in v)
         until = [t[-n] + 600 for t, n in ((recent, 5), (every, 50)) if len(t) >= n]
         for a, t in list(self._held_out.items()):
             if t <= now:
@@ -800,20 +815,19 @@ class Control:
         now = self.clock()
         if self.setup_code_locked(address) is not None:     # (and a cap over all addresses)
             return False
-        recent = self.failures.setdefault(address, [])
         if mac is not None:
             parts, proof = mac
             if util.same_mark(proof, join_mac(self.setup_code(), *parts)):
                 return True
         elif hmac.compare_digest((code or "").strip().lower().encode(), self.setup_code().encode()):
             return True
-        recent.append(now)
+        self._failed(address)
         return False
 
     def wrong_try(self, address="?"):
         """A try from `address` that counts as a wrong setup code (setup_code_locked): an upload to the first page that
         broke off at once."""
-        self.failures.setdefault(address, []).append(self.clock())
+        self._failed(address)
 
     def lock_out(self, address="?"):
         """`address` waits ten minutes, as after five wrong tries (setup_code_locked): its upload held the first page's
@@ -1112,7 +1126,7 @@ class Control:
             archive = copylogin.fetch(machine, key, password)
         except KiwiError as e:
             if util.named(e, "copy-login-refused", "does not let this recovery key"):      # guesses wait as a password's do
-                self.failures.setdefault(address, []).append(self.clock())
+                self._failed(address)
                 self.audit("admin", "a network backup was not fetched from %s: refused there" % machine, address=address)
             raise
         return self.restore_run(code, password, archive, key, address, controller=controller)
@@ -1149,7 +1163,7 @@ class Control:
             _name, archive = offsite.network_backup(url, user, offsite_password, recovery, host_key=line)
         except KiwiError as e:
             if util.named(e, "copy-key-wrong", "does not open"):       # guessed keys wait as guessed passwords do
-                self.failures.setdefault(address, []).append(self.clock())
+                self._failed(address)
                 self.audit("admin", "a network backup was not restored from the offsite host: the recovery key does not open it", address=address)
             raise
         recovery_new, session = self.restore_run(code, password, archive, recovery, address, controller=controller)
@@ -1180,7 +1194,7 @@ class Control:
                                 "backups carry one since 2.170.0. If it is an older network backup of yours, tick \"Open it without a "
                                 "signature\" and send it again")
             if util.named(e, "copy-key-wrong", "does not open"):       # guessed keys wait as guessed passwords do
-                self.failures.setdefault(address, []).append(self.clock())
+                self._failed(address)
                 self.audit("admin", "a network backup was not restored: the recovery key does not open it", address=address)
                 raise util.NamedError("copy-key-wrong", "that recovery key does not open this network backup")
             raise
@@ -1232,7 +1246,7 @@ class Control:
                     if not util.named(e, "passphrase-wrong"):
                         raise
             if names is None:                   # guessed passphrases wait as guessed passwords do
-                self.failures.setdefault(address, []).append(self.clock())
+                self._failed(address)
                 self.audit("admin", "a network backup was not restored: the backup passphrase does not open it", address=address)
                 raise util.NamedError("passphrase-wrong", "that backup passphrase does not open this network backup")
             fleet_name = self._older_fleet_file(unpacked, names)
@@ -2121,8 +2135,7 @@ class Control:
         if page:
             user = "admin"
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
-        self.failures[address] = recent
+        recent = self._tries(address, now)
         if len(recent) >= 5 or not self.ready():
             return None
         recovery = "".join((recovery or "").split()).upper()
@@ -2130,7 +2143,7 @@ class Control:
             if not self.store.is_recovery(recovery):
                 raise KiwiError("not the recovery key")
         except KiwiError:
-            recent.append(now)
+            self._failed(address)
             self.audit(user, "recovery failed", address=address)
             return None
         if len((new or "").strip()) < MIN_PASSWORD:
@@ -2158,8 +2171,7 @@ class Control:
         is kept, else False. The store stays open or closed as it is. Counted with a forgotten password's five tries."""
         from . import recovery
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
-        self.failures[address] = recent
+        recent = self._tries(address, now)
         if len(recent) >= 5 or not self.ready():
             return False
         try:
@@ -2167,7 +2179,7 @@ class Control:
         except KiwiError:
             good = False
         if not good:
-            recent.append(now)
+            self._failed(address)
         self._reads.pop("recovery", None)       # (the plan says the day)
         self.audit(user, "the recovery key was tried" if good else "a wrong recovery key was tried", address=address)
         return good
@@ -2294,12 +2306,11 @@ class Control:
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
-        self.failures[address] = recent
+        recent = self._tries(address, now)
         if len(recent) >= 5:
             raise KiwiError("five wrong passwords in ten minutes: wait a while")
         if storemod.public_of(self._password_key(password)) != self._control_key():
-            recent.append(now)
+            self._failed(address)
             self.audit(user, "a new recovery key refused: the password is not right", address=address)
             raise KiwiError("the password is not right: nothing changed")
         with self.lock:
@@ -2463,12 +2474,11 @@ class Control:
         if set(stay) & set(storemod.OWN_WAYS):
             raise KiwiError("only a controller's own controller key moves with it")
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
-        self.failures[address] = recent
+        recent = self._tries(address, now)
         if len(recent) >= 5:
             raise KiwiError("five wrong passwords in ten minutes: wait a while")
         if storemod.public_of(self._password_key(password)) != self._control_key():
-            recent.append(now)
+            self._failed(address)
             self.audit(user, "rekeying to hybrid keys refused: the password is not right", address=address)
             raise KiwiError("the password is not right: nothing changed")
         salt = pysecrets.token_hex(16)
@@ -3326,8 +3336,7 @@ class Control:
         names (a controller that opens the store with the network password: open_store)."""
         self._login_why.set("")
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
-        self.failures[address] = recent
+        recent = self._tries(address, now)
         if len(recent) >= 5 or not self.ready():
             return None
         self.store.recover_move()           # a move cut off: finished or undone before the salt is read
@@ -3354,7 +3363,7 @@ class Control:
                 util.warn("login: %s" % e)
                 self._login_why.set("The secret store is busy. Try again in a minute.")
                 return None
-            recent.append(now)
+            self._failed(address)
             self.audit(who, "login failed", address=address)
             return None
         # (its key is what a waiting push needs, and no account's login brings it: taken also when it gives no session below)

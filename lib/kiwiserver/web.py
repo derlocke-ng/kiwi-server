@@ -4559,6 +4559,20 @@ def make_app(control: Control):
             async for _chunk in request.stream():
                 pass
 
+    # What the setup page asks of a machine or an offsite host can take minutes, each in one of the server's threads: with all of
+    # them waiting nobody else had an answer
+    FETCHES = 3
+    fetching = [0]
+
+    async def fetched(run, *args):
+        if fetching[0] >= FETCHES:
+            raise util.NamedError("busy", "%d network backups are asked for at this moment. Try again in a minute" % FETCHES)
+        fetching[0] += 1
+        try:
+            return await run_in_threadpool(run, *args)
+        finally:
+            fetching[0] -= 1
+
     @app.post("/setup/fetch")
     async def setup_fetch(request: Request):
         """A network back from the network backup one of its machines keeps (Control.restore_from)."""
@@ -4567,7 +4581,7 @@ def make_app(control: Control):
         form = await request.form()
         machine, code = (str(form.get(k, "")).strip() for k in ("machine", "code"))
         try:
-            _recovery, token = await run_in_threadpool(control.restore_from, code, str(form.get("password", "")), machine,
+            _recovery, token = await fetched(control.restore_from, code, str(form.get("password", "")), machine,
                                                        str(form.get("recovery", "")), address(request))
         except KiwiError as e:
             await asyncio.sleep(1)
@@ -4597,9 +4611,9 @@ def make_app(control: Control):
         try:
             from . import offsite as offsitemod
             if offsitemod.where(url)[0] == "sftp" and not fp:
-                keys = await run_in_threadpool(control.offsite_host_keys, code, url, address(request))
+                keys = await fetched(control.offsite_host_keys, code, url, address(request))
                 return await back("", keys)
-            _recovery, token = await run_in_threadpool(control.restore_offsite, code, pw, url, user, str(form.get("offsite_password", "")),
+            _recovery, token = await fetched(control.restore_offsite, code, pw, url, user, str(form.get("offsite_password", "")),
                                                        str(form.get("recovery", "")), address(request), fp)
         except NOT_FETCHED as e:
             await asyncio.sleep(1)
@@ -4742,7 +4756,7 @@ def make_app(control: Control):
     async def tried(request, run, *args, offsite=True):
         """(what `run` gives, None), or (None, the refusal)."""
         try:
-            return await run_in_threadpool(run, *args), None
+            return await fetched(run, *args), None
         except NOT_FETCHED as e:
             closed = first_run_closed()     # (another restore was done first)
             if closed:

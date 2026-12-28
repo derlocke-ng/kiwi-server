@@ -647,6 +647,23 @@ class LoginTest(WebBase):
         self.assertFalse(os.path.exists(nxt))
         self.assertTrue(self.c.login("a password that was cut"))
 
+    def test_wrong_passwords_sent_at_the_same_moment_all_count(self):
+        """Each login made the address's list of wrong tries anew: of thirty at once one was counted, and thirty more could follow."""
+        gate, real = threading.Barrier(12), self.c._password_key
+
+        def slow(password):
+            with contextlib.suppress(threading.BrokenBarrierError):
+                gate.wait(20)
+            return real(password)
+        with mock.patch.object(self.c, "_password_key", slow):
+            threads = [threading.Thread(target=self.c.login, args=("wrong", "10.0.0.9")) for _ in range(12)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(60)
+        self.assertEqual(len(self.c.failures["10.0.0.9"]), 12)
+        self.assertIsNone(self.c.login(self.PW, "10.0.0.9"))
+
     def test_wrong_tries_of_a_clock_that_was_ahead_do_not_count(self):
         now = int(self.c.clock())
         self.c.clock = lambda: now + 30 * 86400

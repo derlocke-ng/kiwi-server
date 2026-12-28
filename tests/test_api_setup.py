@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from test_kiwiserver import FakeNetcup, StoreBase, _have_web, have, needs_setup_keys, serve_app, write  # noqa: E402
 from kiwiserver import config, control as controlmod, modules as modmod, roles as rolesmod, starter, store, util  # noqa: E402
+from kiwiserver.util import KiwiError  # noqa: E402
 
 PW = "a long enough password"
 # a VPN provider's key, its pre-shared key and the offsite password, as the questions take them (made up); the
@@ -192,6 +193,34 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(st, 200, out)
         self.assertEqual(out["network"]["control_url"], "https://control.home")
         self.assertEqual(out["network"]["domain"], "home")
+
+    def test_three_slow_fetches_leave_the_page_to_the_others(self):
+        """Each waits in one of the server's 40 threads for a machine or host that does not answer: with all of them taken the page
+        answered nobody."""
+        go, inside, got = threading.Event(), threading.Semaphore(0), []
+
+        def slow(*_a, **_k):
+            inside.release()
+            go.wait(30)
+            raise KiwiError("it does not answer")
+        body = {"code": self.c.setup_code(), "machine": "10.0.0.9", "recovery": "x", "password": PW, "controller_name": "phone",
+                "controller_key": "age1x"}
+        with mock.patch.object(self.c, "restore_from", slow), mock.patch.object(self.c, "restore_offsite", slow):
+            threads = [threading.Thread(target=lambda: got.append(self.call("POST", "/api/setup/fetch", body))) for _ in range(3)]
+            for t in threads:
+                t.start()
+            try:
+                self.assertTrue(all(inside.acquire(timeout=20) for _ in threads))
+                st, out, _h = self.call("POST", "/api/setup/fetch", body)
+                self.assertEqual((st, out["reason"]), (400, "busy"), out)
+                st, out, _h = self.call("POST", "/api/setup/offsite", dict(body, url="https://dav.example.org/kiwi", user="me", again=PW))
+                self.assertEqual((st, out["reason"]), (400, "busy"), out)
+            finally:
+                go.set()
+                for t in threads:
+                    t.join(30)
+            self.assertEqual([(st, out["reason"]) for st, out, _h in got], [(400, "")] * 3, got)
+            self.assertEqual(self.call("POST", "/api/setup/fetch", body)[1]["reason"], "")      # (and there is room again)
 
     @needs_setup_keys
     def test_a_classic_network_with_the_phone_as_its_controller(self):

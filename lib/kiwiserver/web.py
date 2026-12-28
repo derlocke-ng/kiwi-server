@@ -513,8 +513,12 @@ STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ 
 {% elif m.again %}<p><strong>{{ not_taken_in }}</strong></p><p>{{ again_words }}</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="adopt"><input type="hidden" name="host" value="{{ m.name }}">
 <input type="hidden" name="at" value="{{ (m.address | string).split('/')[0] }}"><button class="primary">Adopt again</button></form>
+{% elif m.adopted %}<p><strong>{{ adopted_words[0] }}</strong></p><p>{{ adopted_words[1] }}</p>
+<div class="actions"><form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
+<input type="hidden" name="host" value="{{ m.name }}"><button class="primary">Set up</button></form>
+<a class="btn" href="{{ adopt_href(m) }}">Adopt again</a></div>
 {% elif m.phase == "enroll" and not m.master_ready %}<p>Its turn comes when the master is set up.</p>
-{% elif m.adopts %}<p><strong>It runs Debian already and is not adopted yet.</strong></p><p>Adopt it with the password of its login. It keeps its system and its data.</p>
+{% elif m.adopts %}<p><strong>{{ not_adopted_words[0] }}</strong></p><p>{{ not_adopted_words[1] }}</p>
 <div class="actions"><a class="btn primary" href="{{ adopt_href(m) }}">Adopt machine</a></div>
 {% elif m.phase == "enroll" %}<p>First it goes onto the network's VPN.</p>
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1"><input type="hidden" name="host" value="{{ m.name }}">
@@ -3614,6 +3618,7 @@ def make_app(control: Control):
                         "builder": h.get("builder") or "",
                         "kernel_build": bool(h.get("kernel_build")),
                         "here": bool(h.get("here")), "lost": bool(h.get("lost")), "moving": h["name"] in moving, "adopts": machtable.not_adopted(h) and h.get("phase") != "invalid",
+                        "adopted": machtable.not_set_up(h),
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
                         "wake": h.get("wake") if isinstance(h.get("wake"), dict) else None,       # (Power on as it last said: wake.able)
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
@@ -5251,10 +5256,11 @@ def make_app(control: Control):
                 wrong[f["name"]] = "%s is needed." % f["label"]
         if values.get("modules") is not None and "modules" not in wrong:
             ok = addflow.picked(values["modules"], catalogue)
-            bad = [m for m in values["modules"] if m not in ok]
+            always = [m for m in values["modules"] if m == "mesh"]      # (every machine on the VPN has it)
+            bad = [m for m in values["modules"] if m not in ok + always]
             if bad:
                 wrong["modules"] = "Not an app a node runs here: %s." % ", ".join(bad)
-            values["modules"] = ok or None
+            values["modules"] = ok if ok or always else None      # (the VPN alone: no other app, not the preset's)
         return values, wrong
 
     def add_by_way(kind, form, v, who, base):
@@ -7700,7 +7706,7 @@ def make_app(control: Control):
 
     env.globals.update(board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
                        board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
-    env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=INSTALL_ASK, moving_words=moving_words,
+    env.globals.update(adopt_href=adopt_href, adopted_words=uimod.ADOPTED_WORDS, not_adopted_words=uimod.NOT_ADOPTED_WORDS, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=INSTALL_ASK, moving_words=moving_words,
                        media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
 
     def step_json(m, busy=None):
@@ -7737,11 +7743,13 @@ def make_app(control: Control):
         elif m.get("again"):
             title, text = NOT_TAKEN_IN, AGAIN_WORDS
             acts = [{"label": "Adopt again", "job": job("adopt", at=str(m["address"]).split("/")[0])}]
+        elif m.get("adopted"):
+            title, text = uimod.ADOPTED_WORDS
+            acts = [setup, {"label": "Adopt again", "href": adopt_href(m)}]
         elif ph == "enroll" and not m["master_ready"]:
             title, text, acts = "Its turn comes when the master is set up.", "", []
         elif m.get("adopts"):
-            title = "It runs Debian already and is not adopted yet."
-            text = "Adopt it with the password of its login. It keeps its system and its data."
+            title, text = uimod.NOT_ADOPTED_WORDS
             acts = [{"label": "Adopt machine", "href": adopt_href(m)}]
         elif ph == "enroll":
             title, text = "First it goes onto the network's VPN.", ""

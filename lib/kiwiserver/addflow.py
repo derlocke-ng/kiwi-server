@@ -185,6 +185,15 @@ def builders(hosts, said, control=""):
     return out
 
 
+def _on_lan(ip, address):
+    """Is `ip` in the LAN of a machine with this static `address` (with its prefix)?"""
+    import ipaddress
+    try:
+        return ipaddress.ip_address(ip) in ipaddress.ip_interface(str(address)).network
+    except ValueError:
+        return False
+
+
 def board_context(hosts, said, data, control=""):
     """What the board's form says and fills in (fields(board=…)): {builders, unlock, gateway, dns}. `unlock`: who opens its disk at
     boot, in the words of Disk unlock (docs/design/unlock.md); `gateway`: the router the network's machines name; `dns`: the
@@ -194,9 +203,15 @@ def board_context(hosts, said, data, control=""):
     at_home = [m for m in dict.fromkeys(setup.rings_at_home(data or {}).values()) if m in running]
     # who unlocks it at boot, said on the encryption switch's row as "unlocked by …" (who, not how)
     unlock = ("Tang on %s" % " or ".join(at_home) if at_home else control if control in running else "you in Kiwi")
+    router = setup.router_on_record(data or {})
+    sites = {h.get("name"): h.get("site") or "home" for h in hosts or []}
+    # the gateway machine of the site whose router is filled in: one of another site does not answer on this LAN
+    here = next((sites[n] for n, h in ((data or {}).get("hosts") or {}).items() if n in sites and isinstance(h, dict)
+                 and str((h.get("network") or {}).get("gateway") or "") == router), None) if router else None
     gw = next((h for h in hosts or [] if "gateway" in (h.get("modules") or []) and "/" in str(h.get("address") or "")
-               and h.get("role") != "master"), None)
-    return {"builders": builders(hosts, said, control), "unlock": unlock, "gateway": setup.router_on_record(data or {}),
+               and h.get("role") != "master" and (not router or (here in (None, sites[h.get("name")])
+                                                                 and _on_lan(router, h["address"])))), None)
+    return {"builders": builders(hosts, said, control), "unlock": unlock, "gateway": router,
             "dns": str(gw["address"]).split("/")[0] if gw else ""}
 
 

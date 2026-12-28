@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 from . import atrest, config, remote, unlock, util
 from .targets import coreos, debian
@@ -283,9 +284,27 @@ def run_coreos(host, login, role_script, key=None, runner=subprocess.run):
     if r.returncode != 0:
         raise KiwiError("%s: the adopt script exited with %d" % (host.name, r.returncode))
     tgt = admin_target(host, login)
-    if not remote.run_ok(tgt):
-        raise KiwiError("%s: adopted, but %s does not let the admin SSH key in" % (host.name, tgt))
+    _check_login(host, tgt)
     return tgt
+
+
+# seconds between the tries of the last check: sshd has just read its settings again and takes no connection for a moment
+# (a board, 27 Dec 2026, 1 of 2 runs: everything was done on it, and the adoption ended as failed)
+LOGIN_WAITS = (1, 2, 4, 8, 15)
+
+
+def _lets_in(tgt):
+    """Does the admin user get in with the admin SSH key? Asked again for half a minute before the answer is no."""
+    for wait in LOGIN_WAITS:
+        if remote.run_ok(tgt):
+            return True
+        time.sleep(wait)
+    return remote.run_ok(tgt)
+
+
+def _check_login(host, tgt):
+    if not _lets_in(tgt):
+        raise KiwiError("%s: adopted, but %s does not let the admin SSH key in" % (host.name, tgt))
 
 
 def admin_target(host, login):
@@ -307,11 +326,11 @@ def forget_host_key(login, runner=subprocess.run):
     runner(["ssh-keygen", "-R", name, "-f", remote.KNOWN_HOSTS], capture_output=True)
 
 
-def run(host, login, runner=subprocess.run, new_host_key=False, password=None):
+def run(host, login, runner=subprocess.run, new_host_key=False, password=None, taken=None):
     """Copy the bundle and run it, asking for the login's password and sudo's on this
     terminal if they are needed; `password`: given once instead (the control page, the app), to
-    ssh through an askpass that reads it from a file in RAM, and to sudo on its stdin. Returns the
-    admin target."""
+    ssh through an askpass that reads it from a file in RAM, and to sudo on its stdin. `taken`: called once
+    the machine has all an adoption puts on it, before the last look at its login. Returns the admin target."""
     if host.target not in ("debian", "armbian"):
         raise KiwiError("%s: adopt is for target: debian or armbian, or coreos for a machine the starter stick installed "
                         "(its target is %s)" % (host.name, host.target))
@@ -373,6 +392,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None):
         if r.returncode != 0:
             raise KiwiError("%s: the adopt script exited with %d" % (host.name, r.returncode))
     tgt = admin_target(host, login)
-    if not remote.run_ok(tgt):
-        raise KiwiError("%s: adopted, but %s does not let the admin SSH key in" % (host.name, tgt))
+    if taken:
+        taken()
+    _check_login(host, tgt)
     return tgt

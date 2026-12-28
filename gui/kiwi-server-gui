@@ -4899,7 +4899,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
 # control page's, from kiwiserver's plain modules
 from kiwiserver import access as accessmod, addflow, addone, areas as areasmod, clientagent, firmware as firmwaremod, jobsummary, machtable, partstandby, providers as providersmod, wgeasy  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
-from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
+from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, machtable, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
 from kiwiserver.form import BASE_GROUPS, SECTION_TARGETS  # noqa: E402
 from kiwiserver.util import KiwiError, NAMES_ASKED, NAME_LINES, at as timed, network_zone, said as split_names, told  # noqa: E402
@@ -9659,6 +9659,11 @@ class Window(Adw.ApplicationWindow):
             im = self.board_image(h)
             return ("%s: %s, %d MB. %s" % (addflow.IMAGE_READY, im["file"], im["size"] >> 20, " ".join(addflow.board_steps(st0.get("builder") or ""))),
                     "Set up", lambda: self.confirm_apply(h))
+        if machtable.not_set_up(st0):
+            return " ".join(uimod.ADOPTED_WORDS), "Set up", lambda: self.confirm_apply(h)
+        if machtable.not_adopted(st0) and phase == "build":
+            at = str(st0.get("address") or "").split("/")[0]
+            return (" ".join(uimod.NOT_ADOPTED_WORDS), "Adopt machine", lambda: self.add_machine_flow(kind="home", way="debian", given={"address": at, "name": h}))
         if phase == "enroll":
             return ("It has to be put on the VPN first. The master has to be running for that.", "Connect to VPN",
                     lambda: self.spawn(["enroll", self.doc.path, h], "Connecting %s to the VPN…" % h))

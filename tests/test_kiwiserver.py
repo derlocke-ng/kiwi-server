@@ -27676,7 +27676,7 @@ class TestFirstRunPage(StoreBase):
                          ["next", os.path.join(self.dir, "fleet.yaml"), "fig", "--yes", "--set-up"])
         # every form of a step asks for that, Connect to VPN too (the next step may be an install by the time it runs); "Install at …" alone does not
         from kiwiserver import web as webmod
-        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 4)
+        self.assertEqual(webmod.STEP.count('<input type="hidden" name="only" value="1">'), 5)      # (an adopted machine's too)
         for form in webmod.STEP.split("<form ")[1:]:
             form = form.split("</form>")[0]
             if 'value="setup"' in form:

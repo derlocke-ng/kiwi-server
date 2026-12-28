@@ -255,6 +255,12 @@ ks_ensure_podman() {
     if [[ $KS_OS == debian ]] && ! ls /usr/libexec/podman/catatonit /usr/bin/catatonit >/dev/null 2>&1; then
         ks_apt catatonit
     fi
+    # the containers' DNS (a Recommends on Debian, not a Depends): a machine that had podman from before may lack it, and
+    # without it no container finds a name: a fresh Pi-hole loads no list and restarts for ever (two boards, 27 Dec 2026)
+    if ! ks_container_dns; then
+        if [[ $KS_OS == debian ]]; then (ks_apt aardvark-dns) || true; fi
+        ks_container_dns || ks_warn "containers have no DNS on this machine: podman's aardvark-dns is missing. Install the package aardvark-dns, then apply again"
+    fi
     # netavark sets up the networks with nft; a minimal Debian (a cloud image, Armbian minimal) lacks it
     if [[ $KS_OS == debian ]] && ! command -v nft >/dev/null 2>&1; then
         ks_apt nftables
@@ -269,9 +275,62 @@ ks_ensure_podman() {
     if [[ -n $pv ]] && [[ $(printf '%s\n4.4\n' "$pv" | sort -V | head -1) != 4.4 ]]; then
         ks_die "podman $pv is too old for quadlets (4.4 or newer) — Debian trixie, or runtime: docker in the role block"
     fi
+    ks_podman_storage
     # the API socket: what Portainer (and anything else that speaks docker) talks to
     ks_enable --now podman.socket 2>/dev/null || true
     install -d -m 0755 /etc/containers/systemd
+}
+KS_PODMAN_HELPERS=(/usr/local/libexec/podman /usr/local/lib/podman /usr/libexec/podman /usr/lib/podman)      # (where podman looks)
+ks_container_dns() {
+    local d
+    for d in "${KS_PODMAN_HELPERS[@]}"; do [[ ! -x $d/aardvark-dns ]] || return 0; done
+    return 1
+}
+# Can podman write where its settings put the images? A machine that had podman from before may have a storage.conf of its
+# own that points at a disk no longer there. Every pull then failed three times, and the apply blamed the registry (two
+# boards, 27 Dec 2026). Said once, before the first pull, with the file and the place. The apply ends here only when podman
+# itself names that place and does nothing else either (`podman ps`, three times): all else is said, and the apply goes on
+KS_CONTAINERS_DIR=${KS_CONTAINERS_DIR:-/etc/containers}
+ks_toml_text() { # KEY FILE: "=VALUE" of the last line that sets it to a text, "=" for an empty one; nothing when none does
+    sed -n -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\\([^\"]*\\)\".*/=\\1/p" \
+        -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*'\\([^']*\\)'.*/=\\1/p" "$2" | tail -n 1
+}
+ks_names_place() { # TEXT PLACE: does TEXT name PLACE, something in it, or a folder above it (that one itself, not another in it)?
+    local said=" $1 " up=$2 no='[!A-Za-z0-9._/-]'
+    [[ $up == /?* ]] || return 1
+    # shellcheck disable=SC2053      # (a pattern on purpose)
+    [[ $said != *$no"$up"/* ]] || return 0
+    while [[ $up == /?* ]]; do
+        # shellcheck disable=SC2053
+        [[ $said != *$no"$up"$no* ]] || return 0
+        up=${up%/*}
+    done
+    return 1
+}
+ks_podman_storage() {
+    local said at='' f n v tmp='' file=$KS_CONTAINERS_DIR/storage.conf
+    if ! said=$(podman info 2>&1 >/dev/null); then
+        said=$(awk '/^Error: / { e = $0 } NF { l = $0 } END { print (e != "" ? e : l) }' <<<"$said"); said=${said#Error: }
+        if [[ -f $file ]]; then at=$(ks_toml_text graphroot "$file"); at=${at#=}; fi
+        if ks_names_place "$said" "$at"; then
+            for n in 1 2 3; do
+                if podman ps -q >/dev/null 2>&1; then n=0; break; fi
+                sleep 2
+            done
+            (( ! n )) || ks_die "podman cannot use its container storage: $file puts it at $at ($said). Correct graphroot in that file or move the file away, then apply again"
+        fi
+        ks_warn "podman info does not work on this machine: ${said:-it does not say why}"
+    fi
+    # where a pull unpacks: the last file that says it counts, as podman reads them; an empty one is podman's own place
+    for f in "$KS_CONTAINERS_DIR/containers.conf" "$KS_CONTAINERS_DIR"/containers.conf.d/*.conf; do
+        [[ -f $f ]] || continue
+        v=$(ks_toml_text image_copy_tmp_dir "$f")
+        if [[ -n $v ]]; then tmp=${v#=} file=$f; fi
+    done
+    [[ $tmp == /* ]] || return 0                # (not set, or "storage": beside the images)
+    # (said only: an apply that pulls nothing needs it not. With a limit: a network disk that is away answers never)
+    timeout -k 1 "${KS_TMP_LOOK:-10}" sh -c 'f=$(mktemp -p "$1") && rm -f "$f"' sh "$tmp" >/dev/null 2>&1 \
+        || ks_warn "podman cannot unpack new images: $file puts them at $tmp (image_copy_tmp_dir), which cannot be written. Correct it in that file or move the file away, then apply again"
 }
 # What the stack's apps need of the system itself. The mesh app is the kernel's WireGuard: without `wg` it has no direct
 # connections and moves to no standby master. Debian brings the kernel's half only; every CoreOS and uCore image has both

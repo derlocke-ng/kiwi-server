@@ -264,9 +264,29 @@ def at_first_boot(host):
     return uses_one_time_key(host) and bool(one_time_key(host)) and not current_key(host)
 
 
+def _met(host):
+    """Was this machine ever set up? Then its SSH host key is on record for one of its addresses."""
+    from . import remote
+    path = host.fleet.resolve_path("secrets/known_hosts")
+    if not os.path.isfile(path):
+        return False
+    port = remote.ssh_port(host)
+    names = {n for a in remote.addresses(host) for n in (a, "[%s]:%d" % (a, port))}
+    return any(names & set(line.split(None, 1)[0].split(",")) for line in util.read_text(path).splitlines() if line.strip())
+
+
+def unasked(host):
+    """A board that was never set up, with an image from a builder and armbian.passphrase: until its first apply it opens with the
+    one-time password, not with that one. (A board that runs on its old card has been met: it keeps its own while an image waits.)"""
+    once = one_time_key(host) if uses_one_time_key(host) else ""
+    return bool(once) and not _read(key_file(host)) and not _met(host) \
+        and not _read(_path(host.fleet, host.name, "seen")).startswith(_mark(once) + " ")
+
+
 def shown_key(host):
-    """What a person types at the machine now: its LUKS password, and before its first apply the one-time one of its install."""
-    return one_time_key(host) if at_first_boot(host) else current_key(host)
+    """What a person types at the machine now: its LUKS password, and before its first apply the one-time one of its install
+    (also where armbian.passphrase is set: the new card opens with that one only after the apply, and who set it knows it)."""
+    return one_time_key(host) if at_first_boot(host) or unasked(host) else current_key(host)
 
 
 def key_file(host):

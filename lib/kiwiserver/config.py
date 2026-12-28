@@ -761,6 +761,10 @@ class Host:
                 errs.append("unlock.rings: this board's disk is not encrypted (armbian.encrypt: true says its disk image was "
                             "built encrypted)")
             if ab.get("encrypt") and ab.get("passphrase"):
+                from . import luks
+                why = luks.untypable(str(ab["passphrase"]))
+                if why:
+                    self.warnings.append("armbian.passphrase cannot be typed at a boot screen: %s" % why)
                 if ab.get("builder"):
                     self.warnings.append("armbian.passphrase is in plain text in the fleet file. The builder uses a one-time LUKS "
                                          "password in secrets/luks/%s.once, and the board's first apply puts armbian.passphrase in its "

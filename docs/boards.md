@@ -126,14 +126,15 @@ when `armbian.passphrase` is set. The board's first apply replaces it with
 `armbian.passphrase`, or with a generated password if none is set. Until then
 the new card opens only with the one-time password. A failed build can leave
 that file too.
-While the old card is in the board, Kiwi Server still shows and uses its
-password from `NAME.key` or `armbian.passphrase`. Changing the setting
+Before the first apply of a new board, Kiwi Server shows the one-time password.
+While a board that is already set up still runs on its old card, it shows and
+uses the password from `NAME.key` or `armbian.passphrase`. Changing the setting
 after the first apply does not change the password on the disk.
 
 **LUKS password…** in the machine's menu changes the password of the
 installed disk while Kiwi Server has its password on record. This leaves
-the image alone. On the new card, Apply replaces the one-time password
-with a generated one. If there is no installed password on record, you
+the image alone. On the new card, the first Apply replaces the one-time password
+as described above. If there is no installed password on record, you
 can choose that new password yourself before the first Apply.
 
 The disk image includes a copy of the LUKS header. Changing the password

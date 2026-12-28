@@ -409,9 +409,10 @@ class Scim:
     """The SCIM API over the network's accounts. `run(*argv)`: a change (`kiwi-server accounts NETWORK …`), `read(*argv)`:
     a read of the same, kept a while. Requests run one at a time: each is a login of its own at Kanidm."""
 
-    def __init__(self, run, read, clock=time.time, before_change=None):
+    def __init__(self, run, read, clock=time.time, before_change=None, anew=None):
         self.run, self.read, self.clock = run, read, clock
         self.before_change = before_change
+        self.anew = anew or (lambda: None)      # what `read` kept is dropped: who is an admin is asked now
         self.gate = threading.Lock()
 
     def handle(self, method, path, query=None, body=None, base=""):
@@ -451,6 +452,7 @@ class Scim:
         """A directory never takes the network's last admin away: a wrong filter there would leave nobody who manages the
         network with an account. `off`: accounts that go or are switched off, `out`: accounts that leave the group. The control
         page can, asked first."""
+        self.anew()
         people, now = self.people(), self.clock()
         have = {_short(m) for m in _vals((self.all_groups().get("admins") or {}).get("member"))}
         left = {n for n in have if n in people and active(people[n], now)}
@@ -644,6 +646,7 @@ class Scim:
             have = {_short(m) for m in _vals(a.get("member"))}
             want = self._put_members(name, have, body) if method == "PUT" else self._patch_members(name, have, body)
             if name == "admins" and have - want:
+                self.anew()
                 people, now = self.people(), self.clock()
                 if not any(n in people and active(people[n], now) for n in want - have):    # (they go in first)
                     self._an_admin_stays(out=have - want)

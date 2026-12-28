@@ -639,6 +639,21 @@ class TestKeysAndSnapshots(unittest.TestCase):
         self.assertEqual(store.AUTOLOCK_DEFAULT["idle"], "5m")
         self.assertLessEqual(2 * every + 60, 300)           # (one round missed, and systemd's timers are up to a minute off)
 
+    def test_a_time_a_person_named_is_not_shortened_by_the_next_command(self):
+        """`secrets open --for 8h`, then any command: it closed after the idle time all the same."""
+        with tempfile.TemporaryDirectory() as d:
+            at = os.path.join(d, "locks_at")
+            st = mock.Mock(_locks_at_file=lambda: at, is_open=lambda: True, store_id=lambda: "x")
+            for said, idle, stays in (("%d asked" % (time.time() + 8 * 3600), "5m", True), ("0 asked", "5m", True),
+                                      ("%d asked" % (time.time() + 60), "5m", False), ("%d" % (time.time() + 8 * 3600), "5m", False),
+                                      ("", "5m", False), ("%d asked" % (time.time() + 60), "0", True)):
+                with open(at, "w") as f:
+                    f.write(said)
+                with mock.patch.object(store, "autolock", lambda: {"idle": idle, "screen": True}), \
+                        mock.patch.object(store, "schedule_lock") as timer:
+                    store.touch(st, "fleet.yaml")
+                self.assertEqual(timer.called, not stays, said)
+
     def test_keep_open_starts_only_one_timer_thread(self):
         with mock.patch.object(store, "_KEEPER", []), mock.patch.object(threading, "Thread") as thread:
             store.keep_open(None, "fleet.yaml")

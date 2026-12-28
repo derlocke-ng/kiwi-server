@@ -14306,7 +14306,7 @@ class StoreBase(Base):
         # (the page's tests read its former templates, KIWI_UI=classic; the shared look's: tests/test_ui.py)
         os.environ.update(XDG_RUNTIME_DIR=self.run_dir, FAKE_KEYRING=self.keyring, PATH=fakebin + os.pathsep + os.environ.get("PATH", ""),
                           KIWI_UI=os.environ.get("KIWI_UI") or "classic")
-        timer = mock.patch.object(store, "schedule_lock", lambda *_a: False)
+        timer = mock.patch.object(store, "schedule_lock", lambda *_a, **_kw: False)
         timer.start()
         self.addCleanup(timer.stop)
         cancel = mock.patch.object(store, "cancel_lock", lambda *_a: None)

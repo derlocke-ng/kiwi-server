@@ -5567,7 +5567,7 @@ def rotate_job(rest):
         # (switch-anyway:NAME,NAME: whom its question named; somebody else who is behind by then is named again)
         named = arg[2] if step == "switch-anyway" and len(arg) > 2 else ""
         return {"fields": dict({"action": "rotate-wireguard", "module": arg[0]}, **({"at": ":".join(arg[1:])} if step else {})),
-                "argv": ["wireguard", arg[0]] + (["--switch"] + (["--named", named] if named else ["--anyway"]) if step == "switch-anyway"
+                "argv": ["wireguard", arg[0]] + (["--switch"] + (["--named=" + named] if named else ["--anyway"]) if step == "switch-anyway"
                                                  else ["--" + step] if step else []),
                 "busy": {"": "Announcing a new WireGuard key…", "switch": "Switching to the new WireGuard key…",
                          "switch-anyway": "Switching to the new WireGuard key…",
@@ -5716,7 +5716,7 @@ def rotate_keys(net, rot):
                                 buttons=[button("Announce new key…", do, "", [
                                     "Announce a new WireGuard key for %s?" % m, "Every machine and desktop learns it; "
                                     "nothing changes until it switches.", "Announce"])]))
-            elif not w.get("switched"):
+            elif not w.get("switched") or w.get("cut_off"):
                 behind = switch_names(w)
                 said = "The last change did not end" if w.get("cut_off") else ("The switch waits for %s" % _waiting(w["switch_waits"])) if w.get("switch_waits") else \
                     ("Switch: %s%s" % ("window, " if w.get("window") else "", w["switches_words"])

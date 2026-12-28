@@ -131,8 +131,8 @@ A switch and the way back are the same change in two directions (`rotate._change
 
 1. The master says which key its VPN server runs with and which one its `wg0.conf` has. One that
    does not say it, does not run, or runs with a key the network's data do not know is left as it is.
-2. The change is noted in `secrets/rotation.json` (`put`), on the disk and with the control
-   node's spare, before the master is touched.
+2. The change is noted in `secrets/rotation.json` (`put`), on the disk and, where one
+   answers, with the control node's spare, before the master is touched.
 3. The master gets one file, `wg0.conf`, whole or not at all, and loads it without a restart.
 4. The master is asked again until it runs with the new key, for 20 seconds, or for 5 minutes
    while it does not answer: the way to it can be the tunnel that the new key ended.

@@ -2740,7 +2740,7 @@ class Control:
             h = fleet.hosts[master]
             window = pieces.window_of(h.updates())
             row = {"window": pieces.window_words(window), "switches": None, "finishes": None, "switch_waits": [], "waits": []}
-            if not e.get("switched"):
+            if not e.get("switched") or e.get("put"):      # (a way back that did not end has both)
                 sw = rotatemod.switch_waits(fleet, master, self.reports_dir, self._seen_path(), self._phones_path(), now)
                 row["switch_waits"] = [{"name": n, "why": w} for n, w in sw]
                 if e.get("switch") == "window" and not sw:

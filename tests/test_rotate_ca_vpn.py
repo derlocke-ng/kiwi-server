@@ -336,9 +336,9 @@ class TestWireguardRotation(Base):
     def test_a_switched_key_is_neither_switched_twice_nor_cancelled(self):
         self.rotate()
         self.rotate(switch=True)
-        self.gate.scripts.clear()
+        there = self.gate.text()
         self.rotate(switch=True)
-        self.assertEqual(self.gate.scripts, [])
+        self.assertEqual((self.gate.text(), self.gate.keys()), (there, (self.entry()["new"],) * 2))
         with self.assertRaisesRegex(KiwiError, "has its new WireGuard key already"):
             rotate.wireguard(self.f, "gate", cancel=True)
         self.assertTrue(rotate.wireguard_under_way(self.f)["gate"]["switched"])
@@ -458,6 +458,50 @@ class TestWireguardRotation(Base):
             self.rotate(switch=True)
         self.assertIn("a-laptop", self.gate.text())
         self.assertEqual(self.gate.keys(), (self.entry()["new"],) * 2)
+
+    def test_a_device_whose_push_was_cut_off_is_there_after_the_finish(self):
+        """Added while the master was asked, and the last push of the switch did not arrive: Switch again and Finish left it out."""
+        self.rotate()
+        push, n = wgplain.push, []
+
+        def cut(h, *a, **kw):
+            n.append(1)
+            if len(n) == 2:
+                raise KiwiError("the connection was lost")
+            return push(h, *a, **kw)
+        confirmed = rotate._confirmed
+
+        def meanwhile(*a, **kw):
+            wgplain.Peers(self.f, self.f.hosts["gate"]).create("a-laptop")
+            return confirmed(*a, **kw)
+        with mock.patch.object(rotate, "_confirmed", meanwhile), mock.patch.object(wgplain, "push", cut):
+            self.rotate(switch=True)
+        self.assertNotIn("a-laptop", self.gate.text())
+        self.rotate(finish=True)
+        self.assertIn("a-laptop", self.gate.text())
+
+    def test_who_comes_up_after_the_question_is_asked_about_too(self):
+        self.rotate()
+        later = []
+        with self.assertRaisesRegex(KiwiError, "Not fetched yet: pixel"):
+            self.rotate(switch=True, keep=lambda: later.append(("pixel", "Kiwi on it has not fetched it")), behind=lambda: list(later))
+        self.assertEqual(self.gate.keys(), (self.old, self.old))
+        self.assertFalse(self.entry().get("put"))
+        self.rotate(cancel=True)
+
+    def test_a_way_back_cut_off_before_the_standby_master_goes_on(self):
+        self.rotate()
+        self.rotate(switch=True)
+        with mock.patch.object(rotate, "_standbys", return_value=["gate-b"]), \
+                mock.patch.object(rotate, "_standbys_take", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.rotate(back=True)
+        self.assertEqual((self.entry()["switched"], self.entry()["put"], self.entry()["standbys"]), (None, None, ["gate-b"]))
+        with mock.patch.object(rotate, "_standbys_take", return_value=["gate-b"]), self.assertRaisesRegex(KiwiError, "gate-b may still have the new one"):
+            self.rotate(back=True)
+        self.rotate(back=True)                              # (gone from the network since: nobody is left)
+        self.assertEqual(self.entry()["standbys"], [])
+        with self.assertRaisesRegex(KiwiError, "nothing to go back from"):
+            self.rotate(back=True)
 
     def test_a_finish_asks_the_master_itself(self):
         self.rotate()
@@ -700,6 +744,9 @@ class TestRotationRowsOnThePage(WebBase):
             self.assertIn(said, got)
             self.assertIn("rotate:wireguard:gate:switch-anyway:a-phone", got)
             self.assertEqual(("rotate:wireguard:gate:back" in got, "rotate:wireguard:gate:cancel" in got), (cut, not cut))
+        # a way back that did not end: both ways are offered, not only the way back once more
+        got = json.dumps(ui.rotate_keys({}, {"wireguard": [dict(row, cut_off=True, switched=1, switch_waits=[])]}), ensure_ascii=False)
+        self.assertTrue("rotate:wireguard:gate:switch" in got and "rotate:wireguard:gate:back" in got and ":finish" not in got, got)
         job = ui.rotate_job("wireguard:gate:switch-anyway:a-phone")
         self.assertEqual((job["fields"]["at"], job["argv"]), ("switch-anyway:a-phone", ["wireguard", "gate", "--switch", "--named=a-phone"]))
 

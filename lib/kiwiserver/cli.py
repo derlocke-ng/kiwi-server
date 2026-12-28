@@ -15220,7 +15220,7 @@ def cmd_stick(args):
     with stickmod._source(args.file, args.sha256) as src:
         stickmod.check(objects, args.device, os.fstat(src.fileno()).st_size)
         drive, _stable, shown = stickmod.pin(objects, args.device)
-        drive = args.drive or drive         # (the app asked about it before this began)
+        drive = drive if args.drive is None else args.drive         # (the app asked about it before this began)
         what = dict(sticks or ()).get(shown, "")
         if not args.erase:
             fixed = stickmod.not_removable(objects, args.device)

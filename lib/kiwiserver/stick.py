@@ -252,7 +252,7 @@ def write_open(src, device, bus=None, progress=None, drive=None):
     bus = bus or Bus()
     objects = bus.objects()
     path = check(objects, device, total)
-    drive = drive or which(objects, path)
+    drive = which(objects, path) if drive is None else drive
     changed = KiwiError("%s is another drive now than the one asked about (a stick was changed): nothing written" % device)
     if which(objects, path) != drive:
         raise changed

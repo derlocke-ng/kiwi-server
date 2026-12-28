@@ -1766,6 +1766,16 @@ class TestRemoveAndErase(Base):
                     wipe.at_provider(f.hosts["quince"], client, shown)
                 self.assertIn("another one now than was shown", str(e.exception))
                 self.assertEqual([c.args[1] for c in client.format_disk.call_args_list], gone)
+        # one more disk attached meanwhile, after the last look too: never said to be erased
+        for before, gone in ((2, []), (3, ["disk1"]), (4, ["disk1", "disk2"])):
+            with self.subTest(came_after=gone):
+                client = mock.Mock()
+                client.state.return_value, client.snapshots.return_value = "SHUTOFF", [{"name": "before"}]
+                client.disks.side_effect = [[one, two]] * before + [[one, two, dict(one, name="disk3", id=5)]]
+                shown = wipe.at_provider_now(client, {"id": 7})
+                with self.assertRaisesRegex(KiwiError, r"was not shown \(disk3\)"):
+                    wipe.at_provider(f.hosts["quince"], client, shown)
+                self.assertEqual([c.args[1] for c in client.format_disk.call_args_list], gone)
 
     def test_a_disk_or_a_snapshot_that_came_since_keeps_all_of_it(self):
         for more in ("disk", "snapshot"):

@@ -77,7 +77,7 @@ OLD_SPELLINGS = [
     ["sshca", F],
     ["secrets", "init", F],
     ["secrets", "move-pq", F],
-    ["secrets", "forget", F, "papaya", "vpn-server.wg_password"],
+    ["secrets", "forget", F, "papaya", "dns.pihole_password"],
     ["secrets", "autolock", "-", "--idle", "15m"],
     ["control", "run", F, "apply"],
     ["control", "run", F, "update"],
@@ -463,7 +463,7 @@ class TestTheDefaultIsNeverSilent(Home):
     def test_what_acts_without_yes_asks_with_the_networks_path(self):
         net = self.network()
         for words in (["remove", "papaya"], ["data", "restore", "papaya", "nextcloud"], ["update"], ["rotate", "ssh"],
-                      ["secrets", "forget", "papaya", "wg_password"], ["prune"], ["wake", "papaya"],
+                      ["secrets", "forget", "papaya", "pihole_password"], ["prune"], ["wake", "papaya"],
                       ["vps", "revert", "sorbet", "--name", "x"], ["control", "run", "remove", "papaya"]):
             with self.subTest(words):
                 got, err = self.said(*words)                                    # nobody at a terminal

@@ -84,7 +84,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | App naming | how the web addresses of a machine's apps are formed | |
 | Exposure | a service's reachability: VPN, Internet, Tor | |
 | admin page | a program's own admin interface, such as Nextcloud's | |
-| admin service | a service for admins only: Pi-hole, wg-easy, the control page, Portainer | |
+| admin service | a service for admins only: Pi-hole, the control page, Portainer | |
 | container | one container of an app | [podman](https://docs.podman.io/en/latest/markdown/podman-container.1.html) |
 | Compose file, Compose project | an app's Compose definition and the project it runs as | [Compose spec](https://docs.docker.com/reference/compose-file/) |
 | systemd unit | a unit systemd starts, such as a container's | [systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html) |
@@ -120,7 +120,7 @@ Find (Ctrl+K) on the control page and in Kiwi Server answers the older words too
 | Auto-connect | on a phone: Kiwi turns the VPN on automatically away from a site; on a desktop: its VPN moves to the master that answers, and at home to the site's gateway node and the nodes there | |
 | exit | going out to the Internet through another master or a linked network | [Tailscale exit nodes](https://tailscale.com/kb/1103/exit-nodes) |
 | multihop | an exit through two hops | [Mullvad multihop](https://mullvad.net/en/help/multihop-wireguard) |
-| VPN server | the master's WireGuard server: plain WireGuard, or wg-easy where `wg_easy` is on | [wg-easy](https://github.com/wg-easy/wg-easy) |
+| VPN server | the master's WireGuard server | [WireGuard](https://www.wireguard.com/) |
 | VPN client | the container (gluetun) that is a master's tunnel to a VPN provider, or a node's to its master where an app needs it | [gluetun](https://github.com/qdm12/gluetun) |
 | VPN connection | a desktop's NetworkManager VPN profile | [NetworkManager](https://networkmanager.dev/docs/) |
 | linked network | another Kiwi network linked to this one | |

@@ -21,7 +21,7 @@ import time
 import urllib.parse
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
-from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
+from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgconf, wgplain
 from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, machtable, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import careful as carefulmod, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
@@ -646,16 +646,13 @@ class Renderer:
             self._scan()
 
     def _plain_confs(self):
-        """Plain WireGuard (docs/design/wireguard-plain.md): each such master's wg0.conf from the network's peers, which
-        its vpn-server ships (server_config), and a master that never ran wg-easy gets its own key here. Before any
+        """Each master's wg0.conf from the network's peers, shipped as server_config. Before any
         setting is read: a conf first written while a machine rendered made its first script one without it, and the
         master counted as changed at once (backlog 181)."""
         for master in self.fleet.masters():
             if not master.modules:          # (what it runs is known once its settings were read; they are read again after this)
                 with reachmod.unwatched(), contextlib.suppress(KiwiError):
                     self.prepare(master)
-            if not wgplain.plain(master):
-                continue
             if not os.path.isfile(wgplain.state_path(self.fleet, master.name)):
                 wgplain.Peers(self.fleet, master).save()
             wgplain.write_confs(self.fleet, master)
@@ -1991,7 +1988,7 @@ def erase_question(args, fleet, roles, ms, name, say=None):
     """What a person reads before an erase (wipe.question), asked now: by the control node where there is one, which erases it
     then and reaches every machine, else from here."""
     from . import controlsync, wipe
-    if not (args.master or args.ssh or args.api) and to_control_node(fleet.dir):
+    if not (args.master or args.ssh) and to_control_node(fleet.dir):
         if say:
             say("the control node asks %s for its disks, and the other machines for their copies" % name)
         return controlsync.erase_question(fleet.dir, name)
@@ -2126,9 +2123,9 @@ def cmd_remove(args):
             if os.path.isdir(d):
                 shutil.rmtree(d)
     # a network with a control node: it takes the machine out, and keeps what that changes (notes on the control
-    # node's data as the truth, step 2: a change goes to the node, not into a copy that is pushed later). --master,
-    # --ssh and --api are this computer's ways to the master: then here, as before
-    if not (args.master or args.ssh or args.api) and (
+    # node's data as the truth, step 2: a change goes to the node, not into a copy that is pushed later). --master
+    # and --ssh are this computer's ways to the master
+    if not (args.master or args.ssh) and (
             forward_to_control(fleet, "remove-erase", [name], ",".join(lose + ["seen-" + seen]), name) if erase is not None else forward_to_control(fleet, "remove", [name], "")):
         files_here()
         return 0
@@ -4099,8 +4096,6 @@ def _renewal(fleet, h, client, role=lambda: None, well=lambda: [], ready=lambda:
     """The change of a master's OS image (renew.py), with the network's memory and the machine's own state."""
     def keep():
         tgt = remote.reach(h)
-        if backupmod.carries_wireguard(h):
-            backupmod.keep_wireguard(h, tgt)
         ram_t.keep(h, tgt)
         ram_t.kept_now(fleet, h.name)
     return renewmod.Renewal(fleet, h, client, lambda: fleet_state(fleet), lambda fn: change_state(fleet, fn), role, well, keep, ready)
@@ -5077,7 +5072,7 @@ def secrets_forget(path, st, host, setting):
         if h is None:
             raise KiwiError("no such machine: %s" % host)
         if len(parts) != 2:
-            raise KiwiError("a module's setting, like vpn-server.wg_password")
+            raise KiwiError("a module's setting, like dns.pihole_password")
         key, field = "%s/%s/%s" % (h.hostname, parts[0], parts[1]), "%s.%s" % (h.role, setting)
     if to_control_node(fleet.dir):
         from . import controlsync
@@ -6227,6 +6222,8 @@ def cmd_apply(args):
     certificate renewed, a module added — without a reinstall."""
     fleet, roles, ms = load(args)
     named_one = len(args.hosts or []) == 1 and not getattr(args, "network_update", False) and not getattr(args, "check_masters", False)
+    if config.VPN_WARNING in fleet.warnings:
+        util.warn(config.VPN_WARNING)
     if getattr(args, "changed", False):         # every machine whose role script is another now
         found = changed_since_apply(fleet, roles, Renderer(fleet, roles, out_dir_for(args, fleet), None, ms))
         if not found and not args.hosts:
@@ -6348,8 +6345,6 @@ def cmd_apply(args):
                 util.warn("%s: apply --no-run sends the role script with its secrets without replacing the one-time LUKS password. "
                           "Run apply on the new installation to replace it." % h.name)
             script = scripts[h.name]
-            if not args.no_run and backupmod.carries_wireguard(h) and backupmod.put_back_wireguard(h, tgt):
-                util.say("%s: its WireGuard identity is back from the network data" % h.name)
             if not args.no_run and h.target == "coreos-ram" and ram_t.put_back(h, tgt):
                 util.say("%s: its certificates are back from the network data" % h.name)
             atrestmod.check(h, tgt)     # no secret onto a disk that is not encrypted (docs/security.md, Encrypted disks)
@@ -6366,12 +6361,11 @@ def cmd_apply(args):
                 util.say("%s: in place at /var/lib/kiwi-server/role.sh — run it with: sudo bash /var/lib/kiwi-server/role.sh --force" % h.name)
                 return
             def follow_ups(tgt):
-                """What an apply does after the role script, over SSH, that the pieces do not carry yet (a backup
-                server's WireGuard copy, Wake-on-LAN, a Tang server's stopped rings, the openers, the agent, the runbook, a
+                """What an apply does after the role script, over SSH, that the pieces do not carry yet (one-time
+                VPN keys, Wake-on-LAN, a Tang server's stopped rings, the openers, the agent, the runbook, a
                 warm standby's link, permissions). The control node's own machine runs it before it applies itself
                 detached (the lab, 9 Dec 2026: a warm standby on it was never linked, the steps came after a return)."""
-                if backupmod.carries_wireguard(h):
-                    backupmod.keep_wireguard(h, tgt)
+                if "vpn-server" in (h.modules or []):
                     one_time_places(fleet, h, tgt)
                     vpn_off_waiting(fleet, h, tgt)
                 wakemod.after_apply(h, tgt)     # its card's MAC for `wake`, and Wake-on-LAN on or off (network.wol)
@@ -8586,9 +8580,7 @@ def _watch_once(args):
                 if rec.get("images_left"):
                     note(images_left=False)
         elif st == "ready" and ram_t.keep_due(fleet, h.name):
-            try:                    # what changed since (peers enrolled, a certificate renewed)
-                if backupmod.carries_wireguard(h):
-                    backupmod.keep_wireguard(h, tgt)
+            try:                    # a certificate may have been renewed
                 ram_t.keep(h, tgt)
                 ram_t.kept_now(fleet, h.name)
             except KiwiError as e:
@@ -9126,7 +9118,7 @@ def one_time_places(fleet, h, tgt, now=None):
         name = f[:-len(".ends")]
         try:
             ends = int(util.read_text(os.path.join(d, f)).strip())
-            public = wgeasy.public_key(wgeasy.private_key(util.read_text(os.path.join(d, name + ".conf"))))
+            public = wgconf.public_key(wgconf.private_key(util.read_text(os.path.join(d, name + ".conf"))))
         except (OSError, ValueError, KiwiError):
             continue                    # its config is gone: nothing of it to end
         try:
@@ -9135,27 +9127,6 @@ def one_time_places(fleet, h, tgt, now=None):
                                                        % time.strftime("%H:%M UTC", time.gmtime(ends))))
         except KiwiError as e:
             util.warn("%s: the end of the one-time VPN key %s is not set (%s)" % (h.name, name, e))
-
-
-def keep_identity(fleet, master, ssh=None, loaded=None):
-    """The master's WireGuard state into the fleet's copy, and on to its standbys: a device added
-    or removed there is added or removed on them too (a removed key must not keep working). Plain WireGuard
-    (wgplain): the network's data is the state; its wg0.conf goes onto the master and its standbys at once.
-    `loaded`: a dict that gets {master: whether its running VPN server has its peers now}."""
-    if wgplain.plain(master):
-        wgplain.push_all(fleet, master, ssh, loaded=loaded)
-        return
-    if backupmod.keep_wireguard(master, remote.reach(master, ssh)) is None and fleet.standbys(master.name):
-        # (the copy here is of before: a device removed since would be given to the standbys again)
-        util.warn("%s: its VPN server's state could not be read: its standbys keep the devices they have" % master.name)
-        return
-    for s in fleet.standbys(master.name):
-        try:
-            if backupmod.put_back_wireguard(s, remote.reach(s)):
-                util.say("%s: the master's devices are there too now" % s.name)
-        except KiwiError as e:
-            util.warn("%s (standby master) not reached: it has the master's devices as of before (%s); "
-                      "the next apply of %s brings them" % (s.name, e, master.name))
 
 
 def vpn_confs(fleet, h):
@@ -9167,45 +9138,31 @@ def vpn_confs(fleet, h):
 
 def off_every_vpn(fleet, roles, ms, h, args):
     """A machine off the VPN server of every master in use: out of each one's own record and out of what it runs with now, also when an
-    earlier try, cut off, took it out of the record alone. A master that is not reached drops it later: with plain WireGuard the network's
-    data is without it from here on, and the next update of that master carries it; with wg-easy it is noted for its next apply
-    (vpn_off_waiting)."""
+    earlier try, cut off, took it out of the record alone. A master that is not reached gets the change with its next update."""
     names, every, late, gone = (h.hostname, joinmod.peer_name(h)), fleet.masters(), [], False
     if args.master and args.master not in [m.name for m in every]:
         util.warn("no master in use is called %s" % args.master)
     main_ = args.master or (every[0].name if every else "")
     had = bool(vpn_confs(fleet, h))
     for m in every:
-        ssh, url = (args.ssh, args.api) if m.name == main_ else (None, None)
+        ssh = args.ssh if m.name == main_ else None
         try:
             m = _master_of(fleet, roles, ms, m.name)
         except KiwiError as e:
             util.warn(str(e))
         try:
-            if wgplain.plain(m):
-                peers = wgplain.Peers(fleet, m)
-                there = [c for c in map(peers.client, names) if c is not None]
-                note_vpn_off(fleet, m, names)       # (its next apply brings it the conf, and not wg-easy's file beside it, for a way back)
-                for c in there:
-                    peers.delete(c["id"])
-                if there or had:
-                    gone = True
-                    silent = wgplain.push_all(fleet, m, ssh, off=h.hostname)
-                    late += silent
-                    if silent:
-                        continue
-                note_vpn_off(fleet, m, names, done=True)
-                continue
+            peers = wgplain.Peers(fleet, m)
+            there = [c for c in map(peers.client, names) if c is not None]
             note_vpn_off(fleet, m, names)
-            with contextlib.nullcontext(url) if url else remote.Tunnel(remote.reach(m, ssh), 51821) as at:
-                there = drop_wgeasy(m, at, lambda c: c.get("name") in names)
+            for c in there:
+                peers.delete(c["id"])
+            if there or had:
+                gone = True
+                silent = wgplain.push_all(fleet, m, ssh, off=h.hostname)
+                late += silent
+                if silent:
+                    continue
             note_vpn_off(fleet, m, names, done=True)
-            gone = gone or there
-            if there and not url:
-                try:
-                    keep_identity(fleet, m, ssh)
-                except KiwiError as e:
-                    util.warn("%s: the network's record of its WireGuard state was not refreshed: %s" % (m.name, e))
         except KiwiError as e:
             late.append(m.name)
             util.warn("%s does not answer: it accepts the WireGuard key of %s until its next apply, which takes it out (%s)"
@@ -9219,15 +9176,6 @@ def off_every_vpn(fleet, roles, ms, h, args):
     if gone and not late:
         util.say("%s is off the VPN: its WireGuard key no longer works" % h.name)
     return late
-
-
-def drop_wgeasy(master, url, mine):
-    """The peers `mine` picks off a master's wg-easy, by its API: whether there was one."""
-    api = wgeasy.WgEasy(url, ((master.module_settings or {}).get("vpn-server") or {}).get("wg_password")).login()
-    there = [c for c in api.clients() if mine(c)]
-    for c in there:
-        api.delete(c["id"])
-    return bool(there)
 
 
 def note_vpn_off(fleet, master, names, done=False):
@@ -9258,16 +9206,11 @@ def vpn_off_waiting(fleet, h, tgt):
     if not waits:
         return
     try:
-        if wgplain.plain(h):                # (it has plain WireGuard by now, with the peers of the copy from before)
-            peers = wgplain.Peers(fleet, h)
-            for c in [c for c in peers.clients() if c.get("publicKey") in waits.values()]:
-                peers.delete(c["id"])
-            if wgplain.push_all(fleet, h, tgt):
-                return              # (said there; noted until it, and its standby, have it)
-        else:
-            with remote.Tunnel(tgt, 51821) as url:
-                drop_wgeasy(h, url, lambda c: c.get("publicKey") in waits.values())
-            backupmod.keep_wireguard(h, tgt)
+        peers = wgplain.Peers(fleet, h)
+        for c in [c for c in peers.clients() if c.get("publicKey") in waits.values()]:
+            peers.delete(c["id"])
+        if wgplain.push_all(fleet, h, tgt):
+            return              # (said there; noted until it, and its standby, have it)
         util.say("%s: %s off its VPN server now" % (h.name, ", ".join(sorted(waits))))
         note_vpn_off(fleet, h, list(waits), done=True)
     except KiwiError as e:
@@ -9275,8 +9218,7 @@ def vpn_off_waiting(fleet, h, tgt):
 
 
 def cmd_enroll(args):
-    """A WireGuard client on the master's wg-easy, by API: a node (its config
-    lands where the fleet file looks for it), a phone, a laptop, a router. --porcelain: at the end a line of JSON,
+    """Add a machine or device to the VPN. --porcelain: at the end a line of JSON,
     {name, ready: {master: whether its running VPN server has the key now}} (else it has it within ten seconds, or, not
     reached, with its next update): the control node answers a phone's join with it."""
     if not getattr(args, "porcelain", False) or getattr(args, "ready", None) is not None:
@@ -9296,7 +9238,7 @@ def enroll_one(args):
         # a key made on the phone (docs/design/phone-vpn.md): its public half on every master in use, no master
         # and no config here holds its private key
         from . import clientagent
-        if not wgeasy.is_public_key(own):
+        if not wgconf.is_public_key(own):
             raise KiwiError("--public-key is a WireGuard public key: 44 letters and digits ending in =")
         if args.remove:
             raise KiwiError("--public-key adds a device or gives it a new key; --remove takes it off")
@@ -9305,7 +9247,6 @@ def enroll_one(args):
                             "--public-key is for a device such as a phone" % args.name)
     if len(every) > 1 and not args.master:
         # several masters in use (docs/design/two-masters.md): a place on each, a config per master
-        apis = dict(x.split("=", 1) for x in str(args.api or "").split(",") if "=" in x)    # (tests: MASTER=URL,...)
         # a device (a phone) has one interface: the same key on each master, and one config with them all. A
         # computer of the network (clients:) is not: its agent makes a connection per master from the configs
         from . import clientagent
@@ -9318,8 +9259,6 @@ def enroll_one(args):
             for m in every:
                 one = copy.copy(args)
                 one.master = m.name
-                if apis:
-                    one.api = apis.get(m.name)
                 try:
                     enroll_one(one)
                     gone.append(m.name)
@@ -9340,8 +9279,6 @@ def enroll_one(args):
             one.master = m.name
             one.same_key = key
             one.qr = args.qr and not device
-            if apis:
-                one.api = apis.get(m.name)
             if m is not every[0]:       # its one address, the same on every master (docs/design/one-address.md)
                 stem = args.name if args.name not in fleet.hosts else fleet.hosts[args.name].hostname
                 one.address = _conf_address(fleet, stem if args.name in fleet.hosts else "devices/" + stem) or args.address
@@ -9349,14 +9286,14 @@ def enroll_one(args):
             one.every_master = True
             enroll_one(one)
             if device and key is None:
-                key = wgeasy.private_key(util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % args.name)))
+                key = wgconf.private_key(util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % args.name)))
         if device:
             # the Internet through its group's exit (vpn-server.groups.NAME.exit), else the network's first master:
             # that master's peer comes first in its config
             texts = {m.name: util.read_text(fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, m, args.name)))
                      for m in every}
             order = fleet.exit_order(accessmod.device_address(texts[every[0].name], fleet.mesh_of(every[0])))
-            text = wgeasy.join_configs([(texts[m.name], fleet.mesh_of(m)) for m in order])
+            text = wgconf.join_configs([(texts[m.name], fleet.mesh_of(m)) for m in order])
             dest = fleet.resolve_path("secrets/devices/%s.conf" % args.name)
             if had:             # (with another key of its own, what it scanned before works nowhere)
                 (mastersmod.forget_exit if own else lambda f, n: mastersmod.note_exit(f, n, had))(fleet, args.name)
@@ -9401,113 +9338,15 @@ def enroll_one(args):
     if args.mtu and not 1280 <= args.mtu <= wg_mtu:     # said before the master is touched
         raise KiwiError("--mtu is between 1280 and %d, what %s's tunnel carries (wg_mtu)" % (wg_mtu, master.name))
 
-    made, held = [], {}
-    # the public key a phone made, kept beside its config: given again whenever this master lost it
     pubfile = None if host else fleet.resolve_path("secrets/devices/%s.pub" % conf_stem(fleet, master, name))
 
-    def owned():
-        """{client name: public key} of the devices on this master whose key was made on them."""
-        d, out = fleet.resolve_path("secrets/devices"), {}
-        for f in (os.listdir(d) if os.path.isdir(d) else []):
-            n = f[:-len(".pub")]
-            if f.endswith(".pub") and conf_stem(fleet, master, n.split("@")[0]) == n:
-                key = util.read_text(os.path.join(d, f)).strip()
-                if wgeasy.is_public_key(key):
-                    out[n.split("@")[0]] = key
-        return out
-
-    def hold(api):
-        """Before a change through wg-easy's API: the keys given on this master since its wg-easy last started
-        (backup.give_key). wg-easy writes its state file anew from what it holds in memory, which knows nothing of
-        them: they are given again right after (give_back)."""
-        if "keys" in held:
-            return
-        if wgplain.plain(master):           # (plain WireGuard writes no key over: nothing to hold)
-            held["keys"] = {}
-            return
-        held["names"] = {c.get("id"): c.get("name") for c in api.clients()}
-        try:
-            held["keys"] = backupmod.keys_pending(master, remote.reach(master, args.ssh), api.clients(), owned())
-        except KiwiError as e:
-            held["keys"] = {}
-            util.warn("%s: its VPN server's state was not read (%s): a WireGuard key given there since the VPN server last started "
-                      "may be written over by this change" % (master.name, e))
-
-    def give_back():
-        if not held.get("keys"):
-            return
-        names = ", ".join(sorted(str(held["names"].get(cid) or cid) for cid in held["keys"]))
-        try:
-            told(backupmod.give_back(master, remote.reach(master, args.ssh), held["keys"]), names)
-        except KiwiError as e:
-            util.warn("%s: wg-easy wrote the WireGuard keys of %s over with the ones it made, and they were not given again (%s): "
-                      "kiwi-server device add %s NAME --reuse-peer gives each one back" % (master.name, names, e, typed_path(fleet.path)))
-
-    def way():
-        """The way to the master for a key given on it; None for plain WireGuard: the key is in the network's data, and
-        keep_identity brings it onto the master at the end, or its next update when it is not reached now."""
-        return None if wgplain.plain(master) else remote.reach(master, args.ssh)
-
-    def told(how, who):
-        """What became of a key given on this master (backup.give_key): on the running VPN server, or it was started again."""
-        if how == "restarted":
-            util.warn("%s: the WireGuard key of %s could not be put on its running VPN server: the VPN server was restarted, "
-                      "its devices and machines were off the VPN for a few seconds" % (master.name, who))
-
-    def peers(url):
-        """The master's peers: plain WireGuard's in the network's data (wgplain), else wg-easy's API at `url`."""
-        return wgplain.Peers(fleet, master) if wgplain.plain(master) else wgeasy.WgEasy(url, vs["wg_password"]).login()
-
-    def through(fn):
-        """fn(url of the master's wg-easy API): --api, or a tunnel to the master; none for plain WireGuard."""
-        if args.api or wgplain.plain(master):
-            return fn(args.api)
-        with remote.Tunnel(remote.reach(master, args.ssh), 51821) as url:
-            return fn(url)
-
-    def enroll(url):
-        api = peers(url)
-        c = api.client(client_name)
-        if own and any(x.get("publicKey") == own and x.get("name") != client_name for x in api.clients()):
-            raise KiwiError("something else on the VPN of %s has this WireGuard key: a phone makes a key of its own" % master.name)
-        if c is None:
-            util.say("putting %s on the VPN of %s" % (client_name, master.name))
-            hold(api)
-            c = api.create(client_name)
-            made.append(c["id"])
-        elif not args.existing:
-            raise KiwiError("%s is on the VPN of %s already — --reuse-peer fetches its WireGuard config" % (client_name, master.name))
-        group = args.group
-        # a master's own address is no peer's (wg-easy numbers its peers itself, from 2, which is the second master's), and
-        # neither is one that another machine or device has: this master may not know of it, or no longer
-        reserved = [master_address(fleet, m) for m in fleet.masters()] \
-            + [a for a, who in mastersmod.addresses(fleet).items() if who != [name]]
-        address = args.address
-        if made and not (address or group) and c.get("address") in reserved:
-            address = wgeasy.next_address(str(vs.get("wg_subnet") or "10.8.0.0/24"),
-                                          [x.get("address") for x in api.clients()] + reserved)
-        if address or group:
-            addr = address or wgeasy.next_address(groups[group]["subnet"], [x.get("address") for x in api.clients()] + reserved,
-                                                 exclude=[c.get("address")])
-            if addr != c.get("address"):
-                util.say("VPN address %s (group %s)" % (addr, group or "given"))
-                hold(api)
-                api.set_address(c["id"], addr)
-        return api.configuration(c["id"])
-
-    def drop(url):
-        api = peers(url)
-        c = api.client(client_name)
-        if c is not None:
-            hold(api)
-            api.delete(c["id"])
-        return c is not None
-
+    peers = wgplain.Peers(fleet, master)
+    c = peers.client(client_name)
     if args.remove:                     # a lost phone: off the VPN, its config gone from the fleet
         if host:
             raise KiwiError("%s is a machine of the network, not a device: remove it from the fleet file instead" % name)
-        was = through(drop)
-        give_back()
+        if c is not None:
+            peers.delete(c["id"])
         mastersmod.forget_exit(fleet, name)
         for b in mastersmod.changing(fleet):        # a second master in use until lately: it runs with its own keys and peers yet
             if mastersmod.key_left(fleet, b.name, name) and not cut_left(fleet, b, name):
@@ -9515,16 +9354,13 @@ def enroll_one(args):
             mastersmod.drop_left(fleet, b.name, name)
         dest = fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, master, name))
         had = os.path.isfile(dest)
-        if was or had:                  # (before its files here go: cut off in between, the same command goes on from there)
-            try:
-                keep_identity(fleet, master, args.ssh)
-            except KiwiError as e:
-                util.warn("%s: its WireGuard state in the network data was not refreshed: %s" % (master.name, e))
+        if c is not None or had:        # before its files here go, so the same command can finish after a cut
+            wgplain.push_all(fleet, master, args.ssh)
         if had:
             os.remove(dest)
         if os.path.isfile(pubfile):
             os.remove(pubfile)
-        if not was and not had:
+        if c is None and not had:
             raise KiwiError("there is no device called %s" % name)
         ends = fleet.resolve_path("secrets/devices/%s.ends" % name)
         left = [f for f in os.listdir(os.path.dirname(dest)) if f == name + ".conf" or (f.startswith(name + "@") and f.endswith(".conf"))] \
@@ -9533,68 +9369,80 @@ def enroll_one(args):
             os.remove(ends)
         if name.endswith("-join"):      # a one-time place: the master's own timer for it goes too
             try:
-                backupmod.drop_end(master, remote.reach(master, args.ssh), client_name)
+                backupmod.drop_end(remote.reach(master, args.ssh), client_name)
             except KiwiError as e:
                 util.warn("%s: its timer for %s stays; it ends a VPN key that is gone (%s)" % (master.name, name, e))
         util.say("%s is off the VPN: its WireGuard key no longer works" % name)
         return
-    text = through(enroll)
-    give_back()
-    if ready is not None and not wgplain.plain(master):     # (wg-easy loads what its API is given at once)
-        ready[master.name] = True
+    if own and any(x.get("publicKey") == own and x.get("name") != client_name for x in peers.clients()):
+        raise KiwiError("something else on the VPN of %s has this WireGuard key: a phone makes a key of its own" % master.name)
+    made = c is None
+    if made:
+        util.say("putting %s on the VPN of %s" % (client_name, master.name))
+        c = peers.create(client_name)
+    elif not args.existing:
+        raise KiwiError("%s is on the VPN of %s already — --reuse-peer fetches its WireGuard config" % (client_name, master.name))
+    group = args.group
+    # This master may not know every peer on the others. Leave their addresses and the masters' own free.
+    reserved = [master_address(fleet, m) for m in fleet.masters()] \
+        + [a for a, who in mastersmod.addresses(fleet).items() if who != [name]]
+    address = args.address
+    if made and not (address or group) and c.get("address") in reserved:
+        address = wgconf.next_address(str(vs.get("wg_subnet") or "10.8.0.0/24"),
+                                      [x.get("address") for x in peers.clients()] + reserved)
+    if address or group:
+        addr = address or wgconf.next_address(groups[group]["subnet"], [x.get("address") for x in peers.clients()] + reserved,
+                                             exclude=[c.get("address")])
+        if addr != c.get("address"):
+            util.say("VPN address %s (group %s)" % (addr, group or "given"))
+            peers.set_address(c["id"], addr)
+    text = peers.configuration(c["id"])
     if own:
-        # wg-easy 7 makes a client's keys itself and has no call for a public key alone: the phone's public key
-        # goes into its state file, as the second master's copy of a key does (give_key), with no private key
-        # beside it; the config handed out has an empty PrivateKey line, which the phone fills in
+        # The phone fills in the empty PrivateKey line itself.
         try:
-            how = backupmod.give_key(master, way(), client_name, "", own)
-            if how:
+            if peers.give_key(client_name, "", own):
                 util.say("%s: %s has the WireGuard key made on it; %s keeps no private key of it" % (master.name, name, master.name))
-                told(how, name)
             util.write_text(pubfile, own + "\n", 0o600)
         except KiwiError:
             if made:                    # nothing half-made stays: a client whose private key only the master had
                 try:
-                    through(drop)
-                    give_back()
+                    peers.delete(c["id"])
                 except KiwiError as e:
                     util.warn("%s: %s, made for it, is still on the VPN (%s): kiwi-server device remove %s %s "
                               "takes it off" % (master.name, client_name, e, typed_path(fleet.path), name))
             raise
-        text = wgeasy.keyless(text)
+        text = wgconf.keyless(text)
     elif not host:
-        # a device whose key was made on it keeps it there: its config fetched again comes without a private key, also
-        # while wg-easy still holds the one it made itself in memory (until it starts again, see backup.give_key)
         had = fleet.resolve_path("secrets/devices/%s.conf" % conf_stem(fleet, master, name))
-        if os.path.isfile(had) and wgeasy.own_key(util.read_text(had)):
-            text = wgeasy.keyless(text)
-            mine = owned().get(name)
-            if mine:                    # and its key on this master, in case it was written over there
+        if os.path.isfile(had) and wgconf.own_key(util.read_text(had)):
+            text = wgconf.keyless(text)
+            mine = util.read_text(pubfile).strip() if os.path.isfile(pubfile) else ""
+            if wgconf.is_public_key(mine):
                 try:
-                    told(backupmod.give_key(master, way(), client_name, "", mine), name)
+                    peers.give_key(client_name, "", mine)
                 except KiwiError as e:
                     util.warn("%s: whether it still has the WireGuard key %s made was not seen (%s)" % (master.name, name, e))
-    if host and not wgeasy.private_key(text) and wgplain.plain(master):     # a key made on the machine (machinekey.py)
+    if host and not wgconf.private_key(text):     # a key made on the machine (machinekey.py)
         had = fleet.resolve_path("secrets/%s.conf" % conf_stem(fleet, master, host.hostname))
         had = util.read_text(had) if os.path.isfile(had) else ""
-        c = next(c for c in wgplain.Peers(fleet, master).state["clients"].values() if c.get("name") == host.hostname)
-        text = wgeasy.with_own_key(text, c["publicKey"], c.get("preSharedKey") or "",
-                                   wgeasy.private_key(had) if wgeasy.config_public(had) == c["publicKey"] else "")
+        c = peers.state["clients"][c["id"]]
+        text = wgconf.with_own_key(text, c["publicKey"], c.get("preSharedKey") or "",
+                                   wgconf.private_key(had) if wgconf.config_public(had) == c["publicKey"] else "")
     same = getattr(args, "same_key", None)
-    if same and not host and wgeasy.private_key(text) != same:
+    if same and not host and wgconf.private_key(text) != same:
         # the key it has on the network's first master (its one config reaches both)
-        told(backupmod.give_key(master, way(), client_name, same, wgeasy.public_key(same)), name)
-        text = wgeasy.with_key(text, same)
+        peers.give_key(client_name, same, wgconf.public_key(same))
+        text = wgconf.with_key(text, same)
         util.say("%s: %s has the same WireGuard key as on the first master" % (master.name, name))
     if args.split:
         # the mesh, and the meshes of the networks linked to this one: what they open is reached
         # through the master too (federation.yaml)
         linked = [n["mesh"] for n in linked_networks(fleet) if n.get("mesh") and n["mesh"] != mesh]
-        text = wgeasy.split_tunnel(text, ", ".join([mesh] + linked))
+        text = wgconf.split_tunnel(text, ", ".join([mesh] + linked))
     # a device roams, a machine stays where its path was measured: the device gets the size that fits everywhere
-    mtu = args.mtu or (min(wgeasy.DEVICE_MTU, wg_mtu) if not host else None)
+    mtu = args.mtu or (min(wgconf.DEVICE_MTU, wg_mtu) if not host else None)
     if mtu:
-        text = wgeasy.with_mtu(text, mtu)
+        text = wgconf.with_mtu(text, mtu)
     if host:
         dest = fleet.resolve_path("secrets/%s.conf" % conf_stem(fleet, master, host.hostname))
     else:
@@ -9614,17 +9462,14 @@ def enroll_one(args):
         # kept beside its config: an apply sets it again where it got lost (a RAM master started anew, a standby)
         util.write_text(fleet.resolve_path("secrets/devices/%s.ends" % name), "%d\n" % args.ends, 0o600)
         backupmod.end_key_at(master, remote.reach(master, args.ssh), client_name,
-                             wgeasy.public_key(wgeasy.private_key(text)), args.ends)
+                             wgconf.public_key(wgconf.private_key(text)), args.ends)
         util.say("%s: %s ends automatically on %s at %s" % (master.name, name, master.name,
                                                         time.strftime("%H:%M UTC", time.gmtime(args.ends))))
-    try:                                 # the new peer is part of what a rebuilt master needs
-        keep_identity(fleet, master, args.ssh, loaded=ready)
-    except KiwiError as e:
-        util.warn("%s: its WireGuard state in the network data was not refreshed: %s" % (master.name, e))
+    wgplain.push_all(fleet, master, args.ssh, loaded=ready)
     if getattr(args, "ends", None) and not host:
         for s in fleet.standbys(master.name):       # a standby master carries the master's VPN peers: it ends it too
             try:
-                backupmod.end_key_at(s, remote.reach(s), client_name, wgeasy.public_key(wgeasy.private_key(text)), args.ends)
+                backupmod.end_key_at(s, remote.reach(s), client_name, wgconf.public_key(wgconf.private_key(text)), args.ends)
             except KiwiError as e:
                 util.warn("%s (standby master): the end of %s is not set there yet; its next apply sets it (%s)" % (s.name, name, e))
     if host:
@@ -9876,8 +9721,8 @@ def cmd_client(args):
         page, ways = urllib.parse.urlsplit(m.group(2)).hostname, agentmod.addresses(fleet)
         at, tunnel = " ".join("%s:443:%s" % (page, a) for a in ways), ""
         if inst.get("over_vpn") is True:
-            master, wg_password, _mesh = _join_master(fleet, roles, ms)
-            tunnel = joinmod.make_desk(fleet, master, wg_password, name, agentmod.vpn_address(agentmod.control_host(fleet)))
+            master = _master_of(fleet, roles, ms)
+            tunnel = joinmod.make_desk(fleet, master, name, agentmod.vpn_address(agentmod.control_host(fleet)))
         ks = clientiso.kickstart(name, img, m.group(2), base64.b64decode(m.group(1)).decode(),
                                  keymap=args.keymap or inst["keymap"], timezone=args.timezone or inst["timezone"],
                                  lang=inst["lang"], passphrase=secret, managed=block.get("kind") == "managed",
@@ -10103,25 +9948,11 @@ def cmd_ca(args):
     util.say("machines that run the reverse proxy get a *.<hostname> certificate from it at render time")
 
 
-def _join_master(fleet, roles, ms):
-    master = _master_of(fleet, roles, ms, None)
-    vs = master.module_settings.get("vpn-server") or {}
-    mesh = (master.role_settings or {}).get("mesh_subnet") or "10.8.0.0/16"
-    return master, vs.get("wg_password"), mesh
-
-
 def drop_desk_join(fleet, roles, ms, name):
     """A desktop's one-time VPN key off the master, and its config away; nothing where it has none."""
     host = joinmod.desk(name)
     if os.path.isfile(joinmod.path(fleet, host)):
-        master, password, _mesh = _join_master(fleet, roles, ms)
-        joinmod.drop(fleet, master, password, host)
-
-
-def _make_join(fleet, roles, ms, h, ssh=None):
-    """install.over_vpn: the one-time join peer on the master, before its media are made."""
-    master, password, mesh = _join_master(fleet, roles, ms)
-    joinmod.make(fleet, master, password, mesh, h, ssh=None)
+        joinmod.drop(fleet, _master_of(fleet, roles, ms), host)
 
 
 def _drop_join(fleet, roles, ms, h, tgt):
@@ -10141,8 +9972,7 @@ def _drop_join(fleet, roles, ms, h, tgt):
     # that the control node found no address it trusts (kumquat, 16 Dec 2026: accounts, logins, the next apply)
     remote.same_key(h, joinmod.joined_at(fleet, h))
     remote.run(tgt, joinmod.OFF)
-    master, password, _mesh = _join_master(fleet, roles, ms)
-    joinmod.drop(fleet, master, password, h)
+    joinmod.drop(fleet, _master_of(fleet, roles, ms), h)
 
 
 def lan_cache(fleet, roles, ms, cache_dir):
@@ -10201,7 +10031,8 @@ def _render_or_build(args, build):
     for h in hosts:
         try:
             if build and joinmod.wanted(h) and not os.path.isfile(joinmod.path(fleet, h)):
-                _make_join(fleet, roles, ms, h, getattr(args, "ssh", None))
+                master = _master_of(fleet, roles, ms)
+                joinmod.make(fleet, master, (master.role_settings or {}).get("mesh_subnet") or "10.8.0.0/16", h)
             if build:
                 util.say("building %s (%s, %s) -> %s" % (h.name, h.target, h.role, out_dir))
                 _drop_made(media_dir_for(args, fleet), h.name)      # (these are a person's: they stay)
@@ -11269,7 +11100,7 @@ def _exit_moved(fleet, name, group):
         try:
             if not a or ipaddress.ip_address(a) not in net:
                 continue
-            fresh = wgeasy.exit_first(text, meshes, first)
+            fresh = wgconf.exit_first(text, meshes, first)
         except (ValueError, KiwiError) as e:
             util.warn("%s: its WireGuard config was left as it is (%s): kiwi-server device add %s %s --reuse-peer makes it anew"
                       % (f[:-5], e, typed_path(fleet.path), f[:-5]))
@@ -14746,7 +14577,7 @@ def join_on_node(args):
     if not any(joinmod.wanted(h) for h in fleet.select(args.hosts)):
         return False
     try:
-        groupless = joinmod.groupless(fleet, _join_master(fleet, roles, ms)[0])
+        groupless = joinmod.groupless(fleet, _master_of(fleet, roles, ms))
     except KiwiError:
         return False            # (no master: the build here says so)
     util.say("the control node makes the install media: %s" % (
@@ -15053,10 +14884,10 @@ def device_public_key(fleet, name, master=None):
     conf = fleet.resolve_path("secrets/devices/%s.conf" % name)
     if not os.path.isfile(conf):
         raise KiwiError("there is no device called %s" % name)
-    key = wgeasy.private_key(util.read_text(conf))
+    key = wgconf.private_key(util.read_text(conf))
     if not key:
         raise KiwiError("%s: its config has no key to tell it by" % name)
-    return wgeasy.public_key(key)
+    return wgconf.public_key(key)
 
 
 def device_seen(fleet, name, run=None):
@@ -15083,20 +14914,18 @@ f=${STACK_DIR:-/home/user/docker}/$c/wg0.conf
 CUT_SH = _VPN_SERVER_SH + wgplain.NEVER_LOAD_SH + """"$rt" exec "$c" wg set wg0 peer "$k" remove || bad=1
 [ -z "$bad" ]
 """
-# plain WireGuard sees the shorter list within ten seconds and loads the key; wg-easy is told to
-UNCUT_SH = _VPN_SERVER_SH + wgplain.LOAD_AGAIN_SH + """"$rt" exec "$c" bash -c '[ "${KIWI_WG:-}" = plain ] || wg syncconf wg0 <(wg-quick strip wg0)' || bad=1
-[ -z "$bad" ]
-"""
+# The VPN server sees the shorter list within ten seconds and loads the key.
+UNCUT_SH = _VPN_SERVER_SH + wgplain.LOAD_AGAIN_SH + '[ -z "$bad" ]\n'
 
 
 # on a second master that is a standby master again, until its next apply: its VPN server may not run any more, and takes nobody then
-CUT_LEFT_SH, UNCUT_LEFT_SH = (sh.replace('"$rt" exec', """n=$("$rt" ps --format '{{.Names}}') || bad=1
-! printf '%s\\n' "$n" | grep -qxF "$c" || "$rt" exec""") for sh in (CUT_SH, UNCUT_SH))
+CUT_LEFT_SH = CUT_SH.replace('"$rt" exec', """n=$("$rt" ps --format '{{.Names}}') || bad=1
+! printf '%s\\n' "$n" | grep -qxF "$c" || "$rt" exec""")
 
 
 def cut_left(fleet, host, name, run=None, undo=False):
     """A device or desktop off the VPN server of `host` (masters.changing), by the key it has there: whether that is done."""
-    script = (UNCUT_LEFT_SH if undo else CUT_LEFT_SH).replace("@KEY@", shlex.quote(mastersmod.key_left(fleet, host.name, name)))
+    script = (UNCUT_SH if undo else CUT_LEFT_SH).replace("@KEY@", shlex.quote(mastersmod.key_left(fleet, host.name, name)))
     try:
         (run or remote.run)(remote.reach(host), script, timeout=30)
         return True
@@ -15358,8 +15187,8 @@ USAGE = frontmod.TITLE + "\n\n" + frontmod.NETWORK_RULE + """
                                                 the network's accounts: invite codes, sign-up requests, accounts, reset links
   kiwi-server signup serve|invite|requests|…    the accounts' sign-up page, in the accounts app's container
   kiwi-server device add|remove <network> <name> [--group G] [--split] [--public-key KEY] [--qr]
-                                                a device (a phone, tablet, laptop or router) on the VPN, through the
-                                                master's wg-easy; a node's config goes to secrets/ (old name: enroll)
+                                                a device (a phone, tablet, laptop or router) on the VPN
+                                                a node's WireGuard config goes to secrets/ (old name: enroll)
   kiwi-server device list <network>             the devices on the VPN: VPN group, VPN address, split or full tunnel
   kiwi-server device seen <network> <name>      when a device last shook hands with each master's VPN server
   kiwi-server device qr <file> [--png|--svg]    a device's WireGuard config as a QR code, for the Kiwi app or the
@@ -15626,7 +15455,6 @@ def build_parser():
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
     s.add_argument("--master", help="which master, when the network has more than one")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")
-    s.add_argument("--api", metavar="URL", help=argparse.SUPPRESS)   # wg-easy reachable directly (tests)
     s = sub("validate", cmd_validate); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     sub("list", cmd_list).add_argument("fleet", metavar="network")
     s = sub("next", cmd_next); s.add_argument("fleet", metavar="network")
@@ -15681,7 +15509,7 @@ def build_parser():
     s.add_argument("--classic-keys", dest="classic_keys", action="store_true",
                    help="init: classic keys (X25519) only, for controllers with an older age")
     s.add_argument("--hybrid", action="store_true", help="rekey: to hybrid keys (the only kind it rekeys to)")
-    s.add_argument("host", nargs="?", metavar="machine"); s.add_argument("setting", nargs="?", help="e.g. vpn-server.wg_password, or wg_password")
+    s.add_argument("host", nargs="?", metavar="machine"); s.add_argument("setting", nargs="?", help="e.g. dns.pihole_password, or pihole_password")
     s.add_argument("--for", default=None, metavar="TIME", help="open: close again after this long unused (default: autolock's idle, 30m; 0: stay open)")
     s.add_argument("--idle", metavar="TIME", help="autolock: close after this long unused, e.g. 15m, 1h; 0: never")
     s.add_argument("--screen", metavar="on|off", help="autolock: close with the screen lock")
@@ -15952,7 +15780,6 @@ def build_parser():
                        help="the WireGuard public key the device made itself: no master keeps a private key for it, its config has an empty PrivateKey line")
         s.add_argument("--master", help="which master, when the network has more than one")
         s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the master")
-        s.add_argument("--api", metavar="URL", help=argparse.SUPPRESS)   # wg-easy reachable directly (tests)
         s.add_argument("--qr", action="store_true",
                        help="print the WireGuard config as a QR code, for the Kiwi app (or the WireGuard app on a device without it)")
 

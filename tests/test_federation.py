@@ -80,7 +80,7 @@ class Linked(server.Base):
 
     def test_a_split_tunnel_uses_the_linked_names_and_addresses_as_seen_here(self):
         from kiwiserver import wgplain
-        f = server.TestManage.manage_fleet(self, **{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
+        f = server.TestManage.manage_fleet(self, **{"vpn-server": {"wg_host": "vpn.example.org"}})
         federation.write(self.tmp, "My_Net", {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "domain": "kiwi", "dns": "10.8.0.1",
                                               "mesh": "10.8.0.0/16", "seen_as": {"mesh": "10.209.0.0/16", "domain": "my-net.kiwi"}})
         with mock.patch.object(wgplain, "push_all"):

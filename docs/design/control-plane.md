@@ -434,7 +434,7 @@ diffable:
 |---|---|
 | the admin's console `password` | `password_hash`, which exists |
 | Vaultwarden's admin token | stays empty, which keeps the admin page off; when set, an Argon2 hash works |
-| `wg_password` (`enroll` logs in to wg-easy with it), Pi-hole's, Portainer's, Nextcloud's and the other service secrets | generated from the seed (`generate: true`, as the secrets of the cloud app already are), printed on request by `kiwi-server secrets show <fleet> <host> <setting>` |
+| Pi-hole's, Portainer's, Nextcloud's and the other service secrets | generated from the seed (`generate: true`, as the secrets of the cloud app already are), printed on request by `kiwi-server secrets show <fleet> <host> <setting>` |
 | the Debian LUKS password (`passphrase`) | the one-time LUKS password above |
 | the commercial VPN provider's WireGuard key, `wireguard_config` files | the secret store: these are keys, nothing can replace them |
 

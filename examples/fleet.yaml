@@ -127,7 +127,7 @@ hosts:
         wg_host: vpn.example.org          # what clients and nodes connect to
         # public_ip: 203.0.113.5          # bind the WireGuard port to one address only
       # Service passwords left out are generated from secrets/seed. To read one:
-      #   kiwi-server secrets show fleet.yaml sorbet vpn-server.wg_password
+      #   kiwi-server secrets show fleet.yaml sorbet dns.pihole_password
       # dns:
       #   mullvad_socks: false            # on in the master preset: Mullvad's SOCKS5 proxies by name,
       #                                   # de-fra-001.mullvad.home, refreshed every 6 hours
@@ -141,7 +141,7 @@ hosts:
       # master_ip: 10.8.0.1               # the master's Pi-hole is this node's DNS upstream — taken from the fleet's master
       pub_iface: eth0                     # the LAN side
       vpn-client:
-        wireguard_config: secrets/lime.home.conf    # the client config wg-easy issued
+        wireguard_config: secrets/lime.home.conf    # the node's WireGuard config
         # extra_dnat_rules: ["2222/tcp:172.128.0.1:22"]   # ssh to this node from the mesh:
         #                                 # mesh address port 2222 -> the host (docker gateway) port 22
       # dns:

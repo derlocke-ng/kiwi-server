@@ -21,7 +21,7 @@ _LIST_KEYS = ("address", "allowedips", "dns")
 
 
 def parse_wireguard(text):
-    """A wg-quick style client config, as wg-easy issues it:
+    """A wg-quick style client config:
     {"interface": {...}, "peers": [{...}]}; keys lowercased, list-valued
     keys (address, allowedips, dns) as lists."""
     sections, cur = [], None

@@ -75,7 +75,7 @@ up_after() { # START: until the master answers, then `watch --once` as the timer
     fail "watch did not bring the master up: $W/watch.log"
 }
 
-wg_key() { vm "grep -o \"\\\"publicKey\\\": *\\\"[^\\\"]*\\\"\" /home/user/docker/km-vpn-server/wg0.json | head -1"; }
+wg_key() { vm "sed -n 's/^# PublicKey = //p' /home/user/docker/km-vpn-server/wg0.conf"; }
 
 check_up() {
     vm "kiwi-stack verify" >/dev/null || fail "the stack is not up"
@@ -98,6 +98,7 @@ check_up
 vm "test -s /etc/ssh/ssh_host_ed25519_key-cert.pub" || fail "the image shows no host certificate"
 "$KS" watch fleet.yaml trifle --once --ssh "$TGT" >> watch.log 2>&1      # a running master: nothing to send
 key=$(wg_key)
+[[ -n $key ]] || fail "the master has no WireGuard public key"
 [[ -s secrets/wg-easy/trifle.json ]] || fail "the fleet keeps no copy of the WireGuard identity"
 say "boot 1: up $s s after boot (watch sent the role); $(vm "free -m" | awk '/^Mem/ {print $3 " MB used"}')"
 

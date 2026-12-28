@@ -22,7 +22,6 @@ _STOPPED = re.compile(r"^([a-z0-9-]+) (failed|is applied, and|is back from its r
                       re.I)
 _FAILED_LIST = re.compile(r"failed: ([a-z0-9, -]+)\s*$")
 _NOT_TOLD = re.compile(r"^warning: ([a-z0-9-]+): its VPN server gets the new peers with its next update \(not reached now: (.+)\)$")
-_STANDBY = re.compile(r"^warning: ([a-z0-9-]+) \(standby master\) not reached: it has the master's devices as of before \((.+)\); ")
 
 # Power on (wake.power_on, backlog 459): its packet out, then how it came up, or why not
 _WOKE_SENT = re.compile(r"^([a-z0-9-]+): packet sent from ")
@@ -40,7 +39,7 @@ def counts(line):
     restarted, skipped, the stop), the ones the book of waiting applies reads (applied), and a command's words as JSON
     (a move's record, what an erase or an export did)."""
     text = _PREFIX.sub("", line.strip())
-    return line.startswith('{"') or bool(_NOT_TOLD.match(line) or _STANDBY.match(line)) or any(
+    return line.startswith('{"') or bool(_NOT_TOLD.match(line)) or any(
         p.match(text) for p in (_ORDER, _SENDING, _POSTPONED, _REBOOTING, _OK, _KEPT, _SKIPPED, _STOPPED, _APPLIED,
                                 _WOKE_SENT, _WOKE, _WOKE_NOT))
 
@@ -188,11 +187,11 @@ _STORE_PATH = re.compile(r"\s*\((?:secrets|control|output)/[^()\s]*\)")     # wh
 
 
 def not_told(lines, other=None):
-    """{master: why} from enroll (wgplain.push_all, cli.keep_identity). A master that took the file but has not loaded
+    """{master: why} from enroll (wgplain.push_all). A master that took the file but has not loaded
     it yet says ready false too: only a failed push says it was not told. `other` takes the rest of stderr when asked."""
     out = {}
     for line in lines:
-        m = _NOT_TOLD.match(line) or _STANDBY.match(line)
+        m = _NOT_TOLD.match(line)
         if m:
             name, why = m.groups()
             out[name] = why

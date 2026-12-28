@@ -11,8 +11,7 @@ VERSION = "2.448.0"
 # (the kiwi-modules package, vendored under lib/); the old names keep working
 import sys as _sys  # noqa: E402
 
-import kiwimodules.modules as _modules, kiwimodules.quadlet as _quadlet, kiwimodules.schema as _schema  # noqa: E402
-_sys.modules[__name__ + ".modules"] = _modules
+import kiwimodules.quadlet as _quadlet, kiwimodules.schema as _schema  # noqa: E402
 _sys.modules[__name__ + ".quadlet"] = _quadlet
 _sys.modules[__name__ + ".schema"] = _schema
-modules, quadlet, schema = _modules, _quadlet, _schema
+quadlet, schema = _quadlet, _schema

@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 sys.path.insert(0, HERE)
 
 import test_kiwiserver as tk  # noqa: E402
-from kiwiserver import bootrelay, cli, config, connect, machineagent, machinekey, remote, rotate, util, wgeasy, wgplain  # noqa: E402
+from kiwiserver import bootrelay, cli, config, connect, machineagent, machinekey, remote, rotate, util, wgconf, wgplain  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -53,7 +53,7 @@ class Fleet:
         h = types.SimpleNamespace(
             name=name, hostname=name + ".lab", role=role, fleet=self, standby_of=standby_of, target="debian", cfg={}, admin={},
             modules=["vpn-server"] if role == "master" else ["mesh"], role_settings={"docker_dir": "/srv"}, role_settings_raw={},
-            module_settings={"vpn-server": {"wg_easy": False, "wg_host": name + ".example.org", "server_ip": server_ip,
+            module_settings={"vpn-server": {"wg_host": name + ".example.org", "server_ip": server_ip,
                                             "wg_default_address": re.sub(r"\d+$", "x", server_ip)}} if role == "master" else {})
         h.__dict__.update(kw)
         self.hosts[name] = h
@@ -101,12 +101,12 @@ class World:
         """Does this machine's tunnel to the master work when `carrier` (it, or its standby) serves it?"""
         text = self.runs[(machine, carrier.standby_of or carrier.name)]
         got = peers_of(self.confs[carrier.name])[0]
-        pub = wgeasy.public_key(wgeasy.private_key(text)) if wgeasy.private_key(text) else None
+        pub = wgconf.public_key(wgconf.private_key(text)) if wgconf.private_key(text) else None
         return pub in got and got[pub] == re.search(r"(?m)^PresharedKey = (\S+)", text).group(1)
 
     def talk(self, machine, carrier):
         if self.works(machine, carrier):
-            pub = wgeasy.public_key(wgeasy.private_key(self.runs[(machine, carrier.standby_of or carrier.name)]))
+            pub = wgconf.public_key(wgconf.private_key(self.runs[(machine, carrier.standby_of or carrier.name)]))
             self.heard[(carrier.name, machine)] = pub
 
     def config_arrives(self, name):
@@ -114,11 +114,11 @@ class World:
         h = self.fleet.hosts[name]
         for m in self.fleet.masters():
             text = util.read_text(machinekey._conf(self.fleet, m, h))
-            if wgeasy.own_key(text):
-                pub = wgeasy.config_public(text)
+            if wgconf.own_key(text):
+                pub = wgconf.config_public(text)
                 if pub not in self.keys[name]:
                     raise KiwiError("%s: names a WireGuard key it does not hold. Nothing was changed" % name)
-                text = wgeasy.with_key(text, self.keys[name][pub])
+                text = wgconf.with_key(text, self.keys[name][pub])
             was = self.runs.get((name, m.name))
             if text != was and not self.held:
                 self.runs[(name, m.name)] = text
@@ -166,7 +166,7 @@ class World:
             self.keys[name][public] = private
             return public + "\n"
         if script == machinekey.TIDY:
-            named = {wgeasy.config_public(t) for (n, _m), t in self.runs.items() if n == name}
+            named = {wgconf.config_public(t) for (n, _m), t in self.runs.items() if n == name}
             self.keys[name] = {k: v for k, v in self.keys[name].items() if k in named}
             return ""
         if script == machinekey.PAIRS:
@@ -176,9 +176,8 @@ class World:
         m = re.search(r"wg-key has (\S+) ", script)
         if m:
             return "yes" if m.group(1).strip("'") in self.keys[name] else "no"
-        if "head -c" in script and data is not None:        # wgplain.push: the state, then the conf
-            size = int(re.search(r"head -c (\d+)", script).group(1))
-            self.serves(name, data[size:].decode())
+        if "wg0.conf" in script and data is not None:
+            self.serves(name, data.decode())
             return "put"
         raise AssertionError("unexpected on %s: %s" % (name, script[:80]))
 
@@ -214,7 +213,7 @@ class Case(unittest.TestCase):
         self.w.pieces()
         shutil.rmtree(self.w.disk)
         shutil.copytree(f.dir, self.w.disk)
-        self.first = {(n, m): wgeasy.config_public(t) for (n, m), t in self.w.runs.items()}
+        self.first = {(n, m): wgconf.config_public(t) for (n, m), t in self.w.runs.items()}
         self.patch = mock.patch.object(remote, "run", self.w.run)
         self.patch.start()
         self.addCleanup(self.patch.stop)
@@ -242,11 +241,11 @@ class Case(unittest.TestCase):
     def assertDone(self, *names, note=""):
         for n in names:
             for m in (self.a, self.b):
-                pub = wgeasy.public_key(wgeasy.private_key(self.w.runs[(n, m.name)]))
+                pub = wgconf.public_key(wgconf.private_key(self.w.runs[(n, m.name)]))
                 self.assertNotEqual(pub, self.first[(n, m.name)], note)
                 text = util.read_text(machinekey._conf(self.f, m, self.f.hosts[n]))
-                self.assertTrue(wgeasy.own_key(text), note)                     # its private half is on the machine alone
-                self.assertEqual(wgeasy.config_public(text), pub, note)
+                self.assertTrue(wgconf.own_key(text), note)                     # its private half is on the machine alone
+                self.assertEqual(wgconf.config_public(text), pub, note)
                 for c in [m] + self.f.standbys(m.name):
                     got, pairs = peers_of(self.w.confs[c.name])
                     self.assertEqual((pub in got, self.first[(n, m.name)] in got, pairs), (True, False, []), note)
@@ -270,7 +269,7 @@ class MachineKeyTest(Case):
         self.assertIn("make a network backup now", self.said[-1])
         self.assertRegex(rotate.load(self.f)["last"]["machine-key:deb"], r"^\d{4}-")
         # and once more, from a key that was made on the machine
-        self.first = {(n, m): wgeasy.config_public(t) for (n, m), t in self.w.runs.items()}
+        self.first = {(n, m): wgconf.config_public(t) for (n, m), t in self.w.runs.items()}
         self.assertEqual(self.rotate("deb"), [])
         self.assertDone("deb")
 
@@ -283,7 +282,7 @@ class MachineKeyTest(Case):
         self.assertEqual(machinekey.heard(self.f, ["deb"], keep=self.w.keep), [])
         state = rotate.load(self.f)
         self.assertEqual(state["machine_key"]["pending"]["deb"]["at"], {})
-        own = "kiwi-engine own " + " ".join(wgeasy.config_public(t) for (n, _m), t in self.w.runs.items() if n == "deb") + "\n"
+        own = "kiwi-engine own " + " ".join(wgconf.config_public(t) for (n, _m), t in self.w.runs.items() if n == "deb") + "\n"
         self.assertEqual(machinekey.answered(self.f, state, {"deb": own}), ["deb"])
         self.assertEqual(self.rotate("deb"), [])
         self.assertDone("deb")
@@ -300,7 +299,7 @@ class MachineKeyTest(Case):
 
     def assertDone_except(self, name):
         self.assertEqual(machinekey.pending(self.f, rotate.load(self.f)), [name])
-        self.assertEqual(wgeasy.config_public(self.w.runs[(name, "gate")]), self.first[(name, "gate")])
+        self.assertEqual(wgconf.config_public(self.w.runs[(name, "gate")]), self.first[(name, "gate")])
 
     def test_a_cut_at_every_step_locks_nobody_out(self):
         """The power goes at step 1, 2, 3 …: before and after every call to a machine and every write of the store to the
@@ -384,8 +383,8 @@ class MachineKeyTest(Case):
     def test_a_standby_master_that_is_off_stops_it_before_the_machine_changes(self):
         self.w.away.add("gate-spare")
         self.assertEqual(self.rotate("deb"), ["deb"])
-        self.assertEqual(wgeasy.config_public(self.w.runs[("deb", "gate")]), self.first[("deb", "gate")])
-        self.assertEqual(wgeasy.config_public(util.read_text(machinekey._conf(self.f, self.a, self.deb))), self.first[("deb", "gate")])
+        self.assertEqual(wgconf.config_public(self.w.runs[("deb", "gate")]), self.first[("deb", "gate")])
+        self.assertEqual(wgconf.config_public(util.read_text(machinekey._conf(self.f, self.a, self.deb))), self.first[("deb", "gate")])
         self.assertNobodyOut()
         self.w.away.clear()
         self.assertEqual(self.rotate("deb"), [])
@@ -423,7 +422,7 @@ class MachineKeyTest(Case):
             self.assertEqual([(h.name, m.name) for h, m in gone], [("deb", "gate"), ("deb", "gate-two")][:1 if told else 2])
             for h, m in gone:
                 machinekey.again(self.f, h, m, keep=self.w.keep)
-            self.assertFalse(wgeasy.own_key(util.read_text(machinekey._conf(self.f, self.a, self.deb))))
+            self.assertFalse(wgconf.own_key(util.read_text(machinekey._conf(self.f, self.a, self.deb))))
             self.assertEqual(self.w.apply("deb"), 0)
             self.assertNobodyOut()
             self.assertEqual(self.rotate("deb") if told else machinekey.heard(self.f, ["deb"], keep=self.w.keep), [] if told else ["deb"])
@@ -476,8 +475,8 @@ class MachineKeyTest(Case):
         self.w.keys["deb"] = {}
         machinekey.again(self.f, self.deb, self.a, keep=self.w.keep)
         text = util.read_text(machinekey._conf(self.f, self.a, self.deb))
-        self.assertTrue(wgeasy.private_key(text))
-        self.assertEqual(wgeasy.public_key(wgeasy.private_key(text)), wgeasy.config_public(text))
+        self.assertTrue(wgconf.private_key(text))
+        self.assertEqual(wgconf.public_key(wgconf.private_key(text)), wgconf.config_public(text))
         self.assertEqual(self.w.apply("deb"), 0)
         self.assertNobodyOut()
 
@@ -505,7 +504,7 @@ class MachineKeyTest(Case):
         self.rotate("deb")
         machinekey.for_media(self.f, self.deb, keep=self.w.keep)
         self.assertNobodyOut()
-        self.assertTrue(wgeasy.private_key(util.read_text(machinekey._conf(self.f, self.a, self.deb))))
+        self.assertTrue(wgconf.private_key(util.read_text(machinekey._conf(self.f, self.a, self.deb))))
         self.w.pieces()                                     # until it is installed anew it runs, with either
         self.assertNobodyOut()
 
@@ -533,7 +532,7 @@ class MachineKeyTest(Case):
         self.w.serves = lambda name, conf: None if name == "gate-spare" else serves(name, conf)
         self.assertEqual(self.rotate("deb"), ["deb"])
         self.assertIn("gate-spare's VPN server does not have the next WireGuard key of deb yet", " ".join(self.said))
-        self.assertFalse(wgeasy.own_key(util.read_text(machinekey._conf(self.f, self.a, self.deb))))
+        self.assertFalse(wgconf.own_key(util.read_text(machinekey._conf(self.f, self.a, self.deb))))
         self.w.pieces()
         self.assertNobodyOut()
         self.w.serves = serves
@@ -555,7 +554,8 @@ class MachineKeyTest(Case):
             self.deb.modules, self.deb.role_settings_raw = modules, raw
             self.assertEqual([m.name for m in machinekey.tunnels(self.f, self.deb)], takes, raw)
         self.deb.modules, self.deb.role_settings_raw = ["mesh"], {}
-        self.a.module_settings["vpn-server"]["wg_easy"] = self.b.module_settings["vpn-server"]["wg_easy"] = True
+        for master in (self.a, self.b):
+            os.remove(machinekey._conf(self.f, master, self.deb))
         with self.assertRaisesRegex(KiwiError, "no tunnel to a master with plain WireGuard"):
             self.rotate("deb")
 
@@ -591,7 +591,7 @@ class ThroughTheCommandsTest(tk.Base):
 
     def setUp(self):
         super().setUp()
-        vpn = {"wg_host": "vpn.example.org", "wg_easy": False}
+        vpn = {"wg_host": "vpn.example.org"}
         self.f = self.fleet({"defaults": dict(self.base_defaults(), master={"mesh_subnet": "10.8.0.0/16"}), "hosts": {
             "gate": {"role": "master", "master": self.master(**{"vpn-server": dict(vpn)})},
             "gate-b": {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16", **{"vpn-server": dict(vpn, wg_host="vpn-b.example.org")})},
@@ -602,7 +602,7 @@ class ThroughTheCommandsTest(tk.Base):
         fleet = self.now()
         for m in fleet.masters():               # after a rotation: made on the machine, only its public half is here
             path, public = machinekey._conf(fleet, m, fleet.hosts["sh3"]), wgplain.new_key()[1]
-            util.write_text(path, wgeasy.with_own_key(util.read_text(path), public, "psk"), 0o600)
+            util.write_text(path, wgconf.with_own_key(util.read_text(path), public, "psk"), 0o600)
             peers = wgplain.Peers(fleet, m)
             _client_of(peers, "sh3.kiwi").update(publicKey=public, privateKey="", preSharedKey="psk")
             util.write_text(wgplain.state_path(fleet, m.name), json.dumps(peers.state), 0o600)
@@ -613,7 +613,7 @@ class ThroughTheCommandsTest(tk.Base):
     def private(self):
         """The masters whose config for the machine has its private half here."""
         fleet = self.now()
-        return [m.name for m in fleet.masters() if wgeasy.private_key(util.read_text(machinekey._conf(fleet, m, fleet.hosts["sh3"])))]
+        return [m.name for m in fleet.masters() if wgconf.private_key(util.read_text(machinekey._conf(fleet, m, fleet.hosts["sh3"])))]
 
     def run_on(self, tgt, script, *_a, **_k):
         name = tgt.split("@")[-1].split(".")[0]
@@ -623,7 +623,7 @@ class ThroughTheCommandsTest(tk.Base):
         if script == machinekey.PAIRS:
             conf = util.read_text(self.now().resolve_path("secrets/wg-easy/%s.conf" % name))
             return "".join("%s %s a old\n" % p for p in peers_of(conf)[1]).encode()
-        return b"put" if "head -c" in script else b""
+        return b"put" if "wg0.conf" in script else b""
 
     def cli(self, *argv, **more):
         out = io.StringIO()
@@ -661,7 +661,7 @@ class ThroughTheCommandsTest(tk.Base):
 
         def build(r, host, _cache):
             r.prepare(host)
-            media.append([wgeasy.private_key(v.decode()) for k, v in host.module_files.items() if "config" in k])
+            media.append([wgconf.private_key(v.decode()) for k, v in host.module_files.items() if "config" in k])
             path = os.path.join(self.tmp, "sh3.iso")
             tk.write(path, "x")
             return types.SimpleNamespace(iso=path)
@@ -677,16 +677,16 @@ class TextTest(unittest.TestCase):
         private, public = wgplain.new_key()
         server, own = wgplain.new_key()[1], wgplain.new_key()[1]
         conf = self.CONF % (private, server)
-        self.assertEqual(wgeasy.config_public(conf), public)
-        got = wgeasy.with_own_key(conf, own, "p2")
+        self.assertEqual(wgconf.config_public(conf), public)
+        got = wgconf.with_own_key(conf, own, "p2")
         self.assertEqual(got, (self.CONF % ("", server)).replace("PrivateKey = \n", "# PublicKey = %s\nPrivateKey = \n" % own)
                          .replace("PresharedKey = p1\n", "PresharedKey = p2\n"))
-        self.assertEqual((wgeasy.config_public(got), wgeasy.own_key(got)), (own, True))
-        again = wgeasy.with_own_key(got, public, "p3", private)         # one made here: with its private half
+        self.assertEqual((wgconf.config_public(got), wgconf.own_key(got)), (own, True))
+        again = wgconf.with_own_key(got, public, "p3", private)         # one made here: with its private half
         self.assertEqual(again, (self.CONF % (private, server)).replace("PrivateKey", "# PublicKey = %s\nPrivateKey" % public)
                          .replace("PresharedKey = p1\n", "PresharedKey = p3\n"))
-        self.assertEqual(wgeasy.config_public("[Interface]\nPrivateKey = \n"), "")
-        self.assertIn("[Peer]\nPresharedKey = p4\n", wgeasy.with_own_key(conf.replace("PresharedKey = p1\n", ""), own, "p4"))
+        self.assertEqual(wgconf.config_public("[Interface]\nPrivateKey = \n"), "")
+        self.assertIn("[Peer]\nPresharedKey = p4\n", wgconf.with_own_key(conf.replace("PresharedKey = p1\n", ""), own, "p4"))
 
     def test_what_the_agent_says(self):
         self.assertEqual(machinekey.told_own("kiwi-engine agent 10\nkiwi-engine own A= B=\n"), ["A=", "B="])

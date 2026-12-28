@@ -4348,8 +4348,8 @@ class Control:
 
     def _own_made(self, name):
         """Does the device carry a key made on the phone? (Not one that somebody else added under this name meanwhile.)"""
-        from . import wgeasy
-        return wgeasy.own_key(self.device_config(name) or "")
+        from . import wgconf
+        return wgconf.own_key(self.device_config(name) or "")
 
     def drop_own_join(self, controller, name):
         """The phone's one-time place on the VPN, taken off by the phone; gone already is as good."""
@@ -7163,7 +7163,7 @@ class Control:
     def master_places(self, name, user="admin"):
         """Every machine, desktop and device without a place on the master in use `name` gets one, with the key it has
         (`kiwi-server masters NAME --places`, backlog 60): {done, failed: [{name, error}]}. The masters' VPN servers
-        get the new peers at once (plain WireGuard) or are asked by their API (wg-easy)."""
+        get the new peers at once."""
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if not HOST.match(name or ""):
@@ -12557,14 +12557,14 @@ class Control:
         everything. `public_key`: the WireGuard key the phone made itself (docs/design/phone-vpn.md):
         every master in use takes it, none keeps a private key, and the config's PrivateKey line is
         empty for the phone to fill in. Returns its config; KiwiError says why not."""
-        from . import wgeasy
+        from . import wgconf
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         if not HOST.match(name or ""):
             raise KiwiError("a name for the device: lowercase letters, digits and dashes, like annas-phone")
         if name.endswith("-join"):
             raise KiwiError("a name ending in -join is a phone's one-time VPN key: give the device another name")
-        if public_key and not wgeasy.is_public_key(public_key):
+        if public_key and not wgconf.is_public_key(public_key):
             raise util.NamedError("not-a-key", "public_key is not a WireGuard public key (44 letters and digits ending in =)")
         if name in self.devices():
             raise util.NamedError("device-exists", "a device called %s exists already" % name)
@@ -12658,9 +12658,9 @@ class Control:
     def device_info(self, name):
         """{name, config, split, sum, address, vpn_subnet, masters, vpn_dns} of a device, or None: what the Kiwi app carries
         as the phone's VPN and looks at again to follow a change (`sum`). `address`, `vpn_subnet`, `masters`: what the
-        config is, in plain fields (wgeasy.described): one address, a peer per master in use. `vpn_dns`: where every
+        config is, in plain fields (wgconf.described): one address, a peer per master in use. `vpn_dns`: where every
         master answers names (bootrelay.names_address), None where they do not."""
-        from . import wgeasy
+        from . import wgconf
         config = self.device_config(name)
         if config is None:
             return None
@@ -12670,7 +12670,7 @@ class Control:
         except (KiwiError, OSError, ValueError):
             info = {}
         masters = [x for x in info.get("masters") or [] if isinstance(x, dict) and x.get("name")]
-        plain = wgeasy.described(config, masters, (masters[0].get("mesh") if masters else "") or info.get("mesh") or "")
+        plain = wgconf.described(config, masters, (masters[0].get("mesh") if masters else "") or info.get("mesh") or "")
         return dict({"name": name, "config": config, "split": bool(allowed) and "0.0.0.0/0" not in allowed.group(1),
                      "sum": hashlib.sha256(config.encode()).hexdigest()[:16], "vpn_next": self.device_vpn_next(config),
                      "vpn_dns": info.get("vpn_dns") or None}, **plain)

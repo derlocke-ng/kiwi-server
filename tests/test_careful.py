@@ -255,7 +255,7 @@ class StandbyTest(unittest.TestCase):
         import types
         roles = {"master": types.SimpleNamespace(node_type="master"), "node": types.SimpleNamespace(node_type="node")}
         renderer = types.SimpleNamespace(scan=lambda: None, aliases=(), _names={"crumble.internal": [
-            "pihole.crumble.internal", "wg.crumble.internal"]})
+            "pihole.crumble.internal", "control.crumble.internal"]})
         master = types.SimpleNamespace(name="crumble", hostname="crumble.internal", domain="internal", role="master", standby_of=None)
         standby = types.SimpleNamespace(name="crumble-b", hostname="crumble.internal", domain="internal", role="master",
                                         standby_of="crumble")

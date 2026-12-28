@@ -27,7 +27,7 @@ import textwrap
 import time
 import urllib.parse
 
-from . import backup as backupmod, facts as factsmod, providers, store as storemod, unlock as unlockmod, util
+from . import backup as backupmod, facts as factsmod, providers, store as storemod, unlock as unlockmod, util, wgplain
 from .targets import ram as ram_t
 from .util import KiwiError
 
@@ -766,8 +766,8 @@ def master_checks(fleet, roles, hosts, applied, fleet_arg, new=()):
         if not _is_master(h, roles) or h.name in new:
             continue
         n, m = h.name, hosts.get(h.name)
-        if m is not None and backupmod.carries_wireguard(m):
-            if os.path.isfile(backupmod._wireguard_copy(m)):
+        if m is not None and "vpn-server" in (m.modules or []):
+            if os.path.isfile(wgplain.state_path(fleet, wgplain.owner(m))):
                 out.append(_check("master-vpn:" + n, True, ("VPN of %s" % n, "The network keeps a copy of its keys"), "The network keeps a copy of the VPN state of %s: set up again, "
                                                            "it knows every device and machine." % n))
             else:
@@ -1056,8 +1056,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
 
     # the master
     ram = [h.name for h in masters if h.target == "coreos-ram"]
-    kept_vpn = [h.name for h in masters if h.name in hosts and backupmod.carries_wireguard(hosts[h.name])
-                and os.path.isfile(backupmod._wireguard_copy(hosts[h.name]))]
+    kept_vpn = [h.name for h in masters if h.name in hosts and "vpn-server" in (hosts[h.name].modules or [])
+                and os.path.isfile(wgplain.state_path(fleet, wgplain.owner(hosts[h.name])))]
     at = [(h, (h.cfg.get("vps") or {}).get("provider")) for h in masters]
     by_provider = [h.name for h, p in at if p in providers.PROVIDERS]
     you = []

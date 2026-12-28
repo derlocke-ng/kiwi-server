@@ -99,9 +99,6 @@ def try_one(x):
             except (ValueError, KeyError, TypeError):
                 pass
         return verdict(code, (200,), (401,))
-    if m == "vpn-server":
-        code, _t, _h = jpost(b + "/api/session", {"password": pw})
-        return verdict(code, (200, 204), (401,))
     if m == "downloader" and "transmission" in x["label"].lower():
         code, _t, _h = ask(b + "/transmission/rpc", "POST", b"{}", auth=(user, pw))
         return verdict(code, (409, 200), (401,))      # 409: in, and asked for the session id

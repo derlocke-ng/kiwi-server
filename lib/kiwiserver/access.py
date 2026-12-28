@@ -26,7 +26,7 @@ ports (`lan_ports`), since the local network reaches a node across the switch, n
 the master.
 
 Some pages are not apps but the network's controls: the control page, Portainer, Pi-hole,
-the WireGuard page, the backup server, the cache (`admin: true` in their module). They are
+the backup server, the cache (`admin: true` in their module). They are
 the admin pages. A group opens them only with its `admin` switch on, or when one is named
 for it; a linked network only when one is named. "Everything" without the switch is
 everything but those.

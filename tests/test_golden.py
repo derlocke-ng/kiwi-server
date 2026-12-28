@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 import yaml  # noqa: E402
 
-from kiwiserver import cli, config, modules as modmod, roles as rolesmod, wgeasy, wgplain  # noqa: E402
+from kiwiserver import cli, config, modules as modmod, roles as rolesmod, wgconf, wgplain  # noqa: E402
 from kiwiserver.toolchain import Toolchain  # noqa: E402
 
 GOLDEN = os.path.join(HERE, "golden")
@@ -40,7 +40,7 @@ FLEET = {
         "gate": {"target": "debian", "role": "master", "master": {
             "vpn-client": {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key",
                            "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
-            "vpn-server": {"wg_host": "vpn.example.org", "wg_password": "golden-wg-password"},
+            "vpn-server": {"wg_host": "vpn.example.org"},
             "dns": {"pihole_password": "golden-pihole-master"}, "reverse-proxy": dict(TLS)}},
         "m1": {"role": "node", "node": {
             "preset": "gateway", "pub_iface": "eth0",
@@ -84,7 +84,7 @@ class TestGolden(unittest.TestCase):
             yaml.safe_dump(FLEET, f, sort_keys=False)
         # the master's own VPN server key, made at its first render: always the same one here
         k = "Z29sZGVuLW1hc3Rlci1rZXktbm90LXJlYWwtMDAwMDA="
-        key = mock.patch.object(wgplain, "new_key", lambda: (k, wgeasy.public_key(k)))
+        key = mock.patch.object(wgplain, "new_key", lambda: (k, wgconf.public_key(k)))
         key.start()
         self.addCleanup(key.stop)
         self.fleet = config.Fleet.load(path)

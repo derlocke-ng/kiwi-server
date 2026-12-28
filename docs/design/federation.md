@@ -8,9 +8,9 @@ exit) rides the same link since 2.91.0 (The exit, below).
 
 ## The link
 
-One WireGuard tunnel between the two masters, its own interface beside wg-easy (wg-easy routes
-only the own address of each machine and device on the VPN to it; the link carries the other
-network's VPN subnet, a /16). A small `federation` module: per linked network a WireGuard key
+One WireGuard tunnel between the two masters on an interface of its own. The VPN server routes
+each machine's or device's address to it. The link carries the other network's VPN subnet,
+a /16. A small `federation` module: per linked network a WireGuard key
 pair, the linked network's master as endpoint, `AllowedIPs` its VPN subnet. VPN subnets never overlap: every network has its own
 /16 (10.9, 10.10, 10.11 …), and its own domain, since each side's DNS sends the other's domain
 to the other (`federate` refuses both).
@@ -173,11 +173,11 @@ have it on; otherwise it is plain WireGuard, and the status says which side has 
 
 **Where else it fits.** It needs a daemon at both ends.
 
-- Nodes with the `mesh` part, and desktops (Linux at both ends): it fits. On a master with
-  wg-easy, wg-easy writes its own pre-shared keys into wg0 whenever it saves its config, which
-  would undo Rosenpass's key; that is to be solved first. A node through gluetun (`vpn-client`)
+- Nodes with the `mesh` part, and desktops (Linux at both ends): it fits. A master loads each
+  peer's pre-shared key from its config. This would undo Rosenpass's key, which needs to be
+  solved first. A node through gluetun (`vpn-client`)
   needs the daemon in gluetun's namespace.
-- Phones: the WireGuard apps take no Rosenpass. They keep wg-easy's fixed pre-shared key per
+- Phones: the WireGuard apps take no Rosenpass. They keep a fixed pre-shared key per
   device, as routers and exits to providers keep theirs.
 
 **What stays of PR #529, and what goes.** It keeps the list of every tunnel and its key
@@ -198,8 +198,8 @@ symbolic analysis (ProVerif); a cryptographic proof is in the works.
 2. gate's VPN server restarted: how long until the link carries again. One daemon stopped: the
    link stops after about three minutes and the status says so; started, it comes back.
 3. The option off on gateb: plain WireGuard again, as today.
-4. deb2 on the mesh, with Rosenpass to gateb (kernel WireGuard) and to gate (wg-easy), while a
-   client is added in gate's wg-easy: does deb2's link to gate hold?
+4. With deb2 on the mesh and Rosenpass to both gateb and gate, does deb2's link to gate
+   hold when a device joins gate's VPN?
 
 **Open for the owner.**
 

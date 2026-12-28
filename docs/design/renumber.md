@@ -14,7 +14,7 @@ Why not a live move, with old and new valid side by side:
 
 - **It cannot be done without drops with the parts of today.** A node's tunnel is gluetun, and its
   address is a value of that container: a second address recreates the container, and every
-  container that shares its network starts again. A master with wg-easy gives a device one
+  container that shares its network starts again. A master gives a device one
   address.
 - **The addressing is being rebuilt** ([one-address.md](one-address.md): one address per machine
   and device). A live move designed on today's addresses would be designed twice.
@@ -59,7 +59,7 @@ addressing, it has to solve what the review of the first draft of this page foun
 
 - adding an address to a running tunnel on a node, or doing the announcement in each machine's
   maintenance window;
-- a master with wg-easy, which has one address per device;
+- a master with one address per device;
 - timers that count machines and desktops only, never devices that stay on the old address;
 - controllers that were off over the move and keep the old address of the control node;
 - old names that keep answering, and redirect, until the owner ends it, not for a day;

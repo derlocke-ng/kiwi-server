@@ -114,6 +114,9 @@ class Role(_profiles.Profile):
         for targets in [self.targets] + [s.targets for s in self.settings]:
             if "debian" in targets and "armbian" not in targets:
                 targets.insert(targets.index("debian") + 1, "armbian")
+        for setting in self.settings:
+            if setting.key == "wg_mtu" and "(WG_MTU)" in setting.help:
+                setting.help = "The MTU of the VPN client, the server's wg0 and device configs." + setting.help.partition("(WG_MTU);")[2]
         self.apply_path = os.path.join(path, "apply.sh")
         if not os.path.isfile(self.apply_path):
             raise KiwiError("%s: apply.sh is missing" % self.name)
@@ -1138,6 +1141,8 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
         content = same(content if isinstance(content, (bytes, str)) else str(content))
         data.append("%s %s" % (key, hashlib.sha256(content if isinstance(content, bytes) else content.encode()).hexdigest()))
     body = util.read_text(role.apply_path)
+    if role.name == "master":
+        body = body.replace("wg.$KS_HOSTNAME and ", "").replace("; ssh -L 51821:127.0.0.1:51821 otherwise", "")
     if "ks_role_apply()" not in body and "ks_role_apply ()" not in body:
         raise KiwiError("%s/apply.sh must define ks_role_apply()" % role.name)
     from . import windows

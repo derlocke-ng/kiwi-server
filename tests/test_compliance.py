@@ -26,7 +26,7 @@ from kiwiserver.util import KiwiError  # noqa: E402
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMadeUpKeyMadeUpKeyMadeUpKeyMadeUpKey0001 test"
 # every value below is made up; none of them may show up in a document
 SECRETS = ("made-up-admin-password-77", "made-up-mail-password-12", "made-up-ntfy-token-34", "made-up-wg-private-key-56",
-           "made-up-wg-password-78", "made-up-pihole-password-90", "made-up-cloud-password-11",
+           "made-up-pihole-password-90", "made-up-cloud-password-11",
            "made-up-offsite-password-22", "ops@example.org", "someone@example.org", "secret-topic-name")
 ADDRESSES = ("203.0.113.7", "192.0.2.10", "192.0.2.11", "192.0.2.1", "10.8.0.25", "10.8.0.26", "10.66.1.2")
 FLEET = {
@@ -41,7 +41,7 @@ FLEET = {
         "sorbet": {"role": "master", "target": "debian", "debian": {"encrypt": True}, "vps": {"provider": "netcup"},
                    "master": {"vpn-client": {"vpn_provider": "mullvad", "wireguard_private_key": "made-up-wg-private-key-56",
                                              "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
-                              "vpn-server": {"wg_host": "203.0.113.7", "wg_password": "made-up-wg-password-78"},
+                              "vpn-server": {"wg_host": "203.0.113.7"},
                               "dns": {"pihole_password": "made-up-pihole-password-90"}}},
         "papaya": {"role": "node", "network": {"dhcp": False, "address": "192.0.2.10/24", "gateway": "192.0.2.1"},
                    "unlock": {"rings": ["home2"]},
@@ -175,6 +175,7 @@ class TestDocuments(Base):
         self.assertIn("**Gap:** network backups are locked with a backup passphrase and not signed", tom)
         self.assertIn("On uCore and Fedora CoreOS kiwi-server encrypts it unless a person switched that off", tom)
         self.assertIn("provider's VPN tunnel (WireGuard)", tom)
+        self.assertIn("Pi-hole's page on the master is open to every device on the VPN", tom)
         self.assertIn("*Backups*, *Restore*", backup)
         self.assertIn("sorbet, lychee, papaya", backup)
         # the Verfahrensdokumentation for the parts with tax-relevant documents
@@ -188,6 +189,7 @@ class TestDocuments(Base):
         de = self.make("de")
         self.assertIn("| lychee | nein, von einer Person akzeptiert |", de[compliance.FILES["de"]["tom"]])
         self.assertIn("So um 03:30, 90 Minuten", de[compliance.FILES["de"]["tom"]])
+        self.assertIn("Die Seite von Pi-hole auf dem Master ist für jedes Gerät im VPN offen", de[compliance.FILES["de"]["tom"]])
         self.assertIn("Verzeichnis von Verarbeitungstätigkeiten", de[compliance.FILES["de"]["processing"]])
         self.assertIn("Datenzugriff der Finanzverwaltung", de[compliance.FILES["de"]["procedure"]])
 
@@ -209,12 +211,12 @@ class TestDocuments(Base):
 
     def test_a_document_that_would_show_a_secret_is_not_written(self):
         fleet, roles, ms = self.load()
-        with mock.patch.object(compliance, "write", lambda facts, lang, *_more: {"a.md": "the key is made-up-wg-password-78"}):
+        with mock.patch.object(compliance, "write", lambda facts, lang, *_more: {"a.md": "the key is made-up-pihole-password-90"}):
             with self.assertRaises(KiwiError) as said:
                 compliance.make(fleet, roles, ms, "en")
-        self.assertIn("sorbet.master.vpn-server.wg_password", str(said.exception))
-        self.assertNotIn("made-up-wg-password-78", str(said.exception))
-        self.assertEqual(compliance.leaks({"a.md": "nothing here"}, {"made-up-wg-password-78": "x"}), [])
+        self.assertIn("sorbet.master.dns.pihole_password", str(said.exception))
+        self.assertNotIn("made-up-pihole-password-90", str(said.exception))
+        self.assertEqual(compliance.leaks({"a.md": "nothing here"}, {"made-up-pihole-password-90": "x"}), [])
 
     def test_a_network_without_personal_data_still_gets_every_document(self):
         data = {"defaults": dict(FLEET["defaults"]), "hosts": {"quince": {}}}

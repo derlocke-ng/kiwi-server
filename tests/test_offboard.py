@@ -1267,7 +1267,7 @@ class OffboardTest(WebBase):
     def test_a5_the_masters_drop_the_key(self):
         """Off the interface now, and on the list of what the VPN server never loads (its wg0.conf names the key until the device is
         removed): on every master in use with the key the device has there, and on their standbys, which are not in the answer."""
-        from kiwiserver import cli, wgeasy, wgplain
+        from kiwiserver import cli, wgconf, wgplain
         d = os.path.join(self.tmp, "cut")
         os.makedirs(os.path.join(d, "secrets", "devices"))
         keys = {}
@@ -1336,11 +1336,11 @@ class OffboardTest(WebBase):
             self.assertEqual(listed("papaya"), ["aa-1 " + keys["carlas-pc"], "aa-", "aa-2 " + keys["carlas-pixel"]])
             self.assertEqual(listed("sorbet"), ["aa-1 " + keys["carlas-pc@sorbet"], "aa-2 " + keys["carlas-pixel"]])
             ran()
-            # it stays after all: off the list, the others stay on it, and wg-easy is told to load its file (a plain master looks itself)
+            # It stays after all. The other keys stay on the list.
             self.assertEqual(cli.device_cut(fleet, "carlas-pc", run=run, undo=True), {"papaya": True, "sorbet": True})
             self.assertEqual([listed(h) for h in ("papaya", "sorbet", "fig")],
                              [["aa-", "aa-2 " + keys["carlas-pixel"]]] + [["aa-2 " + keys["carlas-pixel"]]] * 2)
-            self.assertTrue(all("wg syncconf wg0" in x for x in ran()))
+            self.assertEqual(ran(), [])
             # the same key added again has another ID: the old line does not stop it, and it can be cut off too
             conf("papaya", "bb-%d")
             cli.device_cut(fleet, "carlas-pixel", run=run)
@@ -1353,7 +1353,7 @@ class OffboardTest(WebBase):
             self.assertEqual(len(listed("papaya")), n)
             with self.assertRaisesRegex(KiwiError, "no device called nobody"):
                 cli.device_cut(fleet, "nobody", run=run)
-        self.assertTrue(wgeasy.is_public_key(keys["carlas-pc"]))
+        self.assertTrue(wgconf.is_public_key(keys["carlas-pc"]))
 
     def test_removing_roles_leaves_unrelated_groups_alone(self):
         self.people = [person("anna", "admins"), person("carla", "operators", "jabber", "family")]

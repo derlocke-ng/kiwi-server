@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The lab proof of two masters, both in use (docs/design/two-masters.md): master A is the lab's gate
-# (wg-easy, mesh 10.59.0.0/16), master B is gateb (the machine's own kernel WireGuard, mesh 10.60.0.0/16,
+# (WireGuard, mesh 10.59.0.0/16), master B is gateb (the machine's own kernel WireGuard, mesh 10.60.0.0/16,
 # dnsmasq answering the lab's names with B's addresses). A node (deb2) gets a kernel WireGuard interface
 # with a peer on each master; a desktop (desk1) a second connection to B. Then a name is reached through B
 # while A is off.

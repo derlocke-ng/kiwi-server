@@ -42,7 +42,7 @@ domain = fleet.defaults.get("domain") or "home"
 nodes = [x for x in facts["machines"] if not x["master"]]
 ssh_port = {h.name: int(h.admin.get("ssh_port") or 22) for h in _fleet.hosts.values()}
 INTERNET = "1.1.1.1"
-admin_page = "wg.%s" % next(x["hostname"] for x in facts["machines"] if x["master"])       # wg-easy, through the master's proxy
+admin_page = "pihole.%s" % next(x["hostname"] for x in facts["machines"] if x["master"])       # Pi-hole, through the master's proxy
 # admin areas inside a site (kiwi-modules 0.67.0: `admin: true` on a location): only for the groups with the admin pages
 ADMIN_AREAS = {"jabber": "admin/", "xmpp": "admin/", "vault": "admin"}
 

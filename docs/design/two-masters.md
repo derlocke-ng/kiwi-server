@@ -32,7 +32,7 @@ sufficient, autonomous where it can, uptime as high as possible, dynamic and mod
 |---|---|---|
 | Node's VPN tunnel | gluetun, which takes one WireGuard peer | the machine's own WireGuard (kernel): one interface, two peers, two addresses; gluetun stays for an app that exits through Mullvad itself |
 | Apps behind the tunnel | the reverse proxy, Tor, the download client sit in gluetun's network | the reverse proxy listens on both VPN addresses; apps that need the exit keep their gluetun |
-| Putting a machine or device on the VPN | one wg-easy | both; the same WireGuard key, an address in each VPN subnet |
+| Putting a machine or device on the VPN | one master | both; the same WireGuard key, an address in each VPN subnet |
 | DNS | one Pi-hole on the master knows every name | each master's Pi-hole answers in its VPN subnet; the site's Pi-holes forward to both |
 | A desktop's machine agent (the background service that reports and runs jobs) | one NetworkManager VPN connection | one VPN connection with two peers; the machine agent moves the exit (as it follows a named master) |
 | Phone | one WireGuard config | two peers in one WireGuard config; the exit on one; Kiwi moves it |
@@ -52,7 +52,7 @@ sufficient, autonomous where it can, uptime as high as possible, dynamic and mod
 
 ## Lab proof (7 December 2026)
 
-`tests/drills/two-masters-lab.sh` on the lab: A is gate (wg-easy, 10.59.0.0/16), B is gateb (the
+`tests/drills/two-masters-lab.sh` on the lab: A is gate (WireGuard, 10.59.0.0/16), B is gateb (the
 machine's own WireGuard by systemd-networkd, 10.60.0.0/16, dnsmasq answering in B's VPN subnet).
 The node deb2 got a kernel WireGuard interface with a peer on each master; the desktop desk1 a
 second VPN connection, to B. From the desktop, `https://pastebin.lab` (a service on deb2) by name:
@@ -100,10 +100,8 @@ answered through B at once; B's stopped, through A after 8 s.
 
 ### Phones (7 December 2026)
 
-A phone has one WireGuard interface, so it has one WireGuard key on both masters: `enroll` gives the
-second master's wg-easy the WireGuard key the first one made. wg-easy has no call for it, so its
-state file is changed and the running VPN server takes the WireGuard key the way wg-easy changes it
-itself (`wg syncconf`), with no restart (8 December 2026, see [The phone's VPN](phone-vpn.md)).
+A phone has one WireGuard interface and one key on both masters. Each master loads the
+public key with `wg syncconf` (see [The phone's VPN](phone-vpn.md)).
 The phone's one WireGuard config (`secrets/devices/NAME.conf`, the control page's QR code):
 
 ```ini
@@ -529,9 +527,8 @@ a standby master into the second master in use, in the fleet file:
 - The first master's settings of the VPN subnet stay as they are, for both: the range of the devices in no group, the
   VPN groups, the legacy isolated subnet and Tor's allow list. Its own VPN address is written into its block, the first
   one nobody has (`vpn-server.server_ip`). VPN groups in the first master's own block go to the defaults.
-- Its first apply takes the first master's wg-easy state off it (a state that holds the public key of another master
-  in use, `backup.other_masters_keys`): its wg-easy makes keys of its own at its next start, and the network keeps
-  those as its copy. A state that is another master's is never kept as its own.
+- The second master gets its own WireGuard key and address. Its first update carries its
+  own `wg0.conf`. The first master keeps its key and all its peers.
 - Refused: no such machine, not a standby master, two masters in use already, no address of its own.
 
 Not tried on machines yet.
@@ -639,7 +636,7 @@ VPN server's container beside `wg0` and `wg-fed` (kiwi-modules' `masters.sh`, vp
 ## Decided
 
 - The owner, 7 December 2026: the node's VPN connection in the machine's own kernel WireGuard
-  (written by kiwi-stack as systemd-networkd files), gluetun for the Mullvad exits, wg-easy on the
+  (written by kiwi-stack as systemd-networkd files), gluetun for the Mullvad exits, WireGuard on the
   masters.
 
 ## To decide

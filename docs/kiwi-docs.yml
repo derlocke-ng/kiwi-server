@@ -52,7 +52,7 @@ pages:
   - design/decisions.md: "Design: standing decisions"
   - design/engine.md: "Design: machines that keep themselves current"
   - design/look.md: "Design: one look for Kiwi Server, the control page and Kiwi (draft)"
-  - design/wireguard-plain.md: "Design: the master's VPN server without wg-easy (a proposal)"
+  - design/wireguard-plain.md: "Design: the master's VPN server"
   - design/amneziawg.md: "Design: AmneziaWG as an option (a proposal)"
   - design/rotate-ca-vpn.md: "Design: rotating the CA and the WireGuard keys"
   - design/rotate-machine-keys.md: "Design: rotating the machines' WireGuard keys"

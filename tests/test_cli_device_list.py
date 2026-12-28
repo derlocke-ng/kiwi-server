@@ -8,7 +8,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwiserver import cli, front, machtable, util, wgeasy, wgplain  # noqa: E402
+from kiwiserver import cli, front, machtable, util, wgconf, wgplain  # noqa: E402
 import test_kiwiserver  # noqa: E402    (its TestManage by this name: a class imported here would run here too)
 
 
@@ -21,7 +21,7 @@ class TestDeviceList(test_kiwiserver.Base):
         push = mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None, loaded=None: None)     # (no master to send it to)
         push.start()
         self.addCleanup(push.stop)
-        self.f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org", "wg_easy": False}})
+        self.f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org"}})
 
     def test_none_yet_says_how_to_add_one(self):
         rc, out, err = self.run_cli("device", "list", self.f.path)
@@ -34,7 +34,7 @@ class TestDeviceList(test_kiwiserver.Base):
         self.assertEqual(self.run_cli("device", "add", self.f.path, "annas-phone")[0], 0)
         self.assertEqual(self.run_cli("device", "add", self.f.path, "office-laptop", "--split")[0], 0)
         folder = os.path.join(self.tmp, "secrets", "devices")
-        keys = [wgeasy.private_key(util.read_text(os.path.join(folder, n + ".conf"))) for n in ("annas-phone", "office-laptop")]
+        keys = [wgconf.private_key(util.read_text(os.path.join(folder, n + ".conf"))) for n in ("annas-phone", "office-laptop")]
         rc, out, err = self.run_cli("device", "list", self.f.path)
         self.assertEqual(rc, 0, err)
         lines = [ln for ln in out.splitlines() if not ln.startswith("::")]

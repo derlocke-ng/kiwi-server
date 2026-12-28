@@ -16,7 +16,7 @@ from kiwiserver import control, jobsummary, ui  # noqa: E402
 class TestPushWarnings(unittest.TestCase):
     def test_one_line_per_master_and_the_reasons_in_words(self):
         a = "warning: gate: its VPN server gets the new peers with its next update (not reached now: core@gate: ssh: No route to host)"
-        b = "warning: spare (standby master) not reached: it has the master's devices as of before (no answer); the next apply of gate brings them"
+        b = "warning: spare: its VPN server gets the new peers with its next update (not reached now: no answer)"
         lines = [a, b, a]
         with contextlib.redirect_stderr(io.StringIO()) as log:
             said = control.Control._enroll_said("anna", lines)
@@ -32,7 +32,7 @@ class TestPushWarnings(unittest.TestCase):
 class TestEnroll(base.WebBase):
     def init(self):
         def master(name, mesh):
-            vpn = {"wg_host": name + ".example.org", "wg_easy": False}
+            vpn = {"wg_host": name + ".example.org"}
             return {"role": "master", "master": self.master(mesh_subnet=mesh, **{"vpn-server": vpn})}
         self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {"gate": master("gate", "10.8.0.0/16"),
                                                                          "gate-b": master("gate-b", "10.9.0.0/16"),

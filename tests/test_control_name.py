@@ -24,7 +24,7 @@ class Net(Base):
 
     def net(self, papaya=None, groups=None, **more):
         hosts = {"gate": {"role": "master", "network": {"dhcp": True}, "master": self.master(**({"vpn-server": {
-                    "wg_host": "vpn.example.org", "wg_password": "w", "groups": groups}} if groups else {}))},
+                    "wg_host": "vpn.example.org", "groups": groups}} if groups else {}))},
                  "papaya": {"role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24"},
                             "node": dict(self.node("10.8.0.30", "control"), **(papaya or {}))},
                  "quince": {"role": "node", "network": {"dhcp": True}, "node": self.node("10.8.0.40")}}

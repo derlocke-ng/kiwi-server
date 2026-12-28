@@ -280,7 +280,7 @@ Stack and first boot:
     local Pi-hole and never see the network's split-horizon names.
 13. Every container image floats on `latest` with `AutoUpdate=registry`: unattended
     major upgrades on every node weekly. Pin by major tag per module, make
-    auto-update a stack setting, pin `weejewel/wg-easy:7` today.
+    auto-update a stack setting.
 14. The install media reinstalls the machine on every boot while it
     stays first in the boot order. *Since 2.7.0 the media power the machine
     off when the install is done (`install.on_done: poweroff`), so the install
@@ -326,7 +326,7 @@ Management and security:
     the network backup (backups.md). Signed since 2.170.0: the network
     backup's key comes from the recovery key, so a restore with it refuses
     another network's backup.
-22. `enroll <name>` is unvalidated and used in a path and as the wg-easy
+22. `enroll <name>` is unvalidated and used in a path and as the VPN
     client name; validate against a DNS label.
 23. VPN address collisions: `enroll --address` is not checked, hand-set
     `vpn_ip` values are not compared.
@@ -406,19 +406,18 @@ UX and ecosystem:
     the command sat in. Open: a test that *executes* lib.sh's functions in
     a scratch root (the library is parsed and shellchecked, never run).
 42. *Found on hardware, fixed in 2.7.0.* On the first master (Debian 13, a
-    machine on nf_tables) wg-easy's `wg-quick up` failed: every `iptables` call of
+    machine on nf_tables) `wg-quick up` failed: every `iptables` call of
     the master's `start.sh` is the image's *legacy* xtables, and inside the
     container those return "Permission denied (you must be root)" on every
     table, whatever kernel modules the machine has loaded, while `iptables-nft` in
     the same image works. `start.sh` now uses `iptables-nft` where the
-    image has it, and `WG_POST_DOWN` is a no-op instead of wg-easy's
-    legacy default. gluetun was never affected: it picks nft itself.
+    image has it. Gluetun picks nft itself.
 43. *Found on hardware, fixed in 2.7.0.* The LUKS prompt of an encrypted
     Debian read a German keyboard as US (y/z swapped, no dash): the
     initramfs does not load the console keymap unless
     `KEYMAP=y` in `initramfs.conf`. The late command sets it and rebuilds
     the initramfs when the disk is encrypted.
-44. `kiwi-stack verify` ran right after the start and passed while wg-easy
+44. `kiwi-stack verify` ran right after the start and passed while the VPN server
     was still about to fail its `wg-quick up`; a minute later three
     containers were down and the role had said "applied". Verify should
     check twice, with a grace period (30 s) and `RestartCount` in between;
@@ -509,11 +508,8 @@ UX and ecosystem:
     writes them so), and Pi-hole served that too. (modules.py,
     modules/dns, tests/golden/m1 and gate)
 54. *Found on hardware, fixed in 2.7.1.* With ControlMaster multiplexing in
-    the admin's `~/.ssh/config`, the enroll tunnel (`ssh -N -L` to wg-easy)
-    went through the existing mux master and ended at once with "Broken
-    pipe", exit 0 — `enroll` said "the tunnel to port 51821 failed: ssh
-    exited" although wg-easy answered on the master. kiwi-server's ssh now
-    passes `ControlMaster=no ControlPath=none`. (remote.py)
+    the admin's `~/.ssh/config`, a tunnel could end at once with "Broken pipe",
+    exit 0. Kiwi-server's ssh passes `ControlMaster=no ControlPath=none`. (remote.py)
 55. *Fixed in kiwi-stack 0.6.0 (kiwi-server 2.46.0) for podman: only what changed restarts;
     docker still restarts everything.* A re-apply restarts every container of the stack (`systemctl restart
     kiwi-stack.service`), not only the one whose files changed; step 5 of
@@ -528,8 +524,8 @@ UX and ecosystem:
     group (`devices`, 10.9.3.0/24) handshook, and the master received
     its packets and Pi-hole logged its queries — but every answer left
     through the exit: inside the WireGuard server the only route into `wg0`
-    is the interface's own /24, and wg-easy adds none for the peers it
-    creates, so `ip route get 10.9.3.2` said "via the VPN client". Nodes in
+    was the interface's own /24. No routes were added for the peers, so
+    `ip route get 10.9.3.2` said "via the VPN client". Nodes in
     10.9.0.x never noticed. `start.sh` now routes the whole `mesh_subnet`
     into `wg0`; the peers' AllowedIPs still decide who gets what.
     (modules/vpn-server/start.sh.j2, tests/golden/gate)
@@ -645,7 +641,7 @@ UX and ecosystem:
 40. **MTU.** *Found on hardware (the v1 network, 7 November 2026); the
     generator's half fixed in 2.8.0 (kiwi-modules 0.3.0).* Symptoms: TLS
     stalls and stuttering streams through the VPN. One `mtu` (1412) was the
-    stack network's, gluetun's and wg-easy's at once, but the bridge carries
+    stack network's, gluetun's and the VPN server's at once, but the bridge carries
     the tunnels' *encrypted* packets, 60 bytes bigger over IPv4, so every
     full-size tunnel packet was split in two on it. The server's own `wg0`
     was never set (wg-quick made it bridge - 80, 1332, while the devices were
@@ -669,14 +665,14 @@ UX and ecosystem:
     Measured with the `Ip:` counters of `/proc/net/snmp` on the machine and in
     each VPN container's namespace, before and after a 50 MB download and a
     15 MB upload through the whole chain. Before: m1's gluetun split 54 M
-    packets; the master itself split 502 M and reassembled 449 M; wg-easy
+    packets; the master itself split 502 M and reassembled 449 M; the VPN server
     split 27 M, with 164 K failed reassemblies. After: zero everywhere.
 
-    Now: `wg_mtu` (1376, a multiple of 16; gluetun, wg-easy's configs, `wg0`
+    Now: `wg_mtu` (1376, a multiple of 16; gluetun, WireGuard configs, `wg0`
     set in `start.sh`) and `bridge_mtu` (1500) are two stack settings;
     `validate` refuses a `wg_mtu` whose padded packet plus 80 bytes does not
     fit the bridge; the old `mtu` is read as `wg_mtu` with a warning, refused
-    at 1412; the MSS is `--set-mss wg_mtu - 40` both ways in wg-easy and in
+    at 1412; the MSS is `--set-mss wg_mtu - 40` both ways on the VPN server and in
     the VPN client (`mss_clamp`, on for a master and by default for a node
     with the gateway app); `kiwi-server openwrt` writes `wg_mtu`; a test
     keeps `--no-deps` out of the machine side, and testing-hardware.md says how
@@ -795,8 +791,8 @@ Unlock: the `tang` module for Tang servers, `vpn-server.published_ports` and
 written by `kiwi-server openwrt`, the `unlock:` block rendered into Clevis
 trees for Ignition and the Debian role script, `kiwi-server tang serve`,
 `kiwi-server unlock --manual` over dracut-sshd and dropbear-initramfs, the
-leash timer, Tang key rotation as a controller job); the standby master (needs
-the wg-easy peer database in the backup module and `wg_host` as a name);
+leash timer, Tang key rotation as a controller job), the standby master (needs
+the VPN peers in the network backup and `wg_host` as a name),
 rootless podman for the minimal preset only; the OpenWrt package once the
 endpoint is a name; linked networks; the orchard (design/control-plane.md,
 Managed masters); the Bluefin desktop (first step: an enrolment bundle for the
@@ -865,15 +861,15 @@ Asked for by the owner in October 2026, for the test round and after:
   service (`<host>-pihole`, `<host>-portainer`, `<host>-wg` with
   `LocalForward` to the service's localhost port), regenerated on every
   render — the fallback path when the VPN is down. The owner's own ssh
-  config for the live master is the model: `<host>-portainer` and
-  `<host>-wg-easy-ui` with a `LocalForward`, `<host>-restart-vpn` with
+  config for the live master is the model. It has `<host>-portainer` with a
+  `LocalForward` and `<host>-restart-vpn` with
   `RemoteCommand kiwi-stack vpn-restart` and `RequestTTY force`.
 - **IPv6, end to end.** Today everything is IPv4: the stack network has
-  `enable_ipv6: false`, the VPN is 10.x, wg-easy 7 gives devices no IPv6,
+  `enable_ipv6: false`, the VPN is 10.x, devices have no IPv6,
   Pi-hole serves A records only. The owner has a public IPv6 prefix at home
   and wants to expose services over it. In order: a dual-stack stack
   network (netavark `IPv6=true`, a ULA per stack), the VPN with a ULA /48
-  beside 10.x (a newer wg-easy, or wg-easy's successor, for v6 devices),
+  beside 10.x,
   Pi-hole AAAA records for the network's names, nginx listening on v6,
   gluetun's IPv6 through the VPN provider (Mullvad hands one out already), the
   masters' public v6 as a second `wg_host`; at home, pinholes on the

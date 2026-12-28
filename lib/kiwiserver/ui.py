@@ -1895,7 +1895,7 @@ def machines(net, q="", now=None):
 # a service's own admin page, by the first part of its name (the program's, for what is inside it: users, rooms)
 ADMIN_PATH = {"cloud": "/settings/admin", "vault": "/admin", "immich": "/admin", "photos": "/admin", "paperless": "/admin/",
               "git": "/-/admin", "jabber": "/admin/", "xmpp": "/admin/", "pay": "/server/users", "auth": "/admin", "pihole": "/admin/",
-              "portainer": "/", "wg": "/", "opencloud": "/admin-settings"}
+              "portainer": "/", "opencloud": "/admin-settings"}
 
 
 def services(net, now=None):
@@ -4241,7 +4241,7 @@ def typed_fields(parts):
 
 
 ACCESS_INFO = "Default deny: the master and each machine allow only these rules. Apply after changes."
-ADMIN_INFO = ("Control page, Portainer, Pi-hole, wg-easy, backups. Not in All VPN without Admin services or a per-machine allow.")
+ADMIN_INFO = ("Control page, Portainer, Pi-hole, backups. Not in All VPN without Admin services or a per-machine allow.")
 EXIT_INFO = ("The master its devices exit through to the Internet. When that master is unreachable, a desktop switches to the "
              "other. A phone with Kiwi fetches its new WireGuard config; a WireGuard app scans its new QR code.")
 ONION_DESC = ("Public via Tor; with client authorization, keyholders only. Exits at the master.")
@@ -5538,7 +5538,7 @@ def rotate_keys(net, rot):
         + ([row("Not reached", facts.listed(rot["seed_off"], TEXT_LIMITS["sub"]),
                 info="Passwords from before. An app: switch it on, then press Retry here. A desktop: its person changes the LUKS password.")]
            if rot.get("seed_off") else []),
-        info="Inter-app passwords, Pi-hole and wg-easy admin passwords. Some apps restart. A password you gave an app admin stays."))
+        info="Inter-app passwords, Pi-hole's admin password. Some apps restart. A password you gave an app admin stays."))
     parts.append(group("Machine WireGuard keys", [_rotation_row(
         "WireGuard keys", "rotate:machine-key", rot.get("machine_pending") or [], rot.get("machine_last"),
         "Each machine makes a new one",

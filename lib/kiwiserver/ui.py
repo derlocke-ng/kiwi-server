@@ -2344,15 +2344,25 @@ def container_rows(m):
     return rows
 
 
+def runbook_rest(book):
+    """Whether there are cases left to sum up. Without a control node every case already says who is told."""
+    from . import runbook
+    return not any(r.get("error") for r in book) and bool(runbook.CASES.keys() - {r.get("case") for r in book})
+
+
 def runbook_rows(name, listed):
     """What a machine's stop takes with it, each of its apps, and what is done in which case (policy.py, runbook.py), from
     its row of `list --porcelain`."""
     need = {"must": "The network needs it.", "wait": "It can wait."}
-    return [row("If %s stops" % name, listed.get("stops_line") or ""),
-            row("Each app", "How much the network needs it", expand=[
-                row(r["part"], r.get("line") or "", info=need.get(r.get("need"), "")) for r in listed.get("parts_table") or []])] + \
-        [row(r["title"], r["line"]) for r in listed.get("runbook") or []] + \
-        [row("Every other case" if listed.get("runbook") else "Every case", "You are told, nothing is done")]
+    book, rows = listed.get("runbook") or [], []
+    if listed.get("stops"):
+        rows += [row("If %s stops" % name, listed.get("stops_line") or ""),
+                 row("Each app", "How much the network needs it", expand=[
+                     row(r["part"], r.get("line") or "", info=need.get(r.get("need"), "")) for r in listed.get("parts_table") or []])]
+    rows += [row(r["title"], r["line"], info=r.get("error") or "") for r in book]
+    if runbook_rest(book):
+        rows.append(row("Every other case" if book else "Every case", "You are told, nothing is done"))
+    return rows
 
 
 def machine_services(m, net, now=None):
@@ -2373,7 +2383,7 @@ def machine_services(m, net, now=None):
                            desc="%d of %d running, on %s" % (f.get("running") or 0, f["expected"], f.get("runtime") or "podman")
                            if f.get("expected") else "No Compose project on this machine",
                            info="From the last status check. Stopped containers stay stopped until started or rebooted."))
-    if (m.get("page") or {}).get("stops"):      # (the control node's runbook: what happens to its apps when it goes)
+    if m.get("page") and (m["page"].get("stops") or m["page"].get("runbook")):
         parts.append(group("Runbook", runbook_rows(m["name"], m["page"]),
                            info="How much the network needs each app, and what happens in which case. Set in the network's file.",
                            link="docs/control-reference.md#the-runbook", key="when", where="page"))

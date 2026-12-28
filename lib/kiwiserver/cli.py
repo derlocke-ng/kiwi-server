@@ -2459,8 +2459,12 @@ def cmd_list(args):
             got = runbookmod.acting(fleet.hosts[row["name"]], roles)
             row["runbook"] = [{"case": c, "do": l["do"], "after": l.get("after") or 0, "tries": l.get("tries"), "sentence": runbookmod.sentence(c, l),
                                "title": runbookmod.words(c, l)[0], "line": runbookmod.words(c, l)[1]} for c, l in got.items() if l]
-        except (KiwiError, KeyError):
-            row["runbook"] = []
+        except (KiwiError, KeyError) as e:
+            # An empty list lets the control node apply a machine whose certificate line may say tell.
+            util.warn("%s: its runbook cannot be read: %s" % (row["name"], e))
+            row["runbook"] = [{"case": "certificate-due", "do": "tell", "after": 0, "tries": None, "error": str(e),
+                               "title": "Runbook cannot be read", "line": "No automatic apply for certificates from the network's CA",
+                               "sentence": "The runbook cannot be read. Certificates from the network's CA are left to a person."}]
     if args.porcelain:
         admin_groups = []                   # the groups that open the admin pages, the control page among them
         groups, default_group = {}, None     # the master's client groups: where a new device may go

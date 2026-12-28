@@ -902,7 +902,7 @@ After 24 hours it sets a new network password and recovery key. A second admin c
 {% elif e.kind == "restarted" %}<small>It needs a few minutes to come back. The audit log says when it was done.</small>
 {% elif e.kind == "unlocked" %}<small>It needs a minute or two to start. The audit log says when it was done.</small>
 {% elif e.kind == "locked" %}<small>Open the machine's page: <em>Unlock disk</em> is there.</small>
-{% elif e.kind == "tell" %}<small>Nothing is done by itself here. <a href="/help#gone">What you can do, and the runbook that lets the control node reboot it.</a></small>{% endif %}</span>
+{% elif e.kind == "tell" %}<small>The control node does not reboot it. <a href="/help#gone">What you can do, and the runbook that lets the control node reboot it.</a></small>{% endif %}</span>
 <span class="ra"><a class="btn" href="/hosts/{{ e.host }}">Open</a></span></div>{% endfor %}
 {% for x in leftover or [] %}<div class="row"><span class="dot warn"></span><span class="rt">{{ x.name }}<small>The one-time VPN that the QR code of {{ x["for"] }} brought along is still there: its time is up and a master
 did not take it off ({{ x.said }}).{{ info("It is tried again by itself, later each time; each master ends it by itself as well.") }}</small></span>
@@ -1250,12 +1250,12 @@ stopped until you start it or the machine reboots.</p>
 <input type="hidden" name="action" value="service"><input type="hidden" name="host" value="{{ m.name }}">
 <input type="hidden" name="module" value="{{ u.name }}"><input type="hidden" name="at" value="{{ act }}"><button>{{ label }}</button></form>
 {% endif %}{% endfor %}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
-{% if m.stops %}<h2 id="when">Runbook</h2><p>{{ m.stops }}</p>
+{% if m.stops or m.runbook %}<h2 id="when">Runbook</h2>{% if m.stops %}<p>{{ m.stops }}</p>
 <details><summary class="muted small">Each app</summary><ul class="small">{% for r in m.parts_table %}<li>{{ r.sentence }}</li>{% endfor %}</ul>
 <p class="muted small">How much the network needs an app: <code>defaults.parts</code> in the fleet file
-(<code>need: must|normal|wait</code>).</p></details>
-<p class="small">{% for r in m.runbook %}{{ r.sentence }} {% endfor %}{% if m.runbook %}Every other case: you are told,
-nothing is done.{% else %}In every case you are told, and nothing is done.{% endif %}
+(<code>need: must|normal|wait</code>).</p></details>{% endif %}
+<p class="small">{% for r in m.runbook %}{{ r.sentence }} {% if r.error %}{{ r.error }} {% endif %}{% endfor %}{% if runbook_rest(m.runbook) %}{% if m.runbook %}Every other case: you are told,
+nothing is done.{% else %}In every case you are told, and nothing is done.{% endif %}{% endif %}
 <span class="muted">What happens in which case: <code>defaults.runbook</code> in the fleet file.</span></p>{% endif %}
 {% if m.phase not in fresh and (targets or standby) %}<h2 id="move">Move app · Warm standby</h2>
 <p class="muted small">An app moves to another machine with its data, its secrets and its name. An app in warm standby has its
@@ -2924,7 +2924,7 @@ def make_app(control: Control):
     env.globals.update(info=info, places_by=machtable.places_by, VPN_OPEN_INFO=machtable.VPN_OPEN_INFO)
     # the + in the corner: what to add, and where each entry leads (the flow that was there already)
     env.globals.update(controller_words=areasmod.controller_words)
-    env.globals.update(main_menu=uimod.main_menu("page"), adw_look=lambda: os.environ.get("KIWI_UI") != "classic")
+    env.globals.update(main_menu=uimod.main_menu("page"), runbook_rest=uimod.runbook_rest, adw_look=lambda: os.environ.get("KIWI_UI") != "classic")
     env.globals.update(add_menu=areasmod.ADD, add_section=areasmod.ADD_SECTION, add_app=areasmod.ADD_APP, machine_menu={k: (n, ln) for k, n, ln, _s in areasmod.MACHINE_MENU},
                        machine_more={k: (n, ln) for k, n, ln, _s, _e in areasmod.MACHINE_SUBMENUS},
                        add_links={"phone": "/add?kind=phone", "pc": "/add?kind=pc", "node": "/machines/add?kind=home",

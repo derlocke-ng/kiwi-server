@@ -8119,6 +8119,19 @@ class TestOnion(Base):
         self.looked(990000, 100000)                         # and overdue again: a new count
         self.assertEqual(self.saves(c, 5), 2)
 
+    def test_a_restart_can_use_the_next_try_but_does_not_change_the_backup_warning(self):
+        for count in (1, 2, 2):
+            c = self.overdue(after=600, tries=2)       # a fresh queue and timer, the same old backup
+            c._riseup_at, c.riseup_due, c.certificates_due = 0, lambda: [], lambda: []
+            c.six_hourly(self.now)
+            self.assertEqual(c._saves()["quince"]["tries"], count)
+            c.six_hourly(self.now + 60)
+            self.assertEqual(c._saves()["quince"]["tries"], count)
+        self.assertEqual(self.started, [])
+        for last, age, keys in ((900000, 36 * 3600, []), (900000, 36 * 3600 + 1, ["backup-old"]), (0, None, ["backup-none"])):
+            problems = facts.assess({"backup": {"last": last, "age": age}}, now=self.now)[1]
+            self.assertEqual([p["key"] for p in problems if p["key"].startswith("backup-")], keys)
+
     def test_a_spent_count_never_holds_the_backups_off_for_good(self):
         c = self.overdue(after=600, tries=2)
         self.looked(2000000, 100000)                        # its clock was ahead, and so is the time of its last backup
@@ -13912,7 +13925,8 @@ class TestManage(Base):
         from kiwiserver import fleetstate, fleettext, machineagent
         block, was = [fn(config.Fleet.load(f.path)) for fn in (lambda x: x.raw["hosts"]["sh3"], lambda x: machineagent.key(x, x.hosts["sh3"]))]
         other = (lambda x: machineagent.key(x, x.hosts["gate"]))(config.Fleet.load(f.path))
-        fleetstate.change(self.tmp, lambda st: st.update(applied={"sh3": 5, "gate": 5}, seen_ok={"sh3": 5.5}, cases={"sh3": {"opened": 5}}))
+        fleetstate.change(self.tmp, lambda st: st.update(applied={"sh3": 5, "gate": 5}, seen_ok={"sh3": 5.5}, cases={"sh3": {"opened": 5}},
+                                                       saves={"sh3": {"tries": 2}, "gate": {"tries": 1}}))
         # its kept secrets, and another machine's
         pins = os.path.join(self.tmp, "secrets", "pins.json")
         write(pins, json.dumps({"sh3.kiwi/cloud/admin_password": "kept", "gate.kiwi/dns/pihole_password": "other"}))
@@ -13938,6 +13952,7 @@ class TestManage(Base):
         self.assertEqual(self.run_cli("validate", f.path)[0], 0)
         state = fleetstate.read(self.tmp)
         self.assertEqual((state["applied"], state["seen_ok"], state["cases"]), ({"gate": 5}, {}, {}))
+        self.assertEqual(state["saves"], {"gate": {"tries": 1}})
         # a new sh3 (17 Dec 2026): the one removed may still run, and its key opened the new one's reports and secrets
         with_new = fleettext.put(util.read_text(f.path), ["hosts", "sh3"], block)
         before = util.read_text(f.path)
@@ -17115,6 +17130,21 @@ class TestWatchdog(unittest.TestCase):
         state["opened"]["gate"] = [self.NOW + 1900 + i for i in range(6)]
         ev = step(self.NOW + 3000, unlock=True)
         self.assertIn("6 times today", ev[0]["text"])               # it opens and locks again: a person looks
+
+    def test_one_unreadable_rule_is_named_and_does_not_lose_the_other_machines_events(self):
+        for bad in ({"after": "soon"}, {"after": float("nan")}, "soon"):
+            f = self.fleet(master=bad, node={"after": 1})
+            events, done = self.step(f, {"gate": False, "pi": False}, {"gone": {"gate": 1, "pi": 1}})
+            self.assertEqual(done, [])
+            self.assertEqual([(e["host"], e["kind"]) for e in events], [("gate", "held"), ("pi", "tell")])
+            self.assertIn("recovery.master", events[0]["text"])
+
+    def test_recovery_minutes_must_be_finite(self):
+        for kind in ("master", "node"):
+            for after in (float("nan"), float("inf"), "-inf", "NaN", "1e999"):
+                with self.subTest(kind=kind, after=after), self.assertRaisesRegex(KiwiError, "recovery.%s.after" % kind):
+                    watchdogmod.policy(self.fleet(**{kind: {"after": after}}), kind)
+            self.assertEqual(watchdogmod.policy(self.fleet(**{kind: {"after": "1.5"}}), kind), (1.5, "tell"))
 
     def test_a_policy_that_makes_no_sense_is_said(self):
         for bad in ({"do": "explode"}, {"after": "soon"}, {"after": 0}):
@@ -21010,6 +21040,37 @@ class TestHealth(Base):
         self.assertTrue(notify.heartbeat(url + "/beat"))
         self.assertFalse(notify.heartbeat("http://127.0.0.1:1/x"))
 
+    def test_a_message_links_to_the_first_incident_then_a_restart_only_with_a_page(self):
+        from kiwiserver import notify
+        page = "https://control.lime.home"
+        f = self.fleet({"defaults": self.base_defaults(notify={"after": 0}), "hosts": {"a": {}, "b": {}, "c": {}}})
+        status, back = (os.path.join(self.tmp, n) for n in ("status", "restarts"))
+        write(status, json.dumps({"hosts": [{"host": n, "ok": False} for n in f.hosts]}))
+        write(back, json.dumps([{"host": "fig"}]))
+        for needed, url, restart, click in ((["b", "c"], page + "/", back, page + "/hosts/b"), ([], page, back, page + "/hosts/fig"),
+                                            (["b"], None, back, ""), ([], page, None, "")):
+            rows = [{"name": n, "phase": "applied", "parts_table": [{"need": "must" if n in needed else "normal"}]} for n in f.hosts]
+            state = os.path.join(self.tmp, "health-" + str(len(needed)) if restart else "ordinary")
+            with mock.patch.object(cli, "main", lambda argv: print(json.dumps({"hosts": rows}))), \
+                    mock.patch.object(cli.agentmod, "url", return_value=url), mock.patch.object(notify, "send", return_value=[]) as send, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                cli.cmd_notify(argparse.Namespace(fleet=f.path, test=False, status=status, events=None, restarts=restart, state=state,
+                                                  no_send=False, porcelain=True, output=None, media=None))
+            self.assertEqual(send.call_args.kwargs["click"], click)
+            self.assertEqual(send.call_args.args[2].count("/ack?"), len(needed) if url else 0)
+            self.assertTrue(all("go" not in i for i in json.loads(util.read_text(state))["incidents"]))
+
+    def test_only_the_failed_team_channel_gets_the_link_again(self):
+        from kiwiserver import notify
+        cfg = {"ntfy": {"url": "admin"}, "team": {"ntfy": "team"}}
+        link = "https://control.lime.home/hosts/fig"
+        with mock.patch.object(notify, "_post", side_effect=[OSError("away"), None, None]) as post:
+            sent = notify.send(cfg, "Outage", "fig", "emergency", click=link)
+            failed = [name for name, ok, why in sent if not ok]
+            self.assertEqual(failed, ["team ntfy"])
+            self.assertEqual(notify.send(cfg, "Outage", "fig", "emergency", only=failed, click=link), [("team ntfy", True, "")])
+        self.assertEqual([(c.args[0], c.args[2]["Click"]) for c in post.call_args_list], [("team", link), ("admin", link), ("team", link)])
+
     def test_the_command_keeps_what_is_wrong_and_says_what_changed(self):
         from kiwiserver import health
         f = self.fleet({"defaults": self.base_defaults(notify={"after": 0}), "hosts": {"a": {}}})
@@ -21223,6 +21284,21 @@ class TestControllerLan(WebBase):
 
 class TestWeb(WebBase):
     """The control page's own pages."""
+
+    def test_the_runbook_without_apps_or_a_control_node_in_both_looks(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        rc, out, err = self.run_cli("list", self.f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        listed = json.loads(out)
+        self.assertFalse(listed["hosts"][0]["stops"])
+        with mock.patch.object(self.c, "fleet_info", return_value=listed):
+            for look in ("shared", "classic"):
+                with self.subTest(look=look):
+                    code, body = self.ask("/hosts/a?tab=services&look=" + look)
+                    self.assertEqual(code, 200)
+                    self.assertIn("nobody is told", body.lower())
+                    self.assertNotIn("Every other case", body)
+                    self.assertNotIn("Each app", body)
 
     def test_the_join_api_says_why_only_for_a_key_of_the_other_kind(self):
         """A joining computer hears why its key of the other kind was refused, so it can be fixed; any other
@@ -32673,19 +32749,79 @@ class TestRecovery(Base):
         self.assertIs(outage()["ok"], True)
         # the master's own runbook line comes first, as for the control node (watchdog.policy)
         f.hosts["sorbet"].overrides["runbook"] = [{"case": "machine-gone", "do": "tell", "after": 7}]
-        self.assertEqual(outage()["line"], "Reported after 7 minutes, not rebooted")
+        self.assertEqual(outage()["line"], "Checked after 7 minutes, not rebooted")
         f.hosts["sorbet"].overrides["runbook"] = [{"case": "machine-gone", "do": "restart", "after": 7}]
-        self.assertEqual(outage()["line"], "Rebooted at its provider after 7 minutes")
+        self.assertEqual(outage()["line"], "Reboot attempted after 7 minutes")
         f.hosts["sorbet"].overrides["runbook"] = []
         f.defaults["recovery"]["master"]["after"] = 1.5         # as its row says it: whole minutes
-        self.assertEqual(outage()["line"], "Rebooted at its provider after 2 minutes")
+        self.assertEqual(outage()["line"], "Reboot attempted after 2 minutes")
         del f.defaults["recovery"]["master"]["after"]
         f.hosts["sorbet"].overrides["runbook"] = [{"case": "machine-gone", "do": "restart", "after": 7}]
         # at a hosting provider kiwi-server cannot log in to, netcup's login reboots nothing
         f.hosts["sorbet"].cfg["vps"] = {"provider": "another"}
-        self.assertEqual((outage()["ok"], outage()["line"]), (None, "Reported after 7 minutes, not rebooted"))
+        self.assertEqual((outage()["ok"], outage()["line"]), (None, "Checked after 7 minutes, not rebooted"))
         self.assertIn("cannot reboot it", outage()["text"])
         self.assertEqual(outage()["do"], [])
+
+    def test_a_standby_master_uses_the_node_delay_in_the_runbook_and_the_plan(self):
+        from kiwiserver import runbook
+        f = self.network(sorbet={"role": "master", "master": self.master(), "standby": {"fig": {"endpoint": "1.2.3.4"}}})
+        hosts = recovery._resolved(f, self.roles, self.ms)
+        hosts["papaya"].modules.append("control")
+        f.defaults["recovery"] = {"master": {"after": 5}, "node": {"after": 27, "do": "reinstall"}}
+        f.hosts["fig"].cfg["vps"] = {"server": 7}
+        write(f.resolve_path("secrets/netcup.token"), "")
+        line = runbook.acting(f.hosts["fig"], self.roles)["machine-gone"]
+        self.assertEqual((line["after"], line["do"]), (27, "restart"))
+        rows = recovery.master_checks(f, self.roles, hosts, list(hosts), f.path)
+        self.assertEqual(next(r for r in rows if r["id"] == "master-gone:fig")["line"], "Reboot attempted after 27 minutes")
+        self.assertIn("standby master", next(r for r in rows if r["id"] == "master-gone:sorbet")["text"])
+
+    def test_an_unreadable_recovery_section_names_the_setting(self):
+        with self.assertRaisesRegex(KiwiError, "defaults.recovery"):
+            self.fleet({"defaults": self.base_defaults(recovery="later"), "hosts": {"fig": {}}})
+
+    def test_bad_minutes_are_named_without_breaking_the_listing_or_plan(self):
+        f = self.fleet({"defaults": self.base_defaults(recovery={"master": {"after": float("inf")}, "node": {"after": float("nan")}}),
+                        "hosts": {"gate": {"role": "master", "master": self.master()},
+                                  "lime": {"role": "node", "node": self.node_cloud(modules=["vpn-client", "reverse-proxy", "control"])}}})
+        cli.record_applied(f, *f.hosts)
+        errors = cli.check(f, self.roles, self.ms, list(f.hosts.values()), strict=False)
+        for kind in ("master", "node"):
+            self.assertTrue(any("recovery.%s.after" % kind in w for w in f.warnings), f.warnings)
+            self.assertFalse(any("recovery.%s.after" % kind in e for e in errors), errors)
+        for command in ("list", "recovery", "validate"):
+            with self.subTest(command=command):
+                rc, out, err = self.run_cli(command, f.path, "--porcelain")
+                data = json.loads(out)
+                if command == "validate":
+                    for kind in ("master", "node"):
+                        self.assertTrue(any("recovery.%s.after" % kind in w for w in data["warnings"]), data)
+                elif command == "list":
+                    for h in data["hosts"]:
+                        line = next(r for r in h["runbook"] if r["case"] == "machine-gone")
+                        self.assertEqual(line["do"], "tell")
+                        self.assertIn("cannot be read", line["line"])
+                else:
+                    self.assertIn("recovery.master.after", next(r for r in data["checks"] if r["id"] == "master-gone:gate")["text"])
+        f.hosts["gate"].overrides["runbook"] = [{"case": "machine-gone", "after": 5, "do": "restart"}]
+        self.assertEqual(watchdogmod.policy(f, "master", f.hosts["gate"]), (5, "restart"))
+
+    def test_an_unreadable_runbook_never_turns_tell_into_an_apply(self):
+        f = self.network(fig={"network": {"dhcp": True}, "role": "node", "node": self.node_cloud(modules=["vpn-client", "reverse-proxy", "control"]),
+                              "runbook": [{"case": "certificate-due", "do": "tell"}, {"case": "typo"}]})
+        rc, out, err = self.run_cli("list", f.path, "--porcelain")
+        self.assertEqual(rc, 0, err)
+        c = controlmod.Control.__new__(controlmod.Control)
+        c.fleet_dir, c.fleet_info = self.tmp, lambda: json.loads(out)
+        row = next(h for h in c.fleet_info()["hosts"] if h["name"] == "fig")
+        self.assertEqual(row["phase"], "applied", row["next"])
+        for name in ("fig", "papaya"):
+            write(os.path.join(self.tmp, "secrets", "ca", "hosts", f.hosts[name].hostname, "cert.pem"), "expired")
+        with mock.patch.object(certs, "kept", return_value=False):
+            self.assertEqual(c.certificates_due(), ["papaya"])
+        self.assertEqual(c.runbook_line(row, "certificate-due")["do"], "tell")
+        self.assertIn("hosts.fig.runbook", err)
 
     def test_every_surface_says_what_the_runbook_does(self):
         """The page, its place as the Kiwi app gets it, Kiwi Server and the command line, from one listing (backlog 582)."""
@@ -32697,17 +32833,22 @@ class TestRecovery(Base):
         self.assertEqual(rc, 0, err)
         listed = next(h for h in json.loads(out)["hosts"] if h["name"] == "papaya")
         rows = [(r["title"], r["sub"]) for r in ui.runbook_rows("papaya", listed)[2:]]
-        self.assertEqual(rows, [("Certificate expires", "Apply"), ("Every other case", "You are told, nothing is done")])
+        self.assertEqual(rows, [("Unreachable", "Check and report after 60 min, no reboot"),
+                                ("Certificate expires", "Apply (network's CA only)"), ("Every other case", "You are told, nothing is done")])
         place = ui.for_side([ui.group("Runbook", ui.runbook_rows("papaya", listed), where="page")], ("page", "controller"))
-        self.assertIn(("Certificate expires", "Apply"), [(r["title"], r["sub"]) for r in place[0]["rows"]])
+        self.assertIn(("Certificate expires", "Apply (network's CA only)"), [(r["title"], r["sub"]) for r in place[0]["rows"]])
         rc, out, err = self.run_cli("parts", f.path, "papaya")
         self.assertEqual(rc, 0, err)
-        self.assertIn("When a certificate runs out: it is applied.", out)
+        self.assertIn("When a certificate from the network's CA runs out: it is applied.", out)
         self.assertIn("When its disk fills up: you are told; nothing is done.", out)
+        rc, out, err = self.run_cli("parts", f.path, "--porcelain")
+        self.assertEqual(json.loads(out)["runbook"], {})
+        rc, out, err = self.run_cli("parts", f.path, "fig", "--porcelain")
+        self.assertIn("certificate-due", json.loads(out)["runbook"]["fig"])
         rc, out, err = self.run_cli("parts", f.path, "fig")         # a machine without an app has its runbook too
         self.assertEqual(rc, 0, err)
         self.assertIn("When fig stops: nothing runs there.", out)
-        self.assertIn("When a certificate runs out: it is applied.", out)
+        self.assertIn("When a certificate from the network's CA runs out: it is applied.", out)
 
     def test_a_mesh_client_is_not_a_control_node(self):
         second = {"role": "master", "master": self.master(mesh_subnet="10.9.0.0/16")}
@@ -32776,7 +32917,7 @@ class TestRecovery(Base):
         hosts["quince"].modules.append("control")
         rows = recovery.master_checks(f, self.roles, hosts, list(hosts), f.path)
         outage = next(row for row in rows if row["id"] == "master-gone:sorbet")
-        self.assertIn("15", outage["text"])
+        self.assertIn("recovery.master.after", outage["text"])
 
     def test_the_plan_names_the_controller_and_the_way_to_replace_a_lost_key(self):
         f = self.network()

@@ -13020,7 +13020,7 @@ class Window(Adw.ApplicationWindow):
             f = (live or {}).get("facts") or {}
             return [g for g in (self.machine_group(f) if f else None, self.network_group(name, st, live, f, shared=True),
                                 self.deploy_group(name, st, f, shared=True),
-                                self.stops_group(name) if live and live.get("ok") and st.get("stops") else None) if g is not None]
+                                self.stops_group(name) if st.get("stops") or st.get("runbook") else None) if g is not None]
 
         def sign(_p):
             gs = self.sshca_groups()
@@ -13313,7 +13313,7 @@ class Window(Adw.ApplicationWindow):
         parts.append(self.can_do_group(name, live))
         details = [g for g in (self.machine_group(f) if f else None, self.network_group(name, st, live, f),
                                self.deploy_group(name, st, f),
-                               self.stops_group(name) if live and live.get("ok") and st.get("stops") else None) if g is not None]
+                               self.stops_group(name) if st.get("stops") or st.get("runbook") else None) if g is not None]
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=14)
         for g in details:
             box.append(g)

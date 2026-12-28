@@ -47,10 +47,10 @@ recovery:
   node:   { after: 60, do: tell }
 ```
 
-- `tell`: it is said on the control page (and by a notification, once there are any). The default.
+- `tell` reports the outage without rebooting the machine. This is the default.
+  Devices can still go to a standby master.
 - `restart`: a power cycle through the hosting provider. Destroys nothing.
-- `reinstall`: install anew at the hosting provider and set up. Destroys the machine's disk, so it
-  is a word of its own and never implied by `restart`.
+- `reinstall` currently does the same as `restart`. Automatic reinstallation is not built.
 
 The permission is the runbook itself: only someone who can open the secret store can change the
 fleet file, and the control node can only act with what the secret store holds (the hosting

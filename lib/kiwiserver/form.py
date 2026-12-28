@@ -13,7 +13,7 @@ from .util import KiwiError
 
 # an option's word for people (`labels`); the value in the fleet file stays
 TARGETS = {"ucore": "uCore", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian", "coreos-ram": "Fedora CoreOS in RAM"}
-GONE_DO = {"tell": "Alert only", "restart": "Restart", "reinstall": "Restart (reinstall is not built yet)"}
+GONE_DO = {"tell": "Report without rebooting", "restart": "Restart", "reinstall": "Restart (reinstall is not built yet)"}
 
 # ---------------------------------------------------------------------------
 # base fields: (path, type, label, help, scope)   scope: all | defaults | host
@@ -110,13 +110,13 @@ BASE_GROUPS = [
     ("Runbook", [
         dict(path=("recovery", "master", "do"), type="enum", label="Master down", options=["tell", "restart"],
              labels=GONE_DO, scope="defaults", default="tell",
-             help="Restart: power-cycle at the provider (needs provider login)."),
+             help="A reboot needs a login at the hosting provider. Devices can go to a standby master with either choice."),
         dict(path=("recovery", "master", "after"), type="int", label="Master delay (min)", scope="defaults", default=15,
-             help="How long a master must be unreachable before that happens"),
+             help="Minutes before the runbook checks the cause. Notifications have their own delay."),
         dict(path=("recovery", "node", "do"), type="enum", label="Node down", options=["tell", "restart"],
              labels=GONE_DO, scope="defaults", default="tell", help="Restart: for a node at a provider only"),
         dict(path=("recovery", "node", "after"), type="int", label="Node delay (min)", scope="defaults", default=60,
-             help="How long a node must be unreachable before that happens"),
+             help="Minutes before the runbook checks the cause, also for a standby master. Notifications have their own delay."),
         dict(path=("recovery", "old_data_days"), type="int", label="Moved app data (d)", scope="defaults", default=30,
              help="Days a moved app's old data stays on the machine it left before the control node removes it; 0 keeps it."),
     ]),

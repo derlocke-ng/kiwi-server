@@ -925,7 +925,16 @@ class Fleet:
             self.errors.append("backup.keep must be a positive integer")
         from . import privacy as privacymod
         self.errors += privacymod.problems(self.defaults_raw)
-        days = (self.defaults.get("recovery") or {}).get("old_data_days")
+        from . import watchdog
+        recovery = self.defaults.get("recovery") or {}
+        if not isinstance(recovery, dict):
+            raise KiwiError("defaults.recovery holds its settings on lines under it (a mapping)")
+        for kind in watchdog.DEFAULT:        # a machine's own line may replace it, so a bad default need not block an apply
+            try:
+                watchdog.policy(self, kind)
+            except KiwiError as e:
+                self.warnings.append(str(e))
+        days = recovery.get("old_data_days")
         if days is not None and (isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= 3650):
             self.errors.append("recovery.old_data_days is a number of days, 0 to 3650; 0 keeps a moved app's old data (got %r)"
                                % (days,))

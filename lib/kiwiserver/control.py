@@ -13164,7 +13164,7 @@ class Control:
             stop.wait(self.watch_seconds or 60)
 
     def six_hourly(self, now):
-        """What the control node starts by itself, looked at every six hours; also when this node's clock was ahead at the last
+        """What the control node starts by itself, checked at startup, every six hours and when its clock was ahead at the last
         look and was put back since. Each look on its own: one that fails must not keep the next from its turn."""
         if 0 <= now - self._riseup_at < 6 * 3600:
             return
@@ -13270,9 +13270,8 @@ class Control:
         return due
 
     def save_overdue(self):
-        """A backup of each machine whose own is overdue (docs/design/runbook.md). It is counted once its job is accepted: a
-        control node that stops in between ends that job too, so no try is lost. One that is refused is said, and the other
-        machines get theirs."""
+        """A backup of each machine whose own is overdue (docs/design/runbook.md). A job counts once accepted, even if this node
+        stops while the job waits. A refused job does not count or keep the other machines from their turn."""
         for name, entry in self.backups_due().items():
             try:
                 self.start("save", [name], user="runbook")

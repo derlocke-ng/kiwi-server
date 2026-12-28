@@ -27,21 +27,21 @@ defaults:
     - { case: machine-gone, for: "part:git",  do: tell }
 ```
 
-An overdue backup: the control node checks every six hours, so `after` counts as six hours at least, `after: 0` too: a backup
-less than six hours old is never overdue. Without `tries` it starts one at every check until one works. With `tries`, it
-starts at most that many in a week. The count is kept per machine in the network's state (`saves`) and belongs to one last
-backup, by the time the machine gives for it. When the machine gives another time, later or earlier (its clock was corrected, it
-was restored), the count starts anew; a restart of the control node or a job that left the history changes nothing. The week
-keeps a spent count from holding the backups off for good.
+The control node checks for overdue backups at startup and every six hours. A restart can bring the next check forward
+and use another try. Even with `after: 0` a backup must be more than six hours old. Without `tries` the control node
+requests a backup at each check until one works. With `tries` it requests at most that many in a week.
+The network keeps the count per machine in `saves`. A different time for the last backup starts a new count,
+even an earlier time after a clock correction or a restore. A restart or a shorter job history does not reset
+the count. After a week the control node can try again.
 
 A machine that says that no backup has worked yet, or gives a time in the future for the last one, is overdue `after` minutes after
-the control node first saw that. One that does not say is left alone. A try counts once its job is accepted. A control node that
-stops before it has counted ends that job too, so a try is never lost. One that is refused does not count, and the other machines
-get theirs.
+the control node first saw that. One that does not say is left alone. A try counts once its job is accepted. If the control node stops while a
+job waits, the job is lost and the count stays. A refused job does not count or stop the other machines getting theirs.
 
 `for`: `all`, a machine's name, `role:…`, `site:…`, `part:…`, as the control page's filters.
-The first line that fits wins. `after` in minutes, `tries` before a person gets a notification
-instead.
+The first line that fits wins, per container for `part-down`. For `machine-gone`, zero or no `after`
+uses the minutes in `recovery:`. Backup warnings depend on the age of the last backup or the lack of one.
+Using up `tries` sends no extra notification.
 
 ## Who acts
 
@@ -73,7 +73,7 @@ writes it per machine.
 | cut-off | the machine | keep-running, stop (an app with a permission), tell |
 | machine-gone | the control node | restart (at its hosting provider), tell |
 | backup-overdue | the control node | backup-now, tell |
-| certificate-due | the control node | apply, tell |
+| certificate-due | the control node | apply, tell (network's CA only) |
 
 Each case gets a drill that causes it on the test machines before its line is offered
 (authority.md §4: the lists come from building and testing).

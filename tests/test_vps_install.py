@@ -281,6 +281,26 @@ class TestInstall(unittest.TestCase):
             self.assertIn("already", said)
             other.upload_iso.assert_not_called()
 
+    def test_every_interrupted_installer_stays_used(self):
+        """The one before counted as new again once the next one's upload had failed: it may have erased the disk already."""
+        iso, away = self.f.resolve_path("output/gate/gate.iso"), util.KiwiError("away")
+        for mid in ("first", "second", "third"):
+            util.write_text(iso + ".id", mid)
+            installmod.made(self.f.hosts["gate"], iso)
+            client = provider()
+            client.upload_iso.side_effect = away
+            self.assertEqual(run(client, "vps", "install", self.path, "gate", "--yes")[0], 1)
+        for mid in ("first", "second", "third"):
+            util.write_text(iso + ".id", mid)
+            installmod.made(self.f.hosts["gate"], iso)
+            other = provider()
+            rc, said = run(other, "vps", "install", self.path, "gate", "--yes")
+            self.assertEqual(rc, 1, said)
+            other.upload_iso.assert_not_called()
+        self.fresh()
+        self.assertEqual(run(provider(), "vps", "install", self.path, "gate", "--yes")[0], 0)
+        self.assertNotIn("tried", cli.fleet_state(self.f)["server_installs"]["netcup:7"])
+
     def test_the_server_is_known_under_its_other_name(self):
         self.assertEqual(run(provider(), "vps", "install", self.path, "gate", "--yes")[0], 0)
         util.write_text(self.path, util.read_text(self.path).replace("gate:", "other:"))
@@ -341,6 +361,16 @@ class TestInstall(unittest.TestCase):
         self.assertIn(key, said)
         self.assertIn("--set-up", said)
         other.find.assert_not_called()       # it can still be set up when the provider is away
+
+    def test_a_confirmed_install_needs_only_the_servers_number(self):
+        """`vps: {server: 7}` alone: the page asked, and the job then only said how to install it by hand."""
+        util.write_text(self.path, util.read_text(self.path).replace("{provider: netcup, server: 7}", "{server: 7}"))
+        self.fresh()
+        answer = installmod.confirmed(installmod.saved(self.path, "gate"))
+        client = provider()
+        rc, said = run(client, "next", self.path, "gate", "--yes", "--confirmed", answer)
+        self.assertEqual(rc, 0, said)
+        client.upload_iso.assert_called_once()
 
     def test_question_and_queue_need_no_provider(self):
         util.write_text(self.path, util.read_text(self.path).replace("server: 7", "server: west"))
@@ -694,6 +724,22 @@ class TestInstall(unittest.TestCase):
                 self.assertEqual(client.attached_iso.return_value, old if previous == old else None)
                 self.assertEqual(client.power.call_args_list, [mock.call(7, False)] + ([mock.call(7, True)] if previous == old else []))
                 client.delete_iso.assert_not_called()
+
+    def test_a_ram_master_whose_start_was_not_confirmed_gets_a_new_image(self):
+        util.write_text(self.path, util.read_text(self.path).replace("ucore", "coreos-ram"))
+        self.fresh()
+        client = provider()
+        client.power.side_effect = lambda sid, on: (_ for _ in ()).throw(util.KiwiError("lost reply")) if on else None
+        self.assertEqual(run(client, "vps", "install", self.path, "gate", "--yes")[0], 1)
+        first = client.attached_iso.return_value
+        self.assertTrue(cli.fleet_state(self.f)["server_installs"]["netcup:7"]["pending"])
+        other = provider()
+        other.attached_iso.return_value = first
+        rc, said = run(other, "vps", "install", self.path, "gate", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertNotEqual(other.attached_iso.return_value, first)
+        other.delete_iso.assert_called_once_with(first)
+        self.assertFalse(cli.fleet_state(self.f)["server_installs"]["netcup:7"]["pending"])
 
     def test_a_pending_ram_image_cannot_erase_a_removed_scratch_disk(self):
         saved = util.read_text(self.path).replace("ucore", "coreos-ram")
@@ -1068,6 +1114,20 @@ class TestRebuild(unittest.TestCase):
             self.assertEqual(label, "Set up")
             self.assertEqual("Write stick" in str(words), matches)
             self.assertEqual("Make them again" in str(words), not matches)
+
+    def test_the_guide_of_a_board_asks_for_no_new_media(self):
+        """A board's disk image has no record of its build beside it: every board was told to make its media again."""
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.win.doc.path = TestInstall.network(self, folder)
+        self.win.phase_of.return_value = "install"
+        self.win.status["gate"].pop("provider")
+        self.win.media_file.return_value = image = os.path.join(folder, "output", "gate", "gate.img.xz")
+        util.write_text(image, "image")
+        self.win.doc.get.return_value = "poweroff"
+        words, label, _act = self.ns["guide_step"](self.win, "gate")
+        self.assertEqual(label, "Set up")
+        self.assertNotIn("Make them again", str(words))
+        self.assertIsNotNone(self.ns["stick_button"](self.win, "gate"))
 
     def test_only_writing_the_stick_checks_the_bytes(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())

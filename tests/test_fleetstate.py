@@ -222,6 +222,22 @@ class TestTrade(Base):
             with open(saved) as f:
                 self.assertEqual(f.read(), bad)
 
+    def test_one_bad_line_keeps_the_started_install_beside_it(self):
+        self.joined()
+        fs.mark_handed(self.dir)
+        path = os.path.join(self.dir, fs.OUTBOX)
+        started = {"name": "gate", "key": "a.iso", "media": "a", "target": "ucore", "pending": True}
+        fs.change(self.dir, lambda s: s.update(server_installs={"netcup:7": started}, installed_media={"gate": "a"}), strict=True)
+        with open(path) as f:
+            text = f.read()
+        with open(path, "w") as f:
+            f.write(text.rstrip().rstrip("]") + '], ["set", [], 1, 5]]')
+        with contextlib.redirect_stderr(io.StringIO()) as warning:
+            self.assertTrue(cs.trade_state(self.dir, Node(self)))
+        self.assertIn("some of the changes", warning.getvalue())
+        self.assertEqual(fs.read(self.dir)["server_installs"], {"netcup:7": started})
+        self.assertEqual(fs.read(self.dir)["installed_media"], {"gate": "a"})
+
     def test_an_apply_can_save_and_sync_after_an_unreadable_outbox(self):
         self.joined()
         path = os.path.join(self.dir, fs.OUTBOX)

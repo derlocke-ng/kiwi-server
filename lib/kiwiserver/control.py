@@ -11862,7 +11862,7 @@ class Control:
         try:
             if isinstance(((fleetstate.read(self.fleet_dir).get("erase") or {}).get(name)), dict):
                 fleetstate.change(self.fleet_dir, drop)
-        except (OSError, ValueError) as e:
+        except (KiwiError, OSError, ValueError) as e:
             util.warn("control: whether %s was installed anew since its erase could not be noted: %s" % (name, e))
 
     def _note_runs(self, name, engine, boot=None):
@@ -11912,7 +11912,7 @@ class Control:
                 os.remove(os.path.join(self.run, "fleet.json"))
             except OSError:
                 pass
-        except (OSError, ValueError) as e:
+        except (KiwiError, OSError, ValueError) as e:
             util.warn("control: %s runs its bundle, and that could not be noted: %s" % (name, e))
 
     def _back(self, name):

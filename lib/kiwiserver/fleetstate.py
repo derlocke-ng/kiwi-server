@@ -66,6 +66,7 @@ def _readable(state):
                     and all(isinstance(r.get(k), str) and r[k] for k in ("name", "key", "media", "target"))
                     and ("finished" not in r or isinstance(r["finished"], dict)
                          and all(isinstance(r["finished"].get(k), str) and r["finished"][k] for k in ("media", "key")))
+                    and isinstance(r.get("tried", []), list) and all(isinstance(m, str) and m for m in r.get("tried", []))
                     and isinstance(r.get("pending"), bool) for server, r in state.get("server_installs", {}).items()))
 
 
@@ -208,12 +209,15 @@ def outbox(fleet_dir):
             return []
         except (OSError, ValueError):
             steps = None
-        if isinstance(steps, list) and all(readable(s) for s in steps):
+        good = [s for s in steps if readable(s)] if isinstance(steps, list) else []
+        if isinstance(steps, list) and len(good) == len(steps):
             return steps
+        # One bad line takes no other with it: an install that was started here has to reach the control node.
         with tempfile.NamedTemporaryFile(dir=os.path.dirname(p), prefix=os.path.basename(p) + ".unreadable-", delete=False) as saved:
-            os.replace(p, saved.name)
-        util.warn("Cannot read the changes in %s. Kept them in %s." % (p, saved.name))
-        return []
+            saved.write(util.read_bytes(p))
+        _set_outbox(fleet_dir, good)
+        util.warn("Cannot read %s in %s. Kept them in %s." % ("some of the changes" if good else "the changes", p, saved.name))
+        return good
 
 
 def _set_outbox(fleet_dir, steps):

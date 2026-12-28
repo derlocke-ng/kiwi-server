@@ -9672,13 +9672,14 @@ class Window(Adw.ApplicationWindow):
                 "Your hosting provider starts the server from it (uploaded as an ISO), and it installs itself." if master else
                 "From a USB stick with it, the machine installs itself."), "Make install media", lambda: self.confirm_build(h))
         if phase == "install":         # (the page's sentence, its After install a link: 514 step 3)
-            image = installmod.saved_media(self.doc.path, h, self.media_file(h))
-            if not image:
+            media = self.media_file(h) or ""
+            image = installmod.saved_media(self.doc.path, h, media)
+            if not image and (not media or media.endswith(".iso")):     # (a board's disk image has no such record)
                 return (installmod.MAKE_AGAIN, "Set up", lambda: self.confirm_apply(h))
             on_done = self.doc.get(h, ("install", "on_done")) or self.doc.get("defaults", ("install", "on_done")) or "poweroff"
             # (a machine: its install media go onto a USB stick first, Write stick… beside the button does it)
             words = [] if master else ["Write its install media to a USB stick (Write stick…). "]
-            words += ([providersmod.ram_boot(image["scratch"])] if image["target"] == "coreos-ram" else
+            words += ([providersmod.ram_boot(image["scratch"])] if image and image["target"] == "coreos-ram" else
                       uimod.install_done_words(h, on_done, "the install media" if master else "the USB stick"))
             return (words + [" When it is on again:"],
                     "Set up", lambda: self.confirm_apply(h))

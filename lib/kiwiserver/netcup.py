@@ -93,7 +93,7 @@ class Netcup:
                 what = "the stored ISO"
             else:
                 what = "the request"
-            raise KiwiError("netcup did not answer for %s (%s). Please try again in a minute." % (what, getattr(e, "reason", type(e).__name__)))
+            raise KiwiError("netcup did not answer for %s (%s). Please try again in a minute." % (what, getattr(e, "reason", "") or type(e).__name__))
 
     def _form(self, path, **fields):
         status, payload = self._http("POST", self.base + AUTH + path, urllib.parse.urlencode(fields).encode(),
@@ -200,7 +200,7 @@ class Netcup:
     def find(self, ref):
         """A server by id, address, name, hostname or nickname."""
         ref = str(ref)
-        if ref.isdigit():
+        if ref.isdecimal():
             return self.server(int(ref))
         try:
             ipaddress.ip_address(ref)

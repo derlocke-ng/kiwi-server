@@ -11718,7 +11718,10 @@ def make_app(control: Control):
                 raise ValueError("steps: a list")
         except (ValueError, AttributeError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        state = await run_in_threadpool(control.take_state, steps)
+        try:
+            state = await run_in_threadpool(control.take_state, steps)
+        except KiwiError as e:                  # (its own file is unreadable: said, and the controller keeps what it has)
+            return JSONResponse({"error": str(e)}, status_code=503)
         return {"state": state}
 
     @app.put("/api/fleet")

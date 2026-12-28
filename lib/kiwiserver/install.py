@@ -128,7 +128,7 @@ def number(state, name, ref):
 def used(before, image):
     server = before["server"] or {}
     return image and image.get("target") != "coreos-ram" and image["id"] in (
-        before["installed"], server.get("media"), (server.get("finished") or {}).get("media"))
+        before["installed"], server.get("media"), (server.get("finished") or {}).get("media"), *(server.get("tried") or []))
 
 
 def plan(h, folder, sid=None, override=None):

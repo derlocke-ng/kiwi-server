@@ -2640,7 +2640,8 @@ def cmd_next(args):
     # the hoster next installs at. Without the word only one that vps.provider names; asked for by name, or installed
     # or set up before, also one that vps.server alone names (what the page's and the app's Install at … go by)
     known = never_unasked(fleet, h)
-    where = h.provider() if anew or known else (h.cfg.get("vps") or {}).get("provider")
+    # (a confirmed question named the server: the page and the app ask for one that vps.server alone names too)
+    where = h.provider() if anew or known or getattr(args, "confirmed", None) else (h.cfg.get("vps") or {}).get("provider")
     if anew and where not in providers.PROVIDERS:
         raise KiwiError("--install-again is for a server at a hosting provider kiwi-server installs at; %s is none: "
                         "start it from its install media" % h.name)
@@ -4430,13 +4431,17 @@ def vps_install(args, fleet, client, server):
             raise KiwiError("%s is listed in KIWI_NEVER: nothing is changed there" % label)
         if not ram and client.disks(sid) != disks:
             raise KiwiError("The disks of server %s changed. Check them and ask again." % sid)
-        installmod.check_attached(fleet, client, sid)
+        over = old["key"] if ram and old and old["target"] == "coreos-ram" and old["pending"] else ""
+        if not over:                    # (a RAM image whose start was not confirmed is what the server runs: no installer to wait for)
+            installmod.check_attached(fleet, client, sid)
         now = installmod.saved(fleet.path, h.name, folder, sid=current["id"], override=args.server)
         installmod.check(now, installmod.confirmed(p))
         key, mid = _iso_key(h), p["image"]["id"]
         started = dict(installmod.disks(h), key=key, media=mid, ref=p["ref"], pending=True)
         if old and old["pending"]:
             started["replaces"] = old["key"]
+            # (it may have erased the disk already: not taken for new media again when this one's upload fails)
+            started["tried"] = sorted({*(old.get("tried") or []), old["media"]})
         if old and (not old["pending"] or old.get("finished")):
             # A failed upload must not make the last installer new again, or forget which RAM image was ours.
             started["finished"] = old["finished"] if old["pending"] else {"media": old["media"], "key": old["key"]}
@@ -4464,6 +4469,7 @@ def vps_install(args, fleet, client, server):
             done["pending"] = False
             done.pop("finished", None)
             done.pop("replaces", None)
+            done.pop("tried", None)
 
         try:
             statemod.change(fleet.dir, begin, strict=True)
@@ -4471,7 +4477,8 @@ def vps_install(args, fleet, client, server):
             raise KiwiError("Could not record the installation of %s (%s). The installer did not start." % (h.name, e)) from e
         say = lambda m: util.say("%s: %s" % (h.name, m))    # noqa: E731
         if ram:
-            netcup.boot_live(client, current, media, key, say, check_start, digest, (started.get("finished") or {}).get("key"))
+            netcup.boot_live(client, current, media, key, say, check_start, digest,
+                             over if over and client.attached_iso(sid) == over else (started.get("finished") or {}).get("key"))
         else:
             netcup.install(client, current, media, key, say, check_start, digest)
         try:

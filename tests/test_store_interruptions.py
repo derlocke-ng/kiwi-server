@@ -416,6 +416,36 @@ class Open(moves.Moves, tk.StoreBase):
         st.unlock(self.key)
         self.assertEqual(util.read_text(self.mine), "new")
 
+    def test_a_cut_right_after_the_save_is_still_its_own_file(self):
+        """The new secrets.age was in place and nothing had noted it: the open store took its own save for another controller's,
+        and refused every change of its keys from then on."""
+        st, replace = self.st, os.replace
+
+        class Cut(BaseException):
+            pass
+
+        def cut(a, b):
+            if b == st._file_digest_path():
+                raise Cut()
+            replace(a, b)
+        tk.write(self.mine, "new")
+        with mock.patch.object(os, "replace", cut):
+            self.assertRaises(Cut, st.sync)
+        self.assertEqual(st.written(), util.sha256_file(st.file))
+        st.add("phone", store.keygen(st.pq())[1])
+        self.assertIn("phone", dict(st.ways()))
+        st.lock()
+        st.unlock(self.key)
+        self.assertEqual(util.read_text(self.mine), "new")
+        # another controller's save stays one that is not written over
+        with mock.patch.object(os, "replace", cut):
+            tk.write(self.mine, "newer")
+            self.assertRaises(Cut, st.sync)
+        with open(st.file, "ab") as f:
+            f.write(b"x")
+        with self.assertRaisesRegex(KiwiError, "changed on disk"):
+            st.add("tablet", store.keygen(st.pq())[1])
+
     def test_both_notes_fail_after_the_save(self):
         st, replace = self.st, os.replace
         notes = (st._digest_file(), st._file_digest_path())

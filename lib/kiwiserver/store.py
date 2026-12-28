@@ -1728,6 +1728,12 @@ class Store:
         """The sha256 of secrets.age as this controller last opened or wrote it; None while the store is closed, or not known."""
         if not self.is_open():
             return None
+        try:                    # cut right after its own save, before that was noted: the file there is still this controller's
+            note = self._saving_note(self.runtime())
+            if note and note[0] == util.sha256_file(self.file):
+                return note[0]
+        except (OSError, ValueError):
+            pass
         try:
             with open(self._file_digest_path()) as f:
                 return f.read().strip() or None
@@ -1903,6 +1909,9 @@ class Store:
         # A second interrupted save must not take away the only record of the first one.
         pair = self._saved_pair(self.runtime())
         if pair:
+            wrote = self.written()      # (its file too: else that save would look like another controller's)
+            if wrote:
+                util.write_text(self._file_digest_path(), wrote, 0o600)
             self._remember_tree(pair)
         # A change of keys has already replaced the encrypted file. The note belongs to the new tree only
         # once its rename succeeds. Until then the old digest still describes the open folder.
@@ -2223,14 +2232,17 @@ class Store:
         except (FileNotFoundError, UnicodeError):
             return None
 
+    def _saving_note(self, ram):
+        """(the file's sum, the open tree's) of a save that was not noted to its end, or None."""
+        written, digest, *tree = util.read_text(os.path.join(ram, "saving")).split()
+        return (written, digest) if not tree or tree == [str(os.stat(os.path.join(ram, "secrets")).st_ino)] else None
+
     def _saved_pair(self, ram):
         try:
-            written, digest, *tree = util.read_text(os.path.join(ram, "saving")).split()
-            if tree and tree != [str(os.stat(os.path.join(ram, "secrets")).st_ino)]:
-                return None
+            note = self._saving_note(ram)
             # A push can have replaced the file since we saved it and wrote just its first note.
-            if written == util.sha256_file(self.file) or written == util.read_text(os.path.join(ram, "file-sha256")):
-                return digest
+            if note and (note[0] == util.sha256_file(self.file) or note[0] == util.read_text(os.path.join(ram, "file-sha256"))):
+                return note[1]
         except (FileNotFoundError, ValueError):
             return None
 

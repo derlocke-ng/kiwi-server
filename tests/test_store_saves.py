@@ -110,9 +110,9 @@ class TestSaves(tk.StoreBase):
         self.assertTrue(warning.called)
         self.assertIn(("second", public), st.ways())
         self.assertEqual(store.decrypt_file(key, st.file), store.snapshot(st.link))
-        tk.write(self.path, "new")
-        with self.assertRaisesRegex(KiwiError, "changed on disk"):
-            st.sync()
+        tk.write(self.path, "new")      # (what the save itself noted before says that the file is this controller's)
+        self.assertTrue(st.sync())
+        self.assertEqual(store.decrypt_file(key, st.file), store.snapshot(st.link))
 
     def test_a_save_elsewhere_is_said_even_without_edits(self):
         st = self.st

@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.parse
@@ -820,9 +821,9 @@ class LoginTest(WebBase):
             return opening(*args)
         def look():
             entered.set()
-            go.wait(10)
-            raise util.KiwiError("cannot ask the machines")
-        with mock.patch.object(self.c, "open_store", open_together), mock.patch.object(self.c, "look", side_effect=look) as looks:
+            go.wait(10)                 # (no machine answers: the look goes on in a thread of its own)
+        with mock.patch.object(self.c, "open_store", open_together), mock.patch.object(self.c, "refresh_status", side_effect=look) as looks, \
+                mock.patch.object(self.c, "look", types.MethodType(type(self.c).look, self.c)):
             with ThreadPoolExecutor(2) as pool:
                 calls = [pool.submit(self.send, "/api/store/open", {"password": self.PW}, name) for name in ("phone", "laptop")]
                 try:

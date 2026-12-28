@@ -196,7 +196,7 @@ A site that is gone is rebuilt the same way: the starter stick on new hardware, 
 | The hosting provider's login on the page | built (2.146.0): "Log in and pick it" in the first-run setup; the login is sealed with the network, so the master's step installs it |
 | A network without a master | built (2.149.0, 2.150.0): "No master yet" in the first-run setup, and adding a master later ([no-master.md](no-master.md)) |
 | A waiting machine, adopted from the control page (its IP address and setup code) | built (2.123.0) |
-| The first-run setup from Kiwi, the Android app | built: `GET`/`POST /api/setup`, the hosting provider's login under `/api/setup/hoster`, the certificate's fingerprint in the QR code; restoring a network from a network backup is planned |
+| The first-run setup from Kiwi, the Android app | built: `GET`/`POST /api/setup`, the hosting provider's login under `/api/setup/hoster`, the certificate's fingerprint in the QR code; restoring a network from a network backup: `/api/setup/restore` (a file), `/api/setup/fetch` (another machine's) and `/api/setup/offsite`, Kiwi's own screens for the last two are planned |
 
 Ideas taken from KIWI NG's self-install images (another project, an OS image builder):
 the disk filter, never reinstalling over itself, stopping on failure, and starting the

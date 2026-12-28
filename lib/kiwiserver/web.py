@@ -4648,19 +4648,28 @@ def make_app(control: Control):
     async def back_on_phone(recovery, key):
         """The Kiwi app's answer once the network is back, whichever way it came: `key` is the phone's controller key."""
         control.look()
-        network = token = name = None
-        role, others = "", []
-        try:            # (whatever fails from here on: the network is back, and a new recovery key is shown this once)
-            network = await run_in_threadpool(control.first_network)
-            name = next(n for n, k in control.controllers() if k == key)
-            token, role = control.controller_token(name), control.role_of(name, controller=True)
-            control.note_kind(name, "phone")
-            others = [n for n in control.restored_who() if n != name]
-        except Exception as e:      # noqa: BLE001
-            util.warn("restore: the network is back, but not all of the answer for the phone: %s" % e)
-        error = "" if network is not None and token is not None else "The network is back. Log in on the control page with the password."
-        return JSONResponse({"recovery_key": recovery, "token": token, "network": network, "controller": name, "role": role,
-                             "controllers": others, "error": error}, headers={"Cache-Control": "no-store"})
+        return JSONResponse(await run_in_threadpool(phone_answer, recovery, key), headers={"Cache-Control": "no-store"})
+
+    def phone_answer(recovery, key):
+        got = {"recovery_key": recovery, "token": None, "network": None, "controller": None, "role": "", "controllers": [], "error": ""}
+
+        def itself():
+            name = got["controller"] = next(n for n, k in control.controllers() if k == key)
+            got.update(token=control.controller_token(name), role=control.role_of(name, controller=True))
+        # whatever fails from here on: the network is back, and a new recovery key is shown this once
+        for part in (lambda: got.update(network=control.first_network()), itself,
+                     lambda: got.update(controllers=[n for n in control.restored_who() if n != got["controller"]])):
+            try:
+                part()
+            except Exception as e:      # noqa: BLE001
+                util.warn("restore: the network is back, but not all of the answer for the phone: %s" % e)
+                got["error"] = "The network is back. Log in on the control page with the password."
+        if got["controller"]:
+            try:
+                control.note_kind(got["controller"], "phone")
+            except OSError as e:
+                util.warn("restore: that %s is a phone was not noted: %s" % (got["controller"], e))
+        return got
 
     def not_back(request, why, reason, status=400, **more):
         """A refusal of the two ways below: {error, reason}. After five wrong tries 429, with `locked_until` too."""

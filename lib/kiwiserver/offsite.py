@@ -104,6 +104,8 @@ def _dav_names(url, user, password, ca=None):
         tree = ET.fromstring(raw)
     except ET.ParseError:
         raise util.NamedError("offsite-answer", "the offsite host's answer is no WebDAV listing")
+    if tree.tag != "{DAV:}multistatus":         # (a provider's login page, say: that is not an empty folder)
+        raise util.NamedError("offsite-answer", "the offsite host's answer is no WebDAV listing")
     names = []
     for href in tree.iter("{DAV:}href"):
         path = urllib.parse.unquote(urllib.parse.urlsplit((href.text or "").strip()).path).rstrip("/")

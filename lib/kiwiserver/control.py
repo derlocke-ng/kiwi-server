@@ -1145,14 +1145,17 @@ class Control:
                 self.audit("admin", "a network backup was not restored from the offsite host: the recovery key does not open it", address=address)
             raise
         recovery_new, session = self.restore_run(code, password, archive, recovery, address, controller=controller)
-        if line:
-            with self.lock:
-                path = os.path.realpath(self.fleet_path)
-                text, names = offsite.keep_host_key(util.read_text(path), url, line)
-                if text and names:
-                    util.write_text(path, text, 0o600)
-                    self.save_fleet()
-        self.audit("admin", "the network backup came from the offsite host", address=address)
+        try:            # (the network is back, whatever fails now)
+            if line:
+                with self.lock:
+                    path = os.path.realpath(self.fleet_path)
+                    text, names = offsite.keep_host_key(util.read_text(path), url, line)
+                    if text and names:
+                        util.write_text(path, text, 0o600)
+                        self.save_fleet()
+            self.audit("admin", "the network backup came from the offsite host", address=address)
+        except (KiwiError, OSError) as e:
+            util.warn("restore: the network is back, but the offsite host's key or the audit log's line was not written: %s" % e)
         return recovery_new, session
 
     def _restore_copy(self, archive, recovery, password, address, unsigned, controller=None):

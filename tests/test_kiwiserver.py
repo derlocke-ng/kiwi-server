@@ -28782,6 +28782,7 @@ class TestFirstRunPage(StoreBase):
                                     (fails(urllib.error.URLError("no route to host")), "offsite-unreachable"),
                                     (fails(urllib.error.HTTPError(URL, 405, "Method Not Allowed", {}, None)), "offsite-answer"),
                                     (lambda *_a: io.BytesIO(b"<html>"), "offsite-answer"),
+                                    (lambda *_a: io.BytesIO(b"<html><body>Log in</body></html>"), "offsite-answer"),     # (no empty folder)
                                     (fails(http.client.BadStatusLine("the offsite password")), "offsite-unreachable"),
                                     (fails(UnicodeEncodeError("ascii", "/k\u00e4se", 2, 3, "the offsite password")), "offsite-address"),
                                     (lambda *_a: Slow(), "offsite-unreachable")):
@@ -28795,6 +28796,54 @@ class TestFirstRunPage(StoreBase):
         c2.lock_store()
         self.assertIsNone(c2.login(self.PW, "10.0.0.1"))
         self.assertIsNotNone(c2.login(new, "10.0.0.1"))                         # the new password is the network's
+
+    @needs_setup_keys
+    def test_a_network_that_is_back_is_never_said_to_have_failed(self):
+        """The disk is full once the network is back, or the phone's note takes its time: the phone has its answer, and the page
+        answers others meanwhile (the review of 28 Dec 2026)."""
+        from kiwiserver import offsite
+        from test_offsite_network import URL, Dav
+        recovery, data, machines, key = self.lost()
+        self.assertIsNotNone(self.c.login(self.PW))
+        dav = Dav({"20261225T030000Z.age": backup.for_offsite(config.Fleet.load(os.path.join(self.dir, "fleet.yaml")), data)})
+        self.c.lock_store()
+        new, full = "a new network password", OSError(28, "No space left on device")
+        form = {"url": URL, "user": "me", "offsite_password": "pw", "recovery": recovery, "password": new, "again": new,
+                "controller_name": "phone", "controller_key": key}
+        noting, go, got = threading.Event(), threading.Event(), []
+
+        def slow_note(*_a):
+            noting.set()
+            go.wait(20)
+            raise full
+        c2, folder, self.url = self.another_machine()
+        audit = c2.audit
+        with mock.patch.object(offsite, "_open", dav), contextlib.redirect_stderr(io.StringIO()), mock.patch.object(c2, "note_kind", slow_note), \
+                mock.patch.object(c2, "audit", lambda who, what, **kw: self.fail_on(full, "came from the offsite host" in what) or audit(who, what, **kw)):
+            asking = threading.Thread(target=lambda: got.append(self.phone("/api/setup/offsite", dict(form, code=c2.setup_code()))))
+            asking.start()
+            try:
+                self.assertTrue(noting.wait(60))
+                self.assertEqual(self.ask("/api/setup")[0], 409)            # (others are answered while it is written)
+                self.assertEqual(got, [])
+            finally:
+                go.set()
+                asking.join(30)
+        status, said, text, _cookie = got[0]
+        self.assertEqual((status, said["error"], said["controller"], said["controllers"]), (200, "", "phone", ["pixel"]), text)
+        self.assertEqual(c2.controller(said["token"]), "phone")
+        self.assertEqual(sorted(config.Fleet.load(os.path.join(folder, "fleet.yaml")).hosts), machines)
+        # who else is a controller cannot be read: the phone does not take that for "nobody"
+        c3, _folder, self.url = self.another_machine("node3")
+        with mock.patch.object(offsite, "_open", dav), contextlib.redirect_stderr(io.StringIO()), mock.patch.object(c3, "restored_who", side_effect=full):
+            status, said, text, _cookie = self.phone("/api/setup/offsite", dict(form, code=c3.setup_code()))
+        self.assertEqual((status, said["error"][:20]), (200, "The network is back."), text)
+        self.assertIsNotNone(said["network"])
+
+    @staticmethod
+    def fail_on(error, when):
+        if when:
+            raise error
 
     @needs_setup_keys
     def test_a_phone_confirms_the_sftp_servers_host_key_before_a_password_goes_there(self):
@@ -28996,12 +29045,13 @@ class TestFirstRunPage(StoreBase):
         c3, _folder, self.url = self.another_machine("node3")
         # an address that no program takes, and a server that hangs: said on the page, and nothing that was typed goes into the log
         import subprocess
-        for url, fault in (("https://dav.example.org/k\u00e4se", None), ("https://dav.example.org:x/kiwi", None),
-                           ("sftp://sftp.example.org:23/kiwi", subprocess.TimeoutExpired("ssh-keyscan", 20))):
+        for url, fault, says in (("https://dav.example.org/k\u00e4se", None, "That is no offsite address"),
+                                 ("https://dav.example.org:x/kiwi", None, "That is no offsite address"),
+                                 ("sftp://sftp.example.org:23/kiwi", subprocess.TimeoutExpired("ssh-keyscan", 20), "does not answer (TimeoutExpired)")):
             with self.subTest(url=url), mock.patch.object(offsite, "host_keys", side_effect=fault), mock.patch.object(util, "warn") as warned:
                 status, body, got = self.ask("/setup/offsite", dict(form, url=url, code=c3.setup_code()))
                 self.assertEqual((status, got), (200, ""))
-                self.assertIn("offsite", body)
+                self.assertIn(says, body)
                 self.assertNotIn(recovery, body + str(warned.call_args_list))
         self.assertTrue(c3.fresh())
         sftp = dict(form, url="sftp://sftp.example.org:23/kiwi", code=c3.setup_code())

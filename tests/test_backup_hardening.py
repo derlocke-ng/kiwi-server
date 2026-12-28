@@ -520,7 +520,8 @@ class TestMastersState(Base):
     def test_existing_peers_stay_on_the_master_and_only_changed_peers_go_to_the_standby(self):
         master, path = self.vpn_copy()
         standby, _path = self.vpn_copy(standby=True)
-        run = self.machine(self.bin(systemctl="exit 0\n"))
+        # (cmp is on every machine, the control image lacks it)
+        run = self.machine(self.bin(systemctl="exit 0\n", cmp='[ "$(cat "$2" 2>&1)" = "$(cat "$3" 2>&1)" ]\n'))
         write(path, '{"clients": {"one": {}}}')
         self.assertFalse(backup.put_back_wireguard(master, "t", runner=run))
         self.assertIn("one", json.loads(util.read_text(path))["clients"])

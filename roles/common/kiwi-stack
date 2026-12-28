@@ -1,25 +1,30 @@
 #!/usr/bin/env bash
 # kiwi-stack — run the stack kiwi-server put on this machine.
 #   kiwi-stack start|stop|restart|update|status|verify|logs [service]|vpn-restart
+#   kiwi-stack up                 start the containers and the units that come before them (apply, when-mounted)
+#   kiwi-stack ready [list|start|stop] [CONTAINER...]   parts kept ready for another machine
+#   kiwi-stack lease [list|start|stop] [CONTAINER...]   parts that run by a permission (kiwi-lease)
+#   kiwi-stack leave|stay         a master's names lead to the other master before a stop, then back as usual
 #   kiwi-stack update --go-back NAME | --forget NAME   back to the image an update kept for NAME; or forget its note
 #   kiwi-stack held               restart now what a change left for the update window
-#   kiwi-stack old-images         remove the images of the stack's own repositories that nothing needs any more
+#   kiwi-stack old-images [quiet|room]   remove the images of the stack's own repositories that nothing needs any more
 #   kiwi-stack cache-near         is a cache on this machine's LAN there now? Images come from it then, else from elsewhere
 #   kiwi-stack cache-watch PID    while PID runs: a cache on the LAN that is gone holds no pull up (pulls start it themselves)
 #   kiwi-stack endpoint           a master that is named: where its name points now
 #   kiwi-stack mesh-route         the host's route of the mesh, set again (the unit of the container it goes through runs it)
 #   kiwi-stack names [ZONE]       a master's or a site gateway's view of the network's zone, for its Pi-hole (when its bundle says so)
-#   kiwi-stack wg-key make|has PUBLIC|state|tidy   WireGuard keys made on this machine (kiwi-server rotate NETWORK machine-key)
-#   kiwi-stack backup|snapshots|restore MODULE...   this machine's data (the backup module)
+#   kiwi-stack wg-key make|has PUBLIC|state|tidy [PUBLIC...]|fill FILE|trial DEST NEW|watch   WireGuard keys made on this machine (kiwi-server rotate NETWORK machine-key)
+#   kiwi-stack backup|snapshots|restore [ARGS...]   this machine's data (the backup module)
 #   kiwi-stack apply DIR          a rendered stack bundle, without a role script
 #   kiwi-stack address [ADDRESS/PREFIX GATEWAY [DNS...]]   this machine's fixed address at home
-#   kiwi-stack mounted FOLDER...   is every disk these folders need mounted? A container asks before it starts (x-kiwi-check)
+#   kiwi-stack when-mounted MOUNT...   wait for disks and start what needed them (kiwi-stack-disks)
+#   kiwi-stack mounted [--above] FOLDER...   is every disk these folders need mounted? A container asks before it starts (x-kiwi-check)
 # runtime podman: the containers are systemd units (quadlets in /etc/containers/systemd)
 # runtime docker: docker compose with the rendered docker-compose.yml
 set -euo pipefail
 if [[ ${1:-} == apply ]]; then
     # a bundle directory rendered by kiwi-server or kiwi-modules, applied without a role script
-    [[ -n ${2:-} ]] || { echo "usage: kiwi-stack apply DIR   (DIR holds stack.sh, the files, host-units/, quadlets/)" >&2; exit 1; }
+    [[ -n ${2:-} ]] || { echo "usage: kiwi-stack apply DIR   (DIR holds stack.sh and the files, with host-units/ and quadlets/ where needed)" >&2; exit 1; }
     lib=${KIWI_STACK_LIB:-/usr/local/lib/kiwi-stack/lib.sh}
     [[ -f $lib ]] || { echo "kiwi-stack: $lib is missing — reinstall kiwi-stack" >&2; exit 1; }
     # shellcheck disable=SC1090
@@ -138,7 +143,7 @@ if [[ ${1:-} == address ]]; then
     want=$1 gw=${2:-}
     shift; [[ $# -gt 0 ]] && shift
     if [[ ! $want =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ || ! $gw =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "usage: kiwi-stack address ADDRESS/PREFIX GATEWAY [DNS...]   e.g. kiwi-stack address 192.168.1.30/24 192.168.1.1 1.1.1.1" >&2
+        echo "usage: kiwi-stack address [ADDRESS/PREFIX GATEWAY [DNS...]]   e.g. kiwi-stack address 192.168.1.30/24 192.168.1.1 1.1.1.1" >&2
         exit 1
     fi
     ip=${want%%/*}
@@ -197,6 +202,7 @@ if [[ ${1:-} == address ]]; then
     echo "kiwi-stack: $want did not work on $ifc (the router $gw was not there): what it had before is back" >&2
     exit 4
 fi
+docker_state() { docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null | grep . || echo missing; }     # (it prints an empty line for one that is not there)
 # The disks /etc/fstab names, but those with noauto. DISK_AT its mount point as written there, DISK_REAL without links, DISK_DEV, and
 # DISK_ON "MAJOR:MINOR ROOT" while it is mounted ("MAJOR:MINOR autofs": it is mounted when somebody looks). Read from the kernel's table: a look at the folder itself waits for ever on an
 # NFS mount whose server does not answer, and a running app was taken for one without its disk (backlog 251)
@@ -734,7 +740,14 @@ timers_from_now() {
     systemctl daemon-reload || true
     systemctl enable -q "${past[@]}" 2>/dev/null || true
 }
-host_units() { local verb=$1 u; shift; for u in $STACK_UNITS; do systemctl "$verb" "$@" "$u" 2>/dev/null || true; done; }
+UNITS_STARTED=()
+host_units() {
+    local verb=$1 u; shift
+    for u in $STACK_UNITS; do
+        [[ " ${UNITS_STARTED[*]:-} " == *" $u "* ]] && continue
+        systemctl "$verb" "$@" "$u" 2>/dev/null || true
+    done
+}
 before_stack() { [[ " $(systemctl show -p Before --value "$1" 2>/dev/null) " == *" kiwi-stack.service "* ]]; }      # UNIT
 # The ones that start before the stack (Before=kiwi-stack.service) run before any container does, also when a person starts a
 # stopped stack: the machine starts them in that order by itself, `kiwi-stack start` started the containers first
@@ -742,7 +755,7 @@ units_before() {
     local u
     for u in $STACK_UNITS; do
         before_stack "$u" || continue
-        systemctl start "$u" || echo "kiwi-stack: $u did not start: journalctl -u $u" >&2
+        if systemctl start "$u"; then UNITS_STARTED+=("$u"); else echo "kiwi-stack: $u did not start: journalctl -u $u" >&2; fi
     done
 }
 # All of them stopped. One that starts before the stack (the machine's WireGuard, kn-mesh) is stopped by systemd after it:
@@ -845,7 +858,6 @@ own_dns() { # on|off
 # each container that got a new image. Going back to the image it had is the container's own choice (the label
 # kiwi.update.go-back=true): a part with data never moves by itself. Both runtimes answer the same templates.
 ctr() { if [[ $STACK_RUNTIME == podman ]]; then podman "$@"; else docker "$@"; fi; }
-docker_state() { docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null | grep . || echo missing; }     # (it prints an empty line for one that is not there)
 # STATE|HEALTH|START INTERVAL RETRIES (ns)|ID|STARTED|NETWORK|ERROR: HEALTH is healthy, unhealthy or starting, empty
 # without a check; STARTED in seconds (podman) or as docker writes it; NETWORK is container:ID for one in another's
 # network; ERROR what the runtime said when it could not start it
@@ -1399,6 +1411,7 @@ is_well() {      # CONTAINER: it runs, and its health check, where it has one, s
 }
 old_images() {   # [quiet|room]   quiet: nothing said when there is nothing to remove (an apply, an update); room: quiet, and
     # a pull just found no room: the images the containers ran before go at any level, not only from 90 % full on
+    [[ $# == 0 || ( $# == 1 && ( $1 == quiet || $1 == room ) ) ]] || { echo "usage: kiwi-stack old-images [quiet|room]" >&2; return 1; }
     local quiet=${1:-} level=90 out kind a b c s id repo tag name plain prev now n=0 said root use='' well=0 told=0
     local -A repos=() named=() keep=() before=() used=() runs=() ran_now=() ran_before=() names=() byname=() todo=() tags=() shown=() has=()
     local -A nameless=() known=() byid=() gone=() cur=() pre=()
@@ -2093,7 +2106,7 @@ if [[ $STACK_RUNTIME == podman ]]; then
         mesh-route) mesh_route ;;
         held) held ;;
         old-images) old_images "${@:2}" ;;
-        *) echo "usage: kiwi-stack start|stop|restart|update [--go-back NAME|--forget NAME]|status|verify|logs [service]|vpn-restart|held|old-images|endpoint|mesh-route|names|ready|wg-key|backup|snapshots|restore|mounted|apply DIR" >&2; exit 1 ;;
+        *) echo "usage: kiwi-stack start|stop|restart|up|update [--go-back NAME|--forget NAME]|status|verify|logs [service]|vpn-restart|held|old-images [quiet|room]|endpoint|mesh-route|names [ZONE]|leave|stay|ready [list|start|stop] [CONTAINER...]|lease [list|start|stop] [CONTAINER...]|wg-key|backup|snapshots|restore|mounted [--above] FOLDER...|when-mounted MOUNT...|address [ADDRESS/PREFIX GATEWAY [DNS...]]|cache-near|cache-watch PID|apply DIR" >&2; exit 1 ;;
     esac
 else
     case "${1:-}" in
@@ -2113,6 +2126,6 @@ else
         mesh-route) mesh_route ;;
         held) held ;;
         old-images) old_images "${@:2}" ;;
-        *) echo "usage: kiwi-stack start|stop|restart|update [--go-back NAME|--forget NAME]|status|verify|logs [service]|vpn-restart|held|old-images|endpoint|mesh-route|names|ready|wg-key|backup|snapshots|restore|mounted|apply DIR" >&2; exit 1 ;;
+        *) echo "usage: kiwi-stack start|stop|restart|up|update [--go-back NAME|--forget NAME]|status|verify|logs [service...]|vpn-restart|held|old-images [quiet|room]|endpoint|mesh-route|names [ZONE]|leave|stay|ready [list|start|stop] [CONTAINER...]|lease [list|start|stop] [CONTAINER...]|wg-key|backup|snapshots|restore|mounted [--above] FOLDER...|when-mounted MOUNT...|address [ADDRESS/PREFIX GATEWAY [DNS...]]|cache-near|cache-watch PID|apply DIR" >&2; exit 1 ;;
     esac
 fi

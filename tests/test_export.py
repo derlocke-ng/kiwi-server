@@ -3,6 +3,7 @@ person on stand-in machines (test_erase's stand-ins for the container tool and a
 scripts run for real with `sh`), the README, and the AES-256 zip itself. The zip's tests need
 pyzipper: the control image has it from this change on, and until that image is published they
 skip there; everything before the zip runs without it."""
+import contextlib
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import types
@@ -679,6 +681,46 @@ class TestRunInto(unittest.TestCase):
             remote.run_into("core@x", "tar", io.BytesIO(), popen=self.fake(b"", b"first\ntar: files: Cannot open\n", 2))
 
 
+class TestTarList(ExportBase):
+    """The end of both file scripts with a real tar: a stored path with a line break in it is one file, never two (28 Dec 2026)."""
+
+    def packed(self, script, inner, paths):
+        last = script.rstrip("\n").split("\n")[-1]
+        self.assertIn(inner, last)
+        kept = os.path.join(self.dir, "list")
+        with open(kept, "w") as fh:
+            fh.write("".join(p + "\n" for p in paths))
+        out = subprocess.run(["sh", "-c", 'paths=$(cat "$0")\n' + last.replace(inner, "tar"), kept], capture_output=True)
+        with tarfile.open(fileobj=io.BytesIO(out.stdout)) as t:
+            return {"/" + m.name: t.extractfile(m).read() for m in t if m.isfile()}
+
+    def test_a_line_break_in_a_path_never_names_another_file(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        theirs = os.path.join(self.dir, "bob")
+        mine = [os.path.join(self.dir, "a\n" + self.dir, "bob"), os.path.join(self.dir, "back\\nslash"), os.path.join(self.dir, "-T plain é")]
+        for path, text in [(theirs, "bob's")] + [(f, "mine") for f in mine]:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(text)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):      # the line the list in Paperless's container is written with
+            space = {}
+            exec(exportmod.PAPERLESS_PATHS[exportmod.PAPERLESS_PATHS.index("line = "):].split("\n")[0], space)
+            for f in mine:
+                space["line"](f)
+        listed = said.getvalue().splitlines()
+        self.assertEqual(len(listed), len(mine))
+        ms = self.known()
+        for script, inner in ((exportmod.immich_files_script(ms[0], TestImmich.UID), '$rt exec -i "$p-immich" tar'),
+                              (exportmod.paperless_files_script(ms[1], 3), '$rt exec -i --user paperless "$p-paperless" tar')):
+            self.assertEqual(self.packed(script, inner, listed), {f: b"mine" for f in mine})
+
+    def test_an_album_names_only_their_own_photos(self):
+        albums = dict(exportmod.IMMICH_SMALL)["albums.json"]
+        self.assertIn("join asset a on a.id = aa.\"assetId\" where aa.\"albumId\" = al.id and a.\"ownerId\" = :'uid'", albums)
+
+
 class TestImmich(ExportBase):
     """Immich's part: what its database keeps of the user, as JSON, and their originals and sidecars as one tar written
     straight into its entry."""
@@ -776,7 +818,7 @@ class TestImmich(ExportBase):
         self.assertIn('exit 1; }', streamed[0].splitlines()[4])                  # a database that is down fails the stream
         self.assertIn("paths=$(", streamed[1])                                   # the list first, its end checked
         self.assertIn(") || exit 1\n", streamed[1])
-        self.assertIn('tar -cf - --ignore-failed-read --verbatim-files-from -T -', streamed[1])
+        self.assertIn('tar -cf - --ignore-failed-read --null -T -', streamed[1])
         self.assertIn("f.type = 'sidecar'", streamed[1])
 
     def test_no_user_two_users_no_room_not_running(self):
@@ -859,7 +901,7 @@ class TestPaperless(ExportBase):
         self.assertIn('exit 1; }', streamed[0].splitlines()[4])                 # not running: the stream fails
         self.assertIn("paths=$(", streamed[1])
         self.assertIn(") || exit 1\n", streamed[1])
-        self.assertIn("tar -cf - --ignore-failed-read --verbatim-files-from -T -", streamed[1])
+        self.assertIn("tar -cf - --ignore-failed-read --null -T -", streamed[1])
 
     def test_none_several_no_room_not_running_and_strange_ids(self):
         self.found = []

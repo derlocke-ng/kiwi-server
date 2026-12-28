@@ -51,7 +51,7 @@ backup:
 
 urls:
   - "Transmission: https://{{ transmission_hostname or 'dl.' ~ hostname }}"
-  - "JDownloader: https://{{ jd_hostname or 'jd.' ~ hostname }}"
+  - "{% if jdownloader %}JDownloader: https://{{ jd_hostname or 'jd.' ~ hostname }}{% endif %}"
 
 logins:
   - label: Downloads (Transmission)

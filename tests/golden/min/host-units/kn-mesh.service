@@ -8,9 +8,10 @@ Before=kiwi-stack.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/bash /home/user/docker/kiwi/mesh.sh
-# (a machine that leaves the mesh app: its rules for the VPN's addresses on other cards and for the answers go with it. Not when
-# it only starts anew, as in an apply: a container's connection that began meanwhile stopped at the next change of its way)
-ExecStop=-/bin/sh -c 'systemctl list-jobs --no-legend 2>/dev/null | grep -q "kn-mesh.service  *restart" && exit 0; nft delete table inet kiwi_mesh 2>/dev/null; nft delete table inet kiwi_mesh_way 2>/dev/null; nft delete table ip kiwi_mesh_try 2>/dev/null; nft delete table inet kiwi_mesh_left 2>/dev/null; nft delete table ip kiwi_mesh_src 2>/dev/null; ip rule del pref 151 2>/dev/null; ip rule del pref 152 2>/dev/null; true'
+# (a machine that leaves the mesh app: its rules for the answers go with it, and the one for VPN addresses on other cards with
+# its interfaces, Gone below. Not when it only starts anew, as in an apply: a container's connection that began meanwhile
+# stopped at the next change of its way)
+ExecStop=-/bin/sh -c 'systemctl list-jobs --no-legend 2>/dev/null | grep -q "kn-mesh.service  *restart" && exit 0; nft delete table inet kiwi_mesh_way 2>/dev/null; nft delete table ip kiwi_mesh_try 2>/dev/null; nft delete table inet kiwi_mesh_left 2>/dev/null; nft delete table ip kiwi_mesh_src 2>/dev/null; ip rule del pref 151 2>/dev/null; ip rule del pref 152 2>/dev/null; true'
 
 [Install]
 WantedBy=multi-user.target
@@ -19,4 +20,4 @@ WantedBy=multi-user.target
 # interfaces are systemd-networkd's and would stay, with the WireGuard key the VPN client has then
 [X-Kiwi]
 Needed=yes
-Gone=rm -f /etc/systemd/network/50-kiwi-mesh-[ab].* /etc/systemd/network/kiwi-mesh-[ab].*; networkctl reload; for i in a b; do ip link delete kiwi-mesh-$i; done; nft delete table inet kiwi_vpn_ports; rm -f /var/lib/kiwi-mesh/vpn-ports.nft
+Gone=rm -f /etc/systemd/network/50-kiwi-mesh-[ab].* /etc/systemd/network/kiwi-mesh-[ab].*; networkctl reload; for i in a b site; do ip link delete kiwi-mesh-$i 2>/dev/null; done; if [ -e /sys/class/net/lo ] && [ ! -e /sys/class/net/kiwi-mesh-a ] && [ ! -e /sys/class/net/kiwi-mesh-b ] && [ ! -e /sys/class/net/kiwi-mesh-site ]; then nft delete table inet kiwi_mesh 2>/dev/null; nft delete table inet kiwi_vpn_ports; rm -f /var/lib/kiwi-mesh/vpn-ports.nft; fi

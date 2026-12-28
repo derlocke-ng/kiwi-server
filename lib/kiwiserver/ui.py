@@ -233,6 +233,8 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
             "luks_disk": bool(listed.get("luks_disk")), "luks_waits": bool(listed.get("luks_waits")),    # New LUKS password…
             "opens": listed.get("opens") or "",                   # how its disk opens at boot (cli.disk_opens)
+            # added with the Debian it runs: waits for its adoption, or for its first apply after it (machtable)
+            "adopts": machtable.not_adopted(listed) and phase != "invalid", "adopted": machtable.not_set_up(listed),
             "provider": listed.get("provider") or "",             # its hosting provider (vps.provider): Restart at provider
             # its reinstall over the network (GET /api/machines/NAME/netboot, `netboot --porcelain`): None when not asked
             "netboot": listed.get("netboot") if isinstance(listed.get("netboot"), dict) else None,
@@ -1388,6 +1390,10 @@ def silenced_row(s):
                info=info_of("“%s”" % said if said else "", "Re-tested at each apply; undone once fixed"))
 
 
+ADOPTED_WORDS = ("It is adopted and not set up yet.", "Set up installs its apps. Its system and its data stay.")
+NOT_ADOPTED_WORDS = ("It runs Debian already and is not adopted yet.", "Adopt it with the password of its login. It keeps its system and its data.")
+
+
 def first_step(m, first=""):
     """A machine that was never installed, for a controller (the page and Kiwi Server have the slot next-step): what it waits
     for and the button that leads there. No warning: nothing is wrong with it. `first`: a master that is not installed
@@ -1398,6 +1404,9 @@ def first_step(m, first=""):
     words, act = {"build": ("Waits for its %s" % ("disk image" if board else "install media"), media),
                   "install": ("Next: write its image to its SD card" if board else "Next: boot its install media", media)}.get(
         phase, ("Waits for its settings", button("Settings", "/hosts/%s/settings" % name, "suggested")))
+    if m.get("adopts") or m.get("adopted"):         # (its button is under Next step, right below)
+        return group("", [row("Not set up" if m.get("adopted") else "Not adopted",
+                              "Adopted, its apps are missing" if m.get("adopted") else "It runs Debian already")], where="controller", key="first-step")
     if phase == "enroll" and first:
         words, act = "The master comes first", button(first, "/hosts/%s" % first, "suggested")
     elif phase == "enroll":
@@ -4473,7 +4482,7 @@ def linked_networks(partners, cas=None, error="", saved=False, said=(), signed=N
             field("Shared here", "share." + n, "entry", " ".join(p.get("share") or []), hint="e.g. cloud.papaya",
                   info="What %s may reach of this network: the same as its row under Access rules." % n),
             field("Allowed IPs", "from." + n, "entry", " ".join(p.get("from") or []), hint="empty: all of %s" % n,
-                  info="Addresses or networks of %s, like 10.10.3.0/24, that may come in." % n),
+                  info="VPN groups, addresses or networks of %s that may come in, like devices or 10.10.3.0/24." % n),
             field("Exit through %s" % n, "exit." + n, "switch", bool(ex),
                   sub="Egress via %s's master" % n,
                   info="%s has to allow that on its side." % n),
@@ -4503,7 +4512,8 @@ def federation_changes(partners, typed):
     return {n: {"share": str(typed["share." + n]).split() if "share." + n in typed else list((p or {}).get("share") or []),
                 "from": str(typed.get("from." + n, "")).split(),
                 "exit": (str(typed.get("exit_groups." + n, "")).split() or True) if "exit." + n in typed else False,
-                "internet": "internet." + n in typed} for n, p in partners.items()}
+                "internet": "internet." + n in typed} for n, p in partners.items()
+            if any(k + "." + n in typed for k in ("share", "from", "exit", "exit_groups", "internet"))}    # linked while the form was open
 
 
 # ---- Accounts ----

@@ -146,6 +146,8 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
         if preset in GATEWAYS:
             raise KiwiError("A gateway node leads the site into the VPN: it comes with a master.")
     more = [] if target in ("coreos", "armbian") or as_is else ["    disk: auto"]    # a starter's system is installed already
+    if as_is and target == "debian" and (data.get("defaults") or {}).get("disk"):
+        more = ['    disk: ""']         # (nothing is installed on it, whatever disk the others are installed on)
     if target == "armbian":         # an image written to its card, made for its board (docs/boards.md)
         more.append("    armbian: { board: %s }" % board if accept_plain else
                     "    armbian: { board: %s, encrypt: true, builder: %s }" % (board, builder))

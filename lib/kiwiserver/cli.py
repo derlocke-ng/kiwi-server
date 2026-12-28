@@ -22,7 +22,7 @@ import urllib.parse
 
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, netcup, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgeasy, wgplain
-from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
+from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, machtable, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
 from . import careful as carefulmod, install as installmod, linkinfo, seedline as seedlinemod
 from . import baseline as baselinemod, front as frontmod, masters as mastersmod, may, thin, timeline, windows as windowsmod, selfupdate as selfupdatemod, unitsh as unitshmod, shape as shapemod
 from . import osimage as osimagemod, renew as renewmod, selfunlock
@@ -158,8 +158,11 @@ def alias_cert(host, key, alias):
     not run out. None: the alias name shows the machine's own certificate, as before."""
     import glob
     mine = None
+    linked = fedmod.partners(host.fleet.dir)
     for path in sorted(glob.glob(os.path.join(os.path.dirname(key), "alias-*.pem"))):
         partner = os.path.basename(path)[len("alias-"):-len(".pem")]
+        if partner not in linked or str(linked[partner].get("domain") or "").lower() != host.domain.lower():
+            continue        # the file stays when a link goes, but another network's devices do not trust it
         pem = util.read_text(path)
         mine = mine or certs.public_key(key, private=True)
         if certs.public_key(pem) != mine:
@@ -1081,7 +1084,7 @@ class Renderer:
             if rules:
                 host.module_settings["reverse-proxy"]["access"] = dict(rules, **{
                     k: v for k, v in (host.module_settings["reverse-proxy"].get("access") or {}).items() if k == "admin"})
-            if pages and self._partners:        # a linked network opens an admin page only when it is named for it
+            if (pages or words) and self._partners:        # a service can have a name of its own, admin pages too
                 rp = host.module_settings["reverse-proxy"]
                 rp["federation"] = fedmod.admin_rules(rp.get("federation"), self._partners, host.name, pages,
                                                      str(self.fleet.defaults.get("domain") or "home"), words)
@@ -2221,7 +2224,7 @@ def cmd_remove(args):
     # (after it is out of the file: a report of its that came in between noted it as applied again, and the next machine
     # of that name counted as set up)
     def forget(state):
-        for key in ("applied", "apply_waiting", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
+        for key in ("applied", "apply_waiting", "adopted", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
                     "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", "saves", "erase", renewmod.KEY, renewmod.FAILED):
             if isinstance(state.get(key), dict):
                 state[key].pop(name, None)
@@ -2408,6 +2411,7 @@ def cmd_list(args):
                      "on_done": "" if h.target == "armbian" else (h.cfg.get("install") or {}).get("on_done", "poweroff"),
                      "admin_user": h.admin["user"],
                      "applied": (fleet_state(fleet).get("applied") or {}).get(h.name),
+                     "adopted": (fleet_state(fleet).get("adopted") or {}).get(h.name),      # taken over as it runs, and when
                      "lost": h.name in (fleet_state(fleet).get("lost") or {}),      # restored: another machine takes its place
                      "modules": list(h.modules), "disk": None if h.target == "armbian" else h.cfg.get("disk"),
                      "address": h.cfg["network"].get("address") if not h.cfg["network"].get("dhcp", True) else "dhcp",
@@ -2738,6 +2742,8 @@ def cmd_next(args):
             run("enroll", path, h.name)
             util.say("done. Run this again for the next step")
         return
+    if phase == "build" and not only and machtable.as_it_runs(_adopt_row(h)):       # (install media would erase what it runs)
+        raise KiwiError("%s is not adopted yet. %s" % (h.name, text[:1].upper() + text[1:]))
     # A rented server may answer even if its install media were made elsewhere.
     built = phase == "build" and not only and (h.provider() not in providers.PROVIDERS or anew)
     if built and not make_media():
@@ -3003,6 +3009,14 @@ def record_applied(fleet, *names, only_new=False):
     except OSError:
         if not only_new:
             raise
+
+
+def record_adopted(fleet, name):
+    """Remember that this machine was adopted: whatever fails after it, its next step is Set up."""
+    try:
+        change_state(fleet, lambda state: state.setdefault("adopted", {}).update({name: int(time.time())}))
+    except OSError as e:
+        util.warn("that %s is adopted could not be noted: %s" % (name, e))
 
 
 def record_control_url(fleet, ms, name):
@@ -3494,6 +3508,13 @@ def not_installed(fleet, status=None):
     return sorted(n for n in fleet.hosts if n not in done)
 
 
+def _adopt_row(h):
+    """The fields of its row in `list --porcelain` that machtable.as_it_runs reads."""
+    net = h.cfg["network"]
+    return {"role": h.role, "target": h.target, "disk": h.cfg.get("disk"), "provider": h.provider(),
+            "address": net.get("address") if not net.get("dhcp", True) else "dhcp"}
+
+
 def next_step(fleet, roles, host, errors, out):
     """(phase, what to do next) for a machine, from what this computer knows: the fleet file
     and the output. `status` knows whether it runs; the app combines the two."""
@@ -3517,6 +3538,13 @@ def next_step(fleet, roles, host, errors, out):
     if starter_host(fleet) == host.name:
         return "install", util.do("It is the machine this runs on: Set up", "it is the machine this runs on: kiwi-server next %s %s "
                                   "sets it up" % (fname, host.name))
+    if machtable.as_it_runs(_adopt_row(host)):       # adopted with the Debian it runs: nothing is installed on it
+        at = str(host.cfg["network"].get("address")).split("/")[0]
+        if (fleet_state(fleet).get("adopted") or {}).get(host.name):
+            return "install", util.do("It is adopted: Set up", "it is adopted: kiwi-server next %s %s --set-up sets it up"
+                                      % (fname, host.name))
+        return "build", util.do("Adopt it with the password of its login: Adopt machine",
+                                "adopt it: kiwi-server adopt %s %s --as USER@%s" % (fname, host.name, at))
     board = host.target == "armbian"
     if not out.status()["iso"] and installed_once(fleet, host):
         # its media are gone, or on another controller: "Install at …" as its one step would erase it
@@ -7072,7 +7100,8 @@ def cmd_adopt(args):
         script, _b = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet)).script(hosts[0])
         tgt = adoptmod.run_coreos(hosts[0], getattr(args, "as"), script, key=args.key)
     else:
-        tgt = adoptmod.run(hosts[0], getattr(args, "as"), new_host_key=args.new_host_key, password=password)
+        tgt = adoptmod.run(hosts[0], getattr(args, "as"), new_host_key=args.new_host_key, password=password,
+                            taken=lambda: record_adopted(fleet, hosts[0].name))
     util.say("%s: adopted; now its role" % hosts[0].name)
     args.hosts, args.ssh, args.no_run = [hosts[0].name], tgt, False
     cmd_apply(args)
@@ -12124,11 +12153,20 @@ def _seen_as(fleet, entry, them, theirs):
         mine = had.get("mesh")
         out["mesh"] = mine if mine and int(mine.split(".")[1]) not in taken else setupmod.free_mesh(taken=taken)
     if str(theirs.get("domain") or "").lower() == str(entry.get("domain") or "").lower() and entry.get("domain"):
-        label = re.sub(r"[^a-z0-9-]", "-", them.lower()).strip("-") or "partner"
+        label = fedmod.alias_label(them)
         if label in fleet.hosts:
             raise KiwiError("%s would be seen here as %s.%s, which is the name of this network's machine %s: rename "
                             "one of them" % (them, label, entry["domain"], label))
         out["domain"] = "%s.%s" % (label, entry["domain"])
+    domain = str(out.get("domain") or theirs.get("domain") or "").lower().strip(".")
+    for n, x in others.items():
+        if domain and fedmod.seen(x)[1].lower().strip(".") == domain:
+            if "domain" in out or (x.get("seen_as") or {}).get("domain"):       # a name given here: it can be another one
+                raise KiwiError("%s already has the name %s here. Give %s a different %s." %
+                                (n, domain, them, "name" if "domain" in out else "domain"))
+            # two networks with a domain of their own that is the same: linked as before, by their addresses
+            util.warn("%s and %s both have the domain %s: its names lead to one of them only. Give one of them a "
+                      "different domain." % (n, them, domain))
     return out or None
 
 
@@ -12192,7 +12230,7 @@ def _take_signed(fleet, name, raw, path):
     partner_ca = found[by].get("ca")
     if not partner_ca:
         raise KiwiError("%s: %s's CA is not known here (its link file is from before 2.222.0): take its link file again" % (path, by))
-    alias = "%s.%s" % (name, str(fleet.defaults.get("domain") or "home"))       # how a partner with this domain calls it
+    alias = "%s.%s" % (fedmod.alias_label(name), str(fleet.defaults.get("domain") or "home"))
     took, refused = [], []
     for short, pem in sorted((str(k), str(v)) for k, v in signed.items()):
         why = linkinfo.why_not(fleet, by, alias, short, pem, partner_ca)
@@ -12249,10 +12287,16 @@ def link_on_node(fleet, card_path, them, name):
     from . import controlsync
     if not to_control_node(fleet.dir):
         return None
+
+    def said(out):
+        linked = out.get("network") or them
+        if out.get("share"):
+            util.say("%s is a linked network of %s on the control node. Shares kept. Apply the master." % (linked, name))
+        else:
+            util.say("%s is a linked network of %s now, on the control node; nothing is shared yet: kiwi-server access %s %s WHAT"
+                     % (linked, name, typed_path(fleet.path), linked))
     out = controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.link_accept_api(
-        fleet.dir, util.read_text(card_path)), lambda out: util.say(
-        "%s is a linked network of %s now, on the control node; nothing is shared yet: kiwi-server access %s %s WHAT"
-        % (str(out.get("network") or "") or them, name, typed_path(fleet.path), str(out.get("network") or "") or them)))
+        fleet.dir, util.read_text(card_path)), said)
     return str(out.get("network") or "") or them
 
 
@@ -12316,9 +12360,11 @@ def cmd_federate(args):
                 seen = _seen_as(fleet, entry, them, theirs)
                 them = fedmod.write(fleet.dir, them, dict(theirs, seen_as=seen), our_name=name)
                 _say_seen(them, seen)
-                fedmod.partners(fleet.dir)
-                util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
-                         % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
+                if fedmod.partners(fleet.dir)[them]["share"]:
+                    util.say("%s is a linked network of %s. Shares kept. Apply the master." % (them, name))
+                else:
+                    util.say("%s is a linked network of %s now; nothing is shared yet: share and from in %s, then apply the master"
+                             % (them, name, os.path.join(fleet.dir, fedmod.FILE)))
             warn = fedmod.whole_ending(dict(theirs, seen_as=seen))
             if warn:
                 util.say(warn)
@@ -12332,6 +12378,10 @@ def cmd_federate(args):
         return
     if not args.other:
         raise KiwiError("link NETWORK OTHER-NETWORK, or NETWORK --invite LINK-FILE / NETWORK --accept LINK-FILE")
+    args.other = frontmod._fleet_file(args.other)       # save_store needs the fleet file too
+    groups = [g.strip() for g in args.exit.split(",") if g.strip()] if isinstance(args.exit, str) else None
+    if groups == []:
+        raise KiwiError("Name at least one VPN group or use --exit on its own for every device.")
     sides = [_federation_side(args, path) for path in (args.fleet, args.other)]
     (fa, na, ea), (fb, nb, eb) = sides
     if na == nb:
@@ -12339,8 +12389,30 @@ def cmd_federate(args):
     if not ea["mesh"] or not eb["mesh"]:
         raise KiwiError("both VPN subnets must be set (%s, %s)" % (ea["mesh"], eb["mesh"]))
     seen_b, seen_a = _seen_as(fa, ea, nb, eb), _seen_as(fb, eb, na, ea)
-    nb, na = (fedmod.write(fa.dir, nb, dict(eb, seen_as=seen_b), our_name=na),         # the names each side knows the other by
-              fedmod.write(fb.dir, na, dict(ea, seen_as=seen_a), our_name=nb))
+    flags_a, flags_b = {}, {}
+    if args.exit or args.no_exit:
+        on = bool(args.exit)
+        flags_a, flags_b = {"exit": groups or on}, {"internet": on}
+    # A refused exit, or a group missing from a new link file, must leave both networks as they were.
+    (nb, text_a), (na, text_b) = (fedmod.proposed(fa.dir, nb, dict(eb, seen_as=seen_b), na, flags_a),
+                                  fedmod.proposed(fb.dir, na, dict(ea, seen_as=seen_a), nb, flags_b))
+    # A full disk on the second side must not leave the first using an exit that cannot let it out.
+    run, first = util.Made(), os.path.join(fa.dir, fedmod.FILE)
+    try:
+        with run.file(first):
+            util.write_text(first, text_a, 0o644)
+        try:
+            util.write_text(os.path.join(fb.dir, fedmod.FILE), text_b, 0o644)
+        except BaseException:
+            # Made checks that it is still our file. An editor can also have changed it in place.
+            if util.read_bytes(first) == text_a.encode():
+                for path, why in run.undo():
+                    util.warn("%s: %s" % (path, why))
+            else:
+                util.warn("%s changed meanwhile. Check the link on both networks." % first)
+            raise
+    except OSError as e:
+        raise KiwiError("Could not save the link. %s" % e)
     _say_seen(nb, seen_b)
     _say_seen(na, seen_a)
     _alias_certs(fa, fb, seen_b, na)        # a translated partner's names, signed by the CA of the side that uses them
@@ -12348,12 +12420,6 @@ def cmd_federate(args):
     if args.exit or args.no_exit:
         # the first network leaves to the internet through the second, over the link: the
         # first says so (exit), the second allows it (internet)
-        on = bool(args.exit)
-        groups = [g for g in str(args.exit).split(",") if g.strip()] if isinstance(args.exit, str) else None
-        fedmod.set_flag(fa.dir, nb, "exit", [g.strip() for g in groups] if groups else on)
-        fedmod.set_flag(fb.dir, na, "internet", on)
-        fedmod.partners(fa.dir)             # says so when two partners would be the exit, or the two leave through each other
-        fedmod.partners(fb.dir)
         if on:
             who = ("%s's groups %s" % (na, ", ".join(groups))) if groups else na
             util.say("%s exit%s through %s, over their link. Apply %s's master first (it lets %s out), "
@@ -16382,5 +16448,8 @@ def main(argv=None):
     finally:
         util.QUIET = False      # (a command whose stdout is a value or a script sets it, for itself)
         saved = save_store(args)
+        if args.fn is cmd_federate and args.other and not (args.ca or args.invite or args.accept):
+            # Linking can make a CA and sign certificates in both stores. Save both even if one failed.
+            saved = save_store(argparse.Namespace(fleet=args.other)) and saved
     # what is not saved is not done. (Run by the control page: what the command did stands, and the page saves and judges: control.Gate)
     return rc or (1 if saved is False and not os.environ.get(util.PARENT_SAVES) else 0)

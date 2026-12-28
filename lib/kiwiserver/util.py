@@ -3,6 +3,7 @@ import base64
 import contextlib
 import datetime
 import hashlib
+import hmac
 import os
 import re
 import shlex
@@ -624,6 +625,11 @@ def sha512_crypt(password, salt):
         except (OSError, subprocess.CalledProcessError):
             continue
     raise KiwiError("cannot hash a password: need python crypt_r/crypt, openssl or mkpasswd")
+
+
+def same_mark(a, b):
+    """Marks are ASCII. compare_digest raises on other text, even in a form that should just be refused."""
+    return isinstance(a, str) and isinstance(b, str) and a.isascii() and b.isascii() and hmac.compare_digest(a, b)
 
 
 def sha256_file(path):

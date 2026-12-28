@@ -466,6 +466,7 @@ class Api:
     def login(self, name, key, scratch_dir):
         """Open the node's challenge with this controller's key; the token in it is the pass. `self.again`: to say that
         the other control node is gone (gone_api), which one that was replaced takes too."""
+        self.token = None           # a new hello after a 401 must not bring the expired token along
         for wait in (1, 2, 4, 0):
             code, out = self.call("POST", "/api/controller/hello", dict({"name": name}, **({"again": True} if self.again else {})))
             if code != 429 or not wait:
@@ -2294,6 +2295,8 @@ def _push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, api=None,
         **({"timeout": SPARE_KNOWS} if spare is not None else {}))
     if status == 409:
         raise KiwiError(CHANGED_NOW % util.do("Sync now", "kiwi-server control push"))
+    if status == 423 and out.get("closed"):
+        raise util.NamedError("push-closed", out["error"])
     if status != 200:
         raise KiwiError("the control node did not take the push (%s)" % _said(status, out))
     if spare is not None:

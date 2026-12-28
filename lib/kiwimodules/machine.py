@@ -20,7 +20,7 @@
     seed: seed                      # 32 random bytes: generated secrets derive from it (optional)
 
 Paths are relative to the file. Generated secrets (database passwords and the
-like) need the seed; without one every secret-typed setting must be given.
+like) need the seed; without one give the secrets for the parts turned on.
 """
 import hashlib
 import hmac
@@ -71,8 +71,7 @@ class Secrets:
 
     def seed(self):
         if not self.has_seed():
-            raise KiwiError("a generated secret is needed and there is no seed: give every secret, "
-                            "or `seed: <file>` with 32 random bytes (head -c 32 /dev/urandom > seed)")
+            raise KiwiError("There is no seed. Give the secrets for the parts you turn on or set `seed` to a file with 32 random bytes.")
         data = read_bytes(self.resolve_path(self.seed_path))
         if len(data) < 16:
             raise KiwiError("%s is too short to be a seed" % self.seed_path)

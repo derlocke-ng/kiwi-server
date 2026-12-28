@@ -320,6 +320,7 @@ class TestSteps(WebBase):
             kumquat = self.get("/api/steps?machine=kumquat", "tok")[1]["steps"]
             papaya = self.get("/api/steps?machine=papaya", "tok")[1]["steps"]
             page = self.ask("/hosts/kumquat")[1]
+        self.assertNotIn("kiwi:", page)
         self.assertEqual([(s["phase"], s["rebuild"], s["actions"][0]["label"]) for s in sorbet],
                          [("install", True, "Fetch install media")])             # its media are made already
         self.assertEqual([(s["phase"], s["rebuild"], s["actions"][0]["label"]) for s in papaya],

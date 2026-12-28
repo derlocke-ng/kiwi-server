@@ -5,6 +5,7 @@ are the ones Microsoft's and Okta's docs show their clients sending, Entra's old
 import json
 import os
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -515,12 +516,12 @@ from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
 class WebTest(WebBase):
     """/scim/v2 over a real socket: only the SCIM token opens it, and it opens nothing else."""
 
-    def call(self, method, path, token=None, body=None, raw=None, kind="application/scim+json"):
+    def call(self, method, path, token=None, body=None, raw=None, kind="application/scim+json", ip="10.0.0.3"):
         import urllib.error
         import urllib.request
         data = raw if raw is not None else None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self.url + path, method=method, data=data,
-                                     headers=dict({"Content-Type": kind}, **({"Authorization": "Bearer " + token} if token else {})))
+                                     headers=dict({"Content-Type": kind, "X-Real-IP": ip}, **({"Authorization": "Bearer " + token} if token else {})))
         try:
             with urllib.request.urlopen(req) as r:
                 text = r.read()
@@ -531,6 +532,7 @@ class WebTest(WebBase):
                 return e.code, e.headers, json.loads(text) if text else None
 
     def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, KIWI_CONTROLLER_LANS="192.168.3.0/24", KIWI_PROXY="127.0.0.1"))
         super().setUp()
         self.acc, self.users = Accounts(), []
 
@@ -588,6 +590,96 @@ class WebTest(WebBase):
         whats = [e["what"] for e in self.c.audit_tail(20)]
         self.assertIn("SCIM token made", whats)
         self.assertIn("SCIM token withdrawn", whats)
+
+    def test_during_a_credential_reset_the_directory_may_read_only(self):
+        self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
+        token = self.call("POST", "/api/scim/token", "tok", {})[2]["token"]
+        with mock.patch.object(self.c.cred_reset(), "waits", return_value=True):
+            self.assertEqual(self.call("GET", "/scim/v2/Users", token)[0], 200)
+            for method, path, body in (("POST", "Users", {"userName": "carla"}), ("PUT", "Users/anna", {"userName": "anna", "active": False}),
+                                       ("PATCH", "Users/anna", {"Operations": [{"op": "replace", "path": "active", "value": False}]}),
+                                       ("DELETE", "Users/anna", None)):
+                status, headers, got = self.call(method, "/scim/v2/" + path, token, body)
+                self.assertEqual((status, got["status"]), (423, "423"), method)
+                self.assertIn("application/scim+json", headers["content-type"])
+            self.assertEqual(self.users, [])
+
+    def test_directory_through_a_reset(self):
+        from kiwiserver import control, store
+        from test_kiwiserver import serve_app
+        from kiwiserver import web
+        lan, vpn = "192.168.3.4", "10.0.0.3"
+        self.assertTrue(self.c.login(self.PW))
+        token = self.c.scim_token("desktop")
+        self.c.cred_reset()._tell = lambda text: None
+        def answers(read, write):
+            for ip in (lan, vpn):
+                with self.subTest(ip=ip, read=read, write=write):
+                    for method, status in (("GET", read), ("POST", write)):
+                        code, headers, got = self.call(method, "/scim/v2/Users", token, {} if method == "POST" else None, ip=ip)
+                        self.assertEqual(code, status, got)
+                        self.assertIn("application/scim+json", headers["Content-Type"])
+        answers(200, 400)
+        self.assertEqual(self.call("GET", "/scim/v2", "tok", ip=lan)[2]["status"], "401")
+        self.c.cred_reset().ask("desktop")
+        answers(200, 423)
+        self.c.lock_store()
+        answers(503, 503)
+        self.c = control.Control(self.f.path, kiwi_cmd=self.c.kiwi, run_dir=os.path.join(self.tmp, "ram2"))
+        _, port = serve_app(self, web.make_app(self.c), log_level="error")
+        self.url = "http://127.0.0.1:%d" % port
+        reset = self.c.cred_reset()
+        reset._tell = lambda text: None
+        self.assertTrue(reset.waits())
+        self.assertTrue(self.c.login(self.PW))
+        self.c.accounts_read = self.acc.read
+        self.c.accounts = lambda *a, user="": self.acc.run(*a)
+        answers(200, 423)
+        reset.stop("desktop", ("desktop", reset.wait.request["at"]))
+        self.assertEqual(self.call("POST", "/scim/v2/Users", token, {"userName": "carla"}, ip=lan)[0], 201)
+        reset.ask("desktop")
+        after = reset.wait.clock() + 86401
+        reset.wait.clock = lambda: after
+        recovery, public = store.keygen(self.c.store.pq())
+        reset.finish("desktop", "another password", public, store.copy_key_from(recovery))
+        self.assertFalse(reset.waits())
+        self.assertEqual(self.call("DELETE", "/scim/v2/Users/carla", token, ip=lan)[0], 204)
+
+    def test_reset_begins_while_the_directory_reads_before_writing(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.assertTrue(self.c.login(self.PW))
+        token = self.c.scim_token("desktop")
+        reset = self.c.cred_reset()
+        reset._tell = lambda text: None
+        started, go, read = threading.Event(), threading.Event(), self.acc.read
+        def reading(*args):
+            started.set()
+            go.wait(8)
+            return read(*args)
+        with mock.patch.object(self.acc, "read", reading), ThreadPoolExecutor(1) as pool:
+            result = pool.submit(self.call, "POST", "/scim/v2/Users", token, {"userName": "carla"})
+            self.assertTrue(started.wait(5))
+            reset.ask("desktop")
+            go.set()
+            self.assertEqual(result.result(5)[0], 423)
+        self.assertEqual(self.acc.calls, [])
+
+    def test_reset_does_not_leave_an_inactive_account_enabled(self):
+        self.assertTrue(self.c.login(self.PW))
+        token = self.c.scim_token("desktop")
+        reset = self.c.cred_reset()
+        reset._tell = lambda text: None
+        run = self.acc.run
+        def change(*args):
+            got = run(*args)
+            if args[0] == "create":
+                reset.ask("desktop")
+            return got
+        with mock.patch.object(self.acc, "run", change):
+            status, _, account = self.call("POST", "/scim/v2/Users", token, {"userName": "carla", "active": False})
+        self.assertIn("account_expire", self.acc.people["carla"])
+        self.assertEqual((status, account["active"]), (201, False))
+        self.assertEqual(self.call("DELETE", "/scim/v2/Users/carla", token)[0], 423)
 
     def test_while_the_store_is_closed(self):
         tok = self.c.scim_token("kiwi-phone")

@@ -5,6 +5,10 @@
 # legacy xtables calls fail inside the container with "Permission denied" on every
 # table, the nft ones work — found on the first master (kiwi-server, problem 42)
 if command -v iptables-nft >/dev/null 2>&1; then iptables() { command iptables-nft "$@"; }; fi
+restore() {
+    # (the legacy one waits for the lock of another that writes, 5 s at most: without, the load failed and the Tang gate stayed closed)
+    if command -v iptables-nft-restore >/dev/null 2>&1; then iptables-nft-restore --noflush; else iptables-restore -w 5 --noflush; fi
+}
 sleep 2
 
 # MTU: wg0 carries what the client configs say (WG_MTU); left alone, wg-quick
@@ -27,17 +31,16 @@ iptables -A FORWARD -s 10.8.0.0/16 -d 172.64.0.0/24 -j DROP
 # accept-all below (iptables stops at the first match). The file is loaded as a whole, and again whenever it changes: a machine
 # added to the network, or another rule for a group, counts within seconds, and nobody's VPN is cut for it
 groups=/etc/wireguard/groups.rules
-load_groups() {
-    if command -v iptables-nft-restore >/dev/null 2>&1; then iptables-nft-restore --noflush < "$groups"; else iptables-restore --noflush < "$groups"; fi
-}
+load_groups() { restore < "$groups"; }
 if ! load_groups; then      # not as a whole: line by line, so one rule this kernel refuses does not take the others with it
     echo "vpn-server: $groups did not load as a whole: its rules are set one by one" >&2
     for c in KIWI_GROUPS_IN KIWI_GROUPS_FWD; do iptables -N $c 2>/dev/null || iptables -F $c; done
     iptables -t nat -N KIWI_GROUPS_NAT 2>/dev/null || iptables -t nat -F KIWI_GROUPS_NAT
+    ( set -f      # a rule is words, never the names of files in this directory
     while read -r rule; do
         # shellcheck disable=SC2086 # a rule is words
         case $rule in "-A KIWI_GROUPS_NAT "*) iptables -t nat $rule ;; "-A "*) iptables $rule ;; esac
-    done < "$groups"
+    done < "$groups" )
 fi
 iptables -A INPUT -i wg0 -j KIWI_GROUPS_IN
 iptables -A FORWARD -j KIWI_GROUPS_FWD

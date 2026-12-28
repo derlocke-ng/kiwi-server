@@ -9244,9 +9244,10 @@ class Control:
         with open(self._log_path(meta["id"]), errors="replace") as fh:
             said = fh.read()
         done = set(re.findall(r"^:: (\S+): (?:applied\s*$|applying itself, detached\b|it is applying itself already\b)", said, re.M))
-        # (a master left alone because the other one is not well did not fail: no try of its own is counted)
-        kept = set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
-        away = set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep|the only master left): skipped", said, re.M))
+        # A machine still off or left alone to carry the network had no try of its own.
+        off = set(re.findall(r"^:: (\S+) is switched off: skipped", said, re.M))
+        kept = off | set(re.findall(r"^(?:warning: |:: )(\S+) is the only master left: skipped", said, re.M))
+        away = kept | set(re.findall(r"^(?:warning: |:: )(\S+) is (?:unreachable|asleep): skipped", said, re.M))
         names = [h["name"] for h in (self.fleet_info() or {}).get("hosts") or []]
         wanted = [h for h in (meta.get("hosts") or names) if h in names]
         data = self.waiting()
@@ -9258,15 +9259,17 @@ class Control:
             # crumble). Only who was away or asleep waits, for its update
             wanted = [h for h in wanted if h in away]
         for h in list(data):
-            if h in done or h not in names:
+            if h not in names or (h in done and (meta["action"] == "update" or data[h].get("action") != "update")):
                 del data[h]
         for h in wanted:
             if h in done:
                 continue
-            if own and h not in data:       # a try of this node's own for a machine that is out of the book
-                continue                    # meanwhile (applied by a person, or given up): it stays out
-            e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "",
-                                "action": "update" if meta["action"] == "update" else "apply"}
+            # An automatic network update can find a machine off for the first time. A retry cancelled meanwhile stays cancelled.
+            if own and h not in data and (h not in off or h in self._retrying):
+                continue
+            e = data.get(h) or {"since": int(self.clock()), "tries": 0, "user": meta.get("user") or "", "action": "apply"}
+            if meta["action"] == "update":      # a plain apply does not bring newer images into use
+                e["action"] = "update"
             if own and h not in kept:
                 e["tries"] = int(e.get("tries") or 0) + 1
             if e["tries"] >= self.RETRIES:

@@ -1294,6 +1294,10 @@ def _private(fleet, master, entry, which):
     return ""
 
 
+class _Another(KiwiError):
+    """The master answers, and after the time a switch takes it still has not the key it was given: asking longer changes nothing."""
+
+
 def _confirmed(h, tgt, reach, want, number, off=False, away=None):
     """Asks until the VPN server of h runs with the key `want` and its wg0.conf has it too, with this number. A KiwiError with what it
     says instead, or that it says nothing for `away` seconds (AWAY). `off`: a standby master, whose VPN server may not run."""
@@ -1308,10 +1312,10 @@ def _confirmed(h, tgt, reach, want, number, off=False, away=None):
             why = ("its VPN server does not run" if not running else "its VPN server runs with another WireGuard key" if running != want
                    else "its wg0.conf has another WireGuard key")
             if now() >= clear:
-                raise util.NamedError("other-key", why)
+                raise _Another(why)
             time.sleep(1)
         except KiwiError as e:
-            if util.named(e, "other-key") or now() >= end:
+            if isinstance(e, _Another) or now() >= end:
                 raise
             time.sleep(min(5, max(0.1, end - now())))
             clear = now() + TAKES

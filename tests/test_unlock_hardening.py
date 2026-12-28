@@ -21,7 +21,7 @@ import test_tang_keys
 import test_unlock_review as ur
 import test_unlock_set as us
 from kiwiserver import bootrelay, cli, config, control as controlmod, tangkeys, unlock, util
-from kiwiserver.targets import armbian_build
+from kiwiserver.targets import armbian_build, debian
 
 
 class TestATangServersSwitchOnItsSettingsTab(us.Controls):
@@ -564,6 +564,24 @@ class TestBootSSHOffIsOutOfTheBootSystem(Machine, unittest.TestCase):
         with mock.patch.object(unlock.remote, "run", mock.Mock(side_effect=AssertionError("asked"))):
             self.assertFalse(unlock.boot_ssh_off(plain, "t"))
 
+    def test_controller_keys_stay_on_record_until_boot_ssh_is_gone(self):
+        for failure in ("apt-locked", "full-trigger", "full-6.1", None):
+            with self.subTest(failure=failure):
+                h, m = self.host("debian"), self.debian()
+                if failure:
+                    self.prepare(m)
+                    util.write_text(m.path("state", failure), "")
+                    said = []
+                    self.assertEqual(self.off(m, h, said), (False, ["quince"]))
+                    self.assertTrue(said)
+                    self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN)["quince"], ["abc"])
+                    self.assertTrue(m.exists("etc/initramfs-tools/conf.d/kiwi-relay"))
+                    self.assertTrue(m.exists(bootrelay.POST_UPDATE_PATH[1:]))
+                    os.unlink(m.path("state", failure))
+                # With no Boot SSH to start with there is no "removed" line, and no reason to keep the note either.
+                self.assertEqual(self.off(m, h)[0], bool(failure))
+                self.assertEqual(unlock._json_at(h.fleet, unlock.CONTROLLER_KEYS_IN), {"lime": ["abc"]})
+
     def test_coreos_and_ucore(self):
         m = BootSystem(self, COREOS_TOOLS)
         part, say = self.with_boot_ssh(bootrelay.coreos_part)
@@ -929,6 +947,44 @@ class TestEachBootSystemIsAsSaid(Machine, unittest.TestCase):
     def built(self, m):
         return open(m.path("state", "built")).read().splitlines() if m.exists("state", "built") else []
 
+    def test_boot_ssh_images_are_private_before_the_first_apply(self):
+        for target in ("debian", "armbian"):
+            with self.subTest(target=target):
+                m = self.debian()
+                h = config.Fleet(m.path("fleet.yaml"), {"hosts": {"quince": {"target": target, target: {"encrypt": True},
+                                 "unlock": {"ssh": True}}}}).hosts["quince"]
+                if target == "debian":
+                    # The installer copies its files to /target, then runs update-initramfs there.
+                    os.makedirs(m.path("etc/dropbear/initramfs"))
+                    script = debian.late_script(h).replace("T=/target", "T=").replace("/cdrom/", m.path("cdrom/"))
+                    m.run('cp() { :; }; chmod() { :; }; sed() { :; }; ip() { :; }\n'
+                          'in-target() { [ "$1" = systemctl ] || "$@"; }\n' + script)
+                else:
+                    m.run(armbian_build.customize(h) + "\nupdate-initramfs -u")
+                self.assertEqual(os.stat(m.path("boot/initrd.img-6.12")).st_mode & 0o777, 0o600)
+                self.assertEqual(m.run('for f in /etc/initramfs-tools/conf.d/*; do . "$f"; done; echo "$UMASK"'), b"0077\n")
+
+    def test_boot_ssh_without_a_master_keeps_boot_images_private(self):
+        m = self.board()
+        self.on(m)
+        h = self.host("armbian", ssh=True)
+        files = [m.path("boot", name + k) for name in ("initrd.img-", "uInitrd-") for k in ("6.1", "6.12")]
+        for f in files:
+            os.chmod(f, 0o644)
+        with mock.patch.object(bootrelay, "participants", return_value={}):
+            part = bootrelay.debian_part(h, [])
+        with mock.patch.object(self, "with_boot_ssh", return_value=part):
+            self.prepare(m)
+        self.assertFalse(m.exists("etc", "initramfs-tools", "hooks", "kiwi-relay"))
+        self.assertIn("usr/sbin/dropbear", image(m, "6.1"))
+        self.assertEqual([os.stat(f).st_mode & 0o777 for f in files], [0o600] * 4)
+        self.assertEqual(m.run('for f in /etc/initramfs-tools/conf.d/*; do . "$f"; done; echo "$UMASK"'), b"0077\n")
+        m.run("update-initramfs -u -k 6.1")
+        self.assertEqual([os.stat(f).st_mode & 0o777 for f in files], [0o600] * 4)
+        self.assertTrue(self.off(m, self.host("armbian"))[0])
+        self.assertFalse(m.exists("etc", "initramfs-tools", "conf.d", "kiwi-relay"))
+        self.assertFalse(m.exists(bootrelay.POST_UPDATE_PATH[1:]))
+
     def test_a_rebuild_that_update_initramfs_says_failed_is_not_made(self):
         """update-initramfs made the image, then a post-update hook of it failed: its exit status was thrown away, the image had
         the mark, and it was said "made" and never tried again."""
@@ -1001,6 +1057,21 @@ class TestEachBootSystemIsAsSaid(Machine, unittest.TestCase):
         os.symlink("uInitrd-6.12", m.path("boot", "uInitrd"))
         self.assertEqual(self.on(m), [])
         self.assertEqual(os.readlink(m.path("boot", "uInitrd")), "uInitrd-6.1")
+        # the board's hook writes over the file the board starts from: where that breaks off, the one that worked is back
+        works = open(m.path("boot", "uInitrd-6.1"), "rb").read()
+        open(m.path("state", "mkimage-cut"), "w").close()
+        os.remove(m.path(*unlock.BOOT_SEEN[1:].split("/")))
+        util.write_text(m.path("boot", "initrd.img-6.1"), "etc\n")                         # (without what is set now: it is made anew)
+        self.assertEqual(self.on(m, self.host("armbian", ssh=True), said), ["6.1"])
+        self.assertEqual(open(m.path("boot", "uInitrd-6.1"), "rb").read(), works)
+        # cut off in the middle of it (power): the next run puts it back first
+        os.rename(m.path("boot", "uInitrd-6.1"), m.path("boot", ".kiwi-uInitrd-6.1"))
+        util.write_text(m.path("boot", "uInitrd-6.1"), "half")
+        self.assertEqual(self.on(m, self.host("armbian", ssh=True), said), ["6.1"])
+        self.assertEqual(open(m.path("boot", "uInitrd-6.1"), "rb").read(), works)
+        os.remove(m.path("state", "mkimage-cut"))
+        self.assertEqual(self.on(m), [])
+        self.assertEqual([f for f in os.listdir(m.path("boot")) if f.startswith(".kiwi")], [])
 
     def test_two_applies_at_once_take_turns(self):
         """Nothing kept two of them apart: both wrote the same IMAGE.new, and one moved a half image over the old one."""

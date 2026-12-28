@@ -15,7 +15,7 @@ Armbian's build framework (CRYPTROOT_ENABLE), which comes later.
 import json
 import os
 import shlex
-import shutil
+import tempfile
 
 from .. import adopt as adoptmod
 from .. import util
@@ -77,11 +77,13 @@ def base_image(tc, cfg, cache_dir):
         util.say("using cached %s" % name)
         return path
     util.say("downloading %s" % url)
-    tc.run(["curl", "-fL", "--retry", "3", "-o", path + ".part", url], mounts=[cache_dir])
-    if util.sha256_file(path + ".part") != sha:
-        os.unlink(path + ".part")
-        raise KiwiError("checksum mismatch for %s — download corrupted?" % name)
-    os.replace(path + ".part", path)
+    with tempfile.TemporaryDirectory(dir=cache_dir) as work:
+        part = os.path.join(work, name + ".part")
+        util.write_bytes(part, b"", 0o600)
+        tc.run(["curl", "-fL", "--retry", "3", "-o", part, url], mounts=[cache_dir])
+        if util.sha256_file(part) != sha:
+            raise KiwiError("checksum mismatch for %s — download corrupted?" % name)
+        os.replace(part, path)
     return path
 
 
@@ -140,19 +142,15 @@ def debugfs_commands(entries, existing=()):
 
 def image(tc, host, role_script, base_xz, out_img, workdir):
     """The flashable image: the board's Armbian with our files in its root filesystem."""
-    if os.path.isdir(workdir):
-        shutil.rmtree(workdir)
-    os.makedirs(workdir, mode=0o700)
-    try:
-        _image(tc, host, role_script, base_xz, out_img, workdir)
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)      # it holds the role's secrets
-    os.chmod(out_img, 0o600)
+    # The half-written image holds the role's secrets too. Each build takes only its own files away.
+    with tempfile.TemporaryDirectory(dir=util.parent(workdir), prefix=os.path.basename(workdir) + "-") as work:
+        _image(tc, host, role_script, base_xz, out_img, work)
     return out_img
 
 
 def _image(tc, host, role_script, base_xz, out_img, workdir):
-    part = out_img + ".part"
+    part = os.path.join(workdir, os.path.basename(out_img) + ".part")
+    util.write_bytes(part, b"", 0o600)
     mounts = [util.parent(base_xz), util.parent(out_img), workdir]
     tc.run(["sh", "-c", "xz -dc %s > %s" % (shlex.quote(base_xz), shlex.quote(part))], mounts=mounts)
     table = json.loads(tc.run(["sfdisk", "-J", part], mounts=mounts, capture=True).stdout)["partitiontable"]

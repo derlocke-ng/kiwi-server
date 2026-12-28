@@ -882,7 +882,10 @@ def baseline_setting_lines(host, bundle):
     if host.target == "ucore":          # firewalld: kiwi-stack opens its apps' ports there, this step the person's own
         apps = ["%s:%s" % tuple(what.split(" ", 1)) for what, who in baselinemod.open_ports(host, bundle)[1:]
                 if " " in what and not who.startswith("open_ports")]
-        lines += ["KS_BASELINE_PORTS=%s" % _q(" ".join("%s/%s" % (n, proto) for proto, n in baselinemod.own_ports(host))),
+        # (and the port of a Tang host's lists, which no module names: baseline.LISTS)
+        own = list(dict.fromkeys(baselinemod.own_ports(host) + [tuple(what.split(" ", 1)) for what, who in baselinemod.open_ports(host, bundle)
+                                                                if who == baselinemod.LISTS]))
+        lines += ["KS_BASELINE_PORTS=%s" % _q(" ".join("%s/%s" % (n, proto) for proto, n in own)),
                   "KS_BASELINE_OPEN=%s" % _q(" ".join(apps))]
     elif baselinemod.applies(host):
         opened = ["%s:%s" % tuple(what.split(" ", 1)) for what, _who in baselinemod.open_ports(host, bundle)[1:] if " " in what]

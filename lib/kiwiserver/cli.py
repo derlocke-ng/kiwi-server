@@ -1378,7 +1378,12 @@ class Renderer:
             host.unlock_standin = False
             if unlock.wanted(host):      # the thumbprints go into the Ignition: Ignition binds the disk
                 self.scan()             # a ring at another site: through the master's relay (unlock.via filled in)
+                # uCore restarts twice before its first apply (ucore_units), and only that apply brings the Boot SSH a Tang
+                # server is forwarded through: bound to it now, it waited at its first restart for good. Its TPM until then
+                alone = host.target == "ucore" and unlock.forwarded(host)
                 try:
+                    if alone:
+                        raise KiwiError("a Tang server is forwarded to it only after its first apply")
                     host.unlock_pins = unlock.pins(host, unlock.ring_servers(
                         self.fleet, lambda x: rolesmod.resolve_settings(self.roles[x.role], x, self.ms)))
                 except KiwiError as e:
@@ -1388,8 +1393,8 @@ class Renderer:
                     host.unlock_standin = host.target in ("coreos", "ucore")
                     if not host.unlock_standin:
                         raise
-                    util.warn("%s: its Tang servers do not answer yet (%s): its TPM unlocks the disk until the first apply makes its Clevis binding to them"
-                              % (host.name, e))
+                    util.warn("%s: %s: its TPM unlocks the disk until the first apply makes its Clevis binding to them"
+                              % (host.name, e if alone else "its Tang servers do not answer yet (%s)" % e))
             elif host.cfg.get("encryption", True) and host.target in ("coreos", "ucore"):
                 # encrypted as every machine is: no ring yet, so the TPM until the first apply leaves the
                 # key for its screen instead (docs/design/encryption.md)

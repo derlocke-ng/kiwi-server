@@ -1,4 +1,5 @@
 """A board's build on its builder: run the shell on both sides of docker exec, with a compile.sh that says what Armbian said."""
+import hashlib
 import os
 import shlex
 import subprocess
@@ -79,7 +80,8 @@ class TestBoardBuild(unittest.TestCase):
         for status in (1, 0):
             with mock.patch.object(unlock, "authorized_line", return_value="pub"), mock.patch.object(subprocess, "Popen") as ssh:
                 session = ssh.return_value.__enter__.return_value
-                session.stdout.readline.side_effect = [b"ready\n", b"" if status else b"new.img.xz\n", b"\n"]
+                session.stdout.readline.side_effect = [b"ready\n", b"" if status else b"new.img.xz\n",
+                                                      hashlib.sha256(b"image").hexdigest().encode() + b"\n", b"5\n", b"sent\n"]
                 session.stdout.read.side_effect = [b"image", b""]
                 session.wait.return_value = status
                 dest = self.d + "/opi.img.xz"
@@ -89,7 +91,7 @@ class TestBoardBuild(unittest.TestCase):
                 else:
                     self.assertEqual(armbian_build.image(h, dest), dest)
             once = luks.one_time_key(h)
-            self.assertEqual(session.stdin.write.call_args.args[0].split(b"\0")[-2], once.encode())
+            self.assertEqual(session.stdin.write.call_args_list[0].args[0].split(b"\0")[-2], once.encode())
             self.assertNotEqual(once, old)
             self.assertEqual((luks.shown_key(h), logins.disk(h)[0]["password"]), (old, old))
             self.assertTrue(unlock.password_over_ssh(h))
@@ -230,7 +232,7 @@ class TestBoardBuild(unittest.TestCase):
         self.other = config.Fleet(self.d + "/other/fleet.yaml", {"hosts": {"pear": {"target": "armbian", "armbian": self.cfg}}}).hosts["pear"]
         util.write_text(self.d + "/ssh", """#!/bin/bash
 if [[ -f "$HOME/cut" ]]; then
-    head -c -1 | bash -c "${!#}"
+    head -c 10 | bash -c "${!#}"
     exit 255
 fi
 bash -c "${!#}"
@@ -264,7 +266,12 @@ case "$1" in
             [[ ! -e "$HOME/no-image" ]] || exit 0
             image="$w/output/images/x_rockpi-e_trixie-crypt_min.img.xz"
             cat "$HOME/$1.pass" > "$image"
-            sha256sum "$image" > "$image.sha"
+            case ${SUM:-good} in
+                missing) ;;
+                empty) echo " " > "$image.sha" ;;
+                wrong) echo wrong > "$image.sha" ;;
+                *) sha256sum "$image" > "$image.sha" ;;
+            esac
         elif [[ $2 == rm ]]; then rm -f "$HOME/$1.pass"; fi ;;
     stop) rm -f "$HOME/$2.pass" "$HOME/$2.dir" ;;
 esac
@@ -286,11 +293,37 @@ esac
         os.utime(old, (1, 1))
         with mock.patch.object(unlock, "authorized_line", return_value="pub"), mock.patch.object(subprocess, "Popen") as ssh:
             session = ssh.return_value.__enter__.return_value
-            session.stdout.readline.side_effect = [b"ready\n", b"new.img.xz\n", b"\n"]
+            session.stdout.readline.side_effect = [b"ready\n", b"new.img.xz\n", b"0" * 64 + b"\n", b"100\n"]
             session.stdout.read.side_effect = [b"half", OSError("No space left on device")]
             with self.assertRaises(OSError):
                 armbian_build.image(self.host, dest)
         self.assertEqual([f for f in os.listdir(self.d) if ".img.xz" in f], ["opi.img.xz.bb.part"])
+
+    def test_no_matching_sum_keeps_the_builders_copy(self):
+        self.builder()
+        path = self.cfg["builder_dir"] + "/output/images/x_rockpi-e_trixie-crypt_min.img.xz"
+        dest = self.d + "/opi.img.xz"
+        for case in ("missing", "empty", "wrong"):
+            with self.subTest(case=case), mock.patch.dict(os.environ, SUM=case):
+                util.write_text(dest, "previous")
+                with self.assertRaisesRegex(util.KiwiError, "nothing to compare" if case != "wrong" else "SHA-256"):
+                    armbian_build.image(self.host, dest)
+                self.assertEqual(util.read_text(dest), "previous")
+                self.assertEqual(util.read_text(path), luks.one_time_key(self.host))
+                self.assertEqual(os.path.exists(path + ".sha"), case != "missing")
+
+    def test_nothing_on_the_builder_is_deleted(self):
+        """Its folder can hold images of other people, and names and times do not tell whose one is (a review, 28 Dec 2026)."""
+        self.builder()
+        folder = self.cfg["builder_dir"] + "/output/images"
+        other = folder + "/older_rockpi-e_trixie-crypt_min.img.xz"
+        for path in (other, other + ".sha"):
+            util.write_text(path, "keep")
+        armbian_build.image(self.host, self.d + "/opi.img.xz")
+        self.assertEqual(util.read_text(self.d + "/opi.img.xz"), luks.one_time_key(self.host))
+        self.assertEqual(os.stat(self.d + "/opi.img.xz").st_mode & 0o777, 0o600)
+        self.assertEqual([util.read_text(p) for p in (other, other + ".sha")], ["keep"] * 2)
+        self.assertEqual(len(os.listdir(folder)), 4)
 
     def test_builds_reuse_the_folder_but_each_gets_its_own_password_and_image(self):
         self.builder()

@@ -94,7 +94,7 @@ class Linked(server.Base):
         f = server.TestManage.manage_fleet(self, **{"vpn-server": {"wg_host": "vpn.example.org"}})
         federation.write(self.tmp, "My_Net", {"endpoint": "gate.example.org", "public_key": "A" * 43 + "=", "domain": "kiwi", "dns": "10.8.0.1",
                                               "mesh": "10.8.0.0/16", "seen_as": {"mesh": "10.209.0.0/16", "domain": "my-net.kiwi"}})
-        with mock.patch.object(wgplain, "push_all"):
+        with mock.patch.object(wgplain, "push_all", return_value=[]):
             rc, out, err = self.run_cli("enroll", f.path, "phone", "--split")
         self.assertEqual(rc, 0, err)
         self.assertIn("~kiwi,~my-net.kiwi", out)

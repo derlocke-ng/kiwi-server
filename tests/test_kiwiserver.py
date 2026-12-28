@@ -12547,7 +12547,7 @@ class TestManage(Base):
         def read(p):
             with open(p) as fh:
                 return fh.read()
-        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None, loaded=None: pushed.append(m.name)):
+        with mock.patch.object(wgplain, "push_all", lambda fleet, m, ssh=None, off="", loaded=None: pushed.append(m.name) or []):
             f = self.manage_fleet(**{"vpn-server": {"wg_host": "vpn.example.org"}})
             rc, out, err = self.run_cli("enroll", f.path, "sh3")
             self.assertEqual(rc, 0, err)

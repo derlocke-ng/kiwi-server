@@ -574,7 +574,7 @@ class TestMasters(Base):
         phone = peers.create("anna-phone")
         os.makedirs(os.path.join(self.tmp, "secrets", "devices"), exist_ok=True)
         write(os.path.join(self.tmp, "secrets", "devices", "anna-phone.conf"), "[Interface]\nAddress = %s/32\n" % phone["address"])
-        with mock.patch.object(wgplain, "push_all", lambda *a, **k: None), \
+        with mock.patch.object(wgplain, "push_all", lambda *a, **k: []), \
                 mock.patch.object(wgplain, "push", lambda *a, **k: False):
             rc, out, err = self.run_cli("masters", f.path, "crumble-b", "--places", "--porcelain")
         self.assertEqual(rc, 0, err + out)
@@ -673,7 +673,7 @@ class TestMasters(Base):
 
     @contextlib.contextmanager
     def no_push(self):
-        with mock.patch.object(wgplain, "push_all", lambda *a, **k: None), mock.patch.object(wgplain, "push", lambda *a, **k: False):
+        with mock.patch.object(wgplain, "push_all", lambda *a, **k: []), mock.patch.object(wgplain, "push", lambda *a, **k: False):
             yield
 
     def clients(self, master):

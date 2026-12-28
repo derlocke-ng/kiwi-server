@@ -28338,7 +28338,13 @@ class TestFirstRunPage(StoreBase):
             for body in (b"[]", b"{", b'{"code": "\\ud800"}'):
                 status, got, _t, _c = self.phone(path, body)
                 self.assertEqual((status, got["reason"]), (400, "broken"), body)
-            self.assertEqual(self.phone(path, {"code": self.c.setup_code(), "recovery": "x" * (1 << 20)})[0], 413)
+            # (its size alone: the answer comes before the first byte is taken, and what is still being sent then breaks off)
+            req = urllib.request.Request(self.url + path, headers={"Content-Type": "application/json", "Content-Length": str((1 << 20) + 1)},
+                                         method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(req, timeout=20)
+            with e.exception:
+                self.assertEqual(e.exception.code, 413)
         self.assertEqual(self.c.failures, {})
         for i in range(5):
             status, got, _t, _c = self.phone(ways[i % 2], {"code": "0000-0000"})

@@ -721,6 +721,25 @@ exec /bin/mv "$@"
                 self.assertNotIn(A, util.read_text(path))
                 self.assertIn(B, util.read_text(path))
 
+    def test_a_standby_gets_its_peers_into_the_folder_a_person_chose(self):
+        for where in ("defaults", "machine"):
+            with self.subTest(where=where):
+                text = util.read_text(self.path)
+                doc = yaml.safe_load(text)
+                if where == "defaults":
+                    doc["defaults"]["master"]["docker_dir"] = "/srv/stack"
+                else:
+                    doc["hosts"]["crumble"]["standby"]["crumble-b"]["master"] = {"docker_dir": "/srv/stack"}
+                write(self.path, yaml.safe_dump(doc, sort_keys=False))
+                fleet, roles, ms = cli.load(SimpleNamespace(fleet=self.path, roles=None, modules=None))
+                ran = {}
+                with mock.patch.object(wgplain.remote, "reach", lambda h, *_a: h.name), \
+                        mock.patch.object(wgplain.remote, "run", lambda tgt, script, *_a, **_k: ran.update({tgt: script}) or b"put\nloaded\n"):
+                    self.assertEqual(wgplain.push_all(fleet, cli._master_of(fleet, roles, ms, "crumble")), [])
+                write(self.path, text)
+                self.assertIn("f=/srv/stack/km-vpn-server/wg0.conf\n", ran["crumble-b"])
+                self.assertEqual("/srv/stack/" in ran["crumble"], where == "defaults")
+
     def test_a_running_standby_loses_the_peer_too(self):
         self.server()
         other = self.another(standby=True)

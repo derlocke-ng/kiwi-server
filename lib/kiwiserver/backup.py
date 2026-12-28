@@ -1416,17 +1416,17 @@ def end_key_at(host, tgt, client, public, until, runner=subprocess.run, now=Fals
     when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(int(until)))
     conf = shlex.quote(wgplain._conf_on(host))
     script = ("#!/bin/sh\n# kiwi-server: the one-time place %s on this machine's VPN ends (docs/design/phone-vpn.md)\numask 077\n"
-              "ex() { if command -v docker >/dev/null 2>&1 && docker inspect km-vpn-server >/dev/null 2>&1; then docker exec -i "
-              "km-vpn-server \"$@\"; else podman exec -i km-vpn-server \"$@\"; fi; }\n"
-              "n=0\nuntil ex true >/dev/null 2>&1; do n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; sleep 10; done\n"
+              "c=km-vpn-server rt=podman\nif command -v docker >/dev/null 2>&1; then docker inspect $c >/dev/null 2>&1 || ! command -v "
+              "podman >/dev/null 2>&1 && rt=docker; fi\nex() { $rt exec -i $c \"$@\"; }\n"
               "k=%s\nf=%s\n%s"      # (the list of what is not loaded: wg0.conf may come back as it was until the control node knows)
-              "ex wg set wg0 peer \"$k\" remove || exit 1\n"
               "if [ -f \"$f\" ]; then awk -v k=%s 'BEGIN{RS=\"\";ORS=\"\\n\\n\"} index($0, \"PublicKey = \" k \"\\n\") == 0' "
-              "\"$f\" > \"$f.new\" && sync \"$f.new\" && mv \"$f.new\" \"$f\" || { rm -f \"$f.new\"; exit 1; }; sync \"${f%%/*}\"; fi\n"      # (not written: the service tries again)
-              "[ -z \"${bad:-}\" ] || exit 1\n"
+              "\"$f\" > \"$f.new\" && sync \"$f.new\" && mv \"$f.new\" \"$f\" || { rm -f \"$f.new\"; bad=1; }; sync \"${f%%/*}\"; fi\n"      # (not written: the service tries again)
+              # the running server too; one that does not run (a standby's) reads the file above when it starts
+              "exec 9>&-\nn=0\nuntil ex wg set wg0 peer \"$k\" remove; do stopped && break; n=$((n + 1)); [ \"$n\" -ge 60 ] && exit 1; "
+              "sleep 10; done\n[ -z \"${bad:-}\" ] || exit 1\n"
               "systemctl stop %s.timer 2>/dev/null\nsystemctl disable %s.timer 2>/dev/null\n"
               "rm -f /etc/systemd/system/%s.timer /etc/systemd/system/%s.service /etc/kiwi/join-end/%s.sh\nsystemctl daemon-reload\n"
-              % (client, shlex.quote(public), conf, wgplain.LOCK_SH + wgplain.NEVER_LOAD_SH, shlex.quote(public), unit, unit, unit, unit, client))
+              % (client, shlex.quote(public), conf, wgplain._STOPPED + wgplain.LOCK_SH + wgplain.NEVER_LOAD_SH, shlex.quote(public), unit, unit, unit, unit, client))
     timer = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n[Timer]\nOnCalendar=%s\n"
              "Persistent=true\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n" % (client, when))
     service = ("[Unit]\nDescription=kiwi-server: the one-time VPN key %s ends\n"

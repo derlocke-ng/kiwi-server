@@ -597,7 +597,9 @@ class TestMastersState(Base):
             peers.create("phone")
         h = f.hosts["b2"] if standby else master
         h.role_settings = {"docker_dir": self.tmp}
-        return h, wgplain._conf_on(h)
+        there = h, wgplain._conf_on(h)
+        os.makedirs(os.path.dirname(there[1]), exist_ok=True)       # (its VPN server's folder, from its first apply)
+        return there
 
     def test_existing_peers_stay_on_the_master_and_only_changed_peers_go_to_the_standby(self):
         master, path = self.vpn_copy()

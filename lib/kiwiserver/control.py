@@ -44,6 +44,7 @@ FLEET_FILES = ("fleet.yaml", "federation.yaml")     # at rest on the node: <name
 SESSION_HOURS = 12             # a login lasts this long at most
 SESSION_IDLE_MINUTES = 30      # and ends this long after its last use (the page's own looks do not count)
 MIN_PASSWORD = 12
+FIRST_RUN = "first-run.json"     # which files a first run is writing, while it does (Control._first_run_cut_off)
 # what a page may start: the command and whether it takes hosts
 ACTIONS = {
     "status": ("status", True), "plan": ("plan", True), "apply": ("apply", True),
@@ -772,7 +773,19 @@ class Control:
     # and reaches the disk encrypted only, as everything on a control node.
     def fresh(self):
         fleet = self._fleet_file("fleet.yaml")
-        return not (self.store.exists() or os.path.lexists(fleet) or os.path.isfile(fleet + ".age"))
+        return not (self.store.exists() or os.path.lexists(fleet) or os.path.isfile(fleet + ".age")) or self._first_run_cut_off()
+
+    def _first_run_cut_off(self):
+        """Are the network's files here only those of a first run that a full disk or a power cut stopped while it wrote them? Nobody was
+        shown its recovery key and no password opens it: it is made anew. Its record has the sum of each, so that no other network's
+        files pass for them."""
+        try:
+            sums = json.loads(util.read_text(self._fleet_file(FIRST_RUN)))
+            return not os.path.lexists(self._fleet_file("fleet.yaml")) and all(
+                not os.path.lexists(self._fleet_file(n)) or util.sha256_file(self._fleet_file(n)) == sums.get(n)
+                for n in (storemod.FILE, "fleet.yaml.age"))
+        except (OSError, ValueError, AttributeError):
+            return False
 
     def setup_code(self):
         if not self._setup_code:
@@ -1020,12 +1033,15 @@ class Control:
                     st.add(controller[0], controller[1])
                 st.lock()
                 blob = storemod.encrypt_bytes(st.recipients, util.read_bytes(os.path.join(tmp, "fleet.yaml")))
-                for name in (storemod.RECIPIENTS, storemod.FILE):
-                    shutil.copyfile(os.path.join(tmp, name), os.path.join(self.fleet_dir, name))
-                os.chmod(os.path.join(self.fleet_dir, storemod.FILE), 0o600)
-                util.write_bytes(self._fleet_file("fleet.yaml") + ".age", blob, 0o600)
-                shutil.copyfile(made.salt_file, self.salt_file)
-                os.chmod(self.salt_file, 0o600)
+                new = {n: util.read_bytes(os.path.join(tmp, n)) for n in (storemod.RECIPIENTS, storemod.FILE)}
+                new["fleet.yaml.age"], salt = blob, util.read_bytes(made.salt_file)
+                record = self._fleet_file(FIRST_RUN)
+                util.write_text(record, json.dumps({n: hashlib.sha256(b).hexdigest() for n, b in new.items()}))
+                util.write_bytes(self.salt_file, salt, 0o600)
+                for name, data in new.items():
+                    util.write_bytes(self._fleet_file(name), data, 0o644 if name == storemod.RECIPIENTS else 0o600)
+                os.unlink(record)               # from here on it is this machine's network
+                util._sync_parent(record)
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             self.store = storemod.Store(self.fleet_dir)

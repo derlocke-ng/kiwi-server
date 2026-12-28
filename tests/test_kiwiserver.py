@@ -12846,7 +12846,7 @@ class TestManage(Base):
         host = types.SimpleNamespace(name="sorbet")
         backup.end_key_at(host, "root@sorbet", "annas-pixel-join", own, 1765203300, runner=runner)
         backup.end_key_at(host, "root@sorbet", "annas-pixel-join", own, 1765203300, runner=runner, now=True)
-        for x in ("After=km-vpn-server.service", "Wants=km-vpn-server.service", "Restart=on-failure", "until ex true",
+        for x in ("After=km-vpn-server.service", "Wants=km-vpn-server.service", "Restart=on-failure", 'until ex wg set wg0 peer "$k" remove; do stopped && break;',
                   "systemctl stop kiwi-join-end-annas-pixel-join.timer"):
             self.assertIn(x, sent[0])
         self.assertTrue(sent[0].endswith("systemctl restart kiwi-join-end-annas-pixel-join.timer && echo ends"))

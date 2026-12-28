@@ -9787,10 +9787,8 @@ def note_vpn_off(fleet, master, names, done=False):
 def peers_again(fleet, h, tgt):
     """After the apply of a master: the VPN peers as the network's data have them now. The role brought those of its beginning, minutes
     ago: a phone taken off the VPN meanwhile was let in again, and one added was out."""
-    mine = wgplain.conf_path(fleet, h.name)
-    own = ((getattr(h, "module_settings", None) or {}).get("vpn-server") or {}).get("server_config")
-    if own and own != os.path.basename(mine) and os.path.realpath(fleet.resolve_path(own)) != os.path.realpath(mine) or not os.path.isfile(mine):
-        return                  # (a config of one's own is not the network's; the network's is its file's name alone: fallback_file)
+    if wgplain.own_conf(h) or not os.path.isfile(wgplain.conf_path(fleet, h.name)):
+        return
     try:
         if wgplain.push(h, tgt):
             util.say("%s: its VPN peers changed during the update, it has the new ones now" % h.name)
@@ -9862,7 +9860,7 @@ def _enroll_one(args):
             gone, still = [], []
             for m in every:
                 one = copy.copy(args)
-                one.master = m.name
+                one.master, one.ssh = m.name, args.ssh if m is every[0] else None       # (--ssh is one machine's address)
                 try:
                     enroll_one(one)
                     gone.append(m.name)
@@ -9880,7 +9878,7 @@ def _enroll_one(args):
         for m in every:
             util.say("%s: on %s (%s %s)" % (args.name, m.name, "VPN subnet" if m is every[0] else "its range for phones", fleet.mesh_of(m)))
             one = copy.copy(args)
-            one.master = m.name
+            one.master, one.ssh = m.name, args.ssh if m is every[0] else None
             one.same_key = key
             one.qr = args.qr and not device
             if m is not every[0]:       # its one address, the same on every master (docs/design/one-address.md)

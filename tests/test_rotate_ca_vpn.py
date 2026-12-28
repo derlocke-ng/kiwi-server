@@ -1035,8 +1035,8 @@ class TestWhoARotationWaitsFor(_Rotations):
         self.report("deb2", "kiwi-engine agent 3", "kiwi-engine wg " + new, "kiwi-engine next " + new)
         self.report("desk1", "agent 20", "wg " + new, "next " + new, desktop=True)
         self.assertEqual(self.waits("wg"), {})
-        ask = wgplain.ask
-        with mock.patch.object(remote, "reach", fakemaster.at), mock.patch.object(wgplain, "ask", lambda h, tgt: ask(self.f.hosts[h.name], tgt)):
+        on = wgplain._conf_on       # (the command reads the network anew: the stand-ins' folders are in ours)
+        with mock.patch.object(remote, "reach", fakemaster.at), mock.patch.object(wgplain, "_conf_on", lambda h: on(self.f.hosts[h.name])):
             self.assertEqual(self.cli("rotate", self.f.path, "wireguard", "gate", "--finish"), 0)
         self.assertEqual(rotate.wireguard_under_way(self.f), {})
         self.assertEqual(there["gateb"].keys(), (new, new))

@@ -157,7 +157,8 @@ class Peers:
     def give_key(self, name, private, public):
         """A peer's key made elsewhere (a phone's own key, the same key as on the first master): its public half here,
         its private half only where it is given (empty for a phone's)."""
-        if any(c.get("name") != name and c.get("publicKey") == public for c in self.state["clients"].values()):
+        if any(c.get("name") != name and public in (c.get("publicKey"), (c.get("next") or {}).get("publicKey"))
+               for c in self.state["clients"].values()):
             raise KiwiError("%s: something else on its VPN server has the WireGuard key of %s" % (self.name, name))
         cid = next((k for k, c in self.state["clients"].items() if c.get("name") == name), None)
         if cid is None:
@@ -318,7 +319,9 @@ LOAD_AGAIN_SH = _PEER_ID_SH + """[ -z "$id" ] || ! grep -qxF "$id $k" "$l" 2>/de
 
 
 def _conf_on(host):
-    return "%s/km-vpn-server/wg0.conf" % ((getattr(host, "role_settings", None) or {}).get("docker_dir") or "/home/user/docker")
+    # (a standby's settings are often not worked out here: then what a person wrote, else its peers went into another folder)
+    said = getattr(host, "role_settings", None) or getattr(host, "role_settings_raw", None) or {}
+    return "%s/km-vpn-server/wg0.conf" % (str(said.get("docker_dir") or "").rstrip("/") or "/home/user/docker")
 
 
 def without_peer(conf, state, key):
@@ -537,7 +540,8 @@ fi
 
 
 # the conf from stdin takes the place of $f: whole (@SUM@), never one with a higher number of the same owner, on the disk first
-PUT_SH = """mkdir -p "${f%/*}" || exit 1
+# (no folder of its VPN server: it had no apply yet, which looks at its disk before any secret goes there (atrest.py))
+PUT_SH = """[ -d "${f%/*}" ] || { echo none; exit 0; }
 umask 077
 """ + LOCK_SH + """trap 'rm -f "$f.new"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -565,6 +569,8 @@ def push(host, tgt, runner=subprocess.run, loaded=None, state=None):
     out = remote.run(tgt, script, text, runner=runner)
     if re.search(rb"(?m)^newer \d+$", out):
         raise KiwiError("%s has a newer WireGuard key than the network's data: end its key switch, or apply it" % host.name)
+    if b"none" in out.splitlines():
+        raise KiwiError("%s has no VPN server yet: its peers come with its apply" % host.name)
     if not {b"same", b"put"}.intersection(out.splitlines()):
         raise KiwiError("%s did not confirm the WireGuard config" % host.name)
     if loaded is not None:
@@ -605,6 +611,14 @@ def there(fleet, name):
         raise KiwiError("%s. Nothing was changed. Restore the network backup that has them" % (GONE % (name, name)))
 
 
+def own_conf(host):
+    """The config a person gave this master's VPN server in place of the network's (vpn-server.server_config), or "". The network's
+    is its file's name alone (fallback_file)."""
+    own = ((getattr(host, "module_settings", None) or {}).get("vpn-server") or {}).get("server_config")
+    mine = conf_path(host.fleet, host.name) if own else ""
+    return own if own and own != os.path.basename(mine) and os.path.realpath(host.fleet.resolve_path(own)) != os.path.realpath(mine) else ""
+
+
 def push_all(fleet, master, ssh=None, off="", loaded=None):
     """push() to the master and its standbys: [the ones that are not reached]. Those get it with their next update. `off`: the machine that
     leaves the VPN with it. `loaded`, for a join that waits for the masters: a dict that gets {the master's name: whether its running VPN
@@ -620,6 +634,9 @@ def push_all(fleet, master, ssh=None, off="", loaded=None):
                 raise KiwiError("no address of it answers")
             if push(h, tgt, loaded=loaded if h is master else None):
                 util.say("%s: its VPN server has the network's peers now" % h.name)
+            if own_conf(h):
+                util.warn("%s: its VPN server's config is a file of your own (%s): change it there too, its next update brings that file back"
+                          % (h.name, own_conf(h)))
         except KiwiError as e:
             if off and not applied(fleet, h.name):
                 continue        # it never ran: no VPN server of it accepts that key

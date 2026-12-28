@@ -1029,6 +1029,15 @@ runtime() {
             self.runs(path, "crumble")
         self.assertEqual(config.Fleet.load(path).hosts["crumble-b"].standby_of, "crumble")
 
+    def test_an_address_given_by_hand_is_the_first_masters_only(self):
+        """Both masters' configs went to the one address: the second one's key onto the first machine, and its peers in place of the others."""
+        _before, path = self.two()
+        for words in (("dora", "--group", "devices"), ("dora", "--remove")):
+            went = []
+            with self.subTest(words=words), mock.patch.object(cli.wgplain, "push_all", lambda fleet, m, ssh=None, **_k: went.append((m.name, ssh)) or []):
+                self.assertEqual(self.run_cli("enroll", path, *words, "--ssh", "core@198.51.100.7")[0], 0)
+                self.assertEqual(went, [("crumble", "core@198.51.100.7"), ("crumble-b", None)])
+
     def test_a_cut_reaches_the_second_master_until_it_changed_over(self):
         """Its VPN server runs with its own keys and peers until its next apply: a device that is cut off or removed goes there too, by
         the key it has there (a desktop has one of its own on each master), or it is said that it did not."""

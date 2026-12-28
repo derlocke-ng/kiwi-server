@@ -2570,17 +2570,16 @@ class Control:
 
     def agents_seen(self):
         """The machines and desktops whose agents have reported here once (names only, on the disk: the reports
-        themselves are in memory, and one that is off when this node starts again is still waited for). A list that is
-        missing or damaged: everyone who may have (rotate.agents_seen)."""
-        from . import config, rotate as rotatemod
-        got = rotatemod.seen_names(self._seen_path())
-        return got if got is not None else rotatemod.agents_seen(config.Fleet.load(self.fleet_path), self._seen_path())
-
-    def _note_seen(self, names):
+        themselves are in memory, and one that is off when this node starts again is still waited for). Who a rotation
+        waits for goes by rotate.agents_seen, which takes a list that was lost for no empty one."""
         from . import rotate as rotatemod
-        had = self.agents_seen()
-        new = sorted(set(had) | set(names))
-        if new != sorted(had) or rotatemod.seen_names(self._seen_path()) is None:
+        return rotatemod.seen_names(self._seen_path()) or []
+
+    def _note_seen(self, names, fleet=None):
+        from . import config, rotate as rotatemod
+        had = rotatemod.seen_names(self._seen_path())
+        new = sorted(set(had if had is not None else rotatemod.agents_seen(fleet or config.Fleet.load(self.fleet_path), "")) | set(names))
+        if had is None or new != sorted(had):
             util.write_text(self._seen_path(), json.dumps(new) + "\n", 0o600)
 
     def _keep_lists(self):
@@ -2625,9 +2624,9 @@ class Control:
             fleet = config.Fleet.load(self.fleet_path)
         except (KiwiError, OSError, ValueError):
             return {}
-        machines, desktops = rotatemod.agent_reports(fleet, self.reports_dir, self.agents_seen())
+        machines, desktops = rotatemod.agent_reports(fleet, self.reports_dir, rotatemod.agents_seen(fleet, self._seen_path()))
         if note:
-            self._note_seen([n for n, t in list(machines.items()) + list(desktops.items()) if t is not None])
+            self._note_seen([n for n, t in list(machines.items()) + list(desktops.items()) if t is not None], fleet)
         mem, out = self._rotation_memory(), {}
 
         def when(t):
@@ -9514,10 +9513,10 @@ class Control:
         if self.locked() or self.clock() - self._asks_from > self.ASKING:
             return []
         try:
-            names, seen = set(self._agent_keys()), self.agents_seen()
+            names = set(self._agent_keys())
         except (KiwiError, OSError, ValueError):
             return []
-        return [n for n in seen if n in names
+        return [n for n in self.agents_seen() if n in names
                 and (n not in self._reported_at or not pieces.read_sums(self.pieces_dir, n))]
 
     ENGINE_AWAY = 150       # seconds without a report after which a machine that follows is said to be away

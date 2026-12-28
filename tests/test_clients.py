@@ -1170,10 +1170,6 @@ class TestClientAgent(unittest.TestCase):
                          ["Clock 6 minutes behind", "Clock 3 hours ahead", "Clock 10 days ahead"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestDiskPolicyIsSteady(unittest.TestCase):
     def test_a_ring_that_signs_anew_does_not_change_the_policy(self):
         """A ring signs its advertisement anew each time (ECDSA): the policy served stays the one kept while the
@@ -1212,3 +1208,7 @@ class TestReportText(unittest.TestCase):
         self.assertEqual((got["os"], got["hostname"]), ("Fedora]0;owned 43", "desk[2J"))
         self.assertEqual(got["vpn"], [{"link": "wg0[1m", "address": "10.9.1.9"}])
         self.assertEqual(clientagent.parse("os Fedora Linux 43 (Silverblue) ünd\n")["os"], "Fedora Linux 43 (Silverblue) ünd")
+
+
+if __name__ == "__main__":
+    unittest.main()

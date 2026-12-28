@@ -65,6 +65,15 @@ def have(tool):
     return shutil.which(tool) is not None
 
 
+def web_module():
+    try:
+        import fastapi  # noqa: F401
+    except ImportError:
+        raise unittest.SkipTest("fastapi not installed")
+    from kiwiserver import web
+    return web
+
+
 def write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
@@ -10887,7 +10896,8 @@ class TestForm(Base):
         """A machine's chips (set up, last apply, backup, fullest disk) are worked out twice: on the
         page (web.machine_chips) and in the app. Same input, same chips at the same level."""
         import ast
-        from kiwiserver import ui, web
+        from kiwiserver import ui
+        web = web_module()
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as fh:
             tree = ast.parse(fh.read())
         ns = {"time": time, "uimod": ui}
@@ -15674,11 +15684,12 @@ class TestMtu(Base):
         self.assertEqual(r.returncode, 0, r.stdout)
 
 
-@unittest.skipUnless(have("git"), "git not installed")
 class TestModuleSources(Base):
     """Modules beyond the built-in ones: listed by hand in the fleet file, fetched at a pinned commit."""
 
     def repo(self, name="hello"):
+        if not have("git"):
+            self.skipTest("git not installed")
         from kiwiserver import sources
         src = os.path.join(self.tmp, "src-" + name)
         sources.scaffold(src, name=name)
@@ -15863,7 +15874,6 @@ class TestControlPageSignIn(Base):
         self.assertTrue(os.path.isfile(cli.accounts_file(config.Fleet.load(f.path), "id1", "control-page")))
 
 
-@unittest.skipUnless(os.path.isdir(os.path.join(modmod.modules_dir(), "accounts-public")), "until a kiwi-modules release with accounts-public is vendored")
 class TestPublicAccounts(Base):
     """The accounts for people from outside (the module accounts-public, docs/design/two-accounts.md): `accounts --public`."""
 
@@ -17571,9 +17581,9 @@ peers=4 3
         self.assertEqual((state, problems[0]["text"]), ("bad", "backup 4 days old"))
         self.assertEqual((facts.BACKUP_LATE, facts.BACKUP_BAD), (36 * 3600, 3 * 86400))
         import inspect
-        from kiwiserver import ui, web
+        from kiwiserver import ui
         self.assertIn("facts.BACKUP_BAD", inspect.getsource(ui.numbers))           # Home's tile and its sum
-        self.assertIn("facts.BACKUP_BAD", inspect.getsource(web.stats))
+        self.assertIn("facts.BACKUP_BAD", inspect.getsource(web_module().stats))
 
     def test_a_backup_that_never_ran_warns_once_the_machine_has_been_up(self):
         self.assertEqual(self.assessed("backup=0")[1][0], "warn")
@@ -17589,7 +17599,7 @@ peers=4 3
     def test_no_hint_shows_a_command(self):
         """The page and the app show these hints: buttons and places, never a command to paste (the owner,
         7 Dec 2026: codes, not commands). Found on core1's page in the lab, 8 Dec: sudo fwupdmgr."""
-        from kiwiserver import web
+        web = web_module()
         command = re.compile(r"\bsudo\b|kiwi-server \w|\bFLEET\b|\bsystemctl\b|\bpodman \w|\bssh \w|fwupdmgr")
         for key, text in list(facts.HINTS.items()) + list(web.HINTS):
             self.assertIsNone(command.search(text), "%s: %s" % (key, text))
@@ -17773,7 +17783,8 @@ class TestOpened(unittest.TestCase):
     def test_what_a_linked_network_shares_comes_in_rows_like_our_own(self):
         """web.shared_with_us: per linked network the services its DNS says it shares with this one, under the
         name they have here; whether one works only where this network's own checks know it."""
-        from kiwiserver import facts, web
+        from kiwiserver import facts
+        web = web_module()
         now = time.time()
         said = facts.parse("opened=kiwi2 cloud.papaya lychee papaya:22 vault.papaya Evil.com/x <b> a..b \n"
                            "opened=gate-b git.damson \nopened=quiet \nopened=stranger cloud.fig \n")
@@ -19214,8 +19225,6 @@ class TestPrivacy(StoreBase):
         privacy.fill(unset)
         self.assertEqual(unset.module_settings, {"fail2ban": {"logs_days": 0}})
 
-    @unittest.skipUnless(any(s.key == "query_days" for s in modmod.discover().get("dns").settings),
-                         "the vendored kiwi-modules has no dns.query_days yet")
     def test_a_master_renders_the_days_into_its_parts(self):
         f = self.fleet({"defaults": self.base_defaults(privacy={"logs_days": 7, "dns_days": 3}),
                         "hosts": {"gate": {"role": "master", "target": "debian", "master": self.master(
@@ -21128,6 +21137,7 @@ class TestMadeUpNetwork(unittest.TestCase):
         self.assertEqual(machtable.desk_exit(clientagent.parse(said), two), "gelato")
 
 
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
 class WebBase(StoreBase):
     """The pages over a real socket, asked the way a browser asks: a form posted under the
     proxy's no-referrer policy carries `Origin: null`."""
@@ -26911,6 +26921,7 @@ class TestWebsite(WebBase):
         self.assertEqual(self.at("/login", "control.papaya.home")[0], 200)        # the control page's own name: as before
 
 
+@unittest.skipUnless(_have_web(), "fastapi or uvicorn not installed")
 class TestPublicPages(unittest.TestCase):
     """The public pages in their own container: from a folder the control part fills, with no
     fleet and no key; the public routes answer, nothing else does."""
@@ -26996,6 +27007,10 @@ class TestPublicWebsite(TestPublicPages):
             self.assertEqual(self.site(path)[0], 404, path)
 
 
+needs_setup_keys = unittest.skipUnless(have("age") and have("age-keygen") and have("ssh-keygen"), "age or ssh-keygen not installed")
+
+
+@unittest.skipUnless(_have_web(), "fastapi or uvicorn not installed")
 class TestFirstRunPage(StoreBase):
     """A machine with nothing on it: its page asks the questions of `init`, behind a setup code."""
     PW = "a long enough password"
@@ -27091,6 +27106,7 @@ class TestFirstRunPage(StoreBase):
         status, body, _ = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=code))
         self.assertTrue(self.c.fresh())
 
+    @needs_setup_keys
     def test_the_questions_make_a_network_that_rests_encrypted(self):
         self.assertTrue(self.c.fresh())
         self.assertEqual(self.ask("/")[:2], (303, "/setup"))
@@ -27147,6 +27163,7 @@ class TestFirstRunPage(StoreBase):
         self.c.lock_store()
         self.assertTrue(self.c.login(self.PW))
 
+    @needs_setup_keys
     def test_no_master_yet_from_the_page(self):
         """docs/design/no-master.md: the first run without a master; the page then says what that means."""
         form = {"master_where": "none", "lan_subnet": "192.168.1.0/24", "lan_gateway": "192.168.1.1",
@@ -27202,6 +27219,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("This network has a master already", self.ask(where, cookie=cookie)[1])
 
 
+    @needs_setup_keys
     def test_add_a_machine_is_one_flow_on_the_toolset(self):
         """Seen 2 Dec 2026: three loose forms at the bottom of Machines, one of which wrote a line into the
         file and stopped. Now one Add a machine: what it is, how it gets its system, what it does and its
@@ -27320,6 +27338,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("<b>AAAAA-BBBBB-CCCCC-DDDDD-EEEEE</b>", body)
         self.assertNotIn("curl join desk", body)
 
+    @needs_setup_keys
     def test_add_a_master_at_netcup_from_the_page(self):
         """"Add a master" in a network without one: sign in at netcup, pick the server; the fleet
         knows it, and the login is sealed with the network's secrets."""
@@ -27366,6 +27385,7 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(self.c.login(self.PW))
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "secrets", "netcup.token")))
 
+    @needs_setup_keys
     def test_the_hoster_is_signed_in_from_the_page_and_its_login_is_sealed(self):
         """"Sign in and pick it": the device login at netcup runs on the machine, the page lists the
         account's servers; the picked one goes into the fleet, the login into the sealed secrets."""
@@ -27422,6 +27442,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual(on_disk, ["control", "fleet.yaml.age", "secrets.age", "secrets.recipients"])
         self.assertIsNone(self.c.hoster_state(handle))
 
+    @needs_setup_keys
     def test_on_a_starter_this_machine_is_the_first_node(self):
         from kiwiserver import setup as setupmod
         real = setupmod.detect
@@ -27454,6 +27475,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("https://control.home", body)
         self.assertNotIn("Make install media", body)
 
+    @needs_setup_keys
     def made(self):
         """A network made on the page: (cookie, csrf token)."""
         _s, _b, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
@@ -28253,6 +28275,7 @@ class TestFirstRunPage(StoreBase):
         self.assertIn("LAN group · 192.168.20.0/24", body)
         self.assertNotIn('name="peers.iot"', body)                      # the site's router decides that
 
+    @needs_setup_keys
     def test_the_recovery_key_sets_a_new_password(self):
         _s, body, _c = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
@@ -28340,6 +28363,7 @@ class TestFirstRunPage(StoreBase):
                         found[os.path.relpath(path, folder)] = fh.read()
         return found
 
+    @needs_setup_keys
     def test_a_phone_brings_the_network_back_and_is_its_controller(self):
         """POST /api/setup/restore: what the page's form takes, answered as POST /api/setup; the phone is a controller then."""
         body = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))[1]
@@ -28383,6 +28407,7 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(c2.restored())                                              # (paused until somebody publishes it)
         self.assertEqual(self.send("/api/setup/restore", form, copy)[0], 409)       # it has a network now
 
+    @needs_setup_keys
     def test_a_phone_the_network_knows_restores_it_and_stays_who_it_was(self):
         body = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))[1]
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
@@ -28396,6 +28421,7 @@ class TestFirstRunPage(StoreBase):
         self.assertEqual((status, json.loads(body)["controller"]), (200, "pixel"), body)
         self.assertEqual([n for n, _k in c2.store.ways()], ["recovery", "pixel", "control"])
 
+    @needs_setup_keys
     def test_a_copy_is_fetched_and_brings_the_network_back_on_a_new_machine(self):
         from kiwiserver import web
         _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
@@ -28480,6 +28506,7 @@ class TestFirstRunPage(StoreBase):
         for name in machines:
             self.assertIn(name, body)
 
+    @needs_setup_keys
     def test_a_network_back_from_the_offsite_copy_alone(self):
         """Backlog 473 (the owner, 25 Dec 2026): every machine is gone. A backup server's offsite host holds the newest network
         backup; its login and the recovery key bring the network back, and one alone opens nothing."""
@@ -28522,6 +28549,7 @@ class TestFirstRunPage(StoreBase):
             self.assertIn("not the one confirmed", body)
         self.assertTrue(c3.fresh())
 
+    @needs_setup_keys
     def test_a_new_machine_fetches_the_network_backup_itself(self):
         """Backlog 73 (the owner's word, 16 Dec 2026): the first machine is lost, and its backup lies on a machine nobody can
         log in to any more. Address, recovery key and the network password are enough; no file, no new password."""
@@ -28609,6 +28637,7 @@ class TestFirstRunPage(StoreBase):
             p.wait(10)
             p.stdout.close()
 
+    @needs_setup_keys
     def test_save_it_now_needs_no_passphrase_on_a_network_made_here(self):
         _s, body, cookie = self.ask("/setup", dict(self.FORM, password=self.PW, again=self.PW, code=self.c.setup_code()))
         recovery = re.search(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", body).group(0)
@@ -32792,10 +32821,6 @@ class TestRecovery(Base):
         self.assertIn(checks["data:quince"]["fix"], " ".join(recovery.human(rep).split()))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestLocalAI(unittest.TestCase):
     """kiwi-server ai (docs/design/ai.md): Studio's models, the one that is loaded, OpenCode's
     settings, and the benchmark, all through a stand-in for Studio's API."""
@@ -33455,3 +33480,7 @@ class TestDesktopLuksPassword(Base):
         self.assertEqual(clientagent.parse("disk 0123456789abcdef\nagent 27\n")["disk"], "0123456789abcdef")
         self.assertNotIn("disk", clientagent.parse("disk not-a-sum\n"))
         self.assertIn('echo "disk $(cut -c1-16 /var/lib/kiwi-client/disk.sum)"', clientagent.FACTS)
+
+
+if __name__ == "__main__":
+    unittest.main()

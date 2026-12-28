@@ -2186,13 +2186,17 @@ class TestTheQuietWatch(Harness):
         self.watching(2, then, **self.FAST)
 
     def test_without_any_master_it_rests_too_and_moves_to_the_first_that_answers(self):
-        if type(self) is not TestTheQuietWatch:
-            return
-
         def then():
             import time
             self.quiet()
             self.w("silent", "10.10.0.1\n10.11.0.2\n")
+            if not self.two:                                   # nowhere else to go, so no echo even to the silent master
+                self.w("started", "")
+                self.wait_for(lambda: self.started().count("stat") >= 3)
+                self.assertGreaterEqual(self.started().count("stat"), 3)
+                self.assertEqual(set(self.started()), {"stat"})
+                self.assertEqual(self.read("state/exit"), "")
+                return
             self.wait_for(lambda: self.there("run/kiwi-client-watch/exit.quiet"))
             time.sleep(1)
             self.w("run/kiwi-client-watch/exit.quiet", "%d\n" % (time.time() - 100))

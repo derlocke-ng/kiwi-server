@@ -4,9 +4,9 @@ import time
 import unittest
 from unittest import mock
 
-from kiwiserver import backup, config, copylogin, recovery, util, web
+from kiwiserver import backup, config, copylogin, recovery, util
 from kiwiserver.util import KiwiError
-from test_kiwiserver import StoreBase, have
+from test_kiwiserver import StoreBase, have, web_module
 
 AGE = have("age") and have("age-keygen")
 
@@ -244,7 +244,8 @@ class TestNetworkBackup(StoreBase):
             self.assertIs(self.check(fleet)["ok"], False)
 
     def test_one_too_large_for_the_page_is_said(self):
-        self.assertEqual(backup.COPY_MOST, web.COPY_MAX)
+        with self.subTest("control page"):
+            self.assertEqual(backup.COPY_MOST, web_module().COPY_MAX)
         self.assertEqual(backup.COPY_MOST, copylogin.COPY_MAX)
         said = backup.shortfalls(self.fleet_with(), b"x" * (backup.COPY_MOST + 1))
         self.assertEqual(len(said), 1)

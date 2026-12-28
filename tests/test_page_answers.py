@@ -15,10 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from kiwiserver import ui                                                                                   # noqa: E402
 from kiwiserver.util import KiwiError                                                                       # noqa: E402
 
-try:
-    import fastapi  # noqa: F401
-except ImportError:
-    fastapi = None
+from test_kiwiserver import _have_web, have  # noqa: E402
 
 # the forms whose way on is their answer: a login, a first run's next page, the game page (its own log and its own words)
 OWN = {"/login", "/logout", "/lock", "/setup", "/setup/fetch", "/setup/offsite", "/setup/restore", "/setup/hoster", "/recover", "/recovery/try", "/machines/hoster", "/play/do", "/play/out"}
@@ -122,7 +119,7 @@ class TestEveryFormAnswers(unittest.TestCase):
         self.assertEqual(re.findall(r"[?&](?:error|ordered|added|removed|moved|tor|refused|said)=", text), [])
 
 
-@unittest.skipUnless(fastapi, "needs the control node's packages")
+@unittest.skipUnless(have("age") and have("age-keygen") and _have_web(), "age, fastapi or uvicorn not installed")
 class TestAnswersForReal(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

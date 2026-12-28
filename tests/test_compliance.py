@@ -529,10 +529,6 @@ class TestCommand(Base):
                 cli.main(["compliance", path, "--lang", "fr"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 HOUR = 3600
 
 
@@ -864,3 +860,7 @@ class TestChecks(Base):
             rows = [l for l in sheet.splitlines() if re.match(r"\| \d+ \|", l)]
             self.assertEqual(len(rows), 27)
             self.assertEqual(len([l for l in rows if l.rstrip(" |").endswith(blank) and "| — |" in l]), 15, lang)
+
+
+if __name__ == "__main__":
+    unittest.main()

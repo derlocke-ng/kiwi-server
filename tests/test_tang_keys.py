@@ -956,10 +956,6 @@ class TestWhoMay(unittest.TestCase):
             tangkeys.ask(host("lime"), "infra", "open", ["quince; reboot"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestAskedInVain(unittest.TestCase):
     """The Tang host's report names the machines whose boot system asked for their own key and got none (facts.PROBE's `asks`).
     tangd's log cannot say which request got which answer (the lab, 25 Dec 2026: lines cut by jose's errors and by other
@@ -1196,3 +1192,7 @@ class TestWhenATangServerOpened(unittest.TestCase):
                "2026-12-25T10:00:09Z <unknown> POST /rec/ghi => 200 (../src/tangd.c:185)\n")
         got = subprocess.run(["awk", awk], input=log, capture_output=True, text=True, timeout=10).stdout.split()
         self.assertEqual(got, ["2026-12-25T10:00:03Z", "2026-12-25T10:00:09Z"])
+
+
+if __name__ == "__main__":
+    unittest.main()

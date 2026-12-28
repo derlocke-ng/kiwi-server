@@ -249,10 +249,7 @@ class ThePage(unittest.TestCase):
     """The control page as a control node serves it (KIWI_UI=shared): every address as it was, under the new names."""
 
     def test_the_addresses_stay_and_an_old_sections_address_opens_it(self):
-        try:
-            import test_kiwiserver as t
-        except ImportError as e:
-            self.skipTest(str(e))
+        import test_kiwiserver as t
         if not t._have_web():
             self.skipTest("fastapi or uvicorn not installed")
         if not (t.have("age") and t.have("age-keygen")):

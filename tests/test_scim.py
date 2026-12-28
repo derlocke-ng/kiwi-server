@@ -505,10 +505,6 @@ class PlaceTest(unittest.TestCase):
         self.assertIn("ask", rows["Token"]["menu"][0])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
 
 
@@ -615,3 +611,7 @@ class WebTest(WebBase):
         self.assertIsNone(self.c.scim_state())
         self.assertEqual(self.ask("/accounts/scim", {"csrf": "wrong"})[0], 303)       # (no form of this session: no token)
         self.assertIsNone(self.c.scim_state())
+
+
+if __name__ == "__main__":
+    unittest.main()

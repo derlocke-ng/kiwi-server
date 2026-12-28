@@ -162,10 +162,6 @@ class TestCareful(unittest.TestCase):
         self.assertEqual(r.stdout.splitlines()[0], "bad kn-vault:unhealthy")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestRestartInSteps(unittest.TestCase):
     """--reboot: a machine whose system waits for a restart gets it, and the next one waits until it is back with
     its disk open, its rings answering (the owner, 7 Dec 2026: "upgrades in steps, so that we wait until unlock
@@ -278,3 +274,7 @@ class RestartGuardTest(unittest.TestCase):
         self.assertIn("did not say", careful.kept_from_restart(host(), "t", run=silent))           # no answer: not rebooted
         self.assertEqual(careful.kept_from_restart(host()), "")                                    # (not asked: the fleet's word)
         self.assertIn("/usr/local/sbin/kiwi-key-only", careful.GUARDS_SCRIPT % {"key": "/usr/local/sbin/kiwi-key-only", "rings": "/r"})
+
+
+if __name__ == "__main__":
+    unittest.main()

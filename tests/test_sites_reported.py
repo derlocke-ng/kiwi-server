@@ -241,11 +241,8 @@ class LanUnlockTest(Base):
         roles = rolesmod.discover()
         ms = __import__("kiwiserver.modules", fromlist=["x"])
         f = self.fleet(self.hosts(), reported={"lime": {"site": "office", "since": 1000}})
-        try:
-            r = cli.Renderer(f, roles, os.path.join(self.tmp, "out"), None, ms.discover())
-            r.scan()
-        except util.KiwiError as e:     # (a fleet this small may lack what a full scan wants: the unit tests above hold)
-            self.skipTest(str(e))
+        r = cli.Renderer(f, roles, os.path.join(self.tmp, "out"), None, ms.discover())
+        r.scan()
         self.assertEqual(sorted(r._relays), ["home"])
         self.assertEqual(f.hosts["lime"].cfg["unlock"]["via"]["home"], "http://vpn.example.org:%d" % unlock.relay_port("home"))
 

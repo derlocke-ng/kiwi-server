@@ -418,10 +418,6 @@ class TestArchive(ExportBase):
         self.assertIn("- Audit log of the control node on kiwi2: not chosen.", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 TZ = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
 
 
@@ -801,3 +797,7 @@ class TestXmpp(ExportBase):
             self.find = line + "\nKIWI-END\n"
             with self.assertRaisesRegex(KiwiError, "not an XMPP service of this network"):
                 self.part()
+
+
+if __name__ == "__main__":
+    unittest.main()

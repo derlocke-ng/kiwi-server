@@ -11,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from kiwiserver import signup as signupmod      # noqa: E402
+from test_kiwiserver import _have_web, serve_app, web_module  # noqa: E402
 from kiwiserver.util import KiwiError           # noqa: E402
 
 
@@ -141,13 +142,10 @@ class TestSignup(unittest.TestCase):
         self.assertEqual(self.s.requests()[0]["why"], "b" * 400)
 
     def serve(self):
-        try:
-            import uvicorn  # noqa: F401
-        except ImportError:
-            self.skipTest("uvicorn not installed")
+        if not _have_web():
+            self.skipTest("fastapi or uvicorn not installed")
         import http.client
         import urllib.parse
-        from test_kiwiserver import serve_app
         _server, port = serve_app(self, signupmod.make_app(self.s), log_level="error")
 
         def ask(path, form=None, cookie=""):
@@ -214,13 +212,10 @@ class TestSignup(unittest.TestCase):
 
     def test_people_change_their_own_display_name(self):
         """Not at Kanidm: its rule for the display name takes the user name along, and that stays (backlog 265)."""
-        try:
-            import uvicorn  # noqa: F401
-        except ImportError:
-            self.skipTest("uvicorn not installed")
+        if not _have_web():
+            self.skipTest("fastapi or uvicorn not installed")
         import http.client
         import urllib.parse
-        from test_kiwiserver import serve_app
         names = {"anna": "Anna B"}
 
         def kanidm(method, path, body=None):
@@ -489,12 +484,9 @@ class TestJabberSignup(unittest.TestCase):
     def test_each_page_is_called_after_its_own_service(self):
         """Two separate Jabber services (xmpp: separate): the internal page says the internal name,
         not the public one (seen on medlar, 17 Nov 2026)."""
-        try:
-            import uvicorn  # noqa: F401
-        except ImportError:
-            self.skipTest("uvicorn not installed")
+        if not _have_web():
+            self.skipTest("fastapi or uvicorn not installed")
         import urllib.request
-        from test_kiwiserver import serve_app
         pages = {"jabber.medlar.home": dict(self.s.ejabberd["jabber.medlar.home"], brand="jabber.medlar.home"),
                  "xmpp.example.org": dict(self.s.ejabberd["xmpp.example.org"], brand="xmpp.example.org")}
         s = signupmod.Signup(tempfile.mkdtemp(), opener=self.e, ejabberd=pages)
@@ -529,7 +521,7 @@ class TestKanidmTLS(unittest.TestCase):
         import http.server, shutil, ssl, subprocess, threading
         if not shutil.which("openssl"):
             self.skipTest("openssl not installed")
-        from kiwiserver import web
+        web = web_module()
         d = tempfile.mkdtemp()
         _k, cert, _fp = web.self_signed(os.path.join(d, "real"))
         _k2, other, _fp2 = web.self_signed(os.path.join(d, "other"))

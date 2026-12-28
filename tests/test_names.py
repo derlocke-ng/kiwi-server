@@ -767,7 +767,8 @@ class TestNames(unittest.TestCase):
         """Install at … is the one act that installs a rented server installed before: the page's form and the steps
         API's job carry "again", the control node's setup job passes --install-again, Kiwi Server's two Install
         buttons pass it, its follow-up a minute later never does, and Rebuild's commands name it."""
-        from kiwiserver import recovery, web
+        from kiwiserver import recovery
+        from test_kiwiserver import web_module
         c = controlmod.Control(self.path)
         self.assertEqual(c.argv("setup", ["gate"], again=True)[-5:], ["next", self.path, "gate", "--yes", "--install-again"])
         self.assertNotIn("--install-again", c.argv("setup", ["gate"]))
@@ -778,8 +779,9 @@ class TestNames(unittest.TestCase):
         for more in ({"at": "192.0.2.7", "again": True}, {"only": True, "again": True}, {"again": "false"}, {"again": 1}):
             with self.assertRaises(util.KiwiError):         # (it was dropped beside an address: a set-up ran instead)
                 c.argv("setup", ["gate"], **more)
-        self.assertIn('<input type="hidden" name="again" value="1">\n<button class="primary">Install at {{ m.installs_at }}</button>',
-                      "".join(web.TEMPLATES.values()))
+        with self.subTest("control page"):
+            self.assertIn('<input type="hidden" name="again" value="1">\n<button class="primary">Install at {{ m.installs_at }}</button>',
+                          "".join(web_module().TEMPLATES.values()))
         with open(os.path.join(ROOT, "lib", "kiwiserver", "web.py")) as f:
             self.assertIn('"Install at %s" % p, "job": job("setup", again=True)', f.read())
         with open(os.path.join(ROOT, "gui", "kiwi-server-gui")) as f:

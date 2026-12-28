@@ -1155,7 +1155,8 @@ class PlacesTest(unittest.TestCase):
         # the app hands ui.machine all of `list`'s fields, the page only those of web.LISTED: one missing there and the page
         # said "At boot: Automatic" for a machine set to On demand (25 Dec 2026)
         import inspect
-        from kiwiserver import web
+        from test_kiwiserver import web_module
+        web = web_module()
         read = {a or b for a, b in re.findall(r'listed\.get\("(\w+)"\)|listed\["(\w+)"\]', inspect.getsource(ui.machine))}
         self.assertIn("at_boot", read)
         # (the page sets these itself; the System fold's settings it takes from the listing as it is: page_net)
@@ -2098,10 +2099,7 @@ class SharedPageTest(unittest.TestCase):
     ?look=classic still the page's own."""
 
     def test_the_page_draws_the_shared_places(self):
-        try:
-            import test_kiwiserver as t
-        except ImportError as e:
-            self.skipTest(str(e))
+        import test_kiwiserver as t
         if not t._have_web():
             self.skipTest("fastapi or uvicorn not installed")
         if not (t.have("age") and t.have("age-keygen")):
@@ -2260,7 +2258,10 @@ class SharedPageTest(unittest.TestCase):
             code, where = case.ask("/hosts/lychee/settings", {"csrf": csrf, "f:network.site": "friend"})[:2]
         self.assertEqual((code, where.split("&answer=")[0]), (303, "/hosts/lychee/settings?saved=1"))
         self.assertEqual(saved, [("lychee", {("network", "site"): "friend"})])
-        self.assertIn('<div class="settings', case.ask("/hosts/papaya/settings?look=classic")[1] + '<div class="settings')
+        status, body = case.ask("/hosts/papaya/settings?look=classic")
+        self.assertEqual(status, 200)
+        self.assertIn('<form method="post" action="/hosts/papaya/settings"', body)
+        self.assertIn('href="/hosts/papaya/settings?only=set"', body)
         case.c.accounts = madeup.accounts                       # Accounts: the made-up sign-up (as page-tour.py)
         case.c._accounts_kept = {}                              # (Controllers asked the stand-in before, which is no accounts app)
         case.c.has_jabber_join = lambda: True

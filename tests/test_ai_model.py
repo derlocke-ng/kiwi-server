@@ -543,10 +543,7 @@ class TestThePage(unittest.TestCase):
     def test_guavas_services_tab_and_its_load(self):
         import re
         import time
-        try:
-            import test_kiwiserver as t
-        except ImportError as e:
-            self.skipTest(str(e))
+        import test_kiwiserver as t
         if not (t._have_web() and t.have("age") and t.have("age-keygen")):
             self.skipTest("fastapi, uvicorn or age not installed")
         import madeup

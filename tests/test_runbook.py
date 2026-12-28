@@ -49,10 +49,6 @@ class TestRunbook(unittest.TestCase):
             runbook.lines({"runbook": {"case": "part-down"}})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 SYSTEMCTL = r'''#!/bin/bash
 # systemctl cat|is-failed|is-active|restart UNIT: a unit is a file $NET/units/NAME holding its state
 for a in "$@"; do case $a in -q) ;; *) set -- "$@" "$a" ;; esac; shift; done
@@ -661,3 +657,7 @@ class TestAnOsUpdateThatFailed(MachineBase):
         runbook.after_apply(fleet(line), fleet(line).hosts["medlar"], "t", lambda h: ("", None), runner=lambda tgt, text: sent.append(text))
         self.assertIn("$u.service.d/95-kiwi-hold.conf", sent[0])
         self.assertIn("ConditionPathExists=!/var/lib/kiwi-server/runbook/os.hold", sent[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

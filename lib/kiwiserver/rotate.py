@@ -1068,6 +1068,17 @@ def ca_skip(fleet, names, say=util.say):
     say("the finish does not wait for %s: it needs a new link file to know the new CA" % ", ".join(names))
 
 
+def ca_undoes(fleet, state):
+    """Since when the way back of the CA's rotation is under way (0: begun before it was noted), or None."""
+    began = (state.get("ca") or {}).get("undo")
+    if began:
+        return began
+    try:
+        return 0 if certs.undo_begun(ca_dir(fleet)) else None
+    except (KiwiError, OSError):        # (the CA's key is not here, or does not read: the finish says it)
+        return None
+
+
 def ca(fleet, key_type=None, finish=False, undo=False, why="", say=util.say, waits=()):
     """The network's CA rotated: begun (a new CA beside the old one, every machine's certificate issued
     again by it), finished (the old one goes), or undone (the old one signs again). What a machine,
@@ -1084,9 +1095,14 @@ def _ca(fleet, key_type, finish, undo, why, say, waits):
     if finish and waits and certs.under_way(d):
         raise KiwiError("not finished: it waits for %s. Finishing now would cut them off" % waits_words(waits))
     if undo:
-        state["ca"] = None              # (first: the CA's files alone say that one is under way)
+        there, begun = certs.under_way(d), (state.get("ca") or {}).get("undo")
+        # (first, so that the control node goes on with one that is cut off)
+        state["ca"] = dict(state.get("ca") or {}, undo=int(time.time())) if there else None
         _save(fleet, state)
-        labels = certs.undo_rotation(d)
+        labels = certs.undo_rotation(d) if there or not begun else []       # (else only its note was left)
+        if there:
+            state["ca"] = None
+            _save(fleet, state)
         say("the old CA signs again and is the only one trusted; %d certificates of the machines issued again by it" % len(labels))
         return labels
     if finish:

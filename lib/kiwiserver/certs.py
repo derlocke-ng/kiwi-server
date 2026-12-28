@@ -460,6 +460,11 @@ def under_way(ca_dir):
     return os.path.isfile(os.path.join(ca_dir, CROSS))
 
 
+def undo_begun(ca_dir):
+    """Was undoing the rotation cut off? The old CA's key signs again, and the cross certificate is still there."""
+    return under_way(ca_dir) and not _matches(os.path.join(ca_dir, "kiwiCA.key"), util.read_text(os.path.join(ca_dir, CROSS)))
+
+
 def _matches(key, pem_text):
     """Does the private key at `key` belong to the first certificate of pem_text?"""
     return public_key(key, private=True).strip() == public_key(first_cert(pem_text)).strip()

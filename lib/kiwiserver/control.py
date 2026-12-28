@@ -2742,7 +2742,8 @@ class Control:
             linked = linkinfo.waits(fleet, self.links_dir)
             waits = rotatemod.ca_waits(fleet, machines, desktops, parts=parts) + linked
             out["ca"] = {"waits": [{"name": n, "why": w} for n, w in waits], "linked": [n for n, _w in linked],
-                         "finishes": ready("ca", (state.get("ca") or {}).get("begun") or "?", waits)}
+                         "finishes": None if rotatemod.ca_undoes(fleet, state) is not None else
+                         ready("ca", (state.get("ca") or {}).get("begun") or "?", waits)}
             out["ca"]["finishes_words"] = when(out["ca"]["finishes"])
         out["wireguard"] = {}
         for master, e in sorted((state.get("wireguard") or {}).items()):
@@ -3260,7 +3261,7 @@ class Control:
             state = {}
         self._keep_lists(self.clock() if now is None else now)
         started = self._machine_keys_tick(state, self.clock() if now is None else now)
-        ca_on = os.path.isfile(os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.cross.pem"))
+        ca_on = os.path.isfile(os.path.join(self.fleet_dir, "secrets", "ca", "kiwiCA.cross.pem")) or (state.get("ca") or {}).get("undo")
         if not ca_on and not any((state.get("wireguard") or {}).values()):
             if os.path.isfile(os.path.join(self.dir, "rotation-steps.json")):
                 os.remove(os.path.join(self.dir, "rotation-steps.json"))
@@ -3275,8 +3276,15 @@ class Control:
                 return False
             m["tried"] = now
             return True
-        ca = steps.get("ca") or {}
-        if ca.get("finishes") and now >= ca["finishes"] and due("ca"):
+        ca, undoes = steps.get("ca") or {}, None
+        if ca_on:
+            from . import config, rotate as rotatemod
+            with contextlib.suppress(KiwiError, OSError, ValueError):
+                undoes = rotatemod.ca_undoes(config.Fleet.load(self.fleet_path), state)
+        if undoes is not None and now >= undoes + 900 and due("ca"):        # (a person's own may still run)
+            self.audit("control", "undoing the CA rotation was cut off: it goes on")
+            started.append(self.start("rotate-ca", [], user="control", at="undo", why="undoing it was cut off: the control node goes on"))
+        elif ca.get("finishes") and now >= ca["finishes"] and due("ca"):
             self.audit("control", "the rotation of the CA finishes by itself: every machine and desktop has trusted the new CA "
                                   "for %s" % _hours(self.finish_after))
             started.append(self.start("rotate-ca", [], user="control", at="finish",

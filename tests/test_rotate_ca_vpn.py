@@ -1208,6 +1208,33 @@ class TestTheControlNodeTakesTheSteps(_Rotations):
             self.report(n, "kiwi-engine agent 3", self.ca_line(self.new_ca, self.old_ca))
         self.report("desk1", "agent 20", self.ca_line(self.new_ca, desktop=True), desktop=True)
 
+    def test_a_way_back_of_the_ca_that_was_cut_off_goes_on_by_itself(self):
+        """The control node's own finish was refused every half hour ("undo it again") until a person did."""
+        from kiwiserver import certs
+        self.all_have_the_new_ca()
+        self.assertEqual(self.c.rotation_tick(), [])
+        with mock.patch.object(certs, "reissue_all", side_effect=KiwiError("the power went")), self.assertRaises(KiwiError), \
+                mock.patch("time.time", lambda: self.now):
+            rotate.ca(self.f, undo=True, say=lambda *a: None)
+        self.assertIsNone(self.c.rotation()["ca"]["finishes"])
+        self.assertEqual(self.c.rotation_tick(), [])                    # (a person's own may still run)
+        self.now += 900
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][:4], ("rotate-ca", "undo", "", "control"))
+        self.assertEqual(self.c.rotation_tick(), [])                    # not again within half an hour
+        self.now += 48 * 3600
+        self.assertEqual(self.c.rotation_tick(), ["job"])
+        self.assertEqual(self.started[-1][1], "undo")                   # never its finish
+        state = rotate.load(self.f)                                     # from before it was noted: the files say it
+        state["ca"] = None
+        rotate._save(self.f, state)
+        self.now += 1800
+        self.assertEqual((self.c.rotation_tick(), self.started[-1][1]), (["job"], "undo"))
+        rotate.ca(self.f, undo=True, say=lambda *a: None)
+        self.assertFalse(rotate.load(self.f).get("ca") or certs.under_way(rotate.ca_dir(self.f)))
+        self.now += 1800
+        self.assertEqual(self.c.rotation_tick(), [])
+
     def test_a_ca_rotation_finishes_by_itself_a_day_after_nothing_waits(self):
         self.report("ctl", "kiwi-engine agent 1")
         self.assertEqual(self.c.rotation_tick(), [])

@@ -350,7 +350,7 @@ class TestCutOff(Case):
         self.assertGreater(self.cuts(lambda: self.ca(finish=True), ends, before=lambda: (made(), self.ca())), 3)
 
         def undone():
-            if certs.under_way(d()):
+            if certs.under_way(d()) or self.notes().get("ca"):
                 self.ca(undo=True)
             certs.ensure_host_cert(d(), "a.kiwi")       # (as the machine's next files are made)
             self.assertFalse(self.notes()["ca"])

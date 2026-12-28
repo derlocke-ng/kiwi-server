@@ -1,4 +1,5 @@
 """Logins on the control node, through the page, the game page and the API."""
+import contextlib
 import json
 import re
 import os
@@ -551,6 +552,110 @@ class LoginTest(WebBase):
             with self.subTest(check.__name__):
                 self.assertIn("sign", check("a" * 64, "a", "1", *args, now=1))
 
+    def test_a_login_beside_a_password_change_leaves_its_salt(self):
+        """28 Dec 2026: the login took salt.next for a left-over and removed it: no password opened the store any more."""
+        steady, beside = type(self.c.answers).steady, []
+
+        @contextlib.contextmanager
+        def slow():
+            if not beside:
+                beside.append(None)
+                beside[0] = self.c.login(self.PW)
+            with steady() as got:
+                yield got
+        with mock.patch.object(type(self.c.answers), "steady", staticmethod(slow)):
+            self.c.change_password(self.PW, "one new network password")
+        self.assertTrue(beside[0])                          # it still counted then
+        self.assertIsNone(self.c.session(beside[0]))        # and ended with the change
+        self.assertFalse(os.path.exists(self.c.salt_file + ".next"))
+        for closed in (False, True):
+            if closed:
+                self.c.lock_store()
+            self.assertIsNone(self.c.login(self.PW, "10.0.0.8"))
+            self.assertTrue(self.c.login("one new network password"))
+
+    def test_a_login_looked_at_before_a_password_change_ends_with_it(self):
+        for at in ("_key", "reload_if_pushed", "_token"):
+            with self.subTest(at):
+                old, new, did = getattr(self, "now", self.PW), "a password after " + at, []
+                real = getattr(self.c, at)
+
+                def change(*a, **kw):
+                    if did:
+                        return real(*a, **kw)
+                    did.append(1)
+                    got = real(*a, **kw) if at == "_token" else None
+                    self.c.change_password(old, new)
+                    return got if at == "_token" else real(*a, **kw)
+                with mock.patch.object(self.c, at, change):
+                    token = self.c.login(old)
+                self.assertFalse(token and self.c.session(token))
+                self.assertEqual(store.public_of(self.c._identity), self.c._control_key())
+                self.now = new
+                self.assertTrue(self.c.login(new))
+
+    def test_a_cut_password_change_is_tidied_by_the_next_login(self):
+        nxt = self.c.salt_file + ".next"
+        util.write_text(nxt, "00" * 16 + "\n", 0o600)         # cut before the store took the new key
+        with self.c.lock.machines(["a"]):                    # a job runs: the login does not wait for it
+            self.assertTrue(self.c.login(self.PW))
+            self.assertTrue(os.path.exists(nxt))
+        self.assertTrue(self.c.login(self.PW))
+        self.assertFalse(os.path.exists(nxt))
+        settle = util.settle
+
+        def cut(tmp, *a, **kw):
+            if tmp == nxt:
+                raise OSError("cut")
+            return settle(tmp, *a, **kw)
+        with mock.patch.object(util, "settle", cut), self.assertRaises(OSError):
+            self.c.set_password("a password that was cut")    # cut after the store took it
+        self.assertTrue(os.path.exists(nxt))
+        self.assertIsNone(self.c.login(self.PW, "10.0.0.8"))
+        self.assertTrue(self.c.login("a password that was cut"))
+        self.assertFalse(os.path.exists(nxt))
+        self.assertTrue(self.c.login("a password that was cut"))
+
+    def test_wrong_tries_of_a_clock_that_was_ahead_do_not_count(self):
+        now = int(self.c.clock())
+        self.c.clock = lambda: now + 30 * 86400
+        for _ in range(5):
+            self.assertIsNone(self.c.login("wrong", "10.0.0.8"))
+        self.assertIsNone(self.c.login(self.PW, "10.0.0.8"))
+        self.c.clock = lambda: now
+        self.assertTrue(self.c.login(self.PW, "10.0.0.8"))
+
+    def test_an_invite_does_not_wait_for_a_job_behind_a_change(self):
+        began, end = threading.Event(), threading.Event()
+
+        def job():
+            with self.c.lock.machines(["a"]):
+                began.set()
+                end.wait(20)
+        threads = [threading.Thread(target=job), threading.Thread(target=self.c.remove, args=("laptop", "phone"))]
+        threads[0].start()
+        began.wait(5)
+        threads[1].start()
+        time.sleep(0.3)
+        made = []
+        third = threading.Thread(target=lambda: made.append(self.c.new_invite("https://control.example", "phone")))
+        third.start()
+        third.join(5)
+        try:
+            self.assertTrue(made)
+            self.assertIn("laptop", dict(self.c.controllers()))
+        finally:
+            end.set()
+            for t in threads + [third]:
+                t.join(10)
+        self.assertNotIn("laptop", dict(self.c.controllers()))
+
+    def test_the_page_removes_a_controller_called_admin(self):
+        self.c.store.add("admin", store.keygen(self.c.store.pq())[1])
+        self.assertEqual(self.send("/api/controllers/admin", who="admin", method="DELETE")[0], 409)     # (it asks itself)
+        self.c.cred_reset().remove("admin", "admin")
+        self.assertNotIn("admin", dict(self.c.controllers()))
+
     def test_two_password_changes(self):
         from concurrent.futures import ThreadPoolExecutor
         both = threading.Barrier(2)
@@ -832,6 +937,24 @@ class LoginTest(WebBase):
                 let_go.set()
             self.assertEqual([f.result(5) for f in calls + waiting], [200] * 14)
         self.assertEqual(self.send("/api/client/profile")[0], 403)
+
+    def test_a_report_that_never_arrives_holds_no_place(self):
+        import socket
+        from kiwiserver import web
+        host, port = self.url.split("//")[1].split(":")
+        with mock.patch.object(web, "DESKTOP_BODY", 1), mock.patch.object(self.c, "client_report", return_value=""):
+            asleep = []
+            for _ in range(13):
+                s = socket.create_connection((host, int(port)), 10)
+                self.addCleanup(s.close)
+                s.sendall(b"POST /api/desktops/report HTTP/1.1\r\nHost: control.example\r\nContent-Length: 40\r\n\r\n")
+                asleep.append(s)
+            time.sleep(0.3)
+            at = time.monotonic()
+            self.assertEqual(self.send("/api/desktops/report", {})[0], 200)
+            self.assertLess(time.monotonic() - at, 3)
+            asleep[0].settimeout(10)
+            self.assertIn(b" 408 ", asleep[0].recv(200).split(b"\r\n")[0])
 
     def test_too_many_desktops_that_wait(self):
         from concurrent.futures import ThreadPoolExecutor

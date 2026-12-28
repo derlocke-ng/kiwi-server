@@ -43,6 +43,7 @@ COPY_MAX = 64 * 1024 * 1024         # a copy of a network is a few hundred KB; a
 RESTORE_SEND_MAX = 180              # seconds it may take to arrive: COPY_MAX over a slow LAN (3 Mbit/s), with room
 DESKTOP_WAIT = 10                   # desktops in an office often all ask from one address (their curl gives up after 20)
 DESKTOP_QUEUE = 200                 # as many wait at once: more are told to come back
+DESKTOP_BODY = 15                   # seconds for a report to arrive: a computer that went to sleep in the middle holds no place
 HELLO_WAIT = 10                     # seconds a controller's hello waits for its turn before it is told to come back
 RESTORE_HELD_LONG = 5               # an upload that held the one place this long and then broke off locks its address out
 
@@ -7358,6 +7359,10 @@ def make_app(control: Control):
     async def desktop_check(request: Request):
         # Wait on the loop, without a page thread. A free place at one site can go to it while another still waits.
         who = address(request)
+        try:
+            await asyncio.wait_for(request.body(), DESKTOP_BODY)        # (kept for the handler)
+        except asyncio.TimeoutError:
+            raise HTTPException(408, "the report did not arrive: try again")
         if desktop_waits[0] >= DESKTOP_QUEUE:
             raise HTTPException(429, "too many at once: try again", headers={"Retry-After": "2"})
         async with desktop_turn:

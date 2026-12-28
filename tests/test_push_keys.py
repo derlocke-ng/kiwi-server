@@ -152,6 +152,33 @@ class PushKeysTest(WebBase):
         self.assertFalse(self.c.roles_on())
         self.assertEqual(self.c.controller_persons()["lime"], "anna")
 
+    def test_a_person_takes_out_their_own_lost_controller(self):
+        for roles in (False, True):
+            self.c.set_roles(roles)
+            self.c.store.add("phone", storemod.keygen(self.c.store.pq())[1])
+            self.c.set_person("phone", "anna")
+            self.c.save_fleet()
+            status, out = self.push(lambda t: self.without_way(t, "phone"),
+                                    store=lambda tree: self.without(tree, "phone"))
+            self.assertEqual(status, 200, out)
+            self.assertNotIn("phone", dict(self.c.controllers()))
+        status, out = self.push(lambda t: self.without_way(t, "lime"))
+        self.assertEqual(status, 400)
+        self.assertIn("computer asking", out["error"])
+        self.assertIn("lime", dict(self.c.controllers()))
+
+    def without_way(self, text, name):
+        """The list of keys without one of them: its name's line and the key under it."""
+        lines, key = text.splitlines(True), dict(storemod.list_ways(text))[name]
+        at = next(i for i, x in enumerate(lines) if x.strip() == key)
+        return "".join(lines[:at - 1] + lines[at + 1:])
+
+    def without(self, tree, name):
+        path = os.path.join(tree, self.c.WHOSE)
+        got = json.loads(util.read_text(path))
+        got["controllers"].pop(name, None)
+        util.write_text(path, json.dumps(got))
+
     def test_an_open_store_without_its_key_takes_no_push(self):
         self.c.set_roles(True)
         before = self.c.revision()

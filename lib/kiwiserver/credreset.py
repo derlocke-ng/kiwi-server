@@ -208,8 +208,9 @@ class CredentialReset:
         """A controller removed (Control.remove). With the store closed its key cannot leave it, so one that asked for a reset, or
         ended the last one, is refused everywhere from now on (Control.barred) and removed once the store is open: else it asks
         again after every stop, and stops every request of the others."""
+        from .control import OWN_USERS
         c, w = self.control, self.wait
-        if name == by:
+        if name == by and by not in OWN_USERS:
             raise KiwiError("that is the computer asking: remove it from another one")
         self.may_remove(name)
         key, last = dict(c.controllers()).get(name), w.last or {}

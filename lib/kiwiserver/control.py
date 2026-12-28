@@ -764,7 +764,7 @@ class Control:
         addresses together too. The time is seconds since 1970."""
         now = self.clock()
         for a in list(self.failures):           # only the last ten minutes count, of every address
-            self.failures[a] = [t for t in self.failures[a] if now - t < 600]
+            self.failures[a] = [t for t in self.failures[a] if 0 <= now - t < 600]
         recent = sorted(self.failures.get(address, []))
         every = sorted(t for v in self.failures.values() for t in v)
         until = [t[-n] + 600 for t, n in ((recent, 5), (every, 50)) if len(t) >= n]
@@ -1993,19 +1993,32 @@ class Control:
 
     def _salt_for(self, password):
         """The salt of the password whose key opens the store. A change of the password cut off after the store took its key
-        left that salt in salt.next (set_password): it is the one from then on."""
-        salt = util.read_text(self.salt_file).strip()
-        nxt = self.salt_file + ".next"
-        if not os.path.isfile(nxt):
-            return salt
-        new = util.read_text(nxt).strip()
+        left that salt in salt.next (set_password): it is the one from then on. Nothing is changed here: a password that is
+        just being changed has a salt.next too, and without it the new password opens nothing."""
+        new, salt = self._salts()
+        return new if new and self._makes(password, new) == self._control_key() else salt
+
+    def _salts(self):
+        """(salt.next or "", the salt). In this order: a change that ends in between has put the newer one in place."""
+        try:
+            new = util.read_text(self.salt_file + ".next").strip()
+        except FileNotFoundError:
+            new = ""
+        return new, util.read_text(self.salt_file).strip()
+
+    def _makes(self, password, salt):
+        return storemod.public_of(storemod.password_identity(password.strip(), salt, pq=self.store.pq()))
+
+    def _tidy_salt(self, password):
+        """A salt.next that a cut left behind: put in place, or away. Under the gate, as every change of the password is."""
+        new, salt = self._salts()
         control = self._control_key()
-        if control and storemod.public_of(storemod.password_identity(password.strip(), new, pq=self.store.pq())) == control:
-            util.settle(nxt, self.salt_file)
-            return new
-        if control and storemod.public_of(storemod.password_identity(password.strip(), salt, pq=self.store.pq())) == control:
-            os.remove(nxt)                  # (cut before the store took it: the old one counts)
-        return salt
+        if not new or not control:
+            return
+        if self._makes(password, new) == control:
+            util.settle(self.salt_file + ".next", self.salt_file)
+        elif self._makes(password, salt) == control:
+            os.remove(self.salt_file + ".next")     # (cut before the store took it: the old one counts)
 
     def _note_copy_login(self, password):
         """The key with which a new machine fetches the network backup comes from the recovery key and this password
@@ -2037,9 +2050,12 @@ class Control:
                 raise KiwiError("the current password is not right")
             self._identity = identity
             self._change_begins()
+            self._tidy_salt(old)
             util.write_text(self._keys_note, "", 0o600)
             self.set_password(new)
-            self._identity = self._password_key(new)
+            key = self._password_key(new)
+            with self._key_lock:                # (a login checked before the change puts no old key here after it)
+                self._identity = key
             self._for_the_keys_now()
             self._change_ends()
             self._end_logins("admin")             # whoever is logged in with the old one: no longer
@@ -2060,7 +2076,7 @@ class Control:
         if page:
             user = "admin"
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
         self.failures[address] = recent
         if len(recent) >= 5 or not self.ready():
             return None
@@ -2079,7 +2095,9 @@ class Control:
                 self._open(recovery)
             util.write_text(self._keys_note, "", 0o600)
             self.set_password(new)
-            self._identity = self._password_key(new)
+            key = self._password_key(new)
+            with self._key_lock:
+                self._identity = key
             self._for_the_keys_now()
             self._held_closed = False
             self._end_logins("admin")
@@ -2095,7 +2113,7 @@ class Control:
         is kept, else False. The store stays open or closed as it is. Counted with a forgotten password's five tries."""
         from . import recovery
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
         self.failures[address] = recent
         if len(recent) >= 5 or not self.ready():
             return False
@@ -2231,7 +2249,7 @@ class Control:
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
         self.failures[address] = recent
         if len(recent) >= 5:
             raise KiwiError("five wrong passwords in ten minutes: wait a while")
@@ -2391,7 +2409,7 @@ class Control:
         if set(stay) & set(storemod.OWN_WAYS):
             raise KiwiError("only a controller's own controller key moves with it")
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
         self.failures[address] = recent
         if len(recent) >= 5:
             raise KiwiError("five wrong passwords in ten minutes: wait a while")
@@ -3246,7 +3264,7 @@ class Control:
         names (a controller that opens the store with the network password: open_store)."""
         self._login_why.set("")
         now = self.clock()
-        recent = [t for t in self.failures.get(address, []) if now - t < 600]
+        recent = [t for t in self.failures.get(address, []) if 0 <= now - t < 600]
         self.failures[address] = recent
         if len(recent) >= 5 or not self.ready():
             return None
@@ -3275,7 +3293,19 @@ class Control:
             return None
         # (its key is what a waiting push needs, and no account's login brings it: taken also when it gives no session below)
         brought = not self._key()
-        self._identity = identity
+        with self._key_lock:
+            current = storemod.public_of(identity) == self._control_key()
+            if current:
+                self._identity = identity
+        if not current:                     # (the password was changed while this login was looked at)
+            self._login_why.set("The network password was just changed. Log in with the new one.")
+            self.audit(who, "login failed", address=address)
+            return None
+        if os.path.isfile(self.salt_file + ".next") and self.lock.acquire(blocking=False):
+            try:
+                self._tidy_salt(password)
+            finally:
+                self.lock.release()
         self.reload_if_pushed(wait=False)
         if not opened and who == "admin" and self.password_emergency() and self.admin_accounts() and self.accounts_answer() \
                 and self._admin_now():
@@ -3291,12 +3321,16 @@ class Control:
         if closed:
             self._login_why.set("The secret store was closed meanwhile. Log in again.")
             return None
+        token = self._token("admin", int(now))
+        if storemod.public_of(identity) != self._control_key():     # (looked at after the token: a change ends the tokens before it)
+            self._login_why.set("The network password was just changed. Log in with the new one.")
+            return None
         self._note_copy_login(password)
         self.audit(who, "login", address=address)
         if look and opened:
             threading.Thread(target=self._look_after_login, daemon=True).start()
         threading.Thread(target=self.arm_auto, daemon=True).start()     # the ring, if one is named
-        return self._token("admin", int(now))
+        return token
 
     def _look_after_login(self):
         try:
@@ -3775,6 +3809,9 @@ class Control:
         shared one without Admin here has no role of its own, before or after, and an invite there is its person's."""
         def admin(n, shared):
             return n in shared or self.role_of(n, controller=True, kept=True) == "admin"
+        # A job may run for half an hour. Waited for here, without the join lock: an invite or an end of rights needs that one
+        with self.lock.anyway():
+            pass
         with self.lock.turn(self._join_lock):
             makers = {j["by"] for j in (*self._joins.values(), *self._waiting.values())}
             shared = self.admin_here() if makers else ()
@@ -4620,7 +4657,7 @@ class Control:
     def remove(self, name, user="admin"):
         """Its key leaves the store: it reads nothing newer. What it read before, it knows
         (design/controllers.md, Rotation)."""
-        if name == user:
+        if name == user and user not in OWN_USERS:      # (the page's own login is called admin, and so may a controller be: web.py asks which)
             raise KiwiError("that is the computer asking: remove it from another one")
         if name == "control":
             raise KiwiError("that is the control node's own key in the secret store: a new password replaces it (Controllers)")
@@ -4781,7 +4818,9 @@ class Control:
         blob = files["secrets.age"]
         rekey = mine.intersection(joined)
         same = blob == util.read_bytes(self.store.file)
-        if mine.intersection(gone) or (rekey and same):
+        if name in gone:
+            raise KiwiError("That is the computer asking: remove it from another one. Nothing was taken.")
+        if rekey and same:
             raise KiwiError("Another admin changes your controller's key. Nothing was taken.")
         if same:
             return
@@ -4802,7 +4841,7 @@ class Control:
         if before is None or after is None or before.get("roles") != after.get("roles"):
             raise KiwiError("Set Controller roles on the control page. Nothing was taken.")
         ways = dict(storemod.list_ways(files["secrets.recipients"].decode())) if rekey else {}
-        for n in mine:
+        for n in mine.difference(gone):     # (a lost one of the same person may be taken out: Control.remove allows it too)
             old, new = before["controllers"].get(n, {}), after["controllers"].get(n, {})
             keys = old.get("keys") == new.get("keys")
             if n in rekey and old.get("keys"):

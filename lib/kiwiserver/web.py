@@ -11965,6 +11965,7 @@ def make_app(control: Control):
                 return await call_next(request)
             return Response("Not here.", status_code=404, media_type="text/plain")
 
+    app.add_middleware(bodylimit.HostReadable)          # (the last one added is asked first)
     return app
 
 

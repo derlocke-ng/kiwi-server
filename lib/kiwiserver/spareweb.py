@@ -195,6 +195,7 @@ def make_app(fleet_path, clock=time.time, taker=None):
         if request.method == "GET" and not path.startswith(("api/", "scim/")) and not program(request):
             return RedirectResponse("/", status_code=303)
         return refused(request)
+    app.add_middleware(bodylimit.HostReadable)          # (the last one added is asked first)
     return app
 
 

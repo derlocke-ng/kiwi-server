@@ -30,6 +30,26 @@ class Pictures(unittest.TestCase):
         self.assertEqual(site.markdown("\x0099\x00 [Home](home) \x000\x00"), '<p>99 <a href="/home">Home</a> 0</p>')
 
 
+@unittest.skipUnless(_have_web(), "needs fastapi")
+class Host(unittest.TestCase):
+    def test_an_address_nobody_can_read_reaches_no_page(self):
+        """Some versions of Python and Starlette raise at the first look at the request's address: 500 on GitHub, 28 Dec 2026."""
+        import asyncio
+        from kiwiserver import bodylimit
+        for host, status in ((b"[bad]", 400), (b"[::1", 400), (b"[fe80::1]:8741", 200), (b"example.org", 200), (b"", 200)):
+            sent = []
+
+            async def page(scope, receive, send):
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+
+            async def send(m):
+                sent.append(m)
+            with self.subTest(host):
+                scope = {"type": "http", "method": "GET", "path": "/", "headers": [(b"host", host)] if host else []}
+                asyncio.run(bodylimit.HostReadable(page)(scope, None, send))
+                self.assertEqual(sent[0]["status"], status)
+
+
 class Checkout(unittest.TestCase):
     def test_another_fetch_finished_first(self):
         import tempfile

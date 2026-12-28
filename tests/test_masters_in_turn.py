@@ -77,6 +77,8 @@ class TestAMasterIsBack(unittest.TestCase):
             return "\n".join(self.run_script(podman, script=script)).encode() if c.slept else nobody.encode()
         self.assertEqual(careful.master_back(m, "t", before, run=run, **c.kw()), [])
         self.assertEqual(c.slept, [5])
+        podman = podman.replace('"wg0 ', '"wg1 ')       # (the link to the other master shook hands, and no machine did)
+        self.assertEqual(careful.master_back(m, "t", before, run=run, **Clock().kw()), ["nobody shook hands with its VPN server again"])
         node.role_settings_raw["vpn"] = False
         self.assertEqual(careful.master_back(m, "t", before, run=answers(nobody), wait=0), [])
 

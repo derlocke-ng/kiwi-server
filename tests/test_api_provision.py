@@ -399,12 +399,31 @@ class TestProvisionApi(StoreBase):
         self.assertEqual((st, list(out["wrong"])), (400, ["vpn"]), out)
 
     # ---- a hosting provider, for a network that runs ---------------------------------------------------------
-    def test_a_login_can_still_be_starting_when_the_api_answers(self):
+    def test_the_first_answer_has_the_login_address(self):
         self.network(NO_MASTER)
+        ready = {"state": "signing-in", "url": "https://login.example/x", "user_code": "WDJB-MJHT"}
         with mock.patch.object(self.c, "hoster_start", return_value="mine"), \
-                mock.patch.object(self.c, "hoster_state", side_effect=[{"state": "starting"}, {"state": "signing-in"}]):
+                mock.patch.object(self.c, "hoster_state", side_effect=[{"state": "starting"}, ready]):
+            st, out, _h = self.call("POST", "/api/hosters/netcup/login", {})
+        self.assertEqual((st, out), (200, dict(ready, handle="mine", error="")))
+        with mock.patch.object(self.c, "hoster_start", return_value="mine"), mock.patch.object(self.c, "hoster_state", return_value={"state": "starting"}), \
+                mock.patch("kiwiserver.web.asyncio") as clock:
+            clock.sleep = mock.AsyncMock()
             st, out, _h = self.call("POST", "/api/hosters/netcup/login", {})
         self.assertEqual((st, out["state"], out["handle"]), (200, "starting", "mine"))
+        self.assertAlmostEqual(sum(c.args[0] for c in clock.sleep.await_args_list), 15)
+
+    def test_a_failed_snapshot_lookup_ends_the_wait(self):
+        name = next(iter(self.network()))
+        url = "/hosts/%s/server" % name
+        with mock.patch.object(self.c, "_vps_snapshots", side_effect=ValueError("bad reply")):
+            for _ in range(20):
+                _st, body, headers = self.call("GET", url, headers={"Accept": "application/json"})
+                if "Waiting for" not in str(body):
+                    break
+                time.sleep(0.05)
+        self.assertIn("bad reply", str(body))
+        self.assertNotIn("Refresh", headers)
 
     def test_the_server_page_does_not_wait_for_snapshots(self):
         import threading
@@ -426,6 +445,10 @@ class TestProvisionApi(StoreBase):
                 self.assertTrue(asked.wait(2))
                 self.assertIn("Waiting for", body)
                 self.assertNotIn("before-the-install", body)
+                st, place, headers = self.call("GET", url, headers={"Accept": "application/json"})
+                self.assertEqual(st, 200)
+                self.assertIn("Waiting for", str(place))
+                self.assertEqual(headers.get("Refresh"), "3")
             finally:
                 go.set()
             for _ in range(20):
@@ -444,7 +467,7 @@ class TestProvisionApi(StoreBase):
             st, out, headers = self.call("POST", "/api/hosters/netcup/login", {})
             self.assertEqual(st, 200, out)
             self.assertEqual(headers.get("Cache-Control"), "no-store")
-            self.assertIn(out["state"], ("starting", "signing-in"))
+            self.assertEqual((out["url"], out["user_code"]), ("https://login.example/x", "WDJB-MJHT"))
             handle = out["handle"]
             for _ in range(200):
                 st, s, _h = self.call("GET", "/api/hosters/netcup/login/" + handle)
@@ -744,6 +767,62 @@ class TestProvisionApi(StoreBase):
                 self.c.argv("card", hosts, at, module)
 
     # ---- install media ----------------------------------------------------------------------------------------
+    def test_listing_ten_machines_opens_no_image(self):
+        import yaml
+        from kiwiserver import config, install
+        self.network(NO_MASTER)
+        data = yaml_load(self.c.fleet_path)
+        data["hosts"] = {"node%d" % i: dict(data["hosts"]["mango"]) for i in range(10)}
+        util.write_text(self.c.fleet_path, yaml.safe_dump(data))
+        fleet = config.Fleet.load(self.c.fleet_path)
+        images = set()
+        for name, h in fleet.hosts.items():
+            path = os.path.join(self.c.media_dir(), name, name + ".iso")
+            images.add(path)
+            util.write_text(path, "iso")
+            util.write_text(path + ".id", name)
+            install.made(h, path)
+        self.c.fleet_info(fresh=True)
+        opened, real = [], open
+
+        def count(path, *args, **kw):
+            if path in images:
+                opened.append(path)
+            return real(path, *args, **kw)
+
+        with mock.patch("builtins.open", count):
+            self.assertEqual(self.page("/machines")[0], 200)
+            hosts = self.call("GET", "/api/machines")[1]["hosts"]
+            self.assertEqual([h["media"]["size"] for h in hosts], [3] * 10)
+            steps = self.call("GET", "/api/steps")[1]["steps"]
+            self.assertEqual([s["media"]["state"] for s in steps], ["ready"] * 10)
+            self.assertEqual(opened, [])
+            self.assertEqual(self.call("GET", "/api/machines/node0/media?info=1")[1]["state"], "ready")
+            self.assertEqual(opened, [os.path.join(self.c.media_dir(), "node0", "node0.iso")])
+        with mock.patch.object(thin, "open_media", return_value=io.BytesIO(b"bad")):
+            self.assertTrue(self.call("GET", "/api/machines/node1/media?info=1")[1]["outdated"])
+
+    def test_thin_download_keeps_the_size_it_checked(self):
+        from kiwiserver import config, install
+        self.network(NO_MASTER)
+        stock = os.path.join(self.c.media_dir(), "stock.iso")
+        iso = os.path.join(self.c.media_dir(), "mango", "mango.iso")
+        util.write_text(stock, "original")
+        proc = mock.Mock(stdout=io.BytesIO(b"original"), stderr=io.BytesIO())
+        proc.wait.return_value = 0
+        thin.write(["make"], stock, iso, popen=mock.Mock(return_value=proc))
+        util.write_text(iso + ".id", "fresh")
+        install.made(config.Fleet.load(self.c.fleet_path).hosts["mango"], iso)
+        check = install.checked_media
+
+        def replace(path, sha):
+            f = check(path, sha)
+            os.unlink(path)
+            return f
+        with mock.patch.object(install, "checked_media", replace):
+            st, body, headers = self.call("GET", "/api/machines/mango/media", raw=True, headers={"Range": "bytes=3-"})
+        self.assertEqual((st, body, headers.get("Content-Range")), (206, b"ginal", "bytes 3-7/8"))
+
     def test_only_matching_media_are_offered_by_hand(self):
         import yaml
         from kiwiserver import config, install
@@ -796,6 +875,11 @@ class TestProvisionApi(StoreBase):
             return checked
         with mock.patch.object(self.c, "media_state", replaced):
             self.assertEqual(self.call("GET", url, raw=True)[0], 409)
+            util.write_text(iso, "iso")
+            install.made(save(), iso)
+            st, back, _c = self.page(page)
+            self.assertEqual((st, back.split("?")[0]), (303, "/hosts/" + name))
+        self.assertIn("Make them again", self.page(back)[1])
 
     def test_page_and_job_submission_do_not_look_up_a_nickname(self):
         import yaml
@@ -840,6 +924,7 @@ class TestProvisionApi(StoreBase):
             self.assertEqual(hashlib.sha256(fh.read()).digest(), hashlib.sha256(data).digest())
         self.assertEqual(install.media_id(path), "fresh")
         self.assertEqual(install.built(path), install.built(iso))
+        self.assertTrue(install.saved_media(self.c.fleet_path, master, path))
         self.assertTrue(os.path.isfile(path + ".bare"))
         self.assertIn("build", [j["action"] for j in self.c.jobs()])
         self.assertIn("install media fetched", str(self.c.audit_tail(5)))

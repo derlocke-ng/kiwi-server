@@ -2,6 +2,8 @@
 computer sends its changes as steps and takes the control node's state back. Before, each copy
 kept its own, and the app showed machines the control node had applied as "changes not applied
 yet" (21 Nov 2026)."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -122,6 +124,32 @@ class TestChange(Base):
         steps[0][2] = dict(one, replaces="two")
         self.assertEqual(fs.receive(self.dir, fs._timed(steps, 300))["server_installs"]["netcup:7"], dict(one, pending=False))
 
+    def test_a_sync_cannot_drop_a_pending_install(self):
+        line = ["server_installs", "netcup:7"]
+        old = dict(name="gate", key="one", target="ucore", media="first", pending=True)
+        for step in (["del", line], ["del", line[:1]], ["set", line[:1], {}], ["set", line + ["pending"], False]):
+            with self.subTest(step=step):
+                fs._write(self.dir, {"server_installs": {"netcup:7": old}})
+                state = fs.receive(self.dir, [step, ["set", ["applied", "lime"], 1]])
+                self.assertEqual(state, {"server_installs": {"netcup:7": old}, "applied": {"lime": 1}})
+
+    def test_a_bad_install_step_does_not_break_the_next_one(self):
+        line = ["server_installs", "netcup:7"]
+        new = dict(name="gate", key="one", target="ucore", media="first", pending=True)
+        for where in (line[:1], line):
+            with self.subTest(where=where):
+                state = fs.apply({}, [["set", where, "bad"], ["set", line, new]])
+                self.assertEqual(state, {"server_installs": {"netcup:7": new}})
+
+    def test_invalid_server_numbers_are_confronted_when_read(self):
+        record = dict(name="gate", key="one", target="ucore", media="first", pending=True)
+        for sid in ("²", "٧"):
+            with self.subTest(sid=sid):
+                with open(fs.path(self.dir), "w") as f:
+                    json.dump({"server_installs": {"netcup:" + sid: record}}, f)
+                with self.assertRaises(KiwiError):
+                    fs.read(self.dir, strict=True)
+
     def test_no_writer_replaces_unreadable_install_records(self):
         for bad in ('{"installed_media":', '{"applied":[]}', '{"installed_media":false}', '{"server_installs":{"netcup:7":0}}'):
             for write in (lambda: fs.change(self.dir, lambda s: s.update(other=1)),
@@ -168,31 +196,57 @@ class TestChange(Base):
 
 
 class TestTrade(Base):
-    def test_broken_outbox_stops_the_sync_before_any_replacement(self):
+    def test_sync_keeps_every_broken_outbox_and_warns_where(self):
         self.joined()
         fs.mark_handed(self.dir)
         path = os.path.join(self.dir, fs.OUTBOX)
-        mine = {"installed_media": {"gate": "one"}, "backup_clients": {"lime": ["gate"]}}
-        node = Node(self, {"applied": {"pear": 2}})
+        folder = os.path.dirname(path)
+        node = Node(self, {"applied": {"pear": 2}, "backup_clients": {"lime": ["gate"]}})
+        kept = {}
         for bad in ("[", "{}", "[null]", '[["set", [], 1, 5]]', '[["set", ["applied", {}], 1, 5]]', '[["del", ["applied"], null, true]]',
-                    '[["set", ["server_installs", "netcup:7"], {}, 5]]'):
-            fs._write(self.dir, mine)
-            with open(path, "w") as f:
-                f.write(bad)
-            for act in (lambda: cs.trade_state(self.dir, node), lambda: fs.take(self.dir, {}),
-                        lambda: fs.change(self.dir, lambda s: s.update(other=1))):
-                with self.subTest(bad=bad):
-                    with self.assertRaisesRegex(KiwiError, path):
-                        act()
-                    self.assertEqual(fs.read(self.dir), mine)
-                    with open(path) as f:
-                        self.assertEqual(f.read(), bad)
-        self.assertFalse(node.sent)
+                    '[["set", ["server_installs", "netcup:7"], {}, 5]]', '[["set", ["applied", true], 3, 5]]', "["):
+            with self.subTest(bad=bad):
+                before = set(os.listdir(folder))
+                with open(path, "w") as f:
+                    f.write(bad)
+                with contextlib.redirect_stderr(io.StringIO()) as warning:
+                    self.assertTrue(cs.trade_state(self.dir, node))
+                self.assertEqual(node.sent[-1], [])
+                self.assertEqual(fs.read(self.dir), fs.read(node.dir))
+                self.assertFalse(os.path.exists(path))
+                saved, = set(os.listdir(folder)) - before
+                kept[os.path.join(folder, saved)] = bad
+                self.assertIn("warning", warning.getvalue())
+                self.assertIn(os.path.join(folder, saved), warning.getvalue())
+        for saved, bad in kept.items():
+            with open(saved) as f:
+                self.assertEqual(f.read(), bad)
+
+    def test_an_apply_can_save_and_sync_after_an_unreadable_outbox(self):
+        self.joined()
+        path = os.path.join(self.dir, fs.OUTBOX)
+        with open(path, "wb") as f:
+            f.write(b"\xff")
+        with contextlib.redirect_stderr(io.StringIO()) as warning:
+            fs.change(self.dir, lambda s: s.update(applied={"lime": 1}), strict=True)
+        self.assertIn(path, warning.getvalue())
+        self.assertEqual(fs.outbox(self.dir)[0][:3], ["set", ["applied", "lime"], 1])
+        node = Node(self)
+        self.assertTrue(cs.trade_state(self.dir, node))
+        self.assertEqual(fs.read(node.dir), {"applied": {"lime": 1}})
+        self.assertFalse(fs.outbox(self.dir))
+
+    def test_pull_and_push_go_on_after_a_broken_outbox(self):
+        self.joined()
+        node = Node(self, {"applied": {"pear": 2}})
         for sync, move in ((cs.pull_api, "_pull_api"), (cs.push_api, "_push_api")):
-            with mock.patch.object(cs, move, return_value=(0, node)) as called:
-                with self.assertRaisesRegex(KiwiError, path):
-                    sync(self.dir, "fleet.yaml")
-                called.assert_not_called()
+            with open(os.path.join(self.dir, fs.OUTBOX), "w") as f:
+                f.write("[")
+            with mock.patch.object(cs, move, return_value=(1, node)) as called, contextlib.redirect_stderr(io.StringIO()) as warning:
+                self.assertEqual(sync(self.dir, "fleet.yaml"), 1)
+                called.assert_called_once()
+                self.assertIn(fs.OUTBOX, warning.getvalue())
+                self.assertEqual(fs.read(self.dir), fs.read(node.dir))
 
     def test_the_control_nodes_state_becomes_this_copys(self):
         # the case of 21 Nov: the control node applied lime with what it has now; this copy

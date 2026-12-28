@@ -14,6 +14,7 @@ state before and after: two computers that change different machines' lines neve
 import copy
 import json
 import os
+import tempfile
 import time
 
 from . import util
@@ -61,7 +62,7 @@ def _readable(state):
     return (isinstance(state, dict) and all(isinstance(state.get(k, {}), dict) for k in ("installed_media", "applied", "server_installs"))
             and all(isinstance(mid, str) and mid for mid in state.get("installed_media", {}).values())
             and all(isinstance(at, (int, float)) and not isinstance(at, bool) for at in state.get("applied", {}).values())
-            and all(server.startswith("netcup:") and server[7:].isdigit() and isinstance(r, dict)
+            and all(isinstance(server, str) and server.startswith("netcup:") and server.isascii() and server[7:].isdigit() and isinstance(r, dict)
                     and all(isinstance(r.get(k), str) and r[k] for k in ("name", "key", "media", "target"))
                     and ("finished" not in r or isinstance(r["finished"], dict)
                          and all(isinstance(r["finished"].get(k), str) and r["finished"][k] for k in ("media", "key")))
@@ -111,6 +112,10 @@ def diff(before, after, at=()):
     return steps
 
 
+def _record_step(op, where, value):
+    return len(where) == 2 and (op == "del" or op == "set" and _readable({where[0]: {str(where[1]): value}}))
+
+
 def apply(state, steps, stamps=None, now=None):
     """`state` with the steps done (in place, and returned). A step that does not fit (a path
     through something that is no map) is left out: the keeper's state stays whole."""
@@ -123,9 +128,17 @@ def apply(state, steps, stamps=None, now=None):
             continue
         # A finish can arrive on either side of a sync, even in the same second as the next start.
         # Compare with the record left by the preceding step, including a start in this very outbox.
-        old = state.get("server_installs", {}).get(where[-1]) if where[:-1] == ["server_installs"] else None
+        old = None
+        if where[0] == "server_installs":
+            # Only a whole record can say which install a change belongs to. A deletion names no key.
+            records = state.get("server_installs", {})
+            if not isinstance(records, dict) or not _record_step(op, where, step[2] if len(step) > 2 else None):
+                continue
+            old = records.get(where[1])
+            if old and op == "del" and old["pending"]:
+                continue
         follows = False
-        if old and op == "set" and len(step) > 2 and isinstance(step[2], dict):
+        if old and op == "set":
             new = step[2]
             if new.get("pending") is False:
                 if new.get("key") != old["key"]:
@@ -176,27 +189,31 @@ def apply(state, steps, stamps=None, now=None):
 
 
 def outbox(fleet_dir):
-    p = os.path.join(fleet_dir, OUTBOX)
-    try:
-        steps = json.loads(util.read_text(p))
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError):
-        steps = None
-    # Only _timed writes this file. Treating a broken step as sent would lose the change here too.
     def readable(s):
         if not isinstance(s, list) or len(s) != 4:
             return False
         op, where, value, when = s
-        if not isinstance(where, list) or not where or not all(isinstance(k, (str, int)) for k in where) or type(when) not in (int, float):
+        if not isinstance(where, list) or not where or not all(type(k) in (str, int) for k in where) or type(when) not in (int, float):
             return False
         if where[0] in ("server_installs", "installed_media", "applied"):
-            return len(where) == 2 and (op == "del" or op == "set" and _readable({where[0]: {str(where[1]): value}}))
+            return _record_step(op, where, value)
         return op in ("set", "del", "add", "remove")
 
-    if not isinstance(steps, list) or not all(readable(s) for s in steps):
-        raise util.KiwiError("Cannot read the changes in %s. Repair the file before syncing." % p)
-    return steps
+    # A sync looks here outside change(). Never put aside a new file an apply wrote after our read.
+    p = os.path.join(fleet_dir, OUTBOX)
+    with lock(fleet_dir):
+        try:
+            steps = json.loads(util.read_text(p))
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError):
+            steps = None
+        if isinstance(steps, list) and all(readable(s) for s in steps):
+            return steps
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(p), prefix=os.path.basename(p) + ".unreadable-", delete=False) as saved:
+            os.replace(p, saved.name)
+        util.warn("Cannot read the changes in %s. Kept them in %s." % (p, saved.name))
+        return []
 
 
 def _set_outbox(fleet_dir, steps):

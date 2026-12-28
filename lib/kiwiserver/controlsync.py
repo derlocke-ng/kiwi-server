@@ -1989,8 +1989,8 @@ def media_api(fleet_dir, fleet_name, host, folder, key=None):
                 size = api.fetch(path, tmp, progress)
                 if util.sha256_file(tmp) != info.get("sha256"):
                     raise KiwiError("The install media changed during the download. Fetch them again.")
-                rec, mid = info.get("install") or {}, info.get("media_id")
-                if rec and (rec.get("sha256") != info["sha256"] or rec.get("id") != mid or rec.get("name") != host):
+                rec, mid = info.get("install", {}), info.get("media_id")
+                if not isinstance(rec, dict) or rec and (rec.get("sha256") != info["sha256"] or rec.get("id") != mid or rec.get("name") != host):
                     raise KiwiError("These install media do not match their build. Make them again.")
                 for end in (".id", ".install", ".bare"):
                     with contextlib.suppress(FileNotFoundError):
@@ -1999,7 +1999,8 @@ def media_api(fleet_dir, fleet_name, host, folder, key=None):
                 if mid:
                     util.write_text(dest + ".id", mid + "\n")
                 if rec:
-                    util.write_text(dest + ".install", json.dumps(rec) + "\n", 0o600)
+                    from . import install
+                    install.keep(dest, rec)
                     if rec.get("bare") is True:
                         util.write_text(dest + ".bare", "this ISO carries no role and none of its secrets\n")
                 return dest, size

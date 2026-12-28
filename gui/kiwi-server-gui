@@ -9759,7 +9759,7 @@ class Window(Adw.ApplicationWindow):
 
         def resp(_d, r):
             if r == "go":
-                if media.endswith(".iso") and not installmod.saved_media(self.doc.path, h, media):
+                if media.endswith(".iso") and not installmod.saved_media(self.doc.path, h, media, sha=True):
                     self.toast(installmod.MAKE_AGAIN, "warning")
                     return
                 dev = sticks[pick.get_selected()][0]

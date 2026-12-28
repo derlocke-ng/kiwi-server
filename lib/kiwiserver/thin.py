@@ -41,7 +41,7 @@ def stamp(path):
     """A replacement of either file, even one the same size and age, needs a new check of the bytes."""
     own = _stamp(path)
     data = _read(path) if path.endswith(END) else None
-    return (own, _stamp(data["base"])) if data else own
+    return own + _stamp(data["base"]) if data else own
 
 
 def _read(path):

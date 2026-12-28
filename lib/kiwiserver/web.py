@@ -3604,7 +3604,7 @@ def make_app(control: Control):
         out = []
         for h in info.get("hosts") or []:
             s = said.get(h["name"])
-            media = control.media_state(h["name"], sha=h.get("target") != "armbian", building=busy)
+            media = control.media_state(h["name"], building=busy)
             image = media.get("install") or h       # without media the warning describes the proposed build
             out.append({"name": h["name"], "hostname": h["hostname"], "role": h["role"], "standby_of": h.get("standby_of") or "", "second_of": h.get("second_of") or "",
                         "going_back": bool(h.get("going_back")), "standby_waits": control.standby_waits(h["name"]) if h.get("going_back") else None,
@@ -4307,6 +4307,18 @@ def make_app(control: Control):
             return JSONResponse({"error": why, "wrong": {"code": why}}, status_code=400)
         return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
+    async def hoster_answer(handle):
+        # Kiwi opens the login address from this first answer. It asks again only for the list of servers.
+        s = control.hoster_state(handle) or {}
+        for _ in range(150):
+            if s.get("state") != "starting":
+                break
+            await asyncio.sleep(0.1)
+            s = control.hoster_state(handle) or {}
+        return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
+                             "state": s.get("state") or "failed", "error": s.get("error") or ""},
+                            headers={"Cache-Control": "no-store"})
+
     @app.post("/api/setup/hoster")
     async def api_setup_hoster(request: Request):
         """{code, hoster} -> {handle, url, user_code, state, error}: the page's "Sign in and pick it", for the
@@ -4337,10 +4349,7 @@ def make_app(control: Control):
             handle = await run_in_threadpool(control.hoster_start, hoster, code, who)
         except KiwiError as e:
             return JSONResponse({"error": str(e), "wrong": {}}, status_code=400)
-        s = control.hoster_state(handle) or {}       # the same handle gives the login page as soon as the provider answers
-        return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
-                             "state": s.get("state") or "failed", "error": s.get("error") or ""},
-                            headers={"Cache-Control": "no-store"})
+        return await hoster_answer(handle)
 
     @app.get("/api/setup/hoster/{handle}")
     def api_setup_hoster_state(handle: str):
@@ -5153,6 +5162,8 @@ def make_app(control: Control):
             return RedirectResponse("/hosts/" + name, status_code=303)
         path = thin.find(os.path.join(control.media_dir(), name, state["file"])) or ""
         answer, _part = media_send(request, path, state["sha256"], MEDIA_TYPES[state["kind"]])
+        if answer.status_code in (404, 409):
+            return went(request, "/hosts/" + name, error=json.loads(answer.body)["error"], status=answer.status_code)
         if answer.status_code in (200, 206):
             control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
         return answer
@@ -5201,8 +5212,10 @@ def make_app(control: Control):
 
     def media_json(name, busy=None, sha=False, desktop=False):
         """{state, size, kind, file, sha256, url}: a machine's or desktop's install media for the API."""
-        return dict(control.media_state(name, sha=sha, building=busy, desktop=desktop),
-                    url="/api/%s/%s/media" % ("desktops" if desktop else "machines", urllib.parse.quote(name)))
+        state = control.media_state(name, sha=sha, building=busy, desktop=desktop)
+        if not sha:
+            state.pop("install", None)
+        return dict(state, url="/api/%s/%s/media" % ("desktops" if desktop else "machines", urllib.parse.quote(name)))
 
     def next_step(name, busy=None):
         """The machine's card under Setup steps (step_json), or None: what Kiwi shows after adding it."""
@@ -5429,10 +5442,7 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         control.audit(who, "signing in at the hosting provider %s" % provider, address=address(request))
-        s = control.hoster_state(handle) or {}
-        return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
-                             "state": s.get("state") or "failed", "error": s.get("error") or ""},
-                            headers={"Cache-Control": "no-store"})
+        return await hoster_answer(handle)
 
     @app.get("/api/hosters/{provider}/login/{handle}")
     def api_hoster_login_state(request: Request, provider: str, handle: str):
@@ -5498,7 +5508,7 @@ def make_app(control: Control):
             return JSONResponse({"error": str(e), "state": "none"}, status_code=409), ""
         except OSError:
             return JSONResponse({"error": "it has no install media here", "state": "none"}, status_code=404), ""
-        size = thin.size(path) if path.endswith(thin.END) else os.fstat(fh.fileno()).st_size
+        size = fh.seek(0, os.SEEK_END)      # a build may already have put another image under the same name
         span = media_range(request, size, sha)
         headers = {"Cache-Control": "no-store", "X-Content-SHA256": sha, "ETag": '"%s"' % sha,
                    "Accept-Ranges": "bytes", "Content-Disposition": 'attachment; filename="%s"' % thin.name_of(path)}
@@ -8899,7 +8909,7 @@ def make_app(control: Control):
             if shown:
                 control.audit(user(request), "rescue password shown", hosts=[name], address=address(request))
         answer = shared_place(request, "/machines", uimod.server_place(name, server, shown))
-        if server.get("waiting") and not shown and not wants_json(request):
+        if server.get("waiting") and not shown:
             answer.headers["Refresh"] = "3"
         return answer
 

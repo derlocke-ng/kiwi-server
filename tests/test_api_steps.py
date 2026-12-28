@@ -121,7 +121,7 @@ class TestSteps(WebBase):
 
     def network(self, info):
         media = (lambda name: ("/ram/media/%s/%s.iso" % (name, name), SIZES[name]) if name in SIZES else None)
-        def record(name):
+        def record(name, sha=False):
             row = next(h for h in info["hosts"] if h["name"] == name)
             return {"id": "test", "sha256": None, "target": row.get("target", "ucore"), "scratch": row.get("scratch_disk", "")}
         def saved(path, name, folder):

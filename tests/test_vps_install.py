@@ -116,6 +116,76 @@ class TestInstall(unittest.TestCase):
         self.assertIn(key, said)       # even after the control node has dropped its local copy
         self.assertIn("kiwi-server build", said)
 
+    def test_disk_boot_no_longer_needs_the_local_image(self):
+        client = provider()
+        def poll(sid):
+            if client.attach_iso.called:
+                os.unlink(self.f.resolve_path("output/gate/gate.iso"))
+                client.state.side_effect = ["SHUTOFF"]
+            return "RUNNING"
+        client.state.side_effect = poll
+        rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
+        self.assertEqual(rc, 0, said)
+        self.assertEqual(client.power.call_args_list, [mock.call(7, False), mock.call(7, True), mock.call(7, True)])
+        self.assertFalse(cli.fleet_state(self.f)["server_installs"]["netcup:7"]["pending"])
+
+    def test_disk_boot_requires_the_installer_to_be_gone(self):
+        client = provider()
+        client.detach_iso.side_effect = None
+        rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
+        self.assertEqual(rc, 1, said)
+        self.assertEqual(client.power.call_args_list, [mock.call(7, False), mock.call(7, True)])
+        self.assertTrue(cli.fleet_state(self.f)["server_installs"]["netcup:7"]["pending"])
+
+    def test_an_unknown_attachment_is_not_an_empty_drive(self):
+        client = netcup.Netcup("")
+        for reply in ({}, {"isoAttached": True}, {"isoAttached": True, "iso": ""}):
+            with self.subTest(reply=reply), mock.patch.object(client, "api", return_value=reply):
+                with self.assertRaises(util.KiwiError):
+                    client.attached_iso(7)
+
+    def test_rejected_installer_leaves_the_disk_as_it_was(self):
+        for state, fails in (("RUNNING", False), ("SHUTOFF", False), ("RUNNING", True)):
+            with self.subTest(state=state, fails=fails):
+                client, messages = provider(), []
+                client.state.side_effect = [state]
+                client.attach_iso.side_effect = util.KiwiError("refused")
+                if fails:
+                    client.power.side_effect = [None, util.KiwiError("cannot start")]
+                order = ["HDD", "NETWORK"]
+                server = {"id": 7, "serverLiveInfo": {"bootorder": order}}
+                with self.assertRaisesRegex(util.KiwiError, "refused"):
+                    netcup.install(client, server, self.f.resolve_path("output/gate/gate.iso"), "new", messages.append)
+                client.boot_order.assert_called_once_with(7, order)
+                self.assertEqual(client.power.call_args_list, [mock.call(7, False), mock.call(7, True)] if state == "RUNNING" else [])
+                if fails:
+                    self.assertIn("server is off", " ".join(messages).lower())
+                    self.assertIn("cannot start", " ".join(messages))
+
+    def test_rollback_checks_what_is_attached_after_restoring_the_order(self):
+        for attached in ("new", "another.iso", util.KiwiError("unknown")):
+            with self.subTest(attached=attached):
+                client, messages = provider(), []
+                def changed(sid, order):
+                    client.attached_iso.side_effect = [attached]
+                client.boot_order.side_effect = changed
+                check = mock.Mock(side_effect=[None, util.KiwiError("refused")])
+                with self.assertRaisesRegex(util.KiwiError, "refused"):
+                    netcup.install(client, {"id": 7}, self.f.resolve_path("output/gate/gate.iso"), "new", messages.append, check)
+                client.power.assert_called_once_with(7, False)
+                self.assertIn("server is off", " ".join(messages).lower())
+
+    def test_a_lost_ram_power_reply_leaves_its_image_in_place(self):
+        client = provider()
+        client.attached_iso.return_value = "old"
+        client.power.side_effect = [None, util.KiwiError("lost reply")]
+        with self.assertRaisesRegex(util.KiwiError, "lost reply"):
+            netcup.boot_live(client, {"id": 7}, self.f.resolve_path("output/gate/gate.iso"), "new", mock.Mock(), lambda: None, None, "old")
+        self.assertEqual(client.attached_iso.return_value, "new")
+        client.detach_iso.assert_not_called()
+        client.delete_iso.assert_not_called()
+        self.assertEqual(client.power.call_args_list, [mock.call(7, False), mock.call(7, True)])
+
     def test_a_running_installer_is_left_alone_after_a_lost_reply(self):
         client = provider()
         client.power.side_effect = [None, util.KiwiError("away")]
@@ -358,6 +428,44 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(client.upload_iso.call_args.args[1], os.path.join(folder, "gate", "gate.iso"))
         self.assertEqual(util.read_text(self.f.resolve_path("output/gate/gate.iso")), "iso")
 
+    def test_the_build_question_names_the_machine(self):
+        os.unlink(self.f.resolve_path("output/gate/gate.iso"))
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="n") as answer:
+            rc, said = run(provider(), "next", self.path, "gate", "--install-again")
+        self.assertEqual(rc, 0, said)
+        self.assertIn("Make the install media for gate", answer.call_args.args[0])
+
+    def test_listing_the_next_step_does_not_read_the_iso(self):
+        h = self.f.hosts["gate"]
+        out = cli.Outputs(self.f.resolve_path("output"), h)
+        with mock.patch.object(installmod.thin, "open_media", wraps=installmod.thin.open_media) as opened:
+            self.assertNotEqual(cli.next_step(self.f, {}, h, [], out)[1], installmod.MAKE_AGAIN)
+            opened.assert_not_called()
+            old = os.stat(out.iso)
+            util.write_text(out.iso, "bad")
+            os.utime(out.iso, ns=(old.st_atime_ns, old.st_mtime_ns))
+            self.assertEqual(cli.next_step(self.f, {}, h, [], out)[1], installmod.MAKE_AGAIN)
+            opened.assert_not_called()
+
+    def test_a_superscript_is_a_name_and_a_decimal_is_a_number(self):
+        self.assertIsNone(installmod.number({}, "gate", "²"))
+        self.assertEqual(installmod.number({}, "gate", "７"), 7)
+        plan = installmod.saved(self.path, "gate", override="²", sid=7)
+        self.assertIn("7 (²)", installmod.question(plan))
+
+    def test_two_plain_jobs_cannot_install_the_same_server(self):
+        util.write_text(self.path, util.read_text(self.path).replace("    role: node", "    role: node\n    vps: {provider: netcup, server: 7}"))
+        c = control.Control(self.path)
+        with mock.patch.object(c, "locked", return_value=False), mock.patch.object(c, "fleet_info", return_value={}), mock.patch.object(c, "_start_job") as start:
+            first = c.start("setup", ["gate"])
+            for name in ("gate", "sh3"):
+                with self.subTest(name=name), self.assertRaisesRegex(util.KiwiError, first):
+                    c.start("setup", [name])
+            self.assertEqual(start.call_count, 1)
+            c._release_job(start.call_args.args[0])
+            c.start("setup", ["sh3"])
+            self.assertEqual(start.call_count, 2)
+
     def test_a_change_during_upload_stops_before_power_off(self):
         client = provider()
         client.upload_iso.side_effect = lambda *a, **kw: util.write_text(self.path, util.read_text(self.path).replace("server: 7", "server: 8"))
@@ -496,6 +604,20 @@ class TestInstall(unittest.TestCase):
             self.assertEqual(installmod.media_id(path), "")
             self.assertFalse(os.path.exists(path + ".bare"))
 
+    def test_a_bad_download_record_leaves_the_old_media_alone(self):
+        api = mock.Mock()
+        path = self.f.resolve_path("output/gate/gate.iso")
+        api.fetch.side_effect = lambda _, dest, progress: util.write_text(dest, "new image")
+        import hashlib
+        sha = hashlib.sha256(b"new image").hexdigest()
+        for rec in (["broken"], [], "no", False, {"id": "new", "name": "gate", "sha256": "another"}):
+            api.call.return_value = (200, {"state": "ready", "file": "gate.iso", "sha256": sha, "media_id": "new", "install": rec})
+            with self.subTest(rec=rec), mock.patch.object(controlsync, "run_api", return_value=True), mock.patch.object(controlsync, "api_for", return_value=(api, None)):
+                with self.assertRaises(util.KiwiError):
+                    controlsync.media_api(self.f.dir, "fleet.yaml", "gate", self.f.resolve_path("output"))
+                self.assertEqual(util.read_text(path), "iso")
+                self.assertTrue(installmod.built(path)["bare"])
+
     def test_ram_media_keep_the_disk_they_were_made_for(self):
         path = self.f.resolve_path("output/gate/gate.iso")
         saved = util.read_text(self.path).replace("ucore", "coreos-ram")
@@ -547,8 +669,9 @@ class TestInstall(unittest.TestCase):
                 client.attached_iso.side_effect = attached
                 rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
                 self.assertEqual(rc, 1, said)
-                self.assertEqual(client.power.call_args_list, [mock.call(7, False)])
+                self.assertEqual(client.power.call_args_list, [mock.call(7, False), mock.call(7, True)])
                 client.detach_iso.assert_called_once_with(7)
+                self.assertIsNone(client.attached_iso.return_value)
 
     def test_failed_ram_start_restores_only_kiwis_previous_image(self):
         util.write_text(self.path, util.read_text(self.path).replace("ucore", "coreos-ram"))
@@ -556,16 +679,20 @@ class TestInstall(unittest.TestCase):
         first = provider()
         self.assertEqual(run(first, "vps", "install", self.path, "gate", "--yes")[0], 0)
         old = first.attached_iso.return_value
-        for previous in (old, "rescue.iso"):
+        for at, previous in enumerate((old, "rescue.iso"), 1):
             with self.subTest(previous=previous):
                 self.fresh()
                 client = provider()
                 client.attached_iso.return_value = previous
-                client.power.side_effect = [None, util.KiwiError("lost reply")]
+                def attach(sid, key):
+                    client.attached_iso.return_value = key
+                    fleetstate.receive(self.f.dir, [["set", ["applied", "gate"], at]])
+                client.attach_iso.side_effect = attach
                 rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
                 self.assertEqual(rc, 1, said)
                 client.detach_iso.assert_called_once_with(7)
                 self.assertEqual(client.attached_iso.return_value, old if previous == old else None)
+                self.assertEqual(client.power.call_args_list, [mock.call(7, False)] + ([mock.call(7, True)] if previous == old else []))
                 client.delete_iso.assert_not_called()
 
     def test_a_pending_ram_image_cannot_erase_a_removed_scratch_disk(self):
@@ -738,7 +865,8 @@ class TestInstall(unittest.TestCase):
                     old_install = cli.fleet_state(self.f)["server_installs"]["netcup:7"]
                     self.assertTrue(old_install["pending"])
                     self.assertEqual(old_install["key"], client.upload_iso.call_args.args[0])
-                    self.assertNotIn(mock.call(7, True), client.power.call_args_list)
+                    self.assertEqual(mock.call(7, True) in client.power.call_args_list, failure == "attach_iso")
+                    self.assertIsNone(client.attached_iso.return_value)
 
     def test_a_lost_answer_to_start_keeps_the_record(self):
         client = provider()
@@ -818,7 +946,8 @@ class TestInstall(unittest.TestCase):
             client.attach_iso.side_effect = attached
             rc, said = run(client, "next", self.path, "gate", "--yes")
             self.assertEqual(rc, 1, said)
-            self.assertEqual(client.power.call_args_list, [mock.call(7, False)])
+            self.assertEqual(client.power.call_args_list, [mock.call(7, False), mock.call(7, True)])
+            self.assertIsNone(client.attached_iso.return_value)
             client.detach_iso.assert_called_once_with(7)
             self.assertEqual(cli.fleet_state(self.f)[key], {"gate": value})
             self.assertTrue(cli.fleet_state(self.f)["server_installs"]["netcup:7"]["pending"])
@@ -847,7 +976,7 @@ class TestRebuild(unittest.TestCase):
         tree = ast.parse(util.read_text(os.path.join(ROOT, "gui", "kiwi-server-gui")))
         classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
         nodes = [classes["RebuildDialog"]] + [n for n in classes["Window"].body if isinstance(n, ast.FunctionDef)
-                                               and n.name in ("guide_step", "install_at", "set_up_in_a_minute", "after_spawn")]
+                                               and n.name in ("guide_step", "stick_button", "ask_stick", "install_at", "set_up_in_a_minute", "after_spawn")]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "kiwi-server-gui", "exec"), ns)
         self.ns = ns
         self.win = mock.Mock(status={"gate": {"provider": "netcup", "role": "master", "modules": ["backup"]}})
@@ -939,3 +1068,20 @@ class TestRebuild(unittest.TestCase):
             self.assertEqual(label, "Set up")
             self.assertEqual("Write stick" in str(words), matches)
             self.assertEqual("Make them again" in str(words), not matches)
+
+    def test_only_writing_the_stick_checks_the_bytes(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.win.doc.path = TestInstall.network(self, folder)
+        self.win.phase_of.return_value = "install"
+        self.win.status["gate"].pop("provider")
+        self.win.media_file.return_value = iso = os.path.join(folder, "output", "gate", "gate.iso")
+        self.gtk.DropDown.new_from_strings.return_value.get_selected.return_value = 0
+        with mock.patch.object(installmod.thin, "open_media", return_value=io.BytesIO(b"bad")) as opened:
+            self.assertIn("Write stick", str(self.ns["guide_step"](self.win, "gate")[0]))
+            self.assertIsNotNone(self.ns["stick_button"](self.win, "gate"))
+            self.ns["ask_stick"](self.win, "gate", iso, [("/dev/sdb", "stick")], {})
+            opened.assert_not_called()
+            self.adw.AlertDialog.return_value.connect.call_args.args[1](None, "go")
+            opened.assert_called_once_with(iso)
+            self.win.toast.assert_called_once_with(installmod.MAKE_AGAIN, "warning")
+            self.win.spawn.assert_not_called()

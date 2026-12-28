@@ -331,6 +331,12 @@ class TestFirstRunApi(StoreBase):
         self.assertEqual(self.call("GET", "/api/setup")[1]["code_state"], "waiting")
         self.assertEqual(self.setup(None, public)[0], 200)
 
+    def test_first_run_waits_for_the_login_address(self):
+        ready = {"state": "signing-in", "url": "https://login.example/x", "user_code": "WDJB-MJHT"}
+        with mock.patch.object(self.c, "hoster_start", return_value="mine"), mock.patch.object(self.c, "hoster_state", side_effect=[{"state": "starting"}, ready]):
+            st, out, _h = self.call("POST", "/api/setup/hoster", {"code": self.c.setup_code(), "hoster": "netcup"})
+        self.assertEqual((st, out), (200, dict(ready, handle="mine", error="")))
+
     @needs_setup_keys
     def test_the_hosting_provider_from_the_app(self):
         _secret, public = store.keygen(False)
@@ -347,7 +353,7 @@ class TestFirstRunApi(StoreBase):
             st, out, headers = self.call("POST", "/api/setup/hoster", {"code": self.c.setup_code(), "hoster": "netcup"})
             self.assertEqual(st, 200, out)
             self.assertEqual(headers.get("Cache-Control"), "no-store")
-            self.assertIn(out["state"], ("starting", "signing-in"))
+            self.assertEqual((out["url"], out["user_code"]), ("https://login.example/x", "WDJB-MJHT"))
             handle = out["handle"]
             for _ in range(200):
                 st, s, _h = self.call("GET", "/api/setup/hoster/" + handle)

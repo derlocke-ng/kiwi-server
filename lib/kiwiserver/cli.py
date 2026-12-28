@@ -2715,7 +2715,7 @@ def cmd_next(args):
             plan = now
 
     def make_media():
-        if not go("Make the install media for %s (a file of about 1 GB; this takes a few minutes)?"):
+        if not go("Make the install media for %s (about 1 GB)? This takes a few minutes." % h.name):
             return False
         build()
         return True

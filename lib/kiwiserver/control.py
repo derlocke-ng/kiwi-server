@@ -581,7 +581,7 @@ class Control:
         self._unwritten = {}                  # a job's id -> its state, when its file could not be written (RAM full)
         self._queue = []                      # the jobs that wait for their turn, in their order (docs/design/jobs.md)
         self._going = {}                      # a job past the queue, until its end: its id -> its machines, or EVERY
-        self._installs = {}                   # job id -> each job that can install a server
+        self._installs = {}                   # job id -> job and its server number, where known
         self._turns = threading.Condition()   # for both: the queue moves when a job ends, is stopped or is asked for
         self.look_lock = threading.Lock()     # one look at a time; it does not wait for a job (refresh_status)
         self._busy = None                     # the machines the running job works on; EVERY: all of them
@@ -5510,10 +5510,12 @@ class Control:
             # A plain next can install too. A second click must not wait for the first install to let go of
             # the server. Keep each job until its own end: stopping a waiter must not hide a running job.
             with self._turns:
-                for first in self._installs.values():
-                    if again and first["hosts"] == meta["hosts"] and first["state"] in ("waiting", "running"):
-                        raise KiwiError("The install of %s is already in job %s." % (hosts[0], first["id"]))
-                self._installs[jid] = meta
+                sid = plan and plan["sid"]
+                for first, server in self._installs.values():
+                    same = first["hosts"] == meta["hosts"] or sid is not None and server == sid
+                    if (again or plan) and same and first["state"] in ("waiting", "running"):
+                        raise KiwiError("The install of %s is already in job %s." % (first["hosts"][0], first["id"]))
+                self._installs[jid] = meta, sid
         try:
             join_wait = self.media_join_group(action, hosts, user, only, again, plan)
             if join_wait:
@@ -7852,9 +7854,9 @@ class Control:
         self._sums[path] = (st.st_size, st.st_mtime_ns, h.hexdigest())
         return h.hexdigest()
 
-    def media_record(self, name):
+    def media_record(self, name, sha=False):
         from . import install
-        return install.saved_media(self.fleet_path, name, os.path.join(self.media_dir(), name, name + ".iso"))
+        return install.saved_media(self.fleet_path, name, os.path.join(self.media_dir(), name, name + ".iso"), sha)
 
     def media_state(self, name, sha=False, building=None, desktop=False):
         """A machine's or desktop's install media as the API gives them: {state, size, kind, file, sha256, outdated}. `state`:
@@ -7869,13 +7871,13 @@ class Control:
         file = thin.name_of(path)
         kind = next(k for end, k in self.MEDIA_KINDS if file.endswith(end))
         if kind == "iso" and not desktop:
-            rec = self.media_record(name)
+            rec = self.media_record(name, sha)
             if not rec:
                 return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": True}
-            state = {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": rec["sha256"],
+            state = {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": rec["sha256"], "install": rec,
                      "outdated": self.media_outdated(name)}
             if sha:
-                state.update(media_id=rec["id"], install=rec)
+                state["media_id"] = rec["id"]
             return state
         have = self._sums.get(path)
         try:
@@ -8086,11 +8088,13 @@ class Control:
 
                 def work():
                     try:
-                        look["answer"] = self._vps_snapshots(name)
+                        result = self._vps_snapshots(name)
                     except subprocess.TimeoutExpired:
-                        look["answer"] = {"error": "Its provider took too long to answer."}
-                    except (KiwiError, OSError) as e:
-                        look["answer"] = {"error": str(e)}
+                        result = {"error": "Its provider took too long to answer."}
+                    except Exception as e:      # even a bad reply must end the page's wait
+                        result = {"error": util.in_words(e) or "The hosting provider did not answer."}
+                    with self._vps_lock:
+                        look["answer"] = result
                 threading.Thread(target=work, daemon=True).start()
             answer = look.get("answer")
             if answer is not None:

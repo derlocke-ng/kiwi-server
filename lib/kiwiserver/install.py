@@ -37,17 +37,24 @@ def made(h, iso):
     if h.target == "coreos-ram":           # no installer to make one; never inherit a disk installer's id
         util.write_text(iso + ".id", os.urandom(8).hex() + "\n")
     record = dict(disks(h), id=media_id(iso), bare=os.path.isfile(iso + ".bare"), sha256=thin.sha256(path) or util.sha256_file(path))
-    util.write_text(iso + ".install", json.dumps(record) + "\n", 0o600)
+    keep(iso, record)
 
 
-def built(iso):
+def keep(iso, record):
+    # The settings and sum travel with a download. The file's identity, size and times belong to this copy.
+    util.write_text(iso + ".install", json.dumps(dict(record, stamp=thin.stamp(thin.find(iso)))) + "\n", 0o600)
+
+
+def built(iso, stamp=None):
     try:
         rec = json.loads(util.read_text(iso + ".install"))
     except (OSError, ValueError):
         return {}
     if (isinstance(rec, dict) and rec.get("id") and rec["id"] == media_id(iso) and rec.get("sha256")
             and isinstance(rec.get("bare"), bool)):
-        return rec
+        saved = rec.pop("stamp", None)
+        if stamp is None or saved == list(stamp):
+            return rec
     return {}
 
 
@@ -77,23 +84,25 @@ def checked_media(path, sha):
         raise
 
 
-def manual(h, iso):
-    """A download or stick has no upload check. Give instructions only for the bytes at hand."""
-    rec = built(iso)
+def manual(h, iso, sha=False):
+    """Setup steps need only the build record. Check the bytes when handing out the image."""
     path = thin.find(iso)
     try:
-        if path and matches(h, rec) and rec["sha256"] == _sum(path, thin.stamp(path)):
-            return rec
+        if path:
+            stamp = thin.stamp(path)
+            rec = built(iso, stamp)
+            if matches(h, rec) and (not sha or rec["sha256"] == _sum(path, stamp)):
+                return rec
     except (OSError, util.KiwiError):
         pass
     return {}
 
 
-def saved_media(path, name, iso):
+def saved_media(path, name, iso, sha=False):
     try:
         h = config.Fleet.load(path).hosts.get(name)
         if h and iso:
-            return manual(h, iso)
+            return manual(h, iso, sha)
     except (OSError, util.KiwiError):
         pass
     return {}
@@ -110,7 +119,7 @@ def record(state, name, sid):
 
 def number(state, name, ref):
     # Pages, the app and the queue use only what this network knows. A name can have had several servers.
-    if ref.isdigit():
+    if ref.isdecimal():
         return int(ref)
     known = [int(server.split(":")[1]) for server, rec in state.get("server_installs", {}).items() if rec["name"] == name]
     return known[0] if len(known) == 1 else None
@@ -202,7 +211,7 @@ def previous(p):
 
 def question(p, loud=False):
     media = "new install media" if p["build"] else "install media %s" % p["image"]["id"]
-    name = p["address"] if p["ref"].isdigit() else p["ref"]
+    name = p["address"] if p["ref"].isdecimal() else p["ref"]
     server = "%s (%s)" % (p["sid"], name) if p["sid"] and name else p["ref"]
     media_settings = p if p["build"] else p["image"]
     target = media_settings["target"]

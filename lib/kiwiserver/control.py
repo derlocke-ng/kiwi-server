@@ -558,7 +558,10 @@ class Control:
         self._kept_logs = {}                  # a job that runs: its id -> what is kept of its log so far (_mirror)
         self._restarted_jobs()
         self.store = storemod.Store(self.fleet_dir)
-        self.store.finish_swap()              # (a credential reset a power cut stopped in its last step: before anything reads)
+        try:
+            self.store.finish_swap()          # (a credential reset a power cut stopped in its last step: before anything reads)
+        except KiwiError as e:                # (the page has to come up all the same. Opening the store tries it again)
+            util.warn("control: a change of the keys is still to be finished: %s" % e)
         self.kiwi = kiwi_cmd or [sys.executable, "-m", "kiwiserver"]
         # the newest kiwi-server release of this one's major: Update network brings it here first. And the newest there
         # is: a later major is said on Home, and taken by nobody but a person

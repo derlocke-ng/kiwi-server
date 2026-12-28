@@ -427,6 +427,8 @@ class TestNames(unittest.TestCase):
         util.write_text(st.recipients, "age1" + "x" * 58)
         os.mkdir(st.runtime())
         util.write_text(os.path.join(st.runtime(), "fleet-dir"), self.tmp + "/another")
+        os.mkdir(self.tmp + "/another")
+        os.symlink(os.path.join(st.runtime(), "secrets"), self.tmp + "/another/secrets")
         self.assertEqual(self.raised(st._open, b""), "store-in-use")
         self.assertEqual(util.read_text(os.path.join(st.runtime(), "fleet-dir")), self.tmp + "/another")
 

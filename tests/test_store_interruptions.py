@@ -923,11 +923,84 @@ with mock.patch.object(util.time, 'monotonic', side_effect=[0, 60]):
                 self.assertEqual(util.read_text(path + store.KEPT), "original")
 
     def test_a_timeout_is_not_followed_by_another_save(self):
-        with mock.patch.object(store.Store, "lock", side_effect=util.LockBusy("busy")), mock.patch.object(cli, "save_store") as save:
+        """The store's own lock is not waited for twice, and what only memory has is said."""
+        own = util.LockBusy("busy", path=os.path.join(self.tmp, ".push.lock"))
+        for changed in (False, True):
+            if changed:
+                tk.write(self.mine, "mine")
+            with mock.patch.object(store.Store, "lock", side_effect=own), mock.patch.object(store.Store, "sync") as save:
+                rc, _out, err = self.run_cli("secrets", "close", self.f.path)
+            self.assertEqual(rc, 1, err)
+            self.assertIn("busy", err)
+            save.assert_not_called()
+            self.assertEqual("only in memory" in err, changed, err)
+
+    def test_a_timeout_of_another_lock_still_saves(self):
+        tk.write(self.mine, "mine")
+        with mock.patch.object(store.Store, "lock", side_effect=util.LockBusy("busy", path=os.path.join(self.tmp, "output", ".kiwi-lock"))):
             rc, _out, err = self.run_cli("secrets", "close", self.f.path)
         self.assertEqual(rc, 1, err)
-        self.assertIn("busy", err)
-        save.assert_not_called()
+        self.assertIn(b"mine", store.decrypt_file(self.key, self.st.file))
+
+    def test_the_folder_is_renamed_or_gone_while_the_store_is_open(self):
+        for gone in (False, True):
+            with self.subTest(gone=gone):
+                net, moved = os.path.join(self.tmp, "net%d" % gone), os.path.join(self.tmp, "moved%d" % gone)
+                tk.write(os.path.join(net, "secrets", "seed"), "S" * 32)
+                st = store.Store(net)
+                key, _ = st.init()
+                tk.write(os.path.join(st.link, "mine"), "written since")
+                if gone:            # restored somewhere else from its files, and the first folder deleted
+                    os.makedirs(moved)
+                    for n in (store.FILE, store.RECIPIENTS):
+                        shutil.copy(os.path.join(net, n), moved)
+                    self.assertEqual(self.refused(store.Store(moved).unlock, key), "store-in-use")
+                    shutil.rmtree(net)
+                    store.Store(moved).unlock(key)
+                else:
+                    os.rename(net, moved)
+                    self.assertNotIn(net, store.lock_all())
+                    self.assertTrue(store.Store(moved).is_open())
+                    self.assertIn(moved, store.open_stores())
+                store.Store(moved).lock()
+                self.assertFalse(store.Store(moved).is_open())
+                self.assertEqual(b"written since" in store.decrypt_file(key, os.path.join(moved, store.FILE)), not gone)
+
+    def refused(self, fn, *args):
+        with self.assertRaises(util.NamedError) as e:
+            fn(*args)
+        return e.exception.name
+
+    def test_another_password_while_a_rekey_waits_for_its_end(self):
+        api = self.api()
+        before = store.keyring_get(self.sid)
+        for moved in (False, True):
+            with self.subTest(moved=moved):
+                store.keyring_put(self.sid, before)
+                api.call.side_effect = KeyboardInterrupt
+                with self.assertRaises(KeyboardInterrupt):
+                    controlsync.move_api(self.tmp, "fleet.yaml", "", self.key)
+                new = store.keyring_get(self.sid)
+                for words, more in (("long password\nlong password\n", ()), ("long password\n", ("--off",)), ("another one\nanother one\n", ())):
+                    rc, _out, err = self.cli_in(words, "secrets", "password", self.f.path, "--password-stdin", *more)
+                    self.assertEqual(rc, 0, err)
+                note = controlsync.move_pending(self.tmp)
+                with store.keyring_lock():
+                    store.finish_items(self.sid, note, undo=not moved)
+                os.remove(os.path.join(self.tmp, controlsync.MOVE_PENDING))
+                self.assertEqual(store.unwrap(store.keyring_get(self.sid), "another one"), new if moved else before)
+                self.assertIsNone(store.keyring_get(self.sid + store.BEFORE))
+
+    def test_a_file_that_changed_after_a_cut_swap_is_kept_and_the_new_one_counts(self):
+        path = os.path.join(self.st.dir, "fleet.yaml")
+        util.write_text(path, "before", 0o600)
+        with mock.patch.object(self.st, "_swap_in", side_effect=OSError("full")), self.assertRaises(KiwiError):
+            self.st.swap({path: (b"after", 0o600)})
+        util.write_text(path, "pushed since", 0o600)
+        self.assertTrue(self.st.finish_swap())
+        self.assertEqual(util.read_bytes(path), b"after")
+        kept, = [d for d in os.listdir(self.st.dir) if d.startswith("before-save-")]
+        self.assertEqual(util.read_text(os.path.join(self.st.dir, kept, "fleet.yaml")), "pushed since")
 
     def test_password_off_keeps_another_key(self):
         other, unwrap = store.keygen()[0], store.unwrap
@@ -1013,10 +1086,12 @@ with mock.patch.object(util.time, 'monotonic', side_effect=[0, 60]):
             controlsync._take(self.tmp, "fleet.yaml", st, got, self.key, force=True)
         self.assertTrue(st.swap_begun())
         tk.write(self.f.path, "mine")
-        with self.assertRaisesRegex(KiwiError, "changed"):
-            store.Store(self.tmp).sync()
-        self.assertEqual(util.read_text(self.f.path), "mine")
-        self.assertTrue(st.swap_begun())
+        with mock.patch.object(util, "warn") as warning:        # (nobody is shut out until they tidy up by hand: the edit is kept and said)
+            store.Store(self.tmp).finish_swap()
+        kept, = [d for d in os.listdir(self.tmp) if d.startswith("before-save-")]
+        self.assertIn(kept, warning.call_args[0][0])
+        self.assertEqual((util.read_text(self.f.path), util.read_text(os.path.join(self.tmp, kept, "fleet.yaml"))), ("new fleet", "mine"))
+        self.assertFalse(st.swap_begun())
 
     def test_ssh_lock_when_the_holder_is_gone(self):
         host = types.SimpleNamespace(role_settings={"docker_dir": "-data"})

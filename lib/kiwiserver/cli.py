@@ -5510,9 +5510,23 @@ def secrets_store(args):
         ask = (lambda prompt: lines.pop(0) if lines else "") if lines is not None else getpass.getpass
         if not sys.stdin.isatty() and lines is None:
             raise KiwiError("give the passwords on stdin (--password-stdin), or run this in a terminal")
-        key = store.unwrap(held, ask("Its password now: ")) if store.is_wrapped(held) else held
+        now = ask("Its password now: ") if store.is_wrapped(held) else None
+        key = store.unwrap(held, now) if now is not None else held
+        older = store.keyring_get(sid + store.BEFORE)       # (a rekey waits for its end: the key of before gets the same password)
+
+        def change(wrapped, again):
+            changes = {held: wrapped}
+            if older:
+                with contextlib.suppress(KiwiError):        # (another password: it stays as it is)
+                    changes[older] = again(store.unwrap(older, now) if store.is_wrapped(older) else older)
+            store.rewrapped(st.dir, changes)
+            if not store.keyring_change(sid, held, wrapped):
+                return False
+            if older in changes and not store.keyring_change(sid + store.BEFORE, older, changes[older]):
+                util.warn("the controller key of before keeps the password of before in the keyring")
+            return True
         if args.off:
-            if not store.keyring_change(sid, held, key):
+            if not change(key, lambda k: k):
                 raise KiwiError("the keyring did not take the key")
             util.say("this controller opens the secret store with its keyring alone again")
             return
@@ -5520,7 +5534,7 @@ def secrets_store(args):
         if ask("The same again: ") != new:
             raise KiwiError("the two were not the same: nothing changed")
         wrapped = store.wrap(key, new)
-        if store.unwrap(wrapped, new) != key or not store.keyring_change(sid, held, wrapped):
+        if store.unwrap(wrapped, new) != key or not change(wrapped, lambda k: store.wrap(k, new)):
             raise KiwiError("the keyring did not take it: nothing changed")
         if st.is_open():
             store.remember_key(sid, key)
@@ -16216,14 +16230,19 @@ def build_parser():
     return p
 
 
-def save_store(args):
+def save_store(args, busy=None):
     """What this command changed in an open store, encrypted before it exits:
     a disk key that exists only in memory is gone with the next power cut. False: it could not be saved."""
     fleet = getattr(args, "fleet", None)
     if not fleet:
         return True
     try:
-        store.Store.for_fleet(fleet).sync()
+        st = store.Store.for_fleet(fleet)
+        if busy and busy.path in st.locks():        # (not waited for a second time)
+            if not st.is_open() or not st.differs():
+                return True
+            raise KiwiError("another process saves it. They are only in memory until the next command")
+        st.sync()
     except (KiwiError, OSError) as e:
         print("warning: changes in secrets/ were not saved to %s: %s" % (store.FILE, e), file=sys.stderr)
         return False
@@ -16274,12 +16293,12 @@ def main(argv=None):
     util.QUIET = bool(getattr(args, "quiet", False))
     if getattr(args, "fleet", None):
         util.network_zone(os.path.abspath(args.fleet))
-    rc, saved, busy = 0, True, False
+    rc, saved, busy = 0, True, None
     try:
         args.fn(args)
         sys.stdout.flush()      # a closed pipe must surface here, not in the interpreter's exit flush
     except KiwiError as e:
-        busy = isinstance(e, util.LockBusy)
+        busy = e if isinstance(e, util.LockBusy) else None
         util.error(e)           # `error: …`, and its name for a caller that asked (KIWI_NAMES=1)
         rc = 1
     except KeyboardInterrupt:
@@ -16291,10 +16310,9 @@ def main(argv=None):
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     finally:
         util.QUIET = False      # (a command whose stdout is a value or a script sets it, for itself)
-        if not busy:             # a timeout must not wait for the same lock again or save another command's changes
-            saved = save_store(args)
-            if args.fn is cmd_federate and args.other and not (args.ca or args.invite or args.accept):
-                # Linking can make a CA and sign certificates in both stores. Save both even if one failed.
-                saved = save_store(argparse.Namespace(fleet=args.other)) and saved
+        saved = save_store(args, busy)
+        if args.fn is cmd_federate and args.other and not (args.ca or args.invite or args.accept):
+            # Linking can make a CA and sign certificates in both stores. Save both even if one failed.
+            saved = save_store(argparse.Namespace(fleet=args.other), busy) and saved
     # what is not saved is not done. (Run by the control page: what the command did stands, and the page saves and judges: control.Gate)
     return rc or (1 if saved is False and not os.environ.get(util.PARENT_SAVES) else 0)

@@ -622,6 +622,26 @@ def move_items(old, new):
     return {"before": _item(old), "after": _item(new)}
 
 
+def rewrapped(fleet_dir, changes):
+    """Another password for the keys in the keyring while a rekey waits for its end: {item: the new one}. Its notes know both,
+    before the keyring has the new ones: a cut in between changes nothing."""
+    for path in ("control/move-pending.json", PUSH_WAITS, JOURNAL):
+        path = os.path.join(fleet_dir, path)
+        try:
+            note = json.loads(util.read_text(path))
+        except (OSError, ValueError):
+            continue
+        for slot in ("before", "after"):
+            for old, new in changes.items():
+                if note.get(slot) and _item(old) in _items(note, slot):
+                    note["also_" + slot] = sorted(_items(note, slot) - {note[slot]} | {_item(new)})
+        util.write_text(path, json.dumps(note) + "\n", 0o600)
+
+
+def _items(note, slot):
+    return {note[slot], *note.get("also_" + slot, [])}
+
+
 def finish_items(sid, note, undo=False, installed=None):
     """Under the keyring lock. A cut after putting back or clearing is safe to repeat."""
     before, saved = keyring_read(sid + BEFORE)
@@ -646,16 +666,16 @@ def finish_items(sid, note, undo=False, installed=None):
         except (KiwiError, OSError, ValueError):
             raise error from None
         note = move_items(old if undo else before, now)
-    if not note.get("after") or "before" not in note or before is not None and _item(before) != note["before"]:
+    if not note.get("after") or "before" not in note or before is not None and _item(before) not in _items(note, "before"):
         raise error
-    if undo and _item(now) != note["before"]:
-        if _item(now) != note["after"] or _item(before) != note["before"]:
+    if undo and _item(now) not in _items(note, "before"):
+        if _item(now) not in _items(note, "after") or _item(before) not in _items(note, "before"):
             raise error
         if not (keyring_put(sid, before) if before is not None else keyring_clear(sid)):
             raise error
         if keyring_read(sid) != (before, True):
             raise error
-    if not undo and _item(now) != note["after"]:
+    if not undo and _item(now) not in _items(note, "after"):
         raise error
     if before is not None and not keyring_clear(sid + BEFORE):
         raise error
@@ -844,6 +864,13 @@ class Store:
             if os.path.exists(self.changing):
                 raise KiwiError("a change of the secret store's keys was cut off here: %s first" % util.do("open the secret store", "kiwi-server secrets open"))
             yield
+
+    def locks(self):
+        """The files alone() waits for."""
+        out = [self.dir, os.path.join(self.dir, ".push.lock")]
+        if self.is_open():
+            out += [self.runtime(), os.path.join(self.runtime(), ".kiwi-lock")]
+        return out
 
     def _changed(self):
         with contextlib.suppress(FileNotFoundError):
@@ -1414,7 +1441,7 @@ class Store:
             util.write_text(os.path.join(self.dir, PUSH_WAITS), json.dumps(
                 {"what": "the secret store has hybrid keys here now, and the synced network data (a folder, the control node) has "
                          "not taken them yet: this controller keeps its key of before until it has", "store": j.get("store"),
-                 "keyring": j.get("keyring"), "keyfile": j.get("keyfile"), **{k: j[k] for k in ("before", "after") if k in j}}) + "\n", 0o600)
+                 "keyring": j.get("keyring"), "keyfile": j.get("keyfile"), **{k: j[k] for k in ("before", "after", "also_before", "also_after") if k in j}}) + "\n", 0o600)
         else:
             try:
                 self._drop_before(j)
@@ -1513,7 +1540,11 @@ class Store:
             if before and now != before[0]:
                 if now == util.sha256_file(new):
                     continue
-                raise util.NamedError("changed-here", "%s changed while the new files were being saved. Both files are kept. Check %s and %s" % (path, path, new))
+                # The new files count since their list was written. An error here kept the control node from starting.
+                if now:
+                    aside = tempfile.mkdtemp(prefix="before-save-", dir=self.dir)
+                    util.write_bytes(os.path.join(aside, os.path.basename(path)), util.read_bytes(path), 0o600)
+                    util.warn("%s changed after a change of the keys was cut off. The new keys count. What was there is kept in %s" % (path, aside))
             try:
                 util.settle(new, path)          # (a rename: it takes no room on a full disk)
             except OSError as e:
@@ -1776,12 +1807,28 @@ class Store:
             return None
         return d if mine and self._owns(d) else None
 
+    @staticmethod
+    def _leads_to(folder, ram):
+        try:
+            there = os.path.dirname(os.path.normpath(os.readlink(os.path.join(folder, "secrets"))))
+        except OSError:
+            return False
+        return os.path.realpath(there) == os.path.realpath(ram)
+
     def _owns(self, ram):
         # A copy made while open has the same store id and even the same absolute link.
         try:
             owner = util.read_text(os.path.join(ram, "fleet-dir"))
             if os.path.isabs(owner) and not os.path.islink(ram):
-                return os.path.realpath(owner) == os.path.realpath(self.dir)
+                if os.path.realpath(owner) == os.path.realpath(self.dir):
+                    return True
+                # The folder was renamed while it was open: its link came along, and nothing at the old name uses this one any more.
+                # Or it is gone, and this is the network restored somewhere else.
+                if self._leads_to(owner, ram) or not self._leads_to(self.dir, ram) and os.path.isdir(owner):
+                    return False
+                if self._leads_to(self.dir, ram):
+                    util.write_text(os.path.join(ram, "fleet-dir"), self.dir, 0o600)
+                return True
         except (OSError, ValueError):
             if not os.path.lexists(ram):
                 return False
@@ -2154,8 +2201,12 @@ class Store:
         with self.alone(read=True):
             if not self.is_open():
                 return False
-            digest = hashlib.sha256(snapshot(self._tree())).hexdigest()
-            return digest != self._saved_digest(self.runtime())
+            return self.differs()
+
+    def differs(self):
+        """`changed`, of an open store, without waiting for a lock: also while somebody else saves it."""
+        digest = hashlib.sha256(snapshot(self._tree())).hexdigest()
+        return digest != self._saved_digest(self.runtime())
 
     def _saved_digest(self, ram):
         try:
@@ -2310,6 +2361,8 @@ def lock_all():
     done = []
     for d in open_stores():
         try:
+            if not os.path.isdir(d):        # (renamed: its new place closes it. Deleted: what is in memory is all there is)
+                raise KiwiError("the folder is not there any more, and its secrets are still in memory. Renamed: close it there")
             Store(d).lock()
             done.append(d)
         except (KiwiError, OSError) as e:

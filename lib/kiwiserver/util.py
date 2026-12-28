@@ -55,9 +55,9 @@ class Unsaved(NamedError):
 class LockBusy(Unsaved):
     """A lock another process holds was not free in the time its caller had for it (dir_lock)."""
 
-    def __init__(self, message="another process holds the lock", short=False):
+    def __init__(self, message="another process holds the lock", short=False, path=""):
         super().__init__("lock-busy", message)
-        self.short = short
+        self.short, self.path = short, path
 
 
 class Busy(Exception):
@@ -231,8 +231,8 @@ def dir_lock(d, name=".kiwi-lock", timeout=None, busy="another process holds the
                         left = end - time.monotonic()
                         if left <= 0:
                             if wait < LOCK_WAIT and busy != "another process holds the lock":
-                                raise LockBusy(busy, short=True) from None       # the control page's shorter wait, without a local path
-                            raise LockBusy("%s. After %g seconds %s still holds %s" % (busy, wait, _holder(fd), path)) from None
+                                raise LockBusy(busy, short=True, path=path) from None       # the control page's shorter wait, without a local path
+                            raise LockBusy("%s. After %g seconds %s still holds %s" % (busy, wait, _holder(fd), path), path=path) from None
                     time.sleep(min(0.1, left))
             mine.add(key)
             try:

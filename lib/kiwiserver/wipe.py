@@ -1287,7 +1287,8 @@ def rented(fleet, host, client):
 def at_provider_now(client, server):
     """The server with what the provider has of it now: "disks" and "snapshots", each {"name", "id", ...}. A KiwiError where it names no disk:
     nothing of it is deleted then, its snapshots neither."""
-    disks = [{"name": str(d["name"]), "size": d.get("capacityInMiB")} for d in client.disks(server["id"])]
+    disks = [{"name": str(d["name"]), "size": d.get("capacityInMiB"), "id": d.get("id"), "uuid": d.get("uuid")}
+             for d in client.disks(server["id"])]
     snaps = [{"name": str(s["name"]), "id": str(s.get("uuid") or ""), "at": str(s.get("creationTime") or "")} for s in client.snapshots(server["id"])]
     if not disks:
         raise KiwiError("the provider names no disk of the server %s" % (server.get("nickname") or server.get("name") or server["id"]))
@@ -1296,7 +1297,7 @@ def at_provider_now(client, server):
 
 def _inventory(server):
     """The ids of what is at the provider: its server, that one's disks and snapshots."""
-    return [str(server["id"]), [d["name"] for d in server["disks"]], [[s["name"], s["id"], s["at"]] for s in server["snapshots"]]]
+    return [str(server["id"]), server["disks"], [[s["name"], s["id"], s["at"]] for s in server["snapshots"]]]
 
 
 def at_provider(host, client, server, say=util.say, wait=True):

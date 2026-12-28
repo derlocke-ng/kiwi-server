@@ -429,6 +429,46 @@ class WriteAStick(unittest.TestCase):
         stick.write(self.image, "/dev/sdb", bus=bus)
         self.assertEqual(util.read_text(self.target), "bad")
 
+    def test_the_terminal_keeps_the_file_it_asked_about(self):
+        bus = Drives(self.target)
+        util.write_text(self.image, "asked")
+
+        def answer(_question):
+            util.write_text(self.image, "other")
+            return "yes"
+        with mock.patch.object(stick, "usb_sticks", return_value=[]), mock.patch.object(stick, "Bus", return_value=bus), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch("builtins.input", answer):
+            cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb"]))
+        self.assertEqual(util.read_text(self.target), "asked")
+
+    def test_media_changed_in_place_while_the_question_stands(self):
+        """The same open file with other bytes of the same length: what its sum was asked for is not what would be written."""
+        import hashlib
+        bus = Drives(self.target)
+        util.write_text(self.image, "asked")
+
+        def answer(_question):
+            with open(self.image, "r+") as f:
+                f.write("other")
+            return "yes"
+        with mock.patch.object(stick, "usb_sticks", return_value=[]), mock.patch.object(stick, "Bus", return_value=bus), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True), mock.patch("builtins.input", answer), self.assertRaises(util.KiwiError):
+            cli.cmd_stick(cli.build_parser().parse_args(["stick", self.image, "/dev/sdb", "--sha256", hashlib.sha256(b"asked").hexdigest()]))
+        self.assertEqual((bus.unmounted, bus.opened), ([], []))
+
+    def test_a_larger_replacement_is_caught_before_unmounting(self):
+        bus = Drives(self.target, size=32)
+        util.write_text(self.image, "fits")
+        source = stick._source
+
+        def larger(*args, **kw):
+            util.write_text(self.image, "x" * 64)
+            return source(*args, **kw)
+        with mock.patch.object(stick, "_source", larger), self.assertRaises(util.KiwiError):
+            stick.write(self.image, "/dev/sdb", bus=bus)
+        self.assertEqual((bus.unmounted, bus.opened), ([], []))
+
+
     def test_only_a_whole_usb_stick_that_holds_it(self):
         for device, why in (("/dev/nvme0n1", "/dev/nvme0n1 is not a USB stick"), ("/dev/sdb1", "/dev/sdb1 is a partition"),
                             ("/dev/sdz", "/dev/sdz: no such drive")):
@@ -468,10 +508,11 @@ class WriteAStick(unittest.TestCase):
             stick.write(empty, "/dev/sdb", bus=bus)
         self.assertIn("empty.iso is empty", str(e.exception))
         self.assertEqual(bus.opened, [])
-        real = os.path.getsize                  # the file had more when the write began than it has now
-        with mock.patch.object(stick.os.path, "getsize", lambda p: real(p) + 2 ** 20 if p == self.image else real(p)):
-            with self.assertRaises(util.KiwiError) as e:
-                stick.write(self.image, "/dev/sdb", bus=Drives(self.target))
+        before = os.path.getsize(self.image)
+        os.truncate(self.image, before + 2 ** 20)
+        bus.at_the_dialog = lambda: os.truncate(self.image, before)
+        with self.assertRaises(util.KiwiError) as e:
+            stick.write(self.image, "/dev/sdb", bus=bus)
         self.assertIn("changed while it was written (9 of 10 MB)", str(e.exception))
 
     def test_the_drive_asked_about_is_the_drive_written(self):

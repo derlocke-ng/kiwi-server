@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import types
+import time
 import unittest
 from unittest import mock
 
@@ -477,6 +478,50 @@ class TestTheScriptOnTheMachine(unittest.TestCase):
         self.assertEqual(self.take(tangkeys.line("k-lychee", "lychee", "kn-tang-infra", 2, []) + "\n").returncode, 0)
         self.assertEqual(util.read_text(os.path.join(self.s.db(), "machines", "may")), "")
 
+    def test_the_end_of_an_update_cannot_close_another_controllers_window(self):
+        def ask(minutes, cmd, *names):
+            got = self.s.h("rt", "kn-tang-infra", str(minutes), cmd, *names)
+            self.assertEqual(got.returncode, 0, got.stderr)
+        ask(15, "open:123", "papaya", "quince")
+        self.assertTrue(self.s.answers("papaya") and self.s.answers("quince"))
+        ask(60, "open", "quince", "quince.now")
+        ask(0, "close:123", "papaya", "quince")
+        self.assertFalse(self.s.answers("papaya"))
+        self.assertTrue(self.s.answers("quince") and self.s.answers("quince.now"))
+        ask(0, "close", "quince")
+        # the other way round: a person's hour first, then the update's minutes, its end, and the next update's
+        ask(60, "open", "quince")
+        for tag in ("456", "789"):
+            ask(15, "open:" + tag, "papaya", "quince")
+            ask(0, "close:" + tag, "papaya", "quince")
+            self.assertFalse(self.s.answers("papaya"))
+            self.assertTrue(self.s.answers("quince"))
+        ask(0, "close", "quince")
+        self.assertFalse(self.s.answers("quince"))
+
+    def test_a_persons_five_minutes_stay_five(self):
+        """An update's fifteen minutes on top of them, and its end before or after theirs."""
+        up = os.path.join(self.s.root, "uptime")
+        self.s.env["KT_UPTIME"] = up
+
+        def at(second, minutes, cmd):
+            with open(up, "w") as f:
+                f.write("%d.00 1.00\n" % second)
+            got = self.s.h("rt", "kn-tang-infra", str(minutes), cmd, "quince")
+            self.assertEqual(got.returncode, 0, got.stderr)
+        for ends, left in ((1100, True), (1400, False)):
+            with self.subTest(ends=ends):
+                at(1000, 5, "open")
+                at(1010, 15, "open:123")
+                at(ends, 0, "close:123")
+                self.assertEqual(self.s.answers("quince"), left)
+                if left:            # still a person's: the next update leaves it too, and it ends at its own end
+                    at(1110, 15, "open:456")
+                    at(1120, 0, "close:456")
+                    self.assertTrue(self.s.answers("quince"))
+                    at(1301, 0, "ends")
+                    self.assertFalse(self.s.answers("quince"))
+
     def test_minutes_end_by_a_timer_there(self):
         up = os.path.join(self.s.root, "uptime")
         with open(up, "w") as f:
@@ -851,15 +896,29 @@ class TestWhoMay(unittest.TestCase):
     def test_a_planned_restart_puts_it_in_and_takes_it_back_once_it_runs(self):
         from kiwiserver import cli, unlock
         f = self.fleet(quince={"rings": ["infra"], "at_boot": "planned"}, sloe={"rings": ["infra"], "at_boot": "on-demand"})
+        f.select = lambda names: [f.hosts[n] for n in names]
         said = []
         with mock.patch.object(unlock, "ring_servers", lambda fleet, resolve: {}), \
                 mock.patch.object(unlock, "wanted", lambda h: True), \
-                mock.patch.object(cli, "unlock_disks", lambda fleet, servers, names, planned=False: said.append(("in", names, planned))), \
-                mock.patch.object(tangkeys, "shut", lambda fleet, servers, names: said.append(("out", names)) or {}):
+                mock.patch.object(cli, "unlock_order", lambda fleet, names: names), \
+                mock.patch.object(tangkeys, "let", lambda fleet, servers, names, mins, person=True, until=None:
+                                  said.append(("in", names, until)) or {names[0]: ["lime"] if said[0] else []}), \
+                mock.patch.object(tangkeys, "shut", lambda fleet, servers, names, until=None: said.append(("out", names, until)) or {}):
             self.assertTrue(cli.planned_open(f, {}, {}, f.hosts["quince"]))
             self.assertFalse(cli.planned_open(f, {}, {}, f.hosts["sloe"]))           # On demand: no person asked
             cli.planned_over(f, {}, {}, f.hosts["quince"])
-        self.assertEqual(said, [("in", ["quince"], True), ("out", ["quince"])])
+            self.assertEqual([(what, names) for what, names, _until in said], [("in", ["quince"]), ("out", ["quince"])])
+            self.assertTrue(said[0][2])
+            self.assertEqual(said[0][2], said[1][2])            # (its own minutes, by their name)
+            # an hour of Unlock disk, and a planned restart that no Tang server was told of: its end closes nothing of a person's
+            had = time.time() + 3600
+            cli.change_state(f, lambda st: st.setdefault("unlock_windows", {}).__setitem__("quince", had))
+            said[:] = [None]
+            cli.planned_open(f, {}, {}, f.hosts["quince"])
+            del said[:]
+            cli.planned_over(f, {}, {}, f.hosts["quince"])
+        self.assertEqual(said, [])
+        self.assertEqual(cli.fleet_state(f)["unlock_windows"]["quince"], had)
 
     def test_at_boot_is_the_machines_then_the_networks(self):
         self.assertEqual(tangkeys.mode({}), "automatic")

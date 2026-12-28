@@ -1443,9 +1443,11 @@ def put_back_wireguard(host, tgt, runner=subprocess.run):
               'mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new && mv %s.new %s && echo restored'
               % (was_plain, f, f, f, f, f))     # (not written, a full disk: no word that it was, and the run fails)
     if getattr(host, "standby_of", None):       # a standby: the master's peers, whenever they changed
-        script = ('mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new || exit 1\ncmp -s %s.new %s && { rm -f %s.new; echo present; exit 0; }\n'
+        script = ('mkdir -p "$(dirname %s)"\numask 077\ncat > %s.new || exit 1\n'
+                  '[ -f %s ] && new=$(sha256sum < %s.new) && old=$(sha256sum < %s) && '
+                  '[ -n "$new" ] && [ "$new" = "$old" ] && { rm -f %s.new; echo present; exit 0; }\n'
                   'mv %s.new %s || exit 1\nsystemctl try-restart km-vpn-server.service 2>/dev/null || docker restart km-vpn-server >/dev/null 2>&1 || true\n'
-                  'echo restored' % (f, f, f, f, f, f, f))
+                  'echo restored' % (f, f, f, f, f, f, f, f))
     if os.path.isfile(path):
         with open(path, "rb") as stored:
             out = remote.run(tgt, foreign + script, stored.read(), runner=runner)

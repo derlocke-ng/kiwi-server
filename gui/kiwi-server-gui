@@ -9741,16 +9741,23 @@ class Window(Adw.ApplicationWindow):
             # each stick by its own name (/dev/disk/by-id/…): one plugged in under its /dev/sdX while this asks is not it;
             # and the size and model of a drive the system does not call removable (a USB disk)
             about = stickmod.about([d for d, _ in sticks]) if sticks else {}
-            GLib.idle_add(lambda: (self.ask_stick(h, media, sticks, about), False)[1])
+            try:
+                sha = installmod.digest(media) if sticks and not media.endswith(".iso") else None
+            except OSError:
+                GLib.idle_add(lambda: (self.toast(installmod.MAKE_AGAIN, "warning"), False)[1])
+                return
+            GLib.idle_add(lambda: (self.ask_stick(h, media, sticks, about, sha), False)[1])
         threading.Thread(target=work, daemon=True).start()
 
-    def ask_stick(self, h, media, sticks, about):
+    def ask_stick(self, h, media, sticks, about, sha=None):
         if sticks is None:
             self.toast("The USB sticks could not be listed", "warning")
             return
         if not sticks:
             self.toast("No USB stick is plugged in", "warning")
             return
+        if media.endswith(".iso"):
+            sha = installmod.saved_media(self.doc.path, h, media).get("sha256")
         body = "%s's install media onto the stick. Everything on it is erased." % h
         dlg = Adw.AlertDialog(heading="Write USB stick?", body=body)
         pick = Gtk.DropDown.new_from_strings(["%s (%s)" % s for s in sticks])
@@ -9768,11 +9775,11 @@ class Window(Adw.ApplicationWindow):
 
         def resp(_d, r):
             if r == "go":
-                if media.endswith(".iso") and not installmod.saved_media(self.doc.path, h, media, sha=True):
+                if not sha or media.endswith(".iso") and installmod.saved_media(self.doc.path, h, media, sha=True).get("sha256") != sha:
                     self.toast(installmod.MAKE_AGAIN, "warning")
                     return
                 dev = sticks[pick.get_selected()][0]
-                self.spawn(["stick", media, about.get(dev, (dev,))[0], "--erase"], "Writing %s's install media to %s…" % (h, dev))
+                self.spawn(["stick", media, about.get(dev, (dev,))[0], "--erase", "--sha256", sha], "Writing %s's install media to %s…" % (h, dev))
         dlg.connect("response", resp)
         dlg.present(self)
 

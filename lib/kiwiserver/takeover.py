@@ -159,7 +159,14 @@ def tidy(fleet_dir):
     if st.exists() and st.is_open():
         with contextlib.suppress(FileNotFoundError):        # (first: closing it is refused while a push lies there that was never opened)
             os.remove(os.path.join(st.runtime(), "fleet", control.Control.KEY))
-        st.lock()
+        with st.closing() as free:
+            if free:
+                st.lock()
+            else:
+                data = storemod.snapshot(st.link) if st.changed() else None
+                if data is not None:
+                    st.keep("secrets", data)
+                st.close_kept(data)
     for name in ("fleet.yaml", "federation.yaml"):
         if os.path.islink(os.path.join(fleet_dir, name)):
             os.remove(os.path.join(fleet_dir, name))

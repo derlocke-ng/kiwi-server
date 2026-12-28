@@ -9,6 +9,10 @@
 - Kiwi Server: Find's Reboot and Power off act on the machine they name, not on the one that is open. Remove and "New LUKS password" name their machine.
 - Command line: `unlock` asks before every option that changes something (`--pause`, `--at-boot`, `--all`, `--settle`, `--tang`); so do `backups --to` and `control controllers --person` / `--admin-here`.
 - The settings API gives a setting of the kind object (Tagged VLANs, a proxy's sites) also as the text it takes back, so Kiwi (Android) can change it.
+- A rented server that was installed once is never installed again by `kiwi-server next`, Retry or a follow-up; *Install at …* and `--install-again` ask for it by name, and Kiwi Server offers *Set up* first.
+- Wake-on-LAN: where the network interface of the default route cannot wake a machine, another wired one that can is used, and the machine's row names it or says why none can.
+- The runbook, the recovery plan and incident notifications say what really happens: a machine is rebooted only where its page says so, `tries` for an overdue backup count per week and are kept across restarts, `after` counts as six hours at least, a master's own runbook line is read, and the team's notification links to the machine.
+- Control node: the six-hourly looks (certificates, overdue backups) go on after a clock that was ahead is put back, and one that fails does not keep the next from its turn.
 
 ## 2.447.0 — 2.447.0: passwords stay in the secret store, Power on says what happened
 

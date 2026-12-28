@@ -122,14 +122,15 @@ orders() {      # the control node's answer: lines "order ID WHAT TARGET AT SIGN
                 said=$(timeout 180 systemctl "$what" "$target.service" 2>&1); rc=$? ;;
             update)
                 # A backup and a pull can take longer than the time between reports. The unit leaves its
-                # answer for the next report, and keeps the whole log in its journal.
+                # answer for the next report, and keeps the whole log in its journal. ($$ is a $ for systemd, which
+                # fills in ${NAME} of a unit command itself)
                 said=$(systemd-run --quiet --collect --property=SuccessExitStatus=75 --unit="kiwi-order-$id" bash -c '
-                    f=$1/update-$2
-                    "$3" update 2>&1 | tee "$f.log"
-                    rc=${PIPESTATUS[0]}
-                    echo "kiwi-done $2 $rc $(tail -n 1 "$f.log")" > "$f.new" && mv "$f.new" "$f.done"
-                    rm -f "$f.log"
-                    exit "$rc"
+                    f=$$1/update-$$2
+                    "$$3" update 2>&1 | tee "$$f.log"
+                    rc=$${PIPESTATUS[0]}
+                    echo "kiwi-done $$2 $$rc $$(tail -n 1 "$$f.log")" > "$$f.new" && mv "$$f.new" "$$f.done"
+                    rm -f "$$f.log"
+                    exit "$$rc"
                 ' bash "$st" "$id" "$stack" 2>&1); rc=$?
                 [ $rc != 0 ] || continue ;;
             held)       # what waits for the update window restarts now: a person said so

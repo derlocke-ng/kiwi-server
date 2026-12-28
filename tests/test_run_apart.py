@@ -24,13 +24,19 @@ case "$cmd" in
 esac
 '''
 SUDO = '#!/bin/bash\nexec "$@"\n'
+# What systemd does with a unit's command before anything runs: $$ is a $, and ${NAME} is filled in from the unit's environment,
+# with nothing where there is no such name (measured with systemd 257, 29 December 2026: ${PIPESTATUS[0]} came out empty)
+AS_SYSTEMD = r'''python3 -c 'import os, re, sys
+for a in sys.argv[1:]:
+    sys.stdout.write(re.sub(r"\$(?:(\$)|\{([^}:]*)\})", lambda m: m[1] or os.environ.get(m[2], ""), a) + "\0")' '''
 # systemd-run: the unit in the background, its pid in a file; systemctl answers from there
 SYSTEMD_RUN = r'''#!/bin/bash
+mapfile -d "" -t cmd < <(''' + AS_SYSTEMD + r'''"${@: -3}")
 for a in "$@"; do case $a in --unit=*) u=${a#--unit=} ;; esac; done
 # (a parent of its own that waits for it, as systemd does: in a container nobody else takes a finished process away, and
 # `tail --pid` would go on waiting for it)
 # ($NET/late: the unit runs, and its script comes to its first line only after a while)
-setsid bash -c 'f=$1; shift; { [ ! -e "$NET/late" ] || command sleep .4; exec "$@"; } & echo $! > "$f.new"; mv "$f.new" "$f"; wait' sh "$NET/$u.pid" "${@: -3}" >/dev/null 2>&1 < /dev/null &
+setsid bash -c 'f=$1; shift; { [ ! -e "$NET/late" ] || command sleep .4; exec "$@"; } & echo $! > "$f.new"; mv "$f.new" "$f"; wait' sh "$NET/$u.pid" "${cmd[@]}" >/dev/null 2>&1 < /dev/null &
 for _ in $(seq 100); do [ -s "$NET/$u.pid" ] && exit 0; sleep .02; done
 exit 1
 '''
@@ -77,6 +83,18 @@ class TestRunApart(unittest.TestCase):
             got, lines = self.go("echo here; echo images: photo=%s; exit %d" % (result, rc), unit="kiwi-self-apply", images=answers)
             self.assertEqual((got, lines), ((rc, "core@m"), ["here"]))
         self.assertEqual(answers, ["images: photo=network", "images: photo=new"])
+
+    def test_a_script_comes_to_the_machine_as_it_is_written(self):
+        """systemd reads the command too: nothing in a script is for it."""
+        for unit in (None, "kiwi-self-apply"):
+            got, lines = self.go('x=one; (exit 9) | cat; echo "a${x}b $x ${x:-none} ${PIPESTATUS[0]} $$" | sed "s/ [0-9]*$/ pid/"; exit 7', unit=unit)
+            self.assertEqual((got, lines), ((7, "core@m"), ["aoneb one one 9 pid"]))
+
+    def test_an_end_without_a_status_is_said(self):
+        """Never a crash of the whole update for a machine that is through (damson, 29 December 2026)."""
+        with mock.patch.object(remote, "FOLLOW_UNIT", "echo here; printf '\\n%(end)s \\n' # %(dir)s %(id)s %(line)d"), self.assertRaises(KiwiError) as e:
+            self.go("true")
+        self.assertIn("did not say how it ended", str(e.exception))
 
     def test_image_answers_are_read_without_losing_the_log(self):
         from kiwiserver import jobsummary

@@ -8212,12 +8212,12 @@ class Control:
         return made, self.start("adopt-debian", [made], user=user, at="%s@%s" % (login, ip), secret=password)
 
     def _not_adopted_yet(self, ip, name=""):
-        """The machine at this address that was added to be adopted and never was (a wrong password, say): its adoption
+        """The machine at this address that was added to be adopted and is not set up (a wrong password, say): its adoption
         is tried again as it is. It was refused as "already a machine called …", and the only way on that its card
         showed was install media, which erase it (the first-use walk, 15 Dec 2026)."""
         from . import machtable
         for h in (self.fleet_info(fresh=True) or {}).get("hosts") or []:
-            if machtable.not_adopted(h) and str(h.get("address") or "").split("/")[0] == ip and (name or "").strip().lower() in ("", h["name"]):
+            if machtable.as_it_runs(h) and h.get("phase") in machtable.FRESH and str(h.get("address") or "").split("/")[0] == ip and (name or "").strip().lower() in ("", h["name"]):
                 return h["name"]
         return ""
 

@@ -121,12 +121,16 @@ class TestSteps(WebBase):
 
     def network(self, info):
         media = (lambda name: ("/ram/media/%s/%s.iso" % (name, name), SIZES[name]) if name in SIZES else None)
+        def record(name):
+            row = next(h for h in info["hosts"] if h["name"] == name)
+            return {"id": "test", "sha256": None, "target": row.get("target", "ucore"), "scratch": row.get("scratch_disk", "")}
         def saved(path, name, folder):
             row = next(h for h in info["hosts"] if h["name"] == name)
             host = {"target": row.get("target", "ucore"), "disk": "/dev/sda", "ram": {"scratch_disk": row.get("scratch_disk", "")},
                     "vps": {"server": 7, "provider": row.get("provider")}}
             return install.plan(config.Fleet(path, {"hosts": {name: host}}).hosts[name], folder)
-        return [mock.patch.object(install, "saved", saved), mock.patch.object(self.c, "fleet_info", lambda *a, **kw: info), mock.patch.object(self.c, "media", media),
+        return [mock.patch.object(install, "saved", saved), mock.patch.object(self.c, "fleet_info", lambda *a, **kw: info),
+                mock.patch.object(self.c, "media", media), mock.patch.object(self.c, "media_record", record),
                 mock.patch.object(self.c, "controller", lambda t: "phone" if t == "tok" else None)]
 
     def steps(self, info, path="/api/steps"):
@@ -323,6 +327,8 @@ class TestSteps(WebBase):
         self.assertEqual([(s["phase"], s["rebuild"], s["actions"][0]["label"]) for s in kumquat],
                          [("build", True, "Install at netcup")])
         self.assertIn(">Install at netcup</button>", page.split('<details id="rebuild"', 1)[1])
+        self.assertIn("vps.server", page.split('<details id="rebuild"', 1)[1])
+        self.assertIn("vps.server", kumquat[0]["text"].split("\n")[0])
         # what it gets back first, as Rebuild… says it, its words that name a setting among the links (514 step 3)
         self.assertEqual([(x["words"], x["go"]) for x in sorbet[0]["links"]],
                          [("Recovery plan", "/recovery"), ("powers itself off", "/hosts/sorbet?tab=settings&section=base:Machine")])

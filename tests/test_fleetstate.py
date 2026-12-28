@@ -85,6 +85,7 @@ class TestChange(Base):
         with open(fs.path(self.dir), "w") as f:
             f.write('{"installed_media":false,"backup_clients":{"lime":["gate"]}}')
         self.assertEqual(fs.read(self.dir)["backup_clients"], {"lime": ["gate"]})
+        self.assertNotIn("installed_media", fs.read(self.dir))
 
     def test_a_sync_cannot_finish_a_different_install(self):
         def started(key, pending):
@@ -95,8 +96,31 @@ class TestChange(Base):
             fs.change(self.dir, lambda s: s.update(started("one", True)))
         with mock.patch.object(fs.time, "time", return_value=200):
             fs.change(self.dir, lambda s: s.update(started("two", True)))
-        got = fs.receive(self.dir, fs._timed(finish, 100))["server_installs"]["netcup:7"]
-        self.assertEqual((got["key"], got["pending"]), ("two", True))
+        for at in (100, 200, 300):
+            with self.subTest(at=at):
+                self.assertEqual(fs.receive(self.dir, fs._timed(finish, at)), started("two", True))
+        # A match counts even on a controller whose clock runs slow.
+        end = fs.diff(started("two", True), started("two", False))
+        self.assertEqual(fs.receive(self.dir, fs._timed(end, 150)), started("two", False))
+
+    def test_a_finish_waiting_in_the_outbox_belongs_to_its_own_key(self):
+        self.joined()
+        one = dict(name="gate", key="one", target="ucore", media="first", pending=True)
+        fs._write(self.dir, {"server_installs": {"netcup:7": one}})
+        fs.change(self.dir, lambda s: s["server_installs"]["netcup:7"].update(pending=False))
+        theirs = {"server_installs": {"netcup:7": dict(one, key="two", media="second")}}
+        fs.take(self.dir, theirs)
+        self.assertEqual(fs.read(self.dir), theirs)
+
+    def test_a_delayed_start_and_finish_cannot_replace_a_pending_key(self):
+        one = dict(name="gate", key="one", target="ucore", media="first", pending=True)
+        two = dict(one, key="two", media="second")
+        fs._write(self.dir, {"server_installs": {"netcup:7": two}})
+        line = ["server_installs", "netcup:7"]
+        steps = [["set", line, one], ["set", line, dict(one, pending=False)]]
+        self.assertEqual(fs.receive(self.dir, fs._timed(steps, 300))["server_installs"]["netcup:7"], two)
+        steps[0][2] = dict(one, replaces="two")
+        self.assertEqual(fs.receive(self.dir, fs._timed(steps, 300))["server_installs"]["netcup:7"], dict(one, pending=False))
 
     def test_no_writer_replaces_unreadable_install_records(self):
         for bad in ('{"installed_media":', '{"applied":[]}', '{"installed_media":false}', '{"server_installs":{"netcup:7":0}}'):
@@ -144,6 +168,32 @@ class TestChange(Base):
 
 
 class TestTrade(Base):
+    def test_broken_outbox_stops_the_sync_before_any_replacement(self):
+        self.joined()
+        fs.mark_handed(self.dir)
+        path = os.path.join(self.dir, fs.OUTBOX)
+        mine = {"installed_media": {"gate": "one"}, "backup_clients": {"lime": ["gate"]}}
+        node = Node(self, {"applied": {"pear": 2}})
+        for bad in ("[", "{}", "[null]", '[["set", [], 1, 5]]', '[["set", ["applied", {}], 1, 5]]', '[["del", ["applied"], null, true]]',
+                    '[["set", ["server_installs", "netcup:7"], {}, 5]]'):
+            fs._write(self.dir, mine)
+            with open(path, "w") as f:
+                f.write(bad)
+            for act in (lambda: cs.trade_state(self.dir, node), lambda: fs.take(self.dir, {}),
+                        lambda: fs.change(self.dir, lambda s: s.update(other=1))):
+                with self.subTest(bad=bad):
+                    with self.assertRaisesRegex(KiwiError, path):
+                        act()
+                    self.assertEqual(fs.read(self.dir), mine)
+                    with open(path) as f:
+                        self.assertEqual(f.read(), bad)
+        self.assertFalse(node.sent)
+        for sync, move in ((cs.pull_api, "_pull_api"), (cs.push_api, "_push_api")):
+            with mock.patch.object(cs, move, return_value=(0, node)) as called:
+                with self.assertRaisesRegex(KiwiError, path):
+                    sync(self.dir, "fleet.yaml")
+                called.assert_not_called()
+
     def test_the_control_nodes_state_becomes_this_copys(self):
         # the case of 21 Nov: the control node applied lime with what it has now; this copy
         # remembered an older apply of its own and called lime changed

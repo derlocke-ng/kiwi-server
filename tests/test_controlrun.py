@@ -61,6 +61,19 @@ class TestControlRun(unittest.TestCase):
         self.assertIn(install["confirm"], answer.call_args.args[0])
         sent.assert_any_call("POST", "/api/jobs", {"action": "setup", "hosts": ["papaya"], "confirmed": "same"})
 
+    def test_connect_and_ordinary_setup_never_ask_for_a_rebuild(self):
+        only = {"job": {"action": "setup", "only": True}}
+        install = {"confirm": "Erase papaya?", "job": {"action": "setup", "again": True, "confirmed": "erase"}}
+        for step in ({"actions": [only]}, {"actions": [only, install]}, {"rebuild": True, "actions": [install]}):
+            with self.subTest(step=step):
+                page = Page([(200, {"steps": [step]}), (200, {"text": "", "offset": 0, "state": "ok"})])
+                cs.api_for = lambda *a: (page, "key")
+                with mock.patch.object(page, "call", wraps=page.call) as sent, mock.patch("sys.stdin.isatty", return_value=True), \
+                        mock.patch("builtins.input", return_value="yes") as answer:
+                    self.assertTrue(cs.run_api("/nowhere", "fleet.yaml", "setup", ["papaya"]))
+                answer.assert_not_called()
+                sent.assert_any_call("POST", "/api/jobs", {"action": "setup", "hosts": ["papaya"], "only": True})
+
     def test_the_page_is_away_for_a_moment_and_the_job_is_still_there(self):
         ok, text, page = self.run_with([(200, {"text": "one\n", "offset": 4, "state": "running"}), (502, {}),
                                         KiwiError("does not answer"), (503, {}),

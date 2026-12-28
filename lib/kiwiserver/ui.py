@@ -2695,6 +2695,8 @@ def server_place(name, server, shown=None):
     parts = []
     if server.get("error"):
         parts.append({"kind": "banner", "title": server["error"], "level": "bad"})
+    elif server.get("waiting"):
+        parts.append({"kind": "note", "text": "Waiting for the server snapshots from the hosting provider."})
     rows = [row("New server snapshot", "A copy of its disk now, while it runs", buttons=[button("Take", "run:vps-snapshot:%s" % name)])]
     for s in server.get("snapshots") or []:
         when = timeline.said_at(s.get("creationTime"))
@@ -2838,6 +2840,9 @@ def media_place(name, media, disk="", target="", job="", builder="", kernel_buil
     rows = []
     if state == "building":
         rows.append(row("Being made", "A few minutes", go="/jobs/%s" % job if job else None))      # (to its job, as the audit log)
+    elif state == "none" and media.get("outdated"):
+        from . import install
+        rows.append(row("Make install media again", install.MAKE_AGAIN, buttons=[button("Remove", "media-drop:%s" % name, "flat")]))
     elif state == "ready":
         rows.append(row(media.get("file") or name, "Outdated: made before its keys were rotated" if media.get("outdated") else
                         "%d MB · it holds its secrets" % max(1, (media.get("size") or 0) >> 20),

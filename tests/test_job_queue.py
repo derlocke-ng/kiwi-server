@@ -107,6 +107,8 @@ class TestJobQueue(QueueBase):
         with mock.patch.object(self.c, "audit", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.c.start("setup", ["a"], again=True)
+        self.assertEqual([j["state"] for j in self.c.jobs()], ["failed"])
+        self.assertEqual(self.c.queue(), [])
         self.let("next-a")
         self.ended(self.c.start("setup", ["a"], again=True))
         self.assertEqual(self.said(), ["next-a"])

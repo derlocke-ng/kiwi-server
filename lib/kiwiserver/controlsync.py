@@ -30,7 +30,7 @@ import tarfile
 import threading
 import urllib.parse
 
-from . import remote, store as storemod, util
+from . import fleetstate, remote, store as storemod, util
 from .util import KiwiError
 
 PLAIN = ("fleet.yaml", "federation.yaml")                    # encrypted on the way: <name>.age on the node
@@ -1915,7 +1915,13 @@ def run_api(fleet_dir, fleet_name, action, hosts=(), key=None, write=None, wait=
         if status != 200:
             raise KiwiError(info.get("error") or "Cannot check the next step on the control node.")
         for step in info.get("steps") or []:
-            for choice in step.get("actions") or []:
+            choices = step.get("actions") or []
+            # A machine already set up has only its Rebuild card here. A Set up beside Install
+            # and Connect to VPN both say explicitly that nothing is installed.
+            if step.get("rebuild") or any((c.get("job") or {}).get("only") for c in choices):
+                job["only"] = True
+                break
+            for choice in choices:
                 answer = (choice.get("job") or {}).get("confirmed")
                 if answer:
                     question = choice["confirm"]
@@ -2139,8 +2145,6 @@ def trade_state(fleet_dir, api):
     """What the network remembers (fleetstate.py): the changes made here go to the control node,
     and its whole state comes back as this copy's. A control node older than this release has no
     such call: then this copy keeps its own, as before."""
-    from . import fleetstate
-
     def send(steps):
         try:
             status, out = api.call("POST", "/api/v1/state", {"steps": steps})
@@ -2148,13 +2152,13 @@ def trade_state(fleet_dir, api):
             return None
         ok = status == 200 and isinstance(out, dict) and isinstance(out.get("state"), dict)
         return out["state"] if ok else None
+    steps = fleetstate.outbox(fleet_dir)
     first = []
     if not fleetstate.handed(fleet_dir):
         theirs = send([])
         if theirs is None:
             return False
         first = fleetstate.hand_over(fleet_dir, theirs)
-    steps = fleetstate.outbox(fleet_dir)
     state = send(first + steps)
     if state is None:
         return False
@@ -2241,6 +2245,7 @@ def reset_finish(fleet_dir, fleet_name, api, key, password, recovery, asked=0):
 def push_api(fleet_dir, fleet_name, force=False, key=None, keep=None, spare=None):
     """`spare` (a dict): the control node answers once its spare has this too, SPARE_KNOWS seconds later at most, and what it says
     of it is in there: {machine, why}, `why` it has it not; {} without a spare."""
+    fleetstate.outbox(fleet_dir)       # before even the network data can be replaced
     if settle_pending(fleet_dir, fleet_name):
         return 0
     with one_sync(fleet_dir):
@@ -2313,6 +2318,7 @@ def follow_ca(fleet_dir):
 
 
 def pull_api(fleet_dir, fleet_name, force=False, key=None, keep=None):
+    fleetstate.outbox(fleet_dir)
     if settle_pending(fleet_dir, fleet_name):
         return 0                    # the node moved the keys: this copy is its copy now
     with one_sync(fleet_dir):

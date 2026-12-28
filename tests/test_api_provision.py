@@ -399,6 +399,42 @@ class TestProvisionApi(StoreBase):
         self.assertEqual((st, list(out["wrong"])), (400, ["vpn"]), out)
 
     # ---- a hosting provider, for a network that runs ---------------------------------------------------------
+    def test_a_login_can_still_be_starting_when_the_api_answers(self):
+        self.network(NO_MASTER)
+        with mock.patch.object(self.c, "hoster_start", return_value="mine"), \
+                mock.patch.object(self.c, "hoster_state", side_effect=[{"state": "starting"}, {"state": "signing-in"}]):
+            st, out, _h = self.call("POST", "/api/hosters/netcup/login", {})
+        self.assertEqual((st, out["state"], out["handle"]), (200, "starting", "mine"))
+
+    def test_the_server_page_does_not_wait_for_snapshots(self):
+        import threading
+        name = next(iter(self.network()))
+        asked, go = threading.Event(), threading.Event()
+        run = controlmod.subprocess.run
+
+        def wait(argv, *args, **kw):
+            if "snapshots" not in argv:
+                return run(argv, *args, **kw)
+            asked.set()
+            go.wait(10)
+            return mock.Mock(returncode=0, stdout='[{"name":"before-the-install"}]')
+
+        url = "/hosts/%s/server" % name
+        with mock.patch.object(controlmod.subprocess, "run", wait):
+            try:
+                body = self.page(url)[1]
+                self.assertTrue(asked.wait(2))
+                self.assertIn("Waiting for", body)
+                self.assertNotIn("before-the-install", body)
+            finally:
+                go.set()
+            for _ in range(20):
+                body = self.page(url)[1]
+                if "before-the-install" in body:
+                    break
+                time.sleep(0.05)
+            self.assertIn("before-the-install", body)
+
     def test_a_master_at_netcup_from_the_phone(self):
         api = FakeNetcup()
         self.addCleanup(api.close)
@@ -408,7 +444,7 @@ class TestProvisionApi(StoreBase):
             st, out, headers = self.call("POST", "/api/hosters/netcup/login", {})
             self.assertEqual(st, 200, out)
             self.assertEqual(headers.get("Cache-Control"), "no-store")
-            self.assertEqual((out["url"], out["user_code"], out["state"]), ("https://login.example/x", "WDJB-MJHT", "signing-in"))
+            self.assertIn(out["state"], ("starting", "signing-in"))
             handle = out["handle"]
             for _ in range(200):
                 st, s, _h = self.call("GET", "/api/hosters/netcup/login/" + handle)
@@ -416,6 +452,7 @@ class TestProvisionApi(StoreBase):
                     break
                 time.sleep(0.1)
         self.assertEqual((s["state"], s["error"], s["provider"]), ("listed", "", "netcup"), s)
+        self.assertEqual((s["url"], s["user_code"]), ("https://login.example/x", "WDJB-MJHT"))
         self.assertEqual(s["servers"], [{"id": 7, "name": "crumble", "address": "203.0.113.9"}])
         self.assertNotIn("token", json.dumps(s))                        # the login stays on the control node
         self.assertEqual(self.call("GET", "/api/hosters/netcup/login/made-up")[0], 404)
@@ -707,6 +744,77 @@ class TestProvisionApi(StoreBase):
                 self.c.argv("card", hosts, at, module)
 
     # ---- install media ----------------------------------------------------------------------------------------
+    def test_only_matching_media_are_offered_by_hand(self):
+        import yaml
+        from kiwiserver import config, install
+        self.network()
+        data = yaml_load(self.c.fleet_path)
+        name = next(n for n, h in data["hosts"].items() if h.get("role") == "master")
+        host = data["hosts"][name]
+        host.update(target="ucore", disk="/dev/sda", vps={"server": "west", "provider": "netcup"})
+        iso = os.path.join(self.c.media_dir(), name, name + ".iso")
+        url = "/api/machines/%s/media" % name
+        page = "/hosts/%s/media" % name
+        util.write_text(iso, "iso")
+        util.write_text(iso + ".id", "fresh")
+        def save():
+            util.write_text(self.c.fleet_path, yaml.safe_dump(data))
+            self.c.fleet_info(fresh=True)
+            return config.Fleet.load(self.c.fleet_path).hosts[name]
+        install.made(save(), iso)
+        self.assertEqual(self.call("GET", url, raw=True)[:2], (200, b"iso"))
+        host.update(target="coreos-ram", unlock={"rings": []})
+        h = save()
+        for what in ("target", "scratch", "missing", "bytes"):
+            if what == "scratch":
+                h.cfg["ram"] = {"scratch_disk": "/dev/vda"}
+                install.made(h, iso)
+            elif what == "missing":
+                os.remove(iso + ".install")
+            elif what == "bytes":
+                install.made(save(), iso)
+                util.write_text(iso, "bad")
+            with self.subTest(what=what):
+                step = self.call("GET", "/api/steps?machine=" + name)[1]["steps"][0]
+                self.assertIn("again", step["title"] + step["text"])
+                self.assertNotIn("disk stays", step["text"])
+                self.assertNotIn("Fetch install media", [a["label"] for a in step["actions"]])
+                self.assertNotEqual(step["media"]["state"], "ready")
+                self.assertNotIn('href="%s"' % page, self.page("/")[1])
+                self.assertNotIn('href="%s"' % page, self.page("/hosts/%s/install-media" % name)[1])
+                self.assertNotEqual(self.page(page)[0], 200)
+                self.assertNotEqual(self.call("GET", url, raw=True)[0], 200)
+        install.made(save(), iso)
+        step = self.call("GET", "/api/steps?machine=" + name)[1]["steps"][0]
+        self.assertIn("disk stays", step["text"])
+        self.assertEqual(self.call("GET", url, raw=True)[:2], (200, b"bad"))
+        state = self.c.media_state
+
+        def replaced(*args, **kw):
+            checked = state(*args, **kw)
+            util.write_text(iso, "another installer")
+            return checked
+        with mock.patch.object(self.c, "media_state", replaced):
+            self.assertEqual(self.call("GET", url, raw=True)[0], 409)
+
+    def test_page_and_job_submission_do_not_look_up_a_nickname(self):
+        import yaml
+        from kiwiserver import netcup
+        self.network()
+        data = yaml_load(self.c.fleet_path)
+        name = next(n for n, h in data["hosts"].items() if h.get("role") == "master")
+        data["hosts"][name]["vps"] = {"provider": "netcup", "server": "west"}
+        util.write_text(self.c.fleet_path, yaml.safe_dump(data))
+        util.write_text(os.path.join(self.dir, "secrets", "netcup.token"), "{}")
+        with mock.patch.object(netcup.Netcup, "find", return_value={"id": 7}) as find:
+            self.c.fleet_info(fresh=True)
+            self.assertIn("west", self.page("/")[1])
+            action = self.call("GET", "/api/steps?machine=" + name)[1]["steps"][0]["actions"][-1]
+            self.assertIn("west", action["confirm"])
+            self.assertTrue(action["job"]["confirmed"])
+            self.assertEqual(self.call("POST", "/api/jobs", action["job"])[0], 200)
+            find.assert_not_called()
+
     def test_a_controller_has_them_made_and_fetches_them(self):
         """kiwi-server build on a computer without the programs for it (a Flatpak): the job, its log, the file, checked (backlog 150)."""
         from kiwiserver import controlsync
@@ -752,17 +860,21 @@ class TestProvisionApi(StoreBase):
         self.assertEqual([x for _d, _s, f in os.walk(self.c.media_dir()) for x in f if x.endswith((".iso", ".thin"))], ["stock.iso"])
 
     def streamed(self, keep):
+        from kiwiserver import config, install
         self.network()
         master = next(n for n, h in self.hosts().items() if h.get("role") == "master")
         data = os.urandom(300000)
         iso = os.path.join(self.c.media_dir(), master, master + ".iso")
         os.makedirs(os.path.dirname(iso), exist_ok=True)
         keep(iso, data)
+        util.write_text(iso + ".id", "fresh")
+        install.made(config.Fleet.load(self.c.fleet_path).hosts[master], iso)
         self.assertEqual(b"".join(iter(lambda f=thin.open_media(thin.find(iso)): f.read(70001), b"")), data)
         sha = hashlib.sha256(data).hexdigest()
         st, info, headers = self.call("GET", "/api/machines/%s/media?info=1" % master)
         self.assertEqual(st, 200, info)
         self.assertEqual(info, {"state": "ready", "size": len(data), "kind": "iso", "file": master + ".iso", "sha256": sha,
+                                "install": install.built(iso), "media_id": "fresh",
                                 "outdated": False, "url": "/api/machines/%s/media" % master})
         before = len(self.audit(5000))
         st, body, headers = self.call("GET", "/api/machines/%s/media" % master, raw=True)

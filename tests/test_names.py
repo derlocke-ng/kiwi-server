@@ -547,6 +547,12 @@ class TestNames(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][:2], ["vps", "install"])
         self.assertIn("kiwi-server next %s gate --set-up" % util.typed_path(self.path), out)
         # If login failed and the person uploaded the ISO, plain next could still offer to install again.
+        from kiwiserver import install
+        fleet = config.Fleet.load(self.path)
+        iso = fleet.resolve_path("output/gate/gate.iso")
+        util.write_text(iso, "iso")
+        util.write_text(iso + ".id", "fresh")
+        install.made(fleet.hosts["gate"], iso)
         with mock.patch.object(cli, "main", side_effect=lambda argv: int(argv[:2] == ["vps", "login"])), \
                 mock.patch.object(remote, "_answers", return_value=False), mock.patch.object(remote, "speaks_ssh", return_value=False):
             rc, out, err = self.run_cli("next", self.path, "gate", "--yes", main=real)
@@ -831,7 +837,7 @@ class TestNames(unittest.TestCase):
         # The actual forms, GTK buttons and follow-up are exercised in test_api_steps and test_vps_install.
         h = config.Fleet.load(self.path).hosts["gate"]
         h.cfg["vps"] = {"provider": "netcup"}
-        self.assertEqual(recovery.rebuild_commands(h, "~/kiwi/fleet.yaml"), "kiwi-server next ~/kiwi/fleet.yaml gate --yes --install-again")
+        self.assertEqual(recovery.rebuild_commands(h, "~/kiwi/fleet.yaml"), "kiwi-server next ~/kiwi/fleet.yaml gate --install-again")
 
     def test_tools_missing(self):
         tc = Toolchain()

@@ -32,14 +32,26 @@ def wanted():
 _seen = {}      # path -> (its size and time, what it says): the page asks at every look
 
 
+def _stamp(path):
+    st = os.stat(path)
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def stamp(path):
+    """A replacement of either file, even one the same size and age, needs a new check of the bytes."""
+    own = _stamp(path)
+    data = _read(path) if path.endswith(END) else None
+    return (own, _stamp(data["base"])) if data else own
+
+
 def _read(path):
     try:
-        st = os.stat(path)
+        mark = _stamp(path)
         have = _seen.get(path)
-        if not have or have[0] != (st.st_size, st.st_mtime_ns):
+        if not have or have[0] != mark:
             for gone in [p for p in _seen if not os.path.exists(p)]:
                 _seen.pop(gone, None)
-            have = _seen[path] = ((st.st_size, st.st_mtime_ns), json.loads(util.read_text(path)))
+            have = _seen[path] = (mark, json.loads(util.read_text(path)))
         d = have[1]
         return d if isinstance(d, dict) and d.get("base") and isinstance(d.get("ranges"), list) else None
     except (OSError, ValueError):

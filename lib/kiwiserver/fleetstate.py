@@ -63,6 +63,8 @@ def _readable(state):
             and all(isinstance(at, (int, float)) and not isinstance(at, bool) for at in state.get("applied", {}).values())
             and all(server.startswith("netcup:") and server[7:].isdigit() and isinstance(r, dict)
                     and all(isinstance(r.get(k), str) and r[k] for k in ("name", "key", "media", "target"))
+                    and ("finished" not in r or isinstance(r["finished"], dict)
+                         and all(isinstance(r["finished"].get(k), str) and r["finished"][k] for k in ("media", "key")))
                     and isinstance(r.get("pending"), bool) for server, r in state.get("server_installs", {}).items()))
 
 
@@ -109,7 +111,7 @@ def diff(before, after, at=()):
     return steps
 
 
-def apply(state, steps):
+def apply(state, steps, stamps=None, now=None):
     """`state` with the steps done (in place, and returned). A step that does not fit (a path
     through something that is no map) is left out: the keeper's state stays whole."""
     for step in steps or []:
@@ -119,6 +121,31 @@ def apply(state, steps):
             continue
         if not where or op not in ("set", "del", "add", "remove"):
             continue
+        # A finish can arrive on either side of a sync, even in the same second as the next start.
+        # Compare with the record left by the preceding step, including a start in this very outbox.
+        old = state.get("server_installs", {}).get(where[-1]) if where[:-1] == ["server_installs"] else None
+        follows = False
+        if old and op == "set" and len(step) > 2 and isinstance(step[2], dict):
+            new = step[2]
+            if new.get("pending") is False:
+                if new.get("key") != old["key"]:
+                    continue
+                follows = True
+            elif old["pending"] and new.get("key") != old["key"]:
+                # Even a start and finish can arrive together. Only the job that checked that this
+                # installer was detached may replace it.
+                if new.get("replaces") != old["key"]:
+                    continue
+                follows = True
+        if stamps is not None:
+            if op in ("add", "remove") and len(step) < 3:
+                continue
+            when, line = (step[3] if len(step) > 3 else None), _line(step)
+            if isinstance(when, (int, float)) and stamps.get(line, 0) > when:
+                if not follows:
+                    continue
+                when = stamps[line]
+            stamps[line] = when if isinstance(when, (int, float)) else now
         node, chain = state, []
         for k in where[:-1]:
             if not isinstance(node, dict):
@@ -149,11 +176,27 @@ def apply(state, steps):
 
 
 def outbox(fleet_dir):
+    p = os.path.join(fleet_dir, OUTBOX)
     try:
-        steps = json.loads(util.read_text(os.path.join(fleet_dir, OUTBOX)))
-    except (OSError, ValueError):
+        steps = json.loads(util.read_text(p))
+    except FileNotFoundError:
         return []
-    return steps if isinstance(steps, list) else []
+    except (OSError, ValueError):
+        steps = None
+    # Only _timed writes this file. Treating a broken step as sent would lose the change here too.
+    def readable(s):
+        if not isinstance(s, list) or len(s) != 4:
+            return False
+        op, where, value, when = s
+        if not isinstance(where, list) or not where or not all(isinstance(k, (str, int)) for k in where) or type(when) not in (int, float):
+            return False
+        if where[0] in ("server_installs", "installed_media", "applied"):
+            return len(where) == 2 and (op == "del" or op == "set" and _readable({where[0]: {str(where[1]): value}}))
+        return op in ("set", "del", "add", "remove")
+
+    if not isinstance(steps, list) or not all(readable(s) for s in steps):
+        raise util.KiwiError("Cannot read the changes in %s. Repair the file before syncing." % p)
+    return steps
 
 
 def _set_outbox(fleet_dir, steps):
@@ -198,11 +241,12 @@ def change(fleet_dir, mutate, strict=False):
         result = mutate(after)
         steps = diff(before, after)
         if steps:
+            waiting = outbox(fleet_dir) if kept_elsewhere(fleet_dir) else None
             _write(fleet_dir, after)
             try:
                 now = int(time.time())
-                if kept_elsewhere(fleet_dir):
-                    _set_outbox(fleet_dir, outbox(fleet_dir) + _timed(steps, now))
+                if waiting is not None:
+                    _set_outbox(fleet_dir, waiting + _timed(steps, now))
                 else:                           # the keeper's own change: its lines are this new
                     stamps = _times(fleet_dir)
                     stamps.update({_line(s): now for s in steps})
@@ -244,18 +288,9 @@ def receive(fleet_dir, steps):
     change of its line here gives way (the review of 22 Nov 2026: an outbox sent hours later wrote
     over newer values); one without a time is taken, as before."""
     with lock(fleet_dir):
-        stamps, now, taken = _times(fleet_dir), int(time.time()), []
-        for s in steps or []:
-            try:
-                when, line = (s[3] if len(s) > 3 else None), _line(s)
-            except (TypeError, IndexError, KeyError):
-                continue
-            if isinstance(when, (int, float)) and stamps.get(line, 0) > when:
-                continue
-            taken.append(s)
-            stamps[line] = when if isinstance(when, (int, float)) else now
-        state = apply(read(fleet_dir, strict=True), taken)
-        if taken:
+        stamps, now = _times(fleet_dir), int(time.time())
+        state = apply(read(fleet_dir, strict=True), steps, stamps, now)
+        if steps:
             _write(fleet_dir, state)
             _set_times(fleet_dir, stamps, now)
         return state

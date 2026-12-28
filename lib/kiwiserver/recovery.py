@@ -28,6 +28,7 @@ import time
 import urllib.parse
 
 from . import backup as backupmod, facts as factsmod, providers, store as storemod, unlock as unlockmod, util
+from .install import REPLACEMENT
 from .targets import ram as ram_t
 from .util import KiwiError
 
@@ -184,9 +185,9 @@ def rebuild_commands(h, fleet_arg):
     router gives an address is set up at the address it has right now."""
     f = fleet_arg
     if providers.installs(h.provider()):
-        return "kiwi-server next %s %s --yes --install-again" % (f, h.name)     # makes the media and installs it there
+        return "kiwi-server next %s %s --install-again" % (f, h.name)     # makes the media and installs it there
     if _lan_ip(h) or h.role == "master":
-        last = "kiwi-server next %s %s --yes" % (f, h.name)
+        last = "kiwi-server next %s %s" % (f, h.name)
     else:
         last = "kiwi-server apply %s %s --ssh %s@<its address> --new-host-key" % (f, h.name, h.admin["user"])
     return "kiwi-server build %s %s\n%s" % (f, h.name, last)
@@ -1022,6 +1023,12 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                              "/backups/%s" % h.name, "snapshots:%s" % h.name,
                              "An app as it was on an earlier day", "What it has now is replaced.") for h in backed]})
 
+    def rebuild(h, label, line, info):
+        # The terminal prints the line above the command. A changed public address alone still selects the old server.
+        if providers.installs(h.provider()):
+            line = REPLACEMENT + " " + line
+        return _how(label, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name, line, info)
+
     # a machine
     from . import partstandby
     ready = [(a, part, m) for a, part, m in partstandby.links(fleet)]      # (runs it, the part, keeps it ready)
@@ -1041,7 +1048,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                        "lost: Unlock disk on its page." + (" Encrypted here: %s." % names(ring_hosts) if ring_hosts else ""),
                 "how": [_how("Unlock %s" % n, "kiwi-server unlock %s %s" % (f, n), "/hosts/%s" % n, "unlock:%s" % n,
                              "Not lost if it only waits for unlock") for n in ring_hosts]
-                + [_how("Rebuild %s" % h.name, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
+                + [rebuild(h, "Rebuild %s" % h.name,
                         "New install media, data from its backups" if h.name in left else
                         "New install media, starts empty: %s" % ("its backups were on it" if h.name in backs_up else "no backups"), "The disk it is installed on is erased.") for h in others]
                 + [_how("Start %s on %s" % (part, m), "kiwi-server switchover %s %s %s --gone" % (f, part, a), "/hosts/%s" % a, None,
@@ -1056,7 +1063,8 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 and os.path.isfile(backupmod._wireguard_copy(hosts[h.name]))]
     at = [(h, h.provider()) for h in masters]
     by_provider = [h.name for h, p in at if p in providers.PROVIDERS and h.name not in ram]
-    you = []
+    rented = any(p in providers.PROVIDERS for h, p in at)
+    you = [REPLACEMENT] if rented else []
     if by_provider:
         you.append("%s: install it again at its hosting provider, with one button. Everything on that server is erased; then it "
                    "is set up as the first time." % names(by_provider))
@@ -1077,7 +1085,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                 + (" The network keeps a copy of the VPN state of %s: set up again, your devices and machines connect as "
                    "before, with no new codes." % names(kept_vpn) if kept_vpn else ""),
                 "you": " ".join(you),
-                "how": [_how("New IP address", line="Change it in the master's settings first",
+                "how": [_how("New IP address", line=(REPLACEMENT + " " if rented else "") + "Change the address in the master's settings.",
                              info="Devices find the master again only by a name that points to the new server.")]
                 + [_how("Rebuild %s" % h.name, rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
                         "At %s, with one button" % providers.get(p).name if p in providers.PROVIDERS else "From its install media",
@@ -1099,7 +1107,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
             how = [_how("Take over", "kiwi-server control take-over %s" % f, "/controllers", None,
                         "By %s, the spare, with the network password" % spare.name, "On the VPN: %s. In Kiwi Server: Controllers." % page if page
                         else "In Kiwi Server: Controllers."),
-                   _how("Rebuild %s" % n, rebuild_commands(control, fleet_arg), "/hosts/%s#rebuild" % n, "rebuild:%s" % n,
+                   rebuild(control, "Rebuild %s" % n,
                         "Then it is the spare, %s" % rebuilt, "The disk it is installed on is erased."),
                    _how("Restore network", back, None, "restore-copy", "Only if the spare is lost too")]
         else:
@@ -1205,7 +1213,7 @@ def cases(fleet, roles, ms, hosts, state, fleet_arg, new=()):
                        "automatically.",
                 "how": [_how("Restore network", back, None, "restore-copy", "From a network backup kept elsewhere"),
                         _how("New connection", line="Change static IP addresses first")]
-                + [_how("%d. %s" % (i + 1, h.name), rebuild_commands(h, fleet_arg), "/hosts/%s#rebuild" % h.name, "rebuild:%s" % h.name,
+                + [rebuild(h, "%d. %s" % (i + 1, h.name),
                         *_site_step(h, roles, len(sites) > 1, h.name in backs_up, h.name in left_site)) for i, h in enumerate(order)]})
     return out
 

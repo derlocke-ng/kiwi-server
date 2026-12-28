@@ -593,7 +593,7 @@ class EveryCommandThePageRunsTest(unittest.TestCase):
             ("logins", lambda: c.logins("papaya"), "sudo there wants a password"),
             ("inspect", lambda: c.inspect("papaya"), "no Ignition config: butane is needed"),
             ("boot key", lambda: c.boot_key("papaya"), "shows an SSH host key that is not on record"),
-            ("server snapshots", lambda: c.vps_server("papaya"), "not logged in to netcup"),
+            ("server snapshots", lambda: c._vps_snapshots("papaya"), "not logged in to netcup"),
             ("link file", c.federation_card, "not a link file (kiwi-server link"),
             ("sources", lambda: c.sources_run(["add", "x"]), "sources add needs the fleet file: kiwi-server sources NETWORK add"),
             ("checks", c.compliance_checks, "kiwi-server secrets open papaya first"),

@@ -68,15 +68,32 @@ class Netcup:
     def _http(self, method, url, data=None, headers=None):
         req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
         try:
-            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:
+            try:
+                r = urllib.request.urlopen(req, timeout=HTTP_TIMEOUT)
+            except urllib.error.HTTPError as e:
+                r = e
+            with r:
                 return r.status, r.read()
-        except urllib.error.HTTPError as e:
-            return e.code, e.read()
-        except urllib.error.URLError as e:
-            raise KiwiError("netcup is not reachable: %s" % e.reason)
         except (OSError, http.client.HTTPException) as e:
             # a connection netcup dropped (seen as a traceback in `next`, 17 Nov 2026), or a time-out
-            raise KiwiError("netcup did not answer (%s): try again in a minute" % (e.__class__.__name__,))
+            # A storage URL carries permission to upload. Never put it in a job's log.
+            path = url.split("?")[0].removeprefix(self.base + API)
+            if method == "PUT":
+                what = "the ISO upload"
+            elif url.startswith(self.base + AUTH):
+                what = "the login"
+            elif path == "/servers":
+                what = "the list of servers"
+            elif path.startswith("/servers/"):
+                sid, _, part = path.removeprefix("/servers/").partition("/")
+                what = {"iso": "the ISO on ", "disks": "the disks of ", "snapshots": "the snapshots of "}.get(part, "") + "server " + sid
+            elif path.startswith("/tasks/"):
+                what = "the running task"
+            elif path.startswith("/users/"):
+                what = "the stored ISO"
+            else:
+                what = "the request"
+            raise KiwiError("netcup did not answer for %s (%s). Please try again in a minute." % (what, getattr(e, "reason", type(e).__name__)))
 
     def _form(self, path, **fields):
         status, payload = self._http("POST", self.base + AUTH + path, urllib.parse.urlencode(fields).encode(),
@@ -339,21 +356,48 @@ def _check_attached(client, sid, key):
         raise KiwiError("Server %s no longer has %s attached. Check its install media at netcup before starting it." % (sid, key))
 
 
-def boot_live(client, server, iso_path, key, say, check, sha256, previous):
-    """A RAM master: its image stays attached and is what it boots, every time. A new image
-    replaces the one attached before. Remove only an image we put there. It could be a person's own rescue ISO."""
+def _boot(client, server, iso_path, key, say, check, sha256, live=False, previous=None):
     sid = server["id"]
-    old = client.attached_iso(sid)
+    order = (server.get("serverLiveInfo") or {}).get("bootorder") or ["HDD", "CDROM", "NETWORK"]
     say("uploading %s (%d MB)" % (thin.name_of(iso_path), thin.size(iso_path) >> 20))
     client.upload_iso(key, iso_path, sha256=sha256)
     check()
     if client.state(sid) != "SHUTOFF":
         say("powering off")
         client.power(sid, False)
-    client.attach_iso(sid, key)
-    check()
-    _check_attached(client, sid, key)
-    client.power(sid, True)
+    try:
+        client.attach_iso(sid, key)
+        if not live:
+            say("booting the installer")
+        _check_attached(client, sid, key)
+        check()         # a sync can arrive even while netcup answers the last question
+        if live:
+            client.power(sid, True)
+    except (KiwiError, OSError, KeyboardInterrupt):
+        # A later power-on must not start an image we just rejected. Leave anybody else's ISO alone.
+        try:
+            attached = client.attached_iso(sid)
+            if attached == key:
+                client.detach_iso(sid)
+                attached = None
+            if not attached:
+                if previous:
+                    client.attach_iso(sid, previous)
+                client.boot_order(sid, order)
+        except (KiwiError, OSError) as e:
+            say("Check the attached ISO before starting the server. %s may still be attached (%s)." % (key, e))
+        raise
+    if not live:
+        # A lost power-on reply can mean the installer is running. It still needs its ISO.
+        client.power(sid, True)
+    return order
+
+
+def boot_live(client, server, iso_path, key, say, check, sha256, previous):
+    """A RAM master: its image stays attached and is what it boots, every time. A new image
+    replaces the one attached before. Remove only an image we put there. It could be a person's own rescue ISO."""
+    old = client.attached_iso(server["id"])
+    _boot(client, server, iso_path, key, say, check, sha256, live=True, previous=old if old == previous else None)
     say("booting the OS image from RAM")
     if old and old == previous and old != key:
         try:
@@ -367,28 +411,7 @@ def install(client, server, iso_path, key, say, check=lambda: None, sha256=None)
     the disk first in the boot order again, the ISO out of netcup's store, power on.
     The caller has recorded the install already: even a lost answer to attach can leave a bootable installer."""
     sid = server["id"]
-    order = (server.get("serverLiveInfo") or {}).get("bootorder") or ["HDD", "CDROM", "NETWORK"]
-    say("uploading %s (%d MB)" % (thin.name_of(iso_path), thin.size(iso_path) >> 20))
-    client.upload_iso(key, iso_path, sha256=sha256)
-    check()
-    if client.state(sid) != "SHUTOFF":
-        say("powering off")
-        client.power(sid, False)
-    try:
-        client.attach_iso(sid, key)
-        say("booting the installer")
-        check()
-        _check_attached(client, sid, key)
-    except (KiwiError, OSError, KeyboardInterrupt):
-        # A later power-on must not start an installer we just stopped. Leave anybody else's ISO alone.
-        try:
-            if client.attached_iso(sid) == key:
-                client.detach_iso(sid)
-                client.boot_order(sid, order)
-        except (KiwiError, OSError) as e:
-            say("Check the attached ISO before starting the server. %s may still be attached (%s)." % (key, e))
-        raise
-    client.power(sid, True)
+    order = _boot(client, server, iso_path, key, say, check, sha256)
     started, ran = time.time(), False
     while time.time() - started < INSTALL_TIMEOUT:
         time.sleep(POLL_SECONDS)
@@ -404,4 +427,5 @@ def install(client, server, iso_path, key, say, check=lambda: None, sha256=None)
     client.detach_iso(sid)
     client.boot_order(sid, ["HDD"] + [b for b in order if b != "HDD"])
     client.delete_iso(key)
+    check()
     client.power(sid, True)

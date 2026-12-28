@@ -347,7 +347,7 @@ class TestFirstRunApi(StoreBase):
             st, out, headers = self.call("POST", "/api/setup/hoster", {"code": self.c.setup_code(), "hoster": "netcup"})
             self.assertEqual(st, 200, out)
             self.assertEqual(headers.get("Cache-Control"), "no-store")
-            self.assertEqual((out["url"], out["user_code"], out["state"]), ("https://login.example/x", "WDJB-MJHT", "signing-in"))
+            self.assertIn(out["state"], ("starting", "signing-in"))
             handle = out["handle"]
             for _ in range(200):
                 st, s, _h = self.call("GET", "/api/setup/hoster/" + handle)
@@ -355,6 +355,7 @@ class TestFirstRunApi(StoreBase):
                     break
                 time.sleep(0.1)
         self.assertEqual((s["state"], s["error"]), ("listed", ""), s)
+        self.assertEqual((s["url"], s["user_code"]), ("https://login.example/x", "WDJB-MJHT"))
         self.assertEqual(s["servers"], [{"id": 7, "name": "crumble", "address": "203.0.113.9"}])
         self.assertNotIn("token", json.dumps(s))                                  # the login stays on the machine
         self.assertNotIn(self.c.setup_code(), json.dumps(s))

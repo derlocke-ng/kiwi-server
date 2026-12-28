@@ -32477,9 +32477,9 @@ class TestRecovery(Base):
         master = next(k for k in rep["cases"] if k["id"] == "master")
         self.assertIn("no new codes", master["by_itself"])
         self.assertEqual([(h["label"], h["line"]) for h in master["how"]],
-                         [("New IP address", "Change it in the master's settings first"), ("Rebuild sorbet", "At netcup, with one button")])
+                         [("New IP address", recovery.REPLACEMENT + " Change the address in the master's settings."), ("Rebuild sorbet", "At netcup, with one button")])
         # (installed there before: asked for by name, a plain next sets it up only)
-        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --yes --install-again")
+        self.assertEqual(master["how"][1]["command"], "kiwi-server next fleet.yaml sorbet --install-again")
         # in memory: its role comes back after a restart only when something watches it
         f = self.network(sorbet={"role": "master", "target": "coreos-ram", "master": self.master()})
         _r, checks = self.report(f)
@@ -32524,7 +32524,7 @@ class TestRecovery(Base):
         self.assertEqual([h["label"] for h in by["data"]["how"]], ["One file", "Restore on papaya"])
         rebuild = {h["app"]: h for h in by["machine"]["how"]}
         self.assertEqual(rebuild["rebuild:lychee"]["command"],
-                         "kiwi-server build fleet.yaml lychee\nkiwi-server next fleet.yaml lychee --yes")
+                         "kiwi-server build fleet.yaml lychee\nkiwi-server next fleet.yaml lychee")
         self.assertIn("--ssh core@<its address> --new-host-key", rebuild["rebuild:quince"]["command"])   # its router's address
         self.assertIn("unlock:papaya", rebuild)
         self.assertNotIn("Kept ready", by["machine"]["by_itself"])                  # no part has a standby here
@@ -32545,7 +32545,7 @@ class TestRecovery(Base):
         # install media, data from its backups" of every machine: installed anew for nothing)
         lost = {h["app"]: h["line"] for h in by["home"]["how"] if (h["app"] or "").startswith("rebuild:")}
         self.assertEqual({n: lost["rebuild:" + n] for n in ("sorbet", "papaya", "quince")}, {
-            "sorbet": "Only if it is lost too: it stands elsewhere", "papaya": "New install media, starts empty: its backups were there too",
+            "sorbet": recovery.REPLACEMENT + " Only if it is lost too: it stands elsewhere", "papaya": "New install media, starts empty: its backups were there too",
             "quince": "New install media, starts empty: no backups"})
         self.assertEqual([h["app"] for h in ways(by["computer"])], [None, "rotate"])
         self.assertNotIn("offsite", by["computer"]["you"])                  # no offsite copy here: nothing to say of it
@@ -32655,7 +32655,7 @@ class TestRecovery(Base):
         self.assertEqual(rc, 0, err)
         self.assertTrue(out.startswith("Readiness\n  gap  "))
         self.assertIn("on the control page (Recovery plan)", out)
-        self.assertIn("kiwi-server next fleet.yaml sorbet --yes".replace("fleet.yaml", f.path), out)
+        self.assertIn("kiwi-server next fleet.yaml sorbet --install-again".replace("fleet.yaml", f.path), out)
         cut = [l for l in out.splitlines() if re.match(r"    \S.{28}kiwi-server", l) and not re.match(r"    .{28} kiwi", l)]
         self.assertEqual(cut, [])                       # a label never runs into its command
         self.assertRegex(out, r"\n    Move papaya's apps: from its newest backup to another machine\n {33}kiwi-server move ")

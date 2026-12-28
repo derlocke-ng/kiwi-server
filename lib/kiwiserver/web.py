@@ -503,6 +503,7 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 
 STEP = """{% macro step(m, tok) %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
+{% if m.phase == "build" and m.media_wrong %}<p>{{ without_media(m) }}</p>{% endif %}
 {% if m.moving %}{% set mv = moving_words(m) %}<p{% if mv[2] %} class="bad"{% endif %}><strong>{{ mv[0] }}</strong></p><p>{{ mv[1] }}</p>
 {% if mv[2] %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Try again</button></form>{% endif %}
@@ -2365,6 +2366,7 @@ TEMPLATES["logins.html"] = """{% if logins %}<h2 id="logins" style="scroll-margi
 TEMPLATES["rebuild.html"] = """{% if m.phase == "applied" %}{% from "step.html" import step with context %}
 <details id="rebuild" class="later" style="margin-top:28px;scroll-margin-top:64px"{% if m.media %} open{% endif %}>
 <summary>Rebuild…</summary>
+{% if m.installs_at %}<p>{{ replacement }}</p>{% endif %}
 <p>{{ m.name }} installed anew, same name.{% if m.ram_boot %} {{ m.ram_boot }}{% elif m.installs_at %} Erased and installed at {{ m.installs_at }}.{% else %} Its install media erase the disk.{% endif %}</p>
 <p class="muted">{{ sentence(uimod.rebuild_data_words(m.name, m.modules, m.role)) }}</p>
 {% if "backup" in m.modules and m.state != "down" %}<div class="card"><p><strong>First: back up its data.</strong>
@@ -3598,9 +3600,12 @@ def make_app(control: Control):
         said = {h.get("host"): h for h in st.get("hosts") or []}
         waits = control.waiting()
         two = machtable.masters_in_use(info)
+        busy = control.building()
         out = []
         for h in info.get("hosts") or []:
             s = said.get(h["name"])
+            media = control.media_state(h["name"], sha=h.get("target") != "armbian", building=busy)
+            image = media.get("install") or h       # without media the warning describes the proposed build
             out.append({"name": h["name"], "hostname": h["hostname"], "role": h["role"], "standby_of": h.get("standby_of") or "", "second_of": h.get("second_of") or "",
                         "going_back": bool(h.get("going_back")), "standby_waits": control.standby_waits(h["name"]) if h.get("going_back") else None,
                         "site": h.get("site") or "home", "reported": h.get("reported"), "modules": h.get("modules") or [],
@@ -3610,7 +3615,7 @@ def make_app(control: Control):
                         "vpn_open": machtable.vpn_open_line(h.get("vpn_open")),
                         "phase": h.get("phase") or "", "provider": h.get("provider") or "", "installs_at": providersmod.installs(h.get("provider") or ""), "address": h.get("address") or "",
                         "target": h.get("target") or "",       # (a board's steps are its own: an image for its SD card)
-                        "ram_boot": providersmod.ram_boot(h.get("scratch_disk")) if h.get("target") == "coreos-ram" else "",
+                        "ram_boot": providersmod.ram_boot(image.get("scratch", h.get("scratch_disk"))) if image.get("target") == "coreos-ram" else "",
                         "installed": bool(h.get("installed")),
                         "builder": h.get("builder") or "",
                         "kernel_build": bool(h.get("kernel_build")),
@@ -3631,8 +3636,8 @@ def make_app(control: Control):
                         "stops": h.get("stops") or "", "stops_line": h.get("stops_line") or "", "parts_table": h.get("parts_table") or [],
                         "runbook": h.get("runbook") or [],
                         "story": (s or {}).get("story") or "", "seen": (s or {}).get("answered") or 0,       # its last answer
-                        "media": 0 if control.media_outdated(h["name"]) else (control.media(h["name"]) or (None, 0))[1],
-                        "media_old": control.media_outdated(h["name"]),
+                        "media": 0 if media["outdated"] else media["size"],
+                        "media_old": media["outdated"], "media_wrong": media["outdated"] and media["state"] == "none",
                         "on_done": "" if h.get("target") == "armbian" else h.get("on_done") or "poweroff",     # (a board: none)
                         "known": bool(s), "state": (s or {}).get("state") or "unknown",
                         "problems": (s or {}).get("problems") or [], "notes": (s or {}).get("notes") or [], "details": (s or {}).get("details") or [],
@@ -4332,13 +4337,7 @@ def make_app(control: Control):
             handle = await run_in_threadpool(control.hoster_start, hoster, code, who)
         except KiwiError as e:
             return JSONResponse({"error": str(e), "wrong": {}}, status_code=400)
-        s = control.hoster_state(handle)
-        for _ in range(150):            # the page to open comes from the hosting provider: a moment
-            if s is None or s["state"] != "starting":
-                break
-            await asyncio.sleep(0.1)
-            s = control.hoster_state(handle)
-        s = s or {}
+        s = control.hoster_state(handle) or {}       # the same handle gives the login page as soon as the provider answers
         return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
                              "state": s.get("state") or "failed", "error": s.get("error") or ""},
                             headers={"Cache-Control": "no-store"})
@@ -5149,15 +5148,14 @@ def make_app(control: Control):
     def media(request: Request, name: str):
         if not user(request):
             return login_page()
-        m = control.media(name)
-        if not m:
+        state = control.media_state(name, sha=True)
+        if state["state"] != "ready":
             return RedirectResponse("/hosts/" + name, status_code=303)
-        control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
-        kind = "application/x-iso9660-image" if thin.name_of(m[0]).endswith(".iso") else "application/octet-stream"     # or a board's image
-        # (they hold the machine's keys: kept by no browser and no proxy, as the API's)
-        if m[0].endswith(thin.END):
-            return media_send(request, m[0], thin.sha256(m[0]), kind)[0]
-        return FileResponse(m[0], media_type=kind, filename=os.path.basename(m[0]), headers={"Cache-Control": "no-store"})
+        path = thin.find(os.path.join(control.media_dir(), name, state["file"])) or ""
+        answer, _part = media_send(request, path, state["sha256"], MEDIA_TYPES[state["kind"]])
+        if answer.status_code in (200, 206):
+            control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
+        return answer
 
     @app.post("/hosts/{name}/media/{what}")
     def media_do(request: Request, name: str, what: str, csrf: str = Form(""), back: str = Form("")):
@@ -5203,7 +5201,7 @@ def make_app(control: Control):
 
     def media_json(name, busy=None, sha=False, desktop=False):
         """{state, size, kind, file, sha256, url}: a machine's or desktop's install media for the API."""
-        return dict(control.media_state(name, sha=sha, building=busy),
+        return dict(control.media_state(name, sha=sha, building=busy, desktop=desktop),
                     url="/api/%s/%s/media" % ("desktops" if desktop else "machines", urllib.parse.quote(name)))
 
     def next_step(name, busy=None):
@@ -5431,13 +5429,7 @@ def make_app(control: Control):
         except KiwiError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         control.audit(who, "signing in at the hosting provider %s" % provider, address=address(request))
-        s = control.hoster_state(handle)
-        for _ in range(150):            # the page to open comes from the hosting provider: a moment
-            if s is None or s["state"] != "starting":
-                break
-            await asyncio.sleep(0.1)
-            s = control.hoster_state(handle)
-        s = s or {}
+        s = control.hoster_state(handle) or {}
         return JSONResponse({"handle": handle, "url": s.get("url") or "", "user_code": s.get("user_code") or "",
                              "state": s.get("state") or "failed", "error": s.get("error") or ""},
                             headers={"Cache-Control": "no-store"})
@@ -5486,6 +5478,8 @@ def make_app(control: Control):
         if info_only:
             return JSONResponse(state, headers={"Cache-Control": "no-store"})
         if state["state"] != "ready":
+            if state["outdated"]:
+                return JSONResponse(dict(state, error=installmod.MAKE_AGAIN), status_code=409, headers={"Cache-Control": "no-store"})
             why = "its install media are being made" if state["state"] == "building" else "it has no install media here"
             return JSONResponse(dict(state, error=why), status_code=409 if state["state"] == "building" else 404,
                                 headers={"Cache-Control": "no-store"})
@@ -5499,8 +5493,10 @@ def make_app(control: Control):
         """(the answer with install media, whole or the range asked for; the range as it was asked, or ""). Read through
         thin.open_media: a thin file gives the whole image."""
         try:
-            fh = thin.open_media(path)      # held open: removed meanwhile, it is still sent whole
-        except (OSError, KiwiError):
+            fh = installmod.checked_media(path, sha) if kind == MEDIA_TYPES["iso"] else thin.open_media(path)
+        except KiwiError as e:
+            return JSONResponse({"error": str(e), "state": "none"}, status_code=409), ""
+        except OSError:
             return JSONResponse({"error": "it has no install media here", "state": "none"}, status_code=404), ""
         size = thin.size(path) if path.endswith(thin.END) else os.fstat(fh.fileno()).st_size
         span = media_range(request, size, sha)
@@ -7680,6 +7676,8 @@ def make_app(control: Control):
                  "any more. Set it up anyway?")
 
     def without_media(m):
+        if m.get("media_wrong"):
+            return installmod.MAKE_AGAIN
         if m.get("media_old"):
             return MEDIA_OLD
         if m.get("installed") and m["installs_at"]:
@@ -7712,7 +7710,7 @@ def make_app(control: Control):
         except (OSError, KiwiError) as e:
             return "Cannot check the install of %s. %s" % (name, e), ""
 
-    env.globals.update(board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
+    env.globals.update(replacement=installmod.REPLACEMENT, board_build=addflow.board_build, board_steps=addflow.board_steps, media_info=lambda n: control.media_state(n),
                        board_words={"ready": addflow.IMAGE_READY, "build": addflow.BUILD_IMAGE})
     env.globals.update(adopt_href=adopt_href, page_reach=lambda: control.page_reach(), reach_words=reach_words, reach_ask=REACH_ASK, install_ask=install_ask, without_media=without_media, moving_words=moving_words,
                        media_old_words=MEDIA_OLD, over_vpn_words=OVER_VPN, over_vpn_key=OVER_VPN_KEY, not_taken_in=NOT_TAKEN_IN, again_words=AGAIN_WORDS, look_first=LOOK_FIRST, lost_words=LOST_WORDS, lost_ask=LOST_ASK, unpublished=lambda: control.restored() is not None)
@@ -7836,6 +7834,8 @@ def make_app(control: Control):
             acts += install if m.get("target") != "armbian" else []
         else:
             return None                             # set up, or a machine the fleet file no longer names
+        if ph == "build" and m.get("media_wrong"):
+            text = installmod.MAKE_AGAIN + " " + text
         return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,
                      "text": text, "actions": acts, "here": m["here"], "media": media_json(name, busy)},
                     **({"provider": m["provider"]} if m["provider"] else {}), **more)
@@ -7858,7 +7858,8 @@ def make_app(control: Control):
             again = dict(m, phase="build" if m["installs_at"] or not m["media"] else "install")
             card, data = step_json(again, busy), uimod.rebuild_data_words(name, m["modules"], m["role"])
             # (what it gets back first, as the page's Rebuild… says it, its words that name a setting among the links)
-            return {"steps": [dict(card, rebuild=True, text="\n".join(x for x in (uimod.said_plain(data), card["text"]) if x),
+            first = installmod.REPLACEMENT if m["installs_at"] else ""
+            return {"steps": [dict(card, rebuild=True, text="\n".join(x for x in (first, uimod.said_plain(data), card["text"]) if x),
                                    links=uimod.said_links(data) + card.get("links", []))]}
         s = step_json(m, busy)
         return {"steps": [s] if s else []}
@@ -8889,15 +8890,18 @@ def make_app(control: Control):
             return RedirectResponse("/machines", status_code=303)
         try:
             server = control.vps_server(name)
-        except (KiwiError, OSError, subprocess.TimeoutExpired) as e:
-            server = {"error": "Its provider took too long to answer." if isinstance(e, subprocess.TimeoutExpired) else str(e)}
+        except (KiwiError, OSError) as e:
+            server = {"error": str(e)}
         shown = None
         if request.query_params.get("show") == "rescue" and server.get("rescue_password") and not wants_json(request):
             need(request, "secrets")
             shown = control.rescue_password(name)
             if shown:
                 control.audit(user(request), "rescue password shown", hosts=[name], address=address(request))
-        return shared_place(request, "/machines", uimod.server_place(name, server, shown))
+        answer = shared_place(request, "/machines", uimod.server_place(name, server, shown))
+        if server.get("waiting") and not shown and not wants_json(request):
+            answer.headers["Refresh"] = "3"
+        return answer
 
     @app.get("/hosts/{name}/install-media")
     def install_media_page(request: Request, name: str):

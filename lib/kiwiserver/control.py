@@ -667,6 +667,8 @@ class Control:
         self._joined = ""                     # a starter: the network whose control node took it in
         self._joining = ""                    # ... and the one taking it in right now (its slow SSH step)
         self._hoster = {}                     # the first run: a sign-in at a hoster, by its handle (hoster_start)
+        self._vps_looks = {}                  # a Server page waiting for its snapshots, by machine
+        self._vps_lock = threading.Lock()
         self._spare = {}                      # the spare control node as it answered last (spare_tick)
         self._spare_net = None, 0             # the network data as it was last read for it, encrypted, and when that was the newest
         self._spare_had = None                # the network data the spare said last that it has (_spare_files)
@@ -7850,7 +7852,11 @@ class Control:
         self._sums[path] = (st.st_size, st.st_mtime_ns, h.hexdigest())
         return h.hexdigest()
 
-    def media_state(self, name, sha=False, building=None):
+    def media_record(self, name):
+        from . import install
+        return install.saved_media(self.fleet_path, name, os.path.join(self.media_dir(), name, name + ".iso"))
+
+    def media_state(self, name, sha=False, building=None, desktop=False):
         """A machine's or desktop's install media as the API gives them: {state, size, kind, file, sha256, outdated}. `state`:
         none, building (a job makes them; a file there may be half written) or ready. `sha256`: with `sha`, else
         only when it was taken already (None then). `outdated`: made before keys they carry were rotated. `building`:
@@ -7862,6 +7868,15 @@ class Control:
         path, size = m
         file = thin.name_of(path)
         kind = next(k for end, k in self.MEDIA_KINDS if file.endswith(end))
+        if kind == "iso" and not desktop:
+            rec = self.media_record(name)
+            if not rec:
+                return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": True}
+            state = {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": rec["sha256"],
+                     "outdated": self.media_outdated(name)}
+            if sha:
+                state.update(media_id=rec["id"], install=rec)
+            return state
         have = self._sums.get(path)
         try:
             if sha or thin.sha256(path):
@@ -7875,11 +7890,6 @@ class Control:
             return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": False}
         state = {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest,
                  "outdated": self.media_outdated(name)}
-        if sha and kind == "iso":
-            from . import install
-            rec = install.built(os.path.join(self.media_dir(), name, file))
-            if rec and rec["sha256"] == digest:
-                state.update(media_id=rec["id"], install=rec)
         if sha and file.endswith((".img", ".img.xz")):
             from . import card
             with contextlib.suppress(KiwiError):       # Download stays available. A writer needs the build's sum as well.
@@ -8062,11 +8072,32 @@ class Control:
         return {"text": r.stdout}
 
     def vps_server(self, name):
-        """A rented machine at its provider, for its Server page: {snapshots: [{name, creationTime, online,
-        description}], rescue_password: bool} — or {error}. Asked live (netcup's API, the token in the store)."""
+        """Only the snapshots need the provider. The page comes back for them, also when the first look failed."""
         from . import config
         if self.locked():
             return {"error": "the secret store is closed: log in"}
+        fleet = config.Fleet.load(self.fleet_path)
+        kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
+        mark = os.stat(self.fleet_path).st_mtime_ns
+        with self._vps_lock:
+            look = self._vps_looks.get(name)
+            if not look or look["mark"] != mark or self.clock() > look["until"]:
+                look = self._vps_looks[name] = {"mark": mark, "until": self.clock() + 90}
+
+                def work():
+                    try:
+                        look["answer"] = self._vps_snapshots(name)
+                    except subprocess.TimeoutExpired:
+                        look["answer"] = {"error": "Its provider took too long to answer."}
+                    except (KiwiError, OSError) as e:
+                        look["answer"] = {"error": str(e)}
+                threading.Thread(target=work, daemon=True).start()
+            answer = look.get("answer")
+            if answer is not None:
+                del self._vps_looks[name]
+        return dict(answer or {"waiting": True}, rescue_password=os.path.isfile(kept))
+
+    def _vps_snapshots(self, name):
         r = subprocess.run(list(self.kiwi) + ["vps", "snapshots", self.fleet_path, name, "--porcelain"], capture_output=True,
                            text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(), timeout=60)
         if r.returncode != 0:
@@ -8075,9 +8106,7 @@ class Control:
             rows = json.loads(r.stdout or "[]")
         except ValueError:
             rows = []
-        fleet = config.Fleet.load(self.fleet_path)
-        kept = fleet.resolve_path("secrets/rescue/%s.password" % re.sub(r"[^A-Za-z0-9_.-]", "-", name))
-        return {"snapshots": [x for x in rows if isinstance(x, dict)][::-1], "rescue_password": os.path.isfile(kept)}
+        return {"snapshots": [x for x in rows if isinstance(x, dict)][::-1]}
 
     def rescue_password(self, name):
         """The root password of a rented machine's rescue system while it is on (kept by `vps rescue … on`), or None."""
@@ -12781,7 +12810,7 @@ class Control:
                     continue
                 if action == "setup" and again:
                     from . import install
-                    if not install.saved(self.fleet_path, name, self.media_dir(), resolve=False)["build"]:
+                    if not install.saved(self.fleet_path, name, self.media_dir())["build"]:
                         continue
             group = self._join_group_of(info)
             if group == accessmod.JOIN_GROUP:

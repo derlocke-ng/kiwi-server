@@ -1,11 +1,16 @@
 """What an install at a hosting provider would do. The same question goes to the terminal, the control page
 and Kiwi Server. Its answer travels with the command, also while it waits in a queue."""
+import functools
 import hashlib
 import json
 import os
+import shlex
 
-from . import config, fleetstate, join, netcup, providers, remote, thin, util
+from . import config, fleetstate, join, providers, remote, thin, util
 from .targets import ram
+
+MAKE_AGAIN = "These install media do not match the machine's settings or cannot be checked. Make them again."
+REPLACEMENT = "First set vps.server to the replacement server's number. Check the number and address before you confirm."
 
 
 def disks(h):
@@ -13,6 +18,10 @@ def disks(h):
     return {"name": h.name, "target": h.target, "disk": h.cfg.get("disk") or "",
             "scratch": ram.settings(h)["scratch_disk"] if h.target == "coreos-ram" else "",
             "data": sorted(dev for dev, *_ in config.mounts_of(h.cfg))}
+
+
+def matches(h, image):
+    return all(image.get(k) == v for k, v in disks(h).items())
 
 
 def media_id(iso):
@@ -42,6 +51,54 @@ def built(iso):
     return {}
 
 
+def digest(path):
+    with thin.open_media(path) as f:
+        sha = hashlib.sha256()
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            sha.update(chunk)
+        return sha.hexdigest()
+
+
+@functools.lru_cache(maxsize=32)
+def _sum(path, stamp):
+    return digest(path)
+
+
+def checked_media(path, sha):
+    # A download can come just as a new build replaces the file. Hold the file whose sum we checked.
+    stamp = thin.stamp(path)
+    f = thin.open_media(path)
+    try:
+        if _sum(path, stamp) != sha or thin.stamp(path) != stamp:
+            raise util.KiwiError(MAKE_AGAIN)
+        return f
+    except BaseException:
+        f.close()
+        raise
+
+
+def manual(h, iso):
+    """A download or stick has no upload check. Give instructions only for the bytes at hand."""
+    rec = built(iso)
+    path = thin.find(iso)
+    try:
+        if path and matches(h, rec) and rec["sha256"] == _sum(path, thin.stamp(path)):
+            return rec
+    except (OSError, util.KiwiError):
+        pass
+    return {}
+
+
+def saved_media(path, name, iso):
+    try:
+        h = config.Fleet.load(path).hosts.get(name)
+        if h and iso:
+            return manual(h, iso)
+    except (OSError, util.KiwiError):
+        pass
+    return {}
+
+
 def reference(h, override=None):
     return str(override or (h.cfg.get("vps") or {}).get("server") or remote.public_address(h) or h.name)
 
@@ -51,40 +108,70 @@ def record(state, name, sid):
             "server": state.get("server_installs", {}).get("netcup:%s" % sid)}
 
 
-def plan(h, folder, sid=None, override=None, resolve=True):
+def number(state, name, ref):
+    # Pages, the app and the queue use only what this network knows. A name can have had several servers.
+    if ref.isdigit():
+        return int(ref)
+    known = [int(server.split(":")[1]) for server, rec in state.get("server_installs", {}).items() if rec["name"] == name]
+    return known[0] if len(known) == 1 else None
+
+
+def used(before, image):
+    server = before["server"] or {}
+    return image and image.get("target") != "coreos-ram" and image["id"] in (
+        before["installed"], server.get("media"), (server.get("finished") or {}).get("media"))
+
+
+def plan(h, folder, sid=None, override=None):
     """An existing image by id and sum, or a new build for exactly these disks. Keep the old image in the
     comparison even when rebuilding: an image that came in while a job waited belongs to somebody else."""
     ref = reference(h, override)
     state = fleetstate.read(h.fleet.dir, strict=True)
     if sid is None:
-        if ref.isdigit():
-            sid = int(ref)
-        elif resolve:
-            token = h.fleet.resolve_path("secrets/netcup.token")
-            if os.path.isfile(token):
-                sid = netcup.Netcup(token, os.environ.get("KIWI_NETCUP_API") or netcup.BASE).find(ref)["id"]
-        else:
-            # Set up and a dry run also explain a start which broke off, without needing a login.
-            for server, rec in state.get("server_installs", {}).items():
-                if rec["name"] == h.name and rec["pending"]:
-                    sid = int(server.split(":")[1])
-                    break
+        sid = number(state, h.name, ref)
     before = record(state, h.name, sid)
     iso = os.path.join(folder, h.name, h.name + ".iso")
     path = thin.find(iso)
     image = built(iso) if path else {}
-    spec = disks(h)
-    used = h.target != "coreos-ram" and image and image["id"] in (before["installed"], (before["server"] or {}).get("media"))
-    matches = all(image.get(k) == v for k, v in spec.items())
     # The sum is checked against the bytes before upload. Even a replacement with the same filename and
     # side files invalidates a question that is still open.
-    stamp = None
-    if path:
-        st = os.stat(path)
-        stamp = [st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, media_id(iso)]
-    return dict(spec, provider=h.provider(), ref=ref, sid=sid, before=before, image=image, stamp=stamp,
+    stamp = [thin.stamp(path), media_id(iso)] if path else None
+    net = h.cfg.get("network") or {}
+    address = remote.public_address(h) or (str(net.get("address") or "").split("/")[0] if not net.get("dhcp", True) else "")
+    return dict(disks(h), provider=h.provider(), ref=ref, address=address, sid=sid, before=before, image=image, stamp=stamp,
                 bare=os.path.isfile(iso + ".bare") and image.get("bare") is not False,
-                build=bool(used or not matches), join=join.wanted(h) and not os.path.isfile(join.path(h.fleet, h)))
+                build=not matches(h, image) or bool(used(before, image)), join=join.wanted(h) and not os.path.isfile(join.path(h.fleet, h)))
+
+
+def resolved(h, folder, p, sid):
+    """The job can fill in a missing number. It cannot change a number or add an install to the question."""
+    if p["sid"] == sid:
+        return p
+    actual = plan(h, folder, sid, p["ref"])
+    if p["sid"] is not None or actual["before"]["server"]:
+        raise util.NamedError("install-changed", "Check vps.server and ask again. " + question(actual))
+    return dict(p, sid=sid)
+
+
+def attached(fleet, client, sid, restart=False):
+    """Under the server lock, before replacing its record or starting it. A RAM image is the system
+    itself, so a restart is safe only while its disk settings still match."""
+    old = fleetstate.read(fleet.dir, strict=True).get("server_installs", {}).get("netcup:%s" % sid)
+    if not old or not old["pending"] or client.attached_iso(sid) != old["key"]:
+        return None
+    if restart and old["target"] == "coreos-ram":
+        h = config.Fleet.load(fleet.path).hosts.get(old["name"])
+        if h and matches(h, old) and reference(h) == old.get("ref"):
+            return None
+    return old["key"]
+
+
+def check_attached(fleet, client, sid, restart=False):
+    key = attached(fleet, client, sid, restart)
+    if key:
+        raise util.KiwiError("The install media %s are still attached to netcup server %s. Wait for the install to finish. "
+                             "If it stopped, detach the ISO from that server at netcup." % (key, sid) +
+                             util.do("", " Or run kiwi-server vps detach %s %s --name %s" % (util.typed_path(fleet.path), sid, shlex.quote(key))))
 
 
 def saved(path, name, folder=None, **kw):
@@ -115,7 +202,8 @@ def previous(p):
 
 def question(p, loud=False):
     media = "new install media" if p["build"] else "install media %s" % p["image"]["id"]
-    server = p["ref"] if not p["sid"] or str(p["sid"]) == p["ref"] else "%s (%s)" % (p["sid"], p["ref"])
+    name = p["address"] if p["ref"].isdigit() else p["ref"]
+    server = "%s (%s)" % (p["sid"], name) if p["sid"] and name else p["ref"]
     media_settings = p if p["build"] else p["image"]
     target = media_settings["target"]
     warning = "Everything on that server is erased."

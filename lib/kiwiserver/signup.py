@@ -225,7 +225,7 @@ class Signup:
         """The account's entry. KiwiError when it was disabled since this page's sign-in (its cookie counts an hour)."""
         from . import scim
         attrs = (self.kanidm("GET", "/v1/person/" + name) or {}).get("attrs") or {}
-        if not scim.active(attrs, self.clock()):
+        if not attrs or not scim.active(attrs, self.clock()):
             raise KiwiError("This account is disabled.")
         return attrs
 

@@ -63,6 +63,7 @@ class ImportScriptTest(unittest.TestCase):
         json.dumps(got)
         self.assertEqual(cli.import_answer(people[:1], '{"name": "anna", "link": "", "used": ""}\n')[0]["error"],
                          "made without a link: Reset link makes one")
+        self.assertEqual(cli.import_answer(people[:1], '{"name": "anna", "link": "", "used": "2027-01-04"}\n')[0]["used"], "2027-01-04")
 
 
 class RoleTest(unittest.TestCase):
@@ -76,8 +77,7 @@ class RoleTest(unittest.TestCase):
                 with mock.patch.object(cli.remote, "run", lambda t, s: "\n".join(v for k, v in answers.items() if k != lost).encode()):
                     got = cli.accounts_role(None, None, ["ben", "operator"])
                 self.assertEqual((got["groups"], got["was_admin"], got.get("error")), (
-                    ["operators"], lost != "admins", "ben is in operators, %s now: the accounts did not take the change" % lost if lost == "viewers"
-                    else "ben is in admins, operators now: the accounts did not take the change" if lost else None))
+                    ["operators"], lost != "admins", "ben may still be in %s: the accounts did not take that change. Choose the role again" % lost if lost else None))
 
 
 class ImportPlacesTest(unittest.TestCase):

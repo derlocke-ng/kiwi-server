@@ -3750,6 +3750,13 @@ def make_app(control: Control):
                 pass
         return shared_with_us(linked, (control.status() or {}).get("hosts"), control.health(), now, cas) if linked else []
 
+    def public_join(h, info):
+        """The sign-up page for strangers, "": there is none, or it is inside this network. Without the network's domain (the store
+        is closed) nobody can tell, so it is left out."""
+        join, domain = h.get("join") or "", str((info or {}).get("domain") or "")
+        name = urllib.parse.urlsplit(join).hostname or ""
+        return join if name and domain and not name.endswith("." + domain) else ""
+
     def registry(request, strangers=False, machine=""):
         """The network as a person on it uses it, as data for an app (kiwi-app's user side): its name,
         every service with what it is for, where it is and whether it works, the game servers, how to
@@ -3766,9 +3773,7 @@ def make_app(control: Control):
             found = [g for g in found if g["machine"] == machine]
         info = control.fleet_info() or {}
         base = "https://%s/" % page_host((request.headers.get("host") or request.url.netloc).split(",")[0].strip())
-        join = h.get("join") or ""
-        if strangers and join and join.split("/")[2].endswith("." + str(info.get("domain") or "home")):
-            join = ""
+        join = public_join(h, info) if strangers else h.get("join") or ""
         return {"kind": "kiwi-registry", "version": 1, "network": (os.environ.get("KIWI_BRAND") if strangers else "") or "Kiwi",
                 "domain": "" if strangers else info.get("domain") or "", "checked": h.get("checked") or 0,
                 "status": base, "machine": one,
@@ -3816,7 +3821,7 @@ def make_app(control: Control):
         now = time.time()
         h = healthmod.public(control.health(), now, strangers=True)
         h["services"] = [s for s in h["services"] if not s["site"].startswith("status.")]
-        h["join_public"] = bool(h.get("join")) and not h["join"].split("/")[2].endswith("." + str((control.fleet_info() or {}).get("domain") or "home"))
+        h["join_public"] = bool(public_join(h, control.fleet_info()))
         return page("status.html", h=h, now=now, tor=tor_checks(), games=[], play_host="",
                     stale=bool(h["checked"]) and now - h["checked"] > 45 * 60, **status_frame(h, strangers=True))
 
@@ -3829,18 +3834,22 @@ def make_app(control: Control):
 
     def the_site():
         """The site at its pin: fetched once, kept; None while it cannot be had (said in the log)."""
-        with site_lock:
+        if not site_lock.acquire(timeout=SITE_AGAIN):           # (a fetch that hangs does not hold every thread of the server)
+            return None
+        try:
             if "got" not in SITE or SITE_COMMIT == "dir":       # a folder being written: read anew each time
                 if SITE.get("away", 0) > time.time():           # (who waited here meanwhile does not wait for the same again)
                     return None
                 try:
                     SITE["got"] = sitemod.fetch(SITE_REPO, SITE_COMMIT, os.path.join(control.run, "site"),   # fetched again after a restart
                                                 sitemod.assets_base(SITE_CDN))
-                except (KiwiError, OSError) as e:
+                except (KiwiError, OSError, subprocess.SubprocessError) as e:       # (git's five minutes are over)
                     util.warn("the website %s at %s: %s" % (SITE_REPO, SITE_COMMIT[:12], e))
                     SITE["away"] = time.time() + SITE_AGAIN
                     return None
             return SITE["got"]
+        finally:
+            site_lock.release()
 
     SITE_ICONS = {"home": "home", "join": "people", "terms": "shield", "rules": "shield", "privacy": "shield", "about": "help"}
 
@@ -8579,8 +8588,9 @@ def make_app(control: Control):
             return {}
         if what in ("create", "link"):
             answer = control.accounts(what, name.strip().lower(), *pub, user=u)
-            if not answer["link"]:
-                raise KiwiError("The account %s is made, but there is no reset link yet. Choose Reset link." % answer["name"])
+            if not (answer or {}).get("link"):
+                raise KiwiError("%s no reset link yet. Choose Reset link again in a minute." % (
+                    "The account %s is made, but there is" % name.strip().lower() if what == "create" else "There is"))
             return {"title": ("The public account %s" if public else "The account %s") % answer["name"] if what == "create"
                     else "A reset link for %s" % answer["name"],
                     "value": answer["link"], "text": "Hand this reset link to its person: it sets the password or a passkey.",

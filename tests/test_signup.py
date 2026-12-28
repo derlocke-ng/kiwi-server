@@ -199,7 +199,13 @@ class TestSignup(unittest.TestCase):
         for ask in (lambda: self.s.set_display_name("anna", "Somebody"), lambda: self.s.display_name("anna")):
             with self.assertRaisesRegex(KiwiError, "disabled"):
                 ask()
+        entry.clear()                               # (gone at the accounts, or an answer without it)
+        with self.assertRaisesRegex(KiwiError, "disabled"):
+            self.s.set_display_name("anna", "Somebody")
         self.assertEqual(puts, [["Anna Berg"]])
+        for name in ("system_bot", "domain_admins", "kiwi_not_admin"):
+            with self.assertRaisesRegex(KiwiError, "kept for the network"):
+                self.s.check_name(name)
 
     def test_an_ipv6_connection_is_one_address(self):
         self.assertEqual(signupmod.near("2001:db8:1:2:3:4:5:6"), signupmod.near("2001:db8:1:2::9"))

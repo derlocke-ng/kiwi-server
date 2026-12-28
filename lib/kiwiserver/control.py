@@ -3369,7 +3369,7 @@ class Control:
                 self.lock.release()
         self.reload_if_pushed(wait=False)
         if not opened and who == "admin" and self.password_emergency() and self.accounts_answer() \
-                and set(self.admin_accounts()) & set(self.last_logins(sys.maxsize)) and self._admin_now():
+                and self._admin_now() and set(self.admin_accounts()) & self.accounts_been():
             # (backlog 184: admins log in with their account; the password while the store is closed, the accounts are
             # down, or no account is an admin: the last admin is never locked out. An admin who never logged in with the
             # account may not have a password for it yet)
@@ -7390,6 +7390,8 @@ class Control:
             if words[:1] == ["role"]:           # (three groups one after the other: some of it may be done)
                 self._roles_looked, self._accounts_kept = 0, {}
                 self.people_soon()
+                with contextlib.suppress(KiwiError, OSError):       # (out of admins, and not into the next group: no admin from now on)
+                    self.roles_read()
             raise util.failed(r.stderr, "not done")
         if words and words[0] not in ("list", "invites", "requests", "where", "groups", "members"):
             self._accounts_kept = {}          # something changed: the page asks anew
@@ -7403,14 +7405,16 @@ class Control:
         said = said if isinstance(said, dict) else {}
 
         def note(name, group, on):
-            # A first role: as the accounts list says it. A disabled account stays in its groups and has no role by them
-            # (roles_read), and what is noted here opens the secret store to its controllers. No answer: the next tick looks.
-            if not on or self.account_role(name):
+            # Into a group: as the accounts list says it. A disabled account stays in its groups and has no role by them
+            # (roles_read), and what is noted here opens the secret store to its controllers. No answer: who has a role already
+            # gets the new one at once, a first role comes with the next tick's look.
+            if on and not looked:
+                try:
+                    looked.append(self.roles_read())
+                except (KiwiError, OSError):
+                    looked.append(False)
+            if not on or not looked[0] and self.account_role(name):
                 self.role_note(name, group, on)
-            elif not looked:
-                looked.append(name)
-                with contextlib.suppress(KiwiError, OSError):
-                    self.roles_read()
         looked = []
         if "--public" in argv:                  # (a public account's: it gives no way in here, whatever its name)
             pass
@@ -8081,15 +8085,26 @@ class Control:
     def set_password_emergency(self, on, user="admin"):
         if self.locked():
             raise KiwiError("the secret store is closed: log in")
-        util.write_text(os.path.join(self.dir, "password.json"), json.dumps({"emergency_only": bool(on)}) + "\n", 0o600)
+        self._password_put(emergency_only=bool(on), been=sorted(self.accounts_been()))
         self.audit(user, "network password: %s" % ("emergency only" if on else "daily login"))
+
+    def _password_kept(self):
+        try:
+            got = json.loads(util.read_text(os.path.join(self.dir, "password.json")))
+        except (OSError, ValueError):
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def _password_put(self, **new):
+        util.write_text(os.path.join(self.dir, "password.json"), json.dumps(dict(self._password_kept(), **new)) + "\n", 0o600)
 
     def password_emergency(self):
         """Whether the network password logs in only while the store is closed or the accounts are down."""
-        try:
-            return bool(json.loads(util.read_text(os.path.join(self.dir, "password.json"))).get("emergency_only"))
-        except (OSError, ValueError, AttributeError):
-            return False
+        return bool(self._password_kept().get("emergency_only"))
+
+    def accounts_been(self):
+        """The accounts that logged in here once. Kept beside the audit log, whose old lines go (privacy.audit_days)."""
+        return {str(n) for n in self._password_kept().get("been") or []} | set(self.last_logins(sys.maxsize))
 
     def login_person(self, person, address="?", groups=()):
         """A session for a person who signed in with their account: the audit log names them, account:<name>. `groups`:
@@ -8109,6 +8124,8 @@ class Control:
             self._roles_put(dict(self.role_groups(), **{person: mine}), said=person)
         who = "account:" + person
         self.audit(who, "login", address=address)
+        if person not in (self._password_kept().get("been") or []):     # (accounts_been)
+            self._password_put(been=sorted(set(self._password_kept().get("been") or []) | {person}))
         first = self.first_admin()
         if first and first["name"] == person:           # its password is set: the link goes
             os.remove(os.path.join(self.dir, "first-admin.json"))
@@ -12605,7 +12622,9 @@ class Control:
         from . import health as healthmod
         try:
             self._put(os.path.join(folder, "health.json"), json.dumps(healthmod.for_strangers(self.health())))
-            self._put(os.path.join(folder, "info.json"), json.dumps({"domain": (self.fleet_info() or {}).get("domain") or ""}))
+            info, path = self.fleet_info(), os.path.join(folder, "info.json")
+            if info or not os.path.isfile(path):        # (the store is closed: what it said last stays, web.public_join asks for it)
+                self._put(path, json.dumps({"domain": (info or {}).get("domain") or ""}))
             pem = self.ca_pem() or ""
             if pem.startswith("-----BEGIN CERTIFICATE-----") and "PRIVATE" not in pem:
                 self._put(os.path.join(folder, "ca.pem"), pem)

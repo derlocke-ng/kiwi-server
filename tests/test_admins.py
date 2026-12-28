@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from test_kiwiserver import WebBase, _have_web, have  # noqa: E402
-from kiwiserver import timeline, ui  # noqa: E402
+from kiwiserver import control as controlmod, timeline, ui  # noqa: E402
 
 PEOPLE = [{"name": ["anna"], "displayname": ["Anna Berg"], "memberof": ["admins@id.papaya.example"]},
           {"name": ["bert"], "displayname": ["Bert"], "memberof": ["admins@id.papaya.example", "computers@id.papaya.example"]},
@@ -134,6 +134,46 @@ class AdminsPageTest(WebBase):
         self.answers(list=PEOPLE, member={"member": "off"})
         self.c.accounts("member", "admins", "anna", "off")            # (out of it: at once, by the answer itself)
         self.assertEqual(self.c.account_role("anna"), "")
+
+    def test_a_cached_role_does_not_say_that_the_account_may_log_in(self):
+        """An operator disabled at the accounts a minute ago, whom a directory puts into admins now."""
+        self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        vera = {"name": ["vera"], "memberof": ["operators@id.papaya.example"]}
+        self.answers(list=PEOPLE + [vera])
+        self.c.roles_read()
+        self.assertEqual(self.c.account_role("vera"), "operator")
+        vera.update(memberof=["admins@id.papaya.example", "operators@id.papaya.example"], account_expire=["1970-01-01T00:00:00Z"])
+        self.answers(list=PEOPLE + [vera], group={"members": ["anna", "vera"]})
+        self.c.accounts("group", "admins", "add", "vera", user="scim")
+        self.assertEqual(self.c.account_role("vera"), "")
+        # a role change of three groups that broke off: what the accounts have now counts at once
+        del vera["account_expire"]
+        self.answers(list=PEOPLE + [vera])
+        self.c.roles_read()
+        self.assertEqual(self.c.account_role("vera"), "admin")
+        vera["memberof"] = ["operators@id.papaya.example"]
+        self.answers(list=PEOPLE + [vera])
+        self.c.kiwi = ["sh", "-c", "case $3 in list) %s ;; *) echo 'error: viewers did not take it' >&2; exit 1 ;; esac" % (
+            "echo " + shlex.quote(json.dumps(PEOPLE + [vera]))), "kiwi-server"]
+        with self.assertRaises(controlmod.KiwiError):
+            self.c.accounts("role", "vera", "operator")
+        self.assertEqual(self.c.account_role("vera"), "operator")
+
+    def test_emergency_only_asks_who_is_an_admin_now_and_remembers_who_logged_in(self):
+        self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        self.accounts_on()
+        self.c.set_password_emergency(True)
+        self.c.role_note("anna", "admins", True)
+        self.assertTrue(self.c.login_person("anna", groups=["admins"]))
+        os.remove(os.path.join(self.c.dir, "audit.jsonl"))                      # (privacy.audit_days: the old lines go)
+        with mock.patch.object(self.c, "accounts_answer", lambda: True):
+            self.assertIsNone(self.c.login(self.PW, "10.0.0.1"))
+            only_bert = [p for p in PEOPLE if p["name"] != ["anna"]]            # anna left; bert never logged in
+            with mock.patch.object(self.c, "accounts_read", lambda *a: only_bert):
+                self.assertTrue(self.c.login(self.PW, "10.0.0.1"))
+        self.c.set_password_emergency(False)
+        self.c.set_password_emergency(True)
+        self.assertIn("anna", self.c.accounts_been())
 
     def test_an_imported_name_brings_no_controllers_with_it(self):
         self.assertTrue(self.c.login(self.PW, "10.0.0.1"))

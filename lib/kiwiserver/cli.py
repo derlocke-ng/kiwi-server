@@ -8592,8 +8592,8 @@ def accounts_role(h, ssh, rest):
         raise KiwiError("%s is in %s now: the accounts did not take the change" % (rest[0], ", ".join(sorted(has)) or "none of the groups"))
     said = {"name": rest[0], "role": want, "groups": sorted(has), "was_admin": was_admin and (want == "admin" or "admins" in off)}
     if has | off != set(groups) or len(has) > (want != "none"):
-        still = sorted(set(groups) - off)
-        said["error"] = "%s is in %s now: the accounts did not take the change" % (rest[0], ", ".join(still) or "none of the groups")
+        lost = [g for g in groups if g not in off and may.GROUPS[g] != want]
+        said["error"] = "%s may still be in %s: the accounts did not take that change. Choose the role again" % (rest[0], ", ".join(lost))
     return said
 
 
@@ -8688,6 +8688,8 @@ def import_answer(people, out):
                 who["used"] = x["used"]
         elif "link" in x:           # (made, and Kanidm gave no link)
             who["error"] = "made without a link: Reset link makes one"
+            if x.get("used"):
+                who["used"] = x["used"]
         elif x.get("exists"):
             who["exists"] = True
         elif x.get("error"):

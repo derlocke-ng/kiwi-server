@@ -593,6 +593,20 @@ class TestInstall(unittest.TestCase):
                 self.assertEqual((_rc, client.upload_iso.called), (0, True), said)
                 self.assertEqual(said.count("does not list %s" % address), 1 if warned else 0, said)
 
+    def test_media_that_do_not_say_every_disk_they_wipe_are_made_again(self):
+        """Made before their record named a second disk: the question would name one, and they wipe two."""
+        iso = self.f.resolve_path("output/gate/gate.iso")
+        rec = json.loads(util.read_text(iso + ".install"))
+        for gone in ("erase", "mirror"):
+            with self.subTest(gone=gone):
+                util.write_text(iso + ".install", json.dumps({k: v for k, v in rec.items() if k != gone}))
+                client = provider()
+                rc, said = run(client, "vps", "install", self.path, "gate", "--yes")
+                self.assertEqual(rc, 1, said)
+                self.assertIn("Build it again", said)
+                client.upload_iso.assert_not_called()
+                client.power.assert_not_called()
+
     def test_the_provider_names_the_same_disks_in_another_order(self):
         client = provider()
         two = [{"name": "one", "storageDriver": "SATA"}, {"name": "two", "storageDriver": "SATA"}]
@@ -1331,7 +1345,12 @@ class TestRebuild(unittest.TestCase):
         self.gtk.DropDown.new_from_strings.return_value.get_selected.return_value = 0
         self.ns["ask_stick"](self.win, "gate", iso, [("/dev/sdb", "stick")], {})
         self.adw.AlertDialog.return_value.connect.call_args.args[1](None, "go")
+        self.win.spawn.assert_not_called()              # (which drive it is was not known: nothing is written)
+        about = cli.stickmod.about(["/dev/sdb"], bus=Drives(os.path.join(folder, "stick")))
+        self.ns["ask_stick"](self.win, "gate", iso, [("/dev/sdb", "stick")], about)
+        self.adw.AlertDialog.return_value.connect.call_args.args[1](None, "go")
         args = cli.build_parser().parse_args(self.win.spawn.call_args.args[0])
+        self.assertEqual(args.drive, about["/dev/sdb"][2])
         util.write_text(iso, "bad")
         os.unlink(iso + ".install")
         bus = Drives(os.path.join(folder, "stick"))

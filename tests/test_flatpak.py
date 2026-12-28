@@ -367,7 +367,7 @@ class Drives:
                                       "Size": size, "HintSystem": False}},
             B + "sdb1": {stick.BLOCK: {"Device": b"/dev/sdb1\0", "Drive": D + "stick", "Size": size},
                          stick.PART: {}, stick.FS: {"MountPoints": [b"/run/media/a/STICK\0"]}},
-            D + "stick": {stick.DRIVE: {"ConnectionBus": "usb", "Removable": True}},
+            D + "stick": {stick.DRIVE: {"ConnectionBus": "usb", "Removable": True, "TimeDetected": 1000, "TimeMediaDetected": 1000}},
             B + "nvme0n1": {stick.BLOCK: {"Device": b"/dev/nvme0n1\0", "Drive": D + "disk", "Size": 2 ** 40,
                                           "HintSystem": True}},
             D + "disk": {stick.DRIVE: {"ConnectionBus": "", "Removable": False}},
@@ -549,6 +549,25 @@ class WriteAStick(unittest.TestCase):
         self.assertIn("another drive now than the one asked about", str(e.exception))
         self.assertEqual(os.path.getsize(self.target), 0)
 
+    def test_the_app_writes_only_the_stick_its_question_was_about(self):
+        """One of the same make and size without a serial number, plugged in under the same name while the app asked: UDisks2 has the
+        same names for both, only since when it is there differs."""
+        bus = Drives(self.target)
+        bus.tree[Drives.B + "sdb"][stick.BLOCK]["Symlinks"] = []
+        name, _fixed, drive = stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"]
+        args = cli.build_parser().parse_args(["stick", self.image, name, "--erase", "--drive", drive])
+        with mock.patch.object(stick, "usb_sticks", return_value=[]), mock.patch.object(stick, "Bus", return_value=bus), \
+                contextlib.redirect_stderr(io.StringIO()):
+            for when in ("TimeDetected", "TimeMediaDetected"):          # (another card in the same reader)
+                bus.tree[Drives.D + "stick"][stick.DRIVE][when] = 2000
+                with self.assertRaises(util.KiwiError) as e:
+                    cli.cmd_stick(args)
+                self.assertIn("another drive now than the one asked about", str(e.exception))
+                self.assertEqual((bus.unmounted, bus.opened), ([], []))
+                bus.tree[Drives.D + "stick"][stick.DRIVE][when] = 1000
+            cli.cmd_stick(args)
+        self.assertEqual(os.path.getsize(self.target), os.path.getsize(self.image))
+
     def test_the_app_offers_the_media_of_the_machines_system_now(self):
         # an ISO left from before the machine became a board: the board's image is the one to write
         out = os.path.join(self.tmp, "output", "papaya")
@@ -579,8 +598,8 @@ class WriteAStick(unittest.TestCase):
         bus = Drives(self.target)
         bus.tree[Drives.D + "stick"][stick.DRIVE].update(Removable=False, Vendor="Made Up", Model="Portable SSD")
         bus.tree[Drives.B + "sdb"][stick.BLOCK]["Size"] = 500 * 10 ** 9
-        self.assertEqual(stick.about(["/dev/sdb"], bus=bus),
-                         {"/dev/sdb": ("/dev/disk/by-id/usb-Made_Up_Stick_0001-0:0", "500 GB Made Up Portable SSD")})
+        self.assertEqual(stick.about(["/dev/sdb"], bus=bus)["/dev/sdb"][:2],
+                         ("/dev/disk/by-id/usb-Made_Up_Stick_0001-0:0", "500 GB Made Up Portable SSD"))
         out, asked = io.StringIO(), []
         with mock.patch.object(stick, "usb_sticks", lambda: [("/dev/sdb", "465.8G Portable SSD")]), \
                 mock.patch.object(stick, "Bus", lambda: bus), mock.patch.object(sys.stdin, "isatty", lambda: True), \

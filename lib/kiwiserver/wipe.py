@@ -1316,6 +1316,10 @@ def at_provider(host, client, server, say=util.say, wait=True):
         say("%s: server snapshot %s deleted" % (host.name, s["name"]))
     done = []
     for d in server["disks"]:
+        # (deleting the snapshots, or formatting the one before, takes minutes: the same disk still?)
+        if d not in at_provider_now(client, server)["disks"]:
+            raise KiwiError("%s: the disk %s at the provider is another one now than was shown: it was not formatted (formatted before: %s)" % (
+                host.name, d["name"], ", ".join(done) or "none"))
         client.format_disk(sid, d["name"])
         done.append(d["name"])
         say("%s: disk %s formatted at the provider" % (host.name, d["name"]))

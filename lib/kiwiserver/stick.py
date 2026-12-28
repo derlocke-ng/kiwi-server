@@ -151,13 +151,22 @@ def _runs_the_system(objects, drive):
     return ""
 
 
+def which(objects, path):
+    """What tells the drive of this block object from the next one plugged in under its name, a stick of the same make without a
+    serial number too: its drive, its size, and since when it (its card, in a reader) is there."""
+    b = (objects.get(path) or {}).get(BLOCK) or {}
+    drive = (objects.get(b.get("Drive")) or {}).get(DRIVE) or {}
+    said = [b.get("Drive"), b.get("Size"), drive.get("TimeDetected"), drive.get("TimeMediaDetected")]
+    return hashlib.sha256(repr(said).encode()).hexdigest()[:16]
+
+
 def pin(objects, device):
-    """(the drive's object path, the device's stable name, its /dev name): the stable name (/dev/disk/by-id/…) is
+    """(which drive it is, the device's stable name, its /dev name): the stable name (/dev/disk/by-id/…) is
     the stick's own, not the next one's that gets its /dev/sdX."""
-    _path, b, _drive = _drive_of(objects, device)
+    path, b, _drive = _drive_of(objects, device)
     links = sorted(_text(s) for s in b.get("Symlinks") or [] if _text(s).startswith("/dev/disk/by-id/"))
     stable = ([s for s in links if "/usb-" in s] or links or [device])[0]
-    return b.get("Drive"), stable, _text(b.get("Device")) or device
+    return which(objects, path), stable, _text(b.get("Device")) or device
 
 
 def not_removable(objects, device):
@@ -170,8 +179,8 @@ def not_removable(objects, device):
 
 
 def about(devices, bus=None):
-    """{/dev/sdX: (its stable name, its not_removable line)} of these devices, as UDisks2 has them now; {} where it
-    cannot say."""
+    """{/dev/sdX: (its stable name, its not_removable line, which drive it is)} of these devices, as UDisks2 has them now;
+    {} where it cannot say."""
     try:
         objects = (bus or Bus()).objects()
     except KiwiError:
@@ -179,7 +188,8 @@ def about(devices, bus=None):
     out = {}
     for d in devices:
         try:
-            out[d] = (pin(objects, d)[1], not_removable(objects, d))
+            drive, stable, _shown = pin(objects, d)
+            out[d] = (stable, not_removable(objects, d), drive)
         except KiwiError:
             pass
     return out
@@ -242,16 +252,16 @@ def write_open(src, device, bus=None, progress=None, drive=None):
     bus = bus or Bus()
     objects = bus.objects()
     path = check(objects, device, total)
-    drive = drive or objects[path][BLOCK].get("Drive")
+    drive = drive or which(objects, path)
     changed = KiwiError("%s is another drive now than the one asked about (a stick was changed): nothing written" % device)
-    if objects[path][BLOCK].get("Drive") != drive:
+    if which(objects, path) != drive:
         raise changed
     for fs in mounted_on(objects, path):
         bus.unmount(fs)
     fd = bus.open_for_writing(path)
     done, step = 0, max(total // 10, CHUNK)
     try:
-        if (bus.objects().get(path) or {}).get(BLOCK, {}).get("Drive") != drive:
+        if which(bus.objects(), path) != drive:
             raise changed
         while done < total:
             chunk = src.read(min(CHUNK, total - done))

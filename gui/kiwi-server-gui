@@ -9763,7 +9763,7 @@ class Window(Adw.ApplicationWindow):
         pick = Gtk.DropDown.new_from_strings(["%s (%s)" % s for s in sticks])
 
         def picked(*_):
-            fixed = about.get(sticks[pick.get_selected()][0], ("", ""))[1]
+            fixed = about.get(sticks[pick.get_selected()][0], ("", "", ""))[1]
             dlg.set_body(body + ("\nThis drive is not removable: %s." % fixed if fixed else ""))
         pick.connect("notify::selected", picked)
         picked()
@@ -9779,7 +9779,11 @@ class Window(Adw.ApplicationWindow):
                     self.toast(installmod.MAKE_AGAIN, "warning")
                     return
                 dev = sticks[pick.get_selected()][0]
-                self.spawn(["stick", media, about.get(dev, (dev,))[0], "--erase", "--sha256", sha], "Writing %s's install media to %s…" % (h, dev))
+                if dev not in about:            # (which drive it is was not said: another one may have its name by now)
+                    self.toast("The USB sticks could not be listed", "warning")
+                    return
+                name, _fixed, drive = about[dev]
+                self.spawn(["stick", media, name, "--erase", "--sha256", sha, "--drive", drive], "Writing %s's install media to %s…" % (h, dev))
         dlg.connect("response", resp)
         dlg.present(self)
 

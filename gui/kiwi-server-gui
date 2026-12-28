@@ -14518,6 +14518,7 @@ class Window(Adw.ApplicationWindow):
             if kind == "master":            # what `kiwi-server add` writes; wg_host is the user's to fill in
                 self.doc.set(name, ("target",), "debian")
                 self.doc.set(name, ("master", "modules"), ["vpn-server", "dns", "tor", "reverse-proxy"])
+                self.doc.set(name, ("master", "vpn-server", "wg_host"), "")     # never take another master's address from the defaults
                 exit_of, unused = "", []        # (a VPN provider of theirs: the first one's is the master's exit now, setup.onto_the_vpn)
                 for h in self.doc.hosts() if alone else []:     # its machines on site go onto its VPN
                     if self.doc.get(h, ("node", "vpn")) is False:

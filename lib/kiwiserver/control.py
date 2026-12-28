@@ -5604,7 +5604,7 @@ class Control:
     AUTOMATIC = ("control", "riseup", "certificate", "runbook")     # who starts a job without a person
 
     def start(self, action, hosts=(), user="admin", wait=False, at="", module="", only=False, secret=None, why="",
-              self_first=True, job=None, step=False, until=0, again=False):
+              self_first=True, job=None, step=False, until=0, again=False, save_try=None):
         """A job in a thread; its id. The jobs wait for each other. `secret`: given to the command on
         its stdin and kept nowhere (a machine's login password for adopt). `why`: a step of a rotation
         the control node takes by itself (rotation_tick). Update network with a newer release out: this node
@@ -5703,7 +5703,7 @@ class Control:
                 self._keep(meta)
         if action == "card":
             secret = self._card_disks()
-        t = threading.Thread(target=self._run, args=(meta, argv, secret), daemon=True)
+        t = threading.Thread(target=self._run, args=(meta, argv, secret), kwargs={"save_try": save_try} if save_try else {}, daemon=True)
         me = self._enqueue(meta, t)             # (before its thread runs: its place is the one it was asked at)
         try:
             t.start()
@@ -5961,7 +5961,7 @@ class Control:
     PUSHED_WAIT = 300       # seconds a job waits for the node's lock to take a copy pushed over SSH (for a push that is not
     #                         finished: PUSH_WAIT, as every change; it holds the node's lock meanwhile)
 
-    def _run(self, meta, argv, secret=None):
+    def _run(self, meta, argv, secret=None, save_try=None):
         ASKS.set(False)                 # (a job waits for its turn, never refused as a request is: Gate.WAITERS)
         # a copy pushed over SSH since this node opened its own is the one the job works with: the job
         # waits for what holds the node (the look after a login, lab 8 Dec 2026), and never runs on the old one
@@ -6030,6 +6030,10 @@ class Control:
                                                     stdin=subprocess.PIPE if secret is not None else subprocess.DEVNULL,
                                                     start_new_session=True)
                             self._procs[meta["id"]] = proc
+                            if save_try:        # a restart loses the queue: only a backup that began uses a try
+                                if save_try["tries"] == 1:
+                                    save_try["first"] = int(self.clock())
+                                self._keep_saves(meta["hosts"][0], save_try)
                             if self.logs_dir != self.jobs_dir:      # what is kept of its log, while it runs
                                 threading.Thread(target=self._mirroring, args=(meta["id"], proc), daemon=True).start()
                             if meta["id"] in self._stopped:     # stopped while it was being started
@@ -6042,6 +6046,8 @@ class Control:
                                         proc.stdin.write((secret + "\n").encode())
                                         proc.stdin.close()
                                 rc = self._wait(proc, meta, log)
+                                if save_try and rc:
+                                    self._keep_saves(meta["hosts"][0], dict(save_try, failed=True))
                             finally:
                                 self._procs.pop(meta["id"], None)
                             if meta["id"] in self._stopped:
@@ -13388,7 +13394,7 @@ class Control:
         return {h for j in map(self.job, ids) if j and j.get("action") == "save" for h in j.get("hosts") or []}
 
     def _saves(self):
-        """What is kept of the overdue backups: {machine: {last, seen, first, tries}}, in the network's state (`saves`), and in
+        """What is kept of the overdue backups: {machine: {last, seen, first, tries, failed?}}, in the network's state (`saves`), and in
         memory what could not be written there. `last`: when its last backup worked, as the machine says it (0: none did);
         `seen`: when this node first saw that; `first`: when it started the first of the `tries` since. One that is no such
         thing is none."""
@@ -13453,16 +13459,13 @@ class Control:
         return due
 
     def save_overdue(self):
-        """A backup of each machine whose own is overdue (docs/design/runbook.md). A job counts once accepted, even if this node
-        stops while the job waits. A refused job does not count or keep the other machines from their turn."""
+        """A backup of each machine whose own is overdue (docs/design/runbook.md). A refused job does not keep the other machines
+        from their turn. Its try counts only when the command starts (_run)."""
         for name, entry in self.backups_due().items():
             try:
-                self.start("save", [name], user="runbook")
+                self.start("save", [name], user="runbook", save_try=entry)
             except Exception as e:      # noqa: BLE001 -- said, never the end of the others'
                 util.warn("control: the overdue backup of %s was not started: %s" % (name, e))
-                continue
-            if entry:
-                self._keep_saves(name, entry)
 
     def certificates_due(self):
         """The machines whose certificate from the network's own CA is to be renewed (certs.kept: 30 days

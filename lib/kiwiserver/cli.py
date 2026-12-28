@@ -4740,6 +4740,21 @@ def cmd_notify(args):
         opened = {}
     events = health.update(state, machines, services, happened, time.time(), after=60 * (10 if after is None else int(after)),
                            acks=acks if isinstance(acks, dict) else {}, opened=opened if isinstance(opened, dict) else {})
+    # A new week gives the runbook more tries. The last backup and when we first saw it still name the same outage.
+    saves = fleet_state(fleet).get("saves")
+    for n, attempt in (saves if isinstance(saves, dict) else {}).items():
+        if not isinstance(attempt, dict) or not attempt.get("failed") or n not in up:
+            continue
+        line = next((l for l in rows[n].get("runbook") or [] if l.get("case") == "backup-overdue"), {})
+        last = ((said[n].get("facts") or {}).get("backup") or {}).get("last")
+        tries = line.get("tries")
+        if line.get("do") == "backup-now" and tries and tries == attempt.get("tries") and last is not None and last == attempt.get("last"):
+            told = state.setdefault("backup_told", {})
+            outage = [last, attempt.get("seen")]
+            if told.get(n) != outage:
+                told[n] = outage
+                events.append({"kind": "wrong", "level": "bad", "go": "/hosts/%s" % n,
+                               "text": "%s: the backup failed on the runbook's last try (%d of %d). A person needs to check it." % (n, tries, tries)})
     # the restarts nobody planned, waiting or back, as one event (the control node's --restarts: those that came back)
     restarted = []
     if getattr(args, "restarts", None) and os.path.isfile(args.restarts):
@@ -4754,8 +4769,10 @@ def cmd_notify(args):
     sent = []
     if events and not args.no_send:
         title, text, level = health.message(events, network, agentmod.url(fleet, ms) or "")
-        # the machine an incident is about first, then a restart's
-        go = next((e["go"] for e in sorted(events, key=lambda e: e.get("level") != "emergency") if e.get("go")), "")
+        # An emergency first, then a restart. For ordinary outages a single link fits only one machine.
+        links = {e["go"] for e in events if e.get("go")}
+        go = next((e["go"] for e in sorted(events, key=lambda e: e.get("level") != "emergency")
+                   if e.get("go") and (len(links) == 1 or e["level"] == "emergency" or e["kind"] == "restart")), "")
         page = (agentmod.url(fleet, ms) or "").rstrip("/")
         sent = notify.send(cfg, title, text, level, network, click=page + go if page and go else "")
     if cfg.get("heartbeat") and machines and not args.no_send:

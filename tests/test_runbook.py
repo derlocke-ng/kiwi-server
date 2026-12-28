@@ -344,7 +344,85 @@ class TestMovingAddress(unittest.TestCase):
         self.assertEqual(web.tags(["gateway", "vip"], {"vip": {"address": "192.168.2.70", "holds": False}}), ["gateway"])
 
 
+class TestOverdueBackup(unittest.TestCase):
+    def setUp(self):
+        from kiwi_test import own_network
+        from kiwiserver import control, util
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        own_network(self)
+        path = os.path.join(self.tmp, "fleet.yaml")
+        util.write_text(path, "hosts:\n  medlar: {role: node}\n")
+        self.c = c = control.Control(path, [sys.executable, "-c", "raise SystemExit(1)"], run_dir=os.path.join(self.tmp, "ram"))
+        c.locked, c.look = lambda: False, lambda: None
+        self.line = {"case": "backup-overdue", "do": "backup-now", "after": 600, "tries": 1}
+        c.fleet_info = lambda **kw: {"hosts": [{"name": "medlar", "phase": "applied", "modules": ["backup"], "runbook": [self.line]}]}
+        self.backup = {"last": 100, "age": 100000}
+        c.status = lambda: {"hosts": [{"host": "medlar", "ok": True, "facts": {"backup": self.backup}}]}
+
+    def test_a_backup_still_in_the_queue_costs_no_try_after_a_restart(self):
+        from kiwiserver import control
+        c = self.c
+        with c._turns:          # its thread cannot leave the queue yet
+            c.save_overdue()
+            job, = c._queue
+            self.assertEqual(c.backups_due(), {})
+            again = control.Control(c.fleet_path, run_dir=os.path.join(self.tmp, "again"))
+            again.fleet_info, again.status = c.fleet_info, c.status
+            self.assertIn("medlar", again.backups_due())
+        job["thread"].join()
+        self.assertEqual(c.job(job["id"])["rc"], 1)
+        self.assertEqual(again.backups_due(), {})       # once it ran, the try counts even after a restart
+
+    def test_one_notification_when_the_last_backup_try_fails(self):
+        import functools
+        import json
+        from kiwiserver import cli, notify, util
+        c = self.c
+        c.start = functools.partial(c.start, wait=True)
+        self.line["tries"] = 2
+        args = types.SimpleNamespace(fleet=c.fleet_path, test=False, status=os.path.join(self.tmp, "status"), events=None,
+                                     state=c.health_file, no_send=False, porcelain=True)
+        send = self.enterContext(mock.patch.object(notify, "send", return_value=[]))
+        self.enterContext(mock.patch.object(cli, "main", lambda argv: print(json.dumps(c.fleet_info()))))
+        self.enterContext(mock.patch.object(cli.agentmod, "url", return_value="https://control.home"))
+        self.enterContext(mock.patch("sys.stdout"))
+
+        def check():
+            c.save_overdue()
+            util.write_text(args.status, json.dumps(c.status()))
+            cli.cmd_notify(args)
+        check()
+        send.assert_not_called()
+        check()
+        check()
+        send.assert_called_once()
+        self.assertEqual(send.call_args.kwargs["click"], "https://control.home/hosts/medlar")
+        for word in ("medlar", "backup", "2", "person"):
+            self.assertIn(word, send.call_args.args[2])
+        now = c.clock()
+        c.clock = lambda: now + 60 * runbook.BACKUP_AGAIN
+        check()
+        check()
+        send.assert_called_once()      # more tries for the same overdue backup
+        self.backup["last"] += 1       # a backup worked and is overdue in its turn
+        check()
+        check()
+        self.assertEqual(send.call_count, 2)
+        self.backup["last"] += 1
+        check()
+        c.kiwi = [sys.executable, "-c", "pass"]
+        check()                        # the last try worked, even if its report has not come yet
+        self.assertEqual(send.call_count, 2)
+
+
 class TestControlNodeCases(unittest.TestCase):
+    def test_the_outage_and_the_runbook_both_link_to_the_machine(self):
+        from kiwiserver import health, watchdog
+        f = fleet()
+        events = watchdog.step(f, {"medlar": "node"}, {"medlar": False}, {"gone": {"medlar": 100}}, 4000, self.fail)
+        told = health.update({}, [{"name": "medlar", "ok": False}], [], events, 4000)
+        self.assertEqual([(e["kind"], e.get("go")) for e in told], [("wrong", "/hosts/medlar"), ("did", "/hosts/medlar")])
+
     def test_a_machine_gone_follows_its_runbook_line_then_recovery(self):
         from kiwiserver import watchdog
         f = fleet([{"case": "machine-gone", "for": "site:netcup", "do": "restart", "after": 5}],

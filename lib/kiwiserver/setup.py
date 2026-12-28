@@ -519,7 +519,7 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
                 ", ".join(rings), ", ".join('%s: "%s"' % (r, FORWARDED[r]) for r in rings)) if rings else "")]
         lines += ["" if target else "    target: debian", "    master:",
                   "      modules: [vpn-server, dns, tor, reverse-proxy]",
-                  "      vpn-server: { wg_host: %s }" % (address or "<its public address or name>")]
+                  "      vpn-server: { wg_host: %s }" % (address or '""')]
     elif role == "node" and off:
         lines += ["    node:", "      preset: %s" % (preset or "minimal"), "      vpn: false"]
         if modules is not None:

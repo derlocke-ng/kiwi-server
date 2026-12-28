@@ -1776,9 +1776,10 @@ Three cases act on the control node.
   `after` minutes (36 hours by default, at least 6 hours even with `after: 0`). With no successful
   backup, the time starts when the control node first sees that. It checks at startup and every
   six hours. Restarting it can bring the next check forward. It tries at each check until a backup
-  works, up to `tries` times in a week if set. A job counts once accepted, even if the control node
-  stops while the job waits. A new backup starts a new count. The usual backup warnings still apply
-  after 36 hours or when no backup has worked. There is no extra notification at the last try.
+  works, up to `tries` times in a week if set. A try counts when the backup command starts.
+  A new backup starts a new count. The usual backup warnings still apply
+  after 36 hours or when no backup has worked. If the last try fails, you get one notification
+  for that overdue backup, even if the runbook tries again the next week.
   A machine that is unreachable, whose backups are held or under way, or that does not report its
   last backup time gets no extra job.
 - `certificate-due` covers certificates from the network's own CA. The control node normally

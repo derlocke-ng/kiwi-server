@@ -8074,7 +8074,11 @@ class TestOnion(Base):
         c.fleet_info = lambda fresh=False: {"hosts": [{"name": n, "modules": ["backup"], "runbook": [
             dict({"case": "backup-overdue", "do": "backup-now"}, **line)]} for n in ("quince",) + more]}
         c.status = lambda: {"hosts": list(self.rows.values())}
-        c.start = lambda action, hosts, user: self.started.append((action, hosts, user))
+        def start(action, hosts, user, save_try=None):
+            self.started.append((action, hosts, user))
+            if save_try:             # these jobs run at once, without a queue
+                c._keep_saves(hosts[0], save_try)
+        c.start = start
         for n in ("quince",) + more:
             self.looked(900000, 100000, name=n)
         return c
@@ -8185,17 +8189,17 @@ class TestOnion(Base):
         c = self.overdue("lime", "fig", after=600, tries=1)
         start = c.start
 
-        def refuse(action, hosts, user):
+        def refuse(action, hosts, user, save_try=None):
             if hosts == ["quince"]:
                 raise KiwiError("not a machine's name")
-            start(action, hosts, user)
+            start(action, hosts, user, save_try)
         c.start = refuse
         self.assertEqual(self.saves(c, 3), 2)
         self.assertEqual([h for _a, h, _u in self.started], [["lime"], ["fig"]])
         c.start = start
         self.assertEqual(self.saves(c, 3), 1)               # quince's try was not lost
 
-    def test_a_try_counts_once_its_job_is_accepted(self):
+    def test_a_job_cut_before_it_starts_costs_no_try(self):
         c = self.overdue(after=600, tries=1)
 
         class Cut(BaseException):

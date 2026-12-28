@@ -6,11 +6,20 @@
 {% set all_groups = {} %}
 {% for gname, g in (groups or {}).items() %}{% set _ = all_groups.update({gname: g}) %}{% endfor %}
 {% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
-{% set host_ips = {} %}
-{% for ip, name in dns_records %}{% set _ = host_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
+{% set dns_records = dns_records | selectattr(0, 'ipv4') | list %}
 {# the machines among them: kiwi-server gives an address's own machine first, then its pages #}
 {% set machine_ips = {} %}
 {% for ip, name in dns_records if ip not in machine_ips.values() %}{% set _ = machine_ips.update({name: ip}) %}{% endfor %}
+{# A short name means a machine. A page like cloud.papaya must never stand for a machine called cloud. #}
+{% set host_ips = {} %}
+{% for name, ip in machine_ips.items() %}{% set _ = host_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
+{% for ip, name in dns_records if name.endswith('.' ~ domain) and '.' in name[:-(domain | length + 1)] %}{% set _ = host_ips.update({name: ip}) %}{% endfor %}
+{# ... a site at a public name (git.example.org), by that full name only #}
+{% for ip, name in dns_records if '.' in name and not (domain and name.endswith('.' ~ domain)) and name not in host_ips %}{% set _ = host_ips.update({name: ip}) %}{% endfor %}
+{# every record by its name and its first word: a page that is no machine (paste.home) is its web address, and with a port
+   (paste.home:22, paste:22) that port of its machine, as written #}
+{% set named_ips = {} %}
+{% for ip, name in dns_records %}{% set _ = named_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
 {# where VPN clients come in: wg0, and the link to the other master in use, which hands on whom only that one hears. What is
    said of the one for this master's own ports is said of the other #}
 {% set vpn_in = ['wg0'] + (['wg-masters'] if other_master else []) %}
@@ -18,15 +27,25 @@
 # legacy xtables calls fail inside the container with "Permission denied" on every
 # table, the nft ones work — found on the first master (kiwi-server, problem 42)
 if command -v iptables-nft >/dev/null 2>&1; then iptables() { command iptables-nft "$@"; }; fi
+restore() {
+    # (the legacy one waits for the lock of another that writes, 5 s at most: without, the load failed and the Tang gate stayed closed)
+    if command -v iptables-nft-restore >/dev/null 2>&1; then iptables-nft-restore --noflush; else iptables-restore -w 5 --noflush; fi
+}
 {% if wg_easy %}
 # a peer that was cut off (kiwi-server device cut: somebody leaves) stands in wg-easy's wg0.conf until it is removed, and
 # wg-easy loads all of that at a start and with each change: off again within a second. cut-keys names it, a line "ID KEY"
 # with the ID of the comment above its [Peer] (plain WireGuard's run.sh does not load it at all)
 drop_cut() {
     [ -s /etc/wireguard/cut-keys ] || return 0
-    while read -r id key; do
-        if [ -n "$key" ] && grep -q "($id)\$" /etc/wireguard/wg0.conf; then wg set wg0 peer "$key" remove; fi
-    done < /etc/wireguard/cut-keys
+    # A key may have been given out again, or the peer may have another key now. Both must still belong together.
+    awk '
+        FILENAME == ARGV[1] { if (NF == 2) cut["(" $1 ")", $2] = 1; next }
+        /^# .* \([^)]+\)$/ { id = $NF }
+        /^[ \t]*\[/ { peer = ($1 == "[Peer]" ? id : ""); id = "" }
+        /^[ \t]*PublicKey[ \t]*=/ {
+            sub(/^[^=]*=[ \t]*/, ""); sub(/[ \t#].*/, "")
+            if ((peer, $0) in cut) print
+        }' /etc/wireguard/cut-keys /etc/wireguard/wg0.conf | while read -r key; do wg set wg0 peer "$key" remove; done
 }
 drop_cut
 # (the newest start's loop goes on and an older one ends by itself: a kept process number may be another program's by now)
@@ -55,17 +74,16 @@ iptables -A FORWARD -s {{ mesh_subnet }} -d {{ docker_subnet }} -j DROP
 # accept-all below (iptables stops at the first match). The file is loaded as a whole, and again whenever it changes: a machine
 # added to the network, or another rule for a group, counts within seconds, and nobody's VPN is cut for it
 groups=/etc/wireguard/groups.rules
-load_groups() {
-    if command -v iptables-nft-restore >/dev/null 2>&1; then iptables-nft-restore --noflush < "$groups"; else iptables-restore --noflush < "$groups"; fi
-}
+load_groups() { restore < "$groups"; }
 if ! load_groups; then      # not as a whole: line by line, so one rule this kernel refuses does not take the others with it
     echo "vpn-server: $groups did not load as a whole: its rules are set one by one" >&2
     for c in KIWI_GROUPS_IN KIWI_GROUPS_FWD; do iptables -N $c 2>/dev/null || iptables -F $c; done
     iptables -t nat -N KIWI_GROUPS_NAT 2>/dev/null || iptables -t nat -F KIWI_GROUPS_NAT
+    ( set -f      # a rule is words, never the names of files in this directory
     while read -r rule; do
         # shellcheck disable=SC2086 # a rule is words
         case $rule in "-A KIWI_GROUPS_NAT "*) iptables -t nat $rule ;; "-A "*) iptables $rule ;; esac
-    done < "$groups"
+    done < "$groups" )
 fi
 {% for i in vpn_in %}
 iptables -A INPUT -i {{ i }} -j KIWI_GROUPS_IN
@@ -216,6 +234,9 @@ for proto in udp tcp; do iptables -I INPUT 1 -i {{ i }} -d {{ names_ip }} -p $pr
 # the packet goes into the mesh without leaving the kernel, and this master learns nothing
 # it can use: Tang's exchange is safe in the clear. The gate lets through only the addresses
 # enrolled machines last connected from, so a box carried off elsewhere is dropped first.
+# A second start begins with it closed, as the first does, and with the refresh of the one before ended: a gate that cannot be
+# made anew never keeps the addresses of before
+[ -e /run/kiwi-relay.pid ] && kill "$(cat /run/kiwi-relay.pid)" 2>/dev/null
 iptables -N KIWI_RELAY 2>/dev/null || iptables -F KIWI_RELAY
 {% for port, dest in unlock_relay.items() %}
 {% set ip, dport = dest.split(':') %}
@@ -237,28 +258,64 @@ iptables -A INPUT -i eth0 -p tcp --dport {{ port }} -m conntrack --ctstate NEW -
 iptables -t mangle -A PREROUTING -i wg0 -m connmark --mark 65 -j CONNMARK --restore-mark
 # a home's dynamic name: its address now, before any of its machines is back on the VPN (the research of 13 Dec 2026:
 # after a power cut with a new address, every machine at home waited at boot and none could open the gate)
-named() {
-{% for n in relay_names %}
+# They are asked at once, 5 s at most
+limit=''; if command -v timeout >/dev/null 2>&1; then limit='timeout 5'; fi
+# shellcheck disable=SC2086 # $limit: a command and its time, or nothing
+look_up() {     # NAME: its IPv4 addresses, one a line
     if command -v getent >/dev/null 2>&1; then
-        getent ahostsv4 {{ n }} 2>/dev/null | awk '{print $1}'
+        $limit getent ahostsv4 "$1" 2>/dev/null | awk '{print $1}'
     else            # busybox: the answers come after "Name:", an address in any field
-        nslookup {{ n }} 2>/dev/null | awk '/^Name:/ {f = 1} f && /^Address/ {for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+(\.[0-9]+)+$/) print $i}'
+        $limit nslookup "$1" 2>/dev/null | awk '/^Name:/ {f = 1} f && /^Address/ {for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+(\.[0-9]+)+$/) print $i}'
     fi
-{% endfor %}
-    true
 }
-relay_gate() {
-    # the addresses first (the names' lookups take a moment), then the chain anew: never empty while a name resolves
-    # (the review of 13 Dec 2026: a connection in those seconds met the DROP)
-    ips=$( { wg show wg0 endpoints | awk '{print $2}' | sed -n 's/^\([0-9.]*\):.*/\1/p'; named; } | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort -u)
-    iptables -F KIWI_RELAY
-    for ip in $ips; do
-        iptables -A KIWI_RELAY -s "$ip" -m hashlimit --hashlimit-upto 30/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_relay -j ACCEPT
+named() {       # a line "NAME ADDRESS" for each address of each name
+    for n in {{ relay_names | map('shquote') | join(' ') }}; do
+        ( look_up "$n" | awk -v n="$n" '{print n, $1}' | sort -u ) &
     done
+    wait
+}
+# What the gate was made of, a line "WHO ADDRESS SECOND" each (WHO: a name, or -wg0 for wg0's peers; SECOND: of the uptime,
+# when it was given). Kept here and in no file: who gives no answer now keeps the last one for 300 s and no longer, since
+# the address may be a stranger's by then
+relay_known=''
+relay_gate() {
+    read -r now _ < /proc/uptime; now=${now%%.*}
+    if peers=$(wg show wg0 endpoints); then peers=$(printf '%s\n' "$peers" | awk '{print "-wg0", $2} END {print "-wg0 read"}'); else peers=''; fi
+    # an IPv6 endpoint has no place in this IPv4 chain: said once, never put in
+    if [ -z "${relay_said:-}" ] && printf '%s\n' "$peers" | grep -q '^-wg0 \['; then
+        relay_said=1
+        echo "vpn-server: the Tang servers' gate is IPv4 only: the machines that dial over IPv6 do not get through it" >&2
+    fi
+    relay_known=$( { printf '%s\n' "$peers"; named; echo -before; printf '%s\n' "$relay_known"; } | awk -v now="$now" '
+        function ipv4(a,  o, i) {
+            if (split(a, o, ".") != 4) return 0
+            for (i = 1; i <= 4; i++) if (o[i] !~ /^[0-9][0-9]?[0-9]?$/ || o[i] + 0 > 255) return 0
+            return 1
+        }
+        $1 == "-before" { before = 1; next }
+        !before { sub(/:[0-9]+$/, "", $2) }
+        !before && $1 == "-wg0" && $2 == "read" { given[$1] = 1 }
+        !before && ipv4($2) { given[$1] = 1; print $1, $2, now }
+        before && NF == 3 && !($1 in given) && now >= $3 + 0 && now - $3 < 300')
+    # the addresses first, then the chain anew in one step; a load that is refused closes the gate until the next look
+    if ! {
+        echo '*filter'
+        echo ':KIWI_RELAY - [0:0]'
+        for ip in $(printf '%s\n' "$relay_known" | awk '{print $2}' | sort -u); do
+            echo "-A KIWI_RELAY -s $ip -m hashlimit --hashlimit-upto 30/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_relay -j ACCEPT"
+        done
+        echo COMMIT
+    } | restore; then
+        iptables -F KIWI_RELAY
+        [ -n "${relay_shut:-}" ] || echo "vpn-server: the Tang servers' gate did not load: closed, tried again every 30 s" >&2
+        relay_shut=1; return 1
+    fi
+    relay_shut=''
 }
 relay_gate
-[ -e /run/kiwi-relay.pid ] && kill "$(cat /run/kiwi-relay.pid)" 2>/dev/null
-( while sleep 30; do relay_gate; done ) >/dev/null 2>&1 &
+# (it writes to the container's log where it can; where it cannot, the gate is kept up to date all the same)
+log=/dev/null; if ( : >> /proc/1/fd/1 ) 2>/dev/null; then log=/proc/1/fd/1; fi
+( while sleep 30; do relay_gate; done ) >> "$log" 2>&1 &
 echo $! > /run/kiwi-relay.pid
 
 {% endif %}
@@ -351,11 +408,14 @@ iptables -I INPUT 1 -i {{ i }} -p tcp --dport 5353 -j DROP
 {% set ep = '[' ~ p.endpoint ~ ']' if (p.endpoint | string).count(':') > 1 and '[' not in p.endpoint | string else p.endpoint | string %}
 {% set ep = ep ~ ('' if ':' in ep.split(']')[-1] else ':' ~ federation_port) %}
 {% set seen = (p.seen_as or {}).get('mesh') %}
+{% set mesh = p.mesh | network %}
+{% set ranges = mesh | link_ranges(federation) %}
 {% set mark = 300 + loop.index %}
 {# a partner's values come from its card: quoted wherever they stand in a command, and never a line of their own #}
 # {{ (pname ~ ': ' ~ p.mesh ~ ' at ' ~ ep ~ (', seen here as ' ~ seen if seen else '')) | replace('\n', ' ') | replace('\r', ' ') }}
-wg set wg-fed peer {{ p.public_key | shquote }} endpoint {{ ep | shquote }} allowed-ips {{ (p.mesh ~ (',0.0.0.0/0' if p.exit else '')) | shquote }} persistent-keepalive 25
+wg set wg-fed peer {{ p.public_key | shquote }} endpoint {{ ep | shquote }} allowed-ips {{ (mesh ~ (',0.0.0.0/0' if p.exit else '')) | shquote }} persistent-keepalive 25
 {% if seen %}
+{% set seen = seen | network %}
 # Its mesh is this network's own, so it is seen here under another one (docs/design/federation.md,
 # "translated at the link"): what is sent there is mapped 1:1 onto its real mesh and
 # marked {{ mark }}; marked packets take table {{ mark }}, out over the link. What it opens here is
@@ -375,9 +435,11 @@ echo 2 > /proc/sys/net/ipv4/conf/wg-fed/rp_filter 2>/dev/null || true
 echo 1 > /proc/sys/net/ipv4/conf/wg-fed/accept_local 2>/dev/null || true
 for hook in PREROUTING OUTPUT; do
   iptables -t mangle -A $hook -d {{ seen | shquote }} -j CONNMARK --set-mark {{ mark }}
-  iptables -t nat -A $hook -d {{ seen | shquote }} -j NETMAP --to {{ p.mesh | shquote }}
+  iptables -t nat -A $hook -d {{ seen | shquote }} -j NETMAP --to {{ mesh | shquote }}
 done
-iptables -t mangle -A PREROUTING -i wg-fed -s {{ p.mesh | shquote }} -m conntrack --ctstate NEW -j CONNMARK --set-mark {{ mark }}
+{% for src in ranges %}
+iptables -t mangle -A PREROUTING -i wg-fed -s {{ src | shquote }} -m conntrack --ctstate NEW -j CONNMARK --set-mark {{ mark }}
+{% endfor %}
 iptables -t mangle -A PREROUTING ! -i wg-fed -m connmark --mark {{ mark }} -j MARK --set-mark {{ mark }}
 iptables -t mangle -A OUTPUT -m connmark --mark {{ mark }} -j MARK --set-mark {{ mark }}
 # this master's own packets leave from an address the partner does not have itself
@@ -386,28 +448,34 @@ iptables -t nat -A POSTROUTING -o wg-fed -m mark --mark {{ mark }} -s {{ server_
 iptables -t nat -A POSTROUTING -o wg0 -m connmark --mark {{ mark }} -j SNAT --to-source {{ p['as'] | shquote }}
 {% endif %}
 {% else %}
-ip route replace {{ p.mesh | shquote }} dev wg-fed
+ip route replace {{ mesh | shquote }} dev wg-fed
 {% if p['as'] %}
 # its connections reach the mesh from an address of this mesh: a node routes
 # only its own mesh back through its VPN client, and its nginx tells the partners apart by it
-iptables -t nat -A POSTROUTING -s {{ p.mesh | shquote }} -o wg0 -j SNAT --to-source {{ p['as'] | shquote }}
+{% for src in ranges %}
+iptables -t nat -A POSTROUTING -s {{ src | shquote }} -o wg0 -j SNAT --to-source {{ p['as'] | shquote }}
+{% endfor %}
 {% endif %}
 {% endif %}
-{% for src in (p['from'] or [p.mesh]) %}
+{# No share of this partner is a share of another one inside it, even when from names that one's addresses. #}
+{% set sources = [] if p['from'] else ranges %}
+{% for source in (p['from'] or []) %}{% set _ = sources.extend(mesh | link_ranges(federation, source)) %}{% endfor %}
 {% for e in (p.share or []) %}
 {% set host, _, port = (e | string).partition(':') %}
 {# (cloud.papaya where the page has a name of its own: its machine's address, as in groups.rules) #}
-{% set ip = host_ips.get(host ~ '.' ~ domain) or host_ips.get(host) or (machine_ips.get(host.partition('.')[2] ~ '.' ~ domain) if '.' in host and not port else '') %}
+{% set machine = host_ips.get(host ~ '.' ~ domain) or host_ips.get(host) or (machine_ips.get(host.partition('.')[2] ~ '.' ~ domain) if '.' in host and not port else '') %}
+{% set ip = machine or named_ips.get(host ~ '.' ~ domain) or named_ips.get(host) %}
 {% if not ip %}
-# share {{ e }}: no such name in this fleet, left out
-{% elif '.' in host %}
-iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -p tcp --dport 443 -j ACCEPT
-{% elif port %}
-iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -p tcp --dport {{ port | shquote }} -j ACCEPT
+# share {{ e | replace('\n', ' ') | replace('\r', ' ') }}: no such name in this fleet, left out
+{% else %}
+{% for src in sources %}
+{% if port or '.' in host or not machine %}
+iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -p tcp --dport {{ (port or '443') | shquote }} -j ACCEPT
 {% else %}
 iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -j ACCEPT
 {% endif %}
 {% endfor %}
+{% endif %}
 {% endfor %}
 {% endfor %}
 {% for pname, p in federation.items() if p.internet %}
@@ -423,8 +491,12 @@ iptables -A KIWI_FED_OUT -j ACCEPT
 {% endif %}
 # {{ pname | replace('\n', ' ') | replace('\r', ' ') }} leaves through this master: it arrives as its master's address (it hides who of
 # its clients asks), and goes out like this master's own clients
-iptables -A KIWI_FED -s {{ (p.dns or p.mesh) | shquote }} -j KIWI_FED_OUT
-iptables -t nat -A POSTROUTING -s {{ p.mesh | shquote }} -o eth0 -j MASQUERADE
+{% for src in p.mesh | link_ranges(federation, p.dns) %}
+iptables -A KIWI_FED -s {{ src | shquote }} -j KIWI_FED_OUT
+{% endfor %}
+{% for src in p.mesh | link_ranges(federation) %}
+iptables -t nat -A POSTROUTING -s {{ src | shquote }} -o eth0 -j MASQUERADE
+{% endfor %}
 {% endfor %}
 iptables -A KIWI_FED -j DROP
 {% for pname, p in federation.items() if p.exit %}
@@ -456,8 +528,8 @@ ip route add throw {{ docker_subnet }} table 202
 # mesh keeps its address, their sharing rules filter on it
 iptables -t nat -N KIWI_FED_SNAT 2>/dev/null || iptables -t nat -F KIWI_FED_SNAT
 {% for qname, q in federation.items() %}
-ip route add throw {{ q.mesh | shquote }} table 202
-iptables -t nat -A KIWI_FED_SNAT -d {{ q.mesh | shquote }} -j RETURN
+ip route add throw {{ q.mesh | network | shquote }} table 202
+iptables -t nat -A KIWI_FED_SNAT -d {{ q.mesh | network | shquote }} -j RETURN
 {% endfor %}
 iptables -t nat -A KIWI_FED_SNAT -j SNAT --to-source {{ server_ip }}
 iptables -t nat -A POSTROUTING -o wg-fed -j KIWI_FED_SNAT

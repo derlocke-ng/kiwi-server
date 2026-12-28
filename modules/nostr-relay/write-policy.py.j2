@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-MESH = ipaddress.ip_network("{{ mesh_subnet }}")
+MESH = [ipaddress.ip_network(net) for net in {{ (mesh_subnets or [mesh_subnet]) | tojson }}]
 ADMINS = set({{ write_pubkeys | tojson }})
 MODE = "{{ members }}"
 REGISTER_POW = {{ register_pow }}
@@ -71,7 +71,8 @@ def reachable(key):
 
 def from_mesh(request):
     try:
-        return ipaddress.ip_address(request.get("sourceInfo", "")) in MESH
+        address = ipaddress.ip_address(request.get("sourceInfo", ""))
+        return any(address in net for net in MESH)
     except ValueError:                  # not an address: strfry's own stream or sync
         return False
 

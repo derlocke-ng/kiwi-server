@@ -10,6 +10,7 @@ import os
 import re
 
 from . import modules as modmod
+from .machine import Secrets
 from .schema import coerce, is_empty
 from . import util
 from .util import KiwiError, deep_merge
@@ -23,6 +24,21 @@ def _htpasswd_sha(secret):
 
 def _resolve_block(settings, block, host, where, files, file_prefix):
     values = {}
+    # A fleet needs the link key even before its first linked network. With a seed, keep the same values too:
+    # a backup can hold a Talk password even while Talk is off. Only a machine without a seed has to supply them.
+    manual = isinstance(host.secrets, Secrets) and not host.secrets.has_seed()
+    if manual:
+        # A switch (the games catalog, for one) can come after the secret it decides.
+        settings = sorted(settings, key=lambda s: bool(s.needed_when))
+
+    def needed(s, item=None):
+        if not manual or not s.needed_when:
+            return True
+        try:
+            return modmod._expression(modmod._jinja(), s.needed_when)(**dict(values, item=item))
+        except modmod.jinja2.TemplateError as e:
+            raise KiwiError("%s.%s needed_when: %s" % (where, s.key, e))
+
     for s in settings:
         if s.targets and host.target not in s.targets:
             values[s.key] = coerce(s, s.default, where)
@@ -35,7 +51,7 @@ def _resolve_block(settings, block, host, where, files, file_prefix):
             kept = host.secrets.pins().get("%s/%s/%s" % (host.hostname, file_prefix.rstrip("/") or "role", s.key))
             if kept:
                 v = coerce(s, kept, where)
-        if is_empty(v) and getattr(s, "generate", False):
+        if is_empty(v) and getattr(s, "generate", False) and needed(s):
             # hostname, module, key — never the fleet's host key or the role name, so a
             # renamed role (node-cloud -> node) or a standalone render keeps the same secrets
             v = host.secrets.derive_secret(host.hostname, file_prefix.rstrip("/") or "role", s.key)
@@ -46,7 +62,7 @@ def _resolve_block(settings, block, host, where, files, file_prefix):
             # one generated secret per entry of `generate_each` (a game server's password, backlog 45,
             # 18 Dec 2026): hostname, module, key, entry — kiwi-server derives the same to show it
             v = {n: host.secrets.derive_secret(host.hostname, file_prefix.rstrip("/") or "role", s.key, n, length=16)
-                 for n in values.get(s.generate_each) or []}
+                 for n in values.get(s.generate_each) or [] if needed(s, n)}
         if is_empty(v) and getattr(s, "fallback_file", ""):
             cand = s.fallback_file.format(hostname=host.hostname, name=host.name)
             if os.path.isfile(host.secrets.resolve_path(cand)):
@@ -165,7 +181,7 @@ def another_vpn(client, hostname):
             or bool(client.get("wireguard_private_key")) or bool(conf and conf.split("/")[-1] != "%s.conf" % hostname))
 
 
-def vpn_app(ms, wanted, raw, node_type, hostname):
+def vpn_app(ms, wanted, raw, node_type, hostname, master_ip=""):
     """What takes a node whose list `wanted` has the mesh app onto the VPN: (the list, the apps for which the VPN client is in
     the mesh app's place, the settings `raw`). A machine whose VPN client somebody set up or named keeps it, and one with an
     app that runs in the client's network or goes out through it: one WireGuard key has one end."""
@@ -185,6 +201,10 @@ def vpn_app(ms, wanted, raw, node_type, hostname):
     raw = {k: v for k, v in raw.items() if k != "mesh"}         # (its settings do not wait for anything)
     # the same place on the VPN, and open there what the mesh app would open
     same = {"wireguard_config": mesh.get("config_a"), "mesh_ssh": mesh.get("mesh_ssh"), "vpn_ports": mesh.get("vpn_ports")}
+    if mesh.get("standby_endpoints") and client.get("standby_endpoints") is None:
+        # The client takes the same tunnel and checks the same master. Its settings have no pattern for these addresses.
+        setting = next(s for s in ms.get("mesh").settings if s.key == "standby_endpoints")
+        same.update(standby_endpoints=coerce(setting, mesh["standby_endpoints"], hostname + ".mesh"), standby_ping=master_ip)
     same = {k: v for k, v in same.items() if v is not None and client.get(k) is None}
     if same:
         raw["vpn-client"] = dict(client, **same)
@@ -230,7 +250,7 @@ def resolve_settings(role, host, modset=None):
                                 "or downloads: vpn_provider mullvad, protonvpn, …), not the network's own VPN" % where)
             wanted = [m for m in wanted if m != "mesh" and (exit_only or m != "vpn-client")]
         elif "mesh" in wanted:
-            wanted, host.vpn_client_for, raw = vpn_app(ms, wanted, raw, role.node_type, host.hostname)
+            wanted, host.vpn_client_for, raw = vpn_app(ms, wanted, raw, role.node_type, host.hostname, host.role_settings.get("master_ip") or getattr(host, "master_ip", ""))
         # a node whose sites strangers reach bans who keeps failing at them: fail2ban comes with it
         if (role.node_type != "master" and "reverse-proxy" in wanted and "fail2ban" not in wanted
                 and isinstance(raw.get("reverse-proxy"), dict) and raw["reverse-proxy"].get("public")
@@ -258,6 +278,12 @@ def resolve_settings(role, host, modset=None):
             if block.get("container_ip"):
                 vals["container_ip"] = str(block["container_ip"])
             host.module_settings[name] = vals
+        if "sftp" in ordered:
+            port = host.module_settings["sftp"]["sftp_port"]
+            vpn = host.module_settings.get("mesh") or host.module_settings.get("vpn-client") or {}
+            # SSH over the VPN still takes port 22 when sshd on the machine has moved.
+            if str(port) == str(host.admin.get("ssh_port") or 22) or (str(port) == "22" and not no_vpn and vpn.get("mesh_ssh")):
+                _warn(host, "sftp.sftp_port is %s, which SSH also uses. Choose another SFTP port." % port)
         _one_end_per_key(host, module_files, where)
         _mesh_address_from_wireguard(host, module_files, where)
         _no_daily_restart_on_own_master(host, raw, module_files)
@@ -314,6 +340,13 @@ def stack_spec(host, role, dns_records=None, master_ip="", ca_cert=None, lan_add
     if not vpn_ip and "vpn-server" in host.modules:
         vpn_ip = host.module_settings["vpn-server"].get("server_ip") or ""
     config, files = dict(host.module_settings), dict(host.module_files)
+    # A fleet can supply the master's address here, after the VPN client took over the mesh app's standby list.
+    master_ip = rs.get("master_ip") or master_ip or ""
+    client = config.get("vpn-client") or {}
+    if master_ip and client.get("standby_endpoints") and not client.get("standby_ping"):
+        given = (host.role_settings_raw or {}).get("vpn-client") or {}
+        if given.get("standby_endpoints") is None and given.get("standby_ping") is None:
+            config["vpn-client"] = dict(client, standby_ping=master_ip)
     for part, (settings, part_files) in (ready or {}).items():
         if part in host.modules:
             continue
@@ -330,7 +363,7 @@ def stack_spec(host, role, dns_records=None, master_ip="", ca_cert=None, lan_add
         module_config=config, files=files, ready=[p for p in (ready or {}) if p not in host.modules], moving=moving or (), leased=leased or (),
         dns_records=dns_records or [], lan_addresses=lan_addresses or {}, mesh_only=mesh_only or [],
         service_user=service_user(host),
-        master_ip=rs.get("master_ip") or master_ip or "", mesh_subnet=rs.get("mesh_subnet") or "10.8.0.0/16",
+        master_ip=master_ip, mesh_subnet=rs.get("mesh_subnet") or "10.8.0.0/16",
         domain=host.domain, runtime=rs.get("runtime") or "podman", ca_cert=ca_cert,
         auto_update=rs.get("auto_update") or "registry", name_servers=name_servers or (), secrets=host.secrets)
 

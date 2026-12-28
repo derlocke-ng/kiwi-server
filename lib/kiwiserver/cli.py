@@ -4199,7 +4199,7 @@ def _local_install(server, name):
         yield
 
 
-def _renewal(fleet, h, client, role=lambda: None, well=lambda: [], ready=lambda: None):
+def _renewal(fleet, h, client, role=lambda: None, well=lambda: [], ready=lambda: None, reach=remote.reach):
     """The change of a master's OS image (renew.py), with the network's memory and the machine's own state."""
     def keep():
         tgt = remote.reach(h)
@@ -4207,7 +4207,7 @@ def _renewal(fleet, h, client, role=lambda: None, well=lambda: [], ready=lambda:
             backupmod.keep_wireguard(h, tgt)
         ram_t.keep(h, tgt)
         ram_t.kept_now(fleet, h.name)
-    return renewmod.Renewal(fleet, h, client, lambda: fleet_state(fleet), lambda fn: change_state(fleet, fn), role, well, keep, ready)
+    return renewmod.Renewal(fleet, h, client, lambda: fleet_state(fleet), lambda fn: change_state(fleet, fn), role, well, keep, ready, reach=reach)
 
 
 def _image_store(fleet, h):
@@ -8765,9 +8765,10 @@ def _watch_once(args):
                 ended, _why = finish_image(args, fleet, h, send, lambda h=h: carefulmod.unwell(h, remote.reach(h), []),
                                            lambda h=h: _others_carry(h, in_use, {}), whole=False)
                 util.say("%s: the change of its OS image: %s" % (h.name, ended or "under way"))
-            except renewmod.Taken as e:             # (whoever changes it sends its role too)
+            except renewmod.Taken as e:
                 util.say("%s: %s" % (h.name, e))
-                continue
+                if rec.get("phase") != "upload":    # (whoever changes it sends its role too; an upload has not touched it yet)
+                    continue
             except (KiwiError, OSError) as e:
                 util.warn("%s: the change of its OS image: %s" % (h.name, e))
             # A change can wait or stop on any image. The master still needs its role, once at most on this look.
@@ -8798,7 +8799,7 @@ def _watch_once(args):
         if st == "blank" and not spent:
             util.say("%s: booted and blank, sending its role" % h.name)
             # (another image than the one its update waits for: its role alone. That update is for the other one)
-            images = bool(rec.get("images_left")) and _renewal(fleet, h, None).look()[0] == rec.get("version")
+            images = bool(rec.get("images_left") and rec.get("version")) and _renewal(fleet, h, None, reach=lambda _h: tgt).look()[0] == rec["version"]
             a.update = getattr(args, "update", False) or images
             try:
                 cmd_apply(a)

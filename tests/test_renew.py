@@ -869,6 +869,43 @@ class TestTheChange(Base):
         self.assertEqual(w.renewal().through(), "done")
         self.settled(w, NEW)
 
+    def test_its_window_ends_while_it_restarts(self):
+        """The change is given up and its record goes: it stayed blank, because nothing said any more that it was taken down."""
+        w = self.w
+        r = w.begin()
+        run = w.run
+
+        def alone(tgt, script):
+            out = run(tgt, script)
+            if "systemctl reboot" in script:
+                w.other_gone, w.now = "gate is down", w.now + 3600
+            return out
+        r.run = alone
+        r.note(until=int(w.now) + 1800)
+        self.assertRaises(renew.NotNow, r.through)
+        self.assertEqual((w.power_on, w.runs, w.role), (True, OLD, True))
+        self.settled(w, OLD)
+
+    def test_a_provider_that_is_ill_is_no_server_that_is_gone(self):
+        w = self.w
+        r = w.begin()
+        for said, there in (("netcup GET /servers/7/iso: 502 upstream: 404 page", True), ("netcup GET /servers/7/iso: 404 not found", False)):
+            with self.subTest(said=said):
+                r.client.attached_iso = mock.Mock(side_effect=KiwiError(said))
+                r.clean(["new.iso"], force=True)
+                self.assertEqual("new.iso" in w.store, there, (r.said, r.rec()))
+
+    def test_waiting_containers_do_not_restart_the_only_master_that_went_back(self):
+        w = self.w
+        r = w.begin()
+        r.note(phase="return", started=True, off=False, images_left=True, tries=0, since=int(w.now))
+        w.other_gone, w.log = "gate is down", []
+        self.assertRaises(renew.NotNow, r.step)
+        self.assertEqual((w.done(), r.rec()["images_left"]), ([], True))
+        w.other_gone = ""
+        self.assertTrue(r.step())
+        self.assertIn("role", w.done())
+
     def test_waiting_containers_do_not_restart_the_only_master(self):
         w = self.w
         r = w.begin()
@@ -1544,6 +1581,11 @@ class TestUpdateNetwork(tk.Base):
             said = self.look(1)
         self.assertNotIn("gate: role", self.log, said)
         self.assertIn("is being changed already", said)
+        # an upload can take an hour, and has not touched the machine: blank after a power cut, it gets its role
+        cli.change_state(self.f, lambda st: st[renew.KEY]["gate"].update(phase="upload"))
+        with renew.alone(self.f, "gate"):
+            said = self.look(1)
+        self.assertTrue(w.role, said)
 
     def test_the_watch_updates_no_containers_on_another_image(self):
         """The update that waits is for the image it was started with. A person's own one gets its role, and no more."""

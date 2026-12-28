@@ -201,6 +201,7 @@ class Renewal:
         self.why = ""
         self.started = False        # ...did it start from the new image at all
         self.left = []              # what is not well on the new image, and was not before it either
+        self.went_down = False      # its own restart came before the change was given up
 
     def say(self, text):
         self._say("%s: %s" % (self.host.name, text))
@@ -446,7 +447,7 @@ class Renewal:
                 try:
                     attached = self.client.attached_iso(rec["server"])
                 except KiwiError as e:
-                    if ": 404 " not in str(e):
+                    if not re.match(r"netcup GET /servers/\d+/iso: 404 ", str(e)):     # (its server is gone, nothing else)
                         raise
                     attached = None
                 if attached == key:                     # (a person chose it meanwhile: theirs from now on)
@@ -454,7 +455,7 @@ class Renewal:
                     continue
                 self.client.delete_iso(key)
             except KiwiError as e:
-                if ": 404 " not in str(e):          # (not there any more: that is what was asked for)
+                if not re.match(r"netcup DELETE \S+: 404 ", str(e)):    # (not there any more: that is what was asked for)
                     left.append(key)
                     self.say("the OS image %s stays in the provider's storage for now: %s" % (key, str(e).splitlines()[-1][:120]))
         if left:
@@ -535,6 +536,7 @@ class Renewal:
                 # Once the window closes the next window needs a fresh upload, as before.
                 expired = rec.get("until") and int(rec["until"]) <= self.clock()
                 if phase == "switch" and (expired or not self.rec().get("waiting")):
+                    self.went_down = bool(self.rec().get("down"))       # (its record goes now)
                     self.clean([rec["new"]])
                 raise
             except KiwiError as e:
@@ -574,6 +576,8 @@ class Renewal:
                 if apply:                       # (now, not with the control node's next look: there may be none)
                     if tries >= TRIES:
                         raise Stuck("%s is on its previous OS image but its role failed %d times" % (self.host.name, tries))
+                    if state == "ready":        # only its containers wait: while the other master carries the network too
+                        self.ready()
                     try:
                         self._apply()
                     except (KiwiError, OSError) as e:
@@ -608,10 +612,10 @@ class Renewal:
         """Its own restart left it blank, and then the other master went away: its role on the image it still runs. The look
         every minute does the same, but an update from a person's computer may have nobody who looks."""
         rec = self.rec()
-        if rec.get("phase") != "switch" or not rec.get("down"):
+        if not self.went_down and (rec.get("phase") != "switch" or not rec.get("down")):
             return
         for _ in range(BACK // 10):
-            state = self._look(rec)[1]
+            state = self.look()[1]
             if state == "ready":
                 return
             if state == "blank":

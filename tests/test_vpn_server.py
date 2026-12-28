@@ -1,11 +1,13 @@
 """What a fleet file can ask of the VPN server, and what the controllers offer."""
+import argparse
 import base64
 import json
+import os
 from pathlib import Path
 from unittest import mock
 
 import test_kiwiserver as tk
-from kiwiserver import remote, util
+from kiwiserver import cli, remote, util, wgplain
 
 WARNING = "wg-easy is gone. The VPN server is plain WireGuard."
 
@@ -49,6 +51,35 @@ class TestServer(tk.Base):
         for item in (self.roles["master"], self.ms.get("vpn-server"), self.ms.get("vpn-client")):
             for setting in item.settings:
                 self.assertNotIn("wg-easy", setting.help.replace("secrets/wg-easy", ""))
+
+    def test_a_master_that_ran_before_gets_no_new_key(self):
+        """Its peers and its key gone from the network's data: a new key and an empty list would cut off every device."""
+        f = self.fleet({"defaults": self.base_defaults(domain="home", master=self.master()), "hosts": {"gate": {"role": "master"}}})
+        path = wgplain.state_path(f, "gate")
+        self.assertEqual(self.run_cli("list", f.path)[0], 0)
+        self.assertTrue(os.path.isfile(path))                   # (a new master: made here)
+        cli.change_state(f, lambda st: st.setdefault("applied", {}).__setitem__("gate", 1700000000))
+        self.assertEqual(self.run_cli("list", f.path)[0], 0)
+        os.unlink(path)
+        rc, _out, err = self.run_cli("list", f.path)
+        self.assertEqual(rc, 1)
+        self.assertRegex(err, "gate: its WireGuard key and its peers are gone.*Restore the network backup")
+        self.assertFalse(os.path.exists(path))
+
+    def test_every_peer_of_a_machines_name_comes_off(self):
+        """Two peers of one name, from a state of before: a removed machine keeps no way onto the VPN."""
+        f = self.fleet({"defaults": self.base_defaults(domain="home", master=self.master()),
+                        "hosts": {"gate": {"role": "master"}, "fig": {"role": "node", "node": {"vpn_ip": "10.8.0.9", "preset": "minimal"}}}})
+        fleet, roles, ms = cli.load(argparse.Namespace(fleet=f.path, roles_dir=None))
+        cli.rolesmod.resolve_settings(roles["master"], fleet.hosts["gate"], ms)
+        peers = wgplain.Peers(fleet, fleet.hosts["gate"])
+        one = peers.create("fig.home")
+        peers.create("lime")
+        peers.state["clients"]["another"] = dict(peers.state["clients"][one["id"]], publicKey=wgplain.new_key()[1])
+        peers.save()
+        with mock.patch.object(wgplain, "push_all", lambda *a, **kw: []):
+            cli.off_every_vpn(fleet, roles, ms, fleet.hosts["fig"], argparse.Namespace(master=None, ssh=None))
+        self.assertEqual([c["name"] for c in wgplain.Peers(fleet, fleet.hosts["gate"]).clients()], ["lime"])
 
     def test_no_old_server_words(self):
         root = Path(tk.ROOT)

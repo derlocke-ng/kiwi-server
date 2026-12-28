@@ -654,6 +654,10 @@ class Renderer:
                 with reachmod.unwatched(), contextlib.suppress(KiwiError):
                     self.prepare(master)
             if not os.path.isfile(wgplain.state_path(self.fleet, master.name)):
+                if (fleet_state(self.fleet).get("applied") or {}).get(master.name):
+                    # a new key and no peers would put every device off its VPN, this one too
+                    raise KiwiError("%s: its WireGuard key and its peers are gone from the network's data (secrets/wg-easy/%s.json). Nothing "
+                                    "was changed. Restore the network backup that has them" % (master.name, master.name))
                 wgplain.Peers(self.fleet, master).save()
             wgplain.write_confs(self.fleet, master)
 
@@ -9378,7 +9382,7 @@ def off_every_vpn(fleet, roles, ms, h, args):
             util.warn(str(e))
         try:
             peers = wgplain.Peers(fleet, m)
-            there = [c for c in map(peers.client, names) if c is not None]
+            there = [c for c in peers.clients() if c.get("name") in names]      # (every one of that name)
             note_vpn_off(fleet, m, names)
             for c in there:
                 peers.delete(c["id"])

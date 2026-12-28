@@ -901,7 +901,7 @@ def old_seeds(pins):
     return sorted(k for k in pins if re.fullmatch(r"removed/[^/]+/seed/[0-9a-f]+", k))
 
 
-# settings of the VPN server that went with wg-easy: read past, never an error
+# settings of the VPN server's web interface of before: read past, never an error
 VPN_UNUSED = {"wg_easy", "wg_password", "wg_hostname", "ui_traffic_stats"}
 VPN_WARNING = "wg-easy is gone. The VPN server is plain WireGuard."
 

@@ -188,14 +188,14 @@ class MasterTest(unittest.TestCase):
         backup.end_key_at(self.m, "t", "pixel-join", pub, 2000000000)
         script = self.ran[-1][0]
         # Just the edit of wg0.conf, after removing the live peer.
-        edit = script[script.index('[ -f "$f" ] && awk'):script.index("systemctl stop")]
+        edit = script[script.index('if [ -f "$f" ]; then awk'):script.index("systemctl stop")] + "echo done\n"
         path = os.path.join(self.tmp, "wg0.conf")
         text = "[Interface]\nPrivateKey = x\n\n[Peer]\nPublicKey = FIG=\n"
         with open(path, "w") as fh:
             fh.write(text)
         os.symlink("/dev/full", path + ".new")
         r = subprocess.run(["sh", "-uc", edit], env=dict(os.environ, f=path), capture_output=True)
-        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual((r.returncode, r.stdout), (1, b""))        # (the timer stays, and the service tries again)
         self.assertFalse(os.path.islink(path))
         with open(path) as fh:
             self.assertEqual(fh.read(), text)
@@ -221,6 +221,11 @@ class MasterTest(unittest.TestCase):
             conf = fh.read()
         self.assertIn("FIG=", conf)
         self.assertNotIn(pub, conf)
+        # what it writes is for root only, whatever the service's umask: the server's private key stands in it
+        self.assertLess(script.index("\numask 077\n"), script.index("ex()"))
+        # the list of what is never loaded could not be written: tried again, not done
+        r = subprocess.run(["sh", "-uc", "ex() { :; }\nbad=1\n" + inner + "echo done\n"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
 
 
 

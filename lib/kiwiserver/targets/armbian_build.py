@@ -60,7 +60,7 @@ flock -n -E 75 9
 # Losing ssh must not take the shell that waits for docker exec and removes the container with it. Even if that
 # shell is killed, the container's own command ends when the lock goes, so --rm takes the tmpfs with it.
 trap '' HUP PIPE
-docker run -d --privileged --rm --name "$c" --tmpfs /secret:size=1m,mode=0700 -v /dev:/dev -v "$w:/armbian" %(image)s flock /armbian true >/dev/null
+docker run -d --privileged --rm --name "$c" --tmpfs /secret:size=1m,mode=0700 -v /dev:/dev -v "$w:/armbian" %(image)s flock /armbian true >/dev/null 9<&-      # (podman's conmon would keep the lock)
 trap 'docker stop "$c" >/dev/null || echo "warning: check whether the build container $c is still running on $(hostname)" >&2' EXIT
 trap 'exit 1' INT TERM
 src=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/armbian"}}{{.Source}}{{end}}{{end}}' "$c")

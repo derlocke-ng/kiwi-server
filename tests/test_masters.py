@@ -671,6 +671,7 @@ runtime() {
         write(f.resolve_path("secrets/devices/neil.conf"), "[Interface]\n# PublicKey = %s\nPrivateKey =\n" % wg_key(9))
         write(f.resolve_path("secrets/rotation.json"), json.dumps({"wireguard": {second.name: {"new": wg_key(10), "old": wg_key(11)}},
               "machine_key": {"pending": {"papaya": {"at": {first.name: {"old": wg_key(13), "new": wg_key(14)}}}}}}))
+        write(f.resolve_path("control/phone-codes.json"), json.dumps({"clara-join": {"until": time.time() + 120}}))
         for name in ("desk1", "join-papaya", "join-desk1", "clara-join", "crumble-b.kiwi", "pear"):
             peers.create(name)
         keys = [wg_key(i) for i in range(3, 15) if i != 12]
@@ -746,6 +747,7 @@ runtime() {
         f = config.Fleet.load(path)
         link, _psk = self.of_link(f, "crumble")
         peers = wgplain.Peers(f, f.hosts["crumble"])
+        write(f.resolve_path("control/phone-codes.json"), json.dumps({"clara-join": {"until": time.time() + 120}}))
         for name in ("crumble", link["name"], "crumble.kiwi", "crumble-b.kiwi", "join-papaya", "join-desk1", "clara-join", "gone"):
             peers.create(name)
         self.assertEqual(masters.unknown_peers(f, "crumble"), ["gone"])

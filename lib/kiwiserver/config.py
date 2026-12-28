@@ -809,9 +809,12 @@ class Host:
         return ["%s: %s" % (self.name, e) for e in errs]
 
 
-def vpn_lock(path):
+def vpn_lock(path, reading=False):
     """Adding a machine or a device and removing an unknown VPN peer must see each other's changes, even from two terminals."""
-    return util.dir_lock(os.path.dirname(os.path.realpath(path)), ".vpn.lock")
+    folder = os.path.dirname(os.path.realpath(path))
+    if reading and not os.path.exists(os.path.join(folder, ".vpn.lock")):     # do not leave a file just for validate
+        return contextlib.nullcontext()
+    return util.dir_lock(folder, ".vpn.lock")
 
 
 def vpn_conf(host):

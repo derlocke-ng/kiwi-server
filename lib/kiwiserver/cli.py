@@ -2276,6 +2276,43 @@ def forget_tang_keys(fleet, roles, ms, name):
         util.say("%s: its own Tang keys are gone from every Tang server" % name)
 
 
+def _peer_warnings(fleet, name, measured, cached=False):
+    if measured.get("vpn_error"):
+        return ["%s: %s" % (name, measured["vpn_error"])]
+    if cached and measured.get("peers") and "unknown_peers" not in measured:
+        raise ValueError
+    peers = measured.get("unknown_peers" if cached else "vpn_peers", [])
+    if not facts.valid_peers(peers):
+        raise ValueError
+    # Without the secret store or with just the start of the key, take the control node's word.
+    whole = [p for p in peers if p.get("remove", True)]
+    if fleet and whole:
+        try:
+            peers = mastersmod.unknown_running(fleet, name, whole) + [p for p in peers if not p.get("remove", True)]
+        except KiwiError as e:
+            return ["%s: %s" % (name, e)]
+    return ["%s: Unknown VPN peer %s · %s" % (name, p["key"][:8], facts.peer_line(p)) for p in peers]
+
+
+def _reported_peers(fleet, names, status):
+    out = []
+    for h in status["hosts"]:
+        name = h.get("host") if isinstance(h, dict) else None
+        if not isinstance(name, str) or name not in names:
+            continue
+        try:
+            at = h["seen"] if h.get("seen") is not None else status.get("time", 0)
+            if time.time() - at <= CONTROL_LOOK_AGE:
+                if h.get("ok"):
+                    out.extend(_peer_warnings(fleet, name, h["facts"], cached=True))
+                else:
+                    out.append("%s: VPN peer check failed. The master did not answer." % name)
+        except (KiwiError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            out.append("%s: %s" % (name, facts.VPN_FAILED))
+        names.remove(name)
+    return out
+
+
 def running_peers(fleet, hosts, reports):
     """The same warnings as on the masters' pages. Use fresh reports here, or the control node's status check.
     No login to a machine just to check the fleet file. A bad report says nothing about another master's."""
@@ -2284,26 +2321,6 @@ def running_peers(fleet, hosts, reports):
     if not names:
         return []
     out = []
-
-    def check(name, measured, cached=False):
-        if measured.get("vpn_error"):
-            out.append("%s: %s" % (name, measured["vpn_error"]))
-            return
-        if cached and measured.get("peers") and "unknown_peers" not in measured:
-            raise ValueError
-        peers = measured.get("unknown_peers" if cached else "vpn_peers", [])
-        if not facts.valid_peers(peers):
-            raise ValueError
-        if not peers:
-            return
-        try:
-            # A reader without Remove gets just the start of the key from the control node. Never match on it.
-            whole = [p for p in peers if p.get("remove", True)]
-            unknown = mastersmod.unknown_running(fleet, name, whole) + [p for p in peers if not p.get("remove", True)]
-            out.extend("%s: Unknown VPN peer %s · %s" % (name, p["key"][:8], facts.peer_line(p)) for p in unknown)
-        except KiwiError as e:
-            out.append("%s: %s" % (name, e))
-
     errors = (KiwiError, OSError, ValueError, KeyError, TypeError, AttributeError)
     try:
         run = control.runtime_dir(fleet.path)
@@ -2314,7 +2331,7 @@ def running_peers(fleet, hosts, reports):
                     got = agentmod.fresh_report_at(reports or os.path.join(run, "reports"), name, strict=True)
                     if not got:
                         continue
-                    check(name, facts.parse(got[0], local_now=got[1]))
+                    out.extend(_peer_warnings(fleet, name, facts.parse(got[0], local_now=got[1])))
                 except errors:
                     out.append("%s: %s" % (name, facts.VPN_FAILED))
                 names.remove(name)
@@ -2325,25 +2342,35 @@ def running_peers(fleet, hosts, reports):
             st = json.loads(util.read_text(os.path.join(run, "status.json")))
         else:
             return out
-        for h in st["hosts"]:
-            name = h.get("host") if isinstance(h, dict) else None
-            if isinstance(name, str) and name in names:
-                try:
-                    if time.time() - h.get("seen", st.get("time", 0)) <= CONTROL_LOOK_AGE:
-                        if h.get("ok"):
-                            check(name, h["facts"], cached=True)
-                        else:
-                            out.append("%s: VPN peer check failed. The master did not answer." % name)
-                except errors:
-                    out.append("%s: %s" % (name, facts.VPN_FAILED))
-                names.remove(name)
+        out.extend(_reported_peers(fleet, names, st))
     except errors:
         out.extend("%s: %s" % (name, facts.VPN_FAILED) for name in sorted(names))
     return out
 
 
 def cmd_validate(args):
-    fleet, roles, ms = load(args)
+    try:
+        fleet, roles, ms = load(args)
+    except KiwiError as e:
+        # A joined controller may have no network data. Still show what the control node reported,
+        # without saying the settings passed a check we could not make.
+        from . import controlsync
+        folder = os.path.dirname(os.path.abspath(args.fleet))
+        if (util.error_name(e) != "store-locked" and os.path.isfile(args.fleet)) or not controlsync.remote_of(folder):
+            raise
+        try:
+            status = controlsync.status_api(folder)
+            names = {h["host"] for h in status["hosts"] if (not args.hosts or h["host"] in args.hosts)
+                     and ("unknown_peers" in (h.get("facts") or {}) or (h.get("facts") or {}).get("vpn_error"))}
+            warns = _reported_peers(None, names, status)
+        except (KiwiError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            warns = [facts.VPN_FAILED]
+        if args.porcelain:
+            print(json.dumps({"ok": False, "errors": [str(e)], "warnings": warns, "steps": []}, indent=2))
+            sys.exit(EXIT_INVALID)
+        for w in warns:
+            util.warn(w)
+        raise
     hosts = fleet.select(args.hosts)
     errs = check(fleet, roles, ms, hosts, args.porcelain, strict=False)
     warns = list(fleet.warnings) + ["%s: %s" % (h.name, w) for h in hosts for w in h.warnings]
@@ -8602,7 +8629,7 @@ def status_from_control(fleet, args):
     names = set(fleet.hosts)
     rows = [h for h in seen.get("hosts") or [] if h.get("host") in names]
     def fresh(h):
-        at = h.get("seen", when)
+        at = h["seen"] if h.get("seen") is not None else when
         return isinstance(at, (int, float)) and time.time() - at <= CONTROL_LOOK_AGE
     if not rows or {h["host"] for h in rows} != names or not all(fresh(h) for h in rows):
         return None             # a machine it does not know yet, or an old word on one: asked from here
@@ -9486,8 +9513,11 @@ def _enroll_one(args):
         ends = fleet.resolve_path("secrets/devices/%s.ends" % name)
         left = [f for f in os.listdir(os.path.dirname(dest)) if f == name + ".conf" or (f.startswith(name + "@") and f.endswith(".conf"))] \
             if os.path.isdir(os.path.dirname(dest)) else []
-        if os.path.isfile(ends) and not left:      # off every master: its end goes too
-            os.remove(ends)
+        if not left:       # off every master: its end goes too
+            from . import control
+            control.Control.device_removed(fleet, name)
+            if os.path.isfile(ends):
+                os.remove(ends)
         if name.endswith("-join"):      # a one-time place: the master's own timer for it goes too
             try:
                 backupmod.drop_end(master, remote.reach(master, args.ssh), client_name)
@@ -15015,65 +15045,155 @@ def remove_peer(master, key, audit=False):
         _remove_peer(master, key, audit)
 
 
+def _peer_change(master, tgt, setup, public, there, live, key, tunnels):
+    """Check this master's files and running peers before changing any master's. Return the change still to make."""
+    new_conf, new_state, keys = wgplain.without_peer(*there, key)
+    if key not in live and (new_conf, new_state) == there:
+        return None
+    # A change of wg0.conf makes run.sh load it. Do not lose a second peer that is only on the interface.
+    if new_conf != there[0] and live - keys:
+        raise KiwiError("Another VPN peer is missing from the WireGuard config. Save it first.")
+    if not public or wgplain.plain(master):
+        return lambda: wgplain.remove_on(tgt, setup, public, live, key, there, (new_conf, new_state))
+
+    # Each save rewrites every peer from memory. Giving back a phone's key afterwards can be too late.
+    url = tunnels.enter_context(remote.Tunnel(tgt, 51821))
+    api = wgeasy.WgEasy(url, master.module_settings["vpn-server"]["wg_password"]).login()
+    listed = api.clients()
+    clients = json.loads(there[1])["clients"] if there[1] else {}
+    wanted = [i for i, c in clients.items() if c["publicKey"] == key]
+    enabled = {c["publicKey"] for c in clients.values() if c.get("enabled", True)}
+    if (len(wanted) != 1 or not re.fullmatch(r"[a-zA-Z0-9-]+", wanted[0]) or len(listed) != len(clients)
+            or {c["id"]: c["publicKey"] for c in listed} != {i: c["publicKey"] for i, c in clients.items()}
+            or any("name" in c and c["name"] != clients[c["id"]]["name"] for c in listed)
+            or any("enabled" in c and c["enabled"] != clients[c["id"]].get("enabled", True) for c in listed)
+            or any(c.get("next") for c in clients.values()) or (keys | live) - enabled):
+        raise KiwiError("wg-easy and its files disagree. Make the clients and their WireGuard keys match first.")
+
+    def remove():
+        if wgplain.read_peers(tgt, setup) != (public, there, live):
+            raise KiwiError("Check the VPN server. Its peers changed during removal.")
+        failed = None
+        try:
+            api.delete(wanted[0])
+        except (KiwiError, OSError, ValueError) as e:
+            failed = e          # a lost answer is no reason to delete the same id again
+        try:
+            server, files, now = wgplain.read_peers(tgt, setup)
+        except (KiwiError, OSError, ValueError):
+            server, files, now = wgplain.read_peers(tgt, setup)
+        if failed and (server, files, now) == (public, there, live):
+            raise failed
+        # wg-easy saves its list, the config and the interface in separate steps. If it stopped in
+        # between, finish only that deletion and only if the other clients are still the ones we saw.
+        after = live - {key}
+        clean = wgplain.without_peer(*files, key)[:2]
+        if server == public and now == after and clean == files:
+            return
+        rest = {i: c["publicKey"] for i, c in clients.items() if i != wanted[0]}
+        if (server != public or now not in (live, after) or json.loads(clean[1]) != json.loads(new_state)
+                or clean[0] != new_conf and files[0] != clean[0] or {c["id"]: c["publicKey"] for c in api.clients()} != rest):
+            raise KiwiError("Check the VPN server. Its peers changed during removal.")
+        wgplain.remove_on(tgt, setup, public, now, key, files, clean)
+    return remove
+
+
 def _remove_peer(master, key, audit):
     from . import auditchain
-    name, fleet = master.name, master.fleet
-    if master not in fleet.masters() or not wgeasy.is_public_key(key) or "vpn-server" not in (master.modules or []):
+    name = master.name
+    fleet = config.Fleet.load(master.fleet.path)
+    if name not in [m.name for m in fleet.masters()] or not wgeasy.is_public_key(key) or "vpn-server" not in (master.modules or []):
         raise KiwiError("Choose one VPN peer on a master in use.")
     setup = _VPN_SERVER_SH.replace("@KEY@", shlex.quote(key))
-    tgt = remote.reach(master)
+    hosts = [master] + [h for h in fleet.hosts.values() if h.role == "master" and h.name != name]
+    copies, changes, late = {}, [], []
     try:
-        public, there, live = wgplain.read_peers(tgt, setup)
-        paths = wgplain.conf_path(fleet, name), wgplain.state_path(fleet, name)
-        here = (util.read_bytes(paths[0]) if util.there(paths[0]) else b"", util.read_bytes(paths[1]))
-        if public != json.loads(here[1])["server"]["publicKey"]:
-            raise KiwiError("%s has a different VPN server key. Check it first." % name)
-        if key not in live:
-            raise KiwiError("%s no longer has this VPN peer." % name)
-        fresh = config.Fleet.load(fleet.path)
-        if not mastersmod.unknown_running(fresh, name, [{"key": key}], there):
-            raise KiwiError("This WireGuard key belongs to the network. Keep the VPN peer.")
-        new_conf, new_state, keys = wgplain.without_peer(*there, key)
-        local = wgplain.without_peer(*here, key)[:2]
-        # A change of wg0.conf makes run.sh load it. Do not lose a second peer that is only on the interface.
-        if new_conf != there[0] and live - keys:
-            raise KiwiError("Another VPN peer is missing from the WireGuard config. Save it first.")
+        # A standby has its own conf and may still have the state of its time as a master in use.
+        # Edit each copy in place: rendering from another one would lose additions by hand.
+        for h in hosts:
+            paths = wgplain.conf_path(fleet, h.name), wgplain.state_path(fleet, h.name)
+            here = tuple(util.read_bytes(p) if util.there(p) else b"" for p in paths)
+            copies[h.name] = here
+            for path, was, now in zip(paths, here, wgplain.without_peer(*here, key)):
+                if was != now:
+                    changes.append((path, was, now))
 
-        if not wgplain.plain(master):
-            # Each save rewrites every peer from memory. Giving back a phone's key afterwards can be too late.
-            with remote.Tunnel(tgt, 51821) as url:
-                api = wgeasy.WgEasy(url, master.module_settings["vpn-server"]["wg_password"]).login()
-                listed = api.clients()
-                clients = json.loads(there[1])["clients"] if there[1] else {}
-                wanted = [i for i, c in clients.items() if c["publicKey"] == key]
-                enabled = {c["publicKey"] for c in clients.values() if c.get("enabled", True)}
-                if (len(wanted) != 1 or not re.fullmatch(r"[a-zA-Z0-9-]+", wanted[0]) or len(listed) != len(clients)
-                        or {c["id"]: c["publicKey"] for c in listed} != {i: c["publicKey"] for i, c in clients.items()}
-                        or any("name" in c and c["name"] != clients[c["id"]]["name"] for c in listed)
-                        or any("enabled" in c and c["enabled"] != clients[c["id"]].get("enabled", True) for c in listed)
-                        or any(c.get("next") for c in clients.values()) or (keys | live) - enabled
-                        or wgplain.read_peers(tgt, setup) != (public, there, live)):
-                    raise KiwiError("wg-easy and its files disagree. Make the clients and their WireGuard keys match first.")
-                api.delete(wanted[0])
-                server, files, now = wgplain.read_peers(tgt, setup)
-                if server != public or now != live - {key} or wgplain.without_peer(*files, key)[:2] != files:
-                    raise KiwiError("Check the VPN server. Its peers changed during removal.")
-        else:
-            wgplain.remove_on(tgt, setup, public, live, key, there, (new_conf, new_state))
-        for path, was, now in zip(paths, here, local):
-            if now != was:
-                if util.read_bytes(path) != was:
-                    raise KiwiError("The network data changed. Check the VPN peers again.")
-                util.write_bytes(path, now, 0o600)
+        with contextlib.ExitStack() as tunnels:
+            ready = []
+            for h in hosts:
+                owner = wgplain.owner(h)
+                if h is not master and not copies[owner][1]:
+                    continue        # not set up yet
+                try:
+                    tgt = remote.reach(h)
+                    public, there, live = wgplain.read_peers(tgt, setup)
+                except KiwiError as e:
+                    if h is master:
+                        raise
+                    late.append((h.name, e))
+                    continue
+                if h is not master:
+                    h = _master_of(fleet, rolesmod.discover(), modset(fleet), h.name)
+                if h.standby_of and copies[h.name][1] and json.loads(copies[h.name][1])["server"]["publicKey"] == public:
+                    owner = h.name
+                if public and public != json.loads(copies[owner][1])["server"]["publicKey"]:
+                    raise KiwiError("%s has a different VPN server key. Check it first." % h.name)
+                if h is master and key not in live:
+                    raise KiwiError("%s no longer has this VPN peer." % name)
+                if not mastersmod.unknown_running(fleet, owner, [{"key": key}], there):
+                    raise KiwiError("This WireGuard key belongs to the network. Keep the VPN peer.")
+                change = _peer_change(h, tgt, setup, public, there, live, key, tunnels)
+                if change:
+                    ready.append((h.name, change))
+
+            # A full disk here must leave the running peer alone. Until the chosen master confirms removal
+            # we can put the network data back. After that no apply or failover may put that key back.
+            made = util.Made()
+            try:
+                for path, was, now in changes:
+                    if util.read_bytes(path) != was:
+                        raise KiwiError("The network data changed. Check the VPN peers again.")
+                    with made.file(path):
+                        util.write_bytes(path, now, 0o600)
+                chosen, remove = ready[0]
+                remove()
+            except BaseException:
+                for path, why in made.undo():
+                    util.warn("%s: %s" % (path, why))
+                raise
+            done = [chosen]
+            for other, change in ready[1:]:
+                try:
+                    change()
+                    done.append(other)
+                except (KiwiError, OSError, ValueError) as e:
+                    late.append((other, e))
+        for other, why in late:
+            util.warn("%s: removing VPN peer %s is still to do. Check the VPN server. %s" % (other, key[:8], why))
+        # A master that did not answer can send its old list back on the next apply (keep_wireguard).
+        # A standby never supplies that list. A new master of the same name must keep its own peers.
+        def remember(state):
+            waiting = state.setdefault("removed_peers", {})
+            for other in done:
+                if other in waiting:
+                    waiting[other].pop(key, None)
+                    if not waiting[other]:
+                        del waiting[other]
+            for other, why in late:
+                if not fleet.hosts[other].standby_of:
+                    waiting.setdefault(other, {})[key] = json.loads(copies[other][1])["server"]["publicKey"]
+            if not waiting:
+                del state["removed_peers"]
+        change_state(fleet, remember)
+        util.say("%s: removed VPN peer %s" % (", ".join(done), key[:8]))
         if audit:       # no control node: its job would have written this line
             directory = os.path.join(fleet.dir, "control")
             with util.dir_lock(directory):
                 auditchain.append(os.path.join(directory, "audit.jsonl"), {
                     "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": getpass.getuser(), "what": "peer-remove",
-                    "hosts": [name], "key": key, "part": key[:8]}, auditchain.key_from_seed(fleet.dir))
+                    "hosts": done, "key": key, "part": key[:8]}, auditchain.key_from_seed(fleet.dir))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise KiwiError("%s: could not read or save the VPN peers. Check again." % name)
-    util.say("%s: removed VPN peer %s" % (name, key[:8]))
 
 
 # the list first, then the interface: what the VPN server loads in between is without the key too

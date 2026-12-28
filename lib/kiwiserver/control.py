@@ -74,7 +74,7 @@ ACTIONS = {
     "prune": ("prune", True),           # old snapshots off a backup machine, by its keep_* settings
     "self-update": ("apply", True),     # this node alone to the newest release, before the network's update (selfupdate.py)
     "boot-keys": ("unlock", False),     # the boot systems' SSH keys, after a controller phone's key came or went (unlock kit)
-    "peer-remove": ("masters", True),   # one unknown VPN peer on this master alone (at: the full public key)
+    "peer-remove": ("masters", True),   # one unknown VPN peer on every master (at: the full public key)
     "address-allow": ("unlock", True),  # a new address of a machine that waits at boot, for its unlock tunnel, once (at: the address)
     "boot-key-accept": ("unlock", True),    # a boot system's new key on record, as the person saw it (at: its fingerprint)
     "vps-restart": ("vps", True),       # a rented server off and on at its hosting provider (its API token in the store)
@@ -4156,6 +4156,27 @@ class Control:
         e = ((whose or {}).get("controllers") or {}).get(controller) or {}
         sums = self._key_sums() if e.get("device") else {}
         return dict(e["device"]) if e.get("device") and sums.get(controller) in (e.get("keys") or []) else None
+
+    @staticmethod
+    def device_removed(fleet, name):
+        """enroll --remove can run without this page. End the phone's invitation too, just as remove_device
+        does. Keep the controller, its person and the choices an admin made for it."""
+        for path in ("secrets/" + Control.WHOSE, "control/controller-persons.json"):
+            path = fleet.resolve_path(path)
+            if not util.there(path):
+                continue
+            got = Control._whose_read(path)
+            if got is None:
+                raise KiwiError("Could not read the controllers in %s." % os.path.basename(path))
+            changed = False
+            for entry in got["controllers"].values():
+                device = entry.get("device") or {}
+                if device.get("name") == name and ("key" in device or device.get("until")):
+                    device.pop("key", None)
+                    device["until"] = 0
+                    changed = True
+            if changed:
+                util.write_text(path, json.dumps(got, sort_keys=True) + "\n", 0o600)
 
     def _own_put(self, name, **changes):
         """The records of the device `name`, changed (None: that key goes), under self.lock."""
@@ -9219,7 +9240,12 @@ class Control:
                     del measured["unknown_peers"]
                     why = measured.get("vpn_error") or facts.VPN_FAILED
                     measured["vpn_error"] = why
-                    h.setdefault("problems", []).append(facts.problem("warn", why, "vpn-peers", why.partition(". ")[2]))
+                    problems = h["problems"] = h.get("problems") or []
+                    same = [i for i, p in enumerate(problems) if p.get("key") == "vpn-peers" and p.get("text") == why]
+                    for i in reversed(same[1:]):
+                        del problems[i]
+                    if not same:
+                        problems.append(facts.problem("warn", why, "vpn-peers", why.partition(". ")[2]))
                     if h.get("state") == "ok":
                         h["state"] = "warn"
             o = self.opened().get(h.get("host")) if isinstance(h, dict) else None

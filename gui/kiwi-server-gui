@@ -11931,7 +11931,7 @@ class Window(Adw.ApplicationWindow):
         table = {
             "check": self.refresh, "preview": lambda: (self.select_scope(host), self.preview_host()),
             "peer-remove": lambda: self.spawn(["masters", path, host, "--remove-peer", rest.partition(":")[0], "--yes"],
-                                              "Removing the VPN peer from %s…" % host),
+                                              "Removing the VPN peer from every master…"),
             "netboot-cancel": lambda: (self.netboot_forget(host), self.spawn(
                 ["netboot", path, host, "--cancel"], "Cancelling the reinstall of %s…" % host)),
             "apply": lambda: self.confirm_apply(host), "apply-at": lambda: self.apply_at_dialog(host),

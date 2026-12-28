@@ -318,6 +318,9 @@ def without_peer(conf, state, key):
                     raise ValueError
                 parts[i] = re.sub(rb"(?im)^([ \t]*PublicKey[^\r\n]*)", lambda m: m[1] + b"\nAllowedIPs = " + address.encode(), part)
         if public == key.encode():
+            # The split is at the header. Its label and the other comments just above it are still in the
+            # preceding part. Left there, run.sh would give the next unnamed peer this one's id.
+            parts[i - 1] = re.sub(rb"(?m)(?:^[ \t]*#[^\n]*\n)+\Z", b"", parts[i - 1])
             lines = part.splitlines(keepends=True)
             end = len(lines)
             while end and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith(b"#")):
@@ -327,16 +330,31 @@ def without_peer(conf, state, key):
         raise KiwiError("The next WireGuard key is missing from the VPN server's config. Check it first.")
     conf = b"".join(parts)
     if key in keys:       # run.sh follows this pair only as long as both keys are there
-        conf = re.sub(rb"(?m)^# Next = (?:\S+ )?" + re.escape(key.encode()) + rb" .*\n", b"", conf)
+        conf = re.sub(rb"(?m)^# Next = (?:\S+ )?" + re.escape(key.encode()) + rb" .*(?:\n|\Z)", b"", conf)
     return conf, state, keys
+
+
+# A stopped standby loads its own files at failover. A failed look at a running interface is no proof it is stopped.
+_STOPPED = r"""
+stopped() {
+    names=$("$rt" ps --format '{{.Names}}') || return 1
+    ! printf '%s\n' "$names" | grep -qxF "$c"
+}
+"""
 
 
 # The remote files may hold secrets: in memory only, never on a command line or in the job's log. Put each changed
 # file beside its original, check that it came whole and the original did not change, then rename it.
 def read_peers(tgt, setup):
-    reply = remote.run(tgt, setup + r"""
+    reply = remote.run(tgt, setup + _STOPPED + r"""
 set -e
-"$rt" exec "$c" wg show wg0 public-key
+if public=$("$rt" exec "$c" wg show wg0 public-key); then
+    [ -n "$public" ] || exit 1
+else
+    stopped || exit 1
+    public=
+fi
+echo "$public"
 for p in "$f" "${f%.conf}.json"; do
     [ ! -L "$p" ] || exit 1
     if [ -e "$p" ]; then
@@ -345,49 +363,91 @@ for p in "$f" "${f%.conf}.json"; do
     fi
     echo
 done
-"$rt" exec "$c" wg show wg0 peers
+[ -z "$public" ] || "$rt" exec "$c" wg show wg0 peers
 """, timeout=30, strict=True)
     public, conf, state, peers = reply.split(b"\n", 3)
     files = (base64.b64decode(conf, validate=True), base64.b64decode(state, validate=True))
     live = set(peers.decode().splitlines())
-    if not all(wgeasy.is_public_key(k) for k in live):
+    if not all(wgeasy.is_public_key(k) for k in live) or public and not wgeasy.is_public_key(public.decode()):
         raise ValueError
     return public.decode(), files, live
 
 
 def remove_on(tgt, setup, public, live, key, old, new):
-    script = setup + r"""
+    # Keep the originals beside the new files until wg0 has let go of the key. After that, putting
+    # either file back would let run.sh or the next start of wg-easy put the peer back too.
+    script = setup + _STOPPED + r"""
 set -e
 umask 077
 j=${f%.conf}.json
-tmp_conf= tmp_json=
-trap 'rm -f -- "$tmp_conf" "$tmp_json"' EXIT
+d=$(mktemp -d "$f.XXXXXXXX")
+done_wg=
+finish() {
+    if [ -z "$done_wg" ]; then
+        for p in "$f" "$j"; do
+            before=$d/${p##*/}.old
+            if [ -e "$before" ] && [ "$p" -ef "$d/${p##*/}.new" ]; then
+                mv "$before" "$p"
+            fi
+        done
+    fi
+    rm -f -- "$d"/wg0.conf* "$d"/wg0.json*
+    rmdir "$d"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
 check() { [ "$(sha256sum < "$1" | cut -c1-64)" = "$2" ] || exit 1; }
 """
-    data, put = b"", ""
-    for name, path, was, now in zip(("conf", "json"), ("f", "j"), old, new):
-        put += '[ ! -L "$%s" ] || exit 1\n' % path
-        put += 'check "$%s" %s\n' % (path, hashlib.sha256(was).hexdigest()) if was else '[ ! -e "$%s" ] || exit 1\n' % path
+    data, checks, put = b"", "", ""
+    for path, was, now in zip(("f", "j"), old, new):
+        checks += '[ ! -L "$%s" ] || exit 1\n' % path
+        checks += 'check "$%s" %s\n' % (path, hashlib.sha256(was).hexdigest()) if was else '[ ! -e "$%s" ] || exit 1\n' % path
         if was == now:
             continue
-        script += ('tmp_%s=$(mktemp "$%s.XXXXXXXX")\nhead -c %d > "$tmp_%s"\ncheck "$tmp_%s" %s\n'
-                   % (name, path, len(now), name, name, hashlib.sha256(now).hexdigest()))
+        tmp = '"$d/${%s##*/}"' % path
+        script += 'head -c %d > %s\ncheck %s %s\n' % (len(now), tmp, tmp, hashlib.sha256(now).hexdigest())
         data += now
+        put = 'ln "$%s" %s.old\nln %s %s.new\nmv %s "$%s"\n' % (path, tmp, tmp, tmp, tmp, path) + put
+
     def peer_sum(keys):
         return hashlib.sha256("".join(k + "\n" for k in sorted(keys)).encode()).hexdigest()
-    script += put + r"""
+
+    script += checks
+    if not public:
+        script += "stopped\n" + put + "stopped\ndone_wg=yes\n"
+    else:
+        script += r"""
 [ "$("$rt" exec "$c" wg show wg0 public-key)" = @PUBLIC@ ] || exit 1
 same() {
-    peers=$("$rt" exec "$c" wg show wg0 peers)
-    [ "$(printf '%s\n' "$peers" | sed '/^$/d' | LC_ALL=C sort | sha256sum | cut -c1-64)" = "$1" ] || exit 1
+    peers=$("$rt" exec "$c" wg show wg0 peers) || return 1
+    [ "$(printf '%s\n' "$peers" | sed '/^$/d' | LC_ALL=C sort | sha256sum | cut -c1-64)" = "$1" ]
 }
 same @BEFORE@
-[ -z "$tmp_json" ] || mv "$tmp_json" "$j"
-[ -z "$tmp_conf" ] || mv "$tmp_conf" "$f"
-"$rt" exec "$c" wg set wg0 peer "$k" remove
-same @AFTER@
-""".replace("@PUBLIC@", shlex.quote(public)).replace("@BEFORE@", peer_sum(live)).replace("@AFTER@", peer_sum(live - {key}))
-    remote.run(tgt, script, data, timeout=30, strict=True)
+@PUT@
+if "$rt" exec "$c" wg set wg0 peer "$k" remove; then done_wg=yes; fi
+if same @AFTER@ || same @AFTER@; then
+    done_wg=yes
+elif printf '%s\n' "$peers" | grep -qxF "$k"; then
+    done_wg=
+    exit 1
+elif [ -n "$done_wg" ]; then
+    echo recheck
+else
+    exit 1
+fi
+""".replace("@PUBLIC@", shlex.quote(public)).replace("@BEFORE@", peer_sum(live)).replace("@AFTER@", peer_sum(live - {key})).replace("@PUT@", put)
+    for attempt in range(2):
+        try:
+            if b"recheck" in remote.run(tgt, script, data, timeout=30, strict=True).splitlines():
+                util.warn("%s: WireGuard removed the VPN peer. Could not confirm the other peers. Check them again." % tgt)
+            return
+        except KiwiError:
+            # A reply can be lost. Try once more only after a complete rollback. Another master may already be done.
+            seen = read_peers(tgt, setup)
+            if seen == (public, new, live - {key}):
+                return
+            if attempt or seen != (public, old, live):
+                raise
 
 
 # after a push: the master's run.sh is told to load the conf now (USR1) and says what it has loaded (/run/kiwi-wg0.loaded, the

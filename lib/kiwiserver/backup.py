@@ -1685,7 +1685,7 @@ def keep_wireguard(host, tgt, runner=subprocess.run):
     """The machine's state into the fleet's secrets, when there is one worth keeping. Never a
     standby's: the master's peers are the ones it carries. True when the copy changed; None when the master holds no state of
     wg-easy's that could be read."""
-    from . import wgplain
+    from . import fleetstate, masters, wgplain
     if getattr(host, "standby_of", None) or wgplain.plain(host):     # (plain: the network's data is the state itself)
         return False
     f = shlex.quote(_wireguard_file(host))
@@ -1699,6 +1699,30 @@ def keep_wireguard(host, tgt, runner=subprocess.run):
     if server.get("publicKey") in other_masters_keys(host):     # never another master's keys as its own (backlog 60)
         util.warn("%s: its VPN server runs with the keys of another master: not kept as its own" % host.name)
         return False
+    # Keep new clients too when a master answers again. Leave out only a removal still waiting
+    # on this server, and only while nobody has given the key a place again.
+    waiting = fleetstate.read(host.fleet.dir).get("removed_peers", {}).get(host.name, {})
+    if waiting:
+        peers = [{"key": k} for k, master in waiting.items() if master == server.get("publicKey")]
+        try:
+            unknown = masters.unknown_running(host.fleet, host.name, peers, (b"", out))
+        except KiwiError as e:
+            util.warn("%s: %s Keeping the whole VPN server copy." % (host.name, e))
+        else:
+            left = set()
+            for peer in unknown:
+                key = peer["key"]
+                clean = wgplain.without_peer(b"", out, key)[1]
+                if clean != out:
+                    util.warn("%s: removing VPN peer %s is still to do." % (host.name, key[:8]))
+                    left.add(key)
+                    out = clean
+            def finished(state):
+                current = state.get("removed_peers", {}).get(host.name, {})
+                for key in waiting.keys() - left:
+                    if current.get(key) == waiting[key]:
+                        del current[key]
+            fleetstate.change(host.fleet.dir, finished)
     path = _wireguard_copy(host)
     if os.path.isfile(path) and util.read_bytes(path) == out:
         return False

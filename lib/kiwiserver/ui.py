@@ -1439,7 +1439,7 @@ def machine_overview(m, first="", titles=None):
         for peer in peers:
             key = peer["key"]
             ask = ["Remove VPN peer %s from %s?" % (key[:8], name),
-                   "%s. Its connection stops now. Keep it if you added it by hand." % facts.peer_line(peer), "Remove"]
+                   "%s. This removes the VPN peer from every master. Its connection stops now. Keep it if you added it by hand." % facts.peer_line(peer), "Remove"]
             rows.append(row("WireGuard key " + key[:8], facts.peer_line(peer), lines=0,
                             buttons=[button("Remove", "peer-remove:%s:%s" % (key, name), "destructive", ask)] if peer.get("remove", True) else []))
         parts.append(group("VPN server", [row(util.count(len(rows), "unknown VPN peer"), dot="warn", expand=rows)], key="unknown-peers"))

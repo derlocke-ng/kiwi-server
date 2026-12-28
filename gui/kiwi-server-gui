@@ -10177,12 +10177,16 @@ class Window(Adw.ApplicationWindow):
             first.append(caption(" · ".join(r["tags"])))
         who.append(first)
         who.append(caption(r["sub"]))
-        state = Gtk.Box(spacing=5, valign=Gtk.Align.CENTER)
-        state.set_size_request(148, -1)
-        state.append(pill(r["state"][0], r["state"][1], r["state"][2] or None))
+        state = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.CENTER)
+        state.set_size_request(112, -1)
+        word = pill(r["state"][0], r["state"][1], r["state"][2] or None)
+        word.set_halign(Gtk.Align.START)
+        state.append(word)
         why = r.get("why")                  # why Power on cannot wake it (where that is set: its question names it with the way there)
         if why:
-            state.append(pill(why["badge"], "acc", why["line"]))
+            badge = pill(why["badge"], "acc", why["line"])
+            badge.set_halign(Gtk.Align.START)
+            state.append(badge)
         if desk:
             system = caption(r["system"][0])
             system.set_max_width_chars(40)
@@ -10295,7 +10299,7 @@ class Window(Adw.ApplicationWindow):
         who.append(Gtk.Label(label=d["name"], xalign=0, css_classes=["heading"]))
         who.append(caption(d["kind"]))
         state = Gtk.Box(valign=Gtk.Align.CENTER)
-        state.set_size_request(148, -1)
+        state.set_size_request(112, -1)
         state.append(pill("secret store closed" if self.locked() else machtable.DESKTOP_WORDS.get(d["state"], d["state"]),
                           "dim" if self.locked() else d["level"],
                           d["line"] or None))
@@ -10908,7 +10912,7 @@ class Window(Adw.ApplicationWindow):
         problems = [] if self.locked() else self.problems_of(name)
         level = {"bad": "bad", "warn": "warn", "ok": "ok"}.get(machtable.LEVEL[m["st"]], "dim")
         state = Gtk.Box(valign=Gtk.Align.CENTER)
-        state.set_size_request(148, -1)
+        state.set_size_request(112, -1)
         state.append(pill("secret store closed" if self.locked() else machtable.WORDS[m["st"]], "dim" if self.locked() else level,
                           "\n".join(t for _l, t in problems) or self.machine_line(name)))
         titles = self.part_titles()

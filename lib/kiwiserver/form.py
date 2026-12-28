@@ -15,7 +15,7 @@ from .util import KiwiError
 
 # an option's word for people (`labels`); the value in the fleet file stays
 TARGETS = {"ucore": "uCore", "coreos": "Fedora CoreOS", "debian": "Debian", "armbian": "Armbian", "coreos-ram": "Fedora CoreOS in RAM"}
-GONE_DO = {"tell": "Alert only", "restart": "Restart"}
+GONE_DO = {"tell": "Alert only", "restart": "Restart", "reinstall": "Restart (reinstall is not built yet)"}
 
 # ---------------------------------------------------------------------------
 # base fields: (path, type, label, help, scope)   scope: all | defaults | host
@@ -436,7 +436,7 @@ def _field(doc, host, path, spec, default):
     cur, inh = doc.get(host, path), doc.inherited(host, path, default)
     return {"path": list(path), "name": ".".join(path), "type": ftype, "label": spec["label"], "help": spec.get("help", ""),
             "options": _options(spec.get("options") or [], spec.get("labels")), "placeholder": spec.get("placeholder", ""),
-            "group": spec.get("group", ""),
+            "group": spec.get("group", ""), "labels": spec.get("labels") or {},
             "value": None if secret else cur, "inherited": None if secret else inh, "secret": secret,
             "set": cur is not None, "inherited_set": bool(inh), "more": False,
             "default": None if secret else default, "doc": spec.get("doc", "")}
@@ -663,7 +663,7 @@ def groups(schema, targets, data, host=None, fleet_dir=None):
     for g in out:
         for f in g["fields"]:       # what is set stays in the list: a form sent back untouched must not drop it
             if f["type"] == "enum" and f["value"] is not None and str(f["value"]) not in [o["value"] for o in f["options"]]:
-                f["options"].append({"value": str(f["value"]), "label": str(f["value"])})
+                f["options"].append({"value": str(f["value"]), "label": str(f["labels"].get(str(f["value"]), f["value"]))})
     return [g for g in out if not g["advanced"]] + [g for g in out if g["advanced"]]
 
 

@@ -1638,6 +1638,8 @@ defaults:
     node:   { after: 60, do: tell }
 ```
 
+`reinstall` is taken there too and does what `restart` does: installing a machine anew without a person is not built.
+
 On the page this is *Network settings*, *Runbook* (the rules, set beforehand, for a
 machine that is unreachable).
 
@@ -1742,10 +1744,18 @@ would wait for that password after the reboot. Debian and Armbian keep no OS ima
 
 Three cases act on the control node. `machine-gone` with `do: restart, after: 15` takes the place
 of `recovery:` for the machines it fits (the diagnosis comes first, as always); `recovery:` is what
-is left for the others. `backup-overdue` with `do: backup-now` starts a backup of a machine whose
-last one is older than its `after` minutes (36 hours if not set). `certificate-due` with `do: tell`
-leaves a certificate of the network's own CA to a person instead of the apply that renews it.
-Every other case: you get a notification, and nothing is done.
+is left for the others. Only a machine at a hosting provider that the control node is logged in to is rebooted, never one marked
+as standing at home; where a restart is set and cannot be done, the machine's page says why. `backup-overdue` with `do: backup-now` starts a backup of a machine whose
+last one is older than its `after` minutes: 36 hours if not set, and 6 hours at least (`after: 0` too), because the control
+node checks every six hours. It starts one at every check until one works; with `tries`, at most that many in a week. After a
+backup that worked the count starts anew. You are told when the last backup is older than 36 hours, or none has worked yet,
+whatever the line says. For a machine without a backup that worked, `after` counts from when the control node first saw that. A
+machine that is unreachable, whose backups are held, or that does not say when its last one was, gets none. A certificate of the
+network's own CA is renewed by an apply when 30 days are left, without a line; `certificate-due` with `do: tell`
+leaves it to a person.
+
+`cut-off` is taken and nothing acts on it yet: a machine that is cut off from the network keeps its apps running, with
+`do: stop` too. Every other case: you get a notification, and nothing is done.
 
 ```yaml
 defaults:
@@ -1900,6 +1910,9 @@ defaults:
   notify:
     team: { mail: [oncall@example.org], ntfy: https://ntfy.sh/our-team-topic }
 ```
+
+The notification about an unreachable machine that the network needs, the team's too, links to the machine's page on the control page; one about
+several machines links to the first.
 
 ## A website for strangers
 

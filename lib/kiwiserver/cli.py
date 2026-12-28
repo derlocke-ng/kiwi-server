@@ -2211,7 +2211,7 @@ def cmd_remove(args):
     # of that name counted as set up)
     def forget(state):
         for key in ("applied", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
-                    "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", "erase", renewmod.KEY, renewmod.FAILED):
+                    "hold_parts", "off", "installed_media", "lost", "seen_ok", "gone", "acted", "cases", "saves", "erase", renewmod.KEY, renewmod.FAILED):
             if isinstance(state.get(key), dict):
                 state[key].pop(name, None)
         for key in ("backup_last", "standby_kept"):
@@ -2452,12 +2452,12 @@ def cmd_list(args):
             row["parts_table"] = [dict(pr, sentence=policymod.sentence(pr), line=policymod.line(pr)) for pr in mine]
     except KiwiError as e:
         util.warn("the table per app: %s" % e)
-    # what happens in which case, as the runbook says (runbook.py): only the cases a line covers
+    # what happens in which case (runbook.acting): the cases in which something is done, or a line says to tell
     from . import runbook as runbookmod
     for row in rows:
         try:
-            got = runbookmod.for_machine(fleet.hosts[row["name"]])
-            row["runbook"] = [{"case": c, "do": l["do"], "after": l.get("after") or 0, "sentence": runbookmod.sentence(c, l),
+            got = runbookmod.acting(fleet.hosts[row["name"]], roles)
+            row["runbook"] = [{"case": c, "do": l["do"], "after": l.get("after") or 0, "tries": l.get("tries"), "sentence": runbookmod.sentence(c, l),
                                "title": runbookmod.words(c, l)[0], "line": runbookmod.words(c, l)[1]} for c, l in got.items() if l]
         except (KiwiError, KeyError):
             row["runbook"] = []
@@ -4478,8 +4478,7 @@ def cmd_recover(args):
     state = fleet_state(fleet)
     looked = json.loads(json.dumps(state))
     applied = state.get("applied") or {}
-    kinds = {h.name: ("master" if h.role in roles and roles[h.role].node_type == "master" and not h.standby_of else "node")
-             for h in fleet.hosts.values() if h.name in applied}
+    kinds = {h.name: watchdog.kind(h, roles) for h in fleet.hosts.values() if h.name in applied}
     if args.status:
         with open(args.status) as fh:
             seen = json.load(fh)
@@ -4517,10 +4516,7 @@ def cmd_recover(args):
         unlock.type_key(h, tunnels=False, ways=unlock.lan_ways(h, agentmod.control_host(h.fleet)) if (h.cfg.get("unlock") or {}).get("rings") else None)
 
     def where(name):
-        h = fleet.hosts[name]
-        if not os.path.isfile(fleet.resolve_path("secrets/netcup.token")):
-            return None             # nobody signed in to the provider from here
-        return (h.cfg.get("vps") or {}).get("server") or remote.public_address(h)
+        return watchdog.rebootable(fleet.hosts[name])
 
     def restart(name):
         if args.dry_run:
@@ -4723,8 +4719,10 @@ def cmd_notify(args):
     sent = []
     if events and not args.no_send:
         title, text, level = health.message(events, network, agentmod.url(fleet, ms) or "")
-        go = next((e["go"] for e in events if e.get("go")), "")
-        sent = notify.send(cfg, title, text, level, network, click=(agentmod.url(fleet, ms) or "").rstrip("/") + go if go else "")
+        # the machine an incident is about first, then a restart's
+        go = next((e["go"] for e in sorted(events, key=lambda e: e.get("level") != "emergency") if e.get("go")), "")
+        page = (agentmod.url(fleet, ms) or "").rstrip("/")
+        sent = notify.send(cfg, title, text, level, network, click=page + go if page and go else "")
     if cfg.get("heartbeat") and machines and not args.no_send:
         notify.heartbeat(cfg["heartbeat"])
     util.write_text(path, json.dumps(state, indent=1, sort_keys=True) + "\n", 0o644)
@@ -12461,7 +12459,7 @@ def cmd_parts(args):
         settings_errors(roles, ms, h)        # its parts, resolved as the role gives them
     rows = [dict(r, sentence=policymod.sentence(r)) for r in policymod.rows(fleet, roles) if not want or r["machine"] in want]
     from . import runbook as runbookmod
-    book = {n: runbookmod.for_machine(fleet.hosts[n]) for n in sorted(want)}
+    book = {n: runbookmod.acting(fleet.hosts[n], roles) for n in sorted(want)}
     if args.porcelain:
         print(json.dumps({"parts": rows, "runbook": {n: {c: runbookmod.sentence(c, l) for c, l in got.items()}
                                                      for n, got in book.items()}}, indent=2))
@@ -12469,16 +12467,19 @@ def cmd_parts(args):
     by = {}
     for r in rows:
         by.setdefault(r["machine"], []).append(r)
-    for machine, mine in by.items():
+    for machine in sorted(want) or by:              # (one named without an app has its runbook all the same)
+        mine = by.get(machine) or []
         print(policymod.summary(machine, mine))
         if want:                                    # a machine named: each of its parts, and its runbook
             for r in mine:
                 print("   %s" % r["sentence"])
             for case, line in (book.get(machine) or {}).items():
                 print("   %s" % runbookmod.sentence(case, line))
+    if want:
+        return
     if not rows:
         util.say("no machine has an app yet")
-    elif not want:
+    else:
         util.say("each app: kiwi-server parts %s <machine>; change one: defaults.parts in the fleet file" % typed_path(fleet.path))
 
 
